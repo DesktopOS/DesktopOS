@@ -147,14 +147,15 @@ base::Async<bool> DesktopFormat::repair(Reader &reader, bool holes, ScrubReport 
       }
       object = co_await objectAt(reader, loss.object);
       for (const auto &[first, end] : loss.ranges) {
-        for (auto index = first; (index < end) && (index < object->blocks.size()); ++index) {
-          auto &pointer = object->blocks[static_cast<size_t>(index)];
-          if (pointer.block) {
-            give(pointer);
-            pointer = {};
-            object->changed.insert(index);
-            ++into.holes;
-          }
+        std::vector<uint64_t> lost;
+        object->blocks.each(first, end, [&](uint64_t index, const desktopfs::Pointer &pointer) {
+          give(pointer);
+          lost.push_back(index);
+        });
+        for (auto index : lost) {
+          object->blocks.set(index, {});
+          markChanged(*object, index);
+          ++into.holes;
         }
       }
       object->rewritten = true;
@@ -225,9 +226,8 @@ base::Async<bool> DesktopFormat::rebuildMaps(Reader &reader, std::vector<uint8_t
     reach(block);
   }
   for (const auto &[number, object] : active_) {
-    for (const auto &pointer : object->blocks) {
-      reachPointer(pointer);
-    }
+    object->blocks.each(
+        [&](uint64_t, const desktopfs::Pointer &pointer) { reachPointer(pointer); });
     for (const auto &[index, pointer] : object->placed) {
       reachPointer(pointer);
     }
@@ -352,7 +352,8 @@ base::Async<bool> DesktopFormat::reattach(Reader &reader, ScrubReport &into,
       continue;
     }
     if (!object->loaded && !object->header.levels && object->header.root.block) {
-      object->blocks = {object->header.root};
+      object->blocks.clear();
+      object->blocks.set(0, object->header.root);
       object->loaded = true;
     }
     // Packed afresh, since what it holds cannot be read to change.

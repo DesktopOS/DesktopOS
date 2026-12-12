@@ -297,10 +297,11 @@ checkpoint may still reference it. Replaced blocks are withheld from allocation
 until commit completes.
 
 A commit therefore needs free blocks of its own. It writes only what changed and the
-nodes above it, but what it may need is bounded by everything having changed: a new
-tree for each changed object, plus the whole object table and free map. Allocation
-for data and directories leaves that many free, so a commit cannot fail for want of
-space. A commit that
+nodes above it, and what it may need is bounded by that: a path of nodes above each
+block changed in each changed object, but no more than its whole tree
+([Block lists in memory](#block-lists-in-memory)), plus the whole object table and
+free map. Allocation for data and directories leaves that many free, so a commit
+cannot fail for want of space. A commit that
 could would leave everything the transaction freed withheld for good. When nothing
 else is left and the transaction has withheld blocks, allocation commits and tries
 again. That is what lets a file be overwritten on a volume with less free space
@@ -480,6 +481,27 @@ what a commit keeps space for. See `DesktopFormat::publishMap`.
 
 With `log=info,DesktopFs=debug`, each commit logs its generation, how many objects it
 published, and how many blocks of trees, table, dead list and map it wrote.
+
+### Block lists in memory
+
+A changed object's block list, and each level of its tree, is held in runs of 128
+pointers, the run one node of the level above covers, and a run of nothing but holes
+is not held (`desktopfs::Pointers` in [pointers.h](desktopfs/pointers.h)). So a sparse
+file costs memory for the blocks it stores and not for its length: a pointer is 40
+bytes in memory, about 5 KB for each 512 KB of a file that holds anything. A disk
+image a terabyte long that holds a few gigabytes costs what those gigabytes do.
+Shortening, punching, cloning and removing go over the pointers held, not the length.
+
+What a commit keeps back for an object (`DesktopFormat::treeNeeds`) is a path from the
+root for each index changed, placed for writeback or set aside since the last commit,
+and two paths more for its end moving and its tree getting deeper, but no more than
+its whole tree. Allocation adds these up only once the volume is nearly full. Until
+then it uses a bound that counts such changes across the volume as they are made
+(`marks_`), which a commit counts afresh.
+
+Every block list loaded stays held until the volume is unmounted, but for those a
+[conversion](#converting) or a [receive](#replicas) loaded and lets go of again. A file
+written whole therefore keeps about 1% of its length in memory.
 
 ### The intent log
 

@@ -121,6 +121,20 @@ pass the four checks. `--keep DIRECTORY` also writes each grown volume there, fo
 
 `meson test -C build/aarch64 'desktopfs growing'` runs 16 such workloads.
 
+### Sparse files
+
+`--sparse` checks files far longer than the volume, as a virtual machine's disk image is
+([block lists in memory](services/storage.md#block-lists-in-memory)). Each workload makes two files
+a terabyte long on a fresh volume and takes four phases, each ended by a commit: writing blocks far
+apart, side by side, first and last; punching one and a range over holes and data, then shortening
+the file part way into a block it holds and lengthening it again before the commit, then writing
+past where it was cut; cloning it into the other; and punching the whole of one and shortening the
+other to nothing. After each phase, and at every stop of it, taken as above, both files must read
+as the phase left them or as the one before did: their lengths, every block written, the blocks
+either side and a few far from any. At the end, repair over a copy must find nothing to do.
+
+`meson test -C build/aarch64 'desktopfs sparse files'` runs 16 such workloads.
+
 ### What it does not cover
 
 - **Interleaving.** A workload makes one call at a time, so the races between a commit and the

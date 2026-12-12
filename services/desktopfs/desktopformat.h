@@ -9,6 +9,7 @@
 #pragma once
 #include "cipher.h"
 #include "desktopfs.h"
+#include "pointers.h"
 
 #include <filesystem/format.h>
 #include <functional>
@@ -203,7 +204,7 @@ private:
 
     // [0] points at the nodes just above the data, and the last level holds the root alone. Empty
     // for a tree of one data block or none, whose root is a data pointer.
-    std::vector<std::vector<desktopfs::Pointer>> levels;
+    std::vector<desktopfs::Pointers> levels;
   };
 
   // A change to a tree, planned before a commit's first await and written during it: the nodes it
@@ -240,14 +241,10 @@ private:
   // so a commit can rewrite those that changed and the paths to them.
   struct Structure {
     desktopfs::ObjectHeader header;
-    std::vector<desktopfs::Pointer> blocks;
+    desktopfs::Pointers blocks;
     Tree tree;
   };
 
-  // One object: its header, and where its data blocks are.
-  //
-  // The block list is loaded only when the object is about to change, since readers use the leaf
-  // cache below, and a file that is only read should not cost 24 bytes per block of memory.
   // A directory's blocks as on the volume, with where each name's record is, so that a change to
   // its names reads nothing and writes only the blocks it touches. See setRecords().
   struct Listing {
@@ -272,11 +269,16 @@ private:
     size_t dead = 0;
   };
 
+  // One object: its header, and where its data blocks are.
+  //
+  // The block list is loaded only when the object is about to change, since readers use the leaf
+  // cache below, and a file that is only read should not cost 40 bytes per block of memory. Holes
+  // cost nothing; see services/storage.md#block-lists-in-memory.
   struct Object {
     // Its number, which is its key in objects_.
     Inode number = 0;
     desktopfs::ObjectHeader header;
-    std::vector<desktopfs::Pointer> blocks;
+    desktopfs::Pointers blocks;
     bool loaded = false;
 
     // A directory's records, once read; dropped by anything that replaces its blocks otherwise.
@@ -341,6 +343,10 @@ private:
     // takes the block against, so a full volume refuses the write rather than its writeback.
     std::unordered_set<uint64_t> reserved;
 
+    // How many indices of `changed` the commit publishing it took, which treeNeeds counts as still
+    // changed until it finishes: if it fails, they are changed again.
+    uint64_t lent = 0;
+
     // Calls under way that use its block list after an await: place, wrote, truncate and fetch.
     // A conversion lets go of a block list it loaded only while none is (unloadConverted()).
     uint32_t busy = 0;
@@ -395,10 +401,10 @@ private:
 
   // Reads every node of a tree over `count` data blocks, and the data pointers below them.
   base::Async<bool> readTree(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t count,
-                             Tree &tree, std::vector<desktopfs::Pointer> &data);
+                             Tree &tree, desktopfs::Pointers &data);
 
   // The contents of data blocks, in order, with holes read as zeroes.
-  base::Async<bool> readData(Reader &reader, const std::vector<desktopfs::Pointer> &data,
+  base::Async<bool> readData(Reader &reader, const desktopfs::Pointers &data,
                              std::vector<uint8_t> &into);
 
   // Plans the change that makes `tree` cover `count` data blocks with the blocks at `changed`
@@ -424,8 +430,7 @@ private:
 
   // An object's block at `index`, a hole past its block list.
   static desktopfs::Pointer blockOf(const Object &object, uint64_t index) {
-    return (index < object.blocks.size()) ? object.blocks[static_cast<size_t>(index)]
-                                          : desktopfs::Pointer{};
+    return object.blocks[index];
   }
 
   // An object's header from the table on the volume.
@@ -608,11 +613,27 @@ private:
   uint64_t reserved_ = 0;
   uint64_t available() const { return (free_ > reserved_) ? free_ - reserved_ : 0; }
 
-  // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
-  // rewrites only the paths to what changed, but a bound has to allow for everything having
-  // changed: a whole tree for each changed object, the whole object table and free map with their
-  // trees, and with a snapshot held, the end of the dead list. Kept back by takeData.
+  // The blocks a commit could allocate if it ran now and `changing` had one more block: the nodes
+  // above what changed in each changed object (treeNeeds), the whole object table and free map with
+  // their trees, and with a snapshot held, the end of the dead list. Kept back by takeData.
   uint64_t commitNeeds(const Object *changing, bool freeing) const;
+
+  // The nodes a commit may write for one object, `changing` if it is to have one more block: a
+  // path for each index changed, placed or set aside, and for its end moving and its tree getting
+  // deeper, but no more than its whole tree. A sparse file costs what changed in it rather than
+  // what its length would.
+  static uint64_t treeNeeds(const Object &object, bool changing);
+
+  // Changes to objects' block lists that treeNeeds counts, an index each: no fewer than what all of
+  // them hold between them, and what an object a commit is publishing held as it started. Counted
+  // as they are made (markChanged()), and afresh after each commit.
+  uint64_t marks_ = 0;
+
+  // Marks an index of an object's blocks changed, for the next commit to publish.
+  void markChanged(Object &object, uint64_t index) {
+    object.changed.insert(index);
+    ++marks_;
+  }
 
   // The part of commitNeeds that does not depend on which objects changed.
   uint64_t commitBase(bool freeing) const;
@@ -926,7 +947,7 @@ private:
 
   // Frees an object's old blocks and forgets them, the second half of every change: copy-on-write
   // frees what it replaced only once the replacement is written.
-  void release(const std::vector<desktopfs::Pointer> &blocks);
+  void release(const desktopfs::Pointers &blocks);
 
   // Lets go of what an object holds for its indices from `from` up to `to` that no block of it
   // names yet: the blocks placed for them, which nothing has written, and the blocks set aside for

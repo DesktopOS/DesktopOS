@@ -74,6 +74,7 @@ struct Options {
   int64_t only = -1;
   bool send = false;
   bool grow = false;
+  bool sparse = false;
   std::string keep;
   bool verbose = false;
 };
@@ -159,14 +160,17 @@ struct Mounted {
            !format.locked() && finish(executor, format.verify(reader));
   }
 
-  bool read(Inode file, uint64_t size, Bytes &into) {
+  bool read(Inode file, uint64_t size, Bytes &into) { return readAt(file, 0, size, into); }
+
+  // `size` bytes of a file from `from`, a multiple of a block.
+  bool readAt(Inode file, uint64_t from, uint64_t size, Bytes &into) {
     into.assign(size, 0);
     for (uint64_t offset = 0; offset < size;) {
       auto buffer = finish(executor, reader.claim());
       auto length = std::min<uint64_t>(buffer.size(), size - offset);
       std::vector<Reader::Segment> segments;
       for (uint64_t done = 0; done < length;) {
-        auto where = finish(executor, format.extent(reader, file, offset + done));
+        auto where = finish(executor, format.extent(reader, file, from + offset + done));
         if (!where.length) {
           break;
         }
@@ -181,9 +185,9 @@ struct Mounted {
         }
         done += uint64_t{blocks} * kBlock;
       }
-      if (!segments.empty() &&
-          (!finish(executor, reader.readSegments(segments, buffer)) ||
-           !finish(executor, format.checkRead(reader, file, offset, segments, buffer.data())))) {
+      if (!segments.empty() && (!finish(executor, reader.readSegments(segments, buffer)) ||
+                                !finish(executor, format.checkRead(reader, file, from + offset,
+                                                                   segments, buffer.data())))) {
         return false;
       }
       memcpy(into.data() + offset, buffer.data(), length);
@@ -1929,6 +1933,263 @@ bool runSending(const Options &options, uint64_t seed) {
   return true;
 }
 
+// A file's contents as runSparse expects them: its length, and each block that is not zeros.
+struct SparseFile {
+  uint64_t size = 0;
+  std::map<uint64_t, Bytes> blocks;
+
+  bool operator==(const SparseFile &) const = default;
+};
+using SparseState = std::map<std::string, SparseFile>;
+
+// Files far longer than the volume, as a virtual machine's disk image is: written in places far
+// apart, punched, shortened past what was written and lengthened again, cloned, and let go of, in
+// phases each ended by a commit. Every stop of a phase must read as the phase before it or as the
+// one it ends. Read only at the blocks written, their neighbors and a few holes, since reading the
+// files whole would take two terabytes.
+bool runSparse(const Options &options, uint64_t seed) {
+  constexpr uint64_t kLength = uint64_t{1} << 40;
+  constexpr uint64_t kBlocks = kLength / kBlock;
+  std::mt19937_64 random(seed ^ 0x5ba25e);
+  uint64_t clock = 1800000000;
+  TheLog.lines.clear();
+  auto fail = [&](const std::string &why) {
+    fprintf(stderr, "Sparse %llu: %s\n", static_cast<unsigned long long>(seed), why.c_str());
+    for (const auto &line : TheLog.lines) {
+      fprintf(stderr, "  %s\n", line.c_str());
+    }
+    return false;
+  };
+  auto bytes = [&]() {
+    Bytes made(kBlock);
+    for (auto &byte : made) {
+      byte = static_cast<uint8_t>(random() | 1);
+    }
+    return made;
+  };
+
+  // Where each state is read: every block any state holds, the blocks either side, the last block
+  // and a few far from anything.
+  std::set<uint64_t> samples{0, kBlocks - 1};
+  for (int far = 0; far < 8; ++far) {
+    samples.insert(std::uniform_int_distribution<uint64_t>(0, kBlocks - 1)(random));
+  }
+  auto sample = [&](const SparseState &state) {
+    for (const auto &[name, file] : state) {
+      for (const auto &[index, block] : file.blocks) {
+        samples.insert(index);
+        samples.insert(index + 1);
+        if (index) {
+          samples.insert(index - 1);
+        }
+      }
+    }
+  };
+
+  // Whether a mounted volume reads as a state at every sample.
+  auto reads = [&](Mounted &mounted, const SparseState &state, std::string &why) {
+    std::vector<Entry> listed;
+    if (!finish(mounted.executor,
+                mounted.format.list(mounted.reader, mounted.format.root(), listed))) {
+      why = "listing the root failed";
+      return false;
+    }
+    for (const auto &[name, file] : state) {
+      auto entry = std::find_if(listed.begin(), listed.end(),
+                                [&](const Entry &listed) { return listed.name == name; });
+      if (entry == listed.end()) {
+        why = name + " is missing";
+        return false;
+      }
+      if (entry->size != file.size) {
+        why = name + " is " + std::to_string(entry->size) + " bytes long";
+        return false;
+      }
+      Bytes zeros(kBlock, 0);
+      for (auto index : samples) {
+        if (index * kBlock >= file.size) {
+          break;
+        }
+        Bytes read;
+        if (!mounted.readAt(entry->inode, index * kBlock, kBlock, read)) {
+          why = "reading block " + std::to_string(index) + " of " + name + " failed";
+          return false;
+        }
+        auto known = file.blocks.find(index);
+        if (read != ((known != file.blocks.end()) ? known->second : zeros)) {
+          why = "block " + std::to_string(index) + " of " + name + " reads otherwise";
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  MemoryDevice device(kBlock, emptyVolume());
+  Mounted mounted(device);
+  if (!mounted.mount()) {
+    return fail("the empty volume did not mount");
+  }
+  auto &format = mounted.format;
+  auto &reader = mounted.reader;
+  auto &executor = mounted.executor;
+  auto root = format.root();
+  std::map<std::string, Entry> files;
+  auto place = [&](const std::string &name) { return Place{root, name, files.at(name).inode}; };
+
+  SparseState state;
+  size_t stops = 0;
+
+  // Runs a phase from the state it starts at to the one it ends at, and checks every stop of it.
+  auto phase = [&](const std::string &name, const std::function<bool()> &change) {
+    auto before = state;
+    auto image = device.contents();
+    device.events().clear();
+    device.record(true);
+    auto ok = change() && finish(executor, format.commit(reader));
+    device.record(false);
+    if (!ok) {
+      return fail(name + " failed");
+    }
+    sample(before);
+    sample(state);
+
+    std::string why;
+    if (!reads(mounted, state, why)) {
+      return fail("after " + name + ", " + why);
+    }
+
+    const auto &events = device.events();
+    auto all = stopsOf(events, options, seed);
+    for (size_t index = 0; index < all.size(); ++index) {
+      MemoryDevice copy(kBlock, stopped(image, events, all[index]));
+      Mounted again(copy);
+      std::string first;
+      std::string second;
+      if (!again.mount()) {
+        return fail(name + ", " + all[index].describe() + ": the volume did not mount");
+      }
+      if (!reads(again, state, first) && !reads(again, before, second)) {
+        return fail(name + ", " + all[index].describe() + ": " + first + "; or " + second);
+      }
+    }
+    stops += all.size();
+    return true;
+  };
+
+  // Two files a terabyte long on a volume of a few megabytes, which hold nothing yet.
+  for (const auto *name : {"Disk", "Copy"}) {
+    Entry entry;
+    if (!finish(executor, format.create(reader, root, name, false, 0644, ++clock, entry)) ||
+        !finish(executor,
+                format.truncate(reader, Place{root, name, entry.inode}, kLength, ++clock, entry))) {
+      return fail(std::string("making ") + name + " failed");
+    }
+    files[name] = entry;
+    state[name].size = kLength;
+  }
+  if (!finish(executor, format.commit(reader))) {
+    return fail("the first commit failed");
+  }
+
+  // Blocks far apart and side by side, the first and the last, a node's worth apart and two.
+  auto write = [&](const std::string &name, uint64_t index) {
+    auto block = bytes();
+    if (!writeDirect(mounted, place(name), index * kBlock, block, ++clock)) {
+      return false;
+    }
+    state[name].blocks[index] = std::move(block);
+    return true;
+  };
+  if (!phase("writing", [&] {
+        std::vector<uint64_t> at{0, 1, kBlocks - 1, 128, 128 * 128, 128 * 128 + 1};
+        for (int far = 0; far < 10; ++far) {
+          auto index = std::uniform_int_distribution<uint64_t>(0, kBlocks - 2)(random);
+          at.push_back(index);
+          at.push_back(index + 1);
+        }
+        return std::all_of(at.begin(), at.end(),
+                           [&](uint64_t index) { return write("Disk", index); });
+      })) {
+    return false;
+  }
+
+  // Punched: one block, and a range over holes and data. Then shortened to part way into a block
+  // written, which keeps that block's start, and lengthened again before the commit, so what was
+  // past the shorter end reads as zeros. Then one block written past where it was cut.
+  if (!phase("punching and shortening", [&] {
+        auto &disk = state["Disk"];
+        auto punch = [&](uint64_t first, uint64_t count) {
+          Entry entry;
+          if (!finish(executor, format.punch(reader, place("Disk"), first * kBlock, count * kBlock,
+                                             ++clock, entry))) {
+            return false;
+          }
+          disk.blocks.erase(disk.blocks.lower_bound(first), disk.blocks.lower_bound(first + count));
+          return true;
+        };
+        if (!punch(1, 1) || !punch(100, 128 * 128)) {
+          return false;
+        }
+
+        auto cut = std::next(disk.blocks.begin(), static_cast<long>(disk.blocks.size() / 2))->first;
+        auto length = cut * kBlock + 100;
+        Entry entry;
+        if (!finish(executor, format.truncate(reader, place("Disk"), length, ++clock, entry)) ||
+            !finish(executor, format.truncate(reader, place("Disk"), kLength, ++clock, entry))) {
+          return false;
+        }
+        disk.blocks.erase(disk.blocks.upper_bound(cut), disk.blocks.end());
+        std::fill(disk.blocks[cut].begin() + 100, disk.blocks[cut].end(), 0);
+        return write("Disk", std::min(cut + 1000, kBlocks - 1));
+      })) {
+    return false;
+  }
+
+  if (!phase("cloning", [&] {
+        Entry entry;
+        if (!finish(executor, format.clone(reader, place("Disk"), place("Copy"), ++clock, entry))) {
+          return false;
+        }
+        state["Copy"] = state["Disk"];
+        return true;
+      })) {
+    return false;
+  }
+
+  // Every block of one given up by a punch of the whole length, and the other shortened to nothing,
+  // after which a repair finds nothing held that nothing names.
+  if (!phase("letting go", [&] {
+        Entry entry;
+        if (!finish(executor, format.punch(reader, place("Disk"), 0, kLength, ++clock, entry)) ||
+            !finish(executor, format.truncate(reader, place("Copy"), 0, ++clock, entry))) {
+          return false;
+        }
+        state["Disk"].blocks.clear();
+        state["Copy"] = {};
+        return true;
+      })) {
+    return false;
+  }
+
+  MemoryDevice copy(kBlock, device.contents());
+  Mounted repaired(copy);
+  ScrubReport report;
+  if (!finish(repaired.executor, repaired.reader.describe()) ||
+      !finish(repaired.executor, repaired.format.repair(repaired.reader, false, report))) {
+    return fail("repairing the volume failed");
+  }
+  if (report.fellBack || report.freed || report.claimed || report.numbers || report.reattached ||
+      report.holes || report.damaged) {
+    return fail("repair found work: freed " + std::to_string(report.freed) + ", claimed " +
+                std::to_string(report.claimed) + ", holes " + std::to_string(report.holes) +
+                ", damaged " + std::to_string(report.damaged));
+  }
+
+  printf("Sparse %llu: %zu stop(s) checked.\n", static_cast<unsigned long long>(seed), stops);
+  return true;
+}
+
 bool parse(int argc, char **argv, Options &options) {
   for (int at = 1; at < argc; ++at) {
     std::string argument = argv[at];
@@ -1974,6 +2235,8 @@ bool parse(int argc, char **argv, Options &options) {
       options.send = true;
     } else if (argument == "--grow") {
       options.grow = true;
+    } else if (argument == "--sparse") {
+      options.sparse = true;
     } else {
       return false;
     }
@@ -1987,7 +2250,7 @@ int main(int argc, char **argv) {
   if (!parse(argc, argv, options)) {
     fprintf(stderr, "usage: desktopfs-crashpoints [--seed N | --random] [--workloads N] "
                     "[--operations N] [--subsets N] [--only STOP] [--keep DIRECTORY] [--verbose] "
-                    "[--send | --grow]\n");
+                    "[--send | --grow | --sparse]\n");
     return 2;
   }
   base::setHostLogSink(Log::sink, &TheLog);
@@ -1995,9 +2258,10 @@ int main(int argc, char **argv) {
   auto passed = true;
   for (uint64_t workload = 0; workload < options.workloads; ++workload) {
     auto seed = options.seed + workload;
-    passed = (options.send   ? runSending(options, seed)
-              : options.grow ? runGrowing(options, seed)
-                             : runWorkload(options, seed)) &&
+    passed = (options.send     ? runSending(options, seed)
+              : options.grow   ? runGrowing(options, seed)
+              : options.sparse ? runSparse(options, seed)
+                               : runWorkload(options, seed)) &&
              passed;
   }
   return passed ? 0 : 1;

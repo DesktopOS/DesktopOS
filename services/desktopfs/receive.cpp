@@ -220,9 +220,8 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
         } else {
           auto index = arrived[at].index;
           auto before = (at && (arrived[at - 1].index + 1 == index)) ? blockAt(places.back())
-                        : (index && (index - 1 < object->blocks.size()))
-                            ? object->blocks[static_cast<size_t>(index - 1)].block
-                            : uint64_t{0};
+                        : index ? object->blocks[index - 1].block
+                                : uint64_t{0};
           place = takeData(object, false, before ? before + 1 : 0, arrived.size() - at);
         }
         if (!place) {
@@ -304,14 +303,15 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
       co_return SystemCallError::kUnexpected;
     }
     for (size_t at = 0; at < arrived.size(); ++at) {
-      auto index = static_cast<size_t>(arrived[at].index);
+      auto index = arrived[at].index;
       auto mirrored = (places[at] & kPlaceMirrored) != 0;
       give(object->blocks[index]);
-      object->blocks[index] = {
-          blockAt(places[at]), arrived[at].check, 0,
-          static_cast<uint16_t>(arrived[at].flags | (mirrored ? desktopfs::kPointerMirrored : 0)),
-          key};
-      object->changed.insert(index);
+      object->blocks.set(
+          index,
+          {blockAt(places[at]), arrived[at].check, 0,
+           static_cast<uint16_t>(arrived[at].flags | (mirrored ? desktopfs::kPointerMirrored : 0)),
+           key});
+      markChanged(*object, index);
     }
     object->rewritten = true;
     changed(*object);
@@ -340,7 +340,7 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
           !object.changed.empty()) {
         return false;
       }
-      std::vector<desktopfs::Pointer>().swap(object.blocks);
+      object.blocks.clear();
       object.tree = {};
       object.listing.reset();
       object.loaded = false;
@@ -380,7 +380,7 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
       auto made = std::make_unique<Object>();
       made->header = arriving.header;
       made->loaded = true;
-      made->blocks.assign(static_cast<size_t>(count), desktopfs::Pointer{});
+      made->blocks.resize(count);
       made->rewritten = true;
       object = made.get();
       install(at, std::move(made));
@@ -392,14 +392,13 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
         co_return SystemCallError::kBadFormat;
       }
       auto keeping = (arriving.how == desktopfs::kStreamChanged) ? count : uint64_t{0};
-      for (auto index = keeping; index < object->blocks.size(); ++index) {
-        if (object->blocks[static_cast<size_t>(index)].block) {
-          give(object->blocks[static_cast<size_t>(index)]);
-          object->blocks[static_cast<size_t>(index)] = {};
-        }
-        object->changed.insert(index);
-      }
-      object->blocks.resize(static_cast<size_t>(count));
+      object->blocks.each(keeping, UINT64_MAX,
+                          [&](uint64_t index, const desktopfs::Pointer &pointer) {
+                            give(pointer);
+                            markChanged(*object, index);
+                          });
+      object->blocks.resize(keeping);
+      object->blocks.resize(count);
       object->grafted |= arriving.how == desktopfs::kStreamContents;
       object->rewritten |= (arriving.how == desktopfs::kStreamContents) ||
                            (arriving.header.size != object->header.size);
@@ -475,14 +474,16 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
         status = (status != SystemCallError::kSuccess) ? status : SystemCallError::kBadFormat;
         break;
       }
-      for (auto index = holes.first; index < holes.first + holes.count; ++index) {
-        auto &pointer = object->blocks[static_cast<size_t>(index)];
-        if (pointer.block) {
-          give(pointer);
-          pointer = {};
-          object->changed.insert(index);
-          object->rewritten = true;
-        }
+      std::vector<uint64_t> punched;
+      object->blocks.each(holes.first, holes.first + holes.count,
+                          [&](uint64_t index, const desktopfs::Pointer &pointer) {
+                            give(pointer);
+                            punched.push_back(index);
+                          });
+      for (auto index : punched) {
+        object->blocks.set(index, {});
+        markChanged(*object, index);
+        object->rewritten = true;
       }
       changed(*object);
     } else if (kind == desktopfs::kStreamRemove) {

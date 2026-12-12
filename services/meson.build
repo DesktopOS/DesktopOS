@@ -910,6 +910,15 @@ cipher_test = executable(
 )
 test('desktopfs cipher', cipher_test)
 
+# desktopfs's sparse pointer lists against plain vectors, at the edges of their runs.
+pointers_test = executable(
+  'pointers-test',
+  files('desktopfs/pointers_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('desktopfs pointers', pointers_test)
+
 # desktopfs's crash points: random workloads driven through DesktopFormat as the library drives it,
 # over a device in memory that records every write and flush, and every volume a stop could leave
 # mounted, read and repaired. See fuzzing.md#desktopfs-crash-points. The format's sources build as
@@ -954,6 +963,12 @@ test(
   'desktopfs growing',
   desktopfs_crashpoints,
   args: ['--grow', '--workloads', '16'],
+  timeout: 300,
+)
+test(
+  'desktopfs sparse files',
+  desktopfs_crashpoints,
+  args: ['--sparse', '--workloads', '16'],
   timeout: 300,
 )
 

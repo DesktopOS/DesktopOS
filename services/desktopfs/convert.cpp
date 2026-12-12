@@ -158,11 +158,11 @@ base::Async<bool> DesktopFormat::convertPass(Reader &reader) {
       // lost with that generation's key, so it is gone over again, whatever left it so.
       if (ok && !more) {
         for (const auto &[number, object] : objects_) {
-          if (object->loaded && object->named && !object->orphaned &&
-              std::any_of(object->blocks.begin(), object->blocks.end(),
-                          [this](const desktopfs::Pointer &pointer) {
-                            return pointer.block && (pointer.key != key_);
-                          })) {
+          auto left = false;
+          object->blocks.each([&](uint64_t, const desktopfs::Pointer &pointer) {
+            left = left || (pointer.key != key_);
+          });
+          if (object->loaded && object->named && !object->orphaned && left) {
             desktop::base::logError("Object %llu of %s still has blocks under the key it is "
                                     "leaving, and is converted again.",
                                     static_cast<unsigned long long>(number),
@@ -235,10 +235,10 @@ base::Async<bool> DesktopFormat::convertPiece(Reader &reader, bool &ok) {
     // Its data blocks under another generation, from where the last piece stopped, as many as this
     // one has left.
     std::vector<uint64_t> indices;
-    auto index = convertIndex_;
-    for (; (index < object->blocks.size()) && (indices.size() < budget); ++index) {
-      const auto &pointer = object->blocks[static_cast<size_t>(index)];
-      if (pointer.block && (pointer.key != key_)) {
+    const auto &blocks = object->blocks;
+    auto index = blocks.next(convertIndex_);
+    for (; (index < blocks.size()) && (indices.size() < budget); index = blocks.next(index + 1)) {
+      if (blocks[index].key != key_) {
         indices.push_back(index);
       }
     }
@@ -391,8 +391,7 @@ base::Async<bool> DesktopFormat::convertBlocks(Reader &reader, Object &object,
     for (size_t at = 0; at < count; ++at) {
       auto index = indices[first + at];
       const auto &was = from[first + at];
-      if ((index >= object.blocks.size()) ||
-          !same(object.blocks[static_cast<size_t>(index)], was)) {
+      if ((index >= object.blocks.size()) || !same(object.blocks[index], was)) {
         untake(places[at]);
         continue;
       }
@@ -401,8 +400,8 @@ base::Async<bool> DesktopFormat::convertBlocks(Reader &reader, Object &object,
       auto flags =
           static_cast<uint16_t>((was.flags & ~desktopfs::kPointerMirrored) |
                                 ((places[at] & kPlaceMirrored) ? desktopfs::kPointerMirrored : 0));
-      object.blocks[static_cast<size_t>(index)] = {blockAt(places[at]), was.check, 0, flags, key};
-      object.changed.insert(index);
+      object.blocks.set(index, {blockAt(places[at]), was.check, 0, flags, key});
+      markChanged(object, index);
       ++convertRewritten_;
     }
     changed(object);
@@ -418,14 +417,13 @@ void DesktopFormat::markStaleNodes(Object &object) {
   auto count = object.header.blocks();
   auto any = false;
   for (size_t level = 0; level < object.tree.levels.size(); ++level) {
-    const auto &nodes = object.tree.levels[level];
-    for (size_t at = 0; at < nodes.size(); ++at) {
-      auto first = uint64_t{at} << (desktopfs::kFanoutShift * (level + 1));
-      if (nodes[at].block && (nodes[at].key != key_) && (first < count)) {
-        object.changed.insert(first);
+    object.tree.levels[level].each([&](uint64_t at, const desktopfs::Pointer &node) {
+      auto first = at << (desktopfs::kFanoutShift * (level + 1));
+      if ((node.key != key_) && (first < count)) {
+        markChanged(object, first);
         any = true;
       }
-    }
+    });
   }
   if (any) {
     changed(object);
@@ -449,7 +447,7 @@ void DesktopFormat::unloadConverted() {
       return false;
     }
 
-    std::vector<desktopfs::Pointer>().swap(object.blocks);
+    object.blocks.clear();
     object.tree = {};
     object.loaded = false;
     return true;

@@ -127,13 +127,14 @@ private:
   uint64_t bound() const { return from_ ? from_->generation : uint64_t{0}; }
 
   // An object table's block, read from its pointer, or zeros for a hole or one past its end.
-  base::Async<bool> tableBlock(const std::vector<desktopfs::Pointer> &table, uint64_t index,
+  base::Async<bool> tableBlock(const desktopfs::Pointers &table, uint64_t index,
                                std::vector<uint8_t> &into) {
     into.assign(desktopfs::kBlockSize, 0);
-    if ((index >= table.size()) || !table[static_cast<size_t>(index)].block) {
+    auto pointer = table[index];
+    if (!pointer.block) {
       co_return true;
     }
-    co_return co_await format_.readBlock(reader_, table[static_cast<size_t>(index)], into.data());
+    co_return co_await format_.readBlock(reader_, pointer, into.data());
   }
 
   // The header at a slot of a table block read by tableBlock(), if the table that many objects long
@@ -344,8 +345,8 @@ private:
   std::optional<desktopfs::Snapshot> from_;
 
   // The tables' data blocks.
-  std::vector<desktopfs::Pointer> toTable_;
-  std::vector<desktopfs::Pointer> fromTable_;
+  desktopfs::Pointers toTable_;
+  desktopfs::Pointers fromTable_;
 
   // Where the stream has got to: the table block gone over, with the two snapshots' contents of it,
   // and the slot of the next object.

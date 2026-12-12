@@ -600,48 +600,44 @@ base::Async<bool> DesktopFormat::openCheckpoint(Reader &reader) {
 }
 
 base::Async<bool> DesktopFormat::readTree(Reader &reader, const desktopfs::ObjectHeader &header,
-                                          uint64_t count, Tree &tree,
-                                          std::vector<desktopfs::Pointer> &data) {
+                                          uint64_t count, Tree &tree, desktopfs::Pointers &data) {
   tree.count = count;
   tree.levels.assign(header.levels, {});
   data.clear();
 
   if (!header.levels) {
     if (count) {
-      data.push_back(header.root);
+      data.set(0, header.root);
     }
     co_return true;
   }
 
   // A level at a time from the root, each node read once. A hole above the data stands for holes
-  // all the way down, so it is expanded rather than read.
-  tree.levels.back().push_back(header.root);
+  // all the way down, which are not read and cost nothing to hold.
+  tree.levels.back().set(0, header.root);
   uint8_t node[desktopfs::kBlockSize];
   for (auto level = header.levels; level; --level) {
     auto wanted = (level > 1) ? nodesAt(count, level - 1) : count;
-    std::vector<desktopfs::Pointer> below;
-    below.reserve(static_cast<size_t>(wanted));
+    desktopfs::Pointers below;
+    below.resize(wanted);
 
-    for (const auto &pointer : tree.levels[level - 1]) {
-      if (below.size() >= wanted) {
+    const auto &above = tree.levels[level - 1];
+    for (auto index = above.next(0); index < above.size(); index = above.next(index + 1)) {
+      if ((index << desktopfs::kFanoutShift) >= wanted) {
         break;
       }
 
-      if (!pointer.block) {
-        below.resize(below.size() + desktopfs::kFanout);
-        continue;
-      }
-
-      if (!co_await readBlock(reader, pointer, node)) {
+      if (!co_await readBlock(reader, above[index], node)) {
         co_return false;
       }
 
+      std::vector<desktopfs::Pointer> pointers(desktopfs::kFanout);
       for (uint32_t slot = 0; slot < desktopfs::kFanout; ++slot) {
-        below.push_back(desktopfs::readPointer(node, slot));
+        pointers[slot] = desktopfs::readPointer(node, slot);
       }
+      below.hold(index, std::move(pointers));
     }
 
-    below.resize(static_cast<size_t>(wanted));
     if (level > 1) {
       tree.levels[level - 2] = std::move(below);
     } else {
@@ -652,13 +648,12 @@ base::Async<bool> DesktopFormat::readTree(Reader &reader, const desktopfs::Objec
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::readData(Reader &reader,
-                                          const std::vector<desktopfs::Pointer> &data,
+base::Async<bool> DesktopFormat::readData(Reader &reader, const desktopfs::Pointers &data,
                                           std::vector<uint8_t> &into) {
-  into.assign(data.size() * desktopfs::kBlockSize, 0);
-  for (size_t index = 0; index < data.size(); ++index) {
-    if (data[index].block &&
-        !co_await readBlock(reader, data[index], into.data() + index * desktopfs::kBlockSize)) {
+  into.assign(static_cast<size_t>(data.size()) * desktopfs::kBlockSize, 0);
+  for (auto index = data.next(0); index < data.size(); index = data.next(index + 1)) {
+    if (!co_await readBlock(reader, data[index],
+                            into.data() + static_cast<size_t>(index) * desktopfs::kBlockSize)) {
       co_return false;
     }
   }
@@ -675,10 +670,10 @@ DesktopFormat::Edit DesktopFormat::plan(const Tree &tree, uint64_t count,
   auto had = static_cast<uint32_t>(tree.levels.size());
 
   auto old = [&tree, had](uint32_t level, uint64_t index) {
-    if (!level || (level > had) || (index >= tree.levels[level - 1].size())) {
+    if (!level || (level > had)) {
       return desktopfs::Pointer{};
     }
-    return tree.levels[level - 1][static_cast<size_t>(index)];
+    return tree.levels[level - 1][index];
   };
 
   if (!edit.levels) {
@@ -739,12 +734,9 @@ DesktopFormat::Edit DesktopFormat::plan(const Tree &tree, uint64_t count,
   // The nodes past each level's new end, and every level above a shallower tree's new root.
   for (uint32_t level = 1; level <= had; ++level) {
     auto keep = (level <= edit.levels) ? nodesAt(count, level) : 0;
-    const auto &nodes = tree.levels[level - 1];
-    for (auto index = keep; index < nodes.size(); ++index) {
-      if (nodes[static_cast<size_t>(index)].block) {
-        edit.dropped.push_back(nodes[static_cast<size_t>(index)]);
-      }
-    }
+    tree.levels[level - 1].each(
+        keep, UINT64_MAX,
+        [&edit](uint64_t, const desktopfs::Pointer &node) { edit.dropped.push_back(node); });
   }
 
   return edit;
@@ -840,12 +832,12 @@ base::Async<bool> DesktopFormat::writeEdit(Reader &reader, Edit &edit,
 void DesktopFormat::apply(Tree &tree, const Edit &edit) {
   tree.levels.resize(edit.levels);
   for (uint32_t level = 1; level <= edit.levels; ++level) {
-    tree.levels[level - 1].resize(static_cast<size_t>(nodesAt(edit.count, level)));
+    tree.levels[level - 1].resize(nodesAt(edit.count, level));
   }
 
   for (size_t at = 0; at < edit.nodes.size(); ++at) {
     const auto &node = edit.nodes[at];
-    tree.levels[node.level - 1][static_cast<size_t>(node.index)] = edit.written[at];
+    tree.levels[node.level - 1].set(node.index, edit.written[at]);
   }
 
   tree.count = edit.count;
@@ -853,9 +845,7 @@ void DesktopFormat::apply(Tree &tree, const Edit &edit) {
 
 void DesktopFormat::giveTree(const Tree &tree) {
   for (const auto &level : tree.levels) {
-    for (const auto &pointer : level) {
-      give(pointer);
-    }
+    level.each([this](uint64_t, const desktopfs::Pointer &pointer) { give(pointer); });
   }
 }
 
@@ -1003,7 +993,7 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
 
   // Built separately, as in leafFor, since another load of this object may be suspended reading.
   // The first to finish installs its list, and later ones leave it alone, since it may already
-  // have been changed. The tree comes with it, which costs one pointer per 128 blocks, so a commit
+  // have been changed. The tree comes with it, one pointer per 128 blocks held, so a commit
   // can rewrite the paths to what changed and a removal can free the tree without reading it.
   //
   // A tree a commit replaced while it was read, which a conversion that loaded and then let go of
@@ -1011,7 +1001,7 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
   for (;;) {
     auto header = object.header;
     Tree tree;
-    std::vector<desktopfs::Pointer> built;
+    desktopfs::Pointers built;
     if (!co_await readTree(reader, header, header.blocks(), tree, built)) {
       co_return false;
     }
@@ -1036,22 +1026,10 @@ base::Async<bool> DesktopFormat::readBytes(Reader &reader, Object &object,
     co_return false;
   }
 
-  // The pointers as they are now, since the list may be replaced while a read waits.
+  // The pointers as they are now, since the list may be replaced while a read waits. A hole reads
+  // as the zeroes readData leaves.
   auto pointers = object.blocks;
-
-  into.assign(pointers.size() * desktopfs::kBlockSize, 0);
-  for (size_t index = 0; index < pointers.size(); ++index) {
-    // A hole reads as the zeroes already in the buffer.
-    if (!pointers[index].block) {
-      continue;
-    }
-
-    if (!co_await readBlock(reader, pointers[index], into.data() + index * desktopfs::kBlockSize)) {
-      co_return false;
-    }
-  }
-
-  co_return true;
+  co_return co_await readData(reader, pointers, into);
 }
 
 uint64_t DesktopFormat::nodesFor(uint64_t blocks, uint32_t &levels) {
@@ -1302,13 +1280,23 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
   return needs * copies() + 1;
 }
 
+uint64_t DesktopFormat::treeNeeds(const Object &object, bool changing) {
+  // A planned edit rewrites the node above each index changed and every node above that, so a path
+  // each, one more where the end moved, and where the tree got deeper the new nodes over the old
+  // root, no more than another path.
+  uint32_t levels = 0;
+  auto span = std::max<uint64_t>(object.blocks.size(), object.header.blocks()) + changing;
+  auto whole = nodesFor(span, levels);
+  auto paths = object.changed.size() + object.lent + object.placed.size() + object.reserved.size() +
+               changing + 2;
+  return std::min<uint64_t>(whole, paths * levels);
+}
+
 uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const {
   auto needs = commitBase(freeing);
-  uint32_t levels = 0;
   auto counted = false;
   auto count = [&](const Object &object) {
-    auto blocks = std::max<uint64_t>(object.blocks.size(), object.header.blocks());
-    needs += nodesFor(blocks + (&object == changing), levels) * copies();
+    needs += treeNeeds(object, &object == changing) * copies();
     counted |= (&object == changing);
   };
 
@@ -1356,13 +1344,10 @@ uint64_t DesktopFormat::deadSpace() const {
 
 bool DesktopFormat::roomFor(const Object *changing, bool freeing) const {
   // Counting every changed object's tree is linear in the objects changed, so it is skipped while
-  // the volume is far from full. A tree needs at most one node per 127 blocks it covers plus one
-  // per level, and five levels cover 128 TB. The changed objects, all of them in active_, cover no
-  // more than the volume between them, unless one is a sparse file far longer than what it stores,
-  // which this bound does not account for.
-  auto bound = commitBase(freeing) + (superblock_.blockCount / (desktopfs::kFanout - 1) +
-                                      desktopfs::kMaximumLevels * (active_.size() + 1)) *
-                                         copies();
+  // the volume is far from full. treeNeeds gives each a path of at most five levels for each mark
+  // and three more, and marks_ counts no fewer marks than they hold between them.
+  auto bound = commitBase(freeing) +
+               desktopfs::kMaximumLevels * (marks_ + 3 * (active_.size() + 1)) * copies();
   bound += (newest_ && !freeing) ? std::max(deadNeeds(bound), deadSpace()) : deadNeeds(bound);
   return (available() > bound) || (available() > commitNeeds(changing, freeing));
 }
@@ -1521,10 +1506,8 @@ bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into, bool mi
   return true;
 }
 
-void DesktopFormat::release(const std::vector<desktopfs::Pointer> &blocks) {
-  for (const auto &pointer : blocks) {
-    give(pointer);
-  }
+void DesktopFormat::release(const desktopfs::Pointers &blocks) {
+  blocks.each([this](uint64_t, const desktopfs::Pointer &pointer) { give(pointer); });
 }
 
 void DesktopFormat::unplace(Object &object, uint64_t from, uint64_t to) {
@@ -1889,8 +1872,8 @@ base::Async<bool> DesktopFormat::changeRecords(Reader &reader, Inode directory,
   object->blocks.resize(edited.blocks.size());
   for (const auto &[index, pointer] : written) {
     give(object->blocks[index]);
-    object->blocks[index] = pointer;
-    object->changed.insert(index);
+    object->blocks.set(index, pointer);
+    markChanged(*object, index);
   }
   object->header.size = bytes;
   object->loaded = true;
@@ -1989,9 +1972,10 @@ void DesktopFormat::installContents(Object &object, std::vector<desktopfs::Point
                                     uint64_t size) {
   object.listing.reset();
   release(object.blocks);
-  object.blocks = std::move(written);
-  for (uint64_t index = 0; index < object.blocks.size(); ++index) {
-    object.changed.insert(index);
+  object.blocks.clear();
+  for (uint64_t index = 0; index < written.size(); ++index) {
+    object.blocks.set(index, written[static_cast<size_t>(index)]);
+    markChanged(object, index);
   }
 
   object.header.size = size;
@@ -2284,6 +2268,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
       co_return false;
     }
     object->reserved.insert(index);
+    ++marks_;
   }
 
   object->header.modified = modified * desktopfs::kNanoseconds;
@@ -2349,10 +2334,12 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
         } else if (object && reservation) {
           object->reserved.insert(at);
           ++reserved_;
+          ++marks_;
         }
         break;
       }
       object->placed[at] = {block, {}, 0, 0, key};
+      ++marks_;
       activate(*object);
     }
 
@@ -2409,12 +2396,9 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     object->placed.erase(placed);
     pointer.check = checkOf(bytes + done);
 
-    if (index >= object->blocks.size()) {
-      object->blocks.resize(static_cast<size_t>(index) + 1);
-    }
-    give(object->blocks[static_cast<size_t>(index)]);
-    object->blocks[static_cast<size_t>(index)] = pointer;
-    object->changed.insert(index);
+    give(object->blocks[index]);
+    object->blocks.set(index, pointer);
+    markChanged(*object, index);
   }
 
   object->rewritten = true;
@@ -2494,22 +2478,23 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
   }
 
   // Shrinking frees the blocks past the new end, and what was placed or set aside for them, since
-  // no writeback is under way: the library's write lock keeps them apart. Growing leaves holes,
-  // which read as zeroes and cost nothing until written.
-  for (auto index = wanted; index < object->blocks.size(); ++index) {
-    give(object->blocks[static_cast<size_t>(index)]);
-    object->changed.insert(index);
-  }
+  // no writeback is under way: the library's write lock keeps them apart. Each is marked changed,
+  // so the next commit publishes a hole there even if the file grows back first. Growing leaves
+  // holes, which read as zeroes and cost nothing until written.
+  object->blocks.each(wanted, UINT64_MAX, [&](uint64_t index, const desktopfs::Pointer &pointer) {
+    give(pointer);
+    markChanged(*object, index);
+  });
   if (size < object->header.size) {
     unplace(*object, wanted);
   }
-  object->blocks.resize(static_cast<size_t>(wanted));
+  object->blocks.resize(wanted);
 
   // The cleared block, written here, in place of the last.
   if (cleared.block) {
-    give(object->blocks.back());
-    object->blocks.back() = cleared;
-    object->changed.insert(wanted - 1);
+    give(object->blocks[wanted - 1]);
+    object->blocks.set(wanted - 1, cleared);
+    markChanged(*object, wanted - 1);
   }
 
   object->header.size = size;
@@ -2543,15 +2528,14 @@ base::Async<bool> DesktopFormat::punch(Reader &reader, const Place &file, uint64
   // back (services/storage.md#the-intent-log).
   auto first = offset / desktopfs::kBlockSize;
   auto last = (offset + length) / desktopfs::kBlockSize;
-  auto held = std::min<uint64_t>(last, object->blocks.size());
-  for (auto index = first; index < held; ++index) {
-    auto &pointer = object->blocks[static_cast<size_t>(index)];
-    if (!pointer.block) {
-      continue;
-    }
+  std::vector<uint64_t> punched;
+  object->blocks.each(first, last, [&](uint64_t index, const desktopfs::Pointer &pointer) {
     give(pointer);
-    pointer = {};
-    object->changed.insert(index);
+    punched.push_back(index);
+  });
+  for (auto index : punched) {
+    object->blocks.set(index, {});
+    markChanged(*object, index);
   }
   unplace(*object, first, last);
 
@@ -3484,9 +3468,9 @@ base::Async<bool> DesktopFormat::writeStructure(Reader &reader, const std::vecto
   into.header.size = bytes.size();
   into.header.levels = edit.levels;
   into.header.root = edit.root;
-  into.blocks.resize(static_cast<size_t>(count));
+  into.blocks.resize(count);
   for (const auto &[index, pointer] : edit.data) {
-    into.blocks[static_cast<size_t>(index)] = pointer;
+    into.blocks.set(index, pointer);
   }
   apply(into.tree, edit);
   co_return true;
@@ -3520,14 +3504,9 @@ void DesktopFormat::giveStructure(const Structure &structure) {
     eachBlock(pointer, [&](uint64_t block) { pendingFree_.push_back({block, pointer.birth}); });
   };
 
-  for (const auto &pointer : structure.blocks) {
-    free(pointer);
-  }
-
+  structure.blocks.each([&](uint64_t, const desktopfs::Pointer &pointer) { free(pointer); });
   for (const auto &level : structure.tree.levels) {
-    for (const auto &pointer : level) {
-      free(pointer);
-    }
+    level.each([&](uint64_t, const desktopfs::Pointer &pointer) { free(pointer); });
   }
 }
 
@@ -3791,13 +3770,12 @@ base::Async<SystemCallError> DesktopFormat::forgetSnapshot(Reader &reader,
 
   Structure table;
   if (!co_await writeStructure(reader, encodeSnapshots(kept), true, table)) {
-    for (const auto &pointer : merged.blocks) {
+    auto unwritten = [this](uint64_t, const desktopfs::Pointer &pointer) {
       untake(placeOf(pointer));
-    }
+    };
+    merged.blocks.each(unwritten);
     for (const auto &level : merged.tree.levels) {
-      for (const auto &pointer : level) {
-        untake(placeOf(pointer));
-      }
+      level.each(unwritten);
     }
     co_return SystemCallError::kNoMemory;
   }
@@ -4025,13 +4003,13 @@ base::Async<bool> DesktopFormat::revertLive(Reader &reader, const desktopfs::Sna
   // What the live volume uses that was born since: the table's nodes and blocks, and in each table
   // block born since, every object's tree from its root down to what was born no later.
   for (const auto &level : table_.tree.levels) {
-    for (const auto &pointer : level) {
-      drop(pointer);
-    }
+    level.each([&](uint64_t, const desktopfs::Pointer &pointer) { drop(pointer); });
   }
   uint8_t block[desktopfs::kBlockSize];
-  for (const auto &pointer : table_.blocks) {
-    if (!pointer.block || (pointer.birth <= after)) {
+  const auto &table = table_.blocks;
+  for (auto index = table.next(0); index < table.size(); index = table.next(index + 1)) {
+    auto pointer = table[index];
+    if (pointer.birth <= after) {
       continue;
     }
     drop(pointer);
@@ -4175,13 +4153,10 @@ base::Async<bool> DesktopFormat::publishShared(Reader &reader, Transaction &tran
   }
 
   // The table it replaces, which no snapshot holds, being one of the volume's own structures.
-  for (const auto &pointer : sharedList_.blocks) {
-    stop(transaction, pointer);
-  }
+  auto replaced = [&](uint64_t, const desktopfs::Pointer &pointer) { stop(transaction, pointer); };
+  sharedList_.blocks.each(replaced);
   for (const auto &level : sharedList_.tree.levels) {
-    for (const auto &pointer : level) {
-      stop(transaction, pointer);
-    }
+    level.each(replaced);
   }
 
   constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kSharedSize;
@@ -4242,7 +4217,7 @@ base::Async<bool> DesktopFormat::countShared(Reader &reader, const desktopfs::Ob
   // How many files name each data block, from every file's tree: a block named more than once is
   // shared, by one file for each count past the first.
   Tree tree;
-  std::vector<desktopfs::Pointer> blocks;
+  desktopfs::Pointers blocks;
   std::vector<uint8_t> slots;
   if (!co_await readTree(reader, table, table.blocks(), tree, blocks) ||
       !co_await readData(reader, blocks, slots)) {
@@ -4257,15 +4232,11 @@ base::Async<bool> DesktopFormat::countShared(Reader &reader, const desktopfs::Ob
       continue;
     }
     Tree nodes;
-    std::vector<desktopfs::Pointer> data;
+    desktopfs::Pointers data;
     if (!co_await readTree(reader, header, header.blocks(), nodes, data)) {
       co_return false;
     }
-    for (const auto &pointer : data) {
-      if (pointer.block) {
-        ++named[pointer.block];
-      }
-    }
+    data.each([&named](uint64_t, const desktopfs::Pointer &pointer) { ++named[pointer.block]; });
   }
 
   shared_.clear();
@@ -4315,10 +4286,10 @@ base::Async<bool> DesktopFormat::clone(Reader &reader, const Place &from, const 
     if (!file(a) || !file(b) || !a->loaded || !b->loaded) {
       continue;
     }
-    auto unborn =
-        std::any_of(a->blocks.begin(), a->blocks.end(), [](const desktopfs::Pointer &pointer) {
-          return pointer.block && !pointer.birth;
-        });
+    auto unborn = false;
+    a->blocks.each([&unborn](uint64_t, const desktopfs::Pointer &pointer) {
+      unborn = unborn || !pointer.birth;
+    });
     if (!unborn) {
       break;
     }
@@ -4329,19 +4300,18 @@ base::Async<bool> DesktopFormat::clone(Reader &reader, const Place &from, const 
 
   // The nodes are the clone's own, written by the next commit as for a file every block of which
   // changed; the data blocks are the source's, each named once more. What the clone held goes,
-  // as truncation lets it go.
+  // as truncation lets it go. Holes in both stay holes, and the next commit has nothing to write
+  // for them.
   unplace(*b, 0);
-  auto count = std::max<uint64_t>(b->blocks.size(), a->blocks.size());
-  release(b->blocks);
+  b->blocks.each([&](uint64_t index, const desktopfs::Pointer &pointer) {
+    give(pointer);
+    markChanged(*b, index);
+  });
   b->blocks = a->blocks;
-  for (const auto &pointer : b->blocks) {
-    if (pointer.block) {
-      share(pointer.block, 1);
-    }
-  }
-  for (uint64_t index = 0; index < count; ++index) {
-    b->changed.insert(index);
-  }
+  b->blocks.each([&](uint64_t index, const desktopfs::Pointer &pointer) {
+    share(pointer.block, 1);
+    markChanged(*b, index);
+  });
   b->header.size = a->header.size;
   b->header.flags = a->header.flags;
   b->header.modified = modified * desktopfs::kNanoseconds;
@@ -4947,11 +4917,11 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
   object->header.flags = record.flags;
   object->header.setMode(record.mode);
   auto count = object->header.blocks();
-  for (auto index = count; index < object->blocks.size(); ++index) {
-    give(object->blocks[static_cast<size_t>(index)]);
-    object->changed.insert(index);
-  }
-  object->blocks.resize(static_cast<size_t>(count));
+  object->blocks.each(count, UINT64_MAX, [&](uint64_t index, const desktopfs::Pointer &pointer) {
+    give(pointer);
+    markChanged(*object, index);
+  });
+  object->blocks.resize(count);
 
   for (const auto &entry : record.entries) {
     // A block born no later than the checkpoint is its own, where it already is.
@@ -4968,12 +4938,12 @@ base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::Lo
       named.insert(at);
     }
 
-    auto &slot = object->blocks[static_cast<size_t>(entry.index)];
+    auto slot = object->blocks[entry.index];
     if (slot.block != at) {
       give(slot);
     }
-    slot = entry.pointer;
-    object->changed.insert(entry.index);
+    object->blocks.set(entry.index, entry.pointer);
+    markChanged(*object, entry.index);
   }
 
   // Durable already, in the log, until the commit that publishes it.
@@ -5222,11 +5192,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       // Trimmed to the length, so blocks past the end of a file are not kept in a tree nothing
       // would walk.
       auto count = object->header.blocks();
-      object->blocks.resize(static_cast<size_t>(count));
+      object->blocks.resize(count);
 
       publication.changed.assign(object->changed.begin(), object->changed.end());
       std::sort(publication.changed.begin(), publication.changed.end());
       object->changed.clear();
+      object->lent = publication.changed.size();
 
       // What this commit publishes for the first time is born in it. Stamped here, in memory, so
       // a block replaced while the commit writes is freed with the birth the checkpoint gives it,
@@ -5235,9 +5206,10 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
         if (index >= count) {
           continue;
         }
-        auto &pointer = object->blocks[static_cast<size_t>(index)];
+        auto pointer = object->blocks[index];
         if (pointer.block && !pointer.birth) {
           pointer.birth = generation;
+          object->blocks.set(index, pointer);
         }
       }
 
@@ -5297,13 +5269,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       }
     };
 
-    for (const auto &pointer : object->blocks) {
-      keep(pointer);
-    }
+    object->blocks.each([&](uint64_t, const desktopfs::Pointer &pointer) { keep(pointer); });
     for (const auto &level : object->tree.levels) {
-      for (const auto &pointer : level) {
-        keep(pointer);
-      }
+      level.each([&](uint64_t, const desktopfs::Pointer &pointer) { keep(pointer); });
     }
   }
   std::sort(transaction.kept.begin(), transaction.kept.end(),
@@ -5368,6 +5336,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
         if (publication.edited) {
           object->tree = std::move(publication.tree);
           object->changed.insert(publication.changed.begin(), publication.changed.end());
+          object->lent = 0;
         }
         continue;
       }
@@ -5440,9 +5409,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // The table and map as just written.
   auto adopt = [](Structure &structure, const desktopfs::ObjectHeader &header, const Edit &edit) {
     structure.header = header;
-    structure.blocks.resize(static_cast<size_t>(edit.count));
+    structure.blocks.resize(edit.count);
     for (const auto &[index, pointer] : edit.data) {
-      structure.blocks[static_cast<size_t>(index)] = pointer;
+      structure.blocks.set(index, pointer);
     }
     apply(structure.tree, edit);
   };
@@ -5475,6 +5444,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     if (object) {
       object->publishing = false;
       object->checkpointed = true;
+      object->lent = 0;
     }
 
     if (!publication.edited) {
@@ -5495,6 +5465,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // The leaf cache described the replaced tree.
   leaves_.clear();
   ++leafGeneration_;
+
+  // What is changed now is only what changed while this wrote.
+  marks_ = 0;
+  for (const auto &[number, object] : active_) {
+    marks_ += object->changed.size() + object->placed.size() + object->reserved.size();
+  }
 
   desktop::base::logDebug(
       "Committed generation %llu: %llu changed object(s), %llu block(s) of trees, table, dead "
@@ -5695,14 +5671,9 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
         }
       };
 
-      for (const auto &pointer : object->blocks) {
-        hold(pointer);
-      }
-
+      object->blocks.each([&](uint64_t, const desktopfs::Pointer &pointer) { hold(pointer); });
       for (const auto &level : object->tree.levels) {
-        for (const auto &pointer : level) {
-          hold(pointer);
-        }
+        level.each([&](uint64_t, const desktopfs::Pointer &pointer) { hold(pointer); });
       }
     }
   }
@@ -6013,13 +5984,10 @@ base::Async<bool> DesktopFormat::publishKept(Reader &reader, Transaction &transa
   }
 
   // The list it replaces, which no snapshot holds, being one of the volume's own structures.
-  for (const auto &pointer : kept_.blocks) {
-    stop(transaction, pointer);
-  }
+  auto replaced = [&](uint64_t, const desktopfs::Pointer &pointer) { stop(transaction, pointer); };
+  kept_.blocks.each(replaced);
   for (const auto &level : kept_.tree.levels) {
-    for (const auto &pointer : level) {
-      stop(transaction, pointer);
-    }
+    level.each(replaced);
   }
 
   constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kFreedSize;
@@ -6430,44 +6398,43 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
 
   // From this session's copy if the object has uncommitted changes, otherwise from the volume. The
   // two agree for unmodified objects.
-  const std::vector<desktopfs::Pointer> *pointers = nullptr;
-  std::shared_ptr<const Leaf> leaf;
-  size_t slot = 0;
-
+  //
+  // As far as the run extends: consecutive blocks under one key, or consecutive holes. Either is a
+  // run the caller can handle in one step, and reporting one block at a time would be the slow read
+  // path this format avoids.
+  auto limit = header.blocks() - index;
+  desktopfs::Pointer pointer;
+  uint64_t blocks = 0;
   if (object->loaded) {
-    pointers = &object->blocks;
-    slot = static_cast<size_t>(index);
+    pointer = object->blocks[index];
+    blocks = object->blocks.consecutive(index, limit);
   } else {
-    leaf = co_await leafFor(reader, header, file, index);
+    auto leaf = co_await leafFor(reader, header, file, index);
     if (!leaf) {
       co_return answer;
     }
 
-    pointers = &leaf->pointers;
-    slot = static_cast<size_t>(index - leaf->first);
+    const auto &pointers = leaf->pointers;
+    auto slot = static_cast<size_t>(index - leaf->first);
+    if (slot < pointers.size()) {
+      pointer = pointers[slot];
+      blocks = 1;
+      while ((blocks < limit) && (slot + blocks < pointers.size())) {
+        const auto &next = pointers[slot + static_cast<size_t>(blocks)];
+        if (pointer.block ? ((next.block != pointer.block + blocks) || (next.key != pointer.key))
+                          : (next.block != 0)) {
+          break;
+        }
+        ++blocks;
+      }
+    }
   }
 
-  if (slot >= pointers->size()) {
+  if (!blocks) {
     co_return answer;
   }
-
-  auto pointerAt = [&](size_t at) -> const desktopfs::Pointer & { return (*pointers)[at]; };
-
-  auto first = pointerAt(slot).block;
-  auto key = pointerAt(slot).key;
-
-  // As far as the run extends: consecutive blocks under one key, or consecutive holes. Either is a
-  // run the caller can handle in one step, and reporting one block at a time would be the slow read
-  // path this format avoids.
-  auto blocks = uint64_t{1};
-  auto limit = header.blocks() - index;
-  while ((blocks < limit) && (slot + blocks < pointers->size())) {
-    const auto &next = pointerAt(slot + blocks);
-    if (first ? ((next.block != first + blocks) || (next.key != key)) : (next.block != 0)) {
-      break;
-    }
-    ++blocks;
-  }
+  auto first = pointer.block;
+  auto key = pointer.key;
 
   // Whole blocks, which is what a run consists of and what a check covers. The last block of a
   // file extends past its last byte; that slack is read with the rest and zeroed by the library,
