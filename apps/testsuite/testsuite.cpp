@@ -28631,6 +28631,7 @@ static ino_t numberCreatedAt(const std::string &path) {
 // nothing behind: its number is free again, so once there is room the next create takes it.
 static int writeUntilFull(const std::string &path, const char *label) {
   constexpr size_t kChunk = 64 * 1024;
+  constexpr size_t kBlock = 4096;
 
   auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
   if (descriptor < 0) {
@@ -28644,22 +28645,27 @@ static int writeUntilFull(const std::string &path, const char *label) {
   // Bounded by what was free, with room to spare, so a volume that never says it is full ends the
   // loop rather than hanging the suite.
   auto limit = freeBytes(path.substr(0, path.rfind('/'))) + 16 * kChunk;
+  // In chunks, then in blocks once a chunk is refused, so that less than a block is left.
   std::vector<unsigned char> buffer(kChunk, 0x5a);
   uint64_t written = 0;
   auto error = 0;
   auto failures = 0;
-  while (written <= limit) {
-    auto moved = write(descriptor, buffer.data(), buffer.size());
+  for (auto size = kChunk; written <= limit;) {
+    auto moved = write(descriptor, buffer.data(), size);
+    if ((moved < 0) && (errno == ENOSPC) && (size > kBlock)) {
+      size = kBlock;
+      continue;
+    }
     if (moved < 0) {
       error = errno;
       break;
     }
-    if (moved != static_cast<ssize_t>(buffer.size())) {
+    if (moved != static_cast<ssize_t>(size)) {
       debugf("  %s: a write moved %zd bytes.\n", label, moved);
       ++failures;
       break;
     }
-    written += kChunk;
+    written += size;
   }
 
   if (error != ENOSPC) {
@@ -29013,22 +29019,39 @@ static int overwritesOnAFullVolume() {
   // taken, and written again after it.
   failures += unlink(target.c_str()) != 0;
   failures += commitVolumes() != 0;
-  failures += resetSnapshots("full-volume");
 
-  // A snapshot keeps room back for the dead lists to grow into (see services/storage.md), so the
-  // target may no longer fit. The filler is shrunk by the difference, which frees space only while
-  // no snapshot holds it, and the snapshot taken again.
-  if (auto room = freeBytes(directory); room < kLength + kLength / 4) {
+  // Shrinking the filler frees space only while no snapshot holds it.
+  auto shrink = [&](uint64_t by) {
     struct stat filled = {};
-    failures += resetSnapshots(nullptr);
     if (stat(filler.c_str(), &filled) ||
-        truncate(filler.c_str(),
-                 filled.st_size - static_cast<off_t>(kLength + kLength / 4 - room))) {
+        truncate(filler.c_str(), filled.st_size - static_cast<off_t>(by))) {
       debugf("  shrinking the filler said errno %d.\n", errno);
       ++failures;
     }
     failures += commitVolumes() != 0;
-    failures += resetSnapshots("full-volume");
+  };
+
+  // A snapshot keeps room back for the dead lists to grow into, in proportion to the blocks in use
+  // (see services/storage.md), and is refused without it, and the target has to fit beside that
+  // room. Until both do, the snapshot is let go, the filler shrunk, and the snapshot taken again.
+  // What the volume reports free stops at none, so a shortfall it hides takes more than one try.
+  constexpr uint64_t kWanted = kLength + kLength / 4;
+  constexpr uint64_t kStep = 256 * 1024;
+  auto fits = false;
+  for (int tries = 0; !fits && (tries < 32); ++tries) {
+    uint64_t room = 0;
+    if (resetSnapshots("full-volume") == 0) {
+      room = freeBytes(directory);
+      fits = room >= kWanted;
+    }
+    if (!fits) {
+      failures += resetSnapshots(nullptr);
+      shrink(std::max(kStep, kWanted - std::min(kWanted, room)));
+    }
+  }
+  if (!fits) {
+    debugf("  with a snapshot, the file does not fit however far the filler shrinks.\n");
+    ++failures;
   }
 
   failures += writeTarget(target, kLength, "with a snapshot");
