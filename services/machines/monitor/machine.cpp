@@ -7,6 +7,7 @@
  *   Desktop Machines Service
  **********************************************************/
 #include "machine.h"
+#include "balloon.h"
 #include "devices.h"
 #include <algorithm>
 #include <base/log.h>
@@ -41,6 +42,9 @@ bool Machine::start() {
   devices_.push_back(std::make_unique<virtio::PersistentMemory>(memory_, line(2), imageAddress_,
                                                                 configuration_.imageSize));
   devices_.push_back(std::make_unique<virtio::Entropy>(memory_, line(3)));
+  auto balloon = std::make_unique<virtio::Balloon>(memory_, line(4));
+  balloon_ = balloon.get();
+  devices_.push_back(std::move(balloon));
   if ((error = sockets_->start()) != SystemCallError::kSuccess) {
     base::logError("Could not start Linux's sockets (%d).", static_cast<int>(error));
     return false;

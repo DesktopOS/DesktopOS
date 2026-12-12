@@ -97,6 +97,19 @@ SystemCallError Memory::mapImage(PagesetHandle pages, uint64_t address, uint64_t
   return error;
 }
 
+SystemCallError Memory::discard(const uint8_t *at, uint64_t size) {
+  constexpr uint64_t kPage = 4096;
+  if ((at < base_) || (static_cast<uint64_t>(at - base_) > bytes_) ||
+      (size > bytes_ - static_cast<uint64_t>(at - base_))) {
+    return SystemCallError::kOutOfBounds;
+  }
+  auto offset = static_cast<uint64_t>(at - base_);
+  auto start = (offset + kPage - 1) & ~(kPage - 1);
+  auto end = (offset + size) & ~(kPage - 1);
+  return (end > start) ? base::pagesetDiscard(pages_, start, end - start)
+                       : SystemCallError::kSuccess;
+}
+
 uint8_t *Memory::at(uint64_t address, uint64_t size) const {
   if (size > bytes_) {
     return nullptr;

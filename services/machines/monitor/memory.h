@@ -60,6 +60,10 @@ public:
   // it is not memory. Every address the guest gives the monitor goes through here.
   uint8_t *at(uint64_t address, uint64_t size) const;
 
+  // Frees the whole pages of [at, at + size), memory `at` returned, which the guest has given up:
+  // they cost nothing until it touches them again, and then read as zeroes.
+  SystemCallError discard(const uint8_t *at, uint64_t size);
+
   uint64_t bytes() const { return bytes_; }
 
   // The first address above the memory.

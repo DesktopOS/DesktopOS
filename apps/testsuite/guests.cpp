@@ -7,12 +7,15 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <base/log.h>
+#include <base/system/process.h>
+#include <chrono>
 #include <fcntl.h>
 #include <pty.h>
 #include <signal.h>
 #include <spawn.h>
 #include <string.h>
 #include <string>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <thread>
@@ -185,6 +188,63 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+// The pages of the guest's memory its monitor holds, or -1 when no monitor runs.
+int64_t guestPages() {
+  ProcessListEntry entries[kMaxProcessListBatch];
+  uint64_t after = 0;
+  for (;;) {
+    size_t count = kMaxProcessListBatch;
+    if (base::processList(after, entries, &count) != SystemCallError::kSuccess) {
+      return -1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (std::string_view(entries[i].name, entries[i].nameLength) == "Monitor") {
+        return static_cast<int64_t>(entries[i].pagesetPages);
+      }
+    }
+    if (count < kMaxProcessListBatch) {
+      return -1;
+    }
+    after = entries[count - 1].id + 1;
+  }
+}
+
+// Memory Linux frees comes back: a command that fills 256 MiB raises what the monitor holds, and
+// once it ends, the free blocks Linux reports bring it down again. Prints how long that took.
+int testLinuxMemory() {
+  constexpr int64_t kFilled = (int64_t{256} << 20) / 4096;
+  std::string output, errors;
+  auto before = guestPages();
+  auto status = runLinux({"dd", "if=/dev/zero", "of=/dev/null", "bs=268435456", "count=1"}, output,
+                         60, nullptr, &errors);
+  auto ended = std::chrono::steady_clock::now();
+  auto filled = guestPages();
+  if ((status != 0) || (before < 0) || (filled < before + kFilled * 3 / 4)) {
+    base::logError("Linux: filling 256 MiB exited with %d and took the guest from %lld pages to "
+                   "%lld.",
+                   status, static_cast<long long>(before), static_cast<long long>(filled));
+    return 1;
+  }
+  for (;;) {
+    auto pages = guestPages();
+    auto waited = std::chrono::steady_clock::now() - ended;
+    if ((pages >= 0) && (pages <= filled - kFilled * 3 / 4)) {
+      base::logInfo("Linux: 256 MiB it freed came back in %lld ms, leaving %lld MiB.",
+                    static_cast<long long>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()),
+                    static_cast<long long>(pages * 4096 >> 20));
+      return 0;
+    }
+    if (waited > std::chrono::seconds(60)) {
+      base::logError("Linux: 256 MiB it freed did not come back: the guest holds %lld pages, "
+                     "having held %lld.",
+                     static_cast<long long>(pages), static_cast<long long>(filled));
+      return 1;
+    }
+    usleep(100'000);
+  }
+}
+
 int expectLinux(std::vector<std::string> arguments, int expected, const char *printed,
                 int seconds) {
   std::string output;
@@ -236,6 +296,7 @@ int testLinux() {
                    status, output.c_str());
     ++failures;
   }
+  failures += testLinuxMemory();
   return failures;
 }
 

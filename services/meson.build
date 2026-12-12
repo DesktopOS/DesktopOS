@@ -520,6 +520,7 @@ program_schemas += {'linux': ['machines', 'service_registry', 'logger']}
 tool_programs += ['linux']
 package_manifests += files('machines/linux.json')
 monitor_sources = files(
+  'machines/monitor/balloon.cpp',
   'machines/monitor/devices.cpp',
   'machines/monitor/machine.cpp',
   'machines/monitor/main.cpp',

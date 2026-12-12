@@ -43,7 +43,7 @@ the monitor, and answers with the guest, the pages of the component's files, and
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
 - **Memory:** half the computer's, from 512 MiB to 4 GiB, in 2 MiB steps. A page costs nothing
-  until Linux touches it.
+  until Linux touches it, and what Linux frees [comes back](#memory).
 
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
 whose other end the monitor takes with `MachineHost.next` and connects to Linux, and on which the
@@ -71,10 +71,10 @@ architecture's part):
   to read and write what Linux shares with its devices ([memory.cpp](machines/monitor/memory.cpp)).
 - **The system image** at the first gigabyte boundary above the memory and 4 GiB, mapped to read
   and run but not write.
-- **Devices:** four virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
+- **Devices:** five virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
-  ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, and
-  entropy.
+  ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
+  and a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)).
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
 ends, and logs a restart as an error.
@@ -148,10 +148,26 @@ The agent is Linux's first process. It mounts what the image needs, tells the mo
 takes the time from it, and runs the commands sessions ask for. Its protocol is
 [agent.md](machines/agent.md).
 
+## Memory
+
+The guest's memory is one pageset, charged to its monitor. A page costs nothing until Linux
+touches it, and Linux gives memory back through its balloon driver:
+
+- **Free page reporting.** Linux reports free blocks of 2 MiB or more about 2 s after they are
+  freed, up to 32 at a time, and leaves them alone until the monitor answers. The monitor discards
+  them from the guest's memory, so they cost nothing until Linux uses them again, when they read
+  as zeroes. Linux reports only while 64 MiB more is free than it keeps in reserve.
+- **The balloon** gives up as many pages as the monitor asks for, which it discards the same way.
+  Linux takes them back as it runs out of memory.
+- **Statistics:** Linux says how much of its memory is free, available, and holding its caches.
+
+On an M4 Mac mini under HVF (aarch64, a 1 GiB guest, 2026-12-12), 256 MiB a command filled came
+back 1.2 s after the command ended. The suite's `linux` prints it.
+
 ## Testing
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
-missing command and the terminal's size. It skips itself when the Linux component is not installed,
+missing command and the terminal's size, and that memory a command filled comes back once it ends. It skips itself when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
 `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test
 media first:

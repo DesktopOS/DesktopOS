@@ -25,6 +25,9 @@
 #endif
 
 namespace desktop::machines::monitor {
+namespace virtio {
+class Balloon;
+}
 
 // What the Machines service gives a monitor to start: see MachineHost.start.
 struct Configuration {
@@ -117,6 +120,7 @@ private:
   std::string serialLine_;
   std::vector<std::unique_ptr<virtio::Device>> devices_;
   virtio::Sockets *sockets_ = nullptr;
+  virtio::Balloon *balloon_ = nullptr;
 
   // Each processor's handle, once its thread has made it.
   std::atomic<uint64_t> processors_[kGuestMostVcpus] = {};

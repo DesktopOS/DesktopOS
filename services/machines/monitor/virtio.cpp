@@ -49,6 +49,7 @@ constexpr uint32_t kVendorValue = 0x4b534544;
 
 constexpr uint32_t kDriverOk = 4;
 constexpr uint32_t kInterruptUsed = 1;
+constexpr uint32_t kInterruptConfiguration = 2;
 
 // A descriptor's flags.
 constexpr uint16_t kNext = 1;
@@ -127,7 +128,13 @@ size_t Chain::write(size_t offset, const void *from, size_t size) {
   return done;
 }
 
-void Queue::reset() { *this = Queue(); }
+void Queue::reset() {
+  auto kept = most;
+  *this = Queue();
+  most = size = kept;
+}
+
+void Queue::limit(uint16_t buffers) { most = size = buffers; }
 
 bool Queue::fail(const char *why) {
   if (!broken) {
@@ -228,6 +235,14 @@ void Device::used() {
   }
 }
 
+void Device::changed() {
+  ++generation_;
+  if (!(interruptStatus_ & kInterruptConfiguration)) {
+    interruptStatus_ |= kInterruptConfiguration;
+    raise_();
+  }
+}
+
 uint32_t Device::read(uint64_t offset, unsigned size) {
   if (offset >= kConfiguration) {
     return configuration(offset - kConfiguration, size);
@@ -245,7 +260,7 @@ uint32_t Device::read(uint64_t offset, unsigned size) {
   case kFeatures:
     return (featureWord_ < 2) ? static_cast<uint32_t>(features_ >> (featureWord_ * 32)) : 0;
   case kQueueMostSize:
-    return queue ? Queue::kMostSize : 0;
+    return queue ? queue->most : 0;
   case kQueueReady:
     return (queue && queue->ready) ? 1 : 0;
   case kInterruptStatus:
@@ -257,14 +272,15 @@ uint32_t Device::read(uint64_t offset, unsigned size) {
   case kSharedLengthHigh:
     return 0xffffffff;
   case kConfigurationGeneration:
-    return 0;
+    return generation_;
   default:
     return 0;
   }
 }
 
-void Device::write(uint64_t offset, unsigned, uint32_t value) {
+void Device::write(uint64_t offset, unsigned size, uint32_t value) {
   if (offset >= kConfiguration) {
+    configure(offset - kConfiguration, size, value);
     return;
   }
   auto *queue = (selected_ < queues_.size()) ? &queues_[selected_] : nullptr;
@@ -286,7 +302,7 @@ void Device::write(uint64_t offset, unsigned, uint32_t value) {
     selected_ = value;
     break;
   case kQueueSize:
-    if (queue && !queue->ready && value && (value <= Queue::kMostSize)) {
+    if (queue && !queue->ready && value && (value <= queue->most)) {
       queue->size = static_cast<uint16_t>(value);
     }
     break;

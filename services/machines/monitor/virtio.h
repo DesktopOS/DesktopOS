@@ -24,6 +24,7 @@ inline constexpr uint64_t kVersion1 = uint64_t{1} << 32;
 // Device types.
 inline constexpr uint32_t kConsole = 3;
 inline constexpr uint32_t kEntropy = 4;
+inline constexpr uint32_t kBalloon = 5;
 inline constexpr uint32_t kSockets = 19;
 inline constexpr uint32_t kPersistentMemory = 27;
 
@@ -55,6 +56,9 @@ public:
 
   void reset();
 
+  // Takes at most `buffers` buffers, fewer than kMostSize.
+  void limit(uint16_t buffers);
+
   // Takes the next chain the driver made available. False when there is none, or when the queue
   // is broken: a chain that names memory the guest does not have, or loops, breaks it for good.
   bool take(const Memory &memory, Chain &chain);
@@ -66,6 +70,9 @@ public:
   bool interrupts(const Memory &memory) const;
 
   bool usable() const { return ready && !broken; }
+
+  // The most buffers the device takes, which the driver may lower.
+  uint16_t most = kMostSize;
 
   // As the driver set it.
   uint16_t size = kMostSize;
@@ -105,14 +112,21 @@ protected:
   // The driver reset the device: its queues are already reset.
   virtual void reset() {}
 
-  // The device's configuration's `size` bytes from `offset`.
+  // The device's configuration's `size` bytes from `offset`, and the driver's write of them.
   virtual uint32_t configuration(uint64_t offset, unsigned size);
+  virtual void configure(uint64_t, unsigned, uint32_t) {}
 
   // Reads `size` bytes of `bytes` from `offset`, for configuration.
   static uint32_t field(const void *bytes, size_t length, uint64_t offset, unsigned size);
 
   // Tells the driver buffers were handed back.
   void used();
+
+  // Tells the driver the configuration changed.
+  void changed();
+
+  // The features the driver accepted.
+  uint64_t negotiated() const { return driverFeatures_; }
 
   bool running() const;
   Queue &queue(unsigned index) { return queues_[index]; }
@@ -126,6 +140,7 @@ private:
   std::function<void()> raise_;
   uint32_t status_ = 0;
   uint32_t interruptStatus_ = 0;
+  uint32_t generation_ = 0;
   uint32_t featureWord_ = 0;
   uint32_t driverFeatureWord_ = 0;
   uint64_t driverFeatures_ = 0;
