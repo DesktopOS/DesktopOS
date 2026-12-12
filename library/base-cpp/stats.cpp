@@ -220,6 +220,43 @@ base::Task readMountsFrom(base::Executor &executor, rpc::Stats::Client &stats,
   executor.stop();
 }
 
+base::Task readGuestsFrom(base::Executor &executor, rpc::Stats::Client &stats,
+                          std::vector<Guest> &into, bool &ok) {
+  auto answer = co_await stats.guestsRequest().send();
+  if (!answer.ok()) {
+    base::logError("Reading the guests failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getGuests()) {
+    Guest guest{
+        .monitor = entry.getProcess(),
+        .paused = entry.getPaused(),
+        .processors = entry.getProcessors(),
+        .bytes = entry.getBytes(),
+        .ballooned = entry.getBallooned(),
+        .total = entry.getTotal(),
+        .free = entry.getFree(),
+        .available = entry.getAvailable(),
+        .caches = entry.getCaches(),
+    };
+    for (auto process : entry.getProcesses()) {
+      guest.processes.push_back({
+          .id = process.getId(),
+          .parent = process.getParent(),
+          .name = process.getName().cStr(),
+          .processorMicroseconds = process.getProcessorMicroseconds(),
+          .residentBytes = process.getResident(),
+      });
+    }
+    into.push_back(std::move(guest));
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readNetworkFrom(base::Executor &executor, rpc::Stats::Client &stats, Network &into,
                            bool &ok) {
   auto answer = co_await stats.networkRequest().send();
@@ -729,6 +766,12 @@ bool readNetwork(Network &into) {
   });
 }
 
+bool readGuests(std::vector<Guest> &into) {
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readGuestsFrom(executor, stats, into, ok);
+  });
+}
+
 bool readEnergy(Energy &into) {
   return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
     return readEnergyFrom(executor, stats, into, ok);
@@ -796,6 +839,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.gpus) {
     ok = readGpus(into.gpus) && ok;
+  }
+
+  if (wanted.guests) {
+    ok = readGuests(into.guests) && ok;
   }
 
   if (wanted.sensors) {

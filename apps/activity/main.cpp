@@ -408,6 +408,8 @@ private:
     ui::TableRow shown;
     uint64_t process = 0;
     bool thread = false;
+    // A process in the guest `process` runs, which Activity cannot end.
+    bool guest = false;
   };
 
   // The rows the Processes page shows: the processes in the sort's order, each with its threads
@@ -531,6 +533,56 @@ private:
                             std::string()};
         rows_.push_back(std::move(line));
       }
+
+      const auto *guest = model_.guestOf(process.id);
+      const auto *inGuest = model_.guestProcessesOf(process.id);
+      if (!guest || !inGuest) {
+        continue;
+      }
+      std::vector<const GuestProcessUse *> listed;
+      for (const auto &use : *inGuest) {
+        listed.push_back(&use);
+      }
+      std::stable_sort(listed.begin(), listed.end(),
+                       [&](const GuestProcessUse *a, const GuestProcessUse *b) {
+                         const auto &p = a->process;
+                         const auto &q = b->process;
+                         int order = 0;
+                         if (key == "name") {
+                           order = byName(p.name, q.name) ? -1 : byName(q.name, p.name) ? 1 : 0;
+                         } else if (key == "cpu") {
+                           auto x = shareOf(a->share), y = shareOf(b->share);
+                           order = x < y ? -1 : x > y ? 1 : 0;
+                         } else if (key == "time") {
+                           order = p.processorMicroseconds < q.processorMicroseconds   ? -1
+                                   : p.processorMicroseconds > q.processorMicroseconds ? 1
+                                                                                       : 0;
+                         } else if (key == "memory") {
+                           order = p.residentBytes < q.residentBytes   ? -1
+                                   : p.residentBytes > q.residentBytes ? 1
+                                                                       : 0;
+                         }
+                         if (order != 0) {
+                           return descending ? order > 0 : order < 0;
+                         }
+                         return p.id < q.id;
+                       });
+      for (const auto *use : listed) {
+        const auto &inside = use->process;
+        Row line;
+        line.process = process.id;
+        line.guest = true;
+        line.shown.depth = 1;
+        line.shown.identity = "l" + number(process.id) + "." + number(inside.id);
+        line.shown.cells = {inside.name,
+                            number(inside.id),
+                            guest->paused ? "Paused" : "In Linux",
+                            use->share ? percent(*use->share) : std::string(),
+                            stats::text::formatDuration(inside.processorMicroseconds),
+                            bytes(inside.residentBytes),
+                            std::string()};
+        rows_.push_back(std::move(line));
+      }
     }
 
     std::optional<size_t> selected;
@@ -544,7 +596,7 @@ private:
 
   // Shows or hides a process's threads, which the next reading, taken at once, brings.
   void disclose(size_t index, bool open) {
-    if (index >= rows_.size() || rows_[index].thread) {
+    if (index >= rows_.size() || rows_[index].thread || rows_[index].guest) {
       return;
     }
     auto process = rows_[index].process;
@@ -575,7 +627,7 @@ private:
   };
   std::optional<Chosen> chosen() const {
     auto index = selected_.get();
-    if (page_.get() != "processes" || !index || *index >= rows_.size()) {
+    if (page_.get() != "processes" || !index || *index >= rows_.size() || rows_[*index].guest) {
       return std::nullopt;
     }
     auto id = rows_[*index].process;

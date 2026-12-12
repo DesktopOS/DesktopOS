@@ -163,6 +163,7 @@ constexpr Named kNames[] = {
     {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},
     {"net.interface.count",
      [](const Snapshot &from) { return decimal(from.network.interfaces.size()); }},
+    {"guest.count", [](const Snapshot &from) { return decimal(from.guests.size()); }},
     {"allocator.pagesize", [](const Snapshot &from) { return decimal(from.allocator.pageSize); }},
     {"allocator.regions",
      [](const Snapshot &from) { return decimal(from.allocator.regions.size()); }},
@@ -396,6 +397,35 @@ std::vector<std::pair<std::string, std::string>> sensorValues(const std::vector<
       if (reading.critical) {
         values.emplace_back(readingPrefix + "critical", std::to_string(*reading.critical));
       }
+    }
+  }
+  return values;
+}
+
+// Each guest's names, which nest its processes': guest.N.paused, guest.N.process.M.name.
+std::vector<std::pair<std::string, std::string>> guestValues(const Snapshot &from) {
+  std::vector<std::pair<std::string, std::string>> values;
+  for (size_t index = 0; index < from.guests.size(); ++index) {
+    const auto &guest = from.guests[index];
+    auto prefix = "guest." + decimal(index) + ".";
+    values.emplace_back(prefix + "monitor", decimal(guest.monitor));
+    values.emplace_back(prefix + "paused", guest.paused ? "1" : "0");
+    values.emplace_back(prefix + "processors", decimal(guest.processors));
+    values.emplace_back(prefix + "memory", decimal(guest.bytes));
+    values.emplace_back(prefix + "ballooned", decimal(guest.ballooned));
+    values.emplace_back(prefix + "linux.total", decimal(guest.total));
+    values.emplace_back(prefix + "linux.free", decimal(guest.free));
+    values.emplace_back(prefix + "linux.available", decimal(guest.available));
+    values.emplace_back(prefix + "linux.caches", decimal(guest.caches));
+    values.emplace_back(prefix + "process.count", decimal(guest.processes.size()));
+    for (size_t at = 0; at < guest.processes.size(); ++at) {
+      const auto &process = guest.processes[at];
+      auto name = prefix + "process." + decimal(at) + ".";
+      values.emplace_back(name + "id", decimal(process.id));
+      values.emplace_back(name + "parent", decimal(process.parent));
+      values.emplace_back(name + "name", process.name);
+      values.emplace_back(name + "time", decimal(process.processorMicroseconds));
+      values.emplace_back(name + "resident", decimal(process.residentBytes));
     }
   }
   return values;
@@ -730,7 +760,8 @@ Wanted wantedFor(const char *name) {
                    .energy = false,
                    .package = false,
                    .gpus = false,
-                   .sensors = false};
+                   .sensors = false,
+                   .guests = false};
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
@@ -742,7 +773,8 @@ Wanted wantedFor(const char *name) {
             .energy = true,
             .package = true,
             .gpus = true,
-            .sensors = true};
+            .sensors = true,
+            .guests = true};
   }
 
   auto group = firstComponent(name);
@@ -769,6 +801,8 @@ Wanted wantedFor(const char *name) {
     wanted.gpus = true;
   } else if (group == "sensors") {
     wanted.sensors = true;
+  } else if (group == "guest") {
+    wanted.guests = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
@@ -856,6 +890,16 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
       }
     }
 
+    return false;
+  }
+
+  if (strncmp(name, "guest.", 6) == 0) {
+    for (auto &[key, value] : guestValues(from)) {
+      if (key == name) {
+        into = std::move(value);
+        return true;
+      }
+    }
     return false;
   }
 
@@ -966,6 +1010,12 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       if (underPrefix(name, prefix)) {
         to(name, named.read(from.allocator.regions[index], from.allocator.pageSize));
       }
+    }
+  }
+
+  for (const auto &[name, value] : guestValues(from)) {
+    if (underPrefix(name, prefix)) {
+      to(name, value);
     }
   }
 

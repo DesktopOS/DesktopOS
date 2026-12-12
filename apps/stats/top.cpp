@@ -305,7 +305,8 @@ int main(int argc, char *argv[], char *[]) {
                                     .processes = true,
                                     .mounts = false,
                                     .devices = false,
-                                    .allocator = false})) {
+                                    .allocator = false,
+                                    .guests = false})) {
       fprintf(stderr, "top: could not read machine statistics.\n");
       return 1;
     }

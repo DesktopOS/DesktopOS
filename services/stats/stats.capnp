@@ -1,6 +1,7 @@
 @0xa4efce7c847355c6;
 
 using Sensors = import "/sensors.capnp";
+using Machines = import "/machines.capnp";
 
 # Typed system statistics collected from the kernel and owning services.
 # Connections are reused, but results are not cached. Clients that refresh own their timers;
@@ -79,6 +80,11 @@ interface Stats {
   # Reading wakes every processor and some devices, and can stall the machine for a moment, so ask
   # only while someone is looking at the answer.
   sensors @12 () -> (devices :List(SensorDevice));
+
+  # Each Linux guest, what it holds, and its processes. Relayed from the Machines service, which
+  # asks each guest's monitor, which asks the guest's agent for its processes, waking it unless it
+  # is paused; see services/machines.md#what-runs-in-a-guest.
+  guests @13 () -> (guests :List(Machines.GuestInfo));
 }
 
 # One device and what it measures.

@@ -68,6 +68,11 @@ public:
   bool reclaim(uint64_t most);
   std::function<void(uint64_t freed)> reclaimed;
 
+  // Asks the agent for its list of Linux's processes, and says whether it could. `listed` is
+  // called on a processor's thread with the ProcessList message's payload.
+  bool listProcesses();
+  std::function<void(std::string_view payload)> listed;
+
   // The balloon (balloon.h): what Linux last said of its memory, asking it to say again, and the
   // pages it is to give up.
   virtio::Balloon::Statistics statistics();

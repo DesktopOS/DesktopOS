@@ -47,6 +47,9 @@ bool Machine::start() {
   balloon_ = balloon.get();
   devices_.push_back(std::move(balloon));
   sockets_->listener = [this](agent::Type type, std::string_view payload) {
+    if ((type == agent::Type::kProcessList) && listed) {
+      listed(payload);
+    }
     if ((type == agent::Type::kReclaimed) && reclaimed) {
       agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
       auto freed = reader.u64();
@@ -150,6 +153,11 @@ void Machine::park(Processor &processor) {
 bool Machine::reclaim(uint64_t most) {
   std::lock_guard guard(lock_);
   return sockets_->tell(agent::Writer(agent::Type::kReclaim).u64(most).finish());
+}
+
+bool Machine::listProcesses() {
+  std::lock_guard guard(lock_);
+  return sockets_->tell(agent::Writer(agent::Type::kProcesses).finish());
 }
 
 virtio::Balloon::Statistics Machine::statistics() {

@@ -632,6 +632,8 @@ void checkNetwork() {
                        [&](const std::string &, const std::string &) { ++listed; });
   check("TCP's names", listed == 5, true);
 
+  check("a guest needs the guests", text::wantedFor("guest.0.paused").guests, true);
+  check("memory wants no guests", text::wantedFor("memory.free").guests, false);
   check("a counter needs the network", text::wantedFor("net.tcp.sent").network, true);
   check("a counter needs no processes", text::wantedFor("net.tcp.sent").processes, false);
   check("memory wants no network", text::wantedFor("memory.free").network, false);

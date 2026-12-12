@@ -289,9 +289,12 @@ base::rpc::Handled Machines::guests(GuestsContext context) {
     }
   }
   std::vector<std::pair<uint64_t, std::unique_ptr<capnp::MallocMessageBuilder>>> answers;
+  auto processes = context.params().getProcesses();
   for (auto &[identity, client] : asked) {
     rpc::MachineGuest::Client guest(*client);
-    auto answer = co_await guest.statusRequest().send();
+    auto request = guest.statusRequest();
+    request.setProcesses(processes);
+    auto answer = co_await request.send();
     if (!answer.ok()) {
       continue;
     }

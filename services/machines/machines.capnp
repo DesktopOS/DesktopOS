@@ -11,8 +11,9 @@ interface Machines {
   # start; `session` is there only on success.
   run @0 () -> (status :Int64, session :UInt32 $Rpc.handle(channel));
 
-  # Each guest running, and what it holds.
-  guests @1 () -> (guests :List(GuestInfo));
+  # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
+  # guest that is not paused: services/machines.md#what-runs-in-a-guest.
+  guests @1 (processes :Bool) -> (guests :List(GuestInfo));
 }
 
 # A guest, and its memory: see services/machines.md#memory.
@@ -34,6 +35,23 @@ struct GuestInfo {
   free @6 :UInt64;
   available @7 :UInt64;
   caches @8 :UInt64;
+
+  # Only when asked for: Linux's processes but its kernel's threads, as its agent last listed them,
+  # and while the guest is paused, those it had as it paused.
+  processes @9 :List(GuestProcess);
+}
+
+# A process in a guest, by Linux's own figures.
+struct GuestProcess {
+  id @0 :UInt32;
+  parent @1 :UInt32;
+  name @2 :Text;
+
+  # Its processor time, user and system, counted in Linux's 10 ms ticks.
+  processorMicroseconds @3 :UInt64;
+
+  # The bytes of memory it has resident.
+  resident @4 :UInt64;
 }
 
 # What a monitor asks the Machines service, on the channel it was started with.
@@ -64,6 +82,7 @@ interface MachineHost {
 
 # What the Machines service asks a monitor, on the second channel it was started with.
 interface MachineGuest {
-  # What the guest is doing and holds, but for `process`, which the service fills in.
-  status @0 () -> (guest :GuestInfo);
+  # What the guest is doing and holds, but for `process`, which the service fills in; and with
+  # `processes`, what runs in it.
+  status @0 (processes :Bool) -> (guest :GuestInfo);
 }

@@ -147,6 +147,43 @@ void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t e
       uses.push_back(std::move(use));
     }
   }
+
+  // A guest's processes by Linux's own count of their time, which stands still while it is paused.
+  guestProcesses_.clear();
+  for (const auto &guest : next.guests) {
+    std::unordered_map<uint32_t, uint64_t> earlier;
+    for (const auto &before : previous.guests) {
+      if (before.monitor == guest.monitor) {
+        for (const auto &process : before.processes) {
+          earlier[process.id] = process.processorMicroseconds;
+        }
+      }
+    }
+    auto &uses = guestProcesses_[guest.monitor];
+    auto processors = std::max<uint32_t>(guest.processors, 1);
+    for (const auto &process : guest.processes) {
+      GuestProcessUse use{process, std::nullopt};
+      if (auto found = earlier.find(process.id); found != earlier.end() && elapsed) {
+        auto used = static_cast<double>(advance(found->second, process.processorMicroseconds));
+        use.share = fraction(used, interval * processors) * static_cast<float>(processors);
+      }
+      uses.push_back(std::move(use));
+    }
+  }
+}
+
+const stats::Guest *Model::guestOf(uint64_t process) const {
+  for (const auto &guest : latest_.guests) {
+    if (guest.monitor == process) {
+      return &guest;
+    }
+  }
+  return nullptr;
+}
+
+const std::vector<GuestProcessUse> *Model::guestProcessesOf(uint64_t process) const {
+  auto found = guestProcesses_.find(process);
+  return found == guestProcesses_.end() ? nullptr : &found->second;
 }
 
 const std::vector<ThreadUse> *Model::threadsOf(uint64_t process) const {

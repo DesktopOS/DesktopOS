@@ -354,6 +354,34 @@ struct Network {
   std::vector<NetworkProtocol> protocols;
 };
 
+// A process in a Linux guest, by Linux's figures: services/machines/agent.md.
+struct GuestProcess {
+  uint32_t id = 0;
+  uint32_t parent = 0;
+  std::string name;
+  uint64_t processorMicroseconds = 0;
+  uint64_t residentBytes = 0;
+};
+
+// A Linux guest, what it holds and its processes; see services/machines.md#memory.
+struct Guest {
+  // Its monitor's process identity.
+  uint64_t monitor = 0;
+  bool paused = false;
+  uint32_t processors = 0;
+
+  // The memory it was given, and what the balloon took back of it.
+  uint64_t bytes = 0;
+  uint64_t ballooned = 0;
+
+  // What Linux last said of its memory: zero until it has.
+  uint64_t total = 0;
+  uint64_t free = 0;
+  uint64_t available = 0;
+  uint64_t caches = 0;
+  std::vector<GuestProcess> processes;
+};
+
 // How many submissions one program made to a GPU's ring since its driver started, and the
 // microseconds they held it, each counted once it retires. The program is named as the driver knows
 // the maker of its context, or empty for the driver's own work.
@@ -421,6 +449,7 @@ struct Snapshot {
   Package package;
   std::vector<Gpu> gpus;
   std::vector<SensorDevice> sensors;
+  std::vector<Guest> guests;
   uint64_t upMicroseconds = 0;
 };
 
@@ -449,6 +478,9 @@ Export bool readGpus(std::vector<Gpu> &into);
 // when someone is looking at the answer.
 Export bool readSensors(std::vector<SensorDevice> &into);
 
+// Every Linux guest and its processes. Wakes a guest that is not paused.
+Export bool readGuests(std::vector<Guest> &into);
+
 // The threads of one process. False if no live process has that ID, including one that exited since
 // it was listed.
 Export bool readThreads(uint64_t process, std::vector<Thread> &into);
@@ -471,6 +503,7 @@ struct Wanted {
   bool package = true;
   bool gpus = true;
   bool sensors = true;
+  bool guests = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

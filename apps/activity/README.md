@@ -33,6 +33,10 @@ process's triangle shows its threads beneath it, with their names, states, share
 Activity then reads with every reading. A click on a column's header sorts by it; it is sorted by
 share, busiest first, to begin with, and rows that read the same go by name, so they hold still
 from one reading to the next. The selection stays on the process or thread it was on as rows move.
+A Linux guest's monitor shows Linux's processes beneath its threads, by Linux's own process IDs,
+times and resident memory ([services/machines.md](../../services/machines.md#what-runs-in-a-guest)).
+While they are shown, each reading wakes a guest that is not paused and keeps it from pausing.
+They cannot be ended from Activity.
 
 **End Process…** asks the selected process, or a selected thread's process, to stop, as `kill`
 does: a program that listens for the request can save its work first, and one that does not ends

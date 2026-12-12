@@ -22,6 +22,8 @@
 #include <exception>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
+#include <machines.capnp.h>
+#include <machines.rpc.h>
 #include <map>
 #include <memory>
 #include <network.capnp.h>
@@ -573,6 +575,26 @@ public:
     co_return;
   }
 
+  base::rpc::Handled guests(GuestsContext context) override {
+    auto machines = co_await reachMachines();
+    if (!machines) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = machines->client.guestsRequest();
+    request.setProcesses(true);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.results().setGuests(answer.results().getGuests());
+    context.reply();
+    co_return;
+  }
+
   // Each GPU's reading, relayed from its driver. What every GPU reports is gathered before the
   // reply is built, a GPU at a time, since each is a call to its driver.
   base::rpc::Handled gpus(GpusContext context) override {
@@ -851,6 +873,37 @@ private:
     co_return network_;
   }
 
+  // The Machines service connection, kept like the network service's.
+  struct MachinesConnection {
+    MachinesConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Machines::kInterfaceId), client(transport) {
+      transport.start();
+    }
+
+    base::rpc::Client transport;
+    rpc::Machines::Client client;
+  };
+
+  base::Async<std::shared_ptr<MachinesConnection>> reachMachines() {
+    if (machines_ && !base::connectionLost(machines_->transport)) {
+      co_return machines_;
+    }
+    machines_.reset();
+
+    auto request = registry_.openRequest();
+    request.setName("machines");
+
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logError("Could not reach the Machines service: %ld.",
+                     static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+
+    machines_ = std::make_shared<MachinesConnection>(executor_, opened.handles.service.take());
+    co_return machines_;
+  }
+
   // The Device Manager connection, opened and kept like the namespace connection.
   base::Async<rpc::DeviceRegistry::Client *> reachDevices() {
     if (devicesReached_) {
@@ -915,6 +968,8 @@ private:
 
   bool networkReached_ = false;
   std::shared_ptr<NetworkConnection> network_;
+
+  std::shared_ptr<MachinesConnection> machines_;
 
   DeviceConnections<rpc::Gpu> gpus_;
   DeviceConnections<rpc::Sensors> sensors_;

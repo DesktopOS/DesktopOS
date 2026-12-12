@@ -219,6 +219,20 @@ interface.
 protocols by name, `net.tcp.errors`. The `net` tool reads configuration from the
 network service directly rather than through Stats.
 
+## Guests
+
+`Stats.guests` relays [`Machines.guests`](machines.md#the-service): each Linux guest's monitor,
+whether it is paused, its processors and memory, what the balloon took back, what Linux last said
+of its memory, and its processes, each with its Linux process ID and parent's, name, processor time
+and resident memory. Asking wakes a guest that is not paused, as its agent lists the processes
+([What runs in a guest](machines.md#what-runs-in-a-guest)), and starts the Machines service if it is
+not running.
+
+`sysctl` names a guest by position: `guest.N.monitor`, `.paused`, `.processors`, `.memory`,
+`.ballooned`, `.linux.total`, `.linux.free`, `.linux.available` and `.linux.caches` in bytes, and
+each process as `guest.N.process.M.id`, `.parent`, `.name`, `.time` in microseconds and `.resident`
+in bytes. `ps` and `top` leave guests out.
+
 ## GPUs
 
 `Stats.gpus` lists every device of the `gpu` class the Device Manager bound, by its name and its

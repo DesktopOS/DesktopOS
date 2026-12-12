@@ -34,6 +34,9 @@ struct Sample {
   // The threads of the processes whose threads are shown, by process. A process missing here was
   // not asked about, or ended before it could be.
   std::map<uint64_t, std::vector<stats::Thread>> threads;
+
+  // The guests, when the threads of a guest's monitor are shown.
+  std::vector<stats::Guest> guests;
   stats::Energy energy;
   std::vector<stats::Gpu> gpus;
 
@@ -78,6 +81,12 @@ struct ProcessUse {
 };
 struct ThreadUse {
   stats::Thread thread;
+  std::optional<float> share;
+};
+
+// A process in a guest, as ProcessUse is, with its share counted by Linux.
+struct GuestProcessUse {
+  stats::GuestProcess process;
   std::optional<float> share;
 };
 
@@ -170,6 +179,11 @@ public:
   // The running processes and the kernel, as the latest reading listed them.
   const std::vector<ProcessUse> &processes() const { return processes_; }
   const std::vector<ThreadUse> *threadsOf(uint64_t process) const;
+
+  // The guest a process runs as its monitor, and Linux's processes there, while its threads are
+  // shown.
+  const stats::Guest *guestOf(uint64_t process) const;
+  const std::vector<GuestProcessUse> *guestProcessesOf(uint64_t process) const;
   size_t threadCount() const { return threadCount_; }
 
   // ---- Memory ----
@@ -221,6 +235,7 @@ private:
 
   std::vector<ProcessUse> processes_;
   std::map<uint64_t, std::vector<ThreadUse>> threads_;
+  std::map<uint64_t, std::vector<GuestProcessUse>> guestProcesses_;
   size_t threadCount_ = 0;
 
   History used_, cache_;

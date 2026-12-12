@@ -380,7 +380,8 @@ int main(int argc, char *argv[], char *[]) {
                                        .energy = false,
                                        .package = false,
                                        .gpus = false,
-                                       .sensors = false})) {
+                                       .sensors = false,
+                                       .guests = false})) {
     fprintf(stderr, "ps: could not read the process list.\n");
     return 1;
   }

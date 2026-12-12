@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 2;
+inline constexpr uint32_t kVersion = 3;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -44,6 +44,8 @@ enum class Type : uint32_t {
   kExit = 8,
   kReclaim = 9,
   kReclaimed = 10,
+  kProcesses = 11,
+  kProcessList = 12,
 };
 
 // Start's flags.
@@ -108,6 +110,17 @@ public:
   uint32_t u32() { return take<uint32_t>(); }
   int64_t i64() { return take<int64_t>(); }
   uint64_t u64() { return take<uint64_t>(); }
+  std::string_view text() {
+    auto length = u32();
+    if (failed_ || (size_ < length)) {
+      failed_ = true;
+      return {};
+    }
+    std::string_view value(reinterpret_cast<const char *>(data_), length);
+    data_ += length;
+    size_ -= length;
+    return value;
+  }
 
   // What is left.
   std::string_view rest() {

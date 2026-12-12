@@ -255,11 +255,16 @@ int testLinuxMemory() {
   }
 }
 
-// Whether the guest Machines.guests lists first is paused, or nothing if it lists none or does not
-// answer within ten seconds.
-std::optional<bool> guestPaused() {
+// What Machines.guests says of the guest it lists first: whether it is paused, and with `processes`
+// the names of Linux's processes. Nothing if it lists none or does not answer within ten seconds.
+struct GuestSeen {
+  bool paused = false;
+  std::vector<std::string> processes;
+};
+
+std::optional<GuestSeen> guestSeen(bool processes) {
   base::Executor executor;
-  std::optional<bool> paused;
+  std::optional<GuestSeen> seen;
   auto ask = [&]() -> base::Task {
     auto opened = co_await base::openService(executor, "machines");
     if (opened.ok()) {
@@ -267,9 +272,15 @@ std::optional<bool> guestPaused() {
                                   rpc::Machines::kInterfaceId);
       rpc::Machines::Client machines(transport);
       transport.start();
-      auto answer = co_await machines.guestsRequest().send();
+      auto request = machines.guestsRequest();
+      request.setProcesses(processes);
+      auto answer = co_await request.send();
       if (answer.ok() && (answer.results().getGuests().size() > 0)) {
-        paused = answer.results().getGuests()[0].getPaused();
+        auto guest = answer.results().getGuests()[0];
+        seen = GuestSeen{guest.getPaused(), {}};
+        for (auto process : guest.getProcesses()) {
+          seen->processes.push_back(process.getName().cStr());
+        }
       }
       transport.stop();
     }
@@ -285,7 +296,12 @@ std::optional<bool> guestPaused() {
   executor.spawn(ask());
   executor.run();
   executor.drain();
-  return paused;
+  return seen;
+}
+
+std::optional<bool> guestPaused() {
+  auto seen = guestSeen(false);
+  return seen ? std::optional<bool>(seen->paused) : std::nullopt;
 }
 
 // Time the host takes from Linux's processors is stolen time to Linux: with twice as many threads
@@ -377,6 +393,18 @@ int testLinux() {
   }
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
+
+  // The agent is among Linux's processes, and Linux's kernel threads are not.
+  auto seen = guestSeen(true);
+  if (!seen ||
+      std::find(seen->processes.begin(), seen->processes.end(), "agent") == seen->processes.end() ||
+      std::find(seen->processes.begin(), seen->processes.end(), "kthreadd") !=
+          seen->processes.end()) {
+    base::logError("Linux: Machines.guests listed %zu of the guest's processes, without the agent "
+                   "or with the kernel's threads.",
+                   seen ? seen->processes.size() : size_t{0});
+    ++failures;
+  }
   return failures;
 }
 

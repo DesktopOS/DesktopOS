@@ -7,6 +7,7 @@
  *   Desktop Applications
  **********************************************************/
 #include "reader.h"
+#include <algorithm>
 #include <utility>
 
 namespace desktop::activity {
@@ -70,6 +71,14 @@ Sample Reader::take(const Asked &asked) {
       if (stats::readThreads(process, threads)) {
         sample.threads[process] = std::move(threads);
       }
+    }
+    // A guest's processes only while a monitor's threads are shown: asking wakes the guest.
+    auto monitorShown = std::any_of(
+        sample.processes.begin(), sample.processes.end(), [&](const stats::Process &process) {
+          return process.name == "Monitor" && asked.threadsOf.contains(process.id);
+        });
+    if (monitorShown) {
+      stats::readGuests(sample.guests);
     }
   }
   stats::readEnergy(sample.energy);

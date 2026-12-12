@@ -6,6 +6,7 @@
  *   The monitor of a Linux guest
  *   Desktop Machines Service
  **********************************************************/
+#include "../agent.h"
 #include "../machines.h"
 #include "machine.h"
 #include <algorithm>
@@ -40,6 +41,9 @@ constexpr auto kBusy = std::chrono::milliseconds(200);
 // How long pausing waits for the agent to reclaim, and then for Linux to report what that freed.
 constexpr auto kReclaimWait = std::chrono::seconds(10);
 constexpr auto kReportWait = std::chrono::seconds(3);
+
+// How long a status waits for the agent's list of processes, after which it gives the last.
+constexpr auto kListWait = std::chrono::seconds(1);
 
 // When the host's memory is critically short, Linux is asked to give up what it has available
 // beyond this, and how long it is given to say what that is.
@@ -96,6 +100,13 @@ public:
         changed_.notify();
       });
     };
+    machine_->listed = [this](std::string_view payload) {
+      executor_.post([this, payload = std::string(payload)] {
+        listed(payload);
+        ++lists_;
+        changed_.notify();
+      });
+    };
     if (!machine_->start()) {
       Machine::stop(1);
     }
@@ -119,6 +130,19 @@ public:
   }
 
   base::rpc::Handled status(StatusContext context) override {
+    // A paused guest keeps the list it had.
+    auto listing = context.params().getProcesses();
+    if (listing && machine_ && !machine_->paused()) {
+      auto lists = lists_;
+      if (machine_->listProcesses()) {
+        auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kListWait);
+        executor_.spawn(wake(kListWait));
+        while ((lists_ == lists) && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+          co_await changed_;
+        }
+      }
+    }
+
     auto guest = context.results().initGuest();
     guest.setProcessors(processors_);
     guest.setBytes(bytes_);
@@ -130,6 +154,15 @@ public:
       guest.setFree(statistics.free);
       guest.setAvailable(statistics.available);
       guest.setCaches(statistics.caches);
+      auto processes = guest.initProcesses(listing ? static_cast<unsigned>(processes_.size()) : 0);
+      for (unsigned i = 0; i < processes.size(); ++i) {
+        const auto &process = processes_[i];
+        processes[i].setId(process.id);
+        processes[i].setParent(process.parent);
+        processes[i].setName(process.name);
+        processes[i].setProcessorMicroseconds(process.microseconds);
+        processes[i].setResident(process.resident);
+      }
       // For the next caller: Linux says a moment later.
       if (!machine_->paused()) {
         machine_->refresh();
@@ -241,6 +274,25 @@ private:
     }
   }
 
+  // Keeps a ProcessList's processes, unless it is malformed.
+  void listed(const std::string &payload) {
+    agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+    std::vector<Process> list;
+    auto count = reader.u32();
+    for (uint32_t i = 0; (i < count) && !reader.failed(); ++i) {
+      Process process;
+      process.id = reader.u32();
+      process.parent = reader.u32();
+      process.microseconds = reader.u64() / 1000;
+      process.resident = reader.u64();
+      process.name = std::string(reader.text());
+      list.push_back(std::move(process));
+    }
+    if (!reader.failed()) {
+      processes_ = std::move(list);
+    }
+  }
+
   // Wakes whatever waits on changed_ after `after`, which then looks at the time.
   base::Task wake(std::chrono::nanoseconds after) {
     auto timer = base::Timer::create();
@@ -256,10 +308,20 @@ private:
   uint64_t bytes_ = 0;
   uint64_t received_ = 0;
 
-  // The agent's answers to Reclaim, counted, and the last one.
+  // The agent's answers to Reclaim, counted, and the last one; and its lists of processes,
+  // counted, and the last.
   base::Waiters changed_;
   uint64_t reclaims_ = 0;
   uint64_t freed_ = 0;
+  struct Process {
+    uint32_t id = 0;
+    uint32_t parent = 0;
+    uint64_t microseconds = 0;
+    uint64_t resident = 0;
+    std::string name;
+  };
+  uint64_t lists_ = 0;
+  std::vector<Process> processes_;
 };
 } // namespace
 } // namespace desktop::machines::monitor

@@ -55,9 +55,9 @@ given no more, so a session given as the monitor asks is not lost: the monitor g
 again later. Once the service has agreed, a new caller starts a new monitor. When a monitor ends,
 its sessions close.
 
-`Machines.guests` lists each guest: its monitor's process, whether it is paused, its size, and what
-Linux last said of its memory. The service asks each monitor, which serves `MachineGuest` on a
-second channel it is started with.
+`Machines.guests` lists each guest: its monitor's process, whether it is paused, its size, what
+Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The service
+asks each monitor, which serves `MachineGuest` on a second channel it is started with.
 
 ## The monitor
 
@@ -174,6 +174,16 @@ guest stops.
 The agent is Linux's first process. It mounts what the image needs, tells the monitor it is ready,
 takes the time from it, and runs the commands sessions ask for. Its protocol is
 [agent.md](machines/agent.md).
+
+### What runs in a guest
+
+Asked for processes, `MachineGuest.status` asks the agent for Linux's, all but its kernel's
+threads, with each one's processor time and resident memory, and waits up to a second for the
+answer. A paused guest is not asked: the monitor answers with the list it last had. A guest that is
+not paused wakes to answer, and asked every second, as Activity asks by default, it does not pause.
+So ask only while someone is looking. [Stats](stats.md#guests) relays the guests,
+`sysctl guest` prints them, and [Activity](../apps/activity/README.md) lists a guest's processes
+beneath its monitor.
 
 ## Memory
 
