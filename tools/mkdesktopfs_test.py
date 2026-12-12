@@ -466,6 +466,25 @@ class CheckerTest(ImageTest):
         self.assertFalse(any(pointer[3] & desktopfs.POINTER_MIRRORED for pointer in lowest))
         self.assertFalse(any(pointer[3] & desktopfs.POINTER_MIRRORED for pointer in volume.pointers(large)))
 
+    def test_a_file_with_holes_stays_sparse(self) -> None:
+        # A terabyte long, holding a block at each end and two in the middle: what was written comes back as written,
+        # and the holes as holes, which take no blocks and no nodes.
+        size = 1 << 40
+        last = size // desktopfs.BLOCK_SIZE - 1
+        held = {0: b"a" * desktopfs.BLOCK_SIZE, 70000: b"b" * 100 + bytes(3996), 70001: b"c" * 4096, last: b"d" * 4096}
+        volume = self.build(entries=[("/Disk.img", self.file(writer.Sparse(size, dict(held))))])
+        self.assertEqual(volume.check(), [])
+
+        named = {name: number for name, number, _, _ in volume.entries(desktopfs.OBJECT_ROOT)}
+        header = volume.header(named["Disk.img"])
+        self.assertEqual(header.size, size)
+        self.assertEqual(header.levels, desktopfs.levels_for(last + 1))
+        self.assertEqual([index for index, _ in volume.present(header)], sorted(held))
+
+        again = volume.tree().children["Disk.img"].data
+        self.assertIsInstance(again, writer.Sparse)
+        self.assertEqual((again.size, again.blocks), (size, held))
+
     def test_a_damaged_mirrored_block_is_read_from_its_copy(self) -> None:
         image = self.sound_image()
         volume = writer.Volume(image)

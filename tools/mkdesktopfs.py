@@ -147,15 +147,27 @@ DIRECTORY_MODE = 0o755
 LINK_MODE = 0o777
 
 
+class Sparse:
+    """A file's bytes where it has holes: its length, and each block it holds by the block's index in it. What no block
+    holds reads as zeros and is written as a hole, so a file a terabyte long that holds a few blocks costs those."""
+
+    def __init__(self, size: int, blocks: dict[int, bytes]) -> None:
+        self.size = size
+        self.blocks = blocks
+
+    def __len__(self) -> int:
+        return self.size
+
+
 class Entry:
-    """One node in the tree being built. A directory holds children; anything else holds bytes."""
+    """One node in the tree being built. A directory holds children; anything else holds bytes, or a file Sparse."""
 
     def __init__(self, kind: int, mode: int | None = None) -> None:
         self.kind = kind
         if mode is None:
             mode = {TYPE_DIRECTORY: DIRECTORY_MODE, TYPE_SYMLINK: LINK_MODE}.get(kind, FILE_MODE)
         self.mode = mode
-        self.data = b""
+        self.data: bytes | Sparse = b""
         self.children: dict[str, Entry] = {}
         self.object = 0
         # The object number of the directory naming it.
@@ -433,6 +445,30 @@ class Builder:
         ]
         return self.tree(pointers, mirrored)
 
+    def store_sparse(self, data: Sparse) -> tuple[int, Pointer]:
+        """Writes a file with holes: the blocks it holds, in one run, and the nodes above them, mirrored as store()
+        mirrors a file's. A node that would name nothing is left a hole in the node above it."""
+        count = (data.size + BLOCK_SIZE - 1) // BLOCK_SIZE
+        indices = sorted(index for index in data.blocks if index < count)
+        first = self.allocate(len(indices)) if indices else 0
+        present = [(index, self.write(first + at, data.blocks[index])) for at, index in enumerate(indices)]
+
+        levels = levels_for(count)
+        for level in range(levels):
+            above: list[tuple[int, Pointer]] = []
+            at = 0
+            while at < len(present):
+                index = present[at][0] // FANOUT
+                node = bytearray(BLOCK_SIZE)
+                while at < len(present) and present[at][0] // FANOUT == index:
+                    slot = present[at][0] % FANOUT
+                    pointer = present[at][1]
+                    node[slot * POINTER_SIZE : (slot + 1) * POINTER_SIZE] = pack_pointer(*pointer, key=self.key)
+                    at += 1
+                above.append((index, self.put(bytes(node), level > 0)))
+            present = above
+        return levels, (present[0][1] if present else (0, 0, 0, 0))
+
     def store_chunks(self, data: bytes, chunks: list[bytes | None]) -> tuple[int, Pointer]:
         """Writes a file a chunk at a time: compressed where `chunks` has its stored bytes, in as many blocks as they
         need, named by the chunk's first pointers, the rest holes; otherwise as it is."""
@@ -615,6 +651,11 @@ def build(
     # every object number settled.
     for entry in objects:
         if entry.kind != TYPE_DIRECTORY:
+            if isinstance(entry.data, Sparse):
+                levels, pointer = builder.store_sparse(entry.data)
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
+                continue
+
             if compress and (entry.kind == TYPE_FILE) and entry.data and entry.chunks is None:
                 entry.chunks = compress_chunks(entry.data)
 
@@ -1044,14 +1085,20 @@ class Volume:
         return records
 
     def walk(self, header: Header, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
-        """Every data block of an object, in order, checking every pointer on the way down."""
+        """Every data block of an object, in order, checking every pointer on the way down. Holes are left out, but for
+        the compressed chunks pointers() checks."""
+        if not header.compressed:
+            found = self.present(header, seen, generation)
+            if not any(pointer[3] & ~POINTER_MIRRORED for _, pointer in found):
+                return [pointer[0] for _, pointer in found]
         return [pointer[0] for pointer in self.pointers(header, seen, generation)]
 
-    def pointers(
+    def present(
         self, header: Header, seen: set[int] | None = None, generation: int | None = None
-    ) -> list[tuple[int, int, int, int]]:
-        """Every data pointer of an object, in order: block, check, birth and flags, checking every pointer on the way
-        down.
+    ) -> list[tuple[int, Pointer]]:
+        """Each data pointer of an object that names a block, block, check, birth and flags, with the block's index in
+        the object, in order, checking every pointer on the way down. A node that names nothing is a hole as long as
+        what it would name, and is not expanded, so a file with holes costs what it holds.
 
         No pointer may be born after the node above it, since a commit that changes a block rewrites every node above
         it, nor the root after `generation`, the checkpoint naming it, which defaults to the newest.
@@ -1066,30 +1113,44 @@ class Volume:
         if block and birth > limit:
             self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
 
-        pointers = [(block, digest, birth, flags)]
+        span = FANOUT**header.levels
+        found: list[tuple[int, Pointer]] = [(0, (block, digest, birth, flags))] if block else []
         for _ in range(header.levels):
-            below: list[tuple[int, int, int, int]] = []
-            for node_block, node_digest, node_birth, node_flags in pointers:
-                if node_block == 0:
-                    below.extend([(0, 0, 0, 0)] * FANOUT)
-                    continue
+            span //= FANOUT
+            below: list[tuple[int, Pointer]] = []
+            for first, (node_block, node_digest, node_birth, node_flags) in found:
                 data = self.verify(node_block, node_digest, node_flags, "node block", seen)
                 for slot in range(FANOUT):
                     child, child_digest, child_birth, child_flags, child_key = unpack_pointer(data, slot * POINTER_SIZE)
-                    if child:
-                        self.key_of[child] = child_key
-                    if child and child_birth > node_birth:
+                    if not child:
+                        continue
+                    self.key_of[child] = child_key
+                    if child_birth > node_birth:
                         self.complain(
                             f"block {child} was born in generation {child_birth}, after the node above it "
                             f"({node_birth})"
                         )
-                    below.append((child, child_digest, child_birth, child_flags))
-            pointers = below
+                    below.append((first + slot * span, (child, child_digest, child_birth, child_flags)))
+            found = below
 
-        pointers = pointers[:count]
-        for data_block, data_digest, _, data_flags in pointers:
-            if data_block:
-                self.verify(data_block, data_digest, data_flags, "data block", seen)
+        found = [(index, pointer) for index, pointer in found if index < count]
+        for _, (data_block, data_digest, _, data_flags) in found:
+            self.verify(data_block, data_digest, data_flags, "data block", seen)
+        return found
+
+    def pointers(
+        self, header: Header, seen: set[int] | None = None, generation: int | None = None
+    ) -> list[tuple[int, int, int, int]]:
+        """Every data pointer of an object, in order, a hole's as zeros, checked as present() checks them, and its
+        compressed chunks checked as well. A list as long as the object has blocks, so only for one known to be small,
+        or compressed, which only a sealed volume's files are."""
+        count = (header.size + BLOCK_SIZE - 1) // BLOCK_SIZE
+        if count == 0:
+            return []
+
+        pointers: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] * count
+        for index, pointer in self.present(header, seen, generation):
+            pointers[index] = pointer
 
         # A compressed chunk is named by its first pointers, the first saying how and in how many; the rest of the
         # chunk is holes. An object none of whose chunks is compressed says so.
@@ -1138,6 +1199,17 @@ class Volume:
             except Exception as error:
                 raise SystemExit(f"mkdesktopfs: a compressed chunk failed to decompress: {error}") from None
         return b"".join(pieces)
+
+    def contents(self, header: Header) -> bytes | Sparse:
+        """A file's bytes to write again: as read() gives them, or Sparse where the file has holes and is not
+        compressed, which keeps them holes."""
+        if header.compressed:
+            return self.read(header)
+        count = (header.size + BLOCK_SIZE - 1) // BLOCK_SIZE
+        found = self.present(header)
+        if len(found) == count:
+            return b"".join(self.plain(pointer[0]) for _, pointer in found)[: header.size]
+        return Sparse(header.size, {index: self.plain(pointer[0]) for index, pointer in found})
 
     def header(self, number: int) -> Header:
         at = number * OBJECT_HEADER_SIZE
@@ -1493,13 +1565,14 @@ class Volume:
             whether a node of its tree did, which makes holes of what it named."""
             runs: list[tuple[int, int]] = []
             seen: set[int] = set()
-            for index, (block, _, _, _) in enumerate(self.pointers(header, seen)):
+            found = self.present(header, seen)
+            for index, (block, _, _, _) in found:
                 if block in self.bad:
                     if runs and runs[-1][1] == index:
                         runs[-1] = (runs[-1][0], index + 1)
                     else:
                         runs.append((index, index + 1))
-            return runs, bool(seen & self.bad - {block for block, _, _, _ in self.pointers(header)})
+            return runs, bool(seen & self.bad - {block for _, (block, _, _, _) in found})
 
         # Each directory's records, where every block of them reads; the rest are rebuilt from parents.
         children: dict[int, dict[str, int]] = {}
@@ -1542,7 +1615,7 @@ class Volume:
                 for name, child in sorted(children.get(number, {}).items()):
                     made.children[name] = entry(child, f"{path}/{name}", depth + 1)
                 return made
-            made.data = self.read(header)
+            made.data = self.contents(header) if header.kind == TYPE_FILE else self.read(header)
             runs, nodes = damaged(header)
             for first, end in runs:
                 lost.append(f"{path}: bytes {first * BLOCK_SIZE} to {end * BLOCK_SIZE} did not read, and are zeros")
@@ -1563,7 +1636,7 @@ class Volume:
                     continue
                 header = self.header(obj)
                 entry = Entry(kind, header.mode)
-                entry.data = self.read(header)
+                entry.data = self.contents(header) if kind == TYPE_FILE else self.read(header)
                 directory.children[name] = entry
             return directory
 
