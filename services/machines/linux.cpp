@@ -16,11 +16,13 @@
 #include <base/system/port.h>
 #include <base/system/time.h>
 #include <errno.h>
+#include <limits.h>
 #include <machines.rpc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <thread>
@@ -153,7 +155,11 @@ int main(int argc, char *argv[]) {
   }
   base::rpc::Client transport(opened.handles.service.take(), rpc::Machines::kInterfaceId);
   rpc::Machines::Client machines(transport);
+  // This directory, which the service shares with Linux where the person allows it, and then
+  // names as where the command starts.
+  char resolved[PATH_MAX];
   auto request = machines.runRequest();
+  request.setDirectory(realpath(".", resolved) ? resolved : "");
   auto answer = request.send().wait();
   if (!answer.ok()) {
     fail("Linux is not available.");
@@ -169,6 +175,7 @@ int main(int argc, char *argv[]) {
     fail("Linux could not start. The log says why.");
   }
   session = answer.handles.session.release();
+  std::string directory = answer.results().getDirectory().cStr();
 
   bool terminal = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
   uint16_t rows = 0, columns = 0;
@@ -188,7 +195,7 @@ int main(int argc, char *argv[]) {
                    .u16(columns)
                    .texts(arguments)
                    .texts(environment)
-                   .text("")
+                   .text(directory)
                    .finish();
   PortHandle port;
   if (start.empty()) {

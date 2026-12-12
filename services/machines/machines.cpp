@@ -22,16 +22,22 @@
 #include <base/system/handle.h>
 #include <base/username.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <capnp/message.h>
 #include <deque>
 #include <errno.h>
 #include <fcntl.h>
+#include <filesystem/view.h>
+#include <limits.h>
 #include <loader.rpc.h>
 #include <machines.rpc.h>
 #include <memory>
 #include <optional>
+#include <policy.rpc.h>
 #include <service_registry.rpc.h>
+#include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -45,6 +51,47 @@ namespace {
 // guest touches them.
 constexpr uint64_t kLeastMemory = uint64_t{512} << 20;
 constexpr uint64_t kMostMemory = uint64_t{4} << 30;
+
+// The person's home directory, in and above which a git work tree's root is not looked for: a
+// repository of their settings there would share all of it.
+constexpr char kHome[] = "/User/Home";
+
+// `directory` as the host resolves it, links and all, or empty if it is not one.
+std::string resolve(const std::string &directory) {
+  char resolved[PATH_MAX];
+  if (!filesystem::view::checkPath(directory) || !realpath(directory.c_str(), resolved)) {
+    return {};
+  }
+  return filesystem::view::normal(resolved);
+}
+
+// The folder to share for a command run in `path`, a resolved directory: the root of the git work
+// tree it is in, below the home directory, or itself. Empty for one a file view may not hold. See
+// services/machines.md#shared-folders.
+std::string folderFor(const std::string &path) {
+  if (path.empty() || filesystem::view::withheld(path)) {
+    return {};
+  }
+  for (auto candidate = path;
+       !filesystem::view::withheld(candidate) && !filesystem::view::same(candidate, kHome);) {
+    struct stat status = {};
+    if (lstat((candidate + "/.git").c_str(), &status) == 0) {
+      return candidate;
+    }
+    auto slash = candidate.rfind('/');
+    if ((slash == 0) || (slash == std::string::npos)) {
+      break;
+    }
+    candidate.resize(slash);
+  }
+  return path;
+}
+
+// Whether one of `folders` holds `path`.
+bool holdsPath(const std::vector<std::pair<std::string, bool>> &folders, const std::string &path) {
+  return std::ranges::any_of(
+      folders, [&](const auto &folder) { return filesystem::view::holds(folder.first, path); });
+}
 
 class Machines;
 
@@ -65,8 +112,14 @@ public:
 
   std::unique_ptr<rpc::MachineHost::Server> server;
   base::Process process;
+  // The session its launch answered with, once launched, by which its view is widened.
+  uint64_t session = 0;
   // The monitor's own server, which says what the guest is doing.
   std::shared_ptr<base::rpc::Client> guest;
+
+  // The folders shared with Linux, which the monitor's view holds, and whether each may be
+  // changed.
+  std::vector<std::pair<std::string, bool>> folders;
 
   // The guest has been made; until then callers wait.
   bool started = false;
@@ -108,6 +161,11 @@ public:
 
 private:
   base::Async<SystemCallError> launch(Monitor &monitor);
+  base::Async<std::vector<std::pair<std::string, bool>>> sharedFolders();
+  base::Async<bool> share(std::string folder);
+  bool held(Monitor *monitor) const {
+    return std::ranges::any_of(monitors_, [&](const auto &each) { return each.get() == monitor; });
+  }
   base::Task watch(Monitor *monitor);
 
   base::Executor &executor_;
@@ -115,6 +173,9 @@ private:
   std::vector<std::unique_ptr<rpc::Machines::Server>> callers_;
   std::vector<std::unique_ptr<Monitor>> monitors_;
   Monitor *current_ = nullptr;
+
+  // Notified as each launch ends, which a folder shared meanwhile waits for.
+  base::Waiters launched_{executor_};
 };
 
 // The pages of a file and its size, or why they could not be had.
@@ -186,6 +247,11 @@ base::rpc::Handled Monitor::start(StartContext context) {
   results.setBytes(bytes);
   const char *user = getlogin();
   results.setUser((user && base::isUserName(user)) ? user : base::kDefaultUserName);
+  auto shared = results.initFolders(static_cast<unsigned>(folders.size()));
+  for (unsigned index = 0; index < shared.size(); ++index) {
+    shared[index].setPath(folders[index].first.c_str());
+    shared[index].setWrite(folders[index].second);
+  }
   context.reply();
 
   started = true;
@@ -260,6 +326,10 @@ base::rpc::Handled Machines::run(RunContext context) {
     context.reply();
     co_return;
   }
+  auto directory = resolve(context.params().getDirectory().cStr());
+  if (co_await share(folderFor(directory))) {
+    context.results().setDirectory(directory.c_str());
+  }
   if (current_ && current_->started) {
     current_->give(std::move(context));
     co_return;
@@ -279,8 +349,10 @@ base::rpc::Handled Machines::run(RunContext context) {
     base::logError("The monitor could not be started (%d).", static_cast<int>(status));
     started->fail(SystemCallError::kUnexpected);
     std::erase_if(monitors_, [started](const auto &each) { return each.get() == started; });
+    launched_.notify();
     co_return;
   }
+  launched_.notify();
   executor_.spawn(watch(started));
   co_return;
 }
@@ -334,30 +406,38 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   } catch (const std::exception &) {
     co_return SystemCallError::kNoMemory;
   }
+  // The log, the channels, what Linux keeps and the folders shared with it: no other files and no
+  // other services. Without the user volume there is nothing to keep, and the guest starts without
+  // its disk.
+  auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
+               ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
+  if (!state) {
+    base::logWarning("Linux will keep nothing: %s could not be made (%s).", kLinuxState,
+                     strerror(errno));
+  }
+  monitor.folders = co_await sharedFolders();
+  auto granted = static_cast<unsigned>(monitor.folders.size()) + (state ? 1 : 0);
+
   rpc::Loader::Client loader(*loader_);
   auto launch = loader.launchRequest();
   launch.setName(kMonitorProgram);
   launch.initArguments(1).set(0, "Monitor");
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
-  // The log, the channels and what Linux keeps: no other files and no other services. Without the
-  // user volume there is nothing to keep, and the guest starts without its disk.
-  auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
-               ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   auto restriction = launch.initRestriction();
-  auto uses = restriction.initUses(state ? 2 : 1);
+  auto uses = restriction.initUses(2);
   uses.set(0, "logger");
-  if (state) {
-    uses.set(1, "vfs");
-  }
+  uses.set(1, "vfs");
   restriction.setView(true);
-  auto files = restriction.initFiles(state ? 1 : 0);
+  auto files = restriction.initFiles(granted);
+  unsigned index = 0;
   if (state) {
-    files[0].setPath(kLinuxState);
-    files[0].setWrite(true);
-  } else {
-    base::logWarning("Linux will keep nothing: %s could not be made (%s).", kLinuxState,
-                     strerror(errno));
+    files[index].setPath(kLinuxState);
+    files[index++].setWrite(true);
+  }
+  for (const auto &[path, write] : monitor.folders) {
+    files[index].setPath(path.c_str());
+    files[index++].setWrite(write);
   }
   auto ids = launch.initHandleIds(2);
   ids.set(0, kHostStartupHandle);
@@ -371,6 +451,7 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
     co_return launched.status();
   }
   monitor.process = launched.handles.process.take();
+  monitor.session = launched.results().getSession();
   monitor.server =
       std::make_unique<rpc::MachineHost::Server>(executor_, std::move(pair.first), monitor);
   monitor.server->start();
@@ -378,6 +459,117 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
                                                       rpc::MachineGuest::kInterfaceId);
   monitor.guest->start();
   co_return SystemCallError::kSuccess;
+}
+
+// The folders kept for Linux that it can be given: a directory a view may hold. None if the
+// Policy service cannot say.
+base::Async<std::vector<std::pair<std::string, bool>>> Machines::sharedFolders() {
+  std::vector<std::pair<std::string, bool>> found;
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    base::logWarning("The folders shared with Linux could not be read (%d).",
+                     static_cast<int>(opened.status()));
+    co_return found;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto answer = co_await policy.guestFoldersRequest().send();
+  if (answer.ok()) {
+    for (auto folder : answer.results().getFolders()) {
+      std::string path = folder.getPath().cStr();
+      struct stat status = {};
+      if (filesystem::view::checkPath(path) && !filesystem::view::withheld(path) &&
+          (stat(path.c_str(), &status) == 0) && S_ISDIR(status.st_mode)) {
+        found.emplace_back(filesystem::view::normal(path), folder.getWrite());
+      }
+    }
+  } else {
+    base::logWarning("The folders shared with Linux could not be read (%d).",
+                     static_cast<int>(answer.status()));
+  }
+  transport.stop();
+  co_return found;
+}
+
+// Shares `folder` with Linux where the person allows it, before a command runs there, and says
+// whether it is shared. A guest starting reads what is approved as it starts; a running one's
+// monitor is given whatever is approved that it does not see, and told the folders. See
+// services/machines.md#shared-folders.
+base::Async<bool> Machines::share(std::string folder) {
+  if (folder.empty()) {
+    co_return false;
+  }
+  if (current_ && current_->session && holdsPath(current_->folders, folder)) {
+    co_return true;
+  }
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    co_return false;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto request = policy.shareFolderRequest();
+  request.setPath(folder.c_str());
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok() || !answer.results().getShared()) {
+    if (!answer.ok() && (answer.status() != SystemCallError::kNoCall)) {
+      base::logWarning("Whether Linux may use %s could not be asked (%d).", folder.c_str(),
+                       static_cast<int>(answer.status()));
+    }
+    co_return false;
+  }
+
+  // A monitor launching may have read the folders before this one was approved.
+  while (current_ && !current_->ending && !current_->session) {
+    co_await launched_;
+  }
+  auto *monitor = current_;
+  if (!monitor || monitor->ending || holdsPath(monitor->folders, folder)) {
+    co_return true;
+  }
+  auto folders = co_await sharedFolders();
+  if (!held(monitor) || monitor->ending) {
+    co_return true;
+  }
+  // Folders taken away meanwhile stay, as the monitor's view keeps them until it ends.
+  std::vector<std::pair<std::string, bool>> added;
+  for (const auto &each : folders) {
+    if (!holdsPath(monitor->folders, each.first)) {
+      added.push_back(each);
+    }
+  }
+  if (!added.empty()) {
+    rpc::Loader::Client loader(*loader_);
+    auto widen = loader.shareRequest();
+    widen.setSession(monitor->session);
+    auto paths = widen.initPaths(static_cast<unsigned>(added.size()));
+    for (unsigned index = 0; index < paths.size(); ++index) {
+      paths.set(index, added[index].first.c_str());
+    }
+    auto widened = co_await widen.send();
+    if (!widened.ok()) {
+      base::logWarning("The monitor could not be given %s (%d).", folder.c_str(),
+                       static_cast<int>(widened.status()));
+      co_return false;
+    }
+    if (!held(monitor) || monitor->ending) {
+      co_return true;
+    }
+  }
+  monitor->folders.insert(monitor->folders.end(), added.begin(), added.end());
+  const auto &shared = monitor->folders;
+  auto guest = monitor->guest;
+  rpc::MachineGuest::Client client(*guest);
+  auto told = client.shareRequest();
+  auto list = told.initFolders(static_cast<unsigned>(shared.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list[index].setPath(shared[index].first.c_str());
+    list[index].setWrite(shared[index].second);
+  }
+  co_return (co_await told.send()).ok();
 }
 
 base::Task Machines::watch(Monitor *monitor) {

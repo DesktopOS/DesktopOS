@@ -15,7 +15,11 @@
 #include <base/system/process.h>
 #include <base/timer.h>
 #include <chrono>
+#include <errno.h>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <machines.rpc.h>
 #include <optional>
 #include <pty.h>
@@ -26,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <thread>
@@ -91,11 +96,13 @@ bool emulatedWithOthers() {
 #endif
 }
 
-// Runs `linux` with `arguments` and no input, and returns how it exited, or -1, and what it
-// printed. Its streams are pipes, or with `terminal` a pseudoterminal of that size. Its errors go
-// to `errors` if given, and otherwise where the suite's do.
+// Runs `linux` with `arguments` and no input in `directory`, and returns how it exited, or -1, and
+// what it printed. Its streams are pipes, or with `terminal` a pseudoterminal of that size. Its
+// errors go to `errors` if given, and otherwise where the suite's do. The root, where it runs
+// unless told, is no folder to share, so no sheet asks.
 int runLinux(std::vector<std::string> arguments, std::string &output, int seconds,
-             const winsize *terminal = nullptr, std::string *errors = nullptr) {
+             const winsize *terminal = nullptr, std::string *errors = nullptr,
+             const std::string &directory = "/") {
   arguments.insert(arguments.begin(), "linux");
   std::vector<char *> pointers;
   for (auto &argument : arguments) {
@@ -136,6 +143,7 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addchdir(&actions, directory.c_str());
   posix_spawn_file_actions_adddup2(&actions, given[0], STDIN_FILENO);
   posix_spawn_file_actions_adddup2(&actions, given[1], STDOUT_FILENO);
   if (terminal) {
@@ -343,13 +351,17 @@ int testLinuxStolenTime() {
   return 0;
 }
 
-int expectLinux(std::vector<std::string> arguments, int expected, const char *printed,
-                int seconds) {
+int expectLinux(std::vector<std::string> arguments, int expected, const char *printed, int seconds,
+                const std::string &directory = "/") {
   std::string output;
-  auto status = runLinux(arguments, output, seconds);
+  auto status = runLinux(arguments, output, seconds, nullptr, nullptr, directory);
   if ((status != expected) || (output != printed)) {
+    std::string command;
+    for (const auto &argument : arguments) {
+      command += (command.empty() ? "" : " ") + argument;
+    }
     base::logError("Linux: linux %s exited with %d and printed \"%s\", expecting %d and \"%s\".",
-                   arguments[0].c_str(), status, output.c_str(), expected, printed);
+                   command.c_str(), status, output.c_str(), expected, printed);
     return 1;
   }
   return 0;
@@ -453,6 +465,142 @@ int testLinuxDisk() {
   }
   return failures;
 }
+std::string readFile(const std::string &path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+bool writeFile(const std::string &path, const std::string &bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  return bool(out.flush());
+}
+
+// What the Policy service keeps of the folders Linux was allowed and refused, as its folder sheet
+// keeps them. The suite writes it, as only a program seeing the whole namespace may, so no sheet
+// asks. See services/policy.md#folders-shared-with-linux.
+const std::string kApprovals = "/User/State/Policy/Approvals.json";
+const std::string kShared = "/User/Home/LinuxShared";
+const std::string kReadOnly = "/User/Home/LinuxReadOnly";
+const std::string kDeclined = "/User/Home/LinuxDeclined";
+const std::string kLater = "/User/Home/LinuxLater";
+
+// Shares kShared to change and kReadOnly to read, each holding a file, and refuses kDeclined, a git
+// work tree, for as long as it lives, putting back what was kept before. kLater, a git work tree
+// too, is allowed once Linux runs.
+class SharedFolders {
+public:
+  SharedFolders() : kept_(readFile(kApprovals)) {
+    (void)mkdir("/User/State", 0755);
+    (void)mkdir("/User/State/Policy", 0700);
+    for (const auto &path : {kShared, kShared + "/sub", kReadOnly, kDeclined, kDeclined + "/.git",
+                             kDeclined + "/sub", kLater, kLater + "/.git", kLater + "/src"}) {
+      (void)mkdir(path.c_str(), 0755);
+    }
+    for (const auto &[path, bytes] : {std::pair{kShared + "/hello.txt", "from the host\n"},
+                                      std::pair{kReadOnly + "/kept.txt", "kept\n"}}) {
+      if (!writeFile(path, bytes)) {
+        base::logError("Linux: %s could not be written (%s).", path.c_str(), strerror(errno));
+        return;
+      }
+    }
+    shared_ = answer(false);
+  }
+
+  ~SharedFolders() {
+    if (kept_.empty()) {
+      (void)unlink(kApprovals.c_str());
+    } else {
+      (void)writeFile(kApprovals, kept_);
+    }
+    std::error_code ignored;
+    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater}) {
+      std::filesystem::remove_all(path, ignored);
+    }
+  }
+
+  bool shared() const { return shared_; }
+
+  // Writes the answers, with kLater allowed where `later` says.
+  bool answer(bool later) {
+    auto folder = [](const std::string &path, bool write) {
+      return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
+    };
+    auto approved = folder(kShared, true) + ", " + folder(kReadOnly, false) +
+                    (later ? ", " + folder(kLater, true) : "");
+    if (!writeFile(kApprovals, R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" +
+                                   approved + R"(], "declined": [)" + folder(kDeclined, true) +
+                                   "]}}}")) {
+      base::logError("Linux: %s could not be written (%s).", kApprovals.c_str(), strerror(errno));
+      return false;
+    }
+    return true;
+  }
+
+private:
+  std::string kept_;
+  bool shared_ = false;
+};
+
+// Folders shared with Linux are at the same paths in it, above them only the names leading to
+// them: Linux reads, writes, renames, links and dates files in the one it may change, which the
+// host then sees, and is refused in the one it may only read.
+int testLinuxFolders(SharedFolders &folders) {
+  int failures = 0;
+  failures += expectLinux({"cat", "/Home/LinuxShared/hello.txt"}, 0, "from the host\n", 30);
+  failures += expectLinux({"ls", "/User", "/User/Home"}, 0,
+                          "/User:\nHome\n\n/User/Home:\nLinuxReadOnly\nLinuxShared\n", 30);
+
+  // A command starts where `linux` runs, in a folder shared or within one, and in its home in a
+  // folder refused: one in a git work tree is the tree's root.
+  auto *login = getlogin();
+  auto home = "/home/" + std::string(login ? login : "user") + "\n";
+  failures += expectLinux({"pwd"}, 0, (kShared + "/sub\n").c_str(), 30, "/Home/LinuxShared/sub");
+  failures += expectLinux({"pwd"}, 0, home.c_str(), 30, kDeclined + "/sub");
+  failures += expectLinux({"sh", "-c", "test -e /User/State || test -e /User/Apps || echo missing"},
+                          0, "missing\n", 30);
+  failures += expectLinux(
+      {"sh", "-c",
+       "cd " + kShared +
+           " && echo from linux > made.txt && mkdir -p d/e && mv made.txt d/e/moved.txt && "
+           "ln -s hello.txt link && readlink link && cat link && touch -d @1700000000 hello.txt && "
+           "stat -c %Y hello.txt && rm -r d/e && ls d"},
+      0, "hello.txt\nfrom the host\n1700000000\n", 30);
+  struct stat status = {};
+  if ((stat((kShared + "/hello.txt").c_str(), &status) != 0) || (status.st_mtime != 1700000000) ||
+      (access((kShared + "/d").c_str(), F_OK) != 0) ||
+      (access((kShared + "/d/e").c_str(), F_OK) == 0)) {
+    base::logError("Linux: the host did not see what Linux changed in a shared folder.");
+    ++failures;
+  }
+  failures += expectLinux({"sh", "-c",
+                           "cat " + kReadOnly + "/kept.txt; echo x 2>/dev/null > " + kReadOnly +
+                               "/new || echo refused"},
+                          0, "kept\nrefused\n", 30);
+
+  // More than a request carries each way, copied by Linux and compared by the host.
+  std::string pattern(3 << 20, '\0');
+  for (size_t index = 0; index < pattern.size(); ++index) {
+    pattern[index] = static_cast<char>(index % 251);
+  }
+  if (!writeFile(kShared + "/pattern", pattern)) {
+    base::logError("Linux: the pattern could not be written.");
+    return failures + 1;
+  }
+  failures += expectLinux({"cp", kShared + "/pattern", kShared + "/copied"}, 0, "", 60);
+  if (readFile(kShared + "/copied") != pattern) {
+    base::logError("Linux: a copy Linux made in a shared folder is not the same as the original.");
+    ++failures;
+  }
+
+  // A folder allowed while Linux runs is shared with it as a command starts there.
+  if (!folders.answer(true)) {
+    return failures + 1;
+  }
+  failures += expectLinux({"sh", "-c", "pwd; ls .."}, 0, (kLater + "/src\nsrc\n").c_str(), 30,
+                          kLater + "/src");
+  return failures;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -466,7 +614,11 @@ int testLinux() {
     base::logInfo("Linux: skipped. QEMU runs guests reliably only with smp=1 on the command line.");
     return 0;
   }
-  // The first starts the guest, where the computer can run one.
+  // Shared before the first starts the guest, where the computer can run one.
+  SharedFolders folders;
+  if (!folders.shared()) {
+    return 1;
+  }
   std::string output, errors;
   auto status = runLinux({"true"}, output, 120, nullptr, &errors);
   if ((status == 1) && (errors.find("cannot run virtual machines") != std::string::npos)) {
@@ -494,6 +646,7 @@ int testLinux() {
     ++failures;
   }
   failures += testLinuxDisk();
+  failures += testLinuxFolders(folders);
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();

@@ -144,6 +144,19 @@ interface Policy {
   # kAccessDenied without `policy:open`; kInvalid for an empty path; kNoCall when no sheet could be
   # shown.
   bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
+
+  # The folders approved for Linux, which the Machines service shares with it, in the order they
+  # were approved. kAccessDenied without `policy:machines`. See
+  # services/policy.md#folders-shared-with-linux.
+  guestFolders @18 () -> (folders :List(KeptFolder));
+
+  # Whether Linux may use the folder `path`, to read and change: true if an approved folder holds
+  # it, false if it was declined, and otherwise what the person answers on the folder sheet, shown
+  # on the trusted path and kept. Escape and the sheet closing are false and keep nothing.
+  #
+  # kAccessDenied without `policy:machines`; kInvalid for a path a file view could not hold;
+  # kNoCall when no sheet could be shown.
+  shareFolder @19 (path :Text) -> (shared :Bool);
 }
 
 

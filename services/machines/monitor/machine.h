@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "balloon.h"
+#include "files.h"
 #include "memory.h"
 #include "sockets.h"
 #include <atomic>
@@ -45,6 +46,9 @@ struct Configuration {
   int disk = -1;
   uint64_t diskSize = 0;
   ChannelHandle holes = ChannelHandle();
+
+  // The folders shared with Linux, which this process's view holds (virtio::Files).
+  std::vector<virtio::SharedFolder> folders;
 };
 
 // A Linux guest: its memory, its devices, and a thread for each of its processors. Linux is entered
@@ -61,6 +65,9 @@ public:
   bool start();
 
   virtio::Sockets &sockets() { return *sockets_; }
+
+  // Shares `folders` with Linux in place of those shared before (virtio::Files::share).
+  void share(std::vector<virtio::SharedFolder> folders) { files_->share(std::move(folders)); }
 
   // Stops every processor's thread from running the guest, and returns once none does. The guest's
   // time stands still until resume goes on from where it stopped, and sends Linux the time of day.
@@ -159,6 +166,7 @@ private:
   std::vector<std::unique_ptr<virtio::Device>> devices_;
   virtio::Sockets *sockets_ = nullptr;
   virtio::Balloon *balloon_ = nullptr;
+  virtio::Files *files_ = nullptr;
 
   // Each processor's handle, once its thread has made it.
   std::atomic<uint64_t> processors_[kGuestMostVcpus] = {};

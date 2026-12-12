@@ -26,6 +26,7 @@
 #include <filesystem.rpc.h>
 #include <machines.rpc.h>
 #include <memory>
+#include <optional>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -128,6 +129,9 @@ public:
     configuration.processors = results.getProcessors();
     configuration.bytes = results.getBytes();
     configuration.user = results.getUser();
+    for (auto folder : results.getFolders()) {
+      configuration.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
+    }
     openDisk(configuration);
     processors_ = configuration.processors;
     bytes_ = configuration.bytes;
@@ -148,6 +152,10 @@ public:
     };
     if (!machine_->start()) {
       Machine::stop(1);
+    }
+    if (shared_) {
+      machine_->share(std::move(*shared_));
+      shared_.reset();
     }
 
     executor_.spawn(idle());
@@ -204,6 +212,21 @@ public:
         processes[i].setProcessorMicroseconds(process.microseconds);
         processes[i].setResident(process.resident);
       }
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled share(ShareContext context) override {
+    std::vector<virtio::SharedFolder> folders;
+    for (auto folder : context.params().getFolders()) {
+      folders.push_back({folder.getPath().cStr(), folder.getWrite()});
+    }
+    // Asked before the guest is made, it replaces what MachineHost.start gave, which is older.
+    if (machine_) {
+      machine_->share(std::move(folders));
+    } else {
+      shared_ = std::move(folders);
     }
     context.reply();
     co_return;
@@ -343,6 +366,7 @@ private:
   base::Executor &executor_;
   rpc::MachineHost::Client host_;
   std::unique_ptr<Machine> machine_;
+  std::optional<std::vector<virtio::SharedFolder>> shared_;
   uint32_t processors_ = 0;
   uint64_t bytes_ = 0;
   uint64_t received_ = 0;

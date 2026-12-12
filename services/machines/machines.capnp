@@ -9,7 +9,14 @@ interface Machines {
   # (services/machines/agent.md). `status` is kNotFound when the Linux component is not installed,
   # kNoCall when this computer cannot run virtual machines, and otherwise why the guest could not
   # start; `session` is there only on success.
-  run @0 () -> (status :Int64, session :UInt32 $Rpc.handle(channel));
+  #
+  # `directory`, where the caller runs, if it is a folder a file view may hold, is shared with Linux
+  # first, at the same path, where the person allows it: the root of the git work tree it is in, or
+  # itself. The answer's `directory` is where the command is to start, which Start names: the
+  # caller's, resolved, when it is shared, and otherwise empty, for the user's home. See
+  # services/machines.md#shared-folders.
+  run @0 (directory :Text)
+      -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text);
 
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/machines.md#what-runs-in-a-guest.
@@ -58,9 +65,9 @@ struct GuestProcess {
 interface MachineHost {
   # The guest, which `payer` pays for, and what to start in it: the kernel's and the system image's
   # pages and sizes, how many processors and bytes of memory to give it, and the name of the user
-  # commands run as, the computer's (services/storage.md#the-user-name). Asked once. `status` is
-  # guestCreate's answer or why the files could not be read, and the handles are there only if it
-  # is kSuccess.
+  # commands run as, the computer's (services/storage.md#the-user-name), and the folders shared
+  # with Linux, which the monitor's view holds. Asked once. `status` is guestCreate's answer or why
+  # the files could not be read, and the handles are there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),
@@ -71,7 +78,8 @@ interface MachineHost {
           imageSize  :UInt64,
           processors :UInt32,
           bytes      :UInt64,
-          user       :Text);
+          user       :Text,
+          folders    :List(SharedFolder));
 
   # The next command's session, answered when someone runs one. Its far end is a caller of
   # Machines.run.
@@ -82,9 +90,20 @@ interface MachineHost {
   stop @2 (received :UInt64) -> (granted :Bool);
 }
 
+# A folder of the host's that Linux sees at the same path: services/machines.md#shared-folders.
+struct SharedFolder {
+  path @0 :Text;
+
+  # Whether Linux may change what is in it.
+  write @1 :Bool;
+}
+
 # What the Machines service asks a monitor, on the second channel it was started with.
 interface MachineGuest {
   # What the guest is doing and holds, but for `process`, which the service fills in; and with
   # `processes`, what runs in it.
   status @0 (processes :Bool) -> (guest :GuestInfo);
+
+  # Shares `folders` with Linux in place of those shared before. The monitor's view holds them.
+  share @1 (folders :List(SharedFolder)) -> ();
 }

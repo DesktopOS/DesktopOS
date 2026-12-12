@@ -56,6 +56,12 @@ bool Machine::start() {
     disk->start();
     devices_.push_back(std::move(disk));
   }
+  auto files =
+      std::make_unique<virtio::Files>(memory_, line(static_cast<unsigned>(devices_.size())), lock_,
+                                      std::move(configuration_.folders));
+  files_ = files.get();
+  files->start();
+  devices_.push_back(std::move(files));
   sockets_->user = configuration_.user;
   sockets_->listener = [this](agent::Type type, std::string_view payload) {
     if ((type == agent::Type::kProcessList) && listed) {

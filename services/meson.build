@@ -368,7 +368,7 @@ program_sources += {
     'policy/recents.cpp',
     'policy/folders.cpp',
     'policy/keyanswers.cpp',
-    'policy/bootsheet.cpp',
+    'policy/allowsheet.cpp',
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
     'policy/sheet.cpp',
@@ -512,7 +512,7 @@ package_manifests += files('media/media.json')
 # manifest: the service names exactly what it may do at each start.
 capnp_schemas += {'machines': 'services/machines/machines.capnp'}
 program_sources += {'Machines': files('machines/machines.cpp')}
-program_schemas += {'Machines': ['machines', 'loader', 'service_registry', 'logger']}
+program_schemas += {'Machines': ['machines', 'policy', 'open', 'loader', 'service_registry', 'logger']}
 service_programs += ['Machines']
 package_manifests += files('machines/machines.json')
 program_sources += {'linux': files('machines/linux.cpp')}
@@ -523,6 +523,7 @@ monitor_sources = files(
   'machines/monitor/balloon.cpp',
   'machines/monitor/devices.cpp',
   'machines/monitor/disk.cpp',
+  'machines/monitor/files.cpp',
   'machines/monitor/machine.cpp',
   'machines/monitor/main.cpp',
   'machines/monitor/memory.cpp',

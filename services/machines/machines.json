@@ -1,5 +1,6 @@
 {
   "program": "Machines",
   "services": ["machines"],
+  "uses": ["policy:machines"],
   "system": ["machines"]
 }

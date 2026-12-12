@@ -12,10 +12,11 @@ forget its [recent documents](#recent-documents), keep and read the folders chos
 partition ([boot files](#boot-files)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
-pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:manage`, which only Settings
-declares, lets it list and take back what
-is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is not attack
-surface for one.
+pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:machines`, which only the
+[Machines service](machines.md) declares, lets it ask whether Linux may use a folder and read those
+it may ([folders shared with Linux](#folders-shared-with-linux)); `policy:manage`, which only Settings declares, lets it list and
+take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is
+not attack surface for one.
 
 ## The review sheet
 
@@ -187,7 +188,7 @@ ahead, a second use asked nothing, and the Privacy page listed the answer.
 
 The Open service asks `Policy.bootFile` once a person chooses, in an application's save dialog, a
 file on a [boot partition](files.md#boot-partitions), which decides what the machine starts. The
-boot file sheet ([bootsheet.cpp](policy/bootsheet.cpp)) names the application, the file and the
+boot file sheet ([allowsheet.cpp](policy/allowsheet.cpp)) names the application, the file and the
 volume, says that what is there runs before any of the system's protections, so a change can stop
 the computer starting or take it over, and that the application can change the file until it quits,
 with Don't Allow and Allow and no default button. Escape and the sheet closing are Don't Allow.
@@ -198,6 +199,24 @@ and the Open service gives nothing. It waits its turn behind any other sheet.
 This is the trusted path standing where an elevation prompt stands on other systems; see
 [boot partitions](../security.md#boot-partitions). The suite cannot answer it, since nothing
 synthesizes input, so `useBootFileGrants` checks what the service gives once it is answered.
+
+## Folders shared with Linux
+
+The Machines service asks `Policy.shareFolder` before a command runs in a folder Linux does not see
+([shared folders](machines.md#shared-folders)). A folder an approved one holds is shared, and one
+declined is not, without asking. Otherwise the folder sheet ([allowsheet.cpp](policy/allowsheet.cpp))
+asks whether Linux may use the folder, by its name and path, and says that programs in Linux can read
+and change everything in it, with Don't Allow and Allow and no default button. Either answer is kept
+as an answer to the Linux component, named `/User/Apps/Linux/Linux` as an installed bundle's program
+would be: a folder item to change, approved or declined, in [where answers are kept](#where-answers-are-kept).
+Escape and the sheet closing keep nothing, so the next command there asks again. When no sheet can
+be shown, `shareFolder` fails with `kNoCall` and the folder is not shared. It waits its turn behind
+any other sheet. `guestFolders` gives the folders approved, which the Machines service shares as the
+guest starts.
+
+The Privacy page lists Linux with its answers. Revoking a folder takes it away from the guest's next
+start, and Ask Again forgets every answer, so each folder asks again. The suite cannot answer the
+sheet, so `linux` writes the answers and checks what the Machines service does with them.
 
 ## Bluetooth pairing
 

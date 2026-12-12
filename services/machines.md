@@ -27,7 +27,9 @@ the command does: with its exit code, or 128 plus the number of the signal that 
 - **Ending `linux`** hangs up on the command: Linux sends its process group `SIGHUP`.
 
 Commands run as a user named for the computer's ([the user name](storage.md#the-user-name)), with user
-and group ID 1000, starting in its home directory, `/home/<name>`, which is on [the disk](#the-disk).
+and group ID 1000. A command starts in the folder `linux` runs in, which is first
+[shared with Linux](#shared-folders) if the person allows it, and otherwise in the user's home
+directory, `/home/<name>`, which is on [the disk](#the-disk).
 Their base environment is `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL` and `LANG`. A command that cannot
 be found or started exits with 127, after a line saying why, as a shell's does.
 
@@ -38,7 +40,8 @@ service's and the monitor's log lines say why.
 ## The service
 
 `Machines.run` is `kNotFound` without the Linux component, `/User/Apps/Linux/Kernel` and
-`/User/Apps/Linux/System.img` ([below](#the-guest)). The first starts a monitor, which asks the
+`/User/Apps/Linux/System.img` ([below](#the-guest)). It first shares the folder the caller runs in
+([shared folders](#shared-folders)). The first starts a monitor, which asks the
 service for the guest (`MachineHost.start`). The service makes it with `guestCreate`, paid for by
 the monitor, and answers with the guest, the pages of the component's files, the user's name and
 the guest's size:
@@ -64,12 +67,12 @@ asks each monitor, which serves `MachineGuest` on a second channel it is started
 ## The monitor
 
 `Monitor` ([monitor/main.cpp](machines/monitor/main.cpp)) is a tool the service launches for each
-guest, restricted to the log, the channels it is started with and `/User/State/Linux`, which it may
-write and the service makes first. It is a
+guest, restricted to the log, the channels it is started with, `/User/State/Linux`, which it may
+write and the service makes first, and the [folders shared with Linux](#shared-folders). It is a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. One thread runs each of the guest's processors; another
-([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest, and a
-third carries out the disk's requests.
+([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest, a
+third carries out the disk's requests, and a fourth the shared folders'.
 
 The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
 virtio devices ([machine.cpp](machines/monitor/machine.cpp) for what is common, and
@@ -83,8 +86,9 @@ architecture's part):
 - **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
-  a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)) and the disk
-  ([disk.cpp](machines/monitor/disk.cpp), [below](#the-disk)), when there is one.
+  a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)), the disk
+  ([disk.cpp](machines/monitor/disk.cpp), [below](#the-disk)), when there is one, and the shared
+  folders ([files.cpp](machines/monitor/files.cpp), [below](#shared-folders)).
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
 ends, and logs a restart as an error.
@@ -183,7 +187,8 @@ which Linux maps rather than copies, so programs run from the host's file pages.
 writes to it. What Linux keeps is on [the disk](#the-disk); `/tmp`, `/run`, `/root` and the rest that
 change are memory, and are lost when the guest stops.
 
-The agent is Linux's first process. It mounts what the image needs and the disk, tells the monitor
+The agent is Linux's first process. It mounts what the image needs, the disk and the shared
+folders, tells the monitor
 it is ready, takes the time and the user's name from it, makes the user, and runs the commands
 sessions ask for as the user. Its protocol is [agent.md](machines/agent.md).
 
@@ -204,6 +209,47 @@ The image holds the disk's file system as `mke2fs` made it, ext4 the disk's leng
 writes it to a disk that has none. The agent mounts the disk at `/var/lib/desktop` with discards on,
 so what ext4 frees goes back to the user volume, and its `home` at `/home`. As the guest pauses, the
 agent writes back what Linux has not yet written, so a guest stopped while paused loses nothing.
+
+### Shared folders
+
+A folder of the host's that is shared with Linux is at the same path in Linux, and the image has
+the host's `/Home` link to `/User/Home`. The person allows each folder once, on a sheet the
+[Policy service](policy.md#folders-shared-with-linux) shows and keeps the answer to.
+
+`Machines.run` is given the folder `linux` runs in, which the service resolves. Unless the running
+guest has it already, the service asks `Policy.shareFolder` for the root of the git work tree it is
+in, the nearest folder above holding `.git`, or for the folder itself outside one. The search stops
+below the home directory, so a repository of the person's settings there is not shared whole. A
+folder a file view may not hold, such as `/User` or `/Volumes`, is not asked about. Once the folder
+is shared, `run` answers with the folder `linux` runs in, which `linux` names in Start, and
+otherwise with none, so the command starts in the user's home.
+
+As it starts the monitor, the service asks for the folders approved (`Policy.guestFolders`) and
+keeps those that are directories a file view may hold. The monitor's view holds each, writable as
+shared, and `MachineHost.start` names them. A folder approved while the guest runs is given to the
+monitor with [Loader.share](../library/loader.md#sharing-files), and `MachineGuest.share` gives it
+every folder shared. A folder taken away on the Privacy page stays shared until the guest stops.
+
+The monitor gives them to Linux as a virtio file system, tagged `desktop`, and answers Linux's FUSE
+requests from the host's files at the same paths on the device's own thread
+([files.cpp](machines/monitor/files.cpp)). The agent mounts it at `/run/desktop/host` and binds its
+`/User` and `/Volumes` over the image's empty directories of those names. Above the shared folders,
+from `/User` and `/Volumes` down, a directory holds only the names that lead to them and cannot be
+changed; `/User` and `/Volumes` are there with nothing shared.
+
+- **Owner and mode.** Every file is the user's, with the mode the host keeps. In a folder shared to
+  read, modes lose their write bits, and a change is refused with `EROFS`.
+- **Times.** A file has the time it was last changed, in whole seconds, as its three times.
+- **Caching.** Linux keeps a name and a file's attributes for a second, and a file's pages until its
+  size or time changes, so a change made on the host shows within a second.
+- **Not kept:** hard links (`EPERM`), devices, pipes and sockets (`EPERM`), extended attributes
+  (`EOPNOTSUPP`), exchanging two names (`EINVAL`), and preallocation but of a range to fill
+  (`EOPNOTSUPP`). Locks are Linux's own, which programs on the host do not see.
+
+The monitor names a file by its path, which Linux builds one name at a time. What Linux removes or
+renames through it changes the paths it holds below, and a file removed or replaced is missing from
+then on, so a link made where a directory was is not looked through. The host follows links in the
+directories above a file, but within the monitor's view: the shared folders and Linux's own state.
 
 ### What runs in a guest
 
@@ -247,8 +293,12 @@ prints it.
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
 missing command and the terminal's size, that commands run as the user in its home on the disk,
-that 64 MiB written to the disk and removed comes back to the user volume, that memory a command
-filled comes back once it ends,
+that 16 MiB written to the disk and removed comes back to the user volume, that a shared folder is
+at its path with only the names leading to it above, where Linux reads, writes, renames, links and
+dates files as the host then sees and a 3 MiB file it copies is the same, that one shared to read
+refuses a change, that a command starts in a shared folder run in through `/Home`, in its home in a
+git work tree declined from below its root, and in a folder approved while the guest runs, that
+memory a command filled comes back once it ends,
 that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
 Linux hangs up on its command, and that `Machines.guests` lists the agent but not Linux's kernel
 threads.
@@ -274,8 +324,9 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 
 ## Limitations
 
-- **No network**, and no host folders: a command starts in the user's home whatever folder `linux`
-  was run from.
+- **No network.**
+- **Changes on the host are not announced** to Linux, which sees them within a second, and programs
+  that watch files there are not told.
 - **One guest**, shared by every command, with the user's identity. Nothing runs as root: there is
   no `sudo`.
 - **The disk does not grow**: its file system is the terabyte it was made with.

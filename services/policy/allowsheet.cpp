@@ -3,10 +3,10 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Boot file sheets
+ *   Sheets that ask to allow one thing
  *   Desktop Policy Service
  **********************************************************/
-#include "bootsheet.h"
+#include "allowsheet.h"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
@@ -25,22 +25,17 @@ constexpr uint32_t kLine = 18;
 constexpr uint32_t kHeading = 18;
 constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
-
-std::string leafOf(std::string_view path) {
-  auto slash = path.rfind('/');
-  return std::string((slash == std::string_view::npos) ? path : path.substr(slash + 1));
-}
 } // namespace
 
-BootSheet::BootSheet(base::Executor &executor, Look &look, BootFile file)
-    : look_(look), file_(std::move(file)), waiters_(executor),
+AllowSheet::AllowSheet(base::Executor &executor, Look &look, Request request)
+    : look_(look), request_(std::move(request)), waiters_(executor),
       host(
           executor, [this] { return view(); }, look.fonts, look.pictures,
           look.appearance.current().colors, hostOptions()) {}
 
-ui::WindowHost::Options BootSheet::hostOptions() {
+ui::WindowHost::Options AllowSheet::hostOptions() {
   ui::WindowHost::Options options;
-  options.name = "boot file sheet";
+  options.name = request_.name;
   options.padding = kPadding;
   // Only the person may answer, as for the review sheet.
   options.automation = false;
@@ -71,25 +66,11 @@ ui::WindowHost::Options BootSheet::hostOptions() {
   return options;
 }
 
-std::string BootSheet::asker() const { return leafOf(file_.application); }
-
-std::string BootSheet::leaf() const { return leafOf(file_.path); }
-
-std::string BootSheet::title() const { return "Allow " + asker() + " to change " + leaf() + "?"; }
-
-std::string BootSheet::introduction() const {
-  return leaf() + " is on " + file_.volume +
-         ", a partition this computer starts from. Files there run before any of the system's "
-         "protections: a change can stop the computer from starting, or take it over. If you allow "
-         "it, " +
-         asker() + " can change this file until it quits.";
-}
-
-ui::Element BootSheet::view() {
+ui::Element AllowSheet::view() {
   std::vector<ui::Element> rows;
-  rows.push_back(ui::label("title", title(), ui::LabelStyle::Heading));
-  rows.push_back(ui::paragraph("introduction", introduction()));
-  rows.push_back(ui::label("path", file_.path, ui::LabelStyle::Secondary));
+  rows.push_back(ui::label("title", request_.title, ui::LabelStyle::Heading));
+  rows.push_back(ui::paragraph("introduction", request_.introduction));
+  rows.push_back(ui::label("path", request_.path, ui::LabelStyle::Secondary));
   // No default button, as on the review sheet: a key meant for another window must not answer it.
   rows.push_back(
       ui::row("answer",
@@ -99,21 +80,22 @@ ui::Element BootSheet::view() {
   return ui::column("sheet", std::move(rows));
 }
 
-uint32_t BootSheet::height() const {
+uint32_t AllowSheet::height() const {
   // Each line and row as tall as the text makes it.
   auto growth = look_.growth();
   auto line = kLine + growth;
-  return 2 * kPadding + kHeading + growth + line * look_.lines(introduction()) + line + kButtons +
-         growth + 4 * kGap;
+  return 2 * kPadding + kHeading + growth + line * look_.lines(request_.introduction) + line +
+         kButtons + growth + 4 * kGap;
 }
 
-base::Async<std::optional<bool>> BootSheet::run(bool &shown) {
+base::Async<std::optional<bool>> AllowSheet::run(bool &shown) {
   shown = false;
   if (!look_.opened) {
     look_.opened = look_.fonts.open(look_.appearance.current());
   }
-  if (!look_.opened || !co_await host.window().open("Change a boot file", window::Role::kTrusted)) {
-    base::logWarning("The boot file sheet for %s could not be shown.", file_.application.c_str());
+  if (!look_.opened ||
+      !co_await host.window().open(request_.window.c_str(), window::Role::kTrusted)) {
+    base::logWarning("The %s could not be shown.", request_.name.c_str());
     co_return std::nullopt;
   }
   co_await host.window().setSize(kWidth, height());
@@ -133,7 +115,7 @@ base::Async<std::optional<bool>> BootSheet::run(bool &shown) {
   co_return answer_;
 }
 
-void BootSheet::finish(std::optional<bool> answer) {
+void AllowSheet::finish(std::optional<bool> answer) {
   if (done_) {
     return;
   }

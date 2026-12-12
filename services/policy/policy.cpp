@@ -7,8 +7,8 @@
  *   Desktop Policy Service
  **********************************************************/
 #include "../loader/manifest.h"
+#include "allowsheet.h"
 #include "approvals.h"
-#include "bootsheet.h"
 #include "entries.h"
 #include "folders.h"
 #include "keyanswers.h"
@@ -55,12 +55,18 @@ namespace {
 // The scope of `policy` that lets a caller ask what an application may have, which only the Open
 // service holds, the one that lets it ask whether a sandbox may use one of the person's keys, which
 // only the key agent holds, the one that lets it show a Bluetooth pairing's passkey, which only the
-// bluetooth service holds, and the one that lets it list and take back what is kept, which only
-// Settings holds for its Privacy page.
+// bluetooth service holds, the one that lets it list and take back what is kept, which only
+// Settings holds for its Privacy page, and the one that lets it ask which folders Linux sees, which
+// only the Machines service holds.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
 constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
+constexpr const char *kMachinesScope = "machines";
+
+// The application Linux's folders are kept for: the Linux component, named as an installed
+// bundle's program would be. See services/machines.md#shared-folders.
+constexpr const char *kLinux = "/User/Apps/Linux/Linux";
 
 // The largest passkey, which has six digits.
 constexpr uint32_t kLargestPasskey = 999999;
@@ -86,6 +92,20 @@ constexpr const char *kIconsFolder = "Entries";
 constexpr size_t kIconNameBytes = 16;
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
+
+std::string leafOf(std::string_view path) {
+  auto slash = path.rfind('/');
+  return std::string((slash == std::string_view::npos) ? path : path.substr(slash + 1));
+}
+
+// A file on a boot partition an application asks to save, as the Open service described it: the
+// program asking, as the Loader names it, the file as the person chose it, and the label of the
+// volume it is on.
+struct BootFile {
+  std::string application;
+  std::string path;
+  std::string volume;
+};
 
 // The bundle directory of an installed bundle's program, such as /User/Apps/Doom for
 // /User/Apps/Doom/Doom, or empty for any other path.
@@ -511,19 +531,111 @@ public:
     while (busy_) {
       co_await turn_;
     }
-    busy_ = true;
-    BootSheet sheet(executor_, look_, file);
-    auto shown = false;
-    auto answer = co_await sheet.run(shown);
-    busy_ = false;
-    turn_.notify();
-    if (!shown) {
-      co_return SystemCallError::kNoCall;
+    auto asker = leafOf(file.application);
+    auto leaf = leafOf(file.path);
+    std::optional<bool> answer;
+    auto status = co_await ask(
+        {"Change a boot file", "boot file sheet", "Allow " + asker + " to change " + leaf + "?",
+         leaf + " is on " + file.volume +
+             ", a partition this computer starts from. Files there run before any of the "
+             "system's protections: a change can stop the computer from starting, or take it "
+             "over. If you allow it, " +
+             asker + " can change this file until it quits.",
+         file.path},
+        answer);
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
     }
     allowed = answer.value_or(false);
     base::logInfo("%s asked to change %s: %s.", file.application.c_str(), file.path.c_str(),
                   allowed ? "allowed" : "not allowed");
     co_return SystemCallError::kSuccess;
+  }
+
+  // Whether Linux may use the folder `path`, asking the person once no other sheet is shown if
+  // nothing kept answers it: a folder an approved one holds is approved, and one declined is
+  // declined. Allow and Don't Allow are kept; Escape keeps nothing. kSuccess with `shared` set, or
+  // kNoCall if no sheet could be shown. See services/policy.md#folders-shared-with-linux.
+  base::Async<SystemCallError> shareFolder(const std::string &path, bool &shared) {
+    if (guestAnswer(path, shared)) {
+      co_return SystemCallError::kSuccess;
+    }
+    while (busy_) {
+      co_await turn_;
+    }
+    // The sheet before may have answered this.
+    if (guestAnswer(path, shared)) {
+      co_return SystemCallError::kSuccess;
+    }
+    std::optional<bool> answer;
+    auto status = co_await ask({"Share a folder with Linux", "folder sheet for Linux",
+                                "Allow Linux to use " + leafOf(path) + "?",
+                                "Programs in Linux can read and change everything in this folder. "
+                                "You can revoke this in Settings > Privacy.",
+                                path},
+                               answer);
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    shared = answer.value_or(false);
+    if (answer) {
+      // Read again, so nothing written while the sheet was shown is lost.
+      auto approvals = load();
+      std::vector<Item> asked = {{Item::Kind::kFolder, path, true}};
+      approvals.answer(kLinux, shared ? asked : std::vector<Item>{},
+                       shared ? std::vector<Item>{} : asked);
+      keepAnswers(approvals);
+    }
+    base::logInfo("Linux asked to use %s: %s.", path.c_str(), shared ? "allowed" : "not allowed");
+    co_return SystemCallError::kSuccess;
+  }
+
+  // The folders approved for Linux, in the order they were.
+  std::vector<Item> guestFolders() {
+    std::vector<Item> folders;
+    auto approvals = load();
+    if (const auto *review = approvals.find(kLinux)) {
+      for (const auto &item : review->approved) {
+        if (item.kind == Item::Kind::kFolder) {
+          folders.push_back(item);
+        }
+      }
+    }
+    return folders;
+  }
+
+  // Shows `request` once it is this sheet's turn, which the caller waited for, and waits for the
+  // person's answer, as AllowSheet::run gives it; kNoCall if the sheet could not be shown.
+  base::Async<SystemCallError> ask(Request request, std::optional<bool> &answer) {
+    busy_ = true;
+    AllowSheet sheet(executor_, look_, std::move(request));
+    auto shown = false;
+    answer = co_await sheet.run(shown);
+    busy_ = false;
+    turn_.notify();
+    co_return shown ? SystemCallError::kSuccess : SystemCallError::kNoCall;
+  }
+
+  // Whether what is kept for Linux answers whether it may use `path`, setting `shared` if so.
+  bool guestAnswer(const std::string &path, bool &shared) {
+    auto approvals = load();
+    const auto *review = approvals.find(kLinux);
+    if (!review) {
+      return false;
+    }
+    for (const auto &item : review->approved) {
+      if ((item.kind == Item::Kind::kFolder) && filesystem::view::holds(item.name, path)) {
+        shared = true;
+        return true;
+      }
+    }
+    for (const auto &item : review->declined) {
+      if ((item.kind == Item::Kind::kFolder) && filesystem::view::same(item.name, path)) {
+        shared = false;
+        return true;
+      }
+    }
+    return false;
   }
 
   // Shows a Bluetooth pairing's sheet once no other sheet is shown, unless it ended meanwhile, and
@@ -832,9 +944,9 @@ private:
 class Connection final : public rpc::Policy::Service {
 public:
   Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayBluetooth,
-             bool mayManage)
+             bool mayManage, bool mayMachines)
       : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
-        mayBluetooth_(mayBluetooth), mayManage_(mayManage) {}
+        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayMachines_(mayMachines) {}
 
   base::rpc::Handled review(ReviewContext context) override {
     if (!mayOpen(context)) {
@@ -1117,6 +1229,46 @@ public:
     co_return;
   }
 
+  base::rpc::Handled guestFolders(GuestFoldersContext context) override {
+    if (!mayMachines_) {
+      base::logWarning("%s asked which folders Linux sees without policy:machines.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto kept = keeper_.guestFolders();
+    auto folders = context.results().initFolders(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < folders.size(); ++index) {
+      folders[index].setPath(kept[index].name.c_str());
+      folders[index].setWrite(kept[index].write);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled shareFolder(ShareFolderContext context) override {
+    if (!mayMachines_) {
+      base::logWarning("%s asked to share a folder with Linux without policy:machines.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::string path = context.params().getPath().cStr();
+    if (!filesystem::view::checkPath(path) || filesystem::view::withheld(path)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto shared = false;
+    auto status = co_await keeper_.shareFolder(filesystem::view::normal(path), shared);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setShared(shared);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled forgetFolder(ForgetFolderContext context) override {
     if (!mayManage(context)) {
       co_return;
@@ -1247,6 +1399,7 @@ private:
   const bool mayKeys_;
   const bool mayBluetooth_;
   const bool mayManage_;
+  const bool mayMachines_;
 
   // The pairing sheet pairDevice is showing, or waiting to show.
   std::shared_ptr<PairingSheet> pairing_;
@@ -1262,18 +1415,20 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false;
+    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false,
+         mayMachines = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
       mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
       mayBluetooth = mayBluetooth || (std::string_view(scope.cStr()) == kBluetoothScope);
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
+      mayMachines = mayMachines || (std::string_view(scope.cStr()) == kMachinesScope);
     }
 
     Caller caller;
     caller.connection =
         std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen,
-                                     mayKeys, mayBluetooth, mayManage);
+                                     mayKeys, mayBluetooth, mayManage, mayMachines);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

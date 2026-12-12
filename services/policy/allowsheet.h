@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Boot file sheets
+ *   Sheets that ask to allow one thing
  *   Desktop Policy Service
  **********************************************************/
 #pragma once
@@ -16,26 +16,29 @@
 #include <string>
 #include <ui/host.h>
 
-// The boot file sheet: whether an application may change a file a person chose for it to save on a
-// boot partition, which decides what the machine starts. Asked each time, in the compositor's
-// trusted window, and nothing is kept. See services/policy.md#boot-files.
+// A sheet in the compositor's trusted window asking a person to allow one thing, with Don't Allow
+// and Allow: whether an application may change a file on a boot partition
+// (services/policy.md#boot-files), and whether Linux may use a folder
+// (services/policy.md#folders-shared-with-linux).
 namespace desktop::policy {
 
-// A file on a boot partition an application asks to save, as the Open service described it.
-struct BootFile {
-  // The program asking, as the Loader names it.
-  std::string application;
+// What the sheet says.
+struct Request {
+  // The window's title, and its name in the log.
+  std::string window;
+  std::string name;
 
-  // The file, as the person chose it, and the label of the volume it is on.
+  // The question, what it means, and the path it is about.
+  std::string title;
+  std::string introduction;
   std::string path;
-  std::string volume;
 };
 
-class BootSheet {
+class AllowSheet {
 public:
-  BootSheet(base::Executor &executor, Look &look, BootFile file);
-  BootSheet(const BootSheet &) = delete;
-  BootSheet &operator=(const BootSheet &) = delete;
+  AllowSheet(base::Executor &executor, Look &look, Request request);
+  AllowSheet(const AllowSheet &) = delete;
+  AllowSheet &operator=(const AllowSheet &) = delete;
 
   // Shows the sheet and waits for the person: true for Allow, false for Don't Allow, or nothing for
   // Escape, the window closing or the sheet not showing at all, which `shown` then says. Once only.
@@ -45,14 +48,10 @@ private:
   ui::Element view();
   ui::WindowHost::Options hostOptions();
   void finish(std::optional<bool> answer);
-  std::string asker() const;
-  std::string leaf() const;
-  std::string title() const;
-  std::string introduction() const;
   uint32_t height() const;
 
   Look &look_;
-  BootFile file_;
+  Request request_;
   ui::Lifetime lifetime_;
   base::Waiters waiters_;
   bool done_ = false;
