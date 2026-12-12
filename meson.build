@@ -3385,11 +3385,31 @@ else
   # Four processors, which the kernel starts itself: the virt board keeps them powered off until a
   # PSCI CPU_ON, and the devicetree says where they are and how to start them.
   #
+  # EL2, where the kernel's part that runs guests is (kernel/guests.md#aarch64). TCG always has it.
+  # HVF has it from the M3 on, with macOS 15; elsewhere the kernel starts at EL1 and runs none.
+  #
   # The same machine for both device sets. The virt board has no I/O space and no 8042 to differ
   # over; this pair exists so both architectures build their command lines the same way.
+  qemu_el2 = not qemu_accelerated
+  if qemu_accelerated
+    chip = run_command('sysctl', '-n', 'machdep.cpu.brand_string', check: false).stdout().strip()
+    macos = run_command('sw_vers', '-productVersion', check: false).stdout().strip()
+    generation = chip.startswith('Apple M') ? chip.substring(7).split(' ')[0] : ''
+    release = macos.split('.')[0]
+    if (
+      generation != ''
+      and generation.strip('0123456789') == ''
+      and release != ''
+      and release.strip('0123456789') == ''
+    )
+      qemu_el2 = generation.to_int() >= 3 and release.to_int() >= 15
+    endif
+  endif
   qemu_virtio_machine_args = [
     '-M',
-    qemu_accelerated ? 'virt,gic-version=3,msi=gicv2m,accel=hvf' : 'virt,gic-version=3',
+    (qemu_accelerated ? 'virt,gic-version=3,msi=gicv2m,accel=hvf' : 'virt,gic-version=3') + (
+      qemu_el2 ? ',virtualization=on' : ''
+    ),
   ]
   qemu_hardware_machine_args = qemu_virtio_machine_args
 

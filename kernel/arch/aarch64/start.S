@@ -31,6 +31,8 @@
 .extern _ZN7desktop6kernel4boot9ApStartupE
 .extern _ZN7desktop6kernel4boot27applicationProcessorStartupEv
 .extern exceptionVectors
+.extern hypStubVectors
+.extern HypervisorPresent
 .extern _init
 
 // TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space in each half, 4 KB granules for both
@@ -74,6 +76,9 @@ _start:
     // Save the devicetree pointer before anything can overwrite x0.
     mov x19, x0
 
+    // Whether the kernel was entered at EL2, for HypervisorPresent once .bss is in use.
+    mov x23, xzr
+
     // Which processor this is, before there is a stack: zero for the one the firmware started, one
     // for processors the kernel starts. It decides the one-time steps below (zeroing .bss, filling
     // the two root tables, reading the devicetree) and which function is called at the end.
@@ -108,6 +113,27 @@ elCheck:
 
     mov x0, #0x33ff
     msr cptr_el2, x0
+
+    // EL1 reads its MPIDR_EL1 and MIDR_EL1 from these whenever there is an EL2, and its translations
+    // are tagged with this VMID, the kernel's (kernel/guests.md#aarch64).
+    mrs x0, midr_el1
+    msr vpidr_el2, x0
+    mrs x0, mpidr_el1
+    msr vmpidr_el2, x0
+    msr vttbr_el2, xzr
+
+    // The GIC's system registers at EL1, which the kernel uses rather than its memory-mapped ones.
+    mrs x0, S3_4_C12_C9_5
+    mov x1, #0x9
+    orr x0, x0, x1
+    msr S3_4_C12_C9_5, x0
+
+    // Leave hyp.S's stub at EL2 for the kernel to call once it runs (<arch/hyp.h>). Its physical
+    // address, which is where this runs.
+    adrp x0, hypStubVectors
+    add x0, x0, :lo12:hypStubVectors
+    msr vbar_el2, x0
+    mov x23, #1
 
     // EL1h with all of DAIF masked, returning to the instruction after this block.
     mov x0, #0x3c5
@@ -290,6 +316,9 @@ slid:
     mov sp, x0
     mov x29, xzr
     mov x30, xzr
+
+    adrp x0, HypervisorPresent
+    strb w23, [x0, :lo12:HypervisorPresent]
 
     // Static constructors, before any C++ that reads a dynamically initialized global.
     // KernelExecutable is one, and libunwind reaches it through dl_iterate_phdr, so a panic before

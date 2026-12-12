@@ -14,8 +14,9 @@
 #include <stdint.h>
 
 // Virtual machines. The kernel runs a guest's processors, fills in its memory, and keeps each
-// processor's local interrupt controller and timer; everything else a guest does returns to the
-// program running it, its monitor. See kernel/guests.md.
+// processor's local interrupt controller and timer: on x86_64 the local APIC, and on aarch64 the
+// GIC's CPU interface and redistributor and the generic timer. Everything else a guest does returns
+// to the program running it, its monitor. See kernel/guests.md.
 namespace desktop {
 
 // A guest's processors are numbered below this.
@@ -41,6 +42,11 @@ enum class VcpuExitReason : uint32_t {
   // The guest touched a physical address where its VMAR has nothing, or made an access the mapping
   // there forbids: a device. `address`, `access` and `error` say which, and the instruction has not
   // run. Its bytes are in `instruction` if the processor supplied them.
+  //
+  // On aarch64 the processor describes most loads and stores instead: then `size` is the bytes
+  // moved, `target` the register they go to or come from, `access` says whether a load extends
+  // their sign and fills a whole X register, and `nextInstruction` is set. Without a description,
+  // such as for a load or store of a pair, it is zero.
   kMemoryAccess = 1,
 
   // The guest used an I/O port: `port`, `size` and `access`. For an `in`, the monitor puts the
@@ -55,26 +61,35 @@ enum class VcpuExitReason : uint32_t {
 
   // The guest read or wrote a model-specific register the kernel does not keep, named by ecx. The
   // value is in edx:eax, for the monitor to read or fill in.
+  //
+  // On aarch64, a system register: `address` is its encoding, op0, op1, CRn, CRm and op2 from bit
+  // 14 down, as in S<op0>_<op1>_C<n>_C<m>_<op2>, and `target` is the general register a read puts
+  // the value in or a write takes it from, 31 being the zero register.
   kReadRegister = 4,
   kWriteRegister = 5,
 
   // The guest halted with its interrupts off, so nothing the kernel knows of will wake it. With
   // them on, a halt blocks inside vcpuRun. The instruction is finished, and running the guest again
-  // goes on after it.
+  // goes on after it. Not on aarch64, where wfi blocks inside vcpuRun whatever is masked, as it
+  // waits for an interrupt that would be taken were it not.
   kHalted = 6,
 
   // The guest stopped on an error it could not handle: a triple fault. Its registers are as after a
-  // reset.
+  // reset. x86_64 only.
   kShutdown = 7,
 
   // The guest sent an interrupt that is not an ordinary one, such as those that start a processor.
   // `interruptCommand` is what it wrote to the interrupt command register. The instruction is
-  // finished.
+  // finished. x86_64 only.
   kInterruptCommand = 8,
 
   // The processor refused the guest's registers, such as a control register with a reserved bit set
-  // through vcpuWriteState, and ran nothing. They are as after a reset.
+  // through vcpuWriteState, and ran nothing. They are as after a reset. x86_64 only.
   kInvalidState = 9,
+
+  // The guest called its hypervisor with hvc, as PSCI and the other SMC Calling Convention services
+  // are called. The arguments are in its registers, and the instruction is finished. aarch64 only.
+  kHypervisorCall = 10,
 };
 
 // VcpuExit::access. Neither of the first two is a read.
@@ -85,6 +100,10 @@ inline constexpr uint32_t kVcpuAccessPageTable = 1u << 2;
 // A port access by ins or outs, and one with a repeat prefix.
 inline constexpr uint32_t kVcpuAccessString = 1u << 3;
 inline constexpr uint32_t kVcpuAccessRepeat = 1u << 4;
+// aarch64: a load extends the sign of what it reads, and it fills a whole X register rather than a
+// W register, whose top half it clears.
+inline constexpr uint32_t kVcpuAccessSignExtend = 1u << 5;
+inline constexpr uint32_t kVcpuAccessWide = 1u << 6;
 
 // VcpuExit::changes, what the monitor set before calling vcpuRun.
 //
@@ -93,6 +112,10 @@ inline constexpr uint32_t kVcpuAccessRepeat = 1u << 4;
 inline constexpr uint32_t kVcpuRegisters = 1u << 0;
 // kVcpuException: raise `exception` in the guest, with `exceptionCode` if kVcpuExceptionCode is
 // given too. rip is the instruction blamed for it.
+//
+// On aarch64 the guest takes a synchronous exception at EL1, with ESR_EL1 giving `exception` as its
+// class and `exceptionCode` as its syndrome, and FAR_EL1 `address`. pc is the instruction blamed,
+// and class 0 with no syndrome is how an undefined instruction appears.
 inline constexpr uint32_t kVcpuException = 1u << 1;
 inline constexpr uint32_t kVcpuExceptionCode = 1u << 2;
 
@@ -172,6 +195,56 @@ struct VcpuSystemState {
 };
 
 using VcpuVectorState = ThreadVectorState;
+#elif defined(__aarch64__)
+// pstate is as SPSR_EL1 holds it. Writes take its condition flags, DAIF, PAN, UAO, DIT, SSBS and
+// mode, which is EL0t, EL1t or EL1h.
+struct VcpuGeneralState {
+  uint64_t x[31];
+  uint64_t pc;
+  uint64_t pstate;
+};
+
+// The EL1 registers, by their names without _EL1, except the two stack pointers and those that
+// are EL0's.
+struct VcpuSystemState {
+  uint64_t spEl0;
+  uint64_t spEl1;
+  uint64_t elr;
+  uint64_t spsr;
+  uint64_t sctlr;
+  uint64_t cpacr;
+  uint64_t ttbr0;
+  uint64_t ttbr1;
+  uint64_t tcr;
+  uint64_t esr;
+  uint64_t afsr0;
+  uint64_t afsr1;
+  uint64_t far;
+  uint64_t mair;
+  uint64_t amair;
+  uint64_t vbar;
+  uint64_t contextidr;
+  uint64_t tpidr;
+  uint64_t tpidrEl0;
+  uint64_t tpidrroEl0;
+  uint64_t par;
+  uint64_t cntkctl;
+  uint64_t csselr;
+  uint64_t mdscr;
+
+  // The virtual timer's CNTV_CTL_EL0 and CNTV_CVAL_EL0, and what CNTVCT_EL0 reads now. The count
+  // starts from zero when the processor is made.
+  uint64_t timerControl;
+  uint64_t timerCompare;
+  uint64_t counter;
+
+  // Where the guest's redistributors are: 128 KB for each processor, in the order of their
+  // numbers, which the kernel answers for. Zero for none, which leaves the addresses to the
+  // monitor. The same on every processor.
+  uint64_t redistributors;
+};
+
+using VcpuVectorState = ThreadVectorState;
 #endif
 
 // What the kernel and the monitor tell each other around a vcpuRun. The kernel writes all of it on
@@ -207,9 +280,10 @@ struct VcpuExit {
   // the kernel does not know, and where there is none to finish.
   uint64_t nextInstruction;
 
-#if defined(__x86_64__)
+  // aarch64: the general register an access names; see kMemoryAccess and kReadRegister.
+  uint8_t target;
+
   VcpuGeneralState registers;
-#endif
 };
 } // namespace desktop
 
@@ -236,6 +310,9 @@ SystemCall SystemCallError guestCreate(SystemHandle system, ProcessHandle payer,
 // `number` is its place in the guest and the ID of its local interrupt controller. kInvalid at
 // kGuestMostVcpus or above, and kExists if the guest has that processor. It starts as a processor
 // does after a reset, except that its interrupt controller is already in x2APIC mode.
+//
+// On aarch64 it starts at EL1h with every exception masked and its translation off, and the number
+// is its affinity: MPIDR_EL1 has the number modulo 16 in Aff0 and the rest in Aff1.
 SystemCall SystemCallError vcpuCreate(GuestHandle guest, uint32_t number, VcpuHandle *vcpu);
 
 // Runs a processor until something needs the monitor, and says what in `exit`.
@@ -249,7 +326,11 @@ SystemCall SystemCallError vcpuRun(VcpuHandle vcpu, VcpuExit *exit);
 // Raises an interrupt in a processor, from any thread: an edge, as a device's message is. `vector`
 // is 16 to 255. One already raised and not yet taken is not raised twice, and a processor whose
 // interrupt controller is off drops it.
-SystemCall SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector);
+//
+// On aarch64 `vector` is a shared peripheral interrupt's ID, 32 to 1019, which the monitor's
+// distributor routes, and `priority` the priority it gives it. x86_64 takes the priority from the
+// vector and ignores `priority`.
+SystemCall SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector, uint32_t priority);
 
 // Makes the processor's vcpuRun return with kKicked, or its next one if it is not running. A guest
 // that was halted still is, until an interrupt, or until its monitor sets its general registers or

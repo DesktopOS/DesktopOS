@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <arch/boot.h>
+#include <arch/hyp.h>
 #include <arch/pte.h>
 #include <cstring>
 #include <kernel/boot.h>
@@ -218,6 +219,7 @@ constexpr uint64_t kTtbrRoot = 0x0000fffffffff000;
 // holds for an address space being loaded for the first time, so until one is there is nothing to
 // invalidate.
 template <typename Operations> void invalidateUser(UserTables &tables, Operations operations) {
+  assert(!tables.guest);
   asm volatile("dsb ishst" ::: "memory");
 
   auto context = tables.tag.context.load(std::memory_order_relaxed);
@@ -231,12 +233,62 @@ template <typename Operations> void invalidateUser(UserTables &tables, Operation
                    : "memory");
 }
 
+// The guests' VMIDs, as ASIDs are processes'. Zero is the kernel's, which EL1 runs under whether or
+// not stage 2 is on. A guest's is given when it first runs and taken back when it is destroyed,
+// after EL2 has invalidated what any processor cached under it, so one never given out has nothing
+// cached.
+constinit uint64_t Vmids[(1 << 16) / 64];
+Spinlock VmidLock{"guest VMIDs", Irql::kDispatch};
+
+constexpr unsigned kVttbrVmidShift = 48;
+
+// The table EL2 starts a guest's walk from: the one below the root's first entry, since a guest's
+// addresses have fewer bits than one level 0 entry covers (hypDescription).
+physaddr_t guestStart(const UserTables &tables) {
+  return static_cast<Pte *>(physicalAddressToVirtual(tables.root))[0].physicalAddress();
+}
+
+// Invalidates a guest's translations through EL2, which alone may: `count` pages, `page(i)` giving
+// each one's address, or all of them if `count` is zero. As invalidateUser does, reads the VMID
+// after the barrier, so a guest given one meanwhile walks its tables after the entries' updates.
+template <typename Page> void invalidateGuest(UserTables &tables, size_t count, Page page) {
+  asm volatile("dsb ishst" ::: "memory");
+
+  auto context = tables.tag.context.load(std::memory_order_relaxed);
+  if (!context) {
+    return;
+  }
+
+  auto translation = guestStart(tables) | (context << kVttbrVmidShift);
+  if (!count || (count > kTlbFlushThreshold)) {
+    hypCall(HypCall::kInvalidate, translation, 0);
+    return;
+  }
+
+  // The list is in this processor's HypProcessor, so the thread stays on it until EL2 has read it.
+  for (size_t done = 0; done < count;) {
+    InterruptProtection::Region protection(std::max(getIrql(), Irql::kDispatch));
+    auto &processor = hypProcessor();
+    auto batch = std::min(count - done, HypProcessor::kMostPages);
+    for (size_t i = 0; i < batch; ++i) {
+      processor.pages[i] = page(done + i) / kPageSize;
+    }
+    hypCall(HypCall::kInvalidate, translation, batch);
+    done += batch;
+  }
+}
+
 // Invalidates a list of addresses that need not be consecutive.
 //
 // No threshold: the caller chose these addresses, so flushing everything would discard translations
 // it did not ask about.
 void invalidateUserTlbPages(UserTables &tables, const uintptr_t *pages, size_t count) {
   if (!count) {
+    return;
+  }
+
+  if (tables.guest) {
+    invalidateGuest(tables, count, [&](size_t i) { return pages[i]; });
     return;
   }
 
@@ -255,6 +307,11 @@ void invalidateUserTlb(UserTables &tables, void *address) {
     return;
   }
 
+  if (tables.guest) {
+    invalidateGuest(tables, 0, [](size_t) { return uintptr_t{0}; });
+    return;
+  }
+
   invalidateUser(tables, [](uint64_t asid) { asm volatile("tlbi aside1is, %0" ::"r"(asid)); });
 }
 
@@ -265,6 +322,12 @@ void invalidateUserTlbRange(UserTables &tables, void *address, size_t pages) {
 
   if (pages > kTlbFlushThreshold) {
     invalidateUserTlb(tables);
+    return;
+  }
+
+  if (tables.guest) {
+    invalidateGuest(tables, pages,
+                    [&](size_t i) { return reinterpret_cast<uintptr_t>(address) + i * kPageSize; });
     return;
   }
 
@@ -433,8 +496,54 @@ void unmapPage(void *address, bool shouldFreePage) {
 // shared and the self map repointed.)
 physaddr_t createUserAddressSpace() { return allocatePage(true); }
 
-// Never reached: guestsSupported is false here.
-physaddr_t createGuestTables() { throw InvalidOperationException(); }
+// The root, which only software walks, and the table below its first entry, where EL2 starts. That
+// one stays until the guest is destroyed (freeUserTables), and both are the kGuestTablePages its
+// creation charges for.
+physaddr_t createGuestTables() {
+  auto root = allocatePage(true);
+  physaddr_t start;
+  try {
+    start = allocatePage(true);
+  } catch (...) {
+    freePage(root);
+    throw;
+  }
+
+  static_cast<Pte *>(physicalAddressToVirtual(root))[0].update(
+      Pte(Pte::Type::kPhysical, start, MemoryPermissions::kReadWriteExecute).user(true));
+  return root;
+}
+
+uint64_t guestTranslation(UserTables &tables) {
+  assert(tables.guest);
+
+  auto context = tables.tag.context.load(std::memory_order_relaxed);
+  if (!context) {
+    Spinlock::Region lock(VmidLock);
+    context = tables.tag.context.load(std::memory_order_relaxed);
+    if (!context) {
+      auto limit = hypDescription().wideVmids ? (1u << 16) : (1u << 8);
+      for (unsigned vmid = 1; vmid < limit; ++vmid) {
+        auto &word = Vmids[vmid / 64];
+        auto bit = uint64_t{1} << (vmid % 64);
+        if (!(word & bit)) {
+          word |= bit;
+          context = vmid;
+          break;
+        }
+      }
+      if (!context) {
+        return 0;
+      }
+      tables.tag.context.store(context, std::memory_order_relaxed);
+    }
+
+    // Given out before EL2 walks the tables under it; see invalidateGuest.
+    asm volatile("dsb ish" ::: "memory");
+  }
+
+  return guestStart(tables) | (context << kVttbrVmidShift);
+}
 
 // Walks `root` to the leaf covering `address` through the direct map, or returns null if an
 // intermediate table is missing.
@@ -456,19 +565,42 @@ Pte *findUserPte(physaddr_t root, const void *address) {
   return &table[indexAt(addr, 1)];
 }
 
+// A leaf mapping `physical` for a process, or for a guest, whose entries are EL2's
+// (Pte::guestPage).
+Pte userLeaf(const UserTables &tables, physaddr_t physical, MemoryPermissions permissions,
+             MemoryCache cache) {
+  return tables.guest ? Pte::guestPage(physical, permissions, cache)
+                      : Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true);
+}
+
+// Before a page whose contents the kernel or the monitor wrote is mapped into a guest. A guest
+// reads its memory uncached until it turns its translation on, so what was written through the
+// caches has to have reached memory, and its instruction fetches must not find what the page held
+// before. A process's accesses are cacheable, and coherent with every other.
+void prepareUserPage(const UserTables &tables, physaddr_t physical, MemoryPermissions permissions) {
+  if (!tables.guest) {
+    return;
+  }
+  writebackDataCache(physicalAddressToVirtual(physical), kPageSize);
+  if ((permissions == MemoryPermissions::kReadExecute) ||
+      (permissions == MemoryPermissions::kReadWriteExecute)) {
+    synchronizeInstructions(physicalAddressToVirtual(physical), kPageSize);
+  }
+}
+
 // Walks down to the leaf, creating missing tables.
 //
 // Intermediate entries are marked user-accessible even though ARM does not require it: table
 // permission bits can only restrict, so the leaf decides. Setting it keeps this walk the same as
 // the x86-64 one, which requires the bit at every level.
-PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
-  uint64_t tables = 0;
+  uint64_t built = 0;
   auto addr = reinterpret_cast<uintptr_t>(address);
-  auto table = static_cast<Pte *>(physicalAddressToVirtual(root));
+  auto table = static_cast<Pte *>(physicalAddressToVirtual(tables.root));
 
   for (int level = 4; level > 1; --level) {
     auto entry = &table[indexAt(addr, level)];
@@ -477,7 +609,7 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
       entry->update(
           Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
               .user(true));
-      ++tables;
+      ++built;
     }
 
     assert(entry->table() && entry->user());
@@ -491,8 +623,9 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
   assert(pte->invalid());
 
   // No TLB maintenance: table walks may not cache invalid entries.
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
-  return {1, tables};
+  prepareUserPage(tables, physical, permissions);
+  pte->update(userLeaf(tables, physical, permissions, cache));
+  return {1, built};
 }
 
 // Replaces a live entry with a different page, for copy-on-write. mapUserPage refuses to overwrite
@@ -510,7 +643,8 @@ void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
   pte->update(Pte(Pte::Type::kInvalid));
   invalidateUserTlb(tables, address);
 
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
+  prepareUserPage(tables, physical, permissions);
+  pte->update(userLeaf(tables, physical, permissions, cache).copied(true));
 }
 
 static MemoryPermissions effectivePermissions(MemoryPermissions permissions, bool copyOnWrite,
@@ -574,12 +708,11 @@ void protectUserPages(UserTables &tables, void *address, size_t size, MemoryPerm
 
     auto copied = pte.copied();
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    pte.update(
-        Pte(Pte::Type::kPhysical, pte.physicalAddress(), applied, cache).user(true).copied(copied));
+    pte.update(userLeaf(tables, pte.physicalAddress(), applied, cache).copied(copied));
   });
 }
 
-PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
+PageTableChange allocateUserPages(const UserTables &tables, void *address, size_t size,
                                   MemoryPermissions permissions) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -594,12 +727,13 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
     // Asks whether the entry is in use rather than whether it is present: a protected or
     // compressed page is in use with no frame mapped. Neither can occur yet (the kernel's loader is
     // the only caller and runs first), but the right question is whether the address is taken.
-    auto existing = findUserPte(root, page);
+    auto existing = findUserPte(tables.root, page);
     if (existing && !existing->invalid()) {
       continue;
     }
 
-    auto mapped = mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
+    auto mapped =
+        mapUserPage(tables, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
     change.pages += mapped.pages;
     change.tables += mapped.tables;
   }
@@ -841,11 +975,12 @@ bool detachUserPage(physaddr_t root, void *address, physaddr_t frame) {
   return true;
 }
 
-void reattachUserPage(physaddr_t root, void *address, physaddr_t frame,
+void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   assert(pte && pte->invalid());
-  pte->update(Pte(Pte::Type::kPhysical, frame, permissions, cache).user(true).copied(copied));
+  prepareUserPage(tables, frame, permissions);
+  pte->update(userLeaf(tables, frame, permissions, cache).copied(copied));
 }
 
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied) {
@@ -854,11 +989,12 @@ void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, b
   pte->update(Pte::compressedPage(handle, copied));
 }
 
-void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
+void decompressUserPage(const UserTables &tables, void *address, physaddr_t physical,
                         MemoryPermissions permissions, MemoryCache cache, bool copied) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   assert(pte && pte->compressed());
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(copied));
+  prepareUserPage(tables, physical, permissions);
+  pte->update(userLeaf(tables, physical, permissions, cache).copied(copied));
 }
 
 PageRelease unmapUserPages(UserTables &tables, void *address, size_t size) {
@@ -920,9 +1056,9 @@ PageRelease lazyFreeUserPages(UserTables &tables, void *address, size_t size) {
   return released;
 }
 
-bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+bool takeBackLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                           MemoryCache cache) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   if (!pte || (!pte->present() && !pte->protectedPage()) || !pte->lazy()) {
     return false;
   }
@@ -932,25 +1068,22 @@ bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions perm
   // it would go on faulting. Another processor holding one faults on a write, finds the entry
   // allowing it, and drops its own (Vmar::fault).
   auto shown = pte->present();
-  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache).user(true));
+  pte->update(userLeaf(tables, pte->physicalAddress(), permissions, cache));
   if (shown) {
     dropStaleTranslation(address);
   }
   return true;
 }
 
-void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+void showLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                       MemoryCache cache) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   if (!pte || !pte->protectedPage() || !pte->lazy()) {
     return;
   }
 
   // Invalid to valid, which needs no maintenance.
-  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache)
-                  .user(true)
-                  .readOnly()
-                  .lazy(true));
+  pte->update(userLeaf(tables, pte->physicalAddress(), permissions, cache).readOnly().lazy(true));
 }
 
 PageRelease dropLazyUserPages(UserTables &tables, void *address, size_t size, size_t wanted,
@@ -1033,6 +1166,11 @@ PageRelease freeUserTables(UserTables &tables, void *address, size_t size) {
   walkUserRange(
       tables.root, start, end, [](Pte &, uintptr_t) {},
       [&](Pte &entry, Pte *table) {
+        // A guest's tables keep the one EL2 starts from (createGuestTables).
+        if (tables.guest && (&entry == static_cast<Pte *>(physicalAddressToVirtual(tables.root)))) {
+          return;
+        }
+
         // A table still mapping something stays: a release only frees what it unmapped. Its
         // children were offered first, so a table emptied of tables is empty here.
         for (unsigned i = 0; i < 512; ++i) {
@@ -1126,7 +1264,19 @@ void abandonAddressSpaceWorker(void *context) {
 // translate through freed (and soon zeroed) table pages. What processors cached of them stays under
 // the ASID, which is given to another address space only after a rollover, when every processor
 // invalidates its TLB before loading it.
+//
+// A guest's are never loaded there, and only its VMID needs taking back, after EL2 has invalidated
+// what every processor cached under it.
 void abandonAddressSpace(UserTables &tables, UserTables &replacement) {
+  if (tables.guest) {
+    if (auto context = tables.tag.context.exchange(0, std::memory_order_relaxed)) {
+      hypCall(HypCall::kInvalidate, guestStart(tables) | (context << kVttbrVmidShift), 0);
+      Spinlock::Region lock(VmidLock);
+      Vmids[context / 64] &= ~(uint64_t{1} << (context % 64));
+    }
+    return;
+  }
+
   AbandonRequest request{&tables, &replacement};
   ipiCall(abandonAddressSpaceWorker, &request);
 }

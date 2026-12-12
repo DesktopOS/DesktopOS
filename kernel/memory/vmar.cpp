@@ -226,11 +226,11 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   // memory" in memory.md.
   if (pte && (present || pte->protectedPage()) && pte->lazy()) {
     if (write) {
-      if (takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
+      if (takeBackLazyUserPage(space_->tables(), address, record.permissions, record.cache)) {
         space_->tookBackLazyPage();
       }
     } else {
-      showLazyUserPage(space_->root(), address, record.permissions, record.cache);
+      showLazyUserPage(space_->tables(), address, record.permissions, record.cache);
     }
     return {FaultAnswer::Kind::kResolved};
   }
@@ -266,7 +266,8 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     // Use the mapping's full permissions. The read-only stage exists to route a first write to the
     // pager, and this page belongs to the address space. The copied bit is restored because
     // freeCopiedUserPages uses it to decide whether to free the frame.
-    decompressUserPage(space_->root(), address, physical, record.permissions, record.cache, copied);
+    decompressUserPage(space_->tables(), address, physical, record.permissions, record.cache,
+                       copied);
     space_->decompressPage(compressedBlockBytes(handle));
 
     // Released last, so nothing before it can fail after the block is gone.
@@ -373,7 +374,7 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
       // No invalidation: neither a missing leaf nor a missing table is cached, so no processor
       // holds a translation for this address. (Replacing an entry does need it; see
       // remapCopiedUserPage.)
-      space_->addPages(mapUserPage(space_->root(), address, physical, permissions, record.cache),
+      space_->addPages(mapUserPage(space_->tables(), address, physical, permissions, record.cache),
                        owned);
     }
   } catch (...) {
@@ -422,7 +423,7 @@ bool Vmar::makePrivate(uintptr_t page) {
   case Kind::kAnonymous:
     // Taken back first, or the debugger's write could be lost when the kernel takes the frame.
     if (pte->lazy() &&
-        takeBackLazyUserPage(space_->root(), address, record.permissions, record.cache)) {
+        takeBackLazyUserPage(space_->tables(), address, record.permissions, record.cache)) {
       space_->tookBackLazyPage();
     }
     return true;
@@ -538,7 +539,7 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
         // The page did not compress well enough, or the store could not grow. Put it back
         // unchanged: compression must never lose a page it could not store.
         if (!handle) {
-          reattachUserPage(space_->root(), address, frames[i], span.payload.permissions,
+          reattachUserPage(space_->tables(), address, frames[i], span.payload.permissions,
                            span.payload.cache, wasCopied[i]);
           continue;
         }
@@ -594,7 +595,8 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit, size
     try {
       // Never owned by this address space: mapAhead only maps pages the pageset already has.
       space_->addPages(
-          mapUserPage(space_->root(), address, backing.physical, permissions, record.cache), false);
+          mapUserPage(space_->tables(), address, backing.physical, permissions, record.cache),
+          false);
     } catch (...) {
       // Mapping ahead is optional. If a table cannot be built, the program takes the fault when it
       // reaches the page.

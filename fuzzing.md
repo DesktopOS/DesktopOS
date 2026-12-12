@@ -292,20 +292,25 @@ A child's seed is in the log; `Fuzz calls --seed N --verbose` logs each call it 
 
 ## Guests
 
-`GuestTest random` ([random.cpp](apps/guesttest/random.cpp)) runs [guests](kernel/guests.md) of random
-code. What it tests is the boundary a guest would have to cross to reach the kernel: the handling of
-each exit, the interrupt controller, and the calls a monitor makes.
+`GuestTest random` runs [guests](kernel/guests.md) of random code: x86_64's in
+[random.cpp](apps/guesttest/random.cpp), and aarch64's in
+[aarch64_random.cpp](apps/guesttest/aarch64_random.cpp). What it tests is the boundary a guest would
+have to cross to reach the kernel: the handling of each exit, the interrupt controller, and the calls
+a monitor makes.
 
 Each guest has two processors, 256 KiB of memory, and 16 KiB of code drawn mostly from instructions
-that leave the guest or change what it is: model-specific registers, ports, control and debug
-registers, descriptor tables, the flags, halts, and SVM's own. A processor starts in 64-bit,
-protected or real mode, one time in four with a few registers changed at random. Every interrupt gate
-points somewhere in the code.
+that leave the guest or change what it is. On x86_64 those are model-specific registers, ports,
+control and debug registers, descriptor tables, the flags, halts, and SVM's own. A processor starts
+in 64-bit, protected or real mode, one time in four with a few registers changed at random. Every
+interrupt gate points somewhere in the code. On aarch64 they are system registers, the GIC's and
+the timers' among them, cache, TLB and translation maintenance, loads and stores of every kind at
+memory, the redistributors and devices, calls, `wfi` and `eret`. A processor starts at EL1 or EL0,
+mostly with its translation on, one time in four with a few system registers changed at random.
 
-The monitor answers each exit at random: a value in rax, the next instruction or any other, an
-exception that may not exist, new system registers made by changing the old, or a fresh start. Another
-thread meanwhile interrupts and kicks both processors, reads their registers, and unmaps and remaps
-pages of their memory.
+The monitor answers each exit at random: a value in a register, the next instruction or any other,
+an exception that may not exist, new system registers made by changing the old, or a fresh start.
+Another thread meanwhile interrupts and kicks both processors, reads their registers, and unmaps and
+remaps pages of their memory.
 
 A run fails if a call returns an error its contract does not allow for what was asked, if an exit
 makes no sense, if the guests do not end, or if the kernel panics. The two processors and the other
@@ -315,18 +320,20 @@ The suite's `fuzzGuests` runs `fuzz.guests` of them (20) from `fuzz.seed` on, wh
 guests:
 
 ```bash
+tools/run.py test aarch64 --headless --tests fuzzGuests --command-line "fuzz.seed=100 fuzz.guests=200"
 tools/run.py test x86_64 --headless --tests fuzzGuests --command-line "smp=1 fuzz.seed=100 fuzz.guests=200"
 ```
 
-Under QEMU it needs `smp=1`, for the reason `guests` does ([guests.md](kernel/guests.md#testing)), and
-is skipped without.
+On x86_64 under QEMU it needs `smp=1`, for the reason `guests` does
+([guests.md](kernel/guests.md#testing)), and is skipped without.
 
-QEMU's emulation of SVM has bugs a guest can set off, which end QEMU, hang it, or damage the host it
-emulates. Under QEMU the random guests are therefore kept from breakpoints, from running their page
-tables, from turning PAE off, from a task segment that cannot be used, and from the upper half of rcx.
-`kEmulated` in `random.cpp` says what each does. Bytes drawn at random can still come to one, so a
-failure under QEMU may be QEMU's. `-d int` shows an interrupt the kernel did not ask for, and QEMU's
-own end leaves a crash report on the build machine. A real processor runs everything.
+The rest of this section is x86_64's. QEMU's emulation of SVM has bugs a guest can set off, which
+end QEMU, hang it, or damage the host it emulates. Under QEMU the random guests are therefore kept
+from breakpoints, from running their page tables, from turning PAE off, from a task segment that
+cannot be used, and from the upper half of rcx. `kEmulated` in `random.cpp` says what each does.
+Bytes drawn at random can still come to one, so a failure under QEMU may be QEMU's. `-d int` shows
+an interrupt the kernel did not ask for, and QEMU's own end leaves a crash report on the build
+machine. A real processor runs everything.
 
 QEMU also checks less of a guest's state than a processor does on entry, and has none of a
 processor's own faults.

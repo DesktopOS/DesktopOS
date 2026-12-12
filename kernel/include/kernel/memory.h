@@ -213,15 +213,25 @@ struct PageRelease {
 };
 
 // An address space's root and its tag; see <kernel/user_tables.h>. The functions below that
-// invalidate translations take this, and those that only read or fill in entries take the root.
+// invalidate translations or fill in entries take this, and those that only read or clear entries
+// take the root.
 struct UserTables;
 
 physaddr_t createUserAddressSpace();
 
 // The empty top-level table of a guest's physical memory, which the calls below then take as they
-// do a process's. On x86_64 the processor reads it as AMD's nested tables, which have the format of
-// its own. aarch64 runs no guests, and has none.
+// do a process's, in a UserTables that says it is a guest's. On x86_64 the processor reads it as
+// AMD's nested tables, which have the format of its own. On aarch64 EL2 reads the table its first
+// entry points at, which these make and which stays, as the second stage of the guest's
+// translation (<arch/hyp.h>).
 physaddr_t createGuestTables();
+
+// The pages createGuestTables makes.
+#if defined(__aarch64__)
+constexpr size_t kGuestTablePages = 2;
+#else
+constexpr size_t kGuestTablePages = 1;
+#endif
 physaddr_t currentPageDirectory();
 void destroyUserAddressSpace(physaddr_t root);
 
@@ -230,7 +240,7 @@ void destroyUserAddressSpace(physaddr_t root);
 //
 // Returns what was actually added, which is less than requested when some pages were already
 // mapped.
-PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
+PageTableChange allocateUserPages(const UserTables &tables, void *address, size_t size,
                                   MemoryPermissions permissions);
 
 // Frees every page backing [address, address + size) and invalidates the range. Unmapped pages are
@@ -286,14 +296,14 @@ PageRelease lazyFreeUserPages(UserTables &tables, void *address, size_t size);
 // Takes back one lazily freed page that a write faulted on: the entry keeps its frame and contents,
 // loses its mark, and is given `permissions` and `cache`, the mapping's. False if the entry is not
 // a lazily freed page.
-bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+bool takeBackLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                           MemoryCache cache);
 
 // Shows one lazily freed page that a read or fetch faulted on: the entry is made present, with
 // `permissions` and `cache` but read-only, and stays lazily freed, so reads see what the page holds
 // without taking it back and the first write still faults. Does nothing to an entry that is not a
 // lazily freed page the processor cannot use.
-void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+void showLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                       MemoryCache cache);
 
 // Frees lazily freed pages in [address, address + size), in address order, until `wanted` have
@@ -312,7 +322,7 @@ void switchAddressSpace(UserTables &tables);
 
 // Maps one page, building any missing tables above it. The entry must not already be present.
 // Returns the number of tables built, which callers cannot determine themselves.
-PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache);
 
 // Replaces an existing entry with a private copy of its page, marks the copy as owned by this

@@ -523,7 +523,7 @@ void Guest::disturb() {
     if (static_cast<uint64_t>(vcpu)) {
       switch (random() % 4) {
       case 0:
-        expect("vcpuInterrupt", base::vcpuInterrupt(vcpu, 16 + random() % 240),
+        expect("vcpuInterrupt", base::vcpuInterrupt(vcpu, 16 + random() % 240, 0),
                {SystemCallError::kSuccess});
         break;
       case 1: {

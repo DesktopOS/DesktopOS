@@ -15,6 +15,7 @@ kernel_cpp_sources += files(
   'exception.cpp',
   'gic.cpp',
   'guest.cpp',
+  'hyp.cpp',
   'init.cpp',
   'its.cpp',
   'paging.cpp',
@@ -78,7 +79,7 @@ foreach mode : build_modes
     ],
   )
 
-  foreach name : ['kernel', 'start', 'vectors']
+  foreach name : ['hyp', 'kernel', 'start', 'vectors']
     generated += custom_target(
       mode + '-' + name + '.gen.S',
       output: mode + '-' + name + '.gen.S',

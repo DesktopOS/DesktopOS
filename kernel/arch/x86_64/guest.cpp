@@ -53,8 +53,8 @@ public:
   SystemCallError readState(VcpuStateKind kind, void *state) override;
   SystemCallError writeState(VcpuStateKind kind, const void *state) override;
 
-  void interrupt(uint8_t vector) override {
-    apic_.raise(vector);
+  void interrupt(uint32_t vector, uint8_t) override {
+    apic_.raise(static_cast<uint8_t>(vector));
     notify();
   }
 
@@ -482,7 +482,7 @@ void Processor::send(uint64_t command) {
       continue;
     }
 
-    target->interrupt(vector);
+    target->interrupt(vector, 0);
     if (GuestApic::toFirstOnly(command)) {
       break;
     }

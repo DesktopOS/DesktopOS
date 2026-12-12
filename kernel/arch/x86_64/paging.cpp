@@ -344,13 +344,13 @@ Pte *findUserPte(physaddr_t root, const void *address) {
   return &table[tableIndex(address, 1)];
 }
 
-PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
+PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
   assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
-  uint64_t tables = 0;
-  auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
+  uint64_t built = 0;
+  auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(tables.root));
 
   // Walk down to the level 1 table, creating missing tables. Intermediate entries are permissive:
   // the leaf restricts access, and an intermediate entry can only remove permissions.
@@ -361,7 +361,7 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
       entry->update(
           Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute)
               .user(true));
-      ++tables;
+      ++built;
     }
 
     assert(entry->user());
@@ -374,7 +374,7 @@ PageTableChange mapUserPage(physaddr_t root, void *address, physaddr_t physical,
   // hardware but still refer to something the kernel owns, and mapping over them would lose it.
   assert(pte->invalid());
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
-  return {1, tables};
+  return {1, built};
 }
 
 void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
@@ -449,7 +449,7 @@ void protectUserPages(UserTables &tables, void *address, size_t size, MemoryPerm
   }
 }
 
-PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
+PageTableChange allocateUserPages(const UserTables &tables, void *address, size_t size,
                                   MemoryPermissions permissions) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
@@ -464,12 +464,13 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
     // Asks whether the entry is in use rather than whether it is present: a protected or
     // compressed page is in use with no frame mapped. Neither can occur yet (the kernel's loader is
     // the only caller and runs first), but the right question is whether the address is taken.
-    auto existing = findUserPte(root, page);
+    auto existing = findUserPte(tables.root, page);
     if (existing && !existing->invalid()) {
       continue;
     }
 
-    auto mapped = mapUserPage(root, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
+    auto mapped =
+        mapUserPage(tables, page, allocatePage(true), permissions, MemoryCache::kWriteBack);
     change.pages += mapped.pages;
     change.tables += mapped.tables;
   }
@@ -715,9 +716,9 @@ bool detachUserPage(physaddr_t root, void *address, physaddr_t frame) {
   return true;
 }
 
-void reattachUserPage(physaddr_t root, void *address, physaddr_t frame,
+void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   assert(pte && pte->invalid());
   pte->update(Pte(Pte::Type::kPhysical, frame, permissions, cache).user(true).copied(copied));
 }
@@ -728,9 +729,9 @@ void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, b
   pte->update(Pte::compressedPage(handle, copied));
 }
 
-void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
+void decompressUserPage(const UserTables &tables, void *address, physaddr_t physical,
                         MemoryPermissions permissions, MemoryCache cache, bool copied) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   assert(pte && pte->compressed());
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(copied));
 }
@@ -840,9 +841,9 @@ PageRelease lazyFreeUserPages(UserTables &tables, void *address, size_t size) {
   return released;
 }
 
-bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+bool takeBackLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                           MemoryCache cache) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   if (!pte || (!pte->present() && !pte->protectedPage()) || !pte->lazy()) {
     return false;
   }
@@ -854,9 +855,9 @@ bool takeBackLazyUserPage(physaddr_t root, void *address, MemoryPermissions perm
   return true;
 }
 
-void showLazyUserPage(physaddr_t root, void *address, MemoryPermissions permissions,
+void showLazyUserPage(const UserTables &tables, void *address, MemoryPermissions permissions,
                       MemoryCache cache) {
-  auto pte = findUserPte(root, address);
+  auto pte = findUserPte(tables.root, address);
   if (!pte || !pte->protectedPage() || !pte->lazy()) {
     return;
   }

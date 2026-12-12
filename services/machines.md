@@ -6,8 +6,8 @@ which the full-access programs a person runs declare ([manifest.h](loader/manife
 one guest and gives it every command, and a [monitor](#the-monitor) program runs that guest on the
 kernel's [guests](../kernel/guests.md).
 
-Guests run on x86_64 with AMD's SVM only. Elsewhere, and when the kernel turned guests off for the
-machine, `Machines.run` is `kNoCall`.
+The monitor runs on x86_64 only, with AMD's SVM. Elsewhere, and when the kernel turned guests off
+for the machine, `Machines.run` is `kNoCall`.
 
 ## Running a command
 

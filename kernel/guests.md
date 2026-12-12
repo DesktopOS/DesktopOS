@@ -4,7 +4,8 @@ The kernel can run a virtual machine: a *guest*, whose processors a program runs
 That program is its *monitor*. The kernel runs the guest's instructions on the processor, fills in
 its memory, and keeps each of its processors' local interrupt controller and timer. Everything else
 a guest does returns to the monitor, which is where devices are: the kernel emulates none and
-decodes no instruction. The [Machines service](../services/machines.md)'s monitor runs Linux this
+decodes no instruction. The sections below hold for both architectures except where they name one;
+[aarch64](#aarch64) has what differs there. The [Machines service](../services/machines.md)'s monitor runs Linux this
 way, and `GuestTest` ([apps/guesttest](../apps/guesttest/guesttest.cpp)), in the test media, tests
 the calls.
 
@@ -20,7 +21,11 @@ processor, turns guests off for the machine: `guestCreate` is then `kNoCall`. Th
 line starting `Guests:` that gives the number of address space identifiers, or says `off` and why.
 Firmware can turn SVM off, which no operating system can undo; the line then says so.
 
-Intel's VMX and aarch64's EL2 are not supported, and `guestCreate` is `kNoCall` on both.
+aarch64 when the kernel is entered at EL2 ([aarch64](#aarch64)). Its `Guests:` line gives the
+number of list registers, the guest addresses' width and the VMIDs' width, or says `off` when the
+kernel was started at EL1.
+
+Intel's VMX is not supported, and `guestCreate` is `kNoCall` there.
 
 ## Objects
 
@@ -33,11 +38,11 @@ its guest, and the guest only finds its processors, so closing a processor's han
 reason and the general registers. The monitor changes the registers in place, or asks for an
 exception, and passes the record back. An instruction the monitor has to finish, such as a read of a
 device, has not run when the call returns: the monitor puts the result in the registers and moves
-`rip` past it. `nextInstruction` is where that is, except for a memory access, whose instruction the
-monitor has to decode.
+the program counter past it. `nextInstruction` is where that is, except for an x86_64 memory access,
+whose instruction the monitor has to decode.
 
-An instruction that only says something, `hlt` or a write of the interrupt command register, is
-finished before the call returns.
+An instruction that only says something, such as `hlt`, a write of the interrupt command register or
+`hvc`, is finished before the call returns.
 
 A service can create a guest for a monitor that has no right to: `guestCreate` takes the process that
 pays, and the handles it returns can be sent on. A monitor taken over by its guest can then create no
@@ -78,11 +83,13 @@ the guest, or it sees the count. A changed count gives the guest a new address s
 run out the processor flushes them all and starts again.
 
 AMD's nested tables have the format of the processor's own, which is why the kernel's page table code
-serves both. Intel's and aarch64's do not.
+serves both. aarch64's stage 2 tables differ only in a leaf's attributes and permissions, which the
+same code writes for a guest (`Pte::guestPage` in [pte.h](arch/aarch64/include/arch/pte.h)).
+Intel's differ more.
 
 ## Interrupts
 
-Each guest processor has a local APIC in x2APIC mode
+On x86_64, each guest processor has a local APIC in x2APIC mode
 ([guest_apic.h](arch/x86_64/include/arch/guest_apic.h)), whose registers the guest reaches as
 model-specific registers, so using it needs no instruction decoded. The kernel keeps it, because interrupts between processors and the timer are too frequent to
 go through the monitor.
@@ -110,7 +117,7 @@ else that stops a thread on its way back to user mode end a run the same way.
 
 ## Time
 
-A guest's time stamp counter starts from zero when its processor is created, and can be set through
+On x86_64, a guest's time stamp counter starts from zero when its processor is created, and can be set through
 `vcpuWriteState` or by the guest. It runs at the rate of the machine's. It is kept against a count
 that carries on over a suspend to RAM ([suspend.md](suspend.md)), so a guest sees the time that
 passed, not a counter that restarted.
@@ -123,7 +130,7 @@ expiries it missed.
 
 ## The switch
 
-`svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all interrupts held off by `clgi`, non-maskable ones
+On x86_64, `svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all interrupts held off by `clgi`, non-maskable ones
 included, and the guest with them on: one for the host ends the guest's turn and is taken as soon as
 the host's registers are back. The host takes a machine check raised in a guest as its own.
 
@@ -150,25 +157,108 @@ put back as after a reset, the interrupt setting included, as it is after a trip
 The processor can be told which parts of a guest's control block have not changed since it last ran
 it. The kernel does not say: QEMU ignores it, so a mistake would show only on a real machine.
 
+## aarch64
+
+The kernel runs at EL1 whether or not it was entered at EL2. When it was, it leaves a small part at
+EL2 ([hyp.S](arch/aarch64/hyp.S), [hyp.h](arch/aarch64/include/arch/hyp.h)) that it calls with
+`hvc`: the switch between itself and a guest, and TLB maintenance under a guest's VMID, which only
+EL2 may do. That part has an identity map of memory and a page of its own on each processor, and
+names everything by its physical address. This is the arrangement Linux calls nVHE, and the only one
+on Apple's processors, which have no VHE. With EL2 present the kernel's timer is the physical one,
+and guests have the virtual one.
+
+### Memory
+
+A guest's addresses have 39 bits or the processor's physical address width, whichever is less. EL2
+starts its walk at the table below the root's first entry, which stays for as long as the guest
+does. Each guest has a VMID, given when it first runs and taken back when it is destroyed, once
+every processor has dropped what it cached under it. Taking a page back invalidates it by address
+through EL2, and with it everything the guest's own translation cached, since which of the guest's
+addresses led to the page is not known.
+
+A guest reads its memory uncached until it turns its translation on. A page whose contents the
+kernel wrote, or the monitor wrote before the guest first used it, is therefore cleaned to memory
+before it is mapped, and an executable one is cleared from the instruction caches.
+
+### Exits
+
+What returns to the monitor:
+
+- `kMemoryAccess`: an access where nothing is mapped, or that the mapping forbids. For most loads
+  and stores the processor describes the access, and `size`, `target` and `nextInstruction` say
+  what it was; for the rest, such as a pair, the monitor decodes the instruction. A cache
+  maintenance instruction that stage 2 stops is skipped: one at a device, at a page the guest has
+  not used, or at one it may only read, such as an invalidation of the system image.
+- `kReadRegister` and `kWriteRegister`: a system register the guest may not use directly, named by
+  its encoding. These are the performance monitors, the debug registers, `ACTLR_EL1`, the
+  implementation's own registers, LORegions, the RAS error records, and the physical timer.
+- `kHypervisorCall`: `hvc`, as PSCI is called. Its arguments are in the guest's registers.
+
+The kernel finishes the rest itself. `wfi` blocks inside `vcpuRun` until an interrupt the guest would
+take, whatever it has masked, so there is no `kHalted`. `smc`, and instructions for features the
+switch does not save, such as SVE, SME, the activity monitors and trace, raise an undefined
+instruction in the guest. So does a pointer authentication instruction on a processor without it.
+Set/way cache maintenance is skipped: the caches it would clean are coherent with everything the
+guest reaches.
+
+The guest reads the processor's ID registers as they are. A processor with a feature the switch
+neither saves nor traps would show it to a guest that could not use it; the Apple M4 has none.
+
+A monitor's exception is taken at EL1 as a synchronous one, with the class and syndrome the monitor
+gives. An undefined instruction is class 0 with no syndrome.
+
+### Interrupts
+
+The GIC's CPU interface is the guest's own through the processor's virtual interface, which the
+kernel fills from a list of pending interrupts. Each processor's redistributor is the kernel's, at
+the address `VcpuSystemState::redistributors` gives, 128 KB for each processor: it keeps the
+processor's own interrupts, the 16 software ones and the 16 private ones. The distributor is the
+monitor's, which delivers a shared interrupt with `vcpuInterrupt`, giving its priority. A software
+interrupt from `ICC_SGI1R_EL1` goes to the processors it names in the same guest.
+
+The guest's virtual timer, interrupt 27, is a level. It stays in a list register until the guest
+has handled it, and the guest then leaves to have the timer looked at again. While it runs, the
+timer firing brings the guest out to be given the interrupt. While it waits in `wfi`, its thread
+waits with a timeout for the timer.
+
+### Time
+
+The virtual counter starts from zero when the processor is created and can be set through
+`vcpuWriteState`. It runs at the rate of the machine's counter. The physical counter can be read,
+and the physical timer returns to the monitor.
+
+### The switch
+
+`hypRun` saves the kernel's EL1 registers, its floating point registers and pointer authentication
+keys, and loads the guest's; `guestExit` does the reverse. A processor that last ran another guest
+processor under the same VMID first drops what that one cached. Interrupts are masked at EL1 around
+the call, and an interrupt for the host ends the guest's turn and is taken once the kernel is back.
+
 ## Testing
 
 The suite's `guests` starts `GuestTest`, which runs guests that `TestService` creates for it. Its
-guests compute, take timer interrupts running and halted, read and write a device, use ports,
-interrupt each other, and have memory taken away while they use it. It measures an exit to the
-monitor and back, and prints it. On a machine that cannot run guests it checks only that
-`guestCreate` says so.
+guests compute, take timer interrupts running and halted, read and write a device, use ports on
+x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
+use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It measures an exit to the monitor and back, and prints it. On a machine that cannot run
+guests it checks only that `guestCreate` says so.
 
 ```bash
+tools/run.py test aarch64 --headless --tests guests
 tools/run.py test x86_64 --headless --tests guests --command-line smp=1
 ```
 
-Under QEMU that needs one processor, and the suite skips `guests` with more. In QEMU 11.1.4 any
-processor that loads x87 state rewrites processor 0's internal flags without a lock
+QEMU gives the aarch64 machine EL2 under TCG, and under HVF on an M3 or later with macOS 15 or
+later, where it is nested in Apple's hypervisor ([meson.build](../meson.build)). There `guests` runs
+with every processor, and a whole run includes it. On an M4 Mac mini with QEMU 11.1.4, an exit to
+the monitor and back took 23 µs (December 11, 2026).
+
+On x86_64 under QEMU, `guests` needs one processor, and the suite skips it with more. In QEMU 11.1.4
+any processor that loads x87 state rewrites processor 0's internal flags without a lock
 (`cpu_clear_ignne`, from `cpu_set_fpus`). Those flags say whether a guest is running and whether its
 memory is translated twice, so with other processors running, a guest on processor 0 goes wrong at
-random and can take the kernel with it. `-accel tcg,thread=single` avoids it too, but is too slow for
-the kernel's own scheduling tests at boot. What needs a second processor, a kick or a change of memory
-that interrupts a running guest, is therefore tested only on a real machine.
+random and can take the kernel with it. `-accel tcg,thread=single` avoids it too, but is too slow
+for the kernel's own scheduling tests at boot. What needs a second processor, a kick or a change of
+memory that interrupts a running guest, is therefore tested on x86_64 only on a real machine.
 
 QEMU's PC is an AMD model with SVM ([meson.build](../meson.build)), which TCG emulates without some of
 what real processors have: the length of an instruction that exits, the bytes of one that faults, and
@@ -179,6 +269,6 @@ host's model-specific registers, its interrupt controller's among them, since QE
 place for whether the guest may (`cpu_svm_check_intercept_param`). A processor ignores that half.
 `guests` checks so on a real machine.
 
-The interrupt controller touches no hardware, and is tested on the build machine as well: its
+x86_64's interrupt controller touches no hardware, and is tested on the build machine as well: its
 priorities and timer, and then registers written at random
 ([guest_apic_test.cpp](arch/x86_64/guest_apic_test.cpp)).

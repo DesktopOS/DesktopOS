@@ -9,6 +9,7 @@
 #include <arch/boot.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <arch/hyp.h>
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/boot.h>
@@ -142,6 +143,8 @@ void initializeKernel() {
 
   adoptControlBlock(block);
   initializeAddressSpaceTags();
+  initializeHypervisor();
+  initializeGuestProcessor();
 
   // Before any thread is prepared, since a kernel thread's first SPSR carries the flag.
   enablePrivilegedAccessNever();
@@ -174,6 +177,7 @@ void applicationProcessorStartup() {
   // processor arrived on.
   switchPageTables(currentPcb()->pageDirectory);
   invalidateLocalTlb();
+  initializeHypervisor();
 
   // This processor's part of the interrupt controller and timer. The distributor and handler lists
   // are already set up; the redistributor, CPU interface and comparator belong to this processor
@@ -181,6 +185,7 @@ void applicationProcessorStartup() {
   initializeProcessorInterrupts();
   enableProcessorInterrupts();
   initializeProcessorTimer();
+  initializeGuestProcessor();
 
   DbgPrintf("Processor %u (affinity %lx) initialized", currentPcb()->number, currentPcb()->apicId);
 

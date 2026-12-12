@@ -499,6 +499,9 @@ void Machine::run(uint32_t number, uint8_t vector) {
     case VcpuExitReason::kInvalidState:
       base::logError("Linux's processor %u was refused its registers.", number);
       stop(1);
+    case VcpuExitReason::kHypervisorCall:
+      base::logError("Linux's processor %u stopped for a call of aarch64's.", number);
+      stop(1);
     }
   }
 }
@@ -704,7 +707,7 @@ void Machine::deliver(uint32_t processor, uint8_t vector) {
     handle = processors_[0].load();
   }
   if (handle) {
-    (void)base::vcpuInterrupt(VcpuHandle(handle), vector);
+    (void)base::vcpuInterrupt(VcpuHandle(handle), vector, 0);
   }
 }
 

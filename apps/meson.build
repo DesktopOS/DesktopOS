@@ -350,7 +350,12 @@ program_sources += {
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'Fuzz': files('fuzz/fuzz.cpp', 'fuzz/calls.cpp'),
-  'GuestTest': files('guesttest/guesttest.cpp', 'guesttest/random.cpp'),
+  'GuestTest': files(
+    'guesttest/guesttest.cpp',
+    'guesttest/random.cpp',
+    'guesttest/aarch64.cpp',
+    'guesttest/aarch64_random.cpp',
+  ),
   'zsh': zsh_sources,
 }
 

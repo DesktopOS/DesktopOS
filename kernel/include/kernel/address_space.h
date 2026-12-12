@@ -323,7 +323,7 @@ private:
   // machine's. Declared in process/largest_test.cpp.
   friend void processLargestSelfTest();
 
-  AddressSpace(physaddr_t root, bool owned);
+  AddressSpace(physaddr_t root, bool owned, bool guest = false);
 
   // Called by whatever changed the tables, which is always this class or one of its reservations,
   // so the counts are exact.

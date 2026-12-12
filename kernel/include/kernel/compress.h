@@ -91,13 +91,13 @@ bool detachUserPage(physaddr_t root, void *address, physaddr_t frame);
 // Rebuilt from the mapping rather than a saved entry, which is exact for the only pages a sweep
 // detaches: anonymous pages and copied copy-on-write pages are both mapped with their record's
 // permissions and cache, and the copied bit is carried over.
-void reattachUserPage(physaddr_t root, void *address, physaddr_t frame,
+void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied);
 
 // Replaces a detached entry with one recording the compressed handle.
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied);
 
 // The reverse, used when a fault on a compressed entry is resolved.
-void decompressUserPage(physaddr_t root, void *address, physaddr_t physical,
+void decompressUserPage(const UserTables &tables, void *address, physaddr_t physical,
                         MemoryPermissions permissions, MemoryCache cache, bool copied);
 } // namespace desktop::kernel

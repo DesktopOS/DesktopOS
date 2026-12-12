@@ -21,9 +21,9 @@ namespace desktop::kernel {
 extern std::atomic<uint64_t> RealtimeClockOffset;
 extern uint64_t CounterTicksInOneMicrosecond;
 
-// Starts the generic timer on the interrupt the devicetree specifies. The only timekeeping the
-// machine layer supplies.
-void initializeTimer(unsigned interrupt);
+// Starts the generic timer on the interrupt the devicetree specifies: the physical timer's if
+// `physical`, else the virtual timer's. The only timekeeping the machine layer supplies.
+void initializeTimer(unsigned interrupt, bool physical);
 
 // The per-processor part, which each processor the kernel starts performs itself.
 void initializeProcessorTimer();

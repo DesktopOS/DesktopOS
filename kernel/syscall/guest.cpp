@@ -33,7 +33,6 @@ VcpuRef resolveVcpu(VcpuHandle value, VcpuRights needed, SystemCallError &error)
   return vcpu;
 }
 
-#if defined(__x86_64__)
 // The size of the structure a state kind transfers, or zero for no such kind.
 size_t stateSize(VcpuStateKind kind) {
   switch (kind) {
@@ -53,10 +52,6 @@ union StateBuffer {
   VcpuSystemState system;
   VcpuVectorState vector;
 };
-#else
-size_t stateSize(VcpuStateKind) { return 0; }
-union StateBuffer {};
-#endif
 } // namespace
 
 SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, GuestHandle *guest,
@@ -179,19 +174,26 @@ SystemCallError vcpuRun(VcpuHandle vcpu, VcpuExit *exit) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector) {
+SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector, uint32_t priority) {
   SystemCallError error;
   auto target = resolveVcpu(vcpu, VcpuRights::kInterrupt, error);
   if (!target) {
     return error;
   }
 
+#if defined(__x86_64__)
   // The vectors below belong to exceptions.
   if ((vector < 16) || (vector > 255)) {
     return SystemCallError::kInvalid;
   }
+#else
+  // Shared peripheral interrupts. The others are each processor's, which the kernel raises.
+  if ((vector < 32) || (vector > 1019) || (priority > 255)) {
+    return SystemCallError::kInvalid;
+  }
+#endif
 
-  target->interrupt(static_cast<uint8_t>(vector));
+  target->interrupt(vector, static_cast<uint8_t>(priority));
   return SystemCallError::kSuccess;
 }
 

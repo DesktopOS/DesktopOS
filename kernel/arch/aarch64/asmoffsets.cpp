@@ -8,6 +8,7 @@
  **********************************************************/
 #include <arch/boot.h>
 #include <arch/context.h>
+#include <arch/hyp.h>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -70,5 +71,54 @@ void desktop::kernel::asmoffsets() {
   ENTRY(Elr, elr);
   ENTRY(Spsr, spsr);
   ENTRY(Sp, sp);
+#undef ENTRY
+
+  // FpuState, for hyp.S, which saves it apart from a trap frame.
+  OFFSET(FpuFpsr, desktop::kernel::FpuState, fpsr);
+  OFFSET(FpuFpcr, desktop::kernel::FpuState, fpcr);
+
+  // HypSystemRegisters: hyp.S takes the registers in their declared order, and only the keys by
+  // name.
+  OFFSET(SysKeys, desktop::kernel::HypSystemRegisters, keys);
+
+  // HypProcessor
+#define ENTRY(sym, mem) OFFSET(Hp##sym, desktop::kernel::HypProcessor, mem)
+  ENTRY(Guest, guest);
+  ENTRY(Lists, lists);
+  ENTRY(PriorityRegisters, priorityRegisters);
+  ENTRY(Keys, keys);
+  ENTRY(Hcr, hcr);
+  ENTRY(Mdcr, mdcr);
+  ENTRY(Cnthctl, cnthctl);
+  ENTRY(Affinity, affinity);
+  ENTRY(X, x);
+  ENTRY(Elr, elr);
+  ENTRY(System, system);
+  ENTRY(Fpu, fpu);
+  ENTRY(Pages, pages);
+#undef ENTRY
+
+  // HypGuest
+#define ENTRY(sym, mem) OFFSET(Hg##sym, desktop::kernel::HypGuest, mem)
+  ENTRY(X, x);
+  ENTRY(Pc, pc);
+  ENTRY(Hcr, hcr);
+  ENTRY(Mdcr, mdcr);
+  ENTRY(Cnthctl, cnthctl);
+  ENTRY(Affinity, affinity);
+  ENTRY(Flush, flush);
+  ENTRY(TimerControl, timerControl);
+  ENTRY(System, system);
+  ENTRY(Control, interface.control);
+  ENTRY(Machine, interface.machine);
+  ENTRY(Lists, interface.lists);
+  ENTRY(ActivePriorities, interface.activePriorities);
+  ENTRY(Maintenance, interface.maintenance);
+  ENTRY(Empty, interface.empty);
+  ENTRY(Ended, interface.ended);
+  ENTRY(Syndrome, syndrome);
+  ENTRY(FaultAddress, faultAddress);
+  ENTRY(FaultPage, faultPage);
+  ENTRY(Fpu, fpu);
 #undef ENTRY
 }

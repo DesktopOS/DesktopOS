@@ -23,8 +23,7 @@ typedef boost::intrusive_ptr<Vcpu> VcpuRef;
 class Guest;
 typedef boost::intrusive_ptr<Guest> GuestRef;
 
-// Whether every processor can run guests. Settled as the processors start, and always false on
-// aarch64.
+// Whether every processor can run guests. Settled as the processors start.
 bool guestsSupported();
 
 // A virtual machine: its physical memory and its processors. See common-include/base/system/guest.h
@@ -89,8 +88,8 @@ public:
   virtual SystemCallError readState(VcpuStateKind kind, void *state) = 0;
   virtual SystemCallError writeState(VcpuStateKind kind, const void *state) = 0;
 
-  // Raises an interrupt, from any thread.
-  virtual void interrupt(uint8_t vector) = 0;
+  // Raises an interrupt, from any thread: vcpuInterrupt's arguments, checked.
+  virtual void interrupt(uint32_t vector, uint8_t priority) = 0;
 
   // Makes runGuest return, or its next call if it is not running. From any thread.
   void kick();

@@ -42,8 +42,8 @@ uint64_t lazyPageCount() { return LazyPages.load(std::memory_order_relaxed); }
 // holding 16 MB low in its address space as for one holding it 512 MB up.
 constexpr size_t kCompressLook = 4096;
 
-AddressSpace::AddressSpace(physaddr_t root, bool owned)
-    : userTables_(root, !owned), owned_(owned) {}
+AddressSpace::AddressSpace(physaddr_t root, bool owned, bool guest)
+    : userTables_(root, !owned, guest), owned_(owned) {}
 
 AddressSpace::~AddressSpace() {
   if (!owned_) {
@@ -165,7 +165,7 @@ void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permis
 
   // These pages are produced here and owned by this address space. They are outside the
   // reservation system, which reclaim and compression sweep, so they stay until freed.
-  addPages(allocateUserPages(userTables_.root, address, size, permissions), true);
+  addPages(allocateUserPages(userTables_, address, size, permissions), true);
 
   // The image's code is written through the direct map, which instruction fetch through the
   // process's mapping need not see yet.
@@ -463,13 +463,13 @@ AddressSpaceRef AddressSpace::create(uint64_t processId) {
 }
 
 AddressSpaceRef AddressSpace::createGuest(MemoryAccountRef account, VmarRef &whole) {
-  auto space = (new AddressSpace(createGuestTables(), true))->makeShared<AddressSpace>();
+  auto space = (new AddressSpace(createGuestTables(), true, true))->makeShared<AddressSpace>();
   space->guest_ = true;
   space->account_ = std::move(account);
   space->regions_.charge().account = space->account_.get();
 
-  // The top-level table, for grow to add the rest to.
-  if (!space->tableCharge_.take(space->account_.get(), kPageSize)) {
+  // The tables createGuestTables made, for grow to add the rest to.
+  if (!space->tableCharge_.take(space->account_.get(), kGuestTablePages * kPageSize)) {
     throw OutOfMemoryException();
   }
 

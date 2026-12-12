@@ -21,7 +21,8 @@
 
 // Runs small guests, as a monitor would: one that computes, takes its timer's interrupts, touches a
 // device and halts, then others for each thing a monitor counts on. A program of its own because it
-// ends with a guest running. Its exit code is how many checks failed. See kernel/guests.md.
+// ends with a guest running. Its exit code is how many checks failed. See kernel/guests.md. This
+// file has what is common and x86_64's guests, and aarch64.cpp aarch64's.
 //
 // With `random` first, it runs guests of random code instead (fuzzing.md#guests):
 //
@@ -315,39 +316,6 @@ namespace {
 using namespace desktop;
 using namespace desktop::guest_test;
 using namespace std::chrono_literals;
-
-std::atomic<int> failures = 0;
-
-bool check(const char *what, bool passed) {
-  if (!passed) {
-    base::logError("Guests: %s.", what);
-    ++failures;
-  }
-  return passed;
-}
-
-// Waits for a guest or another thread, for no longer than any of them should take: one that failed
-// never gets there.
-template <typename Condition> bool waitFor(const char *what, Condition reached) {
-  auto deadline = std::chrono::steady_clock::now() + 10s;
-  while (!reached()) {
-    if (std::chrono::steady_clock::now() > deadline) {
-      return check(what, false);
-    }
-    std::this_thread::yield();
-  }
-  return true;
-}
-
-bool expect(const char *what, SystemCallError error,
-            SystemCallError wanted = SystemCallError::kSuccess) {
-  if (error != wanted) {
-    base::logError("Guests: %s returned %d, not %d.", what, static_cast<int>(error),
-                   static_cast<int>(wanted));
-    ++failures;
-  }
-  return error == wanted;
-}
 
 // Where things are in every guest's memory. The first gigabyte is mapped as it is, in 2 MiB pages,
 // though only the first 2 MiB are memory.
@@ -679,7 +647,7 @@ void testOtherThreads() {
     expect("reading a running processor", processor.read(VcpuStateKind::kGeneral, general),
            SystemCallError::kBusy);
     for (uint32_t sent = 1; sent <= 100; ++sent) {
-      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40));
+      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40, 0));
       if (!waitFor("an interrupt was not taken", [&] { return results.timers >= sent; })) {
         break;
       }
@@ -690,15 +658,15 @@ void testOtherThreads() {
   other.join();
   check("the guest took another number of interrupts", results.timers == 100);
 
-  expect("an exception's vector", base::vcpuInterrupt(processor.vcpu, 15),
+  expect("an exception's vector", base::vcpuInterrupt(processor.vcpu, 15, 0),
          SystemCallError::kInvalid);
-  expect("a vector past the last", base::vcpuInterrupt(processor.vcpu, 256),
+  expect("a vector past the last", base::vcpuInterrupt(processor.vcpu, 256, 0),
          SystemCallError::kInvalid);
 
   processor.finish(at(guestAnswer));
   other = std::thread([&] {
     for (uint32_t sent = 101; sent <= 200; ++sent) {
-      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40));
+      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40, 0));
       if (!waitFor("an interrupt was not taken", [&] { return results.timers >= sent; })) {
         break;
       }
@@ -992,17 +960,4 @@ int main(int argc, char **argv) {
   _exit(failures);
 }
 
-#else
-int main() {
-  using namespace desktop;
-  GuestHandle guest;
-  VmarHandle memory;
-  auto error = guest_test::createGuest(guest, memory);
-  if (error != SystemCallError::kNoCall) {
-    base::logError("Guests: guestCreate returned %d, and this machine runs none.",
-                   static_cast<int>(error));
-    return 1;
-  }
-  return 0;
-}
 #endif

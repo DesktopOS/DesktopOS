@@ -9,6 +9,7 @@
 #include "boot_int.h"
 #include "smmu_v3.h"
 #include <arch/gic.h>
+#include <arch/hyp.h>
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/interrupt.h>
@@ -186,7 +187,8 @@ static void initializeInterruptController() {
 
 // Initializes the generic timer on whichever interrupt the board wired it to. The devicetree lists
 // four in the order the arm,armv8-timer binding defines (secure physical, non-secure physical,
-// virtual, hypervisor); the kernel runs at EL1 and uses the virtual timer, the third.
+// virtual, hypervisor); the kernel runs at EL1 and uses the virtual timer, the third, or the
+// non-secure physical one, the second, if it has EL2 and the virtual timer is its guests'.
 static void initializeTimer() {
   unsigned interrupts[4];
   auto count = devicetreeInterrupts(Devicetree, "arm,armv8-timer", interrupts, countof(interrupts));
@@ -194,7 +196,8 @@ static void initializeTimer() {
     panic("The devicetree describes no generic timer");
   }
 
-  desktop::kernel::initializeTimer(interrupts[2]);
+  auto physical = desktop::kernel::HypervisorPresent != 0;
+  desktop::kernel::initializeTimer(interrupts[physical ? 1 : 2], physical);
 }
 
 // Wall time from the PL031, which reports seconds since the epoch in one 32-bit read (unlike the

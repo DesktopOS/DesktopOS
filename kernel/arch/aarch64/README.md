@@ -49,6 +49,11 @@ affinities and the PSCI conduit. `ApStartupData` carries the stack, the active
 kernel root and where the image runs to secondary startup code, which skips
 primary-only initialization.
 
+When the kernel is entered at EL2 it keeps a small part there and runs guests
+([guests.md](../../guests.md#aarch64)); its own timer is then the physical one rather
+than the virtual one, which guests have. QEMU gives the machine EL2 under TCG, and
+under HVF on an M3 or later ([meson.build](../../../meson.build)).
+
 Stopping the machine is PSCI as well: `SYSTEM_OFF` and `SYSTEM_RESET`, in
 [machine/qemuarm64/power.cpp](../../machine/qemuarm64/power.cpp), reached through
 `systemPower`. Their function identifiers are fixed by the specification rather

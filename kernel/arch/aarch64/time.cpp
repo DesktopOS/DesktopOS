@@ -21,13 +21,16 @@
 #include <kernel/timer.h>
 
 // The ARM generic timer. Simpler than x86-64: CNTFRQ_EL0 gives the frequency instead of it having
-// to be measured, CNTVCT_EL0 is the count, and CNTV_TVAL_EL0 with CNTV_CTL_EL0 arm a one-shot.
+// to be measured, CNTVCT_EL0 is the count, and a timer's TVAL and CTL registers arm a one-shot.
 //
-// Uses the EL1 virtual timer rather than the physical one. The virtual timer belongs to an EL1 OS
-// whenever there is an EL2 above it, so hypervisors give it to guests directly: under Apple's
+// Uses the EL1 virtual timer when there is an EL2 above the kernel. The virtual timer belongs to an
+// EL1 OS whenever there is, so hypervisors give it to guests directly: under Apple's
 // Hypervisor.framework the physical timer is the host's and is emulated, and an emulated one-shot
-// that falls behind reasserts its interrupt as soon as it is disarmed. When the kernel itself has
-// EL2, start.S zeroes CNTVOFF_EL2 so both counters agree.
+// that falls behind reasserts its interrupt as soon as it is disarmed.
+//
+// When the kernel has EL2 itself, it is that hypervisor: the virtual timer is its guests', and it
+// uses the physical one, as Linux does in the same place (kernel/guests.md#aarch64). start.S zeroes
+// CNTVOFF_EL2 so both counters agree, and the count read is the virtual one either way.
 
 namespace desktop::kernel {
 
@@ -42,6 +45,9 @@ constexpr uint64_t kTimerMask = 1 << 1;
 constexpr uint64_t kUserVirtualCounter = 1 << 1;
 
 unsigned TimerInterrupt;
+
+// Whether the timer is the physical one.
+bool PhysicalTimer;
 
 // Timer interrupt count exposed for diagnostics.
 std::atomic<uint64_t> TimerTicks;
@@ -60,11 +66,22 @@ uint64_t readCounter() {
 
 // Arms the timer to fire `ticks` from now, by counting down.
 void setTimerTicks(uint64_t ticks) {
-  asm volatile("msr cntv_tval_el0, %0" ::"r"(ticks));
-  asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerEnable));
+  if (PhysicalTimer) {
+    asm volatile("msr cntp_tval_el0, %0" ::"r"(ticks));
+    asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerEnable));
+  } else {
+    asm volatile("msr cntv_tval_el0, %0" ::"r"(ticks));
+    asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerEnable));
+  }
 }
 
-void disarmTimer() { asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask)); }
+void disarmTimer() {
+  if (PhysicalTimer) {
+    asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask));
+  } else {
+    asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask));
+  }
+}
 
 // Programs this processor's comparator for nextLocalDeadline(), or leaves it masked if there is
 // nothing to wait for.
@@ -166,7 +183,7 @@ void stall(uint64_t microseconds) {
   }
 }
 
-void initializeTimer(unsigned interrupt) {
+void initializeTimer(unsigned interrupt, bool physical) {
   uint64_t frequency;
   asm volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
 
@@ -180,11 +197,13 @@ void initializeTimer(unsigned interrupt) {
   }
 
   TimerInterrupt = interrupt;
+  PhysicalTimer = physical;
 
   installInterruptHandler(interrupt, timerIsr, nullptr);
   initializeProcessorTimer();
 
-  DbgPrintf("Generic timer at %lu Hz on interrupt %u", frequency, interrupt);
+  DbgPrintf("Generic timer at %lu Hz on interrupt %u, %s", frequency, interrupt,
+            physical ? "physical" : "virtual");
 }
 
 // The comparator and interrupt are per processor: CNTV_CTL_EL0 and CNTV_CVAL_EL0 are per-processor
@@ -192,8 +211,11 @@ void initializeTimer(unsigned interrupt) {
 // frequency and interrupt number above are machine-wide and read once.
 void initializeProcessorTimer() {
   // Masked until a deadline is requested; enabling it with nothing to fire for would only assert
-  // the line.
+  // the line. Both, since a timer the kernel does not use is a guest's.
   asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask));
+  if (PhysicalTimer) {
+    asm volatile("msr cntp_ctl_el0, %0" ::"r"(kTimerMask));
+  }
 
   // Programs may read the virtual counter and its frequency, as they may read the time-stamp
   // counter on x86-64 and as Linux lets them; libraries such as abseil read it for cycle counts.

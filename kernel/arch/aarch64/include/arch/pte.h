@@ -260,13 +260,66 @@ public:
   // write is approved, and again each time it is written back. See services/files.md.
   constexpr Pte &readOnly() {
     assert(present());
-    hardware.mReadOnly = 1;
+    hardware.mReadOnly = !hardware.mGuest;
     return *this;
   }
 
   // Whether writes through this entry are allowed. permissions() cannot be read back (kRead and
   // kNoAccess share an encoding), so this answers the one question callers need.
-  constexpr bool writable() const { return present() && !hardware.mReadOnly; }
+  constexpr bool writable() const {
+    return present() && (hardware.mGuest ? hardware.mReadOnly : !hardware.mReadOnly);
+  }
+
+  // A leaf of a guest's tables, which EL2 walks as the second stage of the guest's translation
+  // (<arch/hyp.h>). Its bits mean other things than a process's: MemAttr where AttrIndx and NS are,
+  // read permission where AP[1] is, write permission where AP[2] is, the other way up, and XN[1]
+  // where UXN is, with XN[0] clear so the guest's EL1 may execute what its EL0 may. A bit for
+  // software marks it, so that writable() and readOnly() read the write bit the right way; nothing
+  // else asks of a guest's entry what only a process's has.
+  //
+  // Stage 2's attributes combine with the guest's own, the stronger winning, so normal write-back
+  // leaves the choice to the guest.
+  static constexpr Pte guestPage(physaddr_t address, MemoryPermissions permissions,
+                                 MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(permissions != MemoryPermissions::kNoAccess);
+
+    // MemAttr[3:0], outer then inner: write-back 0b1111, write-through 0b1010, non-cacheable
+    // 0b0101, Device-nGnRnE 0b0000.
+    uint64_t attributes = 0;
+    switch (cache) {
+    case MemoryCache::kWriteBack:
+      attributes = 0b1111;
+      break;
+    case MemoryCache::kWriteThrough:
+      attributes = 0b1010;
+      break;
+    case MemoryCache::kUncacheable:
+    case MemoryCache::kWriteCombining:
+      attributes = 0b0101;
+      break;
+    case MemoryCache::kStrongUncacheable:
+      attributes = 0b0000;
+      break;
+    }
+
+    Pte pte;
+    pte.hardware = {};
+    pte.hardware.mValid = 1;
+    pte.hardware.mNotBlock = 1;
+    pte.hardware.mAttrIndex = attributes & 7;
+    pte.hardware.mNonSecure = attributes >> 3;
+    pte.hardware.mUser = 1;
+    pte.hardware.mReadOnly = (permissions == MemoryPermissions::kReadWrite) ||
+                             (permissions == MemoryPermissions::kReadWriteExecute);
+    pte.hardware.mShareability =
+        (cache == MemoryCache::kStrongUncacheable) ? kOuterShareable : kInnerShareable;
+    pte.hardware.mAccessFlag = 1;
+    pte.hardware.mUxn = (permissions != MemoryPermissions::kReadExecute) &&
+                        (permissions != MemoryPermissions::kReadWriteExecute);
+    pte.hardware.mGuest = 1;
+    pte.physicalAddress(address);
+    return pte;
+  }
 
   constexpr bool reserved() const {
     return software.mType == static_cast<uint64_t>(Type::kReserved);
@@ -328,7 +381,8 @@ private:
       uint64_t mUxn : 1;
       uint64_t mCopied : 1;
       uint64_t mLazy : 1;
-      uint64_t mSoftware : 2;
+      uint64_t mGuest : 1;
+      uint64_t mSoftware : 1;
       uint64_t mIgnored : 5;
     } hardware;
 
@@ -399,6 +453,11 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).w
 static_assert(!Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kRead).writable());
 
 // A block descriptor is not a table descriptor, and a large page keeps its address.
+static_assert(Pte::guestPage(0x1000, MemoryPermissions::kReadWrite).writable());
+static_assert(!Pte::guestPage(0x1000, MemoryPermissions::kRead).writable());
+static_assert(!Pte::guestPage(0x1000, MemoryPermissions::kReadWrite).readOnly().writable());
+static_assert(Pte::guestPage(0x1000, MemoryPermissions::kReadWrite).physicalAddress() == 0x1000);
+
 static_assert(!Pte::largePage(kLargePageSize, MemoryPermissions::kReadWrite).table());
 static_assert(Pte::largePage(kLargePageSize, MemoryPermissions::kReadWrite).physicalAddress() ==
               kLargePageSize);
