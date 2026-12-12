@@ -36,8 +36,8 @@ format that asks another service, is in [power.cpp](services/desktopfs/power.cpp
 answers it instead.
 
 Each workload makes a fresh volume of 2048 blocks and takes a short random sequence of what
-programs ask of one: making files and directories, writing, changing lengths, writing back, renaming
-over others, removing files that something may hold open and letting them go later, fsync of files
+programs ask of one: making files and directories, writing, changing lengths, punching holes,
+writing back, renaming over others, removing files that something may hold open and letting them go later, fsync of files
 and directories, the volume-wide flush, telling the device which free blocks it need not keep, and
 scrubbing. The harness turns each into format calls as
 [volume.cpp](library/filesystem/volume.cpp) does: `allocate` before a write, `place`, the transfer

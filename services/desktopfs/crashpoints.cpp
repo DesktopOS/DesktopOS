@@ -266,6 +266,7 @@ public:
                   : pick < 89 ? commit()
                   : pick < 91 ? discard()
                   : pick < 93 ? scrub()
+                  : pick < 96 ? punch()
                               : write();
       if (done != kSkipped) {
         return done == kDone;
@@ -697,6 +698,46 @@ private:
     auto to = std::uniform_int_distribution<uint64_t>(0, size + size / 2 + 100)(random_);
     steps_.push_back("truncate " + pathOf(id) + " to " + std::to_string(to));
     return done(setSize(id, to));
+  }
+
+  // Punches a hole as the library does: the format frees the pages, then the grants and the cached
+  // pages in the range are dropped, written back or not. Sometimes past the end, which is ignored.
+  Outcome punch() {
+    auto files = pick(false, true);
+    auto held = pick(false, false, true);
+    files.insert(files.end(), held.begin(), held.end());
+    if (files.empty()) {
+      return kSkipped;
+    }
+    auto id = any(files);
+    auto &file = objects_[id];
+    auto size = file.cache.size();
+    auto pages = (size + kPage - 1) / kPage;
+    if (!pages) {
+      return kSkipped;
+    }
+    auto first = std::uniform_int_distribution<uint64_t>(0, pages - 1)(random_);
+    auto count = std::uniform_int_distribution<uint64_t>(1, pages - first + 1)(random_);
+    auto what =
+        "punch " + describe(id) + " pages " + std::to_string(first) + "+" + std::to_string(count);
+    steps_.push_back(what);
+    return done(call(what, Kind::kOther, 0, [&] {
+      Entry entry;
+      if (!run(mounted_.format.punch(mounted_.reader, placeOf(id), first * kPage, count * kPage,
+                                     now(), entry))) {
+        return false;
+      }
+      auto last = first + count;
+      std::erase_if(file.granted, [&](uint64_t page) { return page >= first && page < last; });
+      std::erase_if(file.dirty, [&](uint64_t page) { return page >= first && page < last; });
+      auto from = static_cast<ptrdiff_t>(first * kPage);
+      auto to = static_cast<ptrdiff_t>(std::min<uint64_t>(last * kPage, size));
+      std::fill(file.cache.begin() + from, file.cache.begin() + to, 0);
+      auto volume = *file.volume;
+      std::fill(volume.begin() + from, volume.begin() + to, 0);
+      file.volume = std::make_shared<const Bytes>(std::move(volume));
+      return true;
+    }));
   }
 
   Outcome writeBackOne() {

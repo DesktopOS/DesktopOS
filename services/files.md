@@ -649,6 +649,36 @@ for the next run and for `tools/mkdesktopfs.py --check`, which counts what each 
 against the shared-block table. `keepsWhatClonesShare`, in `useFormatting`, withdraws the volume
 while a removed clone is still open, and checks the space comes back once its source is removed.
 
+## Holes
+
+`File.punchHole` frees the space behind whole pages of a file, which then read as zeroes, and
+leaves its length as it is, as `fallocate` with `FALLOC_FL_PUNCH_HOLE` does on Linux. The range
+must be whole pages, and what lies past the file's last page is ignored, so a range running past
+the end frees the last page and stops there.
+
+The volume takes the file's write lock and has the format free the range first, so a refusal
+changes nothing. It then withdraws the range's write grants and drops its cached pages, written
+back or not, and the next read finds the hole. A store racing the call lands in a page about to be
+dropped, or asks for a grant after it and is given new space. A failed writeback waiting to be
+retried is written first when it overlaps the range, so its retry cannot land in freed blocks.
+
+- **desktopfs** gives up the range's blocks, and what was placed or set aside for them, as
+  shortening a file gives up those past its end. A hole is a pointer with no block, as a file
+  grown past its end has, so the [intent log](storage.md#the-intent-log) records one as it does
+  any pointer, and an `fsync` after punching keeps the hole. A sealed volume, a snapshot and a
+  compressed file make no holes: the first two answer `kNoCall`, the last `kInvalid`.
+- **tmpfs** frees the pages' memory. Its limit counts lengths, so a hole gives none of it back.
+- **Other file systems** answer `kNoCall`.
+
+A file something runs a program or library from answers `kBusy`, as when shortening it. The C
+library has no call for it: mlibc's Linux options, which declare `fallocate`, are off.
+
+`sharesFiles` in the suite punches pages written back and pages not yet, and the part of the last
+page past the end, on the user volume and in `/tmp`, checks what reads back and that the length
+stays, and checks the boot disk's FAT volume answers `kNoCall` and changes nothing.
+`desktopfs-crashpoints` punches among its random steps
+([crash points](../fuzzing.md#desktopfs-crash-points)).
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the

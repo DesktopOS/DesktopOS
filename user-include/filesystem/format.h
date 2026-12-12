@@ -841,6 +841,21 @@ public:
     co_return false;
   }
 
+  // Whether punch() works, which the library answers kNoCall for otherwise.
+  virtual bool punches() const { return false; }
+
+  // Frees the blocks of a regular file's whole pages [offset, offset + length), and whatever was
+  // set aside or placed for them, so they read as zeroes, leaving its length as it is: a hole. Its
+  // modification time becomes `modified`. The range ends within the file's last page. The library
+  // holds the file's write lock, so no writeback is under way, and drops the range's grants and
+  // cached pages after. `into` receives the file's entry. False for a format that cannot, the
+  // default. See services/files.md#holes.
+  virtual base::Async<bool> punch(Reader &reader, const Place &file, uint64_t offset,
+                                  uint64_t length, uint64_t modified, Entry &into) {
+    (void)reader, (void)file, (void)offset, (void)length, (void)modified, (void)into;
+    co_return false;
+  }
+
   // Makes an empty regular file on the volume that no directory names, an orphan from the start
   // (see orphan()), with permission bits `mode`, as `near` is one: a draft, which release() frees
   // as any orphan once nothing uses it, as Linux's O_TMPFILE files are. `into` receives its entry,

@@ -302,6 +302,10 @@ public:
   // its limit, and kBusy for shortening a program or library something is running.
   SystemCallError resize(Node &file, uint64_t size);
 
+  // Frees a file's whole pages [offset, offset + length), which then read as zeroes, leaving its
+  // length: File.punchHole. kBusy for a program or library something is running.
+  SystemCallError punch(Node &file, uint64_t offset, uint64_t length);
+
   // A file's channels are destroyed once their callers have gone, which is what lets go of a
   // removed file's pages.
   // A restricted channel changes nothing; see Directory.restrict. Files made through it are charged
@@ -405,6 +409,26 @@ SystemCallError Volume::resize(Node &file, uint64_t size) {
   used_ = used_ - had + wants;
   file.size = size;
   file.publish();
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError Volume::punch(Node &file, uint64_t offset, uint64_t length) {
+  auto end = std::min(offset + length, roundUp(file.size, kPageSize));
+  if ((offset >= end) || !file.pages.valid()) {
+    return SystemCallError::kSuccess;
+  }
+
+  // A program or library something is running keeps its pages, as in resize().
+  try {
+    auto fence = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+    fence.map(file.pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+              fence.start());
+    file.pages.discard(offset, end - offset);
+  } catch (const BusyException &) {
+    return SystemCallError::kBusy;
+  } catch (const std::exception &) {
+    return SystemCallError::kNoMemory;
+  }
   return SystemCallError::kSuccess;
 }
 
@@ -1117,6 +1141,30 @@ public:
     file_->publish();
     file_->changed();
     context.results().setSize(file_->size);
+    context.reply();
+    co_return;
+  }
+
+  // The pages' memory is freed. The limit counts lengths, so it gives nothing back.
+  base::rpc::Handled punchHole(PunchHoleContext context) override {
+    auto offset = context.params().getOffset();
+    auto length = context.params().getLength();
+    if ((offset % kPageSize) || (length % kPageSize) || (offset + length < offset)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (readOnly()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (auto status = volume_.punch(*file_, offset, length); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    file_->modified = now();
+    file_->publish();
+    file_->changed();
     context.reply();
     co_return;
   }

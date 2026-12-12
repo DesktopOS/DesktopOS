@@ -1527,17 +1527,17 @@ void DesktopFormat::release(const std::vector<desktopfs::Pointer> &blocks) {
   }
 }
 
-void DesktopFormat::unplace(Object &object, uint64_t from) {
+void DesktopFormat::unplace(Object &object, uint64_t from, uint64_t to) {
   // A placed block no checkpoint and no record of the intent log names, so it is free at once.
   std::erase_if(object.placed, [&](const auto &entry) {
-    if (entry.first < from) {
+    if ((entry.first < from) || (entry.first >= to)) {
       return false;
     }
     untake(placeOf(entry.second));
     return true;
   });
   std::erase_if(object.reserved, [&](uint64_t index) {
-    if (index < from) {
+    if ((index < from) || (index >= to)) {
       return false;
     }
     --reserved_;
@@ -2513,6 +2513,48 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
   }
 
   object->header.size = size;
+  object->header.modified = modified * desktopfs::kNanoseconds;
+  object->rewritten = true;
+  changed(*object);
+  co_return co_await describe(reader, number, file.name, into);
+}
+
+base::Async<bool> DesktopFormat::punch(Reader &reader, const Place &file, uint64_t offset,
+                                       uint64_t length, uint64_t modified, Entry &into) {
+  if (halted_ || (offset % desktopfs::kBlockSize) || (length % desktopfs::kBlockSize)) {
+    co_return false;
+  }
+
+  Inode number = 0;
+  auto *object = co_await objectOf(reader, file, number);
+  if (!object || (object->header.type != desktopfs::kTypeFile)) {
+    co_return false;
+  }
+
+  Busy busy(*this, *object);
+  if (!co_await load(reader, *object)) {
+    co_return false;
+  }
+
+  // Each block in the range is given up and its pointer becomes a hole, which reads as zeroes, as
+  // truncation gives up the blocks past a new end; what was placed or set aside for the range goes
+  // with it, since no writeback is under way: the library's write lock keeps them apart. A hole is
+  // a pointer like any other, so the intent log records one put where data was, and replay puts it
+  // back (services/storage.md#the-intent-log).
+  auto first = offset / desktopfs::kBlockSize;
+  auto last = (offset + length) / desktopfs::kBlockSize;
+  auto held = std::min<uint64_t>(last, object->blocks.size());
+  for (auto index = first; index < held; ++index) {
+    auto &pointer = object->blocks[static_cast<size_t>(index)];
+    if (!pointer.block) {
+      continue;
+    }
+    give(pointer);
+    pointer = {};
+    object->changed.insert(index);
+  }
+  unplace(*object, first, last);
+
   object->header.modified = modified * desktopfs::kNanoseconds;
   object->rewritten = true;
   changed(*object);

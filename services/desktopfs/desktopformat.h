@@ -126,6 +126,9 @@ public:
                              uint64_t modified, Entry &into) override;
   base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
                              Entry &into) override;
+  bool punches() const override { return !superblock_.sealed() && !snapshotOf_; }
+  base::Async<bool> punch(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
+                          uint64_t modified, Entry &into) override;
   base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
                                 Entry &into) override;
   base::Async<bool> setMode(Reader &reader, const Place &target, uint16_t mode,
@@ -925,9 +928,10 @@ private:
   // frees what it replaced only once the replacement is written.
   void release(const std::vector<desktopfs::Pointer> &blocks);
 
-  // Lets go of what an object holds for its indices from `from` on that no block of it names yet:
-  // the blocks placed for them, which nothing has written, and the blocks set aside for them.
-  void unplace(Object &object, uint64_t from);
+  // Lets go of what an object holds for its indices from `from` up to `to` that no block of it
+  // names yet: the blocks placed for them, which nothing has written, and the blocks set aside for
+  // them.
+  void unplace(Object &object, uint64_t from, uint64_t to = UINT64_MAX);
 
   // The object a change is to: the one its record names, or for an orphan the one its inode
   // names, which must still be an orphan. Null if there is none.

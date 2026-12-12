@@ -15336,18 +15336,19 @@ static int movesBetweenDirectories() {
 }
 
 namespace desktop::shared_files_test {
-int sharesFiles(const std::string &root);
+int sharesFiles(const std::string &root, bool holes);
 int sharedFilesChild(const char *request);
 } // namespace desktop::shared_files_test
 
 // One file open in several descriptors and in a child process, on the build's data volume, in /tmp
-// and on the boot disk's FAT volume when there is one. See sharedfiles.cpp.
+// and on the boot disk's FAT volume when there is one, which alone stores no holes. See
+// sharedfiles.cpp.
 static int sharesFiles() {
   debugf("Sharing files between descriptors and processes:\n");
-  auto failures = desktop::shared_files_test::sharesFiles(testDataRoot);
-  failures += desktop::shared_files_test::sharesFiles("/tmp");
+  auto failures = desktop::shared_files_test::sharesFiles(testDataRoot, true);
+  failures += desktop::shared_files_test::sharesFiles("/tmp", true);
   if (auto boot = bootVolumeMount(); !boot.empty()) {
-    failures += desktop::shared_files_test::sharesFiles(boot);
+    failures += desktop::shared_files_test::sharesFiles(boot, false);
   }
   return failures;
 }

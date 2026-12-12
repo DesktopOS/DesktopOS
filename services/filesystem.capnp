@@ -596,6 +596,17 @@ interface File {
   # compressed one, kAccessDenied if this channel may not write or `from` may not read, and kNoCall
   # from a file system that cannot. The caller copies instead. See services/files.md#clones.
   cloneFrom @12 (from :UInt32 $Rpc.handle(channel) $Rpc.speaks("File")) -> ();
+
+  # Frees the space bytes [offset, offset + length) of the file take, which then read as zeroes,
+  # and leaves its length as it is: a hole, as fallocate's FALLOC_FL_PUNCH_HOLE makes on Linux.
+  # Both are whole pages, and what lies past the file's last page is ignored. The range's cached
+  # pages are dropped, written back or not, so a store made through a mapping while this runs may
+  # land or be lost. The modification time is now. kInvalid for a range that is not whole pages,
+  # or a file the file system cannot make holes in, such as a compressed one; kAccessDenied if
+  # this channel may not write; kBusy for a program or library something runs
+  # (library/loader.md#code-files); and kNoCall from a file system that stores no holes, as FAT
+  # does. See services/files.md#holes.
+  punchHole @14 (offset :UInt64, length :UInt64) -> ();
 }
 
 enum LockKind {

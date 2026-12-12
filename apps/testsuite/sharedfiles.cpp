@@ -40,8 +40,9 @@
 
 // One file open several times, by this process and a child: what one description writes, the others
 // read, and the length they report follows it, and a write survives another's shortening the file;
-// and the byte-range locks each process takes, which the other runs into. See
-// services/files.md#libc-descriptors-and-concurrency and services/files.md#byte-range-locks.
+// the byte-range locks each process takes, which the other runs into; and holes punched in it. See
+// services/files.md#libc-descriptors-and-concurrency, services/files.md#byte-range-locks and
+// services/files.md#holes.
 namespace desktop::shared_files_test {
 namespace {
 
@@ -402,6 +403,88 @@ void reportsInPage(Checks &checks, const std::string &path) {
                "a range reported stored in the page was not shown to a channel asking");
   state->read(size, modified, pending);
   checks.check((size == 5) && !pending, "a range reported stored was still published as pending");
+}
+
+// File.punchHole on pages written back and pages not yet, and on the part of the last page past the
+// file's end: they read as zeroes, the rest and the length stay. A file system that stores no holes
+// answers kNoCall and changes nothing. See services/files.md#holes.
+void punchesHoles(Checks &checks, const std::string &path, bool holes) {
+  constexpr size_t kPage = 4096;
+  constexpr size_t kPages = 16;
+  constexpr size_t kTail = 100;
+  constexpr size_t kSize = kPages * kPage + kTail;
+  auto patterned = [](size_t page) { return static_cast<char>('a' + page); };
+
+  auto file = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  if (!checks.check(file >= 0, "creating the file to punch failed")) {
+    return;
+  }
+  std::vector<char> wanted(kSize);
+  for (size_t at = 0; at < kSize; ++at) {
+    wanted[at] = patterned(at / kPage);
+  }
+  checks.check(pwrite(file, wanted.data(), kSize, 0) == static_cast<ssize_t>(kSize),
+               "writing the file to punch failed");
+  checks.check(fsync(file) == 0, "writing the file back failed");
+
+  // Pages 5 and 6 changed again and not written back, inside the first hole; page 12 outside.
+  for (auto page : {size_t{5}, size_t{6}, size_t{12}}) {
+    std::fill_n(wanted.begin() + static_cast<ptrdiff_t>(page * kPage), kPage, 'Z');
+    checks.check(pwrite(file, wanted.data() + page * kPage, kPage,
+                        static_cast<off_t>(page * kPage)) == static_cast<ssize_t>(kPage),
+                 "changing a page before punching failed");
+  }
+
+  desktop::base::Channel rootChannel;
+  uint64_t device = 0;
+  if (!checks.check(desktop::vfs::openRoot(rootChannel, device) ==
+                        desktop::SystemCallError::kSuccess,
+                    "opening a root failed")) {
+    close(file);
+    return;
+  }
+  desktop::base::rpc::Client rootTransport(std::move(rootChannel),
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  auto opened = desktop::vfs::openPath(root, path, device);
+  if (!checks.check(opened.ok() && opened.file.valid(), "opening a channel to the file failed")) {
+    close(file);
+    return;
+  }
+  desktop::base::rpc::Client transport(std::move(opened.file), desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client channel(transport);
+  auto punch = [&](uint64_t offset, uint64_t length) {
+    auto request = channel.punchHoleRequest();
+    request.setOffset(offset);
+    request.setLength(length);
+    auto done = request.send().wait();
+    return done.ok() ? desktop::SystemCallError::kSuccess : done.status();
+  };
+
+  auto expected = holes ? desktop::SystemCallError::kSuccess : desktop::SystemCallError::kNoCall;
+  checks.check(punch(4 * kPage, 4 * kPage) == expected, "punching pages 4 to 7 failed");
+  checks.check(punch(kPages * kPage, 2 * kPage) == expected, "punching the last page failed");
+  if (holes) {
+    checks.check(punch(kPage + 1, kPage) == desktop::SystemCallError::kInvalid,
+                 "a hole not of whole pages was not refused");
+    std::fill_n(wanted.begin() + static_cast<ptrdiff_t>(4 * kPage), 4 * kPage, 0);
+    std::fill_n(wanted.begin() + static_cast<ptrdiff_t>(kPages * kPage), kTail, 0);
+  }
+
+  checks.check(lengthOf(file) == static_cast<off_t>(kSize), "punching changed the length");
+  std::vector<char> got(kSize);
+  checks.check(pread(file, got.data(), kSize, 0) == static_cast<ssize_t>(kSize),
+               "reading the punched file failed");
+  checks.check(got == wanted, "the punched file read back wrong");
+
+  // Written over again, a hole takes the new bytes.
+  checks.check(pwrite(file, "refilled", 8, static_cast<off_t>(5 * kPage)) == 8,
+               "writing into the hole failed");
+  checks.check(fsync(file) == 0, "writing the refilled hole back failed");
+  std::copy_n("refilled", 8, wanted.begin() + static_cast<ptrdiff_t>(5 * kPage));
+  checks.check(pread(file, got.data(), kSize, 0) == static_cast<ssize_t>(kSize) && got == wanted,
+               "the refilled hole read back wrong");
+  close(file);
 }
 
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
@@ -806,7 +889,7 @@ void writesWhileShortened(Checks &checks, const std::string &path) {
 }
 } // namespace
 
-int sharesFiles(const std::string &root) {
+int sharesFiles(const std::string &root, bool holes) {
   Checks checks{root};
   auto path = root + "/shared-files.txt";
 
@@ -818,6 +901,7 @@ int sharesFiles(const std::string &root) {
   followsFile(checks, path);
   reportsGrowth(checks, path);
   reportsInPage(checks, path);
+  punchesHoles(checks, path, holes);
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);

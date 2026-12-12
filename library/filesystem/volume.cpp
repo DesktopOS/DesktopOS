@@ -416,6 +416,12 @@ struct Volume::State {
   // refused, as for a file it does not clone.
   base::Async<SystemCallError> clone(size_t from, size_t into);
 
+  // File.punchHole: has the format free a file's whole pages [offset, offset + length), then drops
+  // their grants and cached pages, written back or not. kBusy for a program or library something
+  // runs, kNoMemory if a run waiting to be written again could not be, and kUnexpected if the
+  // format refused, which leaves the file as it was.
+  base::Async<SystemCallError> punch(size_t index, uint64_t offset, uint64_t length);
+
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
   static Place placeOf(const File &file);
 
@@ -1813,6 +1819,41 @@ public:
     co_return;
   }
 
+  // The range's space is freed and reads as zeroes, the length staying. See
+  // services/files.md#holes.
+  base::rpc::Handled punchHole(PunchHoleContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!volume_.format->punches()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto &file = *volume_.files[index_];
+    auto offset = context.params().getOffset();
+    auto length = context.params().getLength();
+    if ((offset % kPageSize) || (length % kPageSize) || (offset + length < offset) ||
+        file.compressed) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (readOnly(file)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (auto status = co_await volume_.punch(index_, offset, length);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    if (!file.stale) {
+      volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
+    }
+    context.reply();
+    co_return;
+  }
+
   // Whether `file` may not be changed through this channel: the volume's or the format's
   // restriction, or the channel's own, which includes the owner's write bit when it was opened.
   bool readOnly(const Volume::State::File &file) const {
@@ -2592,6 +2633,70 @@ base::Async<SystemCallError> Volume::State::clone(size_t from, size_t into) {
   if (!file.stale) {
     changed(file.parent, file.name, ::ChangeKind::CHANGED);
   }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> Volume::State::punch(size_t index, uint64_t offset, uint64_t length) {
+  auto held = co_await files[index]->writeLock.lock();
+  auto &file = *files[index];
+  if (file.released) {
+    co_return SystemCallError::kNoMemory;
+  }
+
+  // Only the file's pages: past its last one there is nothing to free.
+  auto end = std::min(offset + length, roundUp(file.size, kPageSize));
+  if (offset >= end) {
+    co_return SystemCallError::kSuccess;
+  }
+  dropAhead(file);
+
+  // A program or library something is running keeps its pages, as when shortening it; see
+  // resizeLocked.
+  base::Vmar fence;
+  try {
+    fence = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+    fence.map(file.pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+              fence.start());
+  } catch (const BusyException &) {
+    co_return SystemCallError::kBusy;
+  } catch (...) {
+    co_return SystemCallError::kNoMemory;
+  }
+
+  // A run whose block write failed holds bytes collected from the file, which its retry would put
+  // in blocks the hole frees, so it is written first.
+  const auto &pending = file.pending;
+  if (pending.length && (pending.offset < end) && (offset < pending.offset + pending.length) &&
+      !co_await writeBackLocked(index)) {
+    co_return SystemCallError::kNoMemory;
+  }
+
+  Entry updated;
+  if (!co_await format->punch(*reader, placeOf(file), offset, end - offset, now(), updated)) {
+    co_return SystemCallError::kUnexpected;
+  }
+  record(file, updated);
+
+  // The format no longer has blocks or reservations for the range, so its grants go: a clean page
+  // would otherwise be written without asking, and none would collect it. Dirty pages keep theirs
+  // until discarded with the rest. Nothing collects meanwhile, since this holds the write lock, so
+  // a store that races the call lands in a page about to be dropped, or asks after it.
+  (void)base::pagerRevokeWrites(pager.handle(), file.pages.handle(), offset, end - offset);
+  std::vector<File::Granted> kept;
+  for (const auto &run : file.granted) {
+    auto after = run.offset + run.length;
+    if (run.offset < offset) {
+      kept.push_back(File::Granted{run.offset, std::min(after, offset) - run.offset});
+    }
+    if (after > end) {
+      auto from = std::max(run.offset, end);
+      kept.push_back(File::Granted{from, after - from});
+    }
+  }
+  file.granted = std::move(kept);
+
+  // The pages read the hole next time, as zeroes.
+  base::pagerDiscardPages(pager.handle(), file.pages.handle(), offset, end - offset);
   co_return SystemCallError::kSuccess;
 }
 
