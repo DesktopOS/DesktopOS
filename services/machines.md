@@ -12,11 +12,14 @@ Where the kernel runs no guests, `Machines.run` is `kNoCall`.
 ## Running a command
 
 ```
-linux [command [argument ...]]
+linux [--environment NAME] [--install] [command [argument ...]]
 ```
 
 [linux.cpp](machines/linux.cpp) runs a command in Linux, or a login shell without one, and exits as
-the command does: with its exit code, or 128 plus the number of the signal that ended it.
+the command does: with its exit code, or 128 plus the number of the signal that ended it. It runs in
+an [environment](#environments): Debian 13 unless `--environment` names an image, or `system`.
+`--install` installs the environment without asking, and without a command only that. `--` ends the
+options.
 
 - **On a terminal**, when its input and output both are one, the command gets a terminal of the same
   size in Linux, with `TERM` and `COLORTERM` passed on, and a change of size follows it. The host's
@@ -30,12 +33,14 @@ Commands run as a user named for the computer's ([the user name](storage.md#the-
 and group ID 1000. A command starts in the folder `linux` runs in, which is first
 [shared with Linux](#shared-folders) if the person allows it, and otherwise in the user's home
 directory, `/home/<name>`, which is on [the disk](#the-disk).
-Their base environment is `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL` and `LANG`. A command that cannot
-be found or started exits with 127, after a line saying why, as a shell's does.
+Their environment variables are `PATH` and `LANG`, then those the environment's image names, then
+`HOME`, `USER`, `LOGNAME` and `SHELL`. A command that cannot be found or started exits with 127,
+after a line saying why, as a shell's does.
 
 `linux` says, and exits with 1, when Linux is not installed, when the computer cannot run virtual
-machines, and when the guest could not start or stopped while the command ran. The Machines
-service's and the monitor's log lines say why.
+machines, when the guest could not start or stopped while the command ran, and when the environment
+is not installed and could not be. The Machines service's, the monitor's and the agent's log
+lines say why.
 
 ## The service
 
@@ -194,7 +199,8 @@ change are memory, and are lost when the guest stops.
 The agent is Linux's first process. It mounts what the image needs, the disk and the shared
 folders, tells the monitor
 it is ready, takes the time and the user's name from it, makes the user, and runs the commands
-sessions ask for as the user. Its protocol is [agent.md](machines/agent.md).
+sessions ask for as the user, in [environments](#environments) it installs on the disk. Its protocol
+is [agent.md](machines/agent.md).
 
 ### The disk
 
@@ -211,8 +217,60 @@ discards and writes zeroes.
 
 The image holds the disk's file system as `mke2fs` made it, ext4 the disk's length, and the agent
 writes it to a disk that has none. The agent mounts the disk at `/var/lib/desktop` with discards on,
-so what ext4 frees goes back to the user volume, and its `home` at `/home`. As the guest pauses, the
+so what ext4 frees goes back to the user volume, and set-user-ID programs allowed, for `sudo` in
+[environments](#environments), and its `home` at `/home`. As the guest pauses, the
 agent writes back what Linux has not yet written, so a guest stopped while paused loses nothing.
+
+### Environments
+
+Commands run in an environment: a distribution's userland, pulled from a registry as Docker pulls
+an image, and unpacked on [the disk](#the-disk). `--environment` names it as Docker names an image,
+`[registry/]repository[:tag][@digest]`, on Docker Hub unless a registry is named, under `library/`
+when the repository has no `/`, and tagged `latest` unless a tag or digest is given. `http://` before
+a name with a registry reaches it without TLS. Without `--environment`, commands run in Debian 13,
+`debian:13`. `system` is the image's own Alpine userland, which needs no installing.
+
+An environment that is not installed is installed as a command starts in it. On a terminal, `linux`
+asks first, naming the download's size: `Download Debian 13 from Docker Hub (50 MB)? [Y/n]`. Return
+or Y installs it, and N, Control-C or Control-D exits with 1. Without a terminal, `linux` exits with 1
+and says to run it with `--install`, which installs without asking. A line on a terminal shows how
+much has arrived and then that the environment is being set up, and is cleared once it is; without
+one, a line names the download. Control-C stops it, exiting with 130. Input sent before the command
+starts is kept for it.
+
+The agent pulls the image ([registry.go](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/agent/registry.go))
+over HTTPS, through [the network](#the-network) as far as Linux may reach it, with the anonymous
+token a registry such as Docker Hub asks for. It picks the image for Linux's architecture, `amd64`
+or `arm64`, from an index, and checks the manifest a digest names and every blob against its digest
+and size as it arrives. Layers are tar archives, gzipped or not, unpacked in order on the disk with
+the whiteouts and opaque directories of the OCI format, every path resolved within the environment.
+The agent then gives it:
+
+- `/etc/hostname`, `/etc/hosts` and an `/etc/resolv.conf` naming the agent's DNS server, the
+  directories that are mounted in it, and the `/Home` link.
+- What the environment's `/etc/skel` holds that the user's home does not have yet.
+- `sudo`, installed with the environment's `apt-get`, `dnf`, `apk`, `zypper` or `pacman` unless it has
+  it. Where that fails, `linux` says it could not install `sudo`, and the environment is installed
+  without it.
+
+An environment is at `/var/lib/desktop/environments/<registry>/<repository>/<tag>` (`sha256-<hex>`
+for a digest), as `root`, with `image.json` beside it: the image's name, the manifest's digest and
+the environment variables its configuration names. `image.json` is written last, once the rest is
+on the disk, so an environment without it is not installed. It is removed before it is installed
+again, as is what an install that fails leaves. What is mounted in it is unmounted first, and
+nothing on another file system is removed.
+
+The first command in an environment after the guest starts mounts `/proc`, `/sys` and `/dev`, a
+`/tmp` and `/run` of its own, and `/home`, `/User` and `/Volumes` in it, and makes the user in it:
+in its `passwd`, `group`, `shadow` and `gshadow`, in place of any with the same name or ID 1000, with
+`bash` as its shell where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user
+run anything with `sudo` without a password. Commands then run chrooted in the environment.
+Environments share the home and Linux itself: their processes see each other, and no init system runs
+in them.
+
+`linux` says why an environment could not be installed: the registry has no such image or refused
+it, Linux may not use the internet (see [the network](#the-network)), the registry cannot be
+reached, or what failed.
 
 ### Shared folders
 
@@ -353,7 +411,14 @@ sending in turn, and by a program in another sandbox with `network:local`, and t
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
 and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
 server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
-internet.
+internet. Every command but those checking [environments](#environments) runs in `system`. The suite
+removes Linux's disk before it starts the guest, so no environment is installed: `linux` checks that
+Debian 13 is not installed without a terminal or `--install`, nor without the internet. Where the run
+attaches a network, the suite serves a registry at the computer's own address over HTTP, with an
+image of two layers made in `system`: its userland and a layer that removes a file and adds one.
+`linux` checks that `--install` installs it and that a command in it runs as the user, with the
+variable its configuration names, without the files the image does not have, and with the shared
+folders, and that an image whose layer does not match its digest is not installed.
 Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
 it with the time of day. Both skip themselves when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
@@ -389,8 +454,17 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **Names are A, AAAA and PTR only**, and answers last 10 seconds, whatever the records say.
 - **Changes on the host are not announced** to Linux, which sees them within a second, and programs
   that watch files there are not told.
-- **One guest**, shared by every command, with the user's identity. Nothing runs as root: there is
-  no `sudo`.
+- **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
+- **An environment is a chroot**, not a container: its processes share Linux's with every other
+  environment's, and nothing starts its services.
+- **Only an image's environment variables** are used of its configuration: not its user, working
+  directory, entry point or command.
+- **Nothing updates or removes an environment**: a tag pulled once stays as it was, and its space
+  comes back only with Linux's disk.
+- **Images only from registries that give tokens anonymously**, with no signing in; layers compressed
+  with zstd are refused.
+- **A full user volume** fails Linux's writes to its disk, after which ext4 makes the disk read-only
+  until the guest next starts.
 - **The disk does not grow**: its file system is the terabyte it was made with.
 - **Nothing installs the component** but `ports.py install`.
 - **Untried on a real computer.**

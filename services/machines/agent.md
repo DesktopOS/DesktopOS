@@ -41,9 +41,9 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 6 |
+| 1 | Hello | agent | `u32` version, 7 |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
-| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
+| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
 | 5 | InputEnd | caller | none |
 | 6 | Resize | caller | `u16` rows, `u16` columns |
@@ -68,12 +68,23 @@ a list of texts is a 32-bit count and the texts.
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
   `/etc/group` mounted over them. A name the image has already, or one with `:`, `/` or a line
-  break, is `user` instead. A command waits until the user is made.
-- **Start.** The command runs as the user. Flag 1 asks for a terminal of `rows` by `columns`: the
-  command's input, output and errors are its, and its output is stream 1. Otherwise they are pipes,
-  and rows and columns are ignored. No arguments starts a login shell, `SHELL` named with a leading
-  `-`; otherwise the first is a path, or a name looked up in `PATH`. The environment is added to the
-  agent's base environment. A directory that is not one is the user's home.
+  break, is `user` instead. An environment is given the same user as a command first runs in it. A
+  command waits until the user is made.
+- **Start.** The command runs as the user, in the [environment](../machines.md#environments) `image`
+  names: Debian 13 when it is empty, the image's own userland when it is `system`. Flag 1 asks for a
+  terminal of `rows` by `columns`: the command's input, output and errors are its, and its output is
+  stream 1. Otherwise they are pipes, and rows and columns are ignored. No arguments starts a login
+  shell, `SHELL` named with a leading `-`; otherwise the first is a path, or a name looked up in
+  `PATH`, both in the environment. The environment variables are added to the agent's. A directory
+  that is not one, or is not absolute, is the user's home.
+- **An environment that is not installed** is installed without asking with flag 2, and after asking
+  on the terminal with flag 1, in Output on stream 2 and the Input that answers. Without either, the
+  agent says it is not installed. Input sent while it installs is kept for the command, but for
+  Control-C on a terminal, which stops the install, and Resize changes the size the command starts
+  with. With flag 2 and no arguments, the agent exits with 0 once the environment is installed.
+- **A command that does not run** for want of its environment gets a line on stream 2 saying why
+  and Exit 1, or Exit 130, with nothing said, when Control-C or the connection's end stopped the
+  install.
 - **A command that cannot start** gets a line on stream 2 saying why and Exit 127, as a shell's
   does.
 - **InputEnd** closes the command's input, when it is a pipe, and does nothing on a terminal, where

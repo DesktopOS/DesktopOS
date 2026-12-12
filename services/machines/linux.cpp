@@ -33,7 +33,7 @@
 // changes. Otherwise standard input, output and error are carried as streams. See
 // services/machines.md#linux.
 //
-//   linux [command [argument ...]]
+//   linux [--environment NAME] [--install] [command [argument ...]]
 namespace {
 using namespace desktop;
 using namespace desktop::machines;
@@ -143,10 +143,38 @@ bool writeAll(int descriptor, const char *data, size_t size) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-  if ((argc > 1) && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-    printf("usage: linux [COMMAND [ARGUMENT ...]]\n");
-    printf("  run COMMAND in Linux, or a shell without one, and exit with its status\n");
-    return 0;
+  // The options, which come before the command.
+  std::string environmentName;
+  uint32_t flags = 0;
+  int first = 1;
+  for (; first < argc; ++first) {
+    std::string option = argv[first];
+    if (option == "--help" || option == "-h") {
+      printf("usage: linux [--environment NAME] [--install] [COMMAND [ARGUMENT ...]]\n");
+      printf("  run COMMAND in Linux, or a shell without one, and exit with its status\n");
+      printf("  --environment NAME  run in image NAME, such as ubuntu:24.04, or system for Linux's "
+             "own (debian:13)\n");
+      printf("  --install           download the environment without asking, and only that "
+             "without COMMAND\n");
+      return 0;
+    }
+    if (option == "--") {
+      ++first;
+      break;
+    }
+    if (option == "--install") {
+      flags |= agent::kStartInstall;
+    } else if (option == "--environment" && first + 1 < argc) {
+      environmentName = argv[++first];
+    } else if (option.starts_with("--environment=")) {
+      environmentName = option.substr(strlen("--environment="));
+    } else if (option == "--environment") {
+      fail("--environment needs a name.");
+    } else if (option.starts_with("-")) {
+      fail(("Unknown option " + option + ".").c_str());
+    } else {
+      break;
+    }
   }
 
   auto opened = base::openService("machines");
@@ -182,7 +210,7 @@ int main(int argc, char *argv[]) {
   if (terminal) {
     size(rows, columns);
   }
-  std::vector<std::string> arguments(argv + 1, argv + argc);
+  std::vector<std::string> arguments(argv + first, argv + argc);
   std::vector<std::string> environment;
   for (auto *name : {"TERM", "COLORTERM"}) {
     if (auto *value = getenv(name)) {
@@ -190,12 +218,13 @@ int main(int argc, char *argv[]) {
     }
   }
   auto start = agent::Writer(agent::Type::kStart)
-                   .u32(terminal ? agent::kStartTerminal : 0)
+                   .u32(flags | (terminal ? agent::kStartTerminal : 0))
                    .u16(rows)
                    .u16(columns)
                    .texts(arguments)
                    .texts(environment)
                    .text(directory)
+                   .text(environmentName)
                    .finish();
   PortHandle port;
   if (start.empty()) {

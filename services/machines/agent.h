@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 6;
+inline constexpr uint32_t kVersion = 7;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -79,6 +79,7 @@ inline constexpr uint32_t kProtocolUdp = 17;
 
 // Start's flags.
 inline constexpr uint32_t kStartTerminal = 1u << 0;
+inline constexpr uint32_t kStartInstall = 1u << 1;
 
 // Exit's kinds.
 inline constexpr uint32_t kExitCode = 0;

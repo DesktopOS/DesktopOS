@@ -21,9 +21,13 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <ifaddrs.h>
 #include <iterator>
 #include <machines.rpc.h>
+#include <map>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <openssl/evp.h>
 #include <optional>
 #include <poll.h>
 #include <pty.h>
@@ -102,12 +106,16 @@ bool emulatedWithOthers() {
 }
 
 // Runs `linux` with `arguments` and no input in `directory`, and returns how it exited, or -1, and
-// what it printed. Its streams are pipes, or with `terminal` a pseudoterminal of that size. Its
-// errors go to `errors` if given, and otherwise where the suite's do. The root, where it runs
-// unless told, is no folder to share, so no sheet asks.
+// what it printed. The command runs in Linux's own userland unless the arguments start with an
+// option. Its streams are pipes, or with `terminal` a pseudoterminal of that size. Its errors go to
+// `errors` if given, and otherwise where the suite's do. The root, where it runs unless told, is no
+// folder to share, so no sheet asks.
 int runLinux(std::vector<std::string> arguments, std::string &output, int seconds,
              const winsize *terminal = nullptr, std::string *errors = nullptr,
              const std::string &directory = "/") {
+  if (arguments.empty() || !arguments[0].starts_with("-")) {
+    arguments.insert(arguments.begin(), {"--environment", "system"});
+  }
   arguments.insert(arguments.begin(), "linux");
   std::vector<char *> pointers;
   for (auto &argument : arguments) {
@@ -204,7 +212,11 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
     close(complained[0]);
   }
   if (!ended) {
-    base::logError("Linux: linux %s did not finish.", arguments[1].c_str());
+    std::string command;
+    for (const auto &argument : arguments) {
+      command += (command.empty() ? "" : " ") + argument;
+    }
+    base::logError("Linux: %s did not finish.", command.c_str());
     (void)kill(pid, SIGKILL);
     (void)waitpid(pid, &status, 0);
     return -1;
@@ -390,8 +402,9 @@ int testLinuxTerminated() {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
-  char program[] = "linux", command[] = "sleep", seconds[] = "100";
-  char *arguments[] = {program, command, seconds, nullptr};
+  char program[] = "linux", option[] = "--environment", system[] = "system", command[] = "sleep",
+       seconds[] = "100";
+  char *arguments[] = {program, option, system, command, seconds, nullptr};
   char *environment[] = {nullptr};
   pid_t pid = 0;
   auto error = posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, arguments, environment);
@@ -789,6 +802,241 @@ int testLinuxServers() {
   }
   return failures;
 }
+// A blob's digest, as registries name it.
+std::string digestOf(const std::string &bytes) {
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned length = 0;
+  if (EVP_Digest(bytes.data(), bytes.size(), digest, &length, EVP_sha256(), nullptr) != 1) {
+    return {};
+  }
+  std::string text = "sha256:";
+  for (unsigned index = 0; index < length; ++index) {
+    char pair[3];
+    snprintf(pair, sizeof(pair), "%02x", digest[index]);
+    text += pair;
+  }
+  return text;
+}
+
+// This computer's first IPv4 address on an interface that is up, other than loopback, or none.
+std::string ownAddress() {
+  ifaddrs *interfaces = nullptr;
+  if (getifaddrs(&interfaces)) {
+    return {};
+  }
+  std::string found;
+  for (auto *each = interfaces; each && found.empty(); each = each->ifa_next) {
+    if (each->ifa_addr && (each->ifa_addr->sa_family == AF_INET) && (each->ifa_flags & IFF_UP) &&
+        !(each->ifa_flags & IFF_LOOPBACK)) {
+      char text[INET_ADDRSTRLEN] = {};
+      auto *address = reinterpret_cast<const sockaddr_in *>(each->ifa_addr);
+      if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)) && strcmp(text, "0.0.0.0")) {
+        found = text;
+      }
+    }
+  }
+  freeifaddrs(interfaces);
+  return found;
+}
+
+// A registry of images over HTTP, as Linux pulls them: it answers a GET for each path it holds
+// with the bytes and type it was given, and any other with 404, one connection at a time, until it
+// is destroyed.
+class TestRegistry {
+public:
+  ~TestRegistry() {
+    stopping_ = true;
+    if (serving_.joinable()) {
+      serving_.join();
+    }
+    if (listener_ >= 0) {
+      close(listener_);
+    }
+  }
+
+  // Listens on every address, at a port of its own, which it returns, or 0.
+  uint16_t start() {
+    listener_ = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    socklen_t length = sizeof(address);
+    if ((listener_ < 0) || bind(listener_, reinterpret_cast<sockaddr *>(&address), length) ||
+        listen(listener_, 4) ||
+        getsockname(listener_, reinterpret_cast<sockaddr *>(&address), &length)) {
+      return 0;
+    }
+    serving_ = std::thread([this] { serve(); });
+    return ntohs(address.sin_port);
+  }
+
+  void add(const std::string &path, const std::string &type, const std::string &bytes) {
+    paths_[path] = {type, bytes};
+  }
+
+private:
+  void serve() {
+    while (!stopping_) {
+      pollfd waiting = {listener_, POLLIN, 0};
+      if (poll(&waiting, 1, 100) <= 0) {
+        continue;
+      }
+      int connection = accept(listener_, nullptr, nullptr);
+      if (connection >= 0) {
+        answer(connection);
+        close(connection);
+      }
+    }
+  }
+
+  void answer(int connection) {
+    std::string request;
+    char buffer[4096];
+    while (request.find("\r\n\r\n") == std::string::npos) {
+      pollfd waiting = {connection, POLLIN, 0};
+      if (poll(&waiting, 1, 10'000) <= 0) {
+        return;
+      }
+      auto count = recv(connection, buffer, sizeof(buffer), 0);
+      if (count <= 0) {
+        return;
+      }
+      request.append(buffer, static_cast<size_t>(count));
+    }
+    auto start = request.find(' ') + 1;
+    auto path = request.substr(start, request.find(' ', start) - start);
+    auto found = request.starts_with("GET ") ? paths_.find(path) : paths_.end();
+    std::string response;
+    if (found == paths_.end()) {
+      response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    } else {
+      response = "HTTP/1.1 200 OK\r\nContent-Type: " + found->second.first +
+                 "\r\nContent-Length: " + std::to_string(found->second.second.size()) +
+                 "\r\nConnection: close\r\n\r\n" + found->second.second;
+    }
+    for (size_t sent = 0; sent < response.size();) {
+      auto count = send(connection, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
+      if (count <= 0) {
+        return;
+      }
+      sent += static_cast<size_t>(count);
+    }
+  }
+
+  int listener_ = -1;
+  std::atomic<bool> stopping_ = false;
+  std::thread serving_;
+  std::map<std::string, std::pair<std::string, std::string>> paths_;
+};
+
+// Environments: Debian 13, the default, is not downloaded without a terminal to ask on unless told
+// to, nor without the internet. Where a network is attached, an image of two layers, made from
+// Linux's own userland and a second that removes a file and adds one, is pulled over HTTP from a
+// registry the suite serves at this computer's address, and commands run in it as the user, with
+// what its configuration names and the shared folders. One whose layer does not match its digest
+// is not installed.
+int testLinuxEnvironments() {
+  int failures = 0;
+  auto expectRefused = [&](std::vector<std::string> arguments, const char *saying, int seconds) {
+    std::string output, errors;
+    auto status = runLinux(arguments, output, seconds, nullptr, &errors);
+    if ((status != 1) || (errors.find(saying) == std::string::npos)) {
+      base::logError("Linux: linux %s exited with %d and printed \"%s%s\", expecting 1 and \"%s\".",
+                     arguments.back().c_str(), status, output.c_str(), errors.c_str(), saying);
+      ++failures;
+    }
+  };
+  expectRefused({"--", "true"}, "Debian 13 is not installed. Download it with linux --install.",
+                30);
+  expectRefused({"--install", "true"},
+                "Could not download Debian 13: Linux may not use the internet.", 60);
+
+  auto address = ownAddress();
+  if (address.empty() || !base::commandLineOption("nethttp")) {
+    base::logInfo("Linux: images are not pulled. The run attached no network.");
+    return failures;
+  }
+  std::string first, second, errors;
+  auto status = runLinux({"sh", "-c",
+                          "tar -czf - -C / --exclude=usr/lib/desktop --exclude=etc/shadow bin etc "
+                          "lib sbin usr 2>/dev/null; test -e /etc/motd"},
+                         first, 120, nullptr, &errors);
+  status = status
+               ? status
+               : runLinux({"sh", "-c",
+                           "mkdir /tmp/layer && cd /tmp/layer && mkdir etc && touch etc/.wh.motd "
+                           "&& echo second > etc/layer && tar -czf - etc/.wh.motd etc/layer; "
+                           "rm -r /tmp/layer"},
+                          second, 30, nullptr, &errors);
+  if (status || (first.size() < (1 << 20)) || second.empty()) {
+    base::logError("Linux: the layers could not be made: %d, %zu and %zu bytes, \"%s\".", status,
+                   first.size(), second.size(), errors.c_str());
+    return failures + 1;
+  }
+
+  TestRegistry registry;
+  auto port = registry.start();
+  if (!port) {
+    base::logError("Linux: the registry could not listen.");
+    return failures + 1;
+  }
+  auto blob = [&](const std::string &digest, const std::string &bytes) {
+    registry.add("/v2/test/blobs/" + digest, "application/octet-stream", bytes);
+  };
+  auto described = [](const char *type, const std::string &digest, size_t size) {
+    return std::string("{\"mediaType\":\"") + type + "\",\"digest\":\"" + digest +
+           "\",\"size\":" + std::to_string(size) + "}";
+  };
+  constexpr auto kLayer = "application/vnd.oci.image.layer.v1.tar+gzip";
+  constexpr auto kManifest = "application/vnd.oci.image.manifest.v1+json";
+  std::string configuration = R"({"os":"linux","config":{"Env":["DESKTOP_IMAGE=test"]}})";
+  blob(digestOf(configuration), configuration);
+  blob(digestOf(first), first);
+  blob(digestOf(second), second);
+  auto manifest = [&](const std::string &layers) {
+    return std::string("{\"schemaVersion\":2,\"mediaType\":\"") + kManifest + "\",\"config\":" +
+           described("application/vnd.oci.image.config.v1+json", digestOf(configuration),
+                     configuration.size()) +
+           ",\"layers\":[" + layers + "]}";
+  };
+  registry.add("/v2/test/manifests/1", kManifest,
+               manifest(described(kLayer, digestOf(first), first.size()) + "," +
+                        described(kLayer, digestOf(second), second.size())));
+  // A layer served under a digest that is not its own.
+  auto wrong = digestOf("not the layer");
+  blob(wrong, second);
+  registry.add("/v2/test/manifests/wrong", kManifest,
+               manifest(described(kLayer, wrong, second.size())));
+
+  auto image = "http://" + address + ":" + std::to_string(port) + "/test";
+  std::string output;
+  errors.clear();
+  status = runLinux({"--environment", image + ":1", "--install"}, output, 120, nullptr, &errors);
+  if ((status != 0) || (errors.find("Downloading " + image + ":1") == std::string::npos)) {
+    base::logError("Linux: linux --environment %s:1 --install exited with %d and printed \"%s%s\".",
+                   image.c_str(), status, output.c_str(), errors.c_str());
+    return failures + 1;
+  }
+  auto *login = getlogin();
+  std::string name = login ? login : "user";
+  output.clear();
+  errors.clear();
+  status = runLinux({"--environment", image + ":1", "sh", "-c",
+                     "id -un; id -u; echo $DESKTOP_IMAGE; hostname; test -e /usr/lib/desktop || "
+                     "echo inside; test -e /etc/motd || echo removed; cat /etc/layer "
+                     "/Home/LinuxShared/hello.txt"},
+                    output, 60, nullptr, &errors);
+  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n";
+  if ((status != 0) || (output != expected)) {
+    base::logError("Linux: a command in the pulled image exited with %d and printed \"%s%s\", "
+                   "expecting 0 and \"%s\".",
+                   status, output.c_str(), errors.c_str(), expected.c_str());
+    ++failures;
+  }
+  expectRefused({"--environment", image + ":wrong", "--install"},
+                ": a download does not match its digest.", 60);
+  return failures;
+}
+
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -801,6 +1049,13 @@ int testLinux() {
   if (emulatedWithOthers()) {
     base::logInfo("Linux: skipped. QEMU runs guests reliably only with smp=1 on the command line.");
     return 0;
+  }
+  // A disk of its own, which Linux gives a file system and on which no environment is installed,
+  // unless a guest runs already.
+  constexpr char kDisk[] = "/User/State/Linux/Disk.img"; // machines.h's kLinuxDisk
+  if ((guestPages() < 0) && unlink(kDisk) && (errno != ENOENT)) {
+    base::logError("Linux: its disk could not be removed: %s.", strerror(errno));
+    return 1;
   }
   // Shared before the first starts the guest, where the computer can run one.
   SharedFolders folders;
@@ -837,6 +1092,7 @@ int testLinux() {
   failures += testLinuxFolders(folders);
   failures += testLinuxNetwork();
   failures += testLinuxServers();
+  failures += testLinuxEnvironments();
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();
