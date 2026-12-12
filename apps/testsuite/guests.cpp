@@ -7,6 +7,7 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <base/commandline.h>
 #include <base/executor.h>
@@ -22,7 +23,9 @@
 #include <fstream>
 #include <iterator>
 #include <machines.rpc.h>
+#include <netinet/in.h>
 #include <optional>
+#include <poll.h>
 #include <pty.h>
 #include <signal.h>
 #include <spawn.h>
@@ -31,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -643,6 +647,148 @@ int testLinuxNetwork() {
       "refused\n", 30);
   return failures;
 }
+
+// The lines `seq` prints counting to `last`.
+std::string counted(int last) {
+  std::string lines;
+  for (int number = 1; number <= last; ++number) {
+    lines += std::to_string(number) + "\n";
+  }
+  return lines;
+}
+
+// Whether AccessProbe, restricted to `uses` in a sandbox of its own, connects to `port` on
+// loopback.
+bool probeConnects(const char *uses, uint16_t port) {
+  auto text = std::to_string(port);
+  const char *arguments[] = {"/Desktop/Apps/AccessProbe",
+                             "launch",
+                             "--uses",
+                             uses,
+                             "--temporary",
+                             "linux",
+                             "connect",
+                             "127.0.0.1",
+                             text.c_str(),
+                             nullptr};
+  char *environment[] = {nullptr};
+  pid_t pid = 0;
+  int status = 0;
+  return !posix_spawn(&pid, arguments[0], nullptr, nullptr, const_cast<char **>(arguments),
+                      environment) &&
+         (waitpid(pid, &status, 0) == pid) && WIFEXITED(status) && (WEXITSTATUS(status) == 0);
+}
+
+// A connection to `port` on loopback, tried until a listener takes it, or -1.
+int connectWhenListening(uint16_t port, int seconds) {
+  for (int tries = 0; tries < seconds * 4; ++tries) {
+    int socket = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if ((socket >= 0) &&
+        !connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+      return socket;
+    }
+    if (socket >= 0) {
+      close(socket);
+    }
+    usleep(250'000);
+  }
+  return -1;
+}
+
+// Sends `sending` on `socket` and takes what comes back until the other end has ended, then ends
+// this end. False if that takes longer than `seconds`.
+bool exchange(int socket, const std::string &sending, std::string &received, int seconds) {
+  (void)fcntl(socket, F_SETFL, O_NONBLOCK);
+  size_t sent = 0;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  for (bool ended = false; !ended || (sent < sending.size());) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    pollfd waiting = {
+        socket, static_cast<short>((ended ? 0 : POLLIN) | ((sent < sending.size()) ? POLLOUT : 0)),
+        0};
+    if (poll(&waiting, 1, 100) <= 0) {
+      continue;
+    }
+    if (waiting.revents & (POLLIN | POLLHUP | POLLERR)) {
+      char buffer[16 << 10];
+      auto count = recv(socket, buffer, sizeof(buffer), 0);
+      if (count > 0) {
+        received.append(buffer, static_cast<size_t>(count));
+      } else if ((count == 0) || ((errno != EAGAIN) && (errno != EWOULDBLOCK))) {
+        ended = true;
+      }
+    }
+    if ((waiting.revents & POLLOUT) && (sent < sending.size())) {
+      auto count = send(socket, sending.data() + sent, sending.size() - sent, MSG_NOSIGNAL);
+      if (count > 0) {
+        sent += static_cast<size_t>(count);
+      } else if ((errno != EAGAIN) && (errno != EWOULDBLOCK)) {
+        return false;
+      }
+    }
+  }
+  return !shutdown(socket, SHUT_WR);
+}
+
+// A server in Linux is reached on this computer's loopback at the port it listens on, both ways
+// and with each end ending its sending in turn, and from another sandbox by a program with
+// network:local. nc serves once, ends its sending when its input ends and stops when the
+// connection's other end ends; a program in another sandbox without network:local is refused, as
+// useNetworkReach checks.
+int testLinuxServers() {
+  constexpr uint16_t kProbed = 8124;
+  constexpr uint16_t kServed = 8123;
+  std::string output, errors;
+  int status = -1;
+  std::thread server([&] {
+    status = runLinux({"sh", "-c",
+                       "nc -l -p " + std::to_string(kProbed) +
+                           " </dev/null >/dev/null; seq 20000 | "
+                           "nc -l -p " +
+                           std::to_string(kServed) +
+                           " >/tmp/received; seq 30000 | "
+                           "cmp - /tmp/received && echo same; rm -f /tmp/received"},
+                      output, 90, nullptr, &errors);
+  });
+  int failures = 0;
+  auto probed = false;
+  for (int tries = 0; !probed && (tries < 60); ++tries) {
+    probed = probeConnects("network:local", kProbed);
+    if (!probed) {
+      usleep(250'000);
+    }
+  }
+  if (!probed) {
+    base::logError("Linux: a program in another sandbox with network:local could not connect to "
+                   "a server in Linux.");
+    ++failures;
+  }
+  auto socket = connectWhenListening(kServed, 30);
+  std::string received;
+  if ((socket < 0) || !exchange(socket, counted(30000), received, 30) ||
+      (received != counted(20000))) {
+    base::logError("Linux: a connection to a server in Linux %s, and took %zu bytes.",
+                   (socket < 0) ? "could not be made" : "failed", received.size());
+    ++failures;
+  }
+  if (socket >= 0) {
+    close(socket);
+  }
+  server.join();
+  if ((status != 0) || (output != "same\n")) {
+    base::logError("Linux: the server in Linux exited with %d and printed \"%s%s\", expecting 0 "
+                   "and \"same\".",
+                   status, output.c_str(), errors.c_str());
+    ++failures;
+  }
+  return failures;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -690,6 +836,7 @@ int testLinux() {
   failures += testLinuxDisk();
   failures += testLinuxFolders(folders);
   failures += testLinuxNetwork();
+  failures += testLinuxServers();
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();

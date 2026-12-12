@@ -38,9 +38,9 @@
 namespace desktop::machines::monitor {
 namespace {
 
-// With no session, the guest is paused after kPause and ended after kStop, as long as it has used
-// less than kBusy of a processor over each kCheck, the interval this is looked at. See
-// services/machines.md#idle-guests.
+// With no session or connection to a server in it, the guest is paused after kPause and ended after
+// kStop, as long as it has used less than kBusy of a processor over each kCheck, the interval this
+// is looked at. See services/machines.md#idle-guests.
 constexpr auto kPause = std::chrono::seconds(30);
 constexpr auto kStop = std::chrono::minutes(5);
 constexpr auto kCheck = std::chrono::seconds(10);
@@ -285,6 +285,12 @@ private:
         continue;
       }
       machine_->pause();
+      // A connection to a server in Linux counted as the guest paused, which resumed it already
+      // or found it running.
+      if (sockets.sessions()) {
+        machine_->resume();
+        continue;
+      }
       base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MiB.",
                     static_cast<long long>(quiet / 1000000000),
                     static_cast<unsigned long long>(freed >> 20));

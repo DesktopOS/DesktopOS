@@ -104,8 +104,9 @@
 //   AccessProbe listen <address> listens at an IPv4 address, on a port the service chooses
 //   AccessProbe send <address> <port>
 //                                sends a datagram to an IPv4 address
-//   AccessProbe pair             listens on loopback and starts itself to connect there, exiting
-//                                with its code
+//   AccessProbe pair [<uses> <sandbox>]
+//                                listens on loopback and starts itself to connect there, exiting
+//                                with its code; restricted to <uses> in that private /tmp if named
 //   AccessProbe lookup <name>    looks a name up; kRefused for EAI_FAIL, which a refusal gives
 //   AccessProbe tunnel <address,...> <prefix,...>
 //                                provides a tunnel with those addresses and routes, and reflects
@@ -1202,8 +1203,10 @@ int probeNetwork(const char *action, int argc, char *argv[]) {
       return exitForErrno(errno);
     }
     auto port = std::to_string(ntohs(local.sin_port));
-    auto code = probeLaunch(desktop::base::programPath(), false, "", false, "", "", 0,
-                            {"connect", "127.0.0.1", port.c_str()});
+    auto restricted = (argc == 4);
+    auto code =
+        probeLaunch(desktop::base::programPath(), restricted, restricted ? argv[2] : "", false, "",
+                    restricted ? argv[3] : "", 0, {"connect", "127.0.0.1", port.c_str()});
     close(listener);
     return code;
   }
@@ -1943,7 +1946,7 @@ int main(int argc, char *argv[], char *[]) {
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
-      ((argc == 2) && !strcmp(argv[1], "pair"))) {
+      (((argc == 2) || (argc == 4)) && !strcmp(argv[1], "pair"))) {
     return probeNetwork(argv[1], argc, argv);
   }
   if ((argc == 4) && (!strcmp(argv[1], "tunnel") || !strcmp(argv[1], "provide"))) {

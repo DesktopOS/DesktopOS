@@ -419,9 +419,9 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   } catch (const std::exception &) {
     co_return SystemCallError::kNoMemory;
   }
-  // The log, the channels, what Linux keeps, the folders shared with it and the network it may
-  // reach: no other files and no other services. Without the user volume there is nothing to keep,
-  // and the guest starts without its disk.
+  // The log, the channels, what Linux keeps, the folders shared with it, the network it may reach
+  // and listeners for its servers: no other files and no other services. Without the user volume
+  // there is nothing to keep, and the guest starts without its disk.
   auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
                ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   if (!state) {
@@ -441,7 +441,7 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
   auto restriction = launch.initRestriction();
-  std::vector<const char *> given = {"logger", "vfs"};
+  std::vector<const char *> given = {"logger", "vfs", "network:guests"};
   if (monitor.local) {
     given.push_back("network:local");
   }

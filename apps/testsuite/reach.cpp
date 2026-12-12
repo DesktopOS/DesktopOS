@@ -15,10 +15,10 @@
 #include <vector>
 
 // Network reach: `network` alone reaches this machine, network:local the local network and
-// network:internet everywhere else, and loopback stays within a sandbox. Checked through copies of
-// AccessProbe, whose manifest declares both scopes, restricted to less. Nothing here needs a
-// network attached: a refusal comes before anything is sent, and an allowed connection to a machine
-// that is not there is still allowed. See services/network.md#reach.
+// network:internet everywhere else, and loopback stays within a sandbox but for network:guests.
+// Checked through copies of AccessProbe, whose manifest declares both scopes, restricted to less.
+// Nothing here needs a network attached: a refusal comes before anything is sent, and an allowed
+// connection to a machine that is not there is still allowed. See services/network.md#reach.
 namespace desktop::reach_test {
 namespace {
 
@@ -35,8 +35,9 @@ constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
 constexpr const char *kLocal = "10.0.2.2";
 constexpr const char *kInternet = "192.0.2.1";
 
-// A sandbox of the suite's own: a private /tmp under this name.
+// Sandboxes of the suite's own: private /tmp under these names.
 constexpr const char *kSandbox = "reach";
+constexpr const char *kGuestSandbox = "guest";
 
 int failures = 0;
 
@@ -141,6 +142,17 @@ void loopback() {
 
   expect(probe("network,loader,vfs", kSandbox, {"pair"}), kAllowed,
          "a connection over loopback between two programs in one sandbox");
+
+  // A listener with network:guests, as the Machines service's monitor is, takes connections from
+  // other sandboxes with network:local, and only those. Each listener has network:local to give it.
+  expect(probe("network:guests,network:local,loader,vfs", kSandbox,
+               {"pair", "network:local", kGuestSandbox}),
+         kAllowed, "a connection over loopback with network:local to network:guests");
+  expect(probe("network:guests,network:local,loader,vfs", kSandbox,
+               {"pair", "network", kGuestSandbox}),
+         kMissing, "a connection over loopback without network:local to network:guests");
+  expect(probe("network:local,loader,vfs", kSandbox, {"pair", "network:local", kGuestSandbox}),
+         kMissing, "a connection over loopback with network:local to another sandbox");
 
   int receiver = bound(SOCK_DGRAM, port);
   if (receiver < 0) {

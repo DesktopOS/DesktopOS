@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -29,15 +30,18 @@ namespace desktop::machines::monitor::virtio {
 // ready, and each session's channel, a stream of bytes from a caller of Machines.run, is connected
 // to its command port. When Linux may use the network, the agent connects to the relay port for
 // each connection a program in Linux makes elsewhere, which is made with a socket of the host's,
-// and asks on the control connection for the names Linux looks up, which the host resolves
+// and asks on the control connection for the names Linux looks up, which the host resolves. The
+// agent says which TCP ports Linux's servers listen on, the host listens on loopback at each, and
+// each connection it takes is passed to the agent's forward port
 // (services/machines.md#the-network).
 //
 // A thread of its own moves bytes between the sessions' channels or the host's sockets and the
 // guest, waiting on a port for them and for what the processors' threads tell it. Each direction
 // holds at most kBuffer bytes, and the credit each side gives the other stops it there: a caller
 // that does not read holds up the command's output in the guest, and a command that does not read
-// holds up the caller's writes. What can wait on the network service, opening, connecting, shutting
-// and closing a socket, is done outside the machine's lock, and lookups on threads of their own.
+// holds up the caller's writes. What can wait on the network service, opening, connecting,
+// listening, accepting, shutting and closing a socket, is done outside the machine's lock, and
+// lookups on threads of their own.
 class Sockets : public Device {
 public:
   Sockets(Memory &memory, std::function<void()> raise, std::mutex &lock);
@@ -49,8 +53,8 @@ public:
   // A session's channel, connected to the agent once it is ready. From any thread.
   void add(ChannelHandle session);
 
-  // How many sessions are open, and since when there have been none, in the monotonic clock's
-  // nanoseconds.
+  // How many sessions and connections to Linux's servers are open, and since when there have been
+  // none, in the monotonic clock's nanoseconds.
   uint32_t sessions() const { return sessions_.load(); }
   uint64_t idleSince() const { return idleSince_.load(); }
 
@@ -68,6 +72,10 @@ public:
   // What Linux may reach, as Network's flags (agent::kReachLocal and kReachInternet), which the
   // agent is told after the time. Zero leaves Linux without the network. Set before start.
   uint32_t network = 0;
+
+  // Called without the lock, on the sockets' thread, once a connection to a server in Linux has
+  // been counted: a paused guest is resumed. Set before start.
+  std::function<void()> wanted;
 
 protected:
   void notified(unsigned queue) override;
@@ -137,6 +145,28 @@ private:
     bool socketWriting = false;
     // The host's socket was shut for sending.
     bool shut = false;
+    // A connection to a server in Linux, which the host took and counts as a session.
+    bool incoming = false;
+  };
+
+  // A host socket listening on loopback at a port a server in Linux listens on, made outside the
+  // lock.
+  struct Listener {
+    uint64_t id = 0;
+    uint32_t port = 0;
+    int family = AF_INET;
+    int socket = -1;
+    EventHandle readiness;
+    int error = 0;
+  };
+
+  // A connection a listener took, outside the lock.
+  struct Accepted {
+    uint64_t listener = 0;
+    uint32_t port = 0;
+    int family = AF_INET;
+    int socket = -1;
+    EventHandle readiness;
   };
 
   // A host socket for a relay, made outside the lock: where it goes, then what came of it.
@@ -191,6 +221,16 @@ private:
   void ask(agent::Type type, std::string_view message);
   void resolve();
 
+  // Linux's servers: the ports Listening names, a listener opened or a connection taken outside
+  // the lock, and the listeners closed when the agent goes.
+  void listen(std::string_view message);
+  void listened(Listener &listener);
+  void forward(Accepted &accepted);
+  void watchListener(Listener &listener);
+  void closeListeners(const std::set<uint32_t> &kept);
+  static void open(Listener &listener);
+  static void accept(const Listener &listener, std::vector<Accepted> &accepted);
+
   std::mutex &lock_;
   std::map<uint64_t, std::unique_ptr<Connection>> connections_;
   std::map<uint64_t, Connection *> byId_;
@@ -210,6 +250,13 @@ private:
   std::vector<Opening> opened_;
   std::vector<int> shutting_;
   std::vector<int> closing_;
+
+  // The ports Linux's servers listen on, the host's listeners for them, and those to open, by ID,
+  // and with connections to take, outside the lock.
+  std::set<uint32_t> ports_;
+  std::map<uint64_t, Listener> listeners_;
+  std::vector<Listener> listening_;
+  std::vector<Listener> accepting_;
 
   // Lookups waiting for a thread, and how many threads there are and how many wait for one.
   std::mutex questionsLock_;

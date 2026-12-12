@@ -1,6 +1,6 @@
 {
   "program": "Machines",
   "services": ["machines"],
-  "uses": ["policy:machines", "network:local", "network:internet"],
+  "uses": ["policy:machines", "network:local", "network:internet", "network:guests"],
   "system": ["machines"]
 }

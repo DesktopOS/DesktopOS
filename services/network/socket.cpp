@@ -658,8 +658,8 @@ err_t Socket::accepted(void *state, tcp_pcb *pcb, err_t error) {
     return ERR_VAL;
   }
 
-  // A connection from this machine is let in only from the listener's sandbox: the connecting
-  // pcb, the accepted one's mirror, is a socket's, or the connection is not.
+  // A connection from this machine is let in only as joins() says: the connecting pcb, the
+  // accepted one's mirror, is a socket's, or the connection is not.
   auto destination = originOf(pcb->remote_ip);
   auto allowed = false;
   if (destination == Destination::kHost) {
@@ -672,7 +672,7 @@ err_t Socket::accepted(void *state, tcp_pcb *pcb, err_t error) {
         break;
       }
     }
-    allowed = listener->besides(connector, pcb->local_port);
+    allowed = joins(connector, listener, *listener, pcb->local_port);
   } else {
     allowed = listener->reaches(pcb->remote_ip, destination);
   }
@@ -787,6 +787,13 @@ bool Socket::besides(const Socket *peer, uint16_t port) {
                      reach_->application.c_str(), port);
   }
   return false;
+}
+
+bool Socket::joins(const Socket *connector, const Socket *listener, Socket &asking, uint16_t port) {
+  if (connector && listener && listener->reach_->guests && connector->reach_->local) {
+    return true;
+  }
+  return asking.besides(&asking == connector ? listener : connector, port);
 }
 
 bool Socket::exposes(const ip_addr_t &address) {
@@ -925,12 +932,12 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
     co_return;
   }
 
-  // A listener in another sandbox is as good as none. Accepting checks again, for one that took the
-  // port since.
+  // A listener this socket may not join is as good as none. Accepting checks again, for one that
+  // took the port since.
   if (destination == Destination::kHost) {
     for (auto *listener = tcp_listen_pcbs.listen_pcbs; listener; listener = listener->next) {
       if (boundAt(listener->local_ip, listener->local_port, address, port) &&
-          !besides(static_cast<const Socket *>(listener->callback_arg), port)) {
+          !joins(this, static_cast<const Socket *>(listener->callback_arg), *this, port)) {
         context.fail(errorOf(ECONNREFUSED));
         co_return;
       }

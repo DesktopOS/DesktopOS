@@ -935,6 +935,7 @@ public:
       reach->local = reach->local || (scope == "local");
       reach->tunnel = reach->tunnel || (scope == "tunnel");
       reach->providers = reach->providers || (scope == "providers");
+      reach->guests = reach->guests || (scope == "guests");
     }
 
     base::Process payer = context.paramHandles.payer.take();

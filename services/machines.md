@@ -98,20 +98,22 @@ ends, and logs a restart as an error.
 ### Idle guests
 
 Every 10 s, the monitor looks at how much processor time it has used, which includes the guest's.
-A guest that has run no command for 30 s, and has used less than 2% of a processor since the last
-look, is paused ([main.cpp](machines/monitor/main.cpp)):
+A guest that has run no command and had no connection to [its servers](#servers-in-linux) for 30 s,
+and has used less than 2% of a processor since the last look, is paused
+([main.cpp](machines/monitor/main.cpp)):
 
 1. The agent reclaims what Linux can free, and the monitor waits up to 10 s for its answer.
 2. It waits 3 s more, for Linux to report the free blocks that left ([below](#memory)).
 3. If no command has come meanwhile, it stops each processor's thread from entering the guest.
 
-The next command resumes it. A paused guest's time stands still: each processor's count goes on from
+The next command, or connection to a server in Linux, resumes it. A paused guest's time stands still: each processor's count goes on from
 where it stopped, so Linux's timers and monotonic clock leave the pause out, and the monitor sends
 the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
 time for a moment.
 
-After five minutes with no command, under the same 2% rule, the guest stops: a guest that is still
-working, such as one running a program a command left behind, is neither paused nor stopped.
+After five minutes with no command or connection, under the same 2% rule, the guest stops: a guest
+that is still working, such as one running a program a command left behind, is neither paused nor
+stopped.
 
 On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
 (2026-12-12), measured as [kernel/time.md](../kernel/time.md#measured) does, with Linux installed in
@@ -260,8 +262,9 @@ allowed Linux to reach: the internet, the local network, both or neither. A `lin
 guest runs asks, on the folder's sheet or on one of its own, until both are answered
 ([Policy](policy.md#linux)), and the Privacy page lists the answers. As it starts the monitor, the
 service reads what is approved, launches it with `network:internet` and `network:local` as approved
-([reach](network.md#reach)), and names them in `MachineHost.start`. A change applies when the guest
-next starts. With neither, Linux has only loopback.
+and `network:guests` always ([reach](network.md#reach)), and names the first two in
+`MachineHost.start`. A change applies when the guest next starts. With neither, Linux has only
+loopback, and [its servers](#servers-in-linux) can still be reached from the host.
 
 In Linux, every address is routed to loopback, and a BPF program in the socket lookup gives the
 agent each TCP connection and UDP datagram for an address outside `127.0.0.0/8` and `::1`. For each
@@ -277,6 +280,23 @@ TCP by asking the monitor, which looks the names up as the host does
 ([name resolution](network.md#name-resolution)): addresses (A and AAAA) and the names of addresses
 (PTR), with a CNAME where the name is an alias. Without the internet, the host may look up only
 `localhost`, numeric names and those in a tunnel's domains, and other questions are refused.
+
+#### Servers in Linux
+
+While a command runs, and for 5 seconds after the last ends, the agent looks every second for TCP
+sockets listening in Linux on loopback or on every address, and tells the monitor which ports they
+are on whenever that changes ([the protocol](machines/agent.md#connections)). The monitor listens at
+each port on the host's `127.0.0.1` and `::1`, and passes each connection it takes to the agent,
+which connects to the same port on Linux's loopback and relays it. So a server a command runs, such
+as `linux python3 -m http.server 8000`, is at `http://localhost:8000` on the host, as WSL 2 forwards
+a distribution's ports to Windows' `localhost`. A port a program on the host already listens on
+stays that program's, and the monitor logs it.
+
+The monitor's listeners have `network:guests`, so Linux's servers are reached as a computer on the
+local network is: by programs that see the shared `/tmp`, the person's among them, and by programs
+in other sandboxes that have `network:local` ([reach](network.md#reach)). A connection to a server
+counts as a command for [idle guests](#idle-guests): the guest does not pause while one is open, and
+a paused guest resumes for it.
 
 ### What runs in a guest
 
@@ -326,7 +346,9 @@ dates files as the host then sees and a 3 MiB file it copies is the same, that o
 refuses a change, that a command starts in a shared folder run in through `/Home`, in its home in a
 git work tree declined from below its root, and in a folder approved while the guest runs, that
 memory a command filled comes back once it ends, that a busy command on a busy host has stolen
-time, that `linux` with no input ends on SIGTERM and Linux hangs up on its command, and that
+time, that `linux` with no input ends on SIGTERM and Linux hangs up on its command, that a server
+in Linux is reached at its port on the host's loopback, both ways and with each end ending its
+sending in turn, and by a program in another sandbox with `network:local`, and that
 `Machines.guests` lists the agent but not Linux's kernel threads. Where the run attaches a network,
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
 and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
@@ -355,7 +377,13 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 ## Limitations
 
 - **Only TCP and UDP** go through: `ping` and raw sockets do not work.
-- **Nothing in Linux can be connected to** from the host or the network.
+- **Only Linux's TCP servers can be reached, and only from this computer**: the monitor listens on
+  loopback alone, and not for UDP.
+- **A server is found only while a command runs**, or within 5 seconds of the last ending, and up to
+  a second after it listens. One a command left running stops with the guest, five minutes after the
+  last command or connection.
+- **A connection to a server that has stopped listening** is taken and then closed, rather than
+  refused.
 - **A connection the host cannot make is reset** once Linux has accepted it, rather than refused or
   timed out: a program sees `ECONNRESET` where it would see `ECONNREFUSED` or `EHOSTUNREACH`.
 - **Names are A, AAAA and PTR only**, and answers last 10 seconds, whatever the records say.

@@ -60,6 +60,11 @@ constexpr unsigned kMostResolvers = 8;
 // The most a datagram carries, and what a relay reads at once.
 constexpr size_t kMostDatagram = 65536;
 
+// The connections a listener waits with, and the most it takes at once before the others have a
+// turn.
+constexpr int kBacklog = 16;
+constexpr unsigned kMostAccepted = 16;
+
 uint64_t now(clockid_t clock) {
   timespec time = {};
   clock_gettime(clock, &time);
@@ -150,6 +155,10 @@ Sockets::~Sockets() {
       close(connection->socket);
     }
   }
+  for (auto &[id, listener] : listeners_) {
+    (void)base::handleClose(listener.readiness);
+    close(listener.socket);
+  }
   for (auto channel : waiting_) {
     (void)base::handleClose(channel);
   }
@@ -176,6 +185,7 @@ void Sockets::reset() {
   }
   replies_.clear();
   ready_ = false;
+  closeListeners({});
 }
 
 void Sockets::add(ChannelHandle session) {
@@ -201,10 +211,14 @@ void Sockets::connect(ChannelHandle session) {
 }
 
 void Sockets::remove(Connection &connection) {
-  if (!connection.control && !connection.relay) {
+  if ((!connection.control && !connection.relay) || connection.incoming) {
     if (sessions_.fetch_sub(1) == 1) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
+  }
+  // The agent has gone, and with it what Linux listened on.
+  if (connection.control) {
+    closeListeners({});
   }
   // Closing the channel or the event ends its waits too; their last packets name an ID no longer
   // here. The socket is closed outside the lock.
@@ -403,6 +417,10 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
       ask(type, message);
       continue;
     }
+    if (type == agent::Type::kListening) {
+      listen(message);
+      continue;
+    }
     if (type != agent::Type::kHello) {
       if (listener) {
         listener(type, message);
@@ -556,6 +574,8 @@ void Sockets::watchSocket(Connection &connection, bool write) {
 
 void Sockets::relay() {
   std::vector<Opening> opening;
+  std::vector<Listener> listening, accepting;
+  std::vector<Accepted> accepted;
   std::vector<int> shutting, closing;
   for (;;) {
     PortPacket packets[16];
@@ -573,6 +593,11 @@ void Sockets::relay() {
         }
         auto found = byId_.find(packets[i].key >> 2);
         if (found == byId_.end()) {
+          // A listener with a connection to take.
+          auto listener = listeners_.find(packets[i].key >> 2);
+          if (listener != listeners_.end()) {
+            accepting_.push_back(listener->second);
+          }
           continue;
         }
         auto &connection = *found->second;
@@ -609,6 +634,8 @@ void Sockets::relay() {
       }
       deliver();
       opening.swap(opening_);
+      listening.swap(listening_);
+      accepting.swap(accepting_);
       shutting.swap(shutting_);
       closing.swap(closing_);
     }
@@ -633,6 +660,40 @@ void Sockets::relay() {
       }
       opening.clear();
       wake();
+    }
+
+    // Linux's servers: listeners to open, and connections to take.
+    if (listening.empty() && accepting.empty()) {
+      continue;
+    }
+    for (auto &each : listening) {
+      open(each);
+    }
+    for (const auto &each : accepting) {
+      accept(each, accepted);
+    }
+    {
+      std::lock_guard held(lock_);
+      for (auto &each : listening) {
+        listened(each);
+      }
+      for (auto &each : accepted) {
+        forward(each);
+      }
+      for (const auto &each : accepting) {
+        auto found = listeners_.find(each.id);
+        if (found != listeners_.end()) {
+          watchListener(found->second);
+        }
+      }
+      deliver();
+    }
+    auto any = !accepted.empty();
+    listening.clear();
+    accepting.clear();
+    accepted.clear();
+    if (any && wanted) {
+      wanted();
     }
   }
 }
@@ -877,6 +938,156 @@ void Sockets::resolve() {
     }
     held.lock();
   }
+}
+
+void Sockets::listen(std::string_view payload) {
+  agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+  std::set<uint32_t> ports;
+  auto count = reader.u32();
+  for (uint32_t index = 0; (index < count) && !reader.failed(); ++index) {
+    auto port = reader.u32();
+    if ((port > 0) && (port <= 65535)) {
+      ports.insert(port);
+    }
+  }
+  if (reader.failed()) {
+    base::logError("Linux's agent sent a malformed list of ports.");
+    return;
+  }
+  closeListeners(ports);
+  for (auto port : ports) {
+    if (!ports_.contains(port)) {
+      listening_.push_back({.port = port, .family = AF_INET});
+      listening_.push_back({.port = port, .family = AF_INET6});
+    }
+  }
+  ports_ = std::move(ports);
+  wake();
+}
+
+void Sockets::closeListeners(const std::set<uint32_t> &kept) {
+  for (auto each = listeners_.begin(); each != listeners_.end();) {
+    if (kept.contains(each->second.port)) {
+      ++each;
+      continue;
+    }
+    // Closing the event ends its wait; the socket is closed outside the lock.
+    (void)base::handleClose(each->second.readiness);
+    closing_.push_back(each->second.socket);
+    each = listeners_.erase(each);
+    wake();
+  }
+  if (kept.empty()) {
+    ports_.clear();
+  }
+}
+
+void Sockets::open(Listener &listener) {
+  sockaddr_storage address = {};
+  socklen_t length = 0;
+  if (listener.family == AF_INET) {
+    auto *ipv4 = reinterpret_cast<sockaddr_in *>(&address);
+    ipv4->sin_family = AF_INET;
+    ipv4->sin_port = htons(static_cast<uint16_t>(listener.port));
+    ipv4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    length = sizeof(sockaddr_in);
+  } else {
+    auto *ipv6 = reinterpret_cast<sockaddr_in6 *>(&address);
+    ipv6->sin6_family = AF_INET6;
+    ipv6->sin6_port = htons(static_cast<uint16_t>(listener.port));
+    ipv6->sin6_addr = in6addr_loopback;
+    length = sizeof(sockaddr_in6);
+  }
+  listener.socket = ::socket(listener.family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (listener.socket < 0) {
+    listener.error = errno;
+    return;
+  }
+  const auto *files = base::fileOperations();
+  if (::bind(listener.socket, reinterpret_cast<const sockaddr *>(&address), length) ||
+      ::listen(listener.socket, kBacklog)) {
+    listener.error = errno;
+  } else {
+    listener.error = (files && files->readinessEvent)
+                         ? files->readinessEvent(listener.socket, &listener.readiness)
+                         : ENOSYS;
+  }
+  if (listener.error) {
+    close(listener.socket);
+    listener.socket = -1;
+  }
+}
+
+void Sockets::listened(Listener &listener) {
+  if (listener.error) {
+    base::logWarning("Port %u of Linux's cannot be reached over IPv%d from this computer: %s.",
+                     listener.port, (listener.family == AF_INET6) ? 6 : 4,
+                     strerror(listener.error));
+    return;
+  }
+  // Linux has stopped listening there since, or listens there anew and another took the port.
+  auto taken = std::ranges::any_of(listeners_, [&](const auto &each) {
+    return (each.second.port == listener.port) && (each.second.family == listener.family);
+  });
+  if (!ports_.contains(listener.port) || taken) {
+    (void)base::handleClose(listener.readiness);
+    closing_.push_back(listener.socket);
+    wake();
+    return;
+  }
+  listener.id = nextId_++;
+  auto &kept = listeners_[listener.id] = listener;
+  watchListener(kept);
+}
+
+void Sockets::watchListener(Listener &listener) {
+  auto signals = base::readinessSignals(base::kReadinessReadable);
+  (void)base::objectWaitAsync(listener.readiness, port_, (listener.id << 2) | kSocketReadable,
+                              signals, kWaitOnce);
+}
+
+void Sockets::accept(const Listener &listener, std::vector<Accepted> &accepted) {
+  const auto *files = base::fileOperations();
+  for (unsigned taken = 0; taken < kMostAccepted; ++taken) {
+    auto socket = ::accept4(listener.socket, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (socket < 0) {
+      return;
+    }
+    Accepted each = {listener.id, listener.port, listener.family, socket, EventHandle()};
+    if (!files || !files->readinessEvent || files->readinessEvent(socket, &each.readiness)) {
+      close(socket);
+      continue;
+    }
+    accepted.push_back(each);
+  }
+}
+
+void Sockets::forward(Accepted &accepted) {
+  if (!ready_ || !listeners_.contains(accepted.listener)) {
+    (void)base::handleClose(accepted.readiness);
+    closing_.push_back(accepted.socket);
+    wake();
+    return;
+  }
+  // Counted as a session as soon as it is made, so that the guest is not paused under it.
+  sessions_ += 1;
+  auto connection = std::make_unique<Connection>();
+  connection->id = nextId_++;
+  connection->hostPort = nextPort_++;
+  connection->guestPort = agent::kForwardPort;
+  connection->relay = true;
+  connection->asked = true;
+  connection->incoming = true;
+  connection->protocol = agent::kProtocolTcp;
+  connection->socket = accepted.socket;
+  connection->readiness = accepted.readiness;
+  connection->toGuest = agent::Writer(agent::Type::kForward)
+                            .u32((accepted.family == AF_INET6) ? 6 : 4)
+                            .u32(accepted.port)
+                            .finish();
+  replies_.push_back(headerFor(*connection, kRequest));
+  byId_[connection->id] = connection.get();
+  connections_[keyOf(connection->hostPort, connection->guestPort)] = std::move(connection);
 }
 
 void Sockets::serve(Connection &connection) {

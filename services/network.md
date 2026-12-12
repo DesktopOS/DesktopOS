@@ -618,14 +618,14 @@ its manifest declares ([declared use](../library/loader.md#declared-use)):
 
 | Destination | Needs |
 |---|---|
-| This machine: loopback, the unspecified address and every interface's own addresses | `network`, and the other end in the same sandbox |
+| This machine: loopback, the unspecified address and every interface's own addresses | `network`, and the other end in the same sandbox, or a listener with `network:guests` and `network:local` |
 | The local network, and the networks a tunnel has specific routes for | `network:local` |
 | Anywhere else: the internet | `network:internet` |
 
 `network` with no scope reaches only this machine, and reads the configuration, counters and time,
-which is all PosixFs and Stats need. Two more scopes are not about destinations: `network:tunnel` lets a
-program [provide a tunnel](#tunnels), and `network:providers` see how the [providers](#providers) are
-doing. Full access carries `network:local` and `network:internet`
+which is all PosixFs and Stats need. Three more scopes are not about destinations: `network:tunnel` lets a
+program [provide a tunnel](#tunnels), `network:providers` see how the [providers](#providers) are
+doing, and `network:guests` take connections from other sandboxes, as below. Full access carries `network:local` and `network:internet`
 ([bounded launches](../library/loader.md#bounded-launches)), so a program without a manifest
 started from a terminal with full access reaches everything, as it would on another system.
 
@@ -658,13 +658,17 @@ started from a terminal with full access reaches everything, as it would on anot
   ([private /tmp](files.md#private-tmp)), which the Loader names in `Provider.connect`;
   programs that see the shared `/tmp`, those with full access among them, are one sandbox. A
   connection to a listener in another sandbox fails with `ECONNREFUSED`, as if nothing listened,
-  and accepting checks again by finding the connecting socket. A datagram to or from a socket in
+  and accepting checks again by finding the connecting socket. A listener whose program has
+  `network:guests`, which only the system's manifests grant, takes connections from other sandboxes
+  as a computer on the local network would: from programs that have `network:local`. The Machines
+  service's monitor has it, for [Linux's servers](machines.md#servers-in-linux). Datagrams stay
+  within a sandbox whatever the scopes. A datagram to or from a socket in
   another sandbox is dropped, as is one whose sender has gone, since where it came from can no
   longer be told; the service delivers datagrams to this machine as they are sent, so a sender
   that closes its socket straight after is still there. The service's own sockets, the
   resolver's and the clock's, belong to no sandbox and take only replies.
 - **Refusals.** `connect`, `bind` and `listen` fail with `EACCES`, or `ECONNREFUSED` for a
-  listener in another sandbox, and `echo` with `kAccessDenied`. A datagram `sendto` addresses
+  listener in another sandbox that may not be reached, and `echo` with `kAccessDenied`. A datagram `sendto` addresses
   where the socket may not send is dropped after the call has returned, with `EACCES` recorded for
   `SO_ERROR`, since sending does not wait for the service. Each socket logs its first refusal of
   each kind, naming the program and the scope it lacks.
@@ -684,7 +688,8 @@ The host test ([reach_test.cpp](network/reach_test.cpp)) checks the classificati
 `useNetworkReach` ([apps/testsuite/reach.cpp](../apps/testsuite/reach.cpp)) starts copies of
 AccessProbe restricted to `network`, `network:local` or `network:internet`, and checks connecting
 to the local network and the internet, listening, datagrams, lookups, and loopback within and
-across sandboxes. None of it needs a network attached.
+across sandboxes, to a listener with `network:guests` among them. None of it needs a network
+attached.
 
 ## The clock
 

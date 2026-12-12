@@ -14,7 +14,8 @@ The guest's address is 3 and the host's 2.
   memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
   the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
   for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
-  order. The connection stays open while the agent runs.
+  order, and Listening when the ports Linux's servers listen on change. The connection stays open
+  while the agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -27,6 +28,9 @@ The guest's address is 3 and the host's 2.
   of the stream is a shutdown for sending, and the agent's a shutdown or close. A UDP exchange
   carries Datagram messages each way and ends when the agent closes it. A connection the host could
   not make is shut by the monitor after Connected.
+- **Servers.** For each connection the host takes at a port Listening named, the monitor connects to
+  the guest's port 1025 and sends Forward. The agent connects to the server and carries the bytes as
+  a relayed TCP connection does, or closes the connection if it cannot.
 
 ## Messages
 
@@ -37,7 +41,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 5 |
+| 1 | Hello | agent | `u32` version, 6 |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
 | 4 | Input | caller | the bytes |
@@ -58,6 +62,8 @@ a list of texts is a 32-bit count and the texts.
 | 19 | Connect | agent | `u32` protocol (6 TCP, 17 UDP), `u32` family (4 or 6), 16 bytes address, `u32` port |
 | 20 | Connected | monitor | `u32` 0, or the `errno` value it failed with |
 | 21 | Datagram | either | the datagram |
+| 22 | Listening | agent | `u32` count, then each port as a `u32` |
+| 23 | Forward | monitor | `u32` family (4 or 6), `u32` port |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -91,6 +97,13 @@ a list of texts is a 32-bit count and the texts.
   name, 2 refused, as when Linux may not reach the internet, and 3 failed. A name with addresses of
   one family only is found, with no addresses of the other. **ResolvedAddress** gives the name an
   address's reverse record gives.
+- **Listening** names every port of a TCP socket listening in Linux on loopback or on every address,
+  but for the agent's own, each once. The agent looks every second while a command runs and for 5
+  seconds after the last ends, and sends the list when it differs from the last it sent. The monitor
+  stops listening at the ports it no longer names
+  ([servers in Linux](../machines.md#servers-in-linux)).
+- **Forward** names the family of the address the host's connection came to and its port. The agent
+  connects to that port at `127.0.0.1` or `::1`, that family's first.
 
 The agent closes a command connection whose first message is not a well-formed Start, and the
 monitor closes the control connection when the agent sends what it cannot read; each logs it. The

@@ -149,6 +149,11 @@ private:
   // logged, naming the port.
   bool besides(const Socket *peer, uint16_t port);
 
+  // Whether a stream from `connector` on this machine may reach `listener`: from the same sandbox,
+  // or from a program with network:local to a listener with network:guests. `asking`, one of the
+  // two, logs its first refusal.
+  static bool joins(const Socket *connector, const Socket *listener, Socket &asking, uint16_t port);
+
   // Whether this socket may be bound to, or listen at, `address`: loopback, or anywhere with
   // network:local. The first refusal is logged.
   bool exposes(const ip_addr_t &address);
