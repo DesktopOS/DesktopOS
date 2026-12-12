@@ -59,6 +59,12 @@ void Balloon::started() {
   auto next = kDeflate + 1;
   statisticsQueue_ = (negotiated() & kStatisticsFeature) ? next++ : kNoQueue;
   reportingQueue_ = (negotiated() & kReportingFeature) ? next++ : kNoQueue;
+
+  // Linux gives the statistics queue its first buffer, and notifies, before it sets DRIVER_OK,
+  // when the transport does not pass notifications on. Without it Linux never sends another.
+  if ((statisticsQueue_ != kNoQueue) && queue(statisticsQueue_).usable()) {
+    notified(statisticsQueue_);
+  }
 }
 
 void Balloon::reset() {

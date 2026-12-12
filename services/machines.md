@@ -196,7 +196,9 @@ touches it, and Linux gives memory back through its balloon driver:
   as zeroes. Linux reports only while 64 MiB more is free than it keeps in reserve.
 - **The balloon** gives up as many pages as the monitor asks for, which it discards the same way.
   Linux takes them back as it runs out of memory.
-- **Statistics:** Linux says how much of its memory is free, available, and holding its caches.
+- **Statistics:** Linux says how much of its memory is free, available, and holding its caches as
+  it starts, and again when the monitor asks: as the guest pauses, when the host's memory is
+  critically short, and when its processes are listed.
 - **Reclaim.** The agent has Linux drop the caches and other memory it can do without, stopping when
   that makes anything wait for memory, and gather free memory into blocks for Linux to report
   ([agent.md](machines/agent.md)).

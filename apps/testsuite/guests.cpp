@@ -255,10 +255,12 @@ int testLinuxMemory() {
   }
 }
 
-// What Machines.guests says of the guest it lists first: whether it is paused, and with `processes`
-// the names of Linux's processes. Nothing if it lists none or does not answer within ten seconds.
+// What Machines.guests says of the guest it lists first: whether it is paused, the memory Linux
+// last said it has, and with `processes` the names of Linux's processes. Nothing if it lists none
+// or does not answer within ten seconds.
 struct GuestSeen {
   bool paused = false;
+  uint64_t total = 0;
   std::vector<std::string> processes;
 };
 
@@ -277,7 +279,7 @@ std::optional<GuestSeen> guestSeen(bool processes) {
       auto answer = co_await request.send();
       if (answer.ok() && (answer.results().getGuests().size() > 0)) {
         auto guest = answer.results().getGuests()[0];
-        seen = GuestSeen{guest.getPaused(), {}};
+        seen = GuestSeen{guest.getPaused(), guest.getTotal(), {}};
         for (auto process : guest.getProcesses()) {
           seen->processes.push_back(process.getName().cStr());
         }
@@ -492,6 +494,11 @@ int testLinuxPauses() {
   }
   base::logInfo("Linux: paused, holding %lld MiB.",
                 static_cast<long long>(guestPages() * 4096 >> 20));
+  auto seen = guestSeen(false);
+  if (!seen || (seen->total == 0)) {
+    base::logError("Linux: Machines.guests gave a paused guest no memory figures from Linux.");
+    return 1;
+  }
 
   std::string output;
   auto status = runLinux({"date", "+%s"}, output, 30);

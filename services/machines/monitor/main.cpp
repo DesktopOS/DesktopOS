@@ -165,10 +165,6 @@ public:
         processes[i].setProcessorMicroseconds(process.microseconds);
         processes[i].setResident(process.resident);
       }
-      // For the next caller: Linux says a moment later.
-      if (!listing && !machine_->paused()) {
-        machine_->refresh();
-      }
     }
     context.reply();
     co_return;
@@ -216,6 +212,8 @@ private:
         }
         freed = (reclaims_ != reclaims) ? freed_ : 0;
       }
+      // Linux's memory figures as it pauses, which a paused guest's status gives.
+      machine_->refresh();
       timer.setAfter(kReportWait);
       co_await base::Awaitable(executor_, timer.handle());
       used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
