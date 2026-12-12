@@ -102,6 +102,13 @@ time for a moment.
 After five minutes with no command, under the same 2% rule, the guest stops: a guest that is still
 working, such as one running a program a command left behind, is neither paused nor stopped.
 
+On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
+(2026-12-12), measured as [kernel/time.md](../kernel/time.md#measured) does, with Linux installed in
+a new data volume and `tools/drive.py run aarch64 --size 1280x800`: the processors woke 2.8 times a
+second with no guest, 10.3 with the guest idle but for a `linux sleep` keeping it running, and 3.0
+once it paused. The monitor held 40 MiB of pagesets while the guest ran and 42 MiB paused. The guest
+paused 36 s after the command was killed.
+
 ### x86_64
 
 The guest is a PC with nothing of a PC's but its processors:
@@ -210,7 +217,8 @@ when pressure returns to normal. A paused guest is asked nothing: it gave back w
 paused.
 
 On an M4 Mac mini under HVF (aarch64, a 1 GiB guest, 2026-12-12), 256 MiB a command filled came
-back 1.2 s after the command ended. The suite's `linux` prints it.
+back between 0.8 and 1.8 s after the command ended, in eight runs of the suite's `linux`, which
+prints it.
 
 ## Testing
 
