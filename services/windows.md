@@ -2020,16 +2020,14 @@ holds one, a finger does nothing. The cursor shows what is under it. Over the co
 touched, it keeps the cursor that window's client chose before the touch, unless the client hides
 it. A drag a finger holds shows no drag cursor, only its icon.
 
-Chromium moves a page a pixel for each 120th of a detent, three times as far as the native toolkit,
-so there two-finger scrolling outpaces the fingers.
-
 ### Scrolling
 
 Windows receive scrolling in 120ths of a detent ([window.capnp](compositor/window.capnp)'s
 `InputEvent`): a mouse wheel's notch is 120, and a touchpad sends what its fingers moved, so
-content scrolls smoothly. The native controls move a scroll region by that distance and step
-lists and sliders once a whole row or detent has added up; see
-[library/ui/README.md](../library/ui/README.md).
+content scrolls smoothly. The native controls move a scroll region by that distance, 40 logical
+units a detent, and step lists and sliders once a whole row or detent has added up; see
+[library/ui/README.md](../library/ui/README.md). A client that moves content 40 logical units a
+detent keeps it under a touchscreen's fingers, as Chromium does with two fingers' scrolling.
 
 Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. Two fingers on a touchpad
 or a touchscreen send `began` with the first distance they scroll, `changed` as they go on, and
