@@ -43,8 +43,9 @@ service's and the monitor's log lines say why.
 `/User/Apps/Linux/System.img` ([below](#the-guest)). It first shares the folder the caller runs in
 ([shared folders](#shared-folders)). The first starts a monitor, which asks the
 service for the guest (`MachineHost.start`). The service makes it with `guestCreate`, paid for by
-the monitor, and answers with the guest, the pages of the component's files, the user's name and
-the guest's size:
+the monitor, and answers with the guest, the pages of the component's files, the user's name, the
+[shared folders](#shared-folders), what of [the network](#the-network) Linux may reach, and the
+guest's size:
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
 - **Memory:** half the computer's, from 512 MiB to 4 GiB, in 2 MiB steps. A page costs nothing
@@ -70,9 +71,10 @@ asks each monitor, which serves `MachineGuest` on a second channel it is started
 guest, restricted to the log, the channels it is started with, `/User/State/Linux`, which it may
 write and the service makes first, and the [folders shared with Linux](#shared-folders). It is a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
-machine stops. One thread runs each of the guest's processors; another
-([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest, a
-third carries out the disk's requests, and a fourth the shared folders'.
+machine stops. It reaches [the network](#the-network) as far as Linux may. One thread runs each of
+the guest's processors; another ([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between
+the sessions or the host's sockets and the guest, a third carries out the disk's requests, and a
+fourth the shared folders'. Up to eight more look up names.
 
 The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
 virtio devices ([machine.cpp](machines/monitor/machine.cpp) for what is common, and
@@ -214,7 +216,7 @@ agent writes back what Linux has not yet written, so a guest stopped while pause
 
 A folder of the host's that is shared with Linux is at the same path in Linux, and the image has
 the host's `/Home` link to `/User/Home`. The person allows each folder once, on a sheet the
-[Policy service](policy.md#folders-shared-with-linux) shows and keeps the answer to.
+[Policy service](policy.md#linux) shows and keeps the answer to.
 
 `Machines.run` is given the folder `linux` runs in, which the service resolves. Unless the running
 guest has it already, the service asks `Policy.shareFolder` for the root of the git work tree it is
@@ -224,8 +226,8 @@ folder a file view may not hold, such as `/User` or `/Volumes`, is not asked abo
 is shared, `run` answers with the folder `linux` runs in, which `linux` names in Start, and
 otherwise with none, so the command starts in the user's home.
 
-As it starts the monitor, the service asks for the folders approved (`Policy.guestFolders`) and
-keeps those that are directories a file view may hold. The monitor's view holds each, writable as
+As it starts the monitor, the service asks for what is approved (`Policy.guestAccess`) and keeps
+the folders that are directories a file view may hold. The monitor's view holds each, writable as
 shared, and `MachineHost.start` names them. A folder approved while the guest runs is given to the
 monitor with [Loader.share](../library/loader.md#sharing-files), and `MachineGuest.share` gives it
 every folder shared. A folder taken away on the Privacy page stays shared until the guest stops.
@@ -250,6 +252,31 @@ The monitor names a file by its path, which Linux builds one name at a time. Wha
 renames through it changes the paths it holds below, and a file removed or replaced is missing from
 then on, so a link made where a directory was is not looked through. The host follows links in the
 directories above a file, but within the monitor's view: the shared folders and Linux's own state.
+
+### The network
+
+Linux has no network interface. The monitor makes its connections on the host, with what the person
+allowed Linux to reach: the internet, the local network, both or neither. A `linux` run while no
+guest runs asks, on the folder's sheet or on one of its own, until both are answered
+([Policy](policy.md#linux)), and the Privacy page lists the answers. As it starts the monitor, the
+service reads what is approved, launches it with `network:internet` and `network:local` as approved
+([reach](network.md#reach)), and names them in `MachineHost.start`. A change applies when the guest
+next starts. With neither, Linux has only loopback.
+
+In Linux, every address is routed to loopback, and a BPF program in the socket lookup gives the
+agent each TCP connection and UDP datagram for an address outside `127.0.0.0/8` and `::1`. For each
+connection, and each exchange of datagrams between two endpoints, the agent connects to the host's
+port 1025 and says where it was for ([the protocol](machines/agent.md#connections)). The monitor
+makes it with a socket of its own and relays the bytes or datagrams both ways, so Linux reaches what
+the host reaches, as the host's rules allow it. A program's `connect` succeeds once the agent
+accepts it; one the host cannot make is reset straight after. An exchange of datagrams ends after
+30 seconds with nothing passing either way.
+
+Linux's `/etc/resolv.conf` names `127.0.0.53`, where the agent answers DNS questions over UDP and
+TCP by asking the monitor, which looks the names up as the host does
+([name resolution](network.md#name-resolution)): addresses (A and AAAA) and the names of addresses
+(PTR), with a CNAME where the name is an alias. Without the internet, the host may look up only
+`localhost`, numeric names and those in a tunnel's domains, and other questions are refused.
 
 ### What runs in a guest
 
@@ -298,10 +325,13 @@ at its path with only the names leading to it above, where Linux reads, writes, 
 dates files as the host then sees and a 3 MiB file it copies is the same, that one shared to read
 refuses a change, that a command starts in a shared folder run in through `/Home`, in its home in a
 git work tree declined from below its root, and in a folder approved while the guest runs, that
-memory a command filled comes back once it ends,
-that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
-Linux hangs up on its command, and that `Machines.guests` lists the agent but not Linux's kernel
-threads.
+memory a command filled comes back once it ends, that a busy command on a busy host has stolen
+time, that `linux` with no input ends on SIGTERM and Linux hangs up on its command, and that
+`Machines.guests` lists the agent but not Linux's kernel threads. Where the run attaches a network,
+Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
+and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
+server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
+internet.
 Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
 it with the time of day. Both skip themselves when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
@@ -324,7 +354,11 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 
 ## Limitations
 
-- **No network.**
+- **Only TCP and UDP** go through: `ping` and raw sockets do not work.
+- **Nothing in Linux can be connected to** from the host or the network.
+- **A connection the host cannot make is reset** once Linux has accepted it, rather than refused or
+  timed out: a program sees `ECONNRESET` where it would see `ECONNREFUSED` or `EHOSTUNREACH`.
+- **Names are A, AAAA and PTR only**, and answers last 10 seconds, whatever the records say.
 - **Changes on the host are not announced** to Linux, which sees them within a second, and programs
   that watch files there are not told.
 - **One guest**, shared by every command, with the user's identity. Nothing runs as root: there is

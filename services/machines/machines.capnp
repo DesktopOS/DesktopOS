@@ -64,10 +64,11 @@ struct GuestProcess {
 # What a monitor asks the Machines service, on the channel it was started with.
 interface MachineHost {
   # The guest, which `payer` pays for, and what to start in it: the kernel's and the system image's
-  # pages and sizes, how many processors and bytes of memory to give it, and the name of the user
-  # commands run as, the computer's (services/storage.md#the-user-name), and the folders shared
-  # with Linux, which the monitor's view holds. Asked once. `status` is guestCreate's answer or why
-  # the files could not be read, and the handles are there only if it is kSuccess.
+  # pages and sizes, how many processors and bytes of memory to give it, the name of the user
+  # commands run as, the computer's (services/storage.md#the-user-name), the folders shared with
+  # Linux, which the monitor's view holds, and whether Linux may reach the local network and the
+  # internet, which the monitor was given. Asked once. `status` is guestCreate's answer or why the
+  # files could not be read, and the handles are there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),
@@ -79,7 +80,9 @@ interface MachineHost {
           processors :UInt32,
           bytes      :UInt64,
           user       :Text,
-          folders    :List(SharedFolder));
+          folders    :List(SharedFolder),
+          local      :Bool,
+          internet   :Bool);
 
   # The next command's session, answered when someone runs one. Its far end is a caller of
   # Machines.run.

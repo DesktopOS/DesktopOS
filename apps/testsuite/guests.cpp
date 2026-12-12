@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <atomic>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/registry.h>
@@ -476,9 +477,9 @@ bool writeFile(const std::string &path, const std::string &bytes) {
   return bool(out.flush());
 }
 
-// What the Policy service keeps of the folders Linux was allowed and refused, as its folder sheet
-// keeps them. The suite writes it, as only a program seeing the whole namespace may, so no sheet
-// asks. See services/policy.md#folders-shared-with-linux.
+// What the Policy service keeps of the folders and the network Linux was allowed and refused, as
+// its folder sheet keeps them. The suite writes it, as only a program seeing the whole namespace
+// may, so no sheet asks. See services/policy.md#linux.
 const std::string kApprovals = "/User/State/Policy/Approvals.json";
 const std::string kShared = "/User/Home/LinuxShared";
 const std::string kReadOnly = "/User/Home/LinuxReadOnly";
@@ -487,10 +488,15 @@ const std::string kLater = "/User/Home/LinuxLater";
 
 // Shares kShared to change and kReadOnly to read, each holding a file, and refuses kDeclined, a git
 // work tree, for as long as it lives, putting back what was kept before. kLater, a git work tree
-// too, is allowed once Linux runs.
+// too, is allowed once Linux runs. Linux may reach the local network and not the internet.
 class SharedFolders {
 public:
   SharedFolders() : kept_(readFile(kApprovals)) {
+    // A run stopped before the last one ended may have left its folders.
+    std::error_code ignored;
+    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater}) {
+      std::filesystem::remove_all(path, ignored);
+    }
     (void)mkdir("/User/State", 0755);
     (void)mkdir("/User/State/Policy", 0700);
     for (const auto &path : {kShared, kShared + "/sub", kReadOnly, kDeclined, kDeclined + "/.git",
@@ -527,10 +533,10 @@ public:
       return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
     };
     auto approved = folder(kShared, true) + ", " + folder(kReadOnly, false) +
-                    (later ? ", " + folder(kLater, true) : "");
+                    (later ? ", " + folder(kLater, true) : "") + R"(, {"uses": "network:local"})";
+    auto declined = folder(kDeclined, true) + R"(, {"uses": "network:internet"})";
     if (!writeFile(kApprovals, R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" +
-                                   approved + R"(], "declined": [)" + folder(kDeclined, true) +
-                                   "]}}}")) {
+                                   approved + R"(], "declined": [)" + declined + "]}}}")) {
       base::logError("Linux: %s could not be written (%s).", kApprovals.c_str(), strerror(errno));
       return false;
     }
@@ -601,6 +607,42 @@ int testLinuxFolders(SharedFolders &folders) {
                           kLater + "/src");
   return failures;
 }
+// Linux reaches the local network through the host, and not the internet, which it was refused:
+// the run's HTTP server and DNS server, at QEMU's host, over TCP and UDP. Names it looks up are the
+// host's, which may not ask DNS servers without the internet, but knows localhost. Only with a
+// network attached, which is when tools/run.py names the servers.
+int testLinuxNetwork() {
+  auto http = base::commandLineOption("nethttp");
+  auto dns = base::commandLineOption("netdns");
+  if (!http || http->empty() || !dns || dns->empty()) {
+    base::logInfo("Linux: the network is not checked. The run attached none.");
+    return 0;
+  }
+  auto server = "http://10.0.2.2:" + *http;
+  int failures = 0;
+  failures +=
+      expectLinux({"wget", "-q", "-O", "-", server + "/hello"}, 0, "hello from the fixture\n", 30);
+  failures += expectLinux({"sh", "-c",
+                           "wget -q -O /tmp/bytes " + server +
+                               "/bytes/4194304 && stat -c %s /tmp/bytes && rm /tmp/bytes"},
+                          0, "4194304\n", 60);
+  // BusyBox's wget posts a file as text, up to its first zero byte.
+  failures += expectLinux({"sh", "-c",
+                           "seq 400000 > /tmp/sent && wget -q -O - --post-file /tmp/sent " +
+                               server + "/echo | cmp - /tmp/sent && echo same; rm /tmp/sent"},
+                          0, "same\n", 60);
+  failures += expectLinux(
+      {"sh", "-c", "nslookup -type=a -port=" + *dns + " host.test 10.0.2.2 | grep -o 192.0.2.10"},
+      0, "192.0.2.10\n", 30);
+  failures += expectLinux({"sh", "-c", "nslookup -type=a localhost | grep -o 127.0.0.1"}, 0,
+                          "127.0.0.1\n", 30);
+  failures +=
+      expectLinux({"sh", "-c", "nslookup -type=a host.test | grep -o REFUSED"}, 0, "REFUSED\n", 30);
+  failures += expectLinux(
+      {"sh", "-c", "wget -q -T 10 -O /dev/null http://192.0.2.1/ 2>/dev/null || echo refused"}, 0,
+      "refused\n", 30);
+  return failures;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -647,6 +689,7 @@ int testLinux() {
   }
   failures += testLinuxDisk();
   failures += testLinuxFolders(folders);
+  failures += testLinuxNetwork();
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();

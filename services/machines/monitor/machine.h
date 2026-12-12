@@ -49,6 +49,9 @@ struct Configuration {
 
   // The folders shared with Linux, which this process's view holds (virtio::Files).
   std::vector<virtio::SharedFolder> folders;
+
+  // What Linux may reach through the host, as the agent's Network flags (virtio::Sockets).
+  uint32_t network = 0;
 };
 
 // A Linux guest: its memory, its devices, and a thread for each of its processors. Linux is entered

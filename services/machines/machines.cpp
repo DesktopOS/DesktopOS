@@ -121,6 +121,10 @@ public:
   // changed.
   std::vector<std::pair<std::string, bool>> folders;
 
+  // Whether Linux may reach the local network and the internet, which the monitor was given.
+  bool local = false;
+  bool internet = false;
+
   // The guest has been made; until then callers wait.
   bool started = false;
   std::vector<rpc::Machines::Service::RunContext> waiting;
@@ -160,8 +164,15 @@ public:
   }
 
 private:
+  // What is approved for Linux.
+  struct Access {
+    std::vector<std::pair<std::string, bool>> folders;
+    bool local = false;
+    bool internet = false;
+  };
+
   base::Async<SystemCallError> launch(Monitor &monitor);
-  base::Async<std::vector<std::pair<std::string, bool>>> sharedFolders();
+  base::Async<Access> approved();
   base::Async<bool> share(std::string folder);
   bool held(Monitor *monitor) const {
     return std::ranges::any_of(monitors_, [&](const auto &each) { return each.get() == monitor; });
@@ -252,6 +263,8 @@ base::rpc::Handled Monitor::start(StartContext context) {
     shared[index].setPath(folders[index].first.c_str());
     shared[index].setWrite(folders[index].second);
   }
+  results.setLocal(local);
+  results.setInternet(internet);
   context.reply();
 
   started = true;
@@ -406,16 +419,19 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   } catch (const std::exception &) {
     co_return SystemCallError::kNoMemory;
   }
-  // The log, the channels, what Linux keeps and the folders shared with it: no other files and no
-  // other services. Without the user volume there is nothing to keep, and the guest starts without
-  // its disk.
+  // The log, the channels, what Linux keeps, the folders shared with it and the network it may
+  // reach: no other files and no other services. Without the user volume there is nothing to keep,
+  // and the guest starts without its disk.
   auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
                ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   if (!state) {
     base::logWarning("Linux will keep nothing: %s could not be made (%s).", kLinuxState,
                      strerror(errno));
   }
-  monitor.folders = co_await sharedFolders();
+  auto kept = co_await approved();
+  monitor.folders = std::move(kept.folders);
+  monitor.local = kept.local;
+  monitor.internet = kept.internet;
   auto granted = static_cast<unsigned>(monitor.folders.size()) + (state ? 1 : 0);
 
   rpc::Loader::Client loader(*loader_);
@@ -425,9 +441,17 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
   auto restriction = launch.initRestriction();
-  auto uses = restriction.initUses(2);
-  uses.set(0, "logger");
-  uses.set(1, "vfs");
+  std::vector<const char *> given = {"logger", "vfs"};
+  if (monitor.local) {
+    given.push_back("network:local");
+  }
+  if (monitor.internet) {
+    given.push_back("network:internet");
+  }
+  auto uses = restriction.initUses(static_cast<unsigned>(given.size()));
+  for (unsigned index = 0; index < uses.size(); ++index) {
+    uses.set(index, given[index]);
+  }
   restriction.setView(true);
   auto files = restriction.initFiles(granted);
   unsigned index = 0;
@@ -461,43 +485,49 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   co_return SystemCallError::kSuccess;
 }
 
-// The folders kept for Linux that it can be given: a directory a view may hold. None if the
-// Policy service cannot say.
-base::Async<std::vector<std::pair<std::string, bool>>> Machines::sharedFolders() {
-  std::vector<std::pair<std::string, bool>> found;
+// What is kept for Linux that it can be given: the folders a view may hold that are directories,
+// and the network. Nothing if the Policy service cannot say.
+base::Async<Machines::Access> Machines::approved() {
+  Access found;
   auto opened = co_await base::openService(executor_, "policy");
   if (!opened.ok()) {
-    base::logWarning("The folders shared with Linux could not be read (%d).",
+    base::logWarning("What Linux may use could not be read (%d).",
                      static_cast<int>(opened.status()));
     co_return found;
   }
   base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
   transport.start();
   rpc::Policy::Client policy(transport);
-  auto answer = co_await policy.guestFoldersRequest().send();
+  auto answer = co_await policy.guestAccessRequest().send();
   if (answer.ok()) {
-    for (auto folder : answer.results().getFolders()) {
+    auto results = answer.results();
+    for (auto folder : results.getFolders()) {
       std::string path = folder.getPath().cStr();
       struct stat status = {};
       if (filesystem::view::checkPath(path) && !filesystem::view::withheld(path) &&
           (stat(path.c_str(), &status) == 0) && S_ISDIR(status.st_mode)) {
-        found.emplace_back(filesystem::view::normal(path), folder.getWrite());
+        found.folders.emplace_back(filesystem::view::normal(path), folder.getWrite());
       }
     }
+    found.local = results.getLocal();
+    found.internet = results.getInternet();
   } else {
-    base::logWarning("The folders shared with Linux could not be read (%d).",
+    base::logWarning("What Linux may use could not be read (%d).",
                      static_cast<int>(answer.status()));
   }
   transport.stop();
   co_return found;
 }
 
-// Shares `folder` with Linux where the person allows it, before a command runs there, and says
-// whether it is shared. A guest starting reads what is approved as it starts; a running one's
-// monitor is given whatever is approved that it does not see, and told the folders. See
-// services/machines.md#shared-folders.
+// Shares `folder`, empty for none, with Linux where the person allows it, before a command runs
+// there, and says whether it is shared. When no guest is running, the person is asked about the
+// network too, until it is answered. A guest starting reads what is approved as it starts; a
+// running one's monitor is given whatever folders are approved that it does not see, and told
+// them. See services/machines.md#shared-folders.
 base::Async<bool> Machines::share(std::string folder) {
-  if (folder.empty()) {
+  // A running guest keeps the network it started with.
+  auto network = !current_;
+  if (folder.empty() && !network) {
     co_return false;
   }
   if (current_ && current_->session && holdsPath(current_->folders, folder)) {
@@ -512,11 +542,13 @@ base::Async<bool> Machines::share(std::string folder) {
   rpc::Policy::Client policy(transport);
   auto request = policy.shareFolderRequest();
   request.setPath(folder.c_str());
+  request.setNetwork(network);
   auto answer = co_await request.send();
   transport.stop();
   if (!answer.ok() || !answer.results().getShared()) {
     if (!answer.ok() && (answer.status() != SystemCallError::kNoCall)) {
-      base::logWarning("Whether Linux may use %s could not be asked (%d).", folder.c_str(),
+      base::logWarning("Whether Linux may use %s could not be asked (%d).",
+                       folder.empty() ? "the network" : folder.c_str(),
                        static_cast<int>(answer.status()));
     }
     co_return false;
@@ -530,7 +562,7 @@ base::Async<bool> Machines::share(std::string folder) {
   if (!monitor || monitor->ending || holdsPath(monitor->folders, folder)) {
     co_return true;
   }
-  auto folders = co_await sharedFolders();
+  auto folders = (co_await approved()).folders;
   if (!held(monitor) || monitor->ending) {
     co_return true;
   }

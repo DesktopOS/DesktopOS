@@ -64,9 +64,12 @@ constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
 constexpr const char *kMachinesScope = "machines";
 
-// The application Linux's folders are kept for: the Linux component, named as an installed
-// bundle's program would be. See services/machines.md#shared-folders.
+// The application Linux's answers are kept for: the Linux component, named as an installed
+// bundle's program would be. See services/policy.md#linux.
 constexpr const char *kLinux = "/User/Apps/Linux/Linux";
+
+// What Linux may be given of the network, each a use as a bundle's manifest writes it.
+constexpr const char *kLinuxNetwork[] = {"network:internet", "network:local"};
 
 // The largest passkey, which has six digits.
 constexpr uint32_t kLargestPasskey = 999999;
@@ -552,68 +555,119 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  // Whether Linux may use the folder `path`, asking the person once no other sheet is shown if
-  // nothing kept answers it: a folder an approved one holds is approved, and one declined is
-  // declined. Allow and Don't Allow are kept; Escape keeps nothing. kSuccess with `shared` set, or
-  // kNoCall if no sheet could be shown. See services/policy.md#folders-shared-with-linux.
-  base::Async<SystemCallError> shareFolder(const std::string &path, bool &shared) {
-    if (guestAnswer(path, shared)) {
+  // Whether Linux may use the folder `path`, and with `network` what of the network it may reach,
+  // asking the person once no other sheet is shown about whatever nothing kept answers: a folder an
+  // approved one holds is approved, and one declined is declined. An empty `path` asks about the
+  // network alone. Allow keeps the folder and each network use as checked, and Don't Allow declines
+  // the folder, or the network when only that is asked; Escape keeps nothing. kSuccess with
+  // `shared` set, or kNoCall if no sheet could be shown. See services/policy.md#linux.
+  base::Async<SystemCallError> shareFolder(const std::string &path, bool network, bool &shared) {
+    shared = false;
+    auto settled = [&] {
+      return (path.empty() || guestAnswer(path, shared)) &&
+             (!network || unansweredNetwork().empty());
+    };
+    if (settled()) {
       co_return SystemCallError::kSuccess;
     }
     while (busy_) {
       co_await turn_;
     }
     // The sheet before may have answered this.
-    if (guestAnswer(path, shared)) {
+    if (settled()) {
       co_return SystemCallError::kSuccess;
     }
+    auto folder = !path.empty() && !guestAnswer(path, shared);
+    auto uses = network ? unansweredNetwork() : std::vector<Item>{};
+
+    Request request;
+    request.window = folder ? "Share a folder with Linux" : "Linux and the network";
+    request.name = folder ? "folder sheet for Linux" : "network sheet for Linux";
+    if (folder) {
+      request.title = "Allow Linux to use " + leafOf(path) + "?";
+      request.introduction = "Programs in Linux can read and change everything in this folder.";
+      request.path = path;
+      request.lead = uses.empty() ? "" : "They can also:";
+    } else {
+      request.title = "Allow Linux to use the network?";
+      request.lead = "Programs in Linux can:";
+    }
+    for (const auto &use : uses) {
+      request.choices.push_back(meaningForLinux(use.name));
+    }
+    request.footnote = "You can change this in Settings > Privacy.";
+
     std::optional<bool> answer;
-    auto status = co_await ask({"Share a folder with Linux", "folder sheet for Linux",
-                                "Allow Linux to use " + leafOf(path) + "?",
-                                "Programs in Linux can read and change everything in this folder. "
-                                "You can revoke this in Settings > Privacy.",
-                                path},
-                               answer);
+    std::vector<bool> checked;
+    auto status = co_await ask(std::move(request), answer, &checked);
     if (status != SystemCallError::kSuccess) {
       co_return status;
     }
-    shared = answer.value_or(false);
+    if (folder) {
+      shared = answer.value_or(false);
+    }
     if (answer) {
+      std::vector<Item> approved, declined;
+      if (folder) {
+        (*answer ? approved : declined).push_back({Item::Kind::kFolder, path, true});
+      }
+      // Don't Allow is about the folder when there is one, and leaves the network to be asked.
+      if (*answer || !folder) {
+        for (size_t index = 0; index < uses.size(); ++index) {
+          auto allowed = *answer && (index < checked.size()) && checked[index];
+          (allowed ? approved : declined).push_back(uses[index]);
+        }
+      }
       // Read again, so nothing written while the sheet was shown is lost.
       auto approvals = load();
-      std::vector<Item> asked = {{Item::Kind::kFolder, path, true}};
-      approvals.answer(kLinux, shared ? asked : std::vector<Item>{},
-                       shared ? std::vector<Item>{} : asked);
+      approvals.answer(kLinux, approved, declined);
       keepAnswers(approvals);
     }
-    base::logInfo("Linux asked to use %s: %s.", path.c_str(), shared ? "allowed" : "not allowed");
+    if (folder) {
+      base::logInfo("Linux asked to use %s: %s.", path.c_str(), shared ? "allowed" : "not allowed");
+    }
     co_return SystemCallError::kSuccess;
   }
 
-  // The folders approved for Linux, in the order they were.
-  std::vector<Item> guestFolders() {
-    std::vector<Item> folders;
+  // What is approved for Linux: the folders, in the order they were, and the network's uses.
+  std::vector<Item> guestAccess() {
     auto approvals = load();
-    if (const auto *review = approvals.find(kLinux)) {
-      for (const auto &item : review->approved) {
-        if (item.kind == Item::Kind::kFolder) {
-          folders.push_back(item);
-        }
-      }
-    }
-    return folders;
+    const auto *review = approvals.find(kLinux);
+    return review ? review->approved : std::vector<Item>{};
   }
 
   // Shows `request` once it is this sheet's turn, which the caller waited for, and waits for the
-  // person's answer, as AllowSheet::run gives it; kNoCall if the sheet could not be shown.
-  base::Async<SystemCallError> ask(Request request, std::optional<bool> &answer) {
+  // person's answer, as AllowSheet::run gives it, and what was left checked; kNoCall if the sheet
+  // could not be shown.
+  base::Async<SystemCallError> ask(Request request, std::optional<bool> &answer,
+                                   std::vector<bool> *checked = nullptr) {
     busy_ = true;
     AllowSheet sheet(executor_, look_, std::move(request));
     auto shown = false;
     answer = co_await sheet.run(shown);
+    if (checked) {
+      *checked = sheet.checked();
+    }
     busy_ = false;
     turn_.notify();
     co_return shown ? SystemCallError::kSuccess : SystemCallError::kNoCall;
+  }
+
+  // The network's uses nothing kept for Linux answers.
+  std::vector<Item> unansweredNetwork() {
+    std::vector<Item> uses;
+    for (const auto *name : kLinuxNetwork) {
+      uses.push_back({Item::Kind::kUse, name, false});
+    }
+    return load().unanswered(kLinux, uses);
+  }
+
+  // What a network use lets Linux do, in a person's words.
+  static Meaning meaningForLinux(const std::string &use) {
+    if (use == "network:internet") {
+      return {"Connect to the internet", "They can send anything they can read, anywhere."};
+    }
+    return {"Connect to devices on your local network", "Such as printers and other computers."};
   }
 
   // Whether what is kept for Linux answers whether it may use `path`, setting `shared` if so.
@@ -1229,15 +1283,25 @@ public:
     co_return;
   }
 
-  base::rpc::Handled guestFolders(GuestFoldersContext context) override {
+  base::rpc::Handled guestAccess(GuestAccessContext context) override {
     if (!mayMachines_) {
-      base::logWarning("%s asked which folders Linux sees without policy:machines.",
+      base::logWarning("%s asked what Linux may use without policy:machines.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
-    auto kept = keeper_.guestFolders();
-    auto folders = context.results().initFolders(static_cast<unsigned>(kept.size()));
+    auto results = context.results();
+    std::vector<Item> kept;
+    for (auto &item : keeper_.guestAccess()) {
+      if (item.kind == Item::Kind::kFolder) {
+        kept.push_back(std::move(item));
+      } else if (item.name == "network:local") {
+        results.setLocal(true);
+      } else if (item.name == "network:internet") {
+        results.setInternet(true);
+      }
+    }
+    auto folders = results.initFolders(static_cast<unsigned>(kept.size()));
     for (unsigned index = 0; index < folders.size(); ++index) {
       folders[index].setPath(kept[index].name.c_str());
       folders[index].setWrite(kept[index].write);
@@ -1254,12 +1318,13 @@ public:
       co_return;
     }
     std::string path = context.params().getPath().cStr();
-    if (!filesystem::view::checkPath(path) || filesystem::view::withheld(path)) {
+    if (!path.empty() && (!filesystem::view::checkPath(path) || filesystem::view::withheld(path))) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
     auto shared = false;
-    auto status = co_await keeper_.shareFolder(filesystem::view::normal(path), shared);
+    auto status = co_await keeper_.shareFolder(path.empty() ? path : filesystem::view::normal(path),
+                                               context.params().getNetwork(), shared);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

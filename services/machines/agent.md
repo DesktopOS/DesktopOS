@@ -9,15 +9,24 @@ monitor and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
 The guest's address is 3 and the host's 2.
 
 - **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
-  The monitor answers with Time and User, and from then on connects sessions. It sends Time again when the
-  guest resumes from a pause, Reclaim when it wants memory back, which the agent answers with
-  Reclaimed, and Processes when it is asked what runs in the guest, which the agent answers with
-  ProcessList. The connection stays open while the agent runs.
+  The monitor answers with Time, Network when Linux may reach any of it, and User, and from then on
+  connects sessions. It sends Time again when the guest resumes from a pause, Reclaim when it wants
+  memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
+  the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
+  for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
+  order. The connection stays open while the agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
   with Output and, once the command has ended, Exit, and closes the connection. If the connection
   ends first, the agent sends the command's process group `SIGHUP`.
+- **Relays.** Once told Network, for each connection a program in Linux makes elsewhere, and each
+  exchange of UDP datagrams between two endpoints, the agent connects to the host's port 1025 and
+  sends Connect. The monitor makes it with a socket of its own and answers Connected. A TCP
+  connection then carries the bytes each way unchanged, and ends as a stream does: the host's end
+  of the stream is a shutdown for sending, and the agent's a shutdown or close. A UDP exchange
+  carries Datagram messages each way and ends when the agent closes it. A connection the host could
+  not make is shut by the monitor after Connected.
 
 ## Messages
 
@@ -28,7 +37,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 4 |
+| 1 | Hello | agent | `u32` version, 5 |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
 | 4 | Input | caller | the bytes |
@@ -41,6 +50,14 @@ a list of texts is a 32-bit count and the texts.
 | 11 | Processes | monitor | nothing |
 | 12 | ProcessList | agent | `u32` count, then for each process `u32` ID, `u32` parent's ID, `u64` processor time in nanoseconds, `u64` resident bytes, text name |
 | 13 | User | monitor | text the user's name |
+| 14 | Network | monitor | `u32` flags: 1 the local network, 2 the internet |
+| 15 | Resolve | agent | `u32` ID, text name |
+| 16 | Resolved | monitor | `u32` ID, `u32` status, text canonical name, `u32` count, then for each address `u32` family (4 or 6) and 16 bytes |
+| 17 | ResolveAddress | agent | `u32` ID, `u32` family (4 or 6), 16 bytes |
+| 18 | ResolvedAddress | monitor | `u32` ID, `u32` status, text name |
+| 19 | Connect | agent | `u32` protocol (6 TCP, 17 UDP), `u32` family (4 or 6), 16 bytes address, `u32` port |
+| 20 | Connected | monitor | `u32` 0, or the `errno` value it failed with |
+| 21 | Datagram | either | the datagram |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -66,7 +83,17 @@ a list of texts is a 32-bit count and the texts.
 - **ProcessList** has every process in `/proc` but the kernel's threads (kthreadd and its children),
   in the order Linux lists them, as many as fit in one message. The processor time is user and system
   time, counted in Linux's 10 ms ticks.
+- **Addresses** are 16 bytes, of which an IPv4 address takes the first 4.
+- **Network** has the agent steer Linux's connections to itself
+  ([the network](../machines.md#the-network)). Without it, the agent relays nothing.
+- **Resolve** asks for both families of address, and **Resolved** gives them in the order the host
+  would try them, with the name they belong to after any aliases. A status is 0 found, 1 no such
+  name, 2 refused, as when Linux may not reach the internet, and 3 failed. A name with addresses of
+  one family only is found, with no addresses of the other. **ResolvedAddress** gives the name an
+  address's reverse record gives.
 
 The agent closes a command connection whose first message is not a well-formed Start, and the
-monitor closes the control connection when the agent sends what it cannot read; each logs it. A
+monitor closes the control connection when the agent sends what it cannot read; each logs it. The
+monitor also resets a relay whose first message is not a well-formed Connect, and one of datagrams
+that carries a message too long to be one. A
 version the monitor does not speak is logged as an error.

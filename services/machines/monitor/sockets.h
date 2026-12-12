@@ -11,11 +11,14 @@
 #include "virtio.h"
 #include <atomic>
 #include <base/system/handle.h>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <thread>
 #include <vector>
 
@@ -24,13 +27,17 @@ namespace desktop::machines::monitor::virtio {
 // vsock, the guest's stream sockets to the host, which carry the agent's protocol
 // (services/machines/agent.md). The agent connects to the host's control port and says it is
 // ready, and each session's channel, a stream of bytes from a caller of Machines.run, is connected
-// to its command port.
+// to its command port. When Linux may use the network, the agent connects to the relay port for
+// each connection a program in Linux makes elsewhere, which is made with a socket of the host's,
+// and asks on the control connection for the names Linux looks up, which the host resolves
+// (services/machines.md#the-network).
 //
-// A thread of its own moves bytes between the sessions' channels and the guest, waiting on a port
-// for the channels and for what the processors' threads tell it. Each direction holds at most
-// kBuffer bytes, and the credit each side gives the other stops it there: a caller that does not
-// read holds up the command's output in the guest, and a command that does not read holds up the
-// caller's writes.
+// A thread of its own moves bytes between the sessions' channels or the host's sockets and the
+// guest, waiting on a port for them and for what the processors' threads tell it. Each direction
+// holds at most kBuffer bytes, and the credit each side gives the other stops it there: a caller
+// that does not read holds up the command's output in the guest, and a command that does not read
+// holds up the caller's writes. What can wait on the network service, opening, connecting, shutting
+// and closing a socket, is done outside the machine's lock, and lookups on threads of their own.
 class Sockets : public Device {
 public:
   Sockets(Memory &memory, std::function<void()> raise, std::mutex &lock);
@@ -57,6 +64,10 @@ public:
 
   // The name of the user commands run as, which the agent is told after the time. Set before start.
   std::string user;
+
+  // What Linux may reach, as Network's flags (agent::kReachLocal and kReachInternet), which the
+  // agent is told after the time. Zero leaves Linux without the network. Set before start.
+  uint32_t network = 0;
 
 protected:
   void notified(unsigned queue) override;
@@ -111,13 +122,46 @@ private:
     bool reading = false;
     bool writing = false;
 
-    // The control connection's messages.
+    // The control connection's messages, or a relay's Connect and datagrams.
     agent::Framer framer;
+
+    // A relay's: one connection a program in Linux made elsewhere, the host's socket for it and
+    // the event its readiness is on, once it has been asked for, and while the host connects.
+    bool relay = false;
+    bool asked = false;
+    bool connecting = false;
+    uint32_t protocol = 0;
+    int socket = -1;
+    EventHandle readiness;
+    bool socketReading = false;
+    bool socketWriting = false;
+    // The host's socket was shut for sending.
+    bool shut = false;
+  };
+
+  // A host socket for a relay, made outside the lock: where it goes, then what came of it.
+  struct Opening {
+    uint64_t id = 0;
+    uint32_t protocol = 0;
+    sockaddr_storage address = {};
+    socklen_t length = 0;
+    int socket = -1;
+    EventHandle readiness;
+    int error = 0;
+  };
+
+  // A lookup Linux asked for on the control connection.
+  struct Question {
+    agent::Type type;
+    std::string message;
   };
 
   static uint64_t keyOf(uint32_t hostPort, uint32_t guestPort) {
     return (uint64_t{hostPort} << 32) | guestPort;
   }
+
+  // The keys the relay's waits are bound with: a connection's ID and what it waits for.
+  enum Waiting : uint64_t { kChannelReadable, kChannelWritable, kSocketReadable, kSocketWritable };
 
   void receive(const Header &header, const uint8_t *payload, size_t size);
   void control(Connection &connection, const uint8_t *payload, size_t size);
@@ -135,16 +179,44 @@ private:
   void watch(Connection &connection, bool write);
   void wake();
 
+  // A relay's.
+  void request(Connection &connection);
+  void opened(Opening &opening);
+  void serveRelay(Connection &connection);
+  void watchSocket(Connection &connection, bool write);
+  void fail(Connection &connection);
+  static void open(Opening &opening);
+
+  // Lookups, answered on the control connection by threads of their own.
+  void ask(agent::Type type, std::string_view message);
+  void resolve();
+
   std::mutex &lock_;
   std::map<uint64_t, std::unique_ptr<Connection>> connections_;
   std::map<uint64_t, Connection *> byId_;
   std::vector<Header> replies_;
   std::vector<ChannelHandle> waiting_;
   std::vector<uint8_t> packet_;
+  // What a relay reads from the host's socket into.
+  std::vector<uint8_t> received_;
   bool ready_ = false;
   uint32_t nextPort_ = 1u << 16;
   uint64_t nextId_ = 1;
   uint64_t started_ = 0;
+
+  // What the relay thread does outside the lock: hosts' sockets to open, then those opened, and
+  // sockets to shut for sending and to close.
+  std::vector<Opening> opening_;
+  std::vector<Opening> opened_;
+  std::vector<int> shutting_;
+  std::vector<int> closing_;
+
+  // Lookups waiting for a thread, and how many threads there are and how many wait for one.
+  std::mutex questionsLock_;
+  std::condition_variable asked_;
+  std::deque<Question> questions_;
+  unsigned resolvers_ = 0;
+  unsigned idleResolvers_ = 0;
 
   PortHandle port_;
   std::atomic<bool> woken_ = false;

@@ -145,18 +145,21 @@ interface Policy {
   # shown.
   bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
 
-  # The folders approved for Linux, which the Machines service shares with it, in the order they
-  # were approved. kAccessDenied without `policy:machines`. See
-  # services/policy.md#folders-shared-with-linux.
-  guestFolders @18 () -> (folders :List(KeptFolder));
+  # What is approved for Linux, which the Machines service gives it as it starts: the folders, in
+  # the order they were approved, and whether it may reach the local network and the internet.
+  # kAccessDenied without `policy:machines`. See services/policy.md#linux.
+  guestAccess @18 () -> (folders :List(KeptFolder), local :Bool, internet :Bool);
 
   # Whether Linux may use the folder `path`, to read and change: true if an approved folder holds
   # it, false if it was declined, and otherwise what the person answers on the folder sheet, shown
-  # on the trusted path and kept. Escape and the sheet closing are false and keep nothing.
+  # on the trusted path and kept. Escape and the sheet closing are false and keep nothing. With
+  # `network`, the sheet also asks whether Linux may reach the local network and the internet,
+  # where nothing kept answers it; an empty `path` asks about those alone, and `shared` is then
+  # false.
   #
   # kAccessDenied without `policy:machines`; kInvalid for a path a file view could not hold;
   # kNoCall when no sheet could be shown.
-  shareFolder @19 (path :Text) -> (shared :Bool);
+  shareFolder @19 (path :Text, network :Bool) -> (shared :Bool);
 }
 
 

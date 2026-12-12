@@ -23,6 +23,7 @@ constexpr uint32_t kWidth = 460;
 constexpr uint32_t kPadding = 16;
 constexpr uint32_t kLine = 18;
 constexpr uint32_t kHeading = 18;
+constexpr uint32_t kCheckbox = 18;
 constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
 } // namespace
@@ -31,7 +32,19 @@ AllowSheet::AllowSheet(base::Executor &executor, Look &look, Request request)
     : look_(look), request_(std::move(request)), waiters_(executor),
       host(
           executor, [this] { return view(); }, look.fonts, look.pictures,
-          look.appearance.current().colors, hostOptions()) {}
+          look.appearance.current().colors, hostOptions()) {
+  for (size_t index = 0; index < request_.choices.size(); ++index) {
+    checked_.push_back(std::make_unique<ui::State<bool>>(true));
+  }
+}
+
+std::vector<bool> AllowSheet::checked() const {
+  std::vector<bool> answers;
+  for (const auto &each : checked_) {
+    answers.push_back(each->get());
+  }
+  return answers;
+}
 
 ui::WindowHost::Options AllowSheet::hostOptions() {
   ui::WindowHost::Options options;
@@ -69,8 +82,26 @@ ui::WindowHost::Options AllowSheet::hostOptions() {
 ui::Element AllowSheet::view() {
   std::vector<ui::Element> rows;
   rows.push_back(ui::label("title", request_.title, ui::LabelStyle::Heading));
-  rows.push_back(ui::paragraph("introduction", request_.introduction));
-  rows.push_back(ui::label("path", request_.path, ui::LabelStyle::Secondary));
+  if (!request_.introduction.empty()) {
+    rows.push_back(ui::paragraph("introduction", request_.introduction));
+  }
+  if (!request_.path.empty()) {
+    rows.push_back(ui::label("path", request_.path, ui::LabelStyle::Secondary));
+  }
+  if (!request_.lead.empty()) {
+    rows.push_back(ui::paragraph("lead", request_.lead));
+  }
+  for (size_t index = 0; index < request_.choices.size(); ++index) {
+    const auto &choice = request_.choices[index];
+    auto key = "choice" + std::to_string(index);
+    rows.push_back(ui::checkbox(key, choice.text, checked_[index]->bind()));
+    if (!choice.detail.empty()) {
+      rows.push_back(ui::paragraph(key + "-detail", choice.detail, ui::LabelStyle::Secondary));
+    }
+  }
+  if (!request_.footnote.empty()) {
+    rows.push_back(ui::paragraph("footnote", request_.footnote, ui::LabelStyle::Secondary));
+  }
   // No default button, as on the review sheet: a key meant for another window must not answer it.
   rows.push_back(
       ui::row("answer",
@@ -81,11 +112,20 @@ ui::Element AllowSheet::view() {
 }
 
 uint32_t AllowSheet::height() const {
-  // Each line and row as tall as the text makes it.
+  // The title and the buttons, and whichever other rows there are, with a gap after each; each line
+  // and row as tall as the text makes it.
   auto growth = look_.growth();
   auto line = kLine + growth;
-  return 2 * kPadding + kHeading + growth + line * look_.lines(request_.introduction) + line +
-         kButtons + growth + 4 * kGap;
+  auto height = 2 * kPadding + kHeading + growth + kButtons + growth + 2 * kGap;
+  for (const auto *text : {&request_.introduction, &request_.lead, &request_.footnote}) {
+    height += text->empty() ? 0 : line * look_.lines(*text) + kGap;
+  }
+  height += request_.path.empty() ? 0 : line + kGap;
+  for (const auto &choice : request_.choices) {
+    height += kCheckbox + growth + kGap;
+    height += choice.detail.empty() ? 0 : line * look_.lines(choice.detail) + kGap;
+  }
+  return height;
 }
 
 base::Async<std::optional<bool>> AllowSheet::run(bool &shown) {

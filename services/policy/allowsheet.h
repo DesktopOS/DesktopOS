@@ -12,14 +12,16 @@
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/waiters.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <ui/host.h>
+#include <vector>
 
-// A sheet in the compositor's trusted window asking a person to allow one thing, with Don't Allow
-// and Allow: whether an application may change a file on a boot partition
-// (services/policy.md#boot-files), and whether Linux may use a folder
-// (services/policy.md#folders-shared-with-linux).
+// A sheet in the compositor's trusted window asking a person to allow one thing, and perhaps more
+// with check boxes, with Don't Allow and Allow: whether an application may change a file on a boot
+// partition (services/policy.md#boot-files), and whether Linux may use a folder and the network
+// (services/policy.md#linux).
 namespace desktop::policy {
 
 // What the sheet says.
@@ -28,10 +30,17 @@ struct Request {
   std::string window;
   std::string name;
 
-  // The question, what it means, and the path it is about.
+  // The question, what it means, and the path it is about, any but the title empty for none.
   std::string title;
   std::string introduction;
   std::string path;
+
+  // What else it asks, each a check box that starts checked, after a line that leads into them.
+  std::string lead;
+  std::vector<Meaning> choices;
+
+  // A line under the rest, or empty for none.
+  std::string footnote;
 };
 
 class AllowSheet {
@@ -44,6 +53,9 @@ public:
   // Escape, the window closing or the sheet not showing at all, which `shown` then says. Once only.
   base::Async<std::optional<bool>> run(bool &shown);
 
+  // Whether each of the request's choices was left checked.
+  std::vector<bool> checked() const;
+
 private:
   ui::Element view();
   ui::WindowHost::Options hostOptions();
@@ -52,6 +64,7 @@ private:
 
   Look &look_;
   Request request_;
+  std::vector<std::unique_ptr<ui::State<bool>>> checked_;
   ui::Lifetime lifetime_;
   base::Waiters waiters_;
   bool done_ = false;

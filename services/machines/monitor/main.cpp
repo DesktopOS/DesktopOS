@@ -132,6 +132,8 @@ public:
     for (auto folder : results.getFolders()) {
       configuration.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
     }
+    configuration.network = (results.getLocal() ? agent::kReachLocal : 0) |
+                            (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
     processors_ = configuration.processors;
     bytes_ = configuration.bytes;

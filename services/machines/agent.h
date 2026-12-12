@@ -19,15 +19,17 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 4;
+inline constexpr uint32_t kVersion = 5;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
 inline constexpr uint64_t kHostCid = 2;
 
-// The host port the agent connects to when it is ready, and the guest port it takes commands on.
+// The host port the agent connects to when it is ready, the guest port it takes commands on, and
+// the host port it connects to for each connection Linux makes elsewhere.
 inline constexpr uint32_t kControlPort = 1024;
 inline constexpr uint32_t kCommandPort = 1024;
+inline constexpr uint32_t kRelayPort = 1025;
 
 // The most bytes a message carries after its header, so that a whole message fits in one channel
 // message.
@@ -47,7 +49,29 @@ enum class Type : uint32_t {
   kProcesses = 11,
   kProcessList = 12,
   kUser = 13,
+  kNetwork = 14,
+  kResolve = 15,
+  kResolved = 16,
+  kResolveAddress = 17,
+  kResolvedAddress = 18,
+  kConnect = 19,
+  kConnected = 20,
+  kDatagram = 21,
 };
+
+// Network's flags: what the guest may reach through the monitor.
+inline constexpr uint32_t kReachLocal = 1u << 0;
+inline constexpr uint32_t kReachInternet = 1u << 1;
+
+// Resolved's and ResolvedAddress's statuses.
+inline constexpr uint32_t kResolveFound = 0;
+inline constexpr uint32_t kResolveMissing = 1;
+inline constexpr uint32_t kResolveRefused = 2;
+inline constexpr uint32_t kResolveFailed = 3;
+
+// Connect's protocols, as IP numbers them.
+inline constexpr uint32_t kProtocolTcp = 6;
+inline constexpr uint32_t kProtocolUdp = 17;
 
 // Start's flags.
 inline constexpr uint32_t kStartTerminal = 1u << 0;
@@ -120,6 +144,18 @@ public:
     std::string_view value(reinterpret_cast<const char *>(data_), length);
     data_ += length;
     size_ -= length;
+    return value;
+  }
+
+  // The next `count` bytes.
+  std::string_view bytes(size_t count) {
+    if (failed_ || (size_ < count)) {
+      failed_ = true;
+      return {};
+    }
+    std::string_view value(reinterpret_cast<const char *>(data_), count);
+    data_ += count;
+    size_ -= count;
     return value;
   }
 

@@ -63,6 +63,7 @@ bool Machine::start() {
   files->start();
   devices_.push_back(std::move(files));
   sockets_->user = configuration_.user;
+  sockets_->network = configuration_.network;
   sockets_->listener = [this](agent::Type type, std::string_view payload) {
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);

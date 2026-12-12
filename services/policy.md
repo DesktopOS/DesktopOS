@@ -13,8 +13,8 @@ partition ([boot files](#boot-files)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:machines`, which only the
-[Machines service](machines.md) declares, lets it ask whether Linux may use a folder and read those
-it may ([folders shared with Linux](#folders-shared-with-linux)); `policy:manage`, which only Settings declares, lets it list and
+[Machines service](machines.md) declares, lets it ask whether Linux may use a folder and the network,
+and read what it may ([Linux](#linux)); `policy:manage`, which only Settings declares, lets it list and
 take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is
 not attack surface for one.
 
@@ -200,23 +200,30 @@ This is the trusted path standing where an elevation prompt stands on other syst
 [boot partitions](../security.md#boot-partitions). The suite cannot answer it, since nothing
 synthesizes input, so `useBootFileGrants` checks what the service gives once it is answered.
 
-## Folders shared with Linux
+## Linux
 
 The Machines service asks `Policy.shareFolder` before a command runs in a folder Linux does not see
-([shared folders](machines.md#shared-folders)). A folder an approved one holds is shared, and one
-declined is not, without asking. Otherwise the folder sheet ([allowsheet.cpp](policy/allowsheet.cpp))
-asks whether Linux may use the folder, by its name and path, and says that programs in Linux can read
-and change everything in it, with Don't Allow and Allow and no default button. Either answer is kept
-as an answer to the Linux component, named `/User/Apps/Linux/Linux` as an installed bundle's program
-would be: a folder item to change, approved or declined, in [where answers are kept](#where-answers-are-kept).
-Escape and the sheet closing keep nothing, so the next command there asks again. When no sheet can
-be shown, `shareFolder` fails with `kNoCall` and the folder is not shared. It waits its turn behind
-any other sheet. `guestFolders` gives the folders approved, which the Machines service shares as the
-guest starts.
+([shared folders](machines.md#shared-folders)), and, while no guest runs, whether Linux may reach
+the internet and the local network ([the network](machines.md#the-network)). A folder an approved
+one holds is shared, and one declined is not, without asking. Otherwise the folder sheet
+([allowsheet.cpp](policy/allowsheet.cpp)) asks whether Linux may use the folder, by its name and
+path, and says that programs in Linux can read and change everything in it. Beneath, it asks about
+the network where nothing kept answers it, a check box each for the internet and the local network,
+both checked. With the folder answered and the network not, the network sheet asks about it alone.
+Each has Don't Allow and Allow and no default button.
 
-The Privacy page lists Linux with its answers. Revoking a folder takes it away from the guest's next
-start, and Ask Again forgets every answer, so each folder asks again. The suite cannot answer the
-sheet, so `linux` writes the answers and checks what the Machines service does with them.
+The answers are kept as answers to the Linux component, named `/User/Apps/Linux/Linux` as an
+installed bundle's program would be, in [where answers are kept](#where-answers-are-kept): a folder
+item to change and the uses `network:internet` and `network:local`. Allow approves the folder and
+each use checked, and declines each unchecked. Don't Allow declines the folder and keeps nothing of
+the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
+the sheet closing keep nothing, so the next command asks again. When no sheet can be shown,
+`shareFolder` fails with `kNoCall` and nothing is shared. It waits its turn behind any other sheet.
+`guestAccess` gives what is approved, which the Machines service gives Linux as the guest starts.
+
+The Privacy page lists Linux with its answers. Revoking one takes it away from the guest's next
+start, and Ask Again forgets every answer, so the next command asks again. The suite cannot answer
+the sheet, so `linux` writes the answers and checks what the Machines service does with them.
 
 ## Bluetooth pairing
 

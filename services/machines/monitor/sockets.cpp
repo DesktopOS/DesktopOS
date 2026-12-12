@@ -8,14 +8,20 @@
  **********************************************************/
 #include "sockets.h"
 #include <algorithm>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/readiness.h>
 #include <base/system/channel.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
 #include <base/system/time.h>
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <utility>
 
 namespace desktop::machines::monitor::virtio {
@@ -48,10 +54,85 @@ constexpr size_t kMostPacket = 64 << 10;
 // A channel message, the most one write takes.
 constexpr size_t kMostWrite = 65536;
 
+// The most threads that look up names at once.
+constexpr unsigned kMostResolvers = 8;
+
+// The most a datagram carries, and what a relay reads at once.
+constexpr size_t kMostDatagram = 65536;
+
 uint64_t now(clockid_t clock) {
   timespec time = {};
   clock_gettime(clock, &time);
   return static_cast<uint64_t>(time.tv_sec) * 1000000000 + static_cast<uint64_t>(time.tv_nsec);
+}
+
+// A lookup's status, from what the resolver answered (user-include/base/files.h).
+uint32_t statusOf(int error) {
+  switch (error) {
+  case 0:
+    return agent::kResolveFound;
+  case EAI_NONAME:
+    return agent::kResolveMissing;
+  // The monitor may not ask DNS servers: Linux was not given the internet
+  // (services/network.md#reach).
+  case EAI_FAIL:
+    return agent::kResolveRefused;
+  default:
+    return agent::kResolveFailed;
+  }
+}
+
+// The answer to Resolve or ResolveAddress, looked up as the host does.
+std::string answerTo(agent::Type type, const std::string &message) {
+  agent::Reader reader(reinterpret_cast<const uint8_t *>(message.data()), message.size());
+  auto id = reader.u32();
+  const auto *files = base::fileOperations();
+  if (type == agent::Type::kResolve) {
+    std::string name(reader.text());
+    struct Found {
+      uint32_t family;
+      uint8_t address[16];
+    };
+    std::vector<Found> found;
+    char canonical[256] = "";
+    auto error = EAI_FAIL;
+    if (!reader.failed() && files && files->resolveName && (name.find('\0') == std::string::npos)) {
+      error = files->resolveName(
+          name.c_str(), AF_UNSPEC,
+          [](void *context, int family, const uint8_t *address) {
+            Found each = {(family == AF_INET6) ? 6u : 4u, {}};
+            memcpy(each.address, address, (family == AF_INET6) ? 16 : 4);
+            static_cast<std::vector<Found> *>(context)->push_back(each);
+          },
+          &found, canonical, sizeof(canonical));
+    }
+    auto status = statusOf(error);
+    if (status != agent::kResolveFound) {
+      found.clear();
+    }
+    agent::Writer writer(agent::Type::kResolved);
+    writer.u32(id).u32(status).text(canonical).u32(static_cast<uint32_t>(found.size()));
+    for (const auto &each : found) {
+      writer.u32(each.family).bytes(each.address, sizeof(each.address));
+    }
+    return writer.finish();
+  }
+
+  auto family = reader.u32();
+  auto address = reader.bytes(16);
+  char name[256] = "";
+  auto error = EAI_FAIL;
+  if (!reader.failed() && ((family == 4) || (family == 6)) && files && files->resolveAddress) {
+    error = files->resolveAddress((family == 6) ? AF_INET6 : AF_INET,
+                                  reinterpret_cast<const uint8_t *>(address.data()), name,
+                                  sizeof(name));
+  }
+  auto status = statusOf(error);
+  return agent::Writer(agent::Type::kResolvedAddress)
+      .u32(id)
+      .u32(status)
+      .text((status == agent::kResolveFound) ? name : "")
+      .finish();
 }
 } // namespace
 
@@ -64,6 +145,10 @@ Sockets::Sockets(Memory &memory, std::function<void()> raise, std::mutex &lock)
 Sockets::~Sockets() {
   for (auto &[key, connection] : connections_) {
     (void)base::handleClose(connection->channel);
+    (void)base::handleClose(connection->readiness);
+    if (connection->socket >= 0) {
+      close(connection->socket);
+    }
   }
   for (auto channel : waiting_) {
     (void)base::handleClose(channel);
@@ -116,13 +201,19 @@ void Sockets::connect(ChannelHandle session) {
 }
 
 void Sockets::remove(Connection &connection) {
-  if (!connection.control) {
+  if (!connection.control && !connection.relay) {
     if (sessions_.fetch_sub(1) == 1) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
   }
-  // Closing the channel ends its waits too; their last packets name an ID no longer here.
+  // Closing the channel or the event ends its waits too; their last packets name an ID no longer
+  // here. The socket is closed outside the lock.
   (void)base::handleClose(connection.channel);
+  (void)base::handleClose(connection.readiness);
+  if (connection.socket >= 0) {
+    closing_.push_back(connection.socket);
+    wake();
+  }
   byId_.erase(connection.id);
   connections_.erase(keyOf(connection.hostPort, connection.guestPort));
 }
@@ -191,6 +282,21 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
   if (header.operation == kRequest) {
     if (found != connections_.end()) {
       remove(*found->second);
+    }
+    // A connection a program in Linux makes elsewhere, which the next message says where to.
+    if ((header.destinationPort == agent::kRelayPort) && network && ready_) {
+      auto connection = std::make_unique<Connection>();
+      connection->id = nextId_++;
+      connection->hostPort = header.destinationPort;
+      connection->guestPort = header.sourcePort;
+      connection->relay = true;
+      connection->open = true;
+      connection->peerBuffer = header.buffer;
+      connection->peerForwarded = header.forwarded;
+      replies_.push_back(headerFor(*connection, kResponse));
+      byId_[connection->id] = connection.get();
+      connections_[keyOf(connection->hostPort, connection->guestPort)] = std::move(connection);
+      return;
     }
     if (header.destinationPort != agent::kControlPort) {
       refuse(header);
@@ -265,6 +371,13 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
       control(connection, payload, size);
       break;
     }
+    if (connection.relay && !connection.asked) {
+      connection.framer.add(payload, size);
+      connection.forwarded += static_cast<uint32_t>(size);
+      credit(connection);
+      request(connection);
+      break;
+    }
     connection.toHost.append(reinterpret_cast<const char *>(payload), size);
     wake();
     break;
@@ -286,6 +399,10 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
   std::string message;
   bool malformed = false;
   while (connection.framer.next(type, message, malformed)) {
+    if ((type == agent::Type::kResolve) || (type == agent::Type::kResolveAddress)) {
+      ask(type, message);
+      continue;
+    }
     if (type != agent::Type::kHello) {
       if (listener) {
         listener(type, message);
@@ -301,6 +418,9 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
                   static_cast<unsigned long long>((now(CLOCK_MONOTONIC) - started_) / 1000000));
     connection.toGuest +=
         agent::Writer(agent::Type::kTime).i64(static_cast<int64_t>(now(CLOCK_REALTIME))).finish();
+    if (network) {
+      connection.toGuest += agent::Writer(agent::Type::kNetwork).u32(network).finish();
+    }
     connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
     ready_ = true;
     for (auto session : waiting_) {
@@ -388,8 +508,11 @@ void Sockets::deliver() {
           wake();
         }
       } else if (connection.hostEnded && connection.toGuest.empty() && !connection.shutdownSent) {
+        // A relay's host may still take what the guest sends, as a stream half closed does.
         connection.shutdownSent = true;
-        replies_.push_back(headerFor(connection, kShutdown, kShutdownReceive | kShutdownSend));
+        replies_.push_back(
+            headerFor(connection, kShutdown,
+                      connection.relay ? kShutdownSend : kShutdownReceive | kShutdownSend));
         progress = true;
       }
     }
@@ -414,11 +537,26 @@ void Sockets::watch(Connection &connection, bool write) {
     return;
   }
   auto signals = (write ? kSignalWritable : kSignalReady) | kSignalPeerClosed;
-  watching = base::objectWaitAsync(connection.channel, port_, (connection.id << 1) | write, signals,
-                                   kWaitOnce) == SystemCallError::kSuccess;
+  auto key = (connection.id << 2) | (write ? kChannelWritable : kChannelReadable);
+  watching = base::objectWaitAsync(connection.channel, port_, key, signals, kWaitOnce) ==
+             SystemCallError::kSuccess;
+}
+
+void Sockets::watchSocket(Connection &connection, bool write) {
+  auto &watching = write ? connection.socketWriting : connection.socketReading;
+  if (watching) {
+    return;
+  }
+  auto signals =
+      base::readinessSignals(write ? base::kReadinessWritable : base::kReadinessReadable);
+  auto key = (connection.id << 2) | (write ? kSocketWritable : kSocketReadable);
+  watching = base::objectWaitAsync(connection.readiness, port_, key, signals, kWaitOnce) ==
+             SystemCallError::kSuccess;
 }
 
 void Sockets::relay() {
+  std::vector<Opening> opening;
+  std::vector<int> shutting, closing;
   for (;;) {
     PortPacket packets[16];
     size_t count = 16;
@@ -426,34 +564,326 @@ void Sockets::relay() {
       base::logError("The monitor's sockets stopped.");
       return;
     }
-    std::lock_guard held(lock_);
-    woken_ = false;
-    for (size_t i = 0; i < count; ++i) {
-      if (packets[i].type != PortPacket::Type::kSignal) {
+    {
+      std::lock_guard held(lock_);
+      woken_ = false;
+      for (size_t i = 0; i < count; ++i) {
+        if (packets[i].type != PortPacket::Type::kSignal) {
+          continue;
+        }
+        auto found = byId_.find(packets[i].key >> 2);
+        if (found == byId_.end()) {
+          continue;
+        }
+        auto &connection = *found->second;
+        switch (packets[i].key & 3) {
+        case kChannelReadable:
+          connection.reading = false;
+          break;
+        case kChannelWritable:
+          connection.writing = false;
+          break;
+        case kSocketReadable:
+          connection.socketReading = false;
+          break;
+        case kSocketWritable:
+          connection.socketWriting = false;
+          break;
+        }
+      }
+      for (auto &each : opened_) {
+        opened(each);
+      }
+      opened_.clear();
+      std::vector<uint64_t> serving;
+      for (auto &[id, connection] : byId_) {
+        if (!connection->control && connection->open) {
+          serving.push_back(id);
+        }
+      }
+      for (auto id : serving) {
+        auto found = byId_.find(id);
+        if (found != byId_.end()) {
+          serve(*found->second);
+        }
+      }
+      deliver();
+      opening.swap(opening_);
+      shutting.swap(shutting_);
+      closing.swap(closing_);
+    }
+
+    // What may wait on the network service, without the lock. A socket is shut before any close
+    // of it.
+    for (auto socket : shutting) {
+      ::shutdown(socket, SHUT_WR);
+    }
+    for (auto socket : closing) {
+      close(socket);
+    }
+    shutting.clear();
+    closing.clear();
+    if (!opening.empty()) {
+      for (auto &each : opening) {
+        open(each);
+      }
+      std::lock_guard held(lock_);
+      for (auto &each : opening) {
+        opened_.push_back(std::move(each));
+      }
+      opening.clear();
+      wake();
+    }
+  }
+}
+
+void Sockets::request(Connection &connection) {
+  agent::Type type;
+  std::string message;
+  bool malformed = false;
+  if (!connection.framer.next(type, message, malformed)) {
+    if (malformed) {
+      fail(connection);
+    }
+    return;
+  }
+  agent::Reader reader(reinterpret_cast<const uint8_t *>(message.data()), message.size());
+  auto protocol = reader.u32();
+  auto family = reader.u32();
+  auto address = reader.bytes(16);
+  auto port = reader.u32();
+  if ((type != agent::Type::kConnect) || reader.failed() ||
+      ((protocol != agent::kProtocolTcp) && (protocol != agent::kProtocolUdp)) ||
+      ((family != 4) && (family != 6)) || (port > 65535)) {
+    fail(connection);
+    return;
+  }
+  Opening opening;
+  opening.id = connection.id;
+  opening.protocol = protocol;
+  if (family == 4) {
+    auto *ipv4 = reinterpret_cast<sockaddr_in *>(&opening.address);
+    ipv4->sin_family = AF_INET;
+    ipv4->sin_port = htons(static_cast<uint16_t>(port));
+    memcpy(&ipv4->sin_addr, address.data(), 4);
+    opening.length = sizeof(sockaddr_in);
+  } else {
+    auto *ipv6 = reinterpret_cast<sockaddr_in6 *>(&opening.address);
+    ipv6->sin6_family = AF_INET6;
+    ipv6->sin6_port = htons(static_cast<uint16_t>(port));
+    memcpy(&ipv6->sin6_addr, address.data(), 16);
+    opening.length = sizeof(sockaddr_in6);
+  }
+  connection.asked = true;
+  connection.protocol = protocol;
+  opening_.push_back(opening);
+  wake();
+}
+
+void Sockets::open(Opening &opening) {
+  auto type = (opening.protocol == agent::kProtocolTcp) ? SOCK_STREAM : SOCK_DGRAM;
+  opening.socket = ::socket(opening.address.ss_family, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (opening.socket < 0) {
+    opening.error = errno;
+    return;
+  }
+  const auto *files = base::fileOperations();
+  opening.error = (files && files->readinessEvent)
+                      ? files->readinessEvent(opening.socket, &opening.readiness)
+                      : ENOSYS;
+  if (!opening.error &&
+      ::connect(opening.socket, reinterpret_cast<const sockaddr *>(&opening.address),
+                opening.length)) {
+    opening.error = errno;
+  }
+  if (opening.error && (opening.error != EINPROGRESS)) {
+    close(opening.socket);
+    opening.socket = -1;
+    (void)base::handleClose(opening.readiness);
+    opening.readiness = EventHandle();
+  }
+}
+
+void Sockets::opened(Opening &opening) {
+  auto found = byId_.find(opening.id);
+  if (found == byId_.end()) {
+    if (opening.socket >= 0) {
+      closing_.push_back(opening.socket);
+    }
+    (void)base::handleClose(opening.readiness);
+    return;
+  }
+  auto &connection = *found->second;
+  connection.socket = opening.socket;
+  connection.readiness = opening.readiness;
+  if (opening.error == EINPROGRESS) {
+    connection.connecting = true;
+    watchSocket(connection, true);
+    return;
+  }
+  // Made at once, as a datagram socket's is, or not at all: the agent closes its end once told.
+  connection.toGuest +=
+      agent::Writer(agent::Type::kConnected).u32(static_cast<uint32_t>(opening.error)).finish();
+  connection.hostEnded = opening.error != 0;
+}
+
+void Sockets::fail(Connection &connection) {
+  replies_.push_back(headerFor(connection, kReset));
+  remove(connection);
+}
+
+void Sockets::serveRelay(Connection &connection) {
+  if (connection.connecting) {
+    uint32_t signals = 0;
+    (void)base::objectSignals(connection.readiness, &signals);
+    if (!(base::readinessOf(signals) & base::kReadinessWritable)) {
+      watchSocket(connection, true);
+      return;
+    }
+    int error = 0;
+    socklen_t size = sizeof(error);
+    if (getsockopt(connection.socket, SOL_SOCKET, SO_ERROR, &error, &size)) {
+      error = errno;
+    }
+    connection.connecting = false;
+    connection.toGuest +=
+        agent::Writer(agent::Type::kConnected).u32(static_cast<uint32_t>(error)).finish();
+    if (error) {
+      connection.hostEnded = true;
+      (void)base::handleClose(connection.readiness);
+      connection.readiness = EventHandle();
+      closing_.push_back(connection.socket);
+      connection.socket = -1;
+    }
+  }
+
+  if (connection.socket >= 0) {
+    if (received_.empty()) {
+      received_.resize(kMostDatagram);
+    }
+    auto stream = connection.protocol == agent::kProtocolTcp;
+
+    // What the guest sent, to the host. A datagram the host has no room for is dropped, as UDP may.
+    if (stream) {
+      while (!connection.toHost.empty()) {
+        auto sent = ::send(connection.socket, connection.toHost.data(), connection.toHost.size(),
+                           MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent > 0) {
+          connection.toHost.erase(0, static_cast<size_t>(sent));
+          connection.forwarded += static_cast<uint32_t>(sent);
+          continue;
+        }
+        if ((sent < 0) && ((errno == EAGAIN) || (errno == EWOULDBLOCK))) {
+          watchSocket(connection, true);
+          break;
+        }
+        fail(connection);
+        return;
+      }
+      if (connection.guestEnded && connection.toHost.empty() && !connection.shut) {
+        connection.shut = true;
+        shutting_.push_back(connection.socket);
+      }
+    } else if (!connection.toHost.empty()) {
+      connection.framer.add(connection.toHost.data(), connection.toHost.size());
+      connection.forwarded += static_cast<uint32_t>(connection.toHost.size());
+      connection.toHost.clear();
+      agent::Type type;
+      std::string message;
+      bool malformed = false;
+      while (connection.framer.next(type, message, malformed)) {
+        if (type == agent::Type::kDatagram) {
+          (void)::send(connection.socket, message.data(), message.size(),
+                       MSG_DONTWAIT | MSG_NOSIGNAL);
+        }
+      }
+      if (malformed) {
+        fail(connection);
+        return;
+      }
+    }
+    credit(connection);
+
+    // What the host received, to the guest.
+    while (!connection.hostEnded && (connection.toGuest.size() < kBuffer)) {
+      auto room = stream ? std::min(received_.size(), kBuffer - connection.toGuest.size())
+                         : received_.size();
+      auto got = ::recv(connection.socket, received_.data(), room, MSG_DONTWAIT);
+      if (got > 0 || (!stream && (got == 0))) {
+        auto bytes = reinterpret_cast<const char *>(received_.data());
+        if (stream) {
+          connection.toGuest.append(bytes, static_cast<size_t>(got));
+        } else {
+          connection.toGuest +=
+              agent::Writer(agent::Type::kDatagram).bytes(bytes, static_cast<size_t>(got)).finish();
+        }
         continue;
       }
-      auto found = byId_.find(packets[i].key >> 1);
-      if (found != byId_.end()) {
-        (packets[i].key & 1 ? found->second->writing : found->second->reading) = false;
+      if (got == 0) {
+        connection.hostEnded = true;
+        break;
       }
-    }
-    std::vector<uint64_t> serving;
-    for (auto &[id, connection] : byId_) {
-      if (!connection->control && connection->open) {
-        serving.push_back(id);
+      if ((errno == EAGAIN) || (errno == EWOULDBLOCK)) {
+        watchSocket(connection, false);
+        break;
       }
-    }
-    for (auto id : serving) {
-      auto found = byId_.find(id);
-      if (found != byId_.end()) {
-        serve(*found->second);
+      // What one datagram met, such as a refusal, which the next is not stopped by.
+      if (!stream && ((errno == ECONNREFUSED) || (errno == EACCES) || (errno == EHOSTUNREACH) ||
+                      (errno == ENETUNREACH) || (errno == EINTR))) {
+        continue;
       }
+      fail(connection);
+      return;
     }
-    deliver();
+  }
+
+  // Ended both ways, or ended by the guest before it said where to.
+  if (connection.guestEnded &&
+      ((connection.toHost.empty() && connection.hostEnded && connection.toGuest.empty()) ||
+       !connection.asked)) {
+    fail(connection);
+  }
+}
+
+void Sockets::ask(agent::Type type, std::string_view message) {
+  std::lock_guard held(questionsLock_);
+  questions_.push_back({type, std::string(message)});
+  if (idleResolvers_ || (resolvers_ >= kMostResolvers)) {
+    asked_.notify_one();
+    return;
+  }
+  try {
+    std::thread([this] { resolve(); }).detach();
+    ++resolvers_;
+  } catch (const std::exception &) {
+    // The question waits for a thread there is, or for the agent to give up on it.
+    base::logWarning("The monitor could not start a thread to look up names.");
+  }
+}
+
+void Sockets::resolve() {
+  std::unique_lock held(questionsLock_);
+  for (;;) {
+    ++idleResolvers_;
+    asked_.wait(held, [this] { return !questions_.empty(); });
+    --idleResolvers_;
+    auto question = std::move(questions_.front());
+    questions_.pop_front();
+    held.unlock();
+    auto answer = answerTo(question.type, question.message);
+    {
+      std::lock_guard machine(lock_);
+      (void)tell(answer);
+    }
+    held.lock();
   }
 }
 
 void Sockets::serve(Connection &connection) {
+  if (connection.relay) {
+    serveRelay(connection);
+    return;
+  }
   // The guest's output to the caller.
   while (!connection.toHost.empty() && connection.channel.isValid()) {
     auto count = std::min(connection.toHost.size(), kMostWrite);
