@@ -827,6 +827,20 @@ void testState() {
         !memcmp(&read.xmm, &vector.xmm, sizeof(read.xmm)) &&
             !memcmp(&read.ymmHigh, &vector.ymmHigh, sizeof(read.ymmHigh)));
 
+  // A stolen time record, which reads back, and one off a 64-byte boundary, which is refused. The
+  // record is the test's own: the kernel writes it but the guest here does not read it.
+  alignas(64) static uint64_t record[8];
+  VcpuStolenTimeState stolen = {reinterpret_cast<uint64_t>(&record[1])};
+  expect("a stolen time record off a boundary", processor.write(VcpuStateKind::kStolenTime, stolen),
+         SystemCallError::kInvalid);
+  stolen.address = reinterpret_cast<uint64_t>(record);
+  expect("writing the stolen time state", processor.write(VcpuStateKind::kStolenTime, stolen));
+  VcpuStolenTimeState readStolen = {};
+  expect("reading the stolen time state", processor.read(VcpuStateKind::kStolenTime, readStolen));
+  check("the stolen time state did not read back", readStolen.address == stolen.address);
+  stolen.address = 0;
+  expect("turning stolen time off", processor.write(VcpuStateKind::kStolenTime, stolen));
+
   // Long mode without the paging it needs.
   changed = system;
   changed.cr4 = 0;

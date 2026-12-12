@@ -149,6 +149,12 @@ protected:
   // Whether the runner must return to the monitor: it was kicked, or its thread is to stop or end.
   bool wanted() const;
 
+  // The stolen time state (VcpuStolenTimeState), which readState and writeState pass on here, and
+  // what the runner calls before each entry to write the time where the guest reads it.
+  SystemCallError readStolenTime(void *state) const;
+  SystemCallError writeStolenTime(const void *state);
+  void updateStolenTime();
+
   // Answers a kick. Once, so that a later run is not ended by it too.
   void clearKick() { kicked_.store(false); }
 
@@ -174,5 +180,15 @@ private:
 
   // Where the guest runs, while it does.
   std::atomic<int> processor_{0};
+
+  // The stolen time record's address in the monitor, zero for none. The runner's delay
+  // (Thread::delayMicroseconds) is counted from `stolenBase_`, taken at its first entry after the
+  // address is set, and `stolenWritten_` is what was last written; x86_64's record also has a
+  // version. All under the claim.
+  uint64_t stolenAddress_ = 0;
+  bool stolenBased_ = false;
+  uint64_t stolenBase_ = 0;
+  uint64_t stolenWritten_ = 0;
+  uint32_t stolenVersion_ = 0;
 };
 } // namespace desktop::kernel

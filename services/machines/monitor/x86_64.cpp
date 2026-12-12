@@ -65,12 +65,19 @@ constexpr uint32_t kKeptRegisters[] = {
     0x8b,       0x1d9,      kMemoryTypeRanges, kMemoryTypeDefault, 0xc0010015,
     0xc0011020, 0xc0011021, 0xc0011022,        0xc0011023,         0xc0011029};
 
+// KVM's steal time register, which a processor writes the address of its record to, with the low
+// bit set to turn it on.
+constexpr uint32_t kStealTime = 0x4b564d03;
+constexpr uint64_t kStealTimeOn = 1;
+
 // Memory type ranges that are on, with none but the default, write-back. Without them Linux maps
 // what is not RAM, such as the system image, uncached.
 constexpr uint64_t kWriteBackDefault = 0x806;
 
 // Processor identity.
 constexpr uint32_t kHypervisorLeaf = 0x40000000;
+constexpr uint32_t kKvmFeaturesLeaf = 0x40000001;
+constexpr uint32_t kKvmStealTime = 1u << 5;
 constexpr uint32_t kMostBasicLeaf = 0xd;
 constexpr uint32_t kMostExtendedLeaf = 0x80000008;
 
@@ -172,6 +179,8 @@ struct Machine::Processor {
   VcpuHandle vcpu;
   VcpuExit exit = {};
   Registers numbered = {};
+  // What Linux last wrote to KVM's steal time register.
+  uint64_t stealTime = 0;
 
   Processor() {
     auto &r = exit.registers;
@@ -514,11 +523,13 @@ void Machine::identify(Processor &processor) {
   }
 
   if ((leaf & 0xf0000000) == kHypervisorLeaf) {
-    // KVM's signature with no features of its own, so that Linux keeps the x2APIC mode the
-    // processors start in, which it does only under a hypervisor it knows.
+    // KVM's signature, so that Linux keeps the x2APIC mode the processors start in, which it does
+    // only under a hypervisor it knows, and of KVM's features only steal time.
     if (leaf == kHypervisorLeaf) {
-      out[0] = kHypervisorLeaf + 1;
+      out[0] = kKvmFeaturesLeaf;
       memcpy(&out[1], "KVMKVMKVM\0\0\0", 12);
+    } else if (leaf == kKvmFeaturesLeaf) {
+      out[0] = kKvmStealTime;
     }
   } else if (leaf < 0x80000000 ? (leaf <= basic) : (leaf <= extended)) {
     switch (leaf) {
@@ -606,6 +617,10 @@ void Machine::modelRegister(Processor &processor) {
   auto &exit = processor.exit;
   auto &r = exit.registers;
   auto number = static_cast<uint32_t>(r.rcx);
+  if (number == kStealTime) {
+    stealTime(processor);
+    return;
+  }
   if (std::find(std::begin(kKeptRegisters), std::end(kKeptRegisters), number) ==
       std::end(kKeptRegisters)) {
     // One Linux does not have, as on a processor without it.
@@ -624,6 +639,35 @@ void Machine::modelRegister(Processor &processor) {
     r.rax = value & 0xffffffff;
     r.rdx = value >> 32;
   }
+  processor.finish(exit.nextInstruction);
+}
+
+void Machine::stealTime(Processor &processor) {
+  auto &exit = processor.exit;
+  auto &r = exit.registers;
+  if (exit.reason == VcpuExitReason::kReadRegister) {
+    r.rax = processor.stealTime & 0xffffffff;
+    r.rdx = processor.stealTime >> 32;
+    processor.finish(exit.nextInstruction);
+    return;
+  }
+
+  // The kernel writes the record from here on, through the monitor's own mapping of it. One that
+  // is not in memory is refused as KVM refuses it.
+  auto value = (r.rdx << 32) | (r.rax & 0xffffffff);
+  VcpuStolenTimeState state = {};
+  if (value & kStealTimeOn) {
+    state.address = reinterpret_cast<uint64_t>(memory_.at(value & ~uint64_t{63}, 64));
+  }
+  if (((value & kStealTimeOn) && !state.address) ||
+      (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kStolenTime, &state, sizeof(state)) !=
+       SystemCallError::kSuccess)) {
+    exit.exception = 13;
+    exit.exceptionCode = 0;
+    exit.changes = kVcpuException | kVcpuExceptionCode;
+    return;
+  }
+  processor.stealTime = value;
   processor.finish(exit.nextInstruction);
 }
 

@@ -291,6 +291,10 @@ public:
   void copyIn(void *address, const void *source, size_t size);
   bool copyOut(void *destination, const void *address, size_t size);
 
+  // Stores a 64-bit value with one aligned store, which another thread reading it sees whole, under
+  // copyIn's checks. False if the address is not aligned or the process could not store there.
+  bool store(uint64_t *address, uint64_t value);
+
   // cacheWriteback and cacheInvalidate: writebackDataCache or invalidateDataCache over a range of
   // this address space, which must be the one loaded, by the process's own addresses. Each page is
   // produced as a read would produce it and held in place by regionLock_ while its lines are

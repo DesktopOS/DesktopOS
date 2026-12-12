@@ -417,6 +417,7 @@ static void enqueue(Thread &thread, uint_fast8_t priority) {
     panic(message);
   }
 
+  thread.queued(getMonotonicTicks());
   RunQueue[priority]->push_back(thread);
 }
 
@@ -1023,6 +1024,7 @@ void Thread::selectThread() {
   // Uses the clock value read above, so the only cost is an append to this processor's buffer. The
   // wake is taken whether or not anything is traced, so one noted before tracing stopped is not
   // reported when it starts again.
+  selected->chosen(now);
   auto wokenAt = std::exchange(selected->wokenAt_, 0);
   if (traceEnabled(TraceCategory::kSched)) {
     uint64_t values[4];

@@ -30,6 +30,8 @@ enum class VcpuStateKind : uint32_t {
   kSystem = 1,
   // VcpuVectorState.
   kVector = 2,
+  // VcpuStolenTimeState.
+  kStolenTime = 3,
 };
 
 // Why vcpuRun returned. The registers are in the exit record whatever the reason. The instruction
@@ -246,6 +248,22 @@ struct VcpuSystemState {
 
 using VcpuVectorState = ThreadVectorState;
 #endif
+
+// Where the kernel tells the guest how long the processor's thread has waited for a host processor
+// while it had the guest to run: its stolen time, in nanoseconds since this was written. Before
+// each entry to the guest in which it has grown, the kernel writes it into the record that the
+// architecture's paravirtual interface defines, in the monitor's own memory, which it shares with
+// the guest:
+//
+// - x86_64: KVM's steal time record, 64 bytes, with the time at 0 and a version at 8, which the
+//   kernel makes odd while it writes the time.
+// - aarch64: Arm's stolen time record (DEN0057A), 64 bytes, with the time at 8, written whole.
+//
+// `address` is the record's, aligned to 64 bytes, or zero for none. A read gives it back. A write
+// that the kernel cannot store to later stops the writes without error.
+struct VcpuStolenTimeState {
+  uint64_t address;
+};
 
 // What the kernel and the monitor tell each other around a vcpuRun. The kernel writes all of it on
 // return, with `changes` zero.

@@ -128,6 +128,18 @@ thread's wait has a timeout, with the slack any thread's has ([time.md](time.md)
 runs at 100 µs or longer, whatever period the guest asks for, and one that falls behind skips the
 expiries it missed.
 
+## Stolen time
+
+A guest's processor can be told how long its thread has waited for a host processor while it had
+the guest to run, which Linux leaves out of the time it gives its tasks. The scheduler counts each
+thread's waits, from when it is queued to run until it runs (`Thread::delayMicroseconds`). The
+monitor names a record in its own memory, which it shares with the guest, with `vcpuWriteState`'s
+`kStolenTime`, and before each entry in which the wait has grown, the kernel writes the time since
+then, in nanoseconds, in the form the architecture's paravirtual interface defines: KVM's steal time
+record on x86_64, and Arm's stolen time record on aarch64 (`VcpuStolenTimeState` in
+[guest.h](../common-include/base/system/guest.h)). A wait in a halt, with nothing to run, is not
+counted.
+
 ## The switch
 
 On x86_64, `svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all interrupts held off by `clgi`, non-maskable ones
@@ -239,7 +251,10 @@ the call, and an interrupt for the host ends the guest's turn and is taken once 
 The suite's `guests` starts `GuestTest`, which runs guests that `TestService` creates for it. Its
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
-use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It measures an exit to the monitor and back, and prints it. On a machine that cannot run
+use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
+the state a monitor reads and writes, including the stolen time record's address, and measures an
+exit to the monitor and back, and prints it. The suite's `linux` checks that Linux sees stolen time
+([services/machines.md](../services/machines.md#testing)). On a machine that cannot run
 guests it checks only that `guestCreate` says so.
 
 ```bash

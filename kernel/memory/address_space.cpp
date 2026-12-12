@@ -290,6 +290,16 @@ void AddressSpace::copyIn(void *address, const void *source, size_t size) {
   }
 }
 
+bool AddressSpace::store(uint64_t *address, uint64_t value) {
+  if (reinterpret_cast<uintptr_t>(address) & (sizeof(value) - 1)) {
+    return false;
+  }
+  return throughAliases(address, sizeof(value), Reach::kWrite,
+                        [value](void *alias, size_t, size_t) {
+                          __atomic_store_n(static_cast<uint64_t *>(alias), value, __ATOMIC_RELEASE);
+                        });
+}
+
 bool AddressSpace::copyOut(void *destination, const void *address, size_t size) {
   return throughAliases(address, size, Reach::kRead,
                         [destination](void *alias, size_t offset, size_t chunk) {

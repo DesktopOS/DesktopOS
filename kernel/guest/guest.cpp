@@ -7,8 +7,10 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <kernel/address_space.h>
 #include <kernel/guest.h>
 #include <kernel/kernel.h>
+#include <kernel/memory.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/vmar.h>
@@ -78,6 +80,52 @@ void Vcpu::notify() {
     break;
   }
   }
+}
+
+SystemCallError Vcpu::readStolenTime(void *state) const {
+  static_cast<VcpuStolenTimeState *>(state)->address = stolenAddress_;
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError Vcpu::writeStolenTime(const void *state) {
+  auto address = static_cast<const VcpuStolenTimeState *>(state)->address;
+  if ((address & 63) || !isUserRange(reinterpret_cast<void *>(address), 64)) {
+    return SystemCallError::kInvalid;
+  }
+  stolenAddress_ = address;
+  stolenBased_ = false;
+  return SystemCallError::kSuccess;
+}
+
+void Vcpu::updateStolenTime() {
+  if (!stolenAddress_) {
+    return;
+  }
+  auto delay = currentThread()->delayMicroseconds();
+  if (!stolenBased_) {
+    stolenBase_ = stolenWritten_ = delay;
+    stolenBased_ = true;
+    return;
+  }
+  if (delay == stolenWritten_) {
+    return;
+  }
+
+  // Each a single aligned store, which the guest cannot see half done.
+  auto &space = currentProcess()->addressSpace();
+  auto *record = reinterpret_cast<uint64_t *>(stolenAddress_);
+  auto nanoseconds = (delay - stolenBase_) * 1000;
+#if defined(__x86_64__)
+  auto stored = space.store(&record[1], ++stolenVersion_) && space.store(&record[0], nanoseconds) &&
+                space.store(&record[1], ++stolenVersion_);
+#else
+  auto stored = space.store(&record[1], nanoseconds);
+#endif
+  if (!stored) {
+    stolenAddress_ = 0;
+    return;
+  }
+  stolenWritten_ = delay;
 }
 
 bool Vcpu::enterGuest() {

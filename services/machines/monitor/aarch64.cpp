@@ -50,6 +50,21 @@ constexpr uint32_t kMigrateInfoType = 0x84000006;
 constexpr uint32_t kSystemOff = 0x84000008;
 constexpr uint32_t kSystemReset = 0x84000009;
 constexpr uint32_t kPsciFeatures = 0x8400000a;
+
+// The SMC Calling Convention's own calls, and Arm's paravirtualized time (DEN0057A), through which
+// Linux finds each processor's stolen time record. Those are 64-bit calls, which call() takes
+// without their kWide.
+constexpr uint32_t kSmcccVersion = 0x80000000;
+constexpr uint32_t kSmcccFeatures = 0x80000001;
+constexpr uint32_t kTimeFeatures = 0xc5000020;
+constexpr uint32_t kStolenTime = 0xc5000021;
+constexpr uint64_t kSmccc11 = 0x10001;
+
+// The stolen time records, 64 bytes for each processor, in a page of memory the devicetree keeps
+// from Linux, below its kernel.
+constexpr uint64_t kStolenTimeStart = 0x100000;
+constexpr uint64_t kStolenTimeSize = 0x1000;
+static_assert(kGuestMostVcpus * 64 <= kStolenTimeSize);
 constexpr uint32_t kWide = 1u << 30;
 
 // PSCI 1.0, and its answers.
@@ -221,6 +236,7 @@ bool Machine::build() {
   tree.property("rng-seed", seed, sizeof(seed));
   tree.end();
 
+  char name[48];
   auto low = std::min(memory_.bytes(), kLowEnd);
   tree.begin("memory@0");
   tree.property("device_type", "memory");
@@ -231,7 +247,18 @@ bool Machine::build() {
   }
   tree.end();
 
-  char name[48];
+  tree.begin("reserved-memory");
+  tree.cells("#address-cells", {2});
+  tree.cells("#size-cells", {2});
+  tree.empty("ranges");
+  snprintf(name, sizeof(name), "stolen-time@%llx",
+           static_cast<unsigned long long>(kStolenTimeStart));
+  tree.begin(name);
+  tree.pairs("reg", {kStolenTimeStart, kStolenTimeSize});
+  tree.empty("no-map");
+  tree.end();
+  tree.end();
+
   tree.begin("cpus");
   tree.cells("#address-cells", {1});
   tree.cells("#size-cells", {0});
@@ -424,10 +451,35 @@ bool Machine::call(Processor &processor) {
     case kSystemOff:
     case kSystemReset:
     case kPsciFeatures:
+    case kSmcccVersion:
       result = kSuccess;
       break;
     }
     break;
+  case kSmcccVersion:
+    result = kSmccc11;
+    break;
+  case kSmcccFeatures:
+    if (static_cast<uint32_t>(r.x[1]) == kTimeFeatures) {
+      result = kSuccess;
+    }
+    break;
+  case kTimeFeatures & ~kWide:
+    if ((static_cast<uint32_t>(r.x[1]) == kTimeFeatures) ||
+        (static_cast<uint32_t>(r.x[1]) == kStolenTime)) {
+      result = kSuccess;
+    }
+    break;
+  case kStolenTime & ~kWide: {
+    // The kernel writes the record from here on, through the monitor's own mapping of it.
+    auto address = kStolenTimeStart + uint64_t{processor.number} * 64;
+    VcpuStolenTimeState state = {reinterpret_cast<uint64_t>(memory_.at(address, 64))};
+    if (state.address && (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kStolenTime, &state,
+                                               sizeof(state)) == SystemCallError::kSuccess)) {
+      result = static_cast<int64_t>(address);
+    }
+    break;
+  }
   case kMigrateInfoType:
     result = kNoMigration;
     break;

@@ -6,6 +6,8 @@
  *   Guests
  *   Desktop Test Suite
  **********************************************************/
+#include <algorithm>
+#include <atomic>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/registry.h>
@@ -19,6 +21,7 @@
 #include <pty.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <string.h>
 #include <string>
 #include <string_view>
@@ -285,6 +288,42 @@ std::optional<bool> guestPaused() {
   return paused;
 }
 
+// Time the host takes from Linux's processors is stolen time to Linux: with twice as many threads
+// spinning as the host has processors, a command that keeps one of Linux's busy for two seconds
+// leaves the steal column of /proc/stat above zero.
+int testLinuxStolenTime() {
+  std::atomic<bool> spinning = true;
+  std::vector<std::thread> spinners;
+  auto processors = std::max<long>(sysconf(_SC_NPROCESSORS_ONLN), 1);
+  for (long i = 0; i < processors * 2; ++i) {
+    spinners.emplace_back([&spinning] {
+      while (spinning.load(std::memory_order_relaxed)) {
+      }
+    });
+  }
+  std::string output;
+  auto status = runLinux(
+      {"sh", "-c", "timeout 2 sh -c 'while :; do :; done'; head -n 1 /proc/stat"}, output, 60);
+  spinning = false;
+  for (auto &spinner : spinners) {
+    spinner.join();
+  }
+
+  // cpu user nice system idle iowait irq softirq steal ...
+  unsigned long long values[8] = {};
+  auto read =
+      sscanf(output.c_str(), "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &values[0], &values[1],
+             &values[2], &values[3], &values[4], &values[5], &values[6], &values[7]);
+  if ((status != 0) || (read != 8) || !values[7]) {
+    base::logError("Linux: a busy command on a busy host exited with %d and printed \"%s\", with "
+                   "no stolen time.",
+                   status, output.c_str());
+    return 1;
+  }
+  base::logInfo("Linux: %llu ms stolen.", values[7] * 10);
+  return 0;
+}
+
 int expectLinux(std::vector<std::string> arguments, int expected, const char *printed,
                 int seconds) {
   std::string output;
@@ -337,6 +376,7 @@ int testLinux() {
     ++failures;
   }
   failures += testLinuxMemory();
+  failures += testLinuxStolenTime();
   return failures;
 }
 

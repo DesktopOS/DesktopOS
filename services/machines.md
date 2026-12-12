@@ -114,8 +114,10 @@ The guest is a PC with nothing of a PC's but its processors:
   reached through instructions the monitor decodes ([decode.cpp](machines/monitor/decode.cpp)):
   moves to and from memory, and moves with zero extension.
 - **Processor identity:** the host's features less those the kernel does not switch for a guest,
-  KVM's signature with no features of its own, which keeps Linux in x2APIC mode, and the time
-  stamp counter's rate. Memory type ranges are on, all write-back.
+  KVM's signature, which keeps Linux in x2APIC mode, and the time stamp counter's rate. Of KVM's
+  features the guest has only steal time: a processor that writes the address of its record to
+  KVM's register has the kernel write its [stolen time](../kernel/guests.md#stolen-time) there.
+  Memory type ranges are on, all write-back.
 - **Model-specific registers:** those the kernel keeps, and a few Linux sets that change nothing
   here. Any other raises a general protection fault, as on a processor without it.
 - **Ports** read as zero, which tells Linux there is no PIC or PIT, except the first serial port's
@@ -143,8 +145,10 @@ does through `reboot=t`.
   the physical timer's, are undefined, as on a processor without them. The rest, such as the debug,
   performance monitor and error record registers, read as zero and ignore writes.
 - **PSCI 1.0**, called with `hvc`: `CPU_ON` starts a processor's thread where Linux asks, and
-  `CPU_OFF` ends it. `SYSTEM_OFF` and `SYSTEM_RESET` stop the guest. Other calls, including the SMC
-  Calling Convention's version, are not supported, so Linux takes it as version 1.0.
+  `CPU_OFF` ends it. `SYSTEM_OFF` and `SYSTEM_RESET` stop the guest.
+- **The SMC Calling Convention 1.1**, for Arm's paravirtualized time alone: Linux asks each
+  processor's [stolen time](../kernel/guests.md#stolen-time) record's address, which is in a page
+  below its kernel that the devicetree reserves. Other calls are not supported.
 
 Linux starts at its image, loaded 2 MiB into memory, with the devicetree after it and its address in
 `x0`, at EL1 with its translation off, as the arm64 boot protocol asks.
@@ -199,7 +203,8 @@ back 1.2 s after the command ended. The suite's `linux` prints it.
 ## Testing
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
-missing command and the terminal's size, and that memory a command filled comes back once it ends.
+missing command and the terminal's size, that memory a command filled comes back once it ends,
+and that a busy command on a busy host has stolen time.
 Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
 it with the time of day. Both skip themselves when the Linux component is not installed,
 when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
@@ -225,6 +230,5 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **No network**, and no host folders: a command starts in root's home whatever folder `linux` was
   run from.
 - **One guest**, shared by every command, with root's identity.
-- **No stolen time:** Linux counts time the host takes from one of its processors as its own.
 - **Nothing installs the component** but `ports.py install`.
 - **Untried on a real computer.**

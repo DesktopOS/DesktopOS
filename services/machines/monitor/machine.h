@@ -118,6 +118,7 @@ private:
   void run(uint32_t number, uint8_t vector);
   void identify(Processor &processor);
   void modelRegister(Processor &processor);
+  void stealTime(Processor &processor);
   void port(Processor &processor);
   void command(Processor &processor);
   size_t fetch(Processor &processor, uint8_t *code);

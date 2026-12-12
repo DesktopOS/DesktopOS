@@ -119,6 +119,7 @@ SystemCallError Processor::runGuest(VcpuExit &exit) {
       break;
     }
 
+    updateStolenTime();
     asm volatile("cli" ::: "memory");
     if (!enterGuest()) {
       asm volatile("sti" ::: "memory");
@@ -523,6 +524,9 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
   case VcpuStateKind::kVector:
     readVectorState(svm_.vectors(), *static_cast<VcpuVectorState *>(state));
     return SystemCallError::kSuccess;
+
+  case VcpuStateKind::kStolenTime:
+    return readStolenTime(state);
   }
   return SystemCallError::kInvalid;
 }
@@ -547,6 +551,9 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
     return writeVectorState(svm_.vectors(), *static_cast<const VcpuVectorState *>(state))
                ? SystemCallError::kSuccess
                : SystemCallError::kInvalid;
+
+  case VcpuStateKind::kStolenTime:
+    return writeStolenTime(state);
   }
   return SystemCallError::kInvalid;
 }

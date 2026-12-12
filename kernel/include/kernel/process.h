@@ -432,6 +432,23 @@ public:
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
 
+  // Microseconds this thread has waited for a processor: from each time it was queued to run until
+  // it ran. A guest's processor reports it as stolen time (kernel/guests.md#stolen-time).
+  uint64_t delayMicroseconds() const { return delay_.load(std::memory_order_relaxed); }
+
+  // The scheduler's, under its lock: the thread was queued to run, and was chosen to.
+  void queued(uint64_t now) {
+    if (!readySince_) {
+      readySince_ = now;
+    }
+  }
+  void chosen(uint64_t now) {
+    if (readySince_) {
+      delay_.fetch_add((now > readySince_) ? (now - readySince_) : 0, std::memory_order_relaxed);
+      readySince_ = 0;
+    }
+  }
+
   // What the calling thread's total and its process's will be once its current quantum is charged:
   // each total plus the time since it was switched in. Read at dispatch level, so no switch can
   // charge the quantum between the reads and count it twice.
@@ -816,6 +833,10 @@ private:
   // scheduler lock, which the queueing takes. wokenAt_ is zero when there is none.
   uint64_t wokenAt_ = 0;
   uint64_t waker_ = 0;
+
+  // When the thread was last queued to run, zero once it has run, and the waits that added up to.
+  uint64_t readySince_ = 0;
+  std::atomic<uint64_t> delay_ = 0;
   uint64_t wakeSource_ = 0;
   uint32_t wokenSignalled_ = 0;
 
