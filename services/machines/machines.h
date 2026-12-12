@@ -11,7 +11,8 @@
 
 namespace desktop::machines {
 
-// The monitor, which the service starts for each guest, restricted to the channel it is given.
+// The monitor, which the service starts for each guest, restricted to the channels it is given and
+// to kLinuxState.
 inline constexpr char kMonitorProgram[] = "/Desktop/Tools/Monitor";
 
 // The startup handle IDs of the channels it is given: it calls MachineHost on the first, and
@@ -22,4 +23,10 @@ inline constexpr uint32_t kGuestStartupHandle = 2;
 // Where the Linux component is installed, and its files.
 inline constexpr char kLinuxKernel[] = "/User/Apps/Linux/Kernel";
 inline constexpr char kLinuxImage[] = "/User/Apps/Linux/System.img";
+
+// What Linux keeps, which the monitor may write: its disk, a sparse file kDiskSize long, made when
+// first started. See services/machines.md#the-disk.
+inline constexpr char kLinuxState[] = "/User/State/Linux";
+inline constexpr char kLinuxDisk[] = "/User/State/Linux/Disk.img";
+inline constexpr uint64_t kDiskSize = uint64_t{1} << 40;
 } // namespace desktop::machines

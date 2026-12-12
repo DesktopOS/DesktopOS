@@ -55,6 +55,9 @@ public:
   // but Hello.
   std::function<void(agent::Type type, std::string_view payload)> listener;
 
+  // The name of the user commands run as, which the agent is told after the time. Set before start.
+  std::string user;
+
 protected:
   void notified(unsigned queue) override;
   void reset() override;

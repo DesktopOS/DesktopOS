@@ -18,11 +18,18 @@
 #include <base/system/handle.h>
 #include <base/system/system.h>
 #include <base/timer.h>
+#include <base/vfs.h>
 #include <base/waiters.h>
 #include <chrono>
+#include <errno.h>
+#include <fcntl.h>
+#include <filesystem.rpc.h>
 #include <machines.rpc.h>
 #include <memory>
+#include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 // Runs one guest for the Machines service, which starts it with a channel to ask on: the guest and
 // what to start in it, then each session to pass to the guest's agent, and whether to end. On a
@@ -60,6 +67,36 @@ template <typename Duration> uint64_t inNanoseconds(Duration duration) {
   return static_cast<uint64_t>(std::chrono::nanoseconds(duration).count());
 }
 
+// Opens Linux's disk, making it kDiskSize long the first time, with a File channel on it that holes
+// are punched through. Without it Linux starts with no disk, and keeps nothing.
+void openDisk(Configuration &configuration) {
+  auto file = open(kLinuxDisk, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  struct stat status = {};
+  if ((file < 0) || (fstat(file, &status) != 0) ||
+      ((status.st_size == 0) && (ftruncate(file, static_cast<off_t>(kDiskSize)) != 0))) {
+    base::logWarning("Linux's disk could not be opened (%s): it will keep nothing.",
+                     strerror(errno));
+    if (file >= 0) {
+      close(file);
+    }
+    return;
+  }
+  configuration.disk = file;
+  configuration.diskSize = status.st_size ? static_cast<uint64_t>(status.st_size) : kDiskSize;
+
+  base::Channel root;
+  uint64_t device = 0;
+  if (vfs::openRoot(root, device) != SystemCallError::kSuccess) {
+    return;
+  }
+  base::rpc::Client transport(std::move(root), rpc::Directory::kInterfaceId);
+  rpc::Directory::Client directory(transport);
+  auto opened = vfs::openPath(directory, kLinuxDisk, device);
+  if (opened.ok() && opened.file.valid()) {
+    configuration.holes = opened.file.release();
+  }
+}
+
 class Monitor final : public rpc::MachineGuest::Service {
 public:
   Monitor(base::Executor &executor, base::rpc::Client &transport)
@@ -90,6 +127,8 @@ public:
     configuration.imageSize = results.getImageSize();
     configuration.processors = results.getProcessors();
     configuration.bytes = results.getBytes();
+    configuration.user = results.getUser();
+    openDisk(configuration);
     processors_ = configuration.processors;
     bytes_ = configuration.bytes;
     machine_ = std::make_unique<Machine>(configuration);

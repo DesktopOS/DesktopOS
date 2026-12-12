@@ -522,6 +522,7 @@ package_manifests += files('machines/linux.json')
 monitor_sources = files(
   'machines/monitor/balloon.cpp',
   'machines/monitor/devices.cpp',
+  'machines/monitor/disk.cpp',
   'machines/monitor/machine.cpp',
   'machines/monitor/main.cpp',
   'machines/monitor/memory.cpp',
@@ -542,7 +543,7 @@ else
   )
 endif
 program_sources += {'Monitor': monitor_sources}
-program_schemas += {'Monitor': ['machines', 'logger']}
+program_schemas += {'Monitor': ['machines', 'filesystem', 'vfs', 'logger']}
 tool_programs += ['Monitor']
 
 meters_item_test = executable(

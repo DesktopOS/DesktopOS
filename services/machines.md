@@ -26,9 +26,10 @@ the command does: with its exit code, or 128 plus the number of the signal that 
   and the end of it closes the command's, and the command's output and errors are `linux`'s.
 - **Ending `linux`** hangs up on the command: Linux sends its process group `SIGHUP`.
 
-Commands run as root, starting in root's home directory, with a base environment of `PATH`, `HOME`,
-`USER`, `LOGNAME`, `SHELL` and `LANG`. A command that cannot be found or started exits with 127,
-after a line saying why, as a shell's does.
+Commands run as a user named for the computer's ([the user name](storage.md#the-user-name)), with user
+and group ID 1000, starting in its home directory, `/home/<name>`, which is on [the disk](#the-disk).
+Their base environment is `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL` and `LANG`. A command that cannot
+be found or started exits with 127, after a line saying why, as a shell's does.
 
 `linux` says, and exits with 1, when Linux is not installed, when the computer cannot run virtual
 machines, and when the guest could not start or stopped while the command ran. The Machines
@@ -39,7 +40,8 @@ service's and the monitor's log lines say why.
 `Machines.run` is `kNotFound` without the Linux component, `/User/Apps/Linux/Kernel` and
 `/User/Apps/Linux/System.img` ([below](#the-guest)). The first starts a monitor, which asks the
 service for the guest (`MachineHost.start`). The service makes it with `guestCreate`, paid for by
-the monitor, and answers with the guest, the pages of the component's files, and the guest's size:
+the monitor, and answers with the guest, the pages of the component's files, the user's name and
+the guest's size:
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
 - **Memory:** half the computer's, from 512 MiB to 4 GiB, in 2 MiB steps. A page costs nothing
@@ -62,10 +64,12 @@ asks each monitor, which serves `MachineGuest` on a second channel it is started
 ## The monitor
 
 `Monitor` ([monitor/main.cpp](machines/monitor/main.cpp)) is a tool the service launches for each
-guest, restricted to the log and the channels it is started with, as a
+guest, restricted to the log, the channels it is started with and `/User/State/Linux`, which it may
+write and the service makes first. It is a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. One thread runs each of the guest's processors; another
-([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest.
+([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest, and a
+third carries out the disk's requests.
 
 The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
 virtio devices ([machine.cpp](machines/monitor/machine.cpp) for what is common, and
@@ -76,10 +80,11 @@ architecture's part):
   to read and write what Linux shares with its devices ([memory.cpp](machines/monitor/memory.cpp)).
 - **The system image** at the first gigabyte boundary above the memory and 4 GiB, mapped to read
   and run but not write.
-- **Devices:** five virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
+- **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
-  and a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)).
+  a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)) and the disk
+  ([disk.cpp](machines/monitor/disk.cpp), [below](#the-disk)), when there is one.
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
 ends, and logs a restart as an error.
@@ -175,12 +180,30 @@ The Linux component is built in DesktopOS-Ports (its `linux` port) and installed
 `/User/Apps/Linux`: `Kernel`, a Linux kernel built for this guest, and `System.img`, an EROFS image of
 an Alpine Linux userland with the agent. Linux reads the image in place: it is persistent memory,
 which Linux maps rather than copies, so programs run from the host's file pages. Nothing in Linux
-writes to it; `/tmp`, `/run`, `/root` and the rest that change are memory, and are lost when the
-guest stops.
+writes to it. What Linux keeps is on [the disk](#the-disk); `/tmp`, `/run`, `/root` and the rest that
+change are memory, and are lost when the guest stops.
 
-The agent is Linux's first process. It mounts what the image needs, tells the monitor it is ready,
-takes the time from it, and runs the commands sessions ask for. Its protocol is
-[agent.md](machines/agent.md).
+The agent is Linux's first process. It mounts what the image needs and the disk, tells the monitor
+it is ready, takes the time and the user's name from it, makes the user, and runs the commands
+sessions ask for as the user. Its protocol is [agent.md](machines/agent.md).
+
+### The disk
+
+Linux's disk is `/User/State/Linux/Disk.img`, a sparse file a terabyte long that the monitor makes
+when it first starts, and that takes space only for what Linux has written. Without it, as without
+a user volume, the guest starts with no disk, says so in the log, and keeps nothing.
+
+The monitor gives it to Linux as a virtio block device of 4 KiB blocks
+([disk.cpp](machines/monitor/disk.cpp)). Requests are carried out on the device's own thread, so a
+processor never waits on the host's files: reads and writes at the same offsets in the file, a flush
+as `fsync`, and a discard, or a range Linux asks to be zeroes, as a hole punched in the file
+([File.punchHole](files.md#holes)). Where the file system cannot punch holes, the disk offers no
+discards and writes zeroes.
+
+The image holds the disk's file system as `mke2fs` made it, ext4 the disk's length, and the agent
+writes it to a disk that has none. The agent mounts the disk at `/var/lib/desktop` with discards on,
+so what ext4 frees goes back to the user volume, and its `home` at `/home`. As the guest pauses, the
+agent writes back what Linux has not yet written, so a guest stopped while paused loses nothing.
 
 ### What runs in a guest
 
@@ -223,7 +246,9 @@ prints it.
 ## Testing
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
-missing command and the terminal's size, that memory a command filled comes back once it ends,
+missing command and the terminal's size, that commands run as the user in its home on the disk,
+that 64 MiB written to the disk and removed comes back to the user volume, that memory a command
+filled comes back once it ends,
 that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
 Linux hangs up on its command, and that `Machines.guests` lists the agent but not Linux's kernel
 threads.
@@ -249,8 +274,10 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 
 ## Limitations
 
-- **No network**, and no host folders: a command starts in root's home whatever folder `linux` was
-  run from.
-- **One guest**, shared by every command, with root's identity.
+- **No network**, and no host folders: a command starts in the user's home whatever folder `linux`
+  was run from.
+- **One guest**, shared by every command, with the user's identity. Nothing runs as root: there is
+  no `sudo`.
+- **The disk does not grow**: its file system is the terabyte it was made with.
 - **Nothing installs the component** but `ports.py install`.
 - **Untried on a real computer.**

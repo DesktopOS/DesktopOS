@@ -9,6 +9,7 @@
 #include "machine.h"
 #include "../agent.h"
 #include "devices.h"
+#include "disk.h"
 #include <algorithm>
 #include <base/log.h>
 #include <time.h>
@@ -46,6 +47,16 @@ bool Machine::start() {
   auto balloon = std::make_unique<virtio::Balloon>(memory_, line(4));
   balloon_ = balloon.get();
   devices_.push_back(std::move(balloon));
+  if (configuration_.disk >= 0) {
+    auto disk = std::make_unique<virtio::Disk>(memory_, line(5), lock_, configuration_.disk,
+                                               configuration_.diskSize,
+                                               base::Channel(configuration_.holes));
+    configuration_.disk = -1;
+    configuration_.holes = ChannelHandle();
+    disk->start();
+    devices_.push_back(std::move(disk));
+  }
+  sockets_->user = configuration_.user;
   sockets_->listener = [this](agent::Type type, std::string_view payload) {
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);

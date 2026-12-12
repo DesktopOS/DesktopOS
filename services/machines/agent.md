@@ -9,7 +9,7 @@ monitor and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
 The guest's address is 3 and the host's 2.
 
 - **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
-  The monitor answers with Time, and from then on connects sessions. It sends Time again when the
+  The monitor answers with Time and User, and from then on connects sessions. It sends Time again when the
   guest resumes from a pause, Reclaim when it wants memory back, which the agent answers with
   Reclaimed, and Processes when it is asked what runs in the guest, which the agent answers with
   ProcessList. The connection stays open while the agent runs.
@@ -28,7 +28,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 3 |
+| 1 | Hello | agent | `u32` version, 4 |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory |
 | 4 | Input | caller | the bytes |
@@ -40,24 +40,29 @@ a list of texts is a 32-bit count and the texts.
 | 10 | Reclaimed | agent | `u64` the bytes free memory grew by |
 | 11 | Processes | monitor | nothing |
 | 12 | ProcessList | agent | `u32` count, then for each process `u32` ID, `u32` parent's ID, `u64` processor time in nanoseconds, `u64` resident bytes, text name |
+| 13 | User | monitor | text the user's name |
 
-- **Start.** Flag 1 asks for a terminal of `rows` by `columns`: the command's input, output and
-  errors are its, and its output is stream 1. Otherwise they are pipes, and rows and columns are
-  ignored. No arguments starts a login shell, `SHELL` named with a leading `-`; otherwise the first
-  is a path, or a name looked up in `PATH`. The environment is added to the agent's base
-  environment. A directory that is not one is root's home.
+- **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
+  directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
+  `/etc/group` mounted over them. A name the image has already, or one with `:`, `/` or a line
+  break, is `user` instead. A command waits until the user is made.
+- **Start.** The command runs as the user. Flag 1 asks for a terminal of `rows` by `columns`: the
+  command's input, output and errors are its, and its output is stream 1. Otherwise they are pipes,
+  and rows and columns are ignored. No arguments starts a login shell, `SHELL` named with a leading
+  `-`; otherwise the first is a path, or a name looked up in `PATH`. The environment is added to the
+  agent's base environment. A directory that is not one is the user's home.
 - **A command that cannot start** gets a line on stream 2 saying why and Exit 127, as a shell's
   does.
 - **InputEnd** closes the command's input, when it is a pipe, and does nothing on a terminal, where
   the end of input is the terminal's end-of-file character, sent as Input.
 - **Output** after the command's process ends is read for up to 200 ms more, for what processes it
   left behind write, and Exit follows.
-- **Reclaim** asks Linux, through the root control group's `memory.reclaim`, for 32 MiB at a time
-  of the memory it can drop, such as its caches, until a step cannot be had in full, the bytes
-  asked for are reached, or the step made other processes wait more than 10 ms for memory. It then
-  compacts free memory into the blocks the [balloon](../machines.md#memory) reports, and answers
-  with how much free memory grew. Reclaims are answered in the order asked, while Time is still
-  taken.
+- **Reclaim** first has Linux write back what it has not written to the disk (`sync`). It then asks
+  Linux, through the root control group's `memory.reclaim`, for 32 MiB at a time of the memory it
+  can drop, such as its caches, until a step cannot be had in full, the bytes asked for are reached,
+  or the step made other processes wait more than 10 ms for memory. It then compacts free memory
+  into the blocks the [balloon](../machines.md#memory) reports, and answers with how much free
+  memory grew. Reclaims are answered in the order asked, while Time is still taken.
 - **ProcessList** has every process in `/proc` but the kernel's threads (kthreadd and its children),
   in the order Linux lists them, as many as fit in one message. The processor time is user and system
   time, counted in Linux's 10 ms ticks.

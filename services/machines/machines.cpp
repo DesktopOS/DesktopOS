@@ -20,15 +20,19 @@
 #include <base/rpc/server.h>
 #include <base/system/guest.h>
 #include <base/system/handle.h>
+#include <base/username.h>
 #include <base/vmar.h>
 #include <capnp/message.h>
 #include <deque>
+#include <errno.h>
 #include <fcntl.h>
 #include <loader.rpc.h>
 #include <machines.rpc.h>
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -180,6 +184,8 @@ base::rpc::Handled Monitor::start(StartContext context) {
   results.setProcessors(
       static_cast<uint32_t>(std::clamp<long>(processors, 1, static_cast<long>(kGuestMostVcpus))));
   results.setBytes(bytes);
+  const char *user = getlogin();
+  results.setUser((user && base::isUserName(user)) ? user : base::kDefaultUserName);
   context.reply();
 
   started = true;
@@ -334,11 +340,25 @@ base::Async<SystemCallError> Machines::launch(Monitor &monitor) {
   launch.initArguments(1).set(0, "Monitor");
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
-  // The log, and the channel: no files and no other services.
+  // The log, the channels and what Linux keeps: no other files and no other services. Without the
+  // user volume there is nothing to keep, and the guest starts without its disk.
+  auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
+               ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   auto restriction = launch.initRestriction();
-  restriction.initUses(1).set(0, "logger");
+  auto uses = restriction.initUses(state ? 2 : 1);
+  uses.set(0, "logger");
+  if (state) {
+    uses.set(1, "vfs");
+  }
   restriction.setView(true);
-  restriction.initFiles(0);
+  auto files = restriction.initFiles(state ? 1 : 0);
+  if (state) {
+    files[0].setPath(kLinuxState);
+    files[0].setWrite(true);
+  } else {
+    base::logWarning("Linux will keep nothing: %s could not be made (%s).", kLinuxState,
+                     strerror(errno));
+  }
   auto ids = launch.initHandleIds(2);
   ids.set(0, kHostStartupHandle);
   ids.set(1, kGuestStartupHandle);

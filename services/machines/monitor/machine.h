@@ -38,6 +38,13 @@ struct Configuration {
   uint64_t imageSize = 0;
   uint32_t processors = 1;
   uint64_t bytes = 0;
+  std::string user;
+
+  // Linux's disk, open to read and write, and its length; -1 without one. `holes` is a File channel
+  // on it, invalid where none are punched (virtio::Disk).
+  int disk = -1;
+  uint64_t diskSize = 0;
+  ChannelHandle holes = ChannelHandle();
 };
 
 // A Linux guest: its memory, its devices, and a thread for each of its processors. Linux is entered

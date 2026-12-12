@@ -301,6 +301,7 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
                   static_cast<unsigned long long>((now(CLOCK_MONOTONIC) - started_) / 1000000));
     connection.toGuest +=
         agent::Writer(agent::Type::kTime).i64(static_cast<int64_t>(now(CLOCK_REALTIME))).finish();
+    connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
     ready_ = true;
     for (auto session : waiting_) {
       connect(session);

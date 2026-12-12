@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -411,6 +412,47 @@ int testLinuxTerminated() {
   }
   return 0;
 }
+
+// Commands run as the computer's user, at home on the disk, and what Linux frees on the disk comes
+// back to the user volume once a commit there frees it.
+int testLinuxDisk() {
+  int failures = 0;
+  auto *login = getlogin();
+  std::string name = login ? login : "user";
+  auto home = "/home/" + name + "\n";
+  failures += expectLinux({"id", "-u"}, 0, "1000\n", 30);
+  failures += expectLinux({"id", "-un"}, 0, (name + "\n").c_str(), 30);
+  failures += expectLinux({"sh", "-c", "pwd; echo $HOME"}, 0, (home + home).c_str(), 30);
+  failures +=
+      expectLinux({"sh", "-c", "df -P ~ | tail -n 1 | cut -d ' ' -f 1"}, 0, "/dev/vda\n", 30);
+
+  // 16 MiB written and synced, then removed and synced: the test volume has little more free.
+  constexpr long long kWritten = 16;
+  auto free = [] {
+    struct statvfs volume = {};
+    sync();
+    return statvfs("/User", &volume)
+               ? -1LL
+               : static_cast<long long>(volume.f_bavail * volume.f_frsize >> 20);
+  };
+  std::string output;
+  auto status = runLinux(
+      {"sh", "-c", "dd if=/dev/urandom of=written bs=1M count=16 2>/dev/null && sync"}, output, 60);
+  auto written = free();
+  status = status ? status : runLinux({"sh", "-c", "rm written && sync"}, output, 60);
+  auto freed = free();
+  for (int tries = 0; (tries < 50) && (freed - written < kWritten * 3 / 4); ++tries) {
+    usleep(100'000);
+    freed = free();
+  }
+  if (status || (written < 0) || (freed - written < kWritten * 3 / 4)) {
+    base::logError("Linux: writing and removing %lld MiB exited with %d, and /User had %lld MiB "
+                   "free before removing and %lld MiB after.",
+                   kWritten, status, written, freed);
+    ++failures;
+  }
+  return failures;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -451,6 +493,7 @@ int testLinux() {
                    status, output.c_str());
     ++failures;
   }
+  failures += testLinuxDisk();
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();
