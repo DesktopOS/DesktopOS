@@ -499,9 +499,22 @@ its whole tree. Allocation adds these up only once the volume is nearly full. Un
 then it uses a bound that counts such changes across the volume as they are made
 (`marks_`), which a commit counts afresh.
 
-Every block list loaded stays held until the volume is unmounted, but for those a
-[conversion](#converting) or a [receive](#replicas) loaded and lets go of again. A file
-written whole therefore keeps about 1% of its length in memory.
+Loading a file reads its tree, and its pointers too unless they fill more than 16 runs
+(`kHeldRuns`) and the file is not compressed. A run not held is read back before
+anything in it changes (`DesktopFormat::ensure`), and a read of a block in one asks the
+run's node. Once a commit has published a file holding more than 16 runs, the file lets
+go of every run with nothing changed, placed or set aside for writeback since
+(`DesktopFormat::letGo`). Such a file costs what changed in it since the last commit,
+and the level of its tree above the pointers: 40 bytes for each 128 blocks it stores,
+about 80 MB for a terabyte written whole. A conversion keeps the runs of the object it is
+going over from where it has reached. Directories, links, compressed files and files of
+up to 16 runs keep their lists until the volume is unmounted, but for those a
+[conversion](#converting) or a [receive](#replicas) loaded and lets go of again.
+
+Removing, shortening, punching or cloning a file reads back every run of what it frees
+or shares, and holds them until the next commit at most. Freeing a file written whole
+therefore holds about 1% of its length for a while: 10 GB for a terabyte. Giving the
+blocks back from each node as it is read would avoid that; it is not built.
 
 ### The intent log
 

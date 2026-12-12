@@ -294,9 +294,18 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
       co_return SystemCallError::kUnexpected;
     }
 
-    // In place of what the object had there, with nothing awaited between.
+    // In place of what the object had there, with nothing awaited between once each one's run is
+    // held. No commit lets go of one meanwhile, since this holds committing_.
+    auto held = true;
+    for (const auto &block : arrived) {
+      object = current();
+      held = object && co_await ensure(reader, *object, block.index, block.index + 1);
+      if (!held) {
+        break;
+      }
+    }
     object = current();
-    if (!object) {
+    if (!held || !object) {
       for (auto place : places) {
         untake(place);
       }
@@ -342,6 +351,7 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
       }
       object.blocks.clear();
       object.tree = {};
+      object.trimmed = kUntrimmed;
       object.listing.reset();
       object.loaded = false;
       return true;
@@ -356,12 +366,16 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
     if (at / (desktopfs::kBlockSize / desktopfs::kObjectHeaderSize) >= superblock_.blockCount) {
       co_return SystemCallError::kBadFormat;
     }
+    // Held whole if it goes, or from where what arrives ends if it is only cut short.
     auto *object = co_await objectAt(reader, at);
-    if (object && !co_await load(reader, *object)) {
+    auto count = arriving.header.blocks();
+    auto keeping = (arriving.how == desktopfs::kStreamChanged) ? count : uint64_t{0};
+    if (object && (!co_await load(reader, *object) ||
+                   !co_await ensure(reader, *object, keeping,
+                                    std::max(object->blocks.size(), treeOf(*object).count)))) {
       co_return SystemCallError::kUnexpected;
     }
     object = co_await objectAt(reader, at);
-    auto count = arriving.header.blocks();
 
     if (arriving.how == desktopfs::kStreamNew) {
       // Whatever has the number goes, and the number is taken again, past the end of the table if
@@ -391,12 +405,14 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
                                 label_.c_str(), static_cast<unsigned long long>(at));
         co_return SystemCallError::kBadFormat;
       }
-      auto keeping = (arriving.how == desktopfs::kStreamChanged) ? count : uint64_t{0};
       object->blocks.each(keeping, UINT64_MAX,
                           [&](uint64_t index, const desktopfs::Pointer &pointer) {
                             give(pointer);
                             markChanged(*object, index);
                           });
+      if (keeping < object->blocks.size()) {
+        object->trimmed = std::min(object->trimmed, keeping);
+      }
       object->blocks.resize(keeping);
       object->blocks.resize(count);
       object->grafted |= arriving.how == desktopfs::kStreamContents;
@@ -474,6 +490,11 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
         status = (status != SystemCallError::kSuccess) ? status : SystemCallError::kBadFormat;
         break;
       }
+      if (!co_await ensure(reader, *object, holes.first, holes.first + holes.count) ||
+          !(object = current())) {
+        status = SystemCallError::kUnexpected;
+        break;
+      }
       std::vector<uint64_t> punched;
       object->blocks.each(holes.first, holes.first + holes.count,
                           [&](uint64_t index, const desktopfs::Pointer &pointer) {
@@ -495,7 +516,7 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
       }
       auto *object =
           (status == SystemCallError::kSuccess) ? co_await objectAt(reader, removed) : nullptr;
-      if (object && !co_await load(reader, *object)) {
+      if (object && (!co_await load(reader, *object) || !co_await ensureAll(reader, *object))) {
         status = SystemCallError::kUnexpected;
       }
       object = (status == SystemCallError::kSuccess) ? co_await objectAt(reader, removed) : nullptr;

@@ -11,6 +11,7 @@
 #include "desktopfs.h"
 #include "pointers.h"
 
+#include <algorithm>
 #include <filesystem/format.h>
 #include <functional>
 #include <map>
@@ -269,6 +270,9 @@ private:
     size_t dead = 0;
   };
 
+  // Object::trimmed of a file not shortened.
+  static constexpr uint64_t kUntrimmed = UINT64_MAX;
+
   // One object: its header, and where its data blocks are.
   //
   // The block list is loaded only when the object is about to change, since readers use the leaf
@@ -347,8 +351,20 @@ private:
     // changed until it finishes: if it fails, they are changed again.
     uint64_t lent = 0;
 
-    // Calls under way that use its block list after an await: place, wrote, truncate and fetch.
-    // A conversion lets go of a block list it loaded only while none is (unloadConverted()).
+    // While a commit that took its tree is under way, that tree (Publication::tree), from which
+    // ensure() reads the runs of `blocks` not held.
+    const Tree *lentTree = nullptr;
+
+    // The shortest the file has been, in blocks, since the tree in hand was published, below which
+    // a run of `blocks` not held is as that tree has it, and from which it is holes: kUntrimmed if
+    // it has not been shortened. And the same for the tree a commit under way took, which applies
+    // with this one until the commit finishes.
+    uint64_t trimmed = kUntrimmed;
+    uint64_t lentTrimmed = kUntrimmed;
+
+    // Calls under way that use its block list after an await, such as place, wrote, truncate and
+    // remove: none of its runs is let go of meanwhile (letGo()), and a conversion lets go of a
+    // block list it loaded only while none is (unloadConverted()).
     uint32_t busy = 0;
   };
 
@@ -399,9 +415,10 @@ private:
   // replaces while the read waits; the block read is checked against the pointer that named it.
   base::Async<bool> readBlock(Reader &reader, desktopfs::Pointer pointer, uint8_t *into);
 
-  // Reads every node of a tree over `count` data blocks, and the data pointers below them.
+  // Reads every node of a tree over `count` data blocks, and the data pointers below them, unless
+  // it has more than `runs` nodes above them, when `data` holds no run (see load()).
   base::Async<bool> readTree(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t count,
-                             Tree &tree, desktopfs::Pointers &data);
+                             Tree &tree, desktopfs::Pointers &data, size_t runs = SIZE_MAX);
 
   // The contents of data blocks, in order, with holes read as zeroes.
   base::Async<bool> readData(Reader &reader, const desktopfs::Pointers &data,
@@ -456,8 +473,50 @@ private:
   // The object with a given number, loaded on first request. Null if the volume does not have it.
   base::Async<Object *> objectAt(Reader &reader, Inode number);
 
-  // Loads an object's block list, which changing it requires.
+  // Loads an object's block list, which changing it requires. A file whose tree has more than
+  // kHeldRuns nodes above its data has its tree read and none of its runs, which ensure() reads as
+  // they are needed. See services/storage.md#block-lists-in-memory.
   base::Async<bool> load(Reader &reader, Object &object);
+
+  // How many runs of a file's block list a commit leaves held (letGo()), and the most load() reads.
+  static constexpr size_t kHeldRuns = 16;
+
+  // Whether a run of a loaded object's block list is not held but its tree has it, which ensure()
+  // reads; `node` gets the node that holds it. The runs a file has not been shortened past since
+  // its tree was published, and that are not holes there.
+  static bool unheld(const Object &object, uint64_t run, desktopfs::Pointer *node = nullptr);
+
+  // The tree a loaded object's runs not held are read from: the one a commit under way took, or its
+  // own.
+  static const Tree &treeOf(const Object &object) {
+    return object.lentTree ? *object.lentTree : object.tree;
+  }
+
+  // Holds the runs of a loaded object's block list that cover the blocks [first, end), reading
+  // those not held from its tree. They stay held across a later await while the object is Busy, or
+  // once an index of each is changed. False if a read failed or the object went.
+  base::Async<bool> ensure(Reader &reader, Object &object, uint64_t first, uint64_t end);
+  base::Async<bool> ensureAll(Reader &reader, Object &object) {
+    return ensure(reader, object, 0, std::max(object.blocks.size(), treeOf(object).count));
+  }
+
+  // The first block from `from` to `end` in a run not held (unheld()), or `end`.
+  static uint64_t heldUntil(const Object &object, uint64_t from, uint64_t end);
+
+  // Files that may hold more than kHeldRuns runs, by number, with their identity, which letGo()
+  // goes over after each commit.
+  std::map<Inode, uint64_t> crowded_;
+  void crowd(const Object &object) {
+    if (object.blocks.held() > kHeldRuns) {
+      crowded_.insert_or_assign(object.number, object.identity);
+    }
+  }
+
+  // Lets go of the runs of crowded_ files that what was just published holds as they are, those
+  // with no index changed, placed or set aside, unless something uses the file (Busy) or a commit
+  // never publishes it: an orphan, one not named yet, or one compressed. The file a conversion is
+  // going over keeps its runs from where the conversion has reached.
+  void letGo();
 
   // A directory's decoded records, from this session's copy, so an uncommitted change reads as it
   // will be committed.
@@ -629,11 +688,9 @@ private:
   // as they are made (markChanged()), and afresh after each commit.
   uint64_t marks_ = 0;
 
-  // Marks an index of an object's blocks changed, for the next commit to publish.
-  void markChanged(Object &object, uint64_t index) {
-    object.changed.insert(index);
-    ++marks_;
-  }
+  // Marks an index of an object's blocks changed, for the next commit to publish, which reads every
+  // pointer of its run: that run must be held (ensure()).
+  void markChanged(Object &object, uint64_t index);
 
   // The part of commitNeeds that does not depend on which objects changed.
   uint64_t commitBase(bool freeing) const;
@@ -1243,8 +1300,9 @@ private:
   void unloadConverted();
 
   // Adds to an object's changed indices the first data block under each of its nodes that is under
-  // another key than key_, so the next commit rewrites the node.
-  void markStaleNodes(Object &object);
+  // another key than key_, so the next commit rewrites the node. False if a run of those blocks
+  // could not be read back.
+  base::Async<bool> markStaleNodes(Reader &reader, Object &object);
 
   // A structure's data blocks under another key than key_, by index, and the first under each node
   // that is: what the commit finishing a conversion rewrites.

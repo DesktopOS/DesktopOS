@@ -142,10 +142,19 @@ base::Async<bool> DesktopFormat::repair(Reader &reader, bool holes, ScrubReport 
         continue;
       }
       auto *object = co_await objectAt(reader, loss.object);
-      if (!object || !co_await load(reader, *object)) {
+      if (!object) {
         continue;
       }
+      Busy busy(*this, *object);
+      auto held = co_await load(reader, *object);
+      for (const auto &[first, end] : loss.ranges) {
+        object = held ? co_await objectAt(reader, loss.object) : nullptr;
+        held = object && co_await ensure(reader, *object, first, end);
+      }
       object = co_await objectAt(reader, loss.object);
+      if (!held || !object) {
+        continue;
+      }
       for (const auto &[first, end] : loss.ranges) {
         std::vector<uint64_t> lost;
         object->blocks.each(first, end, [&](uint64_t index, const desktopfs::Pointer &pointer) {

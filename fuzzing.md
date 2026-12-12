@@ -125,13 +125,15 @@ pass the four checks. `--keep DIRECTORY` also writes each grown volume there, fo
 
 `--sparse` checks files far longer than the volume, as a virtual machine's disk image is
 ([block lists in memory](services/storage.md#block-lists-in-memory)). Each workload makes two files
-a terabyte long on a fresh volume and takes four phases, each ended by a commit: writing blocks far
-apart, side by side, first and last; punching one and a range over holes and data, then shortening
-the file part way into a block it holds and lengthening it again before the commit, then writing
-past where it was cut; cloning it into the other; and punching the whole of one and shortening the
-other to nothing. After each phase, and at every stop of it, taken as above, both files must read
-as the phase left them or as the one before did: their lengths, every block written, the blocks
-either side and a few far from any. At the end, repair over a copy must find nothing to do.
+a terabyte long on a fresh volume and takes six phases, each ended by a commit: writing blocks far
+apart, side by side, first and last, in more places than a file holds the pointers of after a
+commit; punching one and a range over holes and data, then shortening the file part way into a
+block it holds and lengthening it again before the commit, then writing past where it was cut;
+cloning it into the other; [converting](services/storage.md#converting) the volume to a key, and
+back to the clear; and punching the whole of one and shortening the other to nothing. After each
+phase, and at every stop of it, taken as above and mounted with the key, both files must read as
+the phase left them or as the one before did: their lengths, every block written, the blocks either
+side and a few far from any. At the end, repair over a copy must find nothing to do.
 
 `meson test -C build/aarch64 'desktopfs sparse files'` runs 16 such workloads.
 

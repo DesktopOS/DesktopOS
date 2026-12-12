@@ -155,9 +155,20 @@ struct Mounted {
   Reader reader;
   DesktopFormat format;
 
+  // The key of generation 1, which a volume encrypted under it is unlocked with.
+  const uint8_t *key = nullptr;
+
   bool mount() {
-    return finish(executor, reader.describe()) && finish(executor, format.probe(reader)) &&
-           !format.locked() && finish(executor, format.verify(reader));
+    if (!finish(executor, reader.describe()) || !finish(executor, format.probe(reader))) {
+      return false;
+    }
+    if (format.locked() &&
+        (!key ||
+         !finish(executor,
+                 format.unlock(reader, 1, key, desktop::filesystem::desktopfs::kCipherKeySize)))) {
+      return false;
+    }
+    return finish(executor, format.verify(reader));
   }
 
   bool read(Inode file, uint64_t size, Bytes &into) { return readAt(file, 0, size, into); }
@@ -1943,10 +1954,12 @@ struct SparseFile {
 using SparseState = std::map<std::string, SparseFile>;
 
 // Files far longer than the volume, as a virtual machine's disk image is: written in places far
-// apart, punched, shortened past what was written and lengthened again, cloned, and let go of, in
-// phases each ended by a commit. Every stop of a phase must read as the phase before it or as the
-// one it ends. Read only at the blocks written, their neighbors and a few holes, since reading the
-// files whole would take two terabytes.
+// apart, punched, shortened past what was written and lengthened again, cloned, converted to a key
+// and back to the clear, and let go of, in phases each ended by a commit. Every stop of a phase
+// must read as the phase before it or as the one it ends. Read only at the blocks written, their
+// neighbors and a few holes, since reading the files whole would take two terabytes. Written in
+// more places than a loaded file holds the pointers of, so the commits let go of them, and what
+// comes after reads them back.
 bool runSparse(const Options &options, uint64_t seed) {
   constexpr uint64_t kLength = uint64_t{1} << 40;
   constexpr uint64_t kBlocks = kLength / kBlock;
@@ -2064,6 +2077,7 @@ bool runSparse(const Options &options, uint64_t seed) {
     for (size_t index = 0; index < all.size(); ++index) {
       MemoryDevice copy(kBlock, stopped(image, events, all[index]));
       Mounted again(copy);
+      again.key = mounted.key;
       std::string first;
       std::string second;
       if (!again.mount()) {
@@ -2103,7 +2117,7 @@ bool runSparse(const Options &options, uint64_t seed) {
   };
   if (!phase("writing", [&] {
         std::vector<uint64_t> at{0, 1, kBlocks - 1, 128, 128 * 128, 128 * 128 + 1};
-        for (int far = 0; far < 10; ++far) {
+        for (int far = 0; far < 40; ++far) {
           auto index = std::uniform_int_distribution<uint64_t>(0, kBlocks - 2)(random);
           at.push_back(index);
           at.push_back(index + 1);
@@ -2155,6 +2169,28 @@ bool runSparse(const Options &options, uint64_t seed) {
         return true;
       })) {
     return false;
+  }
+
+  // Every block of both rewritten under a key, and then in the clear again, which the stops between
+  // read with that key.
+  uint8_t key[desktop::filesystem::desktopfs::kCipherKeySize];
+  for (auto &byte : key) {
+    byte = static_cast<uint8_t>(random());
+  }
+  mounted.key = key;
+  for (uint16_t generation : {1, 0}) {
+    if (!phase(generation ? "converting to a key" : "converting to the clear", [&] {
+          if (!finish(executor, format.convert(reader, generation, generation ? key : nullptr,
+                                               generation ? sizeof(key) : 0)) ||
+              !finish(executor, format.convertPass(reader))) {
+            return false;
+          }
+          Encryption encryption;
+          return format.encryption(encryption) && !encryption.converting &&
+                 (encryption.key == generation);
+        })) {
+      return false;
+    }
   }
 
   // Every block of one given up by a punch of the whole length, and the other shortened to nothing,

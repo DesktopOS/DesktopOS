@@ -233,14 +233,32 @@ base::Async<bool> DesktopFormat::convertPiece(Reader &reader, bool &ok) {
     }
 
     // Its data blocks under another generation, from where the last piece stopped, as many as this
-    // one has left.
+    // one has left. A run let go of is read back as the scan reaches it.
     std::vector<uint64_t> indices;
-    const auto &blocks = object->blocks;
-    auto index = blocks.next(convertIndex_);
-    for (; (index < blocks.size()) && (indices.size() < budget); index = blocks.next(index + 1)) {
-      if (blocks[index].key != key_) {
-        indices.push_back(index);
+    auto index = convertIndex_;
+    while ((index < object->blocks.size()) && (indices.size() < budget)) {
+      auto until = heldUntil(*object, index, object->blocks.size());
+      if (until == index) {
+        auto identity = object->identity;
+        if (co_await ensure(reader, *object, index, index + 1)) {
+          object = co_await objectAt(reader, number);
+        }
+        if (!object || (object->identity != identity)) {
+          convertStopped_ = "object " + std::to_string(number) + " could not be read";
+          ok = false;
+          co_return false;
+        }
+        continue;
       }
+
+      const auto &blocks = object->blocks;
+      for (index = blocks.next(index); (index < until) && (indices.size() < budget);
+           index = blocks.next(index + 1)) {
+        if (blocks[index].key != key_) {
+          indices.push_back(index);
+        }
+      }
+      index = std::min(index, until);
     }
     if (!indices.empty()) {
       if (!co_await convertBlocks(reader, *object, indices)) {
@@ -253,7 +271,11 @@ base::Async<bool> DesktopFormat::convertPiece(Reader &reader, bool &ok) {
 
     // Then the nodes above them, which the next commit writes.
     if (index >= object->blocks.size()) {
-      markStaleNodes(*object);
+      if (!co_await markStaleNodes(reader, *object)) {
+        convertStopped_ = "object " + std::to_string(number) + " could not be read";
+        ok = false;
+        co_return false;
+      }
       ++convertObject_;
       convertIndex_ = 0;
       budget -= std::min<uint64_t>(budget, 1);
@@ -413,21 +435,40 @@ base::Async<bool> DesktopFormat::convertBlocks(Reader &reader, Object &object,
   co_return true;
 }
 
-void DesktopFormat::markStaleNodes(Object &object) {
+base::Async<bool> DesktopFormat::markStaleNodes(Reader &reader, Object &object) {
+  // A node is rewritten by marking the first block below it, whose run is read back if it was let
+  // go of.
+  auto number = object.number;
+  auto identity = object.identity;
   auto count = object.header.blocks();
-  auto any = false;
+  std::vector<uint64_t> firsts;
   for (size_t level = 0; level < object.tree.levels.size(); ++level) {
     object.tree.levels[level].each([&](uint64_t at, const desktopfs::Pointer &node) {
       auto first = at << (desktopfs::kFanoutShift * (level + 1));
       if ((node.key != key_) && (first < count)) {
-        markChanged(object, first);
-        any = true;
+        firsts.push_back(first);
       }
     });
   }
-  if (any) {
-    changed(object);
+  if (firsts.empty()) {
+    co_return true;
   }
+
+  auto *held = &object;
+  for (auto first : firsts) {
+    if (!co_await ensure(reader, *held, first, first + 1)) {
+      co_return false;
+    }
+    held = co_await objectAt(reader, number);
+    if (!held || (held->identity != identity)) {
+      co_return false;
+    }
+  }
+  for (auto first : firsts) {
+    markChanged(*held, first);
+  }
+  changed(*held);
+  co_return true;
 }
 
 void DesktopFormat::unloadConverted() {
@@ -449,6 +490,7 @@ void DesktopFormat::unloadConverted() {
 
     object.blocks.clear();
     object.tree = {};
+    object.trimmed = kUntrimmed;
     object.loaded = false;
     return true;
   });
