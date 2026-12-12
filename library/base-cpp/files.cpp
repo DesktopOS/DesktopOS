@@ -71,6 +71,11 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
+// The longest file written or sized here, as ext4 bounds one with 4 KiB blocks: 16 TiB. A
+// description maps its whole file, so the bound keeps that mapping well within a process's
+// addresses.
+constexpr uint64_t kLongestFile = uint64_t{1} << 44;
+
 // Initial stdin, stdout and stderr slots. They are ordinary descriptors and may
 // be closed or replaced by dup2(). See services/output.md.
 constexpr int kStandardStreams = 3;
@@ -2406,7 +2411,7 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   // chooses where it goes.
   auto from = append ? file.size : offset;
   auto end = from + count;
-  if ((end < from) || (end > 0xffffffffull)) {
+  if ((end < from) || (end > kLongestFile)) {
     return EFBIG;
   }
 
@@ -3588,6 +3593,9 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
     if (!entry || !entry->file) {
       return EBADF;
     }
+    if (length > kLongestFile) {
+      return EFBIG;
+    }
 
     return setLength(*entry->file, length);
   }
@@ -3624,7 +3632,7 @@ int Files::allocate(int descriptor, uint64_t offset, uint64_t length) {
 
   // The same bound a write has.
   auto end = offset + length;
-  if ((end < offset) || (end > 0xffffffffull)) {
+  if ((end < offset) || (end > kLongestFile)) {
     return EFBIG;
   }
 

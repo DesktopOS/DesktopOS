@@ -1600,6 +1600,10 @@ Hard links and atime are unsupported. Removing a directory something has open is
 deferred as a file's removal is: its cached copy goes stale, and a watch on it fails
 with `kNotFound`.
 
+The C library writes, sizes and allocates files up to 16 TiB, as ext4 does with 4 KiB blocks,
+and refuses a longer one with `EFBIG`. A description maps its whole file, which the bound keeps
+well within a process's addresses.
+
 Block I/O copies through driver DMA memory: the driver copies between it and a
 buffer it lent the volume's reader, a fill then moves that buffer's pages into the
 file, and writeback collects a file's pages into one (see
