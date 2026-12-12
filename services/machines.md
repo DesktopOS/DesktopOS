@@ -6,8 +6,8 @@ which the full-access programs a person runs declare ([manifest.h](loader/manife
 one guest and gives it every command, and a [monitor](#the-monitor) program runs that guest on the
 kernel's [guests](../kernel/guests.md).
 
-The monitor runs on x86_64 only, with AMD's SVM. Elsewhere, and when the kernel turned guests off
-for the machine, `Machines.run` is `kNoCall`.
+The guest is of the computer's own architecture: on x86_64 with AMD's SVM, and on aarch64 at EL2.
+Where the kernel runs no guests, `Machines.run` is `kNoCall`.
 
 ## Running a command
 
@@ -62,23 +62,34 @@ guest, restricted to the log and the channel it is started with, as a
 machine stops. One thread runs each of the guest's processors; another
 ([sockets.cpp](machines/monitor/sockets.cpp)) moves bytes between the sessions and the guest.
 
-The guest is a PC with nothing of a PC's but its processors
-([machine.cpp](machines/monitor/machine.cpp)):
+The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
+virtio devices ([machine.cpp](machines/monitor/machine.cpp) for what is common, and
+[x86_64.cpp](machines/monitor/x86_64.cpp) and [aarch64.cpp](machines/monitor/aarch64.cpp) for each
+architecture's part):
 
-- **Memory** below 3 GiB, less the display's range below 1 MiB, and from 4 GiB for the rest. The
-  monitor maps the same pages into itself to read and write what Linux shares with its devices
-  ([memory.cpp](machines/monitor/memory.cpp)).
+- **Memory** below 3 GiB, and from 4 GiB for the rest. The monitor maps the same pages into itself
+  to read and write what Linux shares with its devices ([memory.cpp](machines/monitor/memory.cpp)).
 - **The system image** at the first gigabyte boundary above the memory and 4 GiB, mapped to read
   and run but not write.
+- **Devices:** four virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
+  [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
+  ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, and
+  entropy.
+
+The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
+ends, and logs a restart as an error.
+
+### x86_64
+
+The guest is a PC with nothing of a PC's but its processors:
+
+- **Memory** leaves out the display's range below 1 MiB.
 - **Interrupts:** the kernel's x2APIC on each processor, and an I/O APIC with 24 pins, edge only
   ([ioapic.cpp](machines/monitor/ioapic.cpp)). A multiprocessor table at `0xf0000` names the
   processors, the I/O APIC and its pins. There is no ACPI, PIC, PIT or PCI.
-- **Devices:** four virtio-mmio devices from `0xd0000000`, on pins from 5, which the kernel's command
-  line names ([virtio.cpp](machines/monitor/virtio.cpp), [devices.cpp](machines/monitor/devices.cpp)):
-  a console, whose output goes to the log, vsock ([sockets.cpp](machines/monitor/sockets.cpp)),
-  the system image as persistent memory, and entropy. A device's registers are reached through
-  instructions the monitor decodes ([decode.cpp](machines/monitor/decode.cpp)): moves to and from
-  memory, and moves with zero extension.
+- **Devices** are on pins from 5, and the kernel's command line names them. Their registers are
+  reached through instructions the monitor decodes ([decode.cpp](machines/monitor/decode.cpp)):
+  moves to and from memory, and moves with zero extension.
 - **Processor identity:** the host's features less those the kernel does not switch for a guest,
   KVM's signature with no features of its own, which keeps Linux in x2APIC mode, and the time
   stamp counter's rate. Memory type ranges are on, all write-back.
@@ -89,17 +100,40 @@ The guest is a PC with nothing of a PC's but its processors
 
 Linux starts in 64-bit mode at its kernel's entry, with an identity map of the first 4 GiB, its
 boot parameters and a memory map, as a boot loader leaves it. The first processor's start-up
-interrupts to the others start their threads in real mode.
+interrupts to the others start their threads in real mode. The guest stops when every processor
+halts with its interrupts off, as Linux's `poweroff` leaves them, or when one resets, as a panic
+does through `reboot=t`.
 
-The guest stops when every processor halts with its interrupts off, as Linux's `poweroff` leaves
-them, or when one resets, as a panic does: the monitor ends, and logs a reset as an error.
+### aarch64
+
+- **A devicetree** ([fdt.cpp](machines/monitor/fdt.cpp)) describes the guest to Linux: its memory,
+  processors, interrupt controller, timer and devices, PSCI, and the kernel's command line, with
+  random bytes to seed Linux's.
+- **Interrupts:** a GICv3. The kernel has each processor's CPU interface and redistributor, from
+  `0xf0100000`, and the monitor the distributor, at `0xf0000000`, with 64 shared interrupts, edges
+  only ([distributor.cpp](machines/monitor/distributor.cpp)). The devices are on shared interrupts
+  from 32.
+- **Time:** the generic timer's virtual timer, which the kernel gives the guest.
+- **Device registers** are reached through loads and stores the processor describes. One it does
+  not, such as a load of a pair, stops the guest with an error.
+- **System registers** the kernel leaves to the monitor: those the processor's maker defines, and
+  the physical timer's, are undefined, as on a processor without them. The rest, such as the debug,
+  performance monitor and error record registers, read as zero and ignore writes.
+- **PSCI 1.0**, called with `hvc`: `CPU_ON` starts a processor's thread where Linux asks, and
+  `CPU_OFF` ends it. `SYSTEM_OFF` and `SYSTEM_RESET` stop the guest. Other calls, including the SMC
+  Calling Convention's version, are not supported, so Linux takes it as version 1.0.
+
+Linux starts at its image, loaded 2 MiB into memory, with the devicetree after it and its address in
+`x0`, at EL1 with its translation off, as the arm64 boot protocol asks.
 
 ### Debugging
 
-With `--command-line log=info,Monitor=debug` (`tools/run.py`), the monitor gives Linux
-`earlyprintk` on the first serial port and leaves out `quiet`, so the whole of Linux's log reaches
-the console, from its first line. It also logs each model-specific register Linux reaches for that
-the monitor does not keep.
+With `--command-line log=info,Monitor=debug` (`tools/run.py`), the monitor leaves out `quiet` and
+gives Linux a serial port for its first messages, so the whole of Linux's log reaches the console,
+from its first line: `earlyprintk` on the first serial port on x86_64, and `earlycon` on a 16550's
+transmit register at `0xe0000000` on aarch64. It also logs each model-specific register Linux
+reaches for that the monitor does not keep, and on aarch64 each undefined system register and
+unsupported call.
 
 ## The guest
 
@@ -118,23 +152,29 @@ takes the time from it, and runs the commands sessions ask for. Its protocol is
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
 missing command and the terminal's size. It skips itself when the Linux component is not installed,
-and under QEMU with more than one processor, as `guests` does
-([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test media first:
+when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
+`guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test
+media first:
 
 ```bash
+(cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
+tools/run.py test aarch64 --headless --tests linux
+
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch x86_64)
 tools/run.py test x86_64 --headless --tests linux --command-line smp=1
 ```
 
 A rebuilt data volume, as after a change to the test media, does not have it, so install it again
-after building. Under QEMU's emulation Linux starts in about 4 seconds (that command, on an M4 Mac
-mini, 2026-12-11). A production build took 565 ms, once (`linux` in a Terminal,
-`tools/drive.py run x86_64 --command-line smp=1`, the same computer and date).
+after building. On an M4 Mac mini with QEMU 11.1.4 (2026-12-11), the monitor's `Linux started in`
+line said 700 ms on aarch64, under HVF with four processors, and 833 ms on x86_64 under QEMU's
+emulation. In a Terminal on a production build, once each (`tools/drive.py run`, the same computer
+and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line smp=1`.
 
 ## Limitations
 
 - **No network**, and no host folders: a command starts in root's home whatever folder `linux` was
   run from.
 - **One guest**, shared by every command, with root's identity.
+- **No stolen time:** Linux counts time the host takes from one of its processors as its own.
 - **Nothing installs the component** but `ports.py install`.
 - **Untried on a real computer.**

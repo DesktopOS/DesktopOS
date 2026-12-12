@@ -7,17 +7,22 @@
  *   Desktop Machines Service
  **********************************************************/
 #pragma once
-#include "decode.h"
-#include "ioapic.h"
 #include "memory.h"
 #include "sockets.h"
 #include <atomic>
 #include <base/system/guest.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+#if defined(__x86_64__)
+#include "decode.h"
+#include "ioapic.h"
+#elif defined(__aarch64__)
+#include "distributor.h"
+#endif
 
 namespace desktop::machines::monitor {
 
@@ -33,10 +38,12 @@ struct Configuration {
   uint64_t bytes = 0;
 };
 
-// A Linux guest on x86-64: its memory, its devices, and a thread for each of its processors. Linux
-// is entered at its 64-bit entry point with boot parameters, as a boot loader would leave it, and
-// finds its processors and interrupt routes in a multiprocessor table and its devices on its
-// command line. See services/machines.md#the-guest.
+// A Linux guest: its memory, its devices, and a thread for each of its processors. Linux is entered
+// as a boot loader would leave it. On x86_64 that is its 64-bit entry point with boot parameters,
+// and it finds its processors and interrupt routes in a multiprocessor table and its devices on its
+// command line; on aarch64 it is the start of its image with a devicetree, which describes it all.
+// machine.cpp has what is common, and x86_64.cpp and aarch64.cpp each architecture's part. See
+// services/machines.md#the-guest.
 class Machine {
 public:
   explicit Machine(const Configuration &configuration);
@@ -52,26 +59,52 @@ public:
 private:
   struct Processor;
 
+  // The interrupt controller the devices raise their interrupts through, and the function that
+  // raises the `index`th device's.
+  void makeInterruptController();
+  std::function<void()> line(unsigned index);
+
   // Copies the kernel's image into memory, and keeps its entry point.
   bool load();
   // Writes what a boot loader leaves for Linux.
   bool build();
   std::string commandLine() const;
+  // Starts the first processor's thread.
+  void startFirst();
 
+  void device(Processor &processor);
+  // A device's register, which the devices and the interrupt controller have; under lock_.
+  uint64_t read(uint64_t address, unsigned size);
+  void write(uint64_t address, unsigned size, uint64_t value);
+  // One that is not a virtio device's: the interrupt controller's, or nothing.
+  uint64_t readOther(uint64_t address, unsigned size);
+  void writeOther(uint64_t address, unsigned size, uint64_t value);
+  // A processor stopped for good; the guest stops with the last.
+  void stopped();
+  // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
+  void serial(uint8_t byte);
+
+#if defined(__x86_64__)
   // The thread of a processor: the first enters Linux, and the others start in real mode at the
   // page `vector` names, as a start-up interrupt starts one.
   void run(uint32_t number, uint8_t vector);
   void identify(Processor &processor);
   void modelRegister(Processor &processor);
   void port(Processor &processor);
-  void device(Processor &processor);
   void command(Processor &processor);
   size_t fetch(Processor &processor, uint8_t *code);
   bool translate(const VcpuSystemState &system, uint64_t linear, uint64_t &physical) const;
-  uint64_t read(uint64_t address, unsigned size);
-  void write(uint64_t address, unsigned size, uint64_t value);
-  void serial(uint8_t byte);
   void deliver(uint32_t processor, uint8_t vector);
+#elif defined(__aarch64__)
+  // The thread of a processor, which starts at `entry` with `argument` in x0, as PSCI's CPU_ON
+  // starts one.
+  void run(uint32_t number, uint64_t entry, uint64_t argument);
+  // PSCI and the rest of the SMC Calling Convention, by hvc. False for PSCI's CPU_OFF, which ends
+  // the processor.
+  bool call(Processor &processor);
+  void systemRegister(Processor &processor);
+  void deliver(uint32_t processor, uint32_t id, uint8_t priority);
+#endif
 
   Configuration configuration_;
   Memory memory_;
@@ -79,21 +112,33 @@ private:
   uint64_t entry_ = 0;
   bool early_ = false;
 
-  // Held for the devices, the I/O APIC and the registers kept below.
+  // Held for the devices, the interrupt controller, the serial line and the registers kept below.
   std::mutex lock_;
-  std::unique_ptr<IoApic> ioApic_;
+  std::string serialLine_;
   std::vector<std::unique_ptr<virtio::Device>> devices_;
   virtio::Sockets *sockets_ = nullptr;
-  std::map<uint32_t, uint64_t> registers_;
-  std::string serialLine_;
 
   // Each processor's handle, once its thread has made it.
   std::atomic<uint64_t> processors_[kGuestMostVcpus] = {};
   std::atomic<bool> started_[kGuestMostVcpus] = {};
   std::atomic<uint32_t> running_ = 0;
 
+#if defined(__x86_64__)
+  std::unique_ptr<IoApic> ioApic_;
+  std::map<uint32_t, uint64_t> registers_;
+
   // The host's time stamp counter when the first processor's counter was zero, which the others'
   // are set from.
   uint64_t zeroTime_ = 0;
+#elif defined(__aarch64__)
+  std::unique_ptr<Distributor> distributor_;
+
+  // The end of the kernel's image in memory, and where the devicetree is after it.
+  uint64_t end_ = 0;
+  uint64_t deviceTree_ = 0;
+
+  // The host's virtual count when the first processor's was zero, which the others' are set from.
+  uint64_t zeroCount_ = 0;
+#endif
 };
 } // namespace desktop::machines::monitor

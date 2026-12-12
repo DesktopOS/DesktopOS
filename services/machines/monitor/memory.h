@@ -19,16 +19,25 @@ namespace desktop::machines::monitor {
 inline constexpr uint64_t kLowEnd = 0xc0000000;
 inline constexpr uint64_t kHighStart = uint64_t{1} << 32;
 
+// The virtio devices, a page each.
+inline constexpr uint64_t kDevicesStart = 0xd0000000;
+inline constexpr uint64_t kDeviceSize = 0x1000;
+
+#if defined(__x86_64__)
 // Left out of the memory, where a PC has its display's memory, so that Linux finds no display
 // there.
 inline constexpr uint64_t kDisplayStart = 0xa0000;
 inline constexpr uint64_t kDisplayEnd = 0xc0000;
 
-// The virtio devices, a page each, and the I/O APIC.
-inline constexpr uint64_t kDevicesStart = 0xd0000000;
-inline constexpr uint64_t kDeviceSize = 0x1000;
 inline constexpr uint64_t kIoApicStart = 0xfec00000;
 inline constexpr uint64_t kIoApicSize = 0x1000;
+#elif defined(__aarch64__)
+// The GIC's distributor, and its redistributors: a pair of 64 KiB frames for each processor.
+inline constexpr uint64_t kDistributorStart = 0xf0000000;
+inline constexpr uint64_t kDistributorSize = 0x10000;
+inline constexpr uint64_t kRedistributorsStart = 0xf0100000;
+inline constexpr uint64_t kRedistributorSize = 0x20000;
+#endif
 
 // The guest's memory: one pageset, mapped into the guest at its physical addresses and into this
 // process whole, so that the monitor reads and writes it where the guest does.

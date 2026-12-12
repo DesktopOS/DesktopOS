@@ -48,10 +48,16 @@ SystemCallError Memory::create(VmarHandle guest, uint64_t bytes) {
   base_ = reinterpret_cast<uint8_t *>(start);
 
   auto low = std::min(bytes, kLowEnd);
+#if defined(__x86_64__)
   if ((error = map(0, 0, kDisplayStart)) != SystemCallError::kSuccess ||
       (error = map(kDisplayEnd, kDisplayEnd, low - kDisplayEnd)) != SystemCallError::kSuccess) {
     return error;
   }
+#else
+  if ((error = map(0, 0, low)) != SystemCallError::kSuccess) {
+    return error;
+  }
+#endif
   if (bytes > kLowEnd) {
     return map(kHighStart, kLowEnd, bytes - kLowEnd);
   }
@@ -97,9 +103,14 @@ uint8_t *Memory::at(uint64_t address, uint64_t size) const {
   }
   auto low = std::min(bytes_, kLowEnd);
   if (address < low) {
-    if ((size > low - address) || ((address < kDisplayEnd) && (address + size > kDisplayStart))) {
+    if (size > low - address) {
       return nullptr;
     }
+#if defined(__x86_64__)
+    if ((address < kDisplayEnd) && (address + size > kDisplayStart)) {
+      return nullptr;
+    }
+#endif
     return base_ + address;
   }
   if ((address >= kHighStart) && (address - kHighStart < bytes_ - low) &&

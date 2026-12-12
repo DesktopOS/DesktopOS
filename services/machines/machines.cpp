@@ -41,13 +41,6 @@ namespace {
 constexpr uint64_t kLeastMemory = uint64_t{512} << 20;
 constexpr uint64_t kMostMemory = uint64_t{4} << 30;
 
-// Whether there is a monitor for this architecture's guests.
-#if defined(__x86_64__)
-constexpr bool kGuests = true;
-#else
-constexpr bool kGuests = false;
-#endif
-
 class Machines;
 
 // A monitor, from its start until it ends, and the sessions given to it.
@@ -252,11 +245,6 @@ base::rpc::Handled Monitor::stop(StopContext context) {
 }
 
 base::rpc::Handled Machines::run(RunContext context) {
-  if (!kGuests) {
-    context.results().setStatus(static_cast<int64_t>(SystemCallError::kNoCall));
-    context.reply();
-    co_return;
-  }
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     context.results().setStatus(static_cast<int64_t>(SystemCallError::kNotFound));
     context.reply();
