@@ -32,6 +32,8 @@ enum class VcpuStateKind : uint32_t {
   kVector = 2,
   // VcpuStolenTimeState.
   kStolenTime = 3,
+  // VcpuInterruptState.
+  kInterrupts = 4,
 };
 
 // Why vcpuRun returned. The registers are in the exit record whatever the reason. The instruction
@@ -196,6 +198,47 @@ struct VcpuSystemState {
   uint64_t timeStampCounterAux;
 };
 
+// What the kernel keeps of a processor's interrupts: its local APIC and the event it is in the
+// middle of delivering. A monitor moving a processor to another guest, or saving it, reads this and
+// writes it back last: after the system state, since the timer is kept against the time stamp
+// counter, and after the general state, a write of which ends a halt. Registers are as the guest
+// reads them through their model-specific registers.
+struct VcpuInterruptState {
+  // kVcpuHalted, and kVcpuInterruptShadow: the instruction after sti or a move to ss has not run,
+  // so interrupts are held back for it.
+  uint32_t flags;
+
+  uint32_t taskPriority;
+  uint32_t spurious;
+
+  // The error status register as the guest last latched it, and the errors noted since.
+  uint32_t errorStatus;
+  uint32_t errors;
+
+  // The local vector table: the timer, thermal, performance counter, LINT0, LINT1 and error
+  // entries.
+  uint32_t lvt[6];
+  uint32_t initialCount;
+  uint32_t divide;
+
+  // Interrupts raised and not yet taken, and those being serviced, 32 vectors to a word.
+  uint32_t request[8];
+  uint32_t service[8];
+  uint64_t command;
+
+  // When the timer next raises its interrupt, in the guest's time stamp counter, or ~0 for never;
+  // and the deadline register.
+  uint64_t timerExpiry;
+  uint64_t deadline;
+
+  // An interrupt or exception the processor has begun to deliver and delivers as it next runs, in
+  // the form of AMD's event injection field: the vector, the type in bits 8 to 10 (0 an external
+  // interrupt, 2 a non-maskable one, 3 an exception), bit 11 if the error code in bits 32 to 63
+  // is pushed, and bit 31 set. Zero for none.
+  uint64_t event;
+};
+inline constexpr uint32_t kVcpuInterruptShadow = 1u << 1;
+
 using VcpuVectorState = ThreadVectorState;
 #elif defined(__aarch64__)
 // pstate is as SPSR_EL1 holds it. Writes take its condition flags, DAIF, PAN, UAO, DIT, SSBS and
@@ -244,10 +287,47 @@ struct VcpuSystemState {
   // numbers, which the kernel answers for. Zero for none, which leaves the addresses to the
   // monitor. The same on every processor.
   uint64_t redistributors;
+
+  // The pointer authentication keys, low half first: APIAKey, APIBKey, APDAKey, APDBKey and
+  // APGAKey. Kept only on a processor with pointer authentication, and zero elsewhere.
+  uint64_t keys[10];
+};
+
+// What the kernel keeps of a processor's interrupts: the GIC's virtual CPU interface and the
+// redistributor's state. A monitor moving a processor to another guest, or saving it, reads this
+// and writes it back after the general state, a write of which ends a wait. The list registers and
+// active priorities are as the processor holds them, so they move only between processors with as
+// many list registers and priority bits.
+struct VcpuInterruptState {
+  // kVcpuHalted.
+  uint32_t flags;
+
+  // The redistributor: the private interrupts' enables, groups and configuration, a bit each, and
+  // whether the processor is asleep (GICR_WAKER.ProcessorSleep).
+  uint32_t enabled;
+  uint32_t groups;
+  uint32_t configuration;
+  uint32_t asleep;
+  uint8_t privatePriorities[32];
+
+  // ICH_VMCR_EL2, ICH_LR<n>_EL2 with those past the processor's last zero, and ICH_AP0R<n>_EL2 and
+  // ICH_AP1R<n>_EL2.
+  uint64_t machine;
+  uint64_t lists[16];
+  uint64_t activePriorities[2][4];
+
+  // Interrupts raised and not yet in a list register, a bit for each ID below 1020, 64 to a word,
+  // and the priority each shared one was raised with.
+  uint64_t pending[16];
+  uint8_t priorities[1024];
 };
 
 using VcpuVectorState = ThreadVectorState;
 #endif
+
+// VcpuInterruptState::flags. The processor waits for an interrupt: it ran hlt with its interrupts
+// on, or wfi, and has had none since.
+inline constexpr uint32_t kVcpuHalted = 1u << 0;
 
 // Where the kernel tells the guest how long the processor's thread has waited for a host processor
 // while it had the guest to run: its stolen time, in nanoseconds since this was written. Before
@@ -355,7 +435,7 @@ SystemCall SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector, uint3
 // raises an exception.
 SystemCall SystemCallError vcpuKick(VcpuHandle vcpu);
 
-// Reads or replaces a processor's registers, from any thread while it is not running: kBusy
+// Reads or replaces a processor's state, from any thread while it is not running: kBusy
 // otherwise. `size` must be the size of the kind's structure. A write with a value the processor
 // cannot hold is kInvalid and changes nothing.
 SystemCall SystemCallError vcpuReadState(VcpuHandle vcpu, VcpuStateKind kind, void *buffer,

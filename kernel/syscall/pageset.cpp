@@ -312,6 +312,44 @@ SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetPresence(PagesetHandle pageset, size_t offset, size_t size, uint64_t *bits) {
+  auto &space = currentProcess()->addressSpace();
+  auto slot = slotOf(pageset);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+  if (!size || (offset % kPageSize)) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRights rights;
+  auto target = currentProcess()->handles().lookup<Pageset>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, PagesetRights::kRead)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto pages = (size + kPageSize - 1) / kPageSize;
+  auto whole = target->getSize();
+  if ((offset > whole) || (pages > (whole - offset) / kPageSize)) {
+    return SystemCallError::kOutOfBounds;
+  }
+  if (!isWritable(space, bits, (pages + 63) / 64 * sizeof(uint64_t))) {
+    return SystemCallError::kFault;
+  }
+
+  // A run at a time, into a buffer here, so that the copy out takes no lock.
+  uint64_t run[Pageset::kPresenceRun / 64];
+  for (size_t done = 0; done < pages; done += Pageset::kPresenceRun) {
+    auto count = std::min(pages - done, Pageset::kPresenceRun);
+    target->presence(offset + done * kPageSize, count * kPageSize, run);
+    space.copyIn(bits + done / 64, run, (count + 63) / 64 * sizeof(uint64_t));
+  }
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetWrite(PagesetHandle pageset, size_t offset, const void *buffer,
                              size_t *size) {
   auto &space = currentProcess()->addressSpace();

@@ -172,6 +172,10 @@ private:
     }
   }
 
+  // VcpuInterruptState, which writeInterrupts checks first, changing nothing if it refuses it.
+  void readInterrupts(VcpuInterruptState &state);
+  bool writeInterrupts(const VcpuInterruptState &state);
+
   // The interrupt controller.
   void raise(uint32_t id, uint8_t priority);
   void sendSoftwareInterrupt(uint64_t value);
@@ -859,6 +863,9 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
     system.timerCompare = hyp_.timerCompare;
     system.counter = guestTime(counter());
     system.redistributors = redistributors_;
+    if (hypDescription().keys) {
+      memcpy(system.keys, from.keys, sizeof(system.keys));
+    }
     return SystemCallError::kSuccess;
   }
 
@@ -870,8 +877,90 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
 
   case VcpuStateKind::kStolenTime:
     return readStolenTime(state);
+
+  case VcpuStateKind::kInterrupts:
+    readInterrupts(*static_cast<VcpuInterruptState *>(state));
+    return SystemCallError::kSuccess;
   }
   return SystemCallError::kInvalid;
+}
+
+void Processor::readInterrupts(VcpuInterruptState &state) {
+  state = {};
+  state.flags = halted_ ? kVcpuHalted : 0;
+  state.enabled = enabled_;
+  state.groups = groups_;
+  state.configuration = configuration_;
+  state.asleep = asleep_;
+  memcpy(state.privatePriorities, privatePriorities_, sizeof(state.privatePriorities));
+
+  const auto &interface = hyp_.interface;
+  state.machine = interface.machine;
+  memcpy(state.lists, interface.lists, sizeof(state.lists));
+  memcpy(state.activePriorities, interface.activePriorities, sizeof(state.activePriorities));
+
+  Spinlock::Region lock(pendingLock_);
+  static_assert(sizeof(state.pending) >= sizeof(pending_));
+  memcpy(state.pending, pending_, sizeof(pending_));
+  memcpy(state.priorities, priorities_, sizeof(priorities_));
+}
+
+bool Processor::writeInterrupts(const VcpuInterruptState &state) {
+  // A list register's virtual interrupt ID, its state, group and priority, and the request for a
+  // maintenance interrupt as the guest ends a level. Nothing here sets the hardware bit, which
+  // would have the guest deactivate a physical interrupt.
+  constexpr uint64_t kListBits = (uint64_t{3} << kListStateShift) | kListGroup1 |
+                                 (uint64_t{0xff} << kListPriorityShift) | kListEnded | 0xffffffff;
+  // ICH_VMCR_EL2's fields: the group enables, VAckCtl, VFIQEn, VCBPR, VEOIM, both binary points
+  // and the priority mask.
+  constexpr uint64_t kMachineBits = 0x1f | (1 << 9) | (0x3f << 18) | (uint64_t{0xff} << 24);
+  const auto &description = hypDescription();
+  if ((state.flags & ~kVcpuHalted) || (state.machine & ~kMachineBits)) {
+    return false;
+  }
+  for (unsigned i = 0; i < std::size(state.lists); ++i) {
+    auto list = state.lists[i];
+    if ((list & ~kListBits) || ((i >= description.lists) && list) ||
+        (list && (static_cast<uint32_t>(list) >= kMostInterrupts))) {
+      return false;
+    }
+  }
+  for (const auto &group : state.activePriorities) {
+    for (unsigned i = description.priorityRegisters; i < std::size(group); ++i) {
+      if (group[i]) {
+        return false;
+      }
+    }
+  }
+  for (unsigned word = kMostInterrupts / 64; word < std::size(state.pending); ++word) {
+    auto beyond = (word == kMostInterrupts / 64) ? ~((uint64_t{1} << (kMostInterrupts % 64)) - 1)
+                                                 : ~uint64_t{0};
+    if (state.pending[word] & beyond) {
+      return false;
+    }
+  }
+
+  halted_ = state.flags & kVcpuHalted;
+  enabled_ = state.enabled;
+  groups_ = state.groups;
+  configuration_ = state.configuration;
+  asleep_ = state.asleep != 0;
+  memcpy(privatePriorities_, state.privatePriorities, sizeof(privatePriorities_));
+
+  auto &interface = hyp_.interface;
+  interface.machine = state.machine;
+  memcpy(interface.lists, state.lists, sizeof(interface.lists));
+  memcpy(interface.activePriorities, state.activePriorities, sizeof(interface.activePriorities));
+
+  Spinlock::Region lock(pendingLock_);
+  memcpy(pending_, state.pending, sizeof(pending_));
+  memcpy(priorities_, state.priorities, sizeof(priorities_));
+  auto any = false;
+  for (auto word : pending_) {
+    any |= word != 0;
+  }
+  anyPending_.store(any);
+  return true;
 }
 
 SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
@@ -925,6 +1014,9 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
     hyp_.timerCompare = system.timerCompare;
     hyp_.counterOffset = counter() - system.counter;
     redistributors_ = system.redistributors;
+    if (hypDescription().keys) {
+      memcpy(to.keys, system.keys, sizeof(to.keys));
+    }
     return SystemCallError::kSuccess;
   }
 
@@ -934,6 +1026,11 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
 
   case VcpuStateKind::kStolenTime:
     return writeStolenTime(state);
+
+  case VcpuStateKind::kInterrupts:
+    return writeInterrupts(*static_cast<const VcpuInterruptState *>(state))
+               ? SystemCallError::kSuccess
+               : SystemCallError::kInvalid;
   }
   return SystemCallError::kInvalid;
 }

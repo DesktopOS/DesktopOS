@@ -44,6 +44,8 @@ size_t stateSize(VcpuStateKind kind) {
     return sizeof(VcpuVectorState);
   case VcpuStateKind::kStolenTime:
     return sizeof(VcpuStolenTimeState);
+  case VcpuStateKind::kInterrupts:
+    return sizeof(VcpuInterruptState);
   }
   return 0;
 }
@@ -54,6 +56,7 @@ union StateBuffer {
   VcpuSystemState system;
   VcpuVectorState vector;
   VcpuStolenTimeState stolenTime;
+  VcpuInterruptState interrupts;
 };
 } // namespace
 

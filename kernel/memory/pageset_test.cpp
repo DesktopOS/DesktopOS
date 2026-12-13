@@ -8,6 +8,8 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <cstring>
+#include <iterator>
 #include <kernel/account.h>
 #include <kernel/device.h>
 #include <kernel/pageset.h>
@@ -383,6 +385,40 @@ void checkLarge() {
   }
 }
 
+// Checks that presence reports the pages holding anything, a frame or a compressed block, and none
+// that were claimed and never touched, or discarded.
+void checkPresence() {
+  constexpr size_t kPages = 200;
+  auto account = MemoryAccount::create();
+  auto pageset = Pageset::createAnonymous(kPages * kPageSize);
+  pageset->charge(*account);
+  pageset->allocate(0, kPages * kPageSize);
+  for (size_t page : {size_t{1}, size_t{63}, size_t{64}, size_t{130}, size_t{199}}) {
+    auto fault = pageset->fault(page * kPageSize, true);
+    if (fault.kind != PagesetFault::Kind::kReady) {
+      panic("A page of an anonymous pageset could not be had");
+    }
+    // Something other than zeroes, so that compression keeps it.
+    memset(physicalAddressToVirtual(fault.physical), static_cast<int>(page), 64);
+  }
+  pageset->discard(130 * kPageSize, kPageSize);
+  pageset->compressSome(1);
+
+  uint64_t bits[(kPages + 63) / 64];
+  pageset->presence(0, kPages * kPageSize, bits);
+  const uint64_t expected[] = {(uint64_t{1} << 1) | (uint64_t{1} << 63), 1, 0, uint64_t{1} << 7};
+  static_assert(std::size(expected) == std::size(bits));
+  if (memcmp(bits, expected, sizeof(bits)) != 0) {
+    panic("Presence reported pages other than those that hold anything");
+  }
+
+  // From an offset, counting from it.
+  pageset->presence(63 * kPageSize, 2 * kPageSize, bits);
+  if (bits[0] != 3) {
+    panic("Presence from an offset reported other pages");
+  }
+}
+
 // Checks that no pageset is shown as part of a program's image and mapped writable at once, across
 // reservations and within one, and that a reservation letting go of one kind of mapping lets the
 // other in. The suite checks the same through vmarMap and the C library.
@@ -477,6 +513,7 @@ void pagesetSelfTest() {
 
   checkCharges();
   checkLarge();
+  checkPresence();
   checkDevice();
   checkImages();
 

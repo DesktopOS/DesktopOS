@@ -527,6 +527,16 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
 
   case VcpuStateKind::kStolenTime:
     return readStolenTime(state);
+
+  case VcpuStateKind::kInterrupts: {
+    auto &interrupts = *static_cast<VcpuInterruptState *>(state);
+    interrupts = {};
+    apic_.save(interrupts, timeStampOffset_);
+    interrupts.flags =
+        (halted_ ? kVcpuHalted : 0) | (svm_.interruptShadow() ? kVcpuInterruptShadow : 0);
+    interrupts.event = svm_.event();
+    return SystemCallError::kSuccess;
+  }
   }
   return SystemCallError::kInvalid;
 }
@@ -554,6 +564,18 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
 
   case VcpuStateKind::kStolenTime:
     return writeStolenTime(state);
+
+  case VcpuStateKind::kInterrupts: {
+    const auto &interrupts = *static_cast<const VcpuInterruptState *>(state);
+    if ((interrupts.flags & ~(kVcpuHalted | kVcpuInterruptShadow)) ||
+        !Svm::eventValid(interrupts.event) || !apic_.restore(interrupts, timeStampOffset_)) {
+      return SystemCallError::kInvalid;
+    }
+    svm_.setEvent(interrupts.event);
+    halted_ = interrupts.flags & kVcpuHalted;
+    svm_.setInterruptShadow(interrupts.flags & kVcpuInterruptShadow);
+    return SystemCallError::kSuccess;
+  }
   }
   return SystemCallError::kInvalid;
 }

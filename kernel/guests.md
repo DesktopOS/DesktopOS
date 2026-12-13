@@ -52,6 +52,15 @@ The other registers are read and written apart, by `vcpuReadState` and `vcpuWrit
 processor is not running. One thread at a time has a processor's state, and another that asks for it
 is told `kBusy`.
 
+A monitor moves a processor to another guest, or saves it to start later, by reading each kind of
+state and writing it back: the system state first, then the general and vector state, and the
+interrupt state (`VcpuInterruptState`) last. The interrupt state is what the kernel keeps of the
+processor's interrupt controller ([Interrupts](#interrupts)), whether the processor is halted, and on
+x86_64 an interrupt or exception it is in the middle of delivering. Its timer is kept against the
+time stamp counter or virtual counter that the system state sets, and a general state write ends a
+halt. On aarch64 the list registers and active priorities are as the processor holds them, so they
+move only to a processor with as many.
+
 ## Memory
 
 A guest's physical memory is an `AddressSpace` of its own (`AddressSpace::createGuest`) whose tables
@@ -100,8 +109,7 @@ go through the monitor.
 - A guest cannot move its controller, turn it off through its base register, or take it out of x2APIC
   mode. There is no memory-mapped one at `0xfee00000`.
 
-There are no level-triggered interrupts, non-maskable interrupts or I/O APIC, and the controller's
-state cannot be read or written by the monitor.
+There are no level-triggered interrupts, non-maskable interrupts or I/O APIC.
 
 An interrupt is injected as the guest is entered if the guest would take it then. If its interrupts
 are off, or its task priority holds the vector back, the processor is asked to leave the guest as
@@ -242,7 +250,8 @@ and the physical timer returns to the monitor.
 ### The switch
 
 `hypRun` saves the kernel's EL1 registers, its floating point registers and pointer authentication
-keys, and loads the guest's; `guestExit` does the reverse. A processor that last ran another guest
+keys, and loads the guest's; `guestExit` does the reverse. The guest's keys are in
+`VcpuSystemState`. A processor that last ran another guest
 processor under the same VMID first drops what that one cached. Interrupts are masked at EL1 around
 the call, and an interrupt for the host ends the guest's turn and is taken once the kernel is back.
 
@@ -252,7 +261,8 @@ The suite's `guests` starts `GuestTest`, which runs guests that `TestService` cr
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
 use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
-the state a monitor reads and writes, including the stolen time record's address, and measures an
+the state a monitor reads and writes, including the stolen time record's address, moves a halted
+processor with an interrupt raised and its timer counting to a copy of its guest, and measures an
 exit to the monitor and back, and prints it. The suite's `linux` checks that Linux sees stolen time
 ([services/machines.md](../services/machines.md#testing)). On a machine that cannot run
 guests it checks only that `guestCreate` says so.

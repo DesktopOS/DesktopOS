@@ -1803,6 +1803,29 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
   return dirty;
 }
 
+void Pageset::presence(size_t offset, size_t size, uint64_t *bits) {
+  if (source_ == Source::kFixed) {
+    throw InvalidOperationException();
+  }
+
+  auto [first, count] = pageRange(offset, size);
+  if (count > kPresenceRun) {
+    throw OutOfBoundsException();
+  }
+  memset(bits, 0, (count + 63) / 64 * sizeof(uint64_t));
+
+  Spinlock::Region lock(pagesLock_);
+  slots_.visit(first, count, [&](size_t index, size_t pages, physaddr_t slot) {
+    auto tag = tagOf(slot);
+    if (present(slot) || (tag == kCompressed) || (tag == kCompressing)) {
+      for (auto i = index - first; i < index - first + pages; ++i) {
+        bits[i / 64] |= uint64_t{1} << (i % 64);
+      }
+    }
+    return true;
+  });
+}
+
 void Pageset::discard(size_t offset, size_t size) {
   if (pinned()) {
     throw InvalidOperationException();

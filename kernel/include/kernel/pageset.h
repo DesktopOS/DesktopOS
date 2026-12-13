@@ -495,6 +495,11 @@ public:
   // pageset, whose pages are not the kernel's to free.
   void discard(size_t offset, size_t size);
 
+  // Sets bit i of `bits`, 64 to a word, for each page from `offset` that holds anything: a frame,
+  // or a compressed block. At most kPresenceRun pages, page aligned. Throws for a fixed pageset.
+  static constexpr size_t kPresenceRun = 4096;
+  void presence(size_t offset, size_t size, uint64_t *bits);
+
   // Stops requests. Supplied pages stay readable, unanswered ones fail, blocked faulters wake, and
   // `complete` says whether a final packet is owed to the pager for this pageset's key.
   //

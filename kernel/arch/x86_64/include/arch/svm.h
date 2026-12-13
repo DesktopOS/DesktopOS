@@ -252,6 +252,15 @@ public:
   // arranged so, and no interrupt gets in between.
   void returnException();
 
+  // The event the next entry delivers, in the event injection field's form, and whether the guest
+  // holds interrupts back for one instruction: VcpuInterruptState's. An event is valid if it is
+  // zero, or of a type raise gives or keepInterruptedEvent keeps with no reserved bit set.
+  uint64_t event() const { return event_; }
+  static bool eventValid(uint64_t event);
+  void setEvent(uint64_t event) { event_ = event; }
+  bool interruptShadow() const { return vmcb_->interruptShadow & 1; }
+  void setInterruptShadow(bool on) { vmcb_->interruptShadow = on ? 1 : 0; }
+
   // Asks for an exit with kWindow once the guest would take an interrupt of this priority class, or
   // whatever its task priority for a class of zero, which is for one that priority already allows.
   void openWindow(uint8_t priority);

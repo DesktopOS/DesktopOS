@@ -124,6 +124,18 @@ SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 // Fixed pagesets return kInvalid too.
 SystemCall SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size);
 
+// Says which pages of a range hold anything, producing none: bit i of `bits`, 64 to a word and the
+// lowest first, is set if the page `i` pages past `offset` is in memory or compressed, and clear if
+// it was never touched, was discarded, or is a pager's page not supplied or reclaimed since. For a
+// program that copies out a pageset's contents, such as a monitor saving a guest's memory, without
+// producing every page it never used.
+//
+// `offset` must be page aligned and `size` may be rounded up; the range must be within the pageset
+// (kOutOfBounds otherwise). `bits` has a bit for each page, in whole words. Requires kRead.
+// kInvalid for a pageset over physical memory, every page of which is present.
+SystemCall SystemCallError pagesetPresence(PagesetHandle pageset, size_t offset, size_t size,
+                                           uint64_t *bits);
+
 // Copies `size` bytes from `buffer` into a pageset at `offset`, as stores through a writable
 // mapping of it would, and sets `size` to how many were copied. A page a pager has not supplied is
 // asked for, and so is permission to write one it has not granted, and each is waited for, as a

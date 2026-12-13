@@ -348,6 +348,29 @@ void Svm::keepInterruptedEvent() {
   }
 }
 
+bool Svm::eventValid(uint64_t event) {
+  constexpr uint64_t kReserved = 0x7ffff000;
+  constexpr uint8_t kNonMaskableVector = 2;
+  if (!event) {
+    return true;
+  }
+  if (!(event & kValid) || (event & kReserved)) {
+    return false;
+  }
+
+  auto vector = static_cast<uint8_t>(event);
+  switch (event & kTypeMask) {
+  case 0:
+    return (vector >= 16) && !(event & kCodeValid);
+  case kNonMaskableType:
+    return (vector == kNonMaskableVector) && !(event & kCodeValid);
+  case kExceptionType:
+    return (vector < 32) && (vector != kNonMaskableVector);
+  default:
+    return false;
+  }
+}
+
 void Svm::setRegisters(const VcpuGeneralState &state) {
   constexpr uint64_t kFlags = 0x3f7fd5;
   constexpr uint64_t kAlwaysSet = 2;

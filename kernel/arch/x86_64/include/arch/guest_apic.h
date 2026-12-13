@@ -11,6 +11,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <iterator>
 
 // The local interrupt controller and timer of one guest processor, in x2APIC mode. Only the
 // registers and the rules for choosing an interrupt are here, so that they can be tested on the
@@ -187,6 +188,60 @@ public:
     if (deadline_) {
       setDeadline(deadline_, guestNow, now);
     }
+  }
+
+  // Copies the whole controller out, or replaces it, for a monitor that moves the processor:
+  // VcpuInterruptState's fields of the same names. The timer's expiry is in the guest's count,
+  // which reads `toGuest` more than the host's cycles. restore refuses what a register write would,
+  // and a vector below kFirstVector raised or in service, and changes nothing then.
+  template <typename State> void save(State &state, uint64_t toGuest) const {
+    state.taskPriority = taskPriority_;
+    state.spurious = spurious_.load();
+    state.errorStatus = errorStatus_;
+    state.errors = errors_;
+    std::copy(std::begin(lvt_), std::end(lvt_), std::begin(state.lvt));
+    state.initialCount = initialCount_;
+    state.divide = divide_;
+    for (unsigned i = 0; i < 8; ++i) {
+      state.request[i] = request_[i].load();
+      state.service[i] = service_[i];
+    }
+    state.command = command_;
+    state.timerExpiry = (expiry_ == kNever) ? kNever : expiry_ + toGuest;
+    state.deadline = deadline_;
+  }
+
+  template <typename State> bool restore(const State &state, uint64_t toGuest) {
+    constexpr uint64_t kCommandBits = 0xffffffff'000ccfff;
+    constexpr uint32_t kErrorBits = kSentIllegalVector | kReceivedIllegalVector;
+    auto valid = (state.taskPriority <= 0xff) && !(state.spurious & ~kSpuriousBits) &&
+                 !(state.errorStatus & ~kErrorBits) && !(state.errors & ~kErrorBits) &&
+                 !(state.divide & ~0xbu) && !(state.command & ~kCommandBits) &&
+                 !(state.request[0] & 0xffff) && !(state.service[0] & 0xffff);
+    for (unsigned i = 0; valid && (i < kLvtCount); ++i) {
+      auto allowed = i ? 0x1a7ffu : 0x700ffu;
+      valid = !(state.lvt[i] & ~allowed) && (i || (((state.lvt[i] >> 17) & 3) != kReservedMode));
+    }
+    if (!valid) {
+      return false;
+    }
+
+    taskPriority_ = static_cast<uint8_t>(state.taskPriority);
+    spurious_.store(state.spurious);
+    errorStatus_ = state.errorStatus;
+    errors_ = state.errors;
+    std::copy(std::begin(state.lvt), std::end(state.lvt), std::begin(lvt_));
+    initialCount_ = state.initialCount;
+    divide_ = state.divide;
+    for (unsigned i = 0; i < 8; ++i) {
+      request_[i].store(state.request[i]);
+      service_[i] = state.service[i];
+    }
+    command_ = state.command;
+    expiry_ = (state.timerExpiry == kNever) ? kNever : state.timerExpiry - toGuest;
+    deadline_ = state.deadline;
+    period_ = (initialCount_ && (timerMode() == kPeriodic)) ? countingPeriod() : 1;
+    return true;
   }
 
   // False for a register that does not exist or cannot be read.

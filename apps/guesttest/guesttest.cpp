@@ -294,6 +294,37 @@ guestIdentity:
 guestFault:
     ud2
 
+# Halts until it has taken two interrupts by vector 0x40, its timer's one of 20 ms among them, then
+# reads the device.
+.global guestSleep
+guestSleep:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    mov ecx, 0x83e
+    mov eax, 0xb
+    wrmsr
+    mov ecx, 0x832
+    mov eax, 0x40
+    wrmsr
+    mov ecx, 0x838
+    mov eax, 20000000
+    wrmsr
+.Lsleep:
+    cli
+    cmp dword ptr [0xa010], 2
+    jae .Lslept
+    inc qword ptr [0xa040]
+    sti
+    hlt
+    jmp .Lsleep
+.Lslept:
+    sti
+    mov eax, dword ptr [0x10000000]
+    cli
+    hlt
+
 .code16
 .global guestReal
 guestReal:
@@ -310,7 +341,8 @@ guestCodeEnd:
 
 extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRead[],
     guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
-    guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[];
+    guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[],
+    guestSleep[];
 
 namespace {
 using namespace desktop;
@@ -871,6 +903,89 @@ void testState() {
   }
 }
 
+// A halted processor, with an interrupt raised and its timer counting, read and written into a copy
+// of its guest, where it takes both.
+void testMove() {
+  Machine machine;
+  Processor processor(machine, 0, guestSleep);
+  if (failures) {
+    return;
+  }
+
+  std::thread other([&] {
+    waitFor("the guest did not halt", [&] { return machine.results().count != 0; });
+    expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  });
+  auto kicked = processor.runTo("a kick while halted", VcpuExitReason::kKicked);
+  other.join();
+  if (!kicked || !expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x40, 0))) {
+    return;
+  }
+
+  VcpuSystemState system = {};
+  VcpuGeneralState general = {};
+  VcpuVectorState vector = {};
+  VcpuInterruptState interrupts = {};
+  if (!expect("reading the system state", processor.read(VcpuStateKind::kSystem, system)) ||
+      !expect("reading the general state", processor.read(VcpuStateKind::kGeneral, general)) ||
+      !expect("reading the vector state", processor.read(VcpuStateKind::kVector, vector)) ||
+      !expect("reading the interrupt state",
+              processor.read(VcpuStateKind::kInterrupts, interrupts))) {
+    return;
+  }
+  check("the raised interrupt is not in the state", interrupts.request[2] & 1);
+  check("the timer is not in the state", (interrupts.initialCount == 20000000) &&
+                                             (interrupts.timerExpiry != ~uint64_t{0}) &&
+                                             (interrupts.timerExpiry > system.timeStampCounter));
+  check("the timer's entry is not in the state", interrupts.lvt[0] == 0x40);
+
+  auto refused = interrupts;
+  refused.flags |= 1u << 7;
+  expect("a flag there is none of", processor.write(VcpuStateKind::kInterrupts, refused),
+         SystemCallError::kInvalid);
+  refused = interrupts;
+  refused.request[0] = 1u << 5;
+  expect("an exception's vector raised", processor.write(VcpuStateKind::kInterrupts, refused),
+         SystemCallError::kInvalid);
+  refused = interrupts;
+  refused.event = (uint64_t{1} << 31) | (3u << 8) | 2;
+  expect("an NMI as an exception", processor.write(VcpuStateKind::kInterrupts, refused),
+         SystemCallError::kInvalid);
+
+  Machine copy;
+  memcpy(copy.bytes, machine.bytes, kMemory);
+  Processor moved(copy, 0, guestSleep);
+  if (failures ||
+      !expect("writing the system state", moved.write(VcpuStateKind::kSystem, system)) ||
+      !expect("writing the general state", moved.write(VcpuStateKind::kGeneral, general)) ||
+      !expect("writing the vector state", moved.write(VcpuStateKind::kVector, vector)) ||
+      !expect("writing the interrupt state", moved.write(VcpuStateKind::kInterrupts, interrupts))) {
+    return;
+  }
+  VcpuInterruptState written = {};
+  expect("reading the interrupt state", moved.read(VcpuStateKind::kInterrupts, written));
+  check("the interrupt state did not read back", !memcmp(&written, &interrupts, sizeof(written)));
+
+  // A guest that lost either interrupt halts for good, and is kicked out of it.
+  std::atomic<bool> done = false;
+  other = std::thread([&] {
+    auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!done && (std::chrono::steady_clock::now() < deadline)) {
+      std::this_thread::sleep_for(1ms);
+    }
+    if (!done) {
+      expect("vcpuKick", base::vcpuKick(moved.vcpu));
+    }
+  });
+  auto read = moved.runTo("the moved guest's read", VcpuExitReason::kMemoryAccess);
+  done = true;
+  other.join();
+  if (read) {
+    check("the moved guest did not take both interrupts", copy.results().timers == 2);
+    check("the moved guest's read is wrong", moved.exit.address == kDevice);
+  }
+}
+
 // How long a return to the monitor and back takes, which the console is told.
 void measure() {
   Machine machine;
@@ -956,6 +1071,7 @@ int main(int argc, char **argv) {
   testTwoProcessors();
   testMemory();
   testState();
+  testMove();
   measure();
 
   // A process ends with a guest running, which nothing but its thread's end would stop.
