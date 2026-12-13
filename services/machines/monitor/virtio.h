@@ -116,6 +116,10 @@ protected:
   virtual uint32_t configuration(uint64_t offset, unsigned size);
   virtual void configure(uint64_t, unsigned, uint32_t) {}
 
+  // Shared memory region `id`, guest physical addresses the device shows the driver: where it is
+  // and how long, false where the device has none.
+  virtual bool sharedMemory(uint32_t id, uint64_t &address, uint64_t &length) const;
+
   // Reads `size` bytes of `bytes` from `offset`, for configuration.
   static uint32_t field(const void *bytes, size_t length, uint64_t offset, unsigned size);
 
@@ -145,5 +149,6 @@ private:
   uint32_t driverFeatureWord_ = 0;
   uint64_t driverFeatures_ = 0;
   uint32_t selected_ = 0;
+  uint32_t sharedSelected_ = 0;
 };
 } // namespace desktop::machines::monitor::virtio

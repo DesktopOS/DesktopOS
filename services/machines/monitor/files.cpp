@@ -9,7 +9,9 @@
 #include "files.h"
 #include "../agent.h"
 #include <algorithm>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/system/handle.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +33,7 @@ namespace {
 // Linux's FUSE protocol as its include/uapi/linux/fuse.h describes it, at the version answered:
 // what this device takes and gives, and nothing it does not.
 constexpr uint32_t kMajor = 7;
-constexpr uint32_t kMinor = 31;
+constexpr uint32_t kMinor = 34;
 
 enum Opcode : uint32_t {
   kLookup = 1,
@@ -63,6 +65,8 @@ enum Opcode : uint32_t {
   kBatchForget = 42,
   kAllocate = 43,
   kRenameWithFlags = 45,
+  kSetupMapping = 48,
+  kRemoveMapping = 49,
   kSyncAll = 50,
 };
 
@@ -71,6 +75,18 @@ enum Opcode : uint32_t {
 // directory in parallel, requests of up to kMostPages, and link targets cached.
 constexpr uint32_t kOffered =
     (1u << 0) | (1u << 3) | (1u << 5) | (1u << 12) | (1u << 18) | (1u << 22) | (1u << 23);
+
+// With a window, INIT offers a second word of flags, and in it the choice of which files Linux
+// maps (Window). An entry's attributes then say a file is mapped.
+constexpr uint32_t kMoreFlags = 1u << 30;
+constexpr uint32_t kMappedFiles = 1u << 1;
+constexpr uint32_t kMapped = 1u << 1;
+
+// The least length of a file Linux maps: a smaller one would take a whole range of the window.
+constexpr uint64_t kLeastMapped = uint64_t{1} << 20;
+
+// SETUPMAPPING's flag asking to write.
+constexpr uint64_t kMapToWrite = 1u << 0;
 
 // SETATTR's fields to change.
 constexpr uint32_t kSetMode = 1u << 0;
@@ -187,6 +203,24 @@ struct InitIn {
   uint32_t minor;
   uint32_t readahead;
   uint32_t flags;
+};
+
+// What follows InitIn where its flags have kMoreFlags.
+struct InitMore {
+  uint32_t flags2;
+};
+
+struct SetupMappingIn {
+  uint64_t handle;
+  uint64_t fileOffset;
+  uint64_t length;
+  uint64_t flags;
+  uint64_t windowOffset;
+};
+
+struct RemoveMappingOne {
+  uint64_t windowOffset;
+  uint64_t length;
 };
 
 struct InitOut {
@@ -465,12 +499,21 @@ Attributes attributesOf(const struct stat &status, bool write) {
 // makes for it are answered as done without changing anything on the host. Linux then drops what
 // it cached of the name and reports the change to inotify, so it may keep the names in a watched
 // directory for kWatchedSeconds (services/machines.md#changes-on-the-host).
+//
+// With a window, Linux maps files of at least kLeastMapped on the user volume into it rather than
+// reading copies (services/machines.md#mapped-files).
 class FileServer {
 public:
-  FileServer(std::vector<SharedFolder> folders, std::function<void(DirectoryEvent)> report)
-      : watcher_(std::move(report)) {
+  FileServer(std::vector<SharedFolder> folders, std::function<void(DirectoryEvent)> report,
+             Window *window)
+      : watcher_(std::move(report)), window_(window) {
     share(std::move(folders));
     started_ = static_cast<uint64_t>(time(nullptr));
+    struct stat status = {};
+    if (window_ && (stat("/User", &status) == 0)) {
+      mappable_ = static_cast<uint64_t>(status.st_dev);
+      mapping_ = true;
+    }
     forgetAll();
   }
 
@@ -493,6 +536,7 @@ public:
       batch_ = 0;
       replaying_.clear();
     }
+    unscratch();
   }
 
   // What the watcher reported of a directory.
@@ -591,6 +635,9 @@ public:
       }
     }
     opened_.clear();
+    if (window_) {
+      window_->clear();
+    }
     nodes_.clear();
     named_.clear();
     nodes_[kRoot] = Node{"/", 0, true, false};
@@ -702,6 +749,12 @@ public:
       break;
     case kAllocate:
       error = allocate();
+      break;
+    case kSetupMapping:
+      error = setupMapping(header.node);
+      break;
+    case kRemoveMapping:
+      error = removeMapping();
       break;
     case kSyncAll:
       ::sync();
@@ -1049,6 +1102,11 @@ private:
     } else if (!add && (type == S_IFREG)) {
       change = !told->measured || (told->size != now.size) || (told->modified != now.modified) ||
                (reported && (seconds() - told->changedAt >= kOwnChangeSeconds));
+      // Linux stores to a file it maps writable without a request, so a change that keeps the
+      // length may be its own. It reads the host's changes there as they are made.
+      if (change && told->measured && (told->size == now.size) && writing(path)) {
+        change = false;
+      }
     }
     if (add || change) {
       changes.push_back({add ? agent::kChangeAdded : agent::kChangeChanged, type, now.size,
@@ -1150,13 +1208,14 @@ private:
     if (lstat(path.c_str(), &status) != 0) {
       return -errno;
     }
-    into = attributesOf(status, where.write);
+    into = described(status, where.write);
     return 0;
   }
 
   // Answers with the entry at `path`, which Linux holds once more and is told of, having changed it
   // where `changed` says.
   int enter(const std::string &path, bool changed = false) {
+    unscratch();
     EntryOut entry = {};
     if (auto error = attributesAt(path, entry.attributes)) {
       return error;
@@ -1234,6 +1293,15 @@ private:
     out.minor = kMinor;
     out.readahead = in.readahead;
     out.flags = in.flags & kOffered;
+    InitMore more = {};
+    if (mapping_ && (in.flags & kMoreFlags) && (arguments_.size() >= sizeof(in) + sizeof(more))) {
+      memcpy(&more, arguments_.data() + sizeof(in), sizeof(more));
+    }
+    mapped_ = mapping_ && (more.flags2 & kMappedFiles);
+    if (mapped_) {
+      out.flags |= kMoreFlags;
+      out.flags2 = kMappedFiles;
+    }
     out.background = 64;
     out.congestion = 48;
     out.mostWrite = kMostTransfer;
@@ -1282,6 +1350,7 @@ private:
   }
 
   int getAttributes(uint64_t id) {
+    unscratch();
     GetAttributesIn in = {};
     (void)argument(in);
     AttributesOut out = {};
@@ -1292,7 +1361,7 @@ private:
       if (fstat(open->file, &status) != 0) {
         return -errno;
       }
-      out.attributes = attributesOf(status, open->write);
+      out.attributes = described(status, open->write);
     } else {
       if (!held) {
         return -ENOENT;
@@ -1362,7 +1431,7 @@ private:
     if ((open ? fstat(open->file, &status) : lstat(path, &status)) != 0) {
       return -errno;
     }
-    out.attributes = attributesOf(status, true);
+    out.attributes = described(status, true);
     out.valid = held ? attributesValidity(held->path, out.attributes.mode) : kValidSeconds;
     if (held) {
       told(held->path, out.attributes, true);
@@ -1636,7 +1705,7 @@ private:
       return -ENOENT;
     }
     EntryOut entry = {};
-    entry.attributes = attributesOf(status, true);
+    entry.attributes = described(status, true);
     entry.node = remember(path, false);
     entry.entryValid = entryValidity(path);
     entry.attributesValid = attributesValidity(path, entry.attributes.mode);
@@ -1809,6 +1878,128 @@ private:
     return -error;
   }
 
+  // Shows part of a file in the window. The window opens the file itself, as Linux names no open
+  // file, to write as well once Linux asks to. A range to write has its blocks allocated first, so
+  // a full volume fails Linux's write here rather than holding its processor at the store.
+  int setupMapping(uint64_t id) {
+    SetupMappingIn in = {};
+    if (!argument(in)) {
+      return -EINVAL;
+    }
+    if (!mapped_) {
+      return -ENOSYS;
+    }
+    auto *held = node(id);
+    if (!held) {
+      return -ENOENT;
+    }
+    if (held->directory) {
+      return -EISDIR;
+    }
+    auto write = (in.flags & kMapToWrite) != 0;
+    std::optional<Window::Source> opened;
+    if (!window_->holds(id, write)) {
+      auto where = place(held->path);
+      if (where.kind != Kind::kShared) {
+        return -ENOENT;
+      }
+      if (write && !where.write) {
+        return -EROFS;
+      }
+      Window::Source source;
+      source.write = write;
+      source.descriptor =
+          ::open(held->path.c_str(), (write ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
+      if (source.descriptor < 0) {
+        return -errno;
+      }
+      uint64_t size = 0;
+      if (auto error = base::fileOperations()->pages(source.descriptor, &source.pages, &source.base,
+                                                     &size)) {
+        close(source.descriptor);
+        return -error;
+      }
+      opened = source;
+    }
+    if (write) {
+      if (auto error = reserve(opened ? opened->descriptor : window_->descriptor(id), in.fileOffset,
+                               in.length)) {
+        if (opened) {
+          close(opened->descriptor);
+          (void)base::handleClose(opened->pages);
+        }
+        return error;
+      }
+    }
+    if (opened) {
+      window_->hold(id, *opened);
+    }
+    return window_->map(id, in.fileOffset, in.windowOffset, in.length, write);
+  }
+
+  // Allocates the blocks of `length` bytes of `file` from `offset`, but only of what the file
+  // holds: allocating past its end would lengthen it. 0, or a negative errno.
+  static int reserve(int file, uint64_t offset, uint64_t length) {
+    struct stat status = {};
+    if (fstat(file, &status) != 0) {
+      return -errno;
+    }
+    auto size = static_cast<uint64_t>(status.st_size);
+    if (offset >= size) {
+      return 0;
+    }
+    auto error = posix_fallocate(file, static_cast<off_t>(offset),
+                                 static_cast<off_t>(std::min(length, size - offset)));
+    return (error && (error != EOPNOTSUPP)) ? -error : 0;
+  }
+
+  int removeMapping() {
+    uint32_t count = 0;
+    if (!argument(count) || !mapped_) {
+      return -EINVAL;
+    }
+    for (uint32_t index = 0; index < count; ++index) {
+      RemoveMappingOne one = {};
+      auto at = sizeof(count) + index * sizeof(one);
+      if (arguments_.size() < at + sizeof(one)) {
+        return -EINVAL;
+      }
+      memcpy(&one, arguments_.data() + at, sizeof(one));
+      if (auto error = window_->unmap(one.windowOffset, one.length)) {
+        return error;
+      }
+    }
+    return 0;
+  }
+
+  // The attributes Linux is told a file has: mapped into the window where it is large enough and on
+  // the user volume.
+  Attributes described(const struct stat &status, bool write) const {
+    auto attributes = attributesOf(status, write);
+    if (mapped_ && S_ISREG(status.st_mode) && (static_cast<uint64_t>(status.st_dev) == mappable_) &&
+        (static_cast<uint64_t>(status.st_size) >= kLeastMapped)) {
+      attributes.flags |= kMapped;
+    }
+    return attributes;
+  }
+
+  // Whether the window shows the file at `path` to write.
+  bool writing(const std::string &path) {
+    if (!mapped_) {
+      return false;
+    }
+    auto found = named_.find(path);
+    return (found != named_.end()) && window_->writing(found->second);
+  }
+
+  // Shows the files' pages again where the window showed its own, now that Linux knows their
+  // lengths.
+  void unscratch() {
+    if (mapped_ && window_->scratched()) {
+      window_->unscratch();
+    }
+  }
+
   // Lists the directory once, as it is opened: in a shared folder what the host lists, and above
   // the folders the names leading to them that are there.
   int openDirectory(uint64_t id) {
@@ -1938,6 +2129,13 @@ private:
   Watcher watcher_;
   size_t watched_ = 0;
 
+  // The window Linux maps files into, null for none; whether there is one and the user volume's
+  // device, of the files Linux may map; and whether Linux maps them.
+  Window *window_ = nullptr;
+  bool mapping_ = false;
+  uint64_t mappable_ = 0;
+  bool mapped_ = false;
+
   // The agent's thread that makes the host's changes in Linux, by its ID there, and whether the
   // request being answered is that thread's.
   uint32_t replayer_ = 0;
@@ -1955,13 +2153,26 @@ private:
 };
 
 Files::Files(Memory &memory, std::function<void()> raise, std::mutex &lock,
-             std::vector<SharedFolder> folders)
-    : Device(kFiles, 0, 2, memory, std::move(raise)), lock_(lock),
-      server_(std::make_unique<FileServer>(std::move(folders), [this](DirectoryEvent event) {
-        std::lock_guard held(lock_);
-        events_.push_back(std::move(event));
-        wake_.notify_one();
-      })) {}
+             std::vector<SharedFolder> folders, Window *window)
+    : Device(kFiles, 0, 2, memory, std::move(raise)), lock_(lock), window_(window),
+      server_(std::make_unique<FileServer>(
+          std::move(folders),
+          [this](DirectoryEvent event) {
+            std::lock_guard held(lock_);
+            events_.push_back(std::move(event));
+            wake_.notify_one();
+          },
+          window)) {}
+
+bool Files::sharedMemory(uint32_t id, uint64_t &address, uint64_t &length) const {
+  // The window is the cache region, the first.
+  if (!window_ || id) {
+    return false;
+  }
+  address = window_->address();
+  length = window_->size();
+  return true;
+}
 
 Files::~Files() = default;
 

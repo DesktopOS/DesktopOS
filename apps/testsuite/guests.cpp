@@ -713,6 +713,72 @@ int testLinuxChanges() {
   return failures;
 }
 
+// Linux maps a file of a megabyte or more on the user volume into its window rather than reading
+// copies: reading the file leaves Linux's cache as it was, a copy Linux makes is the same, the host
+// sees what Linux writes into the file at once, and Linux reads what the host adds to it.
+int testLinuxMapped() {
+  const auto path = kShared + "/mapped";
+  const auto staged = std::string("/User/Home/LinuxMapped");
+  constexpr size_t kFirst = (3 << 20) + 100 * 1024;
+  constexpr size_t kAdded = 200 * 1024;
+  auto pattern = [](size_t from, size_t size) {
+    std::string bytes(size, '\0');
+    for (size_t index = 0; index < size; ++index) {
+      bytes[index] = static_cast<char>((from + index) % 251);
+    }
+    return bytes;
+  };
+  // Made whole beside the folder, so that Linux first sees it at its length.
+  if (!writeFile(staged, pattern(0, kFirst)) || (rename(staged.c_str(), path.c_str()) != 0)) {
+    base::logError("Linux: a file for Linux to map could not be made.");
+    return 1;
+  }
+
+  int failures = 0;
+  failures += expectLinux(
+      {"sh", "-c",
+       "before=$(awk '/^Cached:/ {print $2}' /proc/meminfo); cat " + path +
+           " > /dev/null; after=$(awk '/^Cached:/ {print $2}' /proc/meminfo); "
+           "[ $((after - before)) -lt 1024 ] && echo mapped || echo \"cached $((after - before)) "
+           "KiB\""},
+      0, "mapped\n", 30);
+  failures += expectLinux({"cp", path, kShared + "/mapped-copy"}, 0, "", 60);
+  if (readFile(kShared + "/mapped-copy") != pattern(0, kFirst)) {
+    base::logError("Linux: a copy Linux made of a file it maps is not the same as the original.");
+    ++failures;
+  }
+
+  failures += expectLinux(
+      {"sh", "-c",
+       "printf 'from Linux' | dd of=" + path + " bs=1 seek=2097152 conv=notrunc 2>/dev/null"},
+      0, "", 30);
+  if (readFile(path).compare(2097152, 10, "from Linux") != 0) {
+    base::logError("Linux: the host did not see what Linux wrote into a file it maps.");
+    ++failures;
+  }
+
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    auto added = pattern(kFirst, kAdded);
+    out.write(added.data(), static_cast<std::streamsize>(added.size()));
+  }
+  auto length = std::to_string(kFirst + kAdded);
+  failures +=
+      expectLinux({"sh", "-c",
+                   "i=0; while [ $(stat -c %s " + path + ") -ne " + length +
+                       " ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; tail -c " +
+                       std::to_string(kAdded) + " " + path + " > " + kShared + "/mapped-tail"},
+                  0, "", 60);
+  if (readFile(kShared + "/mapped-tail") != pattern(kFirst, kAdded)) {
+    base::logError("Linux: Linux did not read what the host added to a file it maps.");
+    ++failures;
+  }
+  for (const auto *name : {"/mapped", "/mapped-copy", "/mapped-tail"}) {
+    (void)unlink((kShared + name).c_str());
+  }
+  return failures;
+}
+
 // Linux reaches the local network through the host, and not the internet, which it was refused:
 // the run's HTTP server and DNS server, at QEMU's host, over TCP and UDP. Names it looks up are the
 // host's, which may not ask DNS servers without the internet, but knows localhost. Only with a
@@ -1180,6 +1246,7 @@ int testLinux() {
   failures += testLinuxDisk();
   failures += testLinuxFolders(folders);
   failures += testLinuxChanges();
+  failures += testLinuxMapped();
   failures += testLinuxNetwork();
   failures += testLinuxServers();
   failures += testLinuxEnvironments();

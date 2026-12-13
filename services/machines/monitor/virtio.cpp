@@ -38,8 +38,11 @@ constexpr uint64_t kQueueDriverLow = 0x090;
 constexpr uint64_t kQueueDriverHigh = 0x094;
 constexpr uint64_t kQueueDeviceLow = 0x0a0;
 constexpr uint64_t kQueueDeviceHigh = 0x0a4;
+constexpr uint64_t kSharedSelect = 0x0ac;
 constexpr uint64_t kSharedLengthLow = 0x0b0;
 constexpr uint64_t kSharedLengthHigh = 0x0b4;
+constexpr uint64_t kSharedBaseLow = 0x0b8;
+constexpr uint64_t kSharedBaseHigh = 0x0bc;
 constexpr uint64_t kConfigurationGeneration = 0x0fc;
 constexpr uint64_t kConfiguration = 0x100;
 
@@ -218,6 +221,8 @@ bool Device::running() const { return status_ & kDriverOk; }
 
 uint32_t Device::configuration(uint64_t, unsigned) { return 0; }
 
+bool Device::sharedMemory(uint32_t, uint64_t &, uint64_t &) const { return false; }
+
 uint32_t Device::field(const void *bytes, size_t length, uint64_t offset, unsigned size) {
   uint32_t value = 0;
   if ((offset < length) && (size <= 4) && (size <= length - offset)) {
@@ -267,10 +272,19 @@ uint32_t Device::read(uint64_t offset, unsigned size) {
     return interruptStatus_;
   case kStatus:
     return status_;
-  // No shared memory regions.
   case kSharedLengthLow:
   case kSharedLengthHigh:
-    return 0xffffffff;
+  case kSharedBaseLow:
+  case kSharedBaseHigh: {
+    // A region the device does not have reads as all ones.
+    uint64_t address = ~uint64_t{0};
+    uint64_t length = ~uint64_t{0};
+    if (!sharedMemory(sharedSelected_, address, length)) {
+      address = length = ~uint64_t{0};
+    }
+    auto value = (offset < kSharedBaseLow) ? length : address;
+    return static_cast<uint32_t>((offset & 4) ? (value >> 32) : value);
+  }
   case kConfigurationGeneration:
     return generation_;
   default:
@@ -300,6 +314,9 @@ void Device::write(uint64_t offset, unsigned size, uint32_t value) {
     break;
   case kQueueSelect:
     selected_ = value;
+    break;
+  case kSharedSelect:
+    sharedSelected_ = value;
     break;
   case kQueueSize:
     if (queue && !queue->ready && value && (value <= queue->most)) {

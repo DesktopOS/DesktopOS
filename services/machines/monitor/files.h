@@ -9,6 +9,7 @@
 #pragma once
 #include "virtio.h"
 #include "watcher.h"
+#include "window.h"
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -34,11 +35,12 @@ class FileServer;
 // each request is answered from the host's file at the same path. Above the folders is a tree of
 // directories, from the root through /User and /Volumes, holding only the names that lead to them.
 // Requests are taken under the machine's lock and carried out outside it, on a thread of the
-// device's own. See services/machines.md#shared-folders.
+// device's own. With a `window`, Linux maps large files into it rather than reading copies. See
+// services/machines.md#shared-folders.
 class Files : public Device {
 public:
   Files(Memory &memory, std::function<void()> raise, std::mutex &lock,
-        std::vector<SharedFolder> folders);
+        std::vector<SharedFolder> folders, Window *window);
   ~Files() override;
 
   // Starts the thread.
@@ -61,11 +63,13 @@ protected:
   void notified(unsigned queue) override;
   void reset() override;
   uint32_t configuration(uint64_t offset, unsigned size) override;
+  bool sharedMemory(uint32_t id, uint64_t &address, uint64_t &length) const override;
 
 private:
   void serve();
 
   std::mutex &lock_;
+  Window *window_;
   std::unique_ptr<FileServer> server_;
 
   // Under lock_: whether the driver has made requests available since the thread last looked, and

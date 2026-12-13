@@ -90,6 +90,8 @@ architecture's part):
   to read and write what Linux shares with its devices ([memory.cpp](machines/monitor/memory.cpp)).
 - **The system image** at the first gigabyte boundary above the memory and 4 GiB, mapped to read
   and run but not write.
+- **The window** Linux [maps files](#mapped-files) into, at the next gigabyte boundary after the
+  system image, as long as the memory up to 1 GiB ([window.cpp](machines/monitor/window.cpp)).
 - **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
@@ -305,7 +307,8 @@ changed; `/User` and `/Volumes` are there with nothing shared.
 - **Caching.** In a directory the monitor watches, Linux keeps names, including one it found
   missing, and a file's attributes for an hour, and a file's pages across opens, until a change on
   the host is [made again in it](#changes-on-the-host). Elsewhere, and for a directory's own
-  attributes, it keeps them for a second, and a file's pages until its length or time changes.
+  attributes, it keeps them for a second, and a file's pages until its length or time changes. A
+  file Linux [maps](#mapped-files) has no pages of its own in Linux.
 - **Not kept:** hard links (`EPERM`), devices, pipes and sockets (`EPERM`), extended attributes
   (`EOPNOTSUPP`), exchanging two names (`EINVAL`), and preallocation but of a range to fill
   (`EOPNOTSUPP`). Locks are Linux's own, which programs on the host do not see.
@@ -341,6 +344,33 @@ last changed the file more than 10 seconds before.
 A watch that missed changes, as one more than 32 changes behind does, has every name in its
 directory looked at again. A directory beyond the first 4,096, and one whose watch ended, keeps the
 second-long caching.
+
+#### Mapped files
+
+Linux maps a regular file of 1 MiB or more on the user volume into a window of the guest's
+physical addresses, rather than reading copies into its own cache: virtio-fs's DAX, which the agent
+mounts with `dax=inode`, so the monitor's attributes for each file say whether it is mapped. The
+window is the virtio file system's shared memory region, and costs Linux 64 bytes of its memory for
+each 4 KiB page of it. Linux maps 2 MiB of a file at a time (`FUSE_SETUPMAPPING`), and takes ranges
+back as the window fills or it lets go of the file (`FUSE_REMOVEMAPPING`). The monitor opens the
+file itself and maps the file's pages, which are the host's cache of it, at the window's addresses
+([window.cpp](machines/monitor/window.cpp)). Linux reads, writes and runs the file there as memory,
+so what either side stores the other reads at once.
+
+- **Which files.** Linux decides as it first looks a file up, so one it holds from before it was
+  1 MiB is read through requests until Linux lets go of it. Files on other volumes are always read
+  through requests.
+- **Writing.** A write that lengthens a file goes through a request. A range Linux maps to write has
+  the file's blocks in it allocated first, so a full volume fails the write with `ENOSPC` there.
+- **A full volume.** A store that finds no room for its block, in a range mapped when there was,
+  holds the processor that made it, which tries the store again each second until there is room.
+  The monitor logs a warning once a minute meanwhile.
+- **Growing and shrinking.** As the file grows, the monitor maps what Linux touches past what it
+  mapped. Where the host shortened the file and Linux, not yet told, stores past the new end, or
+  where a page cannot be read, the guest is given a page of the monitor's own until Linux is next
+  sent attributes or a batch of changes is made. A store to it is lost.
+- **Changes.** Linux's stores make no request, so a change the host reports to a file mapped to
+  write that keeps its length is taken for Linux's and not made again.
 
 ### The network
 
@@ -432,29 +462,31 @@ path with only the names leading to it above, where Linux reads, writes, renames
 files as the host then sees and a 3 MiB file it copies is the same, that one shared to read refuses
 a change, that inotify in Linux reports a file the host adds, rewrites to the same length and
 removes, and a directory it adds and removes, that Linux then reads the file rewritten, sees a name
-it found missing once the host adds it, and is told of its own change once, that a command starts in
-a shared folder run in through `/Home`, in its home in a git work tree declined from below its root,
-and in a folder approved while the guest runs, that memory a command filled comes back once it ends,
-that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
-Linux hangs up on its command, that a server in Linux is reached at its port on the host's loopback,
-both ways and with each end ending its sending in turn, and by a program in another sandbox with
-`network:local`, and that `Machines.guests` lists the agent but not Linux's kernel threads. Where
-the run attaches a network, Linux may reach the local network and not the internet, and `linux`
-checks that it fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the
-same, asks the run's DNS server over UDP, looks up `localhost` through the host, and is refused a
-name and an address on the internet. Every command but those checking [environments](#environments)
-runs in `system`. The suite removes Linux's disk before it starts the guest, so no environment is
-installed: `linux` checks that Debian 13 is not installed without a terminal or `--install`, nor
-without the internet. Where the run attaches a network, the suite serves a registry at the
-computer's own address over HTTP, with an image of two layers made in `system`: its userland and a
-layer that removes a file and adds one. `linux` checks that `--install` installs it and that a
-command in it runs as the user, with the variable its configuration names, without the files the
-image does not have, and with the shared folders, and that an image whose layer does not match its
-digest is not installed. Late in the run, `linuxPauses` waits for the idle guest to pause, and
-checks that a command resumes it with the time of day. Both skip themselves when the Linux component
-is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
-one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the
-component in the test media first:
+it found missing once the host adds it, and is told of its own change once, that reading a 3 MiB
+file the host made leaves Linux's cache as it was, that Linux's copy of it is the same, that the
+host reads what Linux writes into it at once, and Linux what the host adds to it, that a command
+starts in a shared folder run in through `/Home`, in its home in a git work tree declined from below
+its root, and in a folder approved while the guest runs, that memory a command filled comes back
+once it ends, that a busy command on a busy host has stolen time, that `linux` with no input ends on
+SIGTERM and Linux hangs up on its command, that a server in Linux is reached at its port on the
+host's loopback, both ways and with each end ending its sending in turn, and by a program in another
+sandbox with `network:local`, and that `Machines.guests` lists the agent but not Linux's kernel
+threads. Where the run attaches a network, Linux may reach the local network and not the internet,
+and `linux` checks that it fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that
+come back the same, asks the run's DNS server over UDP, looks up `localhost` through the host, and
+is refused a name and an address on the internet. Every command but those checking
+[environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
+guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
+terminal or `--install`, nor without the internet. Where the run attaches a network, the suite
+serves a registry at the computer's own address over HTTP, with an image of two layers made in
+`system`: its userland and a layer that removes a file and adds one. `linux` checks that `--install`
+installs it and that a command in it runs as the user, with the variable its configuration names,
+without the files the image does not have, and with the shared folders, and that an image whose
+layer does not match its digest is not installed. Late in the run, `linuxPauses` waits for the idle
+guest to pause, and checks that a command resumes it with the time of day. Both skip themselves when
+the Linux component is not installed, when the machine runs no guests, and under QEMU's x86_64
+emulation with more than one processor, as `guests` does
+([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
@@ -491,6 +523,12 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   for up to an hour.
 - **Only 4,096 directories are watched at once.** In any further directory Linux holds, it sees a
   change on the host within a second, and inotify is not told.
+- **A rewrite on the host of a file Linux maps to write**, keeping its length, is not reported to
+  inotify in Linux.
+- **A store to a mapped file finds a full volume by waiting** for room, which holds one of Linux's
+  processors, rather than failing.
+- **A store past the end of a mapped file the host has just shortened is lost**, rather than
+  faulting.
 - **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
 - **An environment is a chroot**, not a container: its processes share Linux's with every other
   environment's, and nothing starts its services.

@@ -12,6 +12,7 @@
 #include "disk.h"
 #include <algorithm>
 #include <base/log.h>
+#include <chrono>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,6 +34,19 @@ bool Machine::start() {
   if (error != SystemCallError::kSuccess) {
     base::logError("Could not map Linux's system image (%d).", static_cast<int>(error));
     return false;
+  }
+
+  // The window Linux maps files into, past the system image: as large as its memory, up to a
+  // gigabyte, since Linux spends 64 bytes of memory on each page of the window. A whole number of
+  // the 128 MiB sections Linux adds memory in.
+  constexpr uint64_t kSection = uint64_t{128} << 20;
+  auto windowSize = (std::min(configuration_.bytes, kGigabyte) + kSection - 1) & ~(kSection - 1);
+  auto windowAddress =
+      (imageAddress_ + configuration_.imageSize + kGigabyte - 1) & ~(kGigabyte - 1);
+  window_ = std::make_unique<Window>(configuration_.memory, windowAddress, windowSize);
+  if (!window_->start()) {
+    base::logWarning("Linux reads files through copies: its window could not be made.");
+    window_.reset();
   }
 
   early_ = base::logEnabled(base::LogLevel::kDebug);
@@ -58,7 +72,7 @@ bool Machine::start() {
   }
   auto files =
       std::make_unique<virtio::Files>(memory_, line(static_cast<unsigned>(devices_.size())), lock_,
-                                      std::move(configuration_.folders));
+                                      std::move(configuration_.folders), window_.get());
   files_ = files.get();
   files->tellWith([this](const std::string &message) {
     std::lock_guard held(lock_);
@@ -124,6 +138,35 @@ void Machine::write(uint64_t address, unsigned size, uint64_t value) {
     return;
   }
   writeOther(address, size, value);
+}
+
+bool Machine::windowFault(uint64_t address, SystemCallError error) {
+  if (!window_ || !window_->contains(address)) {
+    return false;
+  }
+  switch (window_->fault(address, error)) {
+  case Window::Fault::kAgain:
+    return true;
+  case Window::Fault::kFull:
+    waitForRoom();
+    return true;
+  case Window::Fault::kNotMapped:
+    break;
+  }
+  return false;
+}
+
+void Machine::waitForRoom() {
+  timespec now = {};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  auto seconds = static_cast<uint64_t>(now.tv_sec);
+  auto logged = roomLogged_.load();
+  if (((seconds - logged >= 60) || !logged) &&
+      roomLogged_.compare_exchange_strong(logged, seconds)) {
+    base::logWarning("Linux is waiting for room on the volume of a file it writes.");
+  }
+  std::unique_lock guard(pauseLock_);
+  pauseChanged_.wait_for(guard, std::chrono::seconds(1), [&] { return pausing_.load(); });
 }
 
 void Machine::serial(uint8_t byte) {

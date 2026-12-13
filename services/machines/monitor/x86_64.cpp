@@ -789,6 +789,9 @@ size_t Machine::fetch(Processor &processor, uint8_t *code) {
 
 void Machine::device(Processor &processor) {
   auto &exit = processor.exit;
+  if (windowFault(exit.address, exit.error)) {
+    return;
+  }
   if (exit.error != SystemCallError::kFault) {
     base::logError("Linux's processor %u could not reach %#llx (%d).", processor.number,
                    static_cast<unsigned long long>(exit.address), static_cast<int>(exit.error));

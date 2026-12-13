@@ -530,6 +530,7 @@ monitor_sources = files(
   'machines/monitor/sockets.cpp',
   'machines/monitor/virtio.cpp',
   'machines/monitor/watcher.cpp',
+  'machines/monitor/window.cpp',
 )
 if host_machine.cpu_family() == 'x86_64'
   monitor_sources += files(

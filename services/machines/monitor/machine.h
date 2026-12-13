@@ -11,6 +11,7 @@
 #include "files.h"
 #include "memory.h"
 #include "sockets.h"
+#include "window.h"
 #include <atomic>
 #include <base/system/guest.h>
 #include <condition_variable>
@@ -117,6 +118,12 @@ private:
   void startFirst();
 
   void device(Processor &processor);
+  // Takes an access the guest could not make at `address` in the window Linux maps files into,
+  // and says whether it did: then the instruction is to run again.
+  bool windowFault(uint64_t address, SystemCallError error);
+  // Waits a second, or until the guest is to pause, for room on the volume of a file Linux stores
+  // to.
+  void waitForRoom();
   // A device's register, which the devices and the interrupt controller have; under lock_.
   uint64_t read(uint64_t address, unsigned size);
   void write(uint64_t address, unsigned size, uint64_t value);
@@ -170,6 +177,8 @@ private:
   virtio::Sockets *sockets_ = nullptr;
   virtio::Balloon *balloon_ = nullptr;
   virtio::Files *files_ = nullptr;
+  std::unique_ptr<Window> window_;
+  std::atomic<uint64_t> roomLogged_ = 0;
 
   // Each processor's handle, once its thread has made it.
   std::atomic<uint64_t> processors_[kGuestMostVcpus] = {};

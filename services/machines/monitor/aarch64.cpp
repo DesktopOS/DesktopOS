@@ -546,6 +546,9 @@ void Machine::systemRegister(Processor &processor) {
 
 void Machine::device(Processor &processor) {
   auto &exit = processor.exit;
+  if (windowFault(exit.address, exit.error)) {
+    return;
+  }
   if ((exit.error != SystemCallError::kFault) || (exit.access & kVcpuAccessFetch) || !exit.size) {
     base::logError("Linux's processor %u could not reach %#llx at %#llx (%d).", processor.number,
                    static_cast<unsigned long long>(exit.address),
