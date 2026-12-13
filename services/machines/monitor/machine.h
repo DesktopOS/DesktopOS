@@ -12,6 +12,7 @@
 #include "hotplug.h"
 #include "memory.h"
 #include "sockets.h"
+#include "state.h"
 #include "window.h"
 #include <atomic>
 #include <base/system/guest.h>
@@ -30,6 +31,9 @@
 #endif
 
 namespace desktop::machines::monitor {
+namespace virtio {
+class Disk;
+}
 
 // What the Machines service gives a monitor to start: see MachineHost.start.
 struct Configuration {
@@ -68,8 +72,39 @@ class Machine {
 public:
   explicit Machine(const Configuration &configuration);
 
-  // Builds the guest and starts its first processor. Logs why and returns false if it cannot.
-  bool start();
+  // Builds the guest and starts its first processor, or with `saved`, resumes the guest saved there
+  // (openSaved). Logs why and returns false if it cannot. A guest started anew is asked to ready
+  // Linux to be saved as the agent first says Hello, before it mounts anything, in place of letting
+  // it go on: `saving` says when it is, and answer() then lets it go on.
+  bool start(SavedGuest *saved = nullptr);
+
+  // Saved guests (services/machines.md#saved-guests). openSaved opens the guest saved at `path`
+  // and checks it was saved with `component`, the monitor's and the Linux component's files as
+  // MachineHost.start names them, with the memory and processors `configuration` gives, and with
+  // `disk`, from the disk it has, unchanged since; and says whether it was.
+  static bool openSaved(const char *path, const Configuration &configuration, uint64_t component,
+                        bool disk, SavedGuest &saved);
+
+  // Writes the paused guest to `path`, through a file beside it that replaces it, and says whether
+  // it did. Before it, the agent is to have said it is ready to be saved: otherwise Linux holds
+  // what a saved guest cannot, and the save fails, logging why. From the monitor's main thread.
+  bool save(const char *path, uint64_t component);
+
+  // Asks the agent to ready Linux to be saved, and says whether it could ask: not before the agent
+  // is ready. `saving` is called on a processor's thread with whether Linux is ready to be saved.
+  bool askSave();
+  // Whether Linux has only connections a saved guest can do without (Sockets::saveable).
+  bool saveable();
+  // The ports Linux's servers listen on.
+  std::vector<uint32_t> ports();
+  // Whether Linux holds nothing in the shared folders (Files::released).
+  bool foldersReleased();
+  std::function<void(bool ready)> saving;
+
+  // After the agent was asked to ready Linux to be saved: answer lets it go on from its first
+  // Hello, and prepare has it mount again what it unmounted, if the guest was not saved after all.
+  void answer();
+  void prepare();
 
   virtio::Sockets &sockets() { return *sockets_; }
 
@@ -119,6 +154,34 @@ public:
 private:
   struct Processor;
 
+  // A processor's state in a saved guest.
+  struct SavedProcessor {
+    uint32_t number = 0;
+    uint32_t unused = 0;
+    // x86_64: what Linux last wrote to KVM's steal time register. aarch64: whether its stolen
+    // time record is in use.
+    uint64_t stolenTime = 0;
+    VcpuGeneralState general = {};
+    VcpuSystemState system = {};
+    VcpuVectorState vector = {};
+    VcpuInterruptState interrupts = {};
+  };
+
+  // Makes the guest as `saved` has it, in place of booting Linux: its devices, its memory and its
+  // processors, which then run.
+  bool restore(SavedGuest &saved);
+  bool readMemory(int file, const StateHeader &header);
+  bool writeMemory(int file, StateHeader &header);
+  // The interrupt controller's state, and the architecture's other registers the monitor keeps.
+  void saveController(Saved &saved);
+  bool loadController(Loaded &loaded);
+  // What SavedProcessor::stolenTime holds for a processor.
+  uint64_t stolenTime(uint32_t number);
+  // The thread of a processor of a saved guest, which makes it as it was and runs it.
+  void restart(SavedProcessor state);
+  // Runs a processor until it stops for good.
+  void serve(Processor &processor);
+
   // The interrupt controller the devices raise their interrupts through, and the function that
   // raises the `index`th device's.
   void makeInterruptController();
@@ -147,8 +210,11 @@ private:
   void writeOther(uint64_t address, unsigned size, uint64_t value);
   // A processor stopped for good; the guest stops with the last.
   void stopped();
-  // Waits while the guest is paused, and then sets the processor's time going again.
+  // Waits while the guest is paused, and then sets the processor's time going again. Before it,
+  // give hands the processor what the monitor left for its next run, by a run that returns at
+  // once, so that a save reads its state whole.
   void park(Processor &processor);
+  static void give(VcpuHandle vcpu, VcpuExit &exit);
   // The host's count the guest's time is kept against: the time stamp counter on x86_64 and the
   // virtual count on aarch64. Each processor's reads this less zero_.
   static uint64_t hostCount();
@@ -196,11 +262,14 @@ private:
   virtio::Balloon *balloon_ = nullptr;
   virtio::Files *files_ = nullptr;
   virtio::HotplugMemory *hotplug_ = nullptr;
+  virtio::Disk *disk_ = nullptr;
   std::unique_ptr<Window> window_;
   std::atomic<uint64_t> roomLogged_ = 0;
 
-  // Each processor's handle, once its thread has made it.
+  // Each processor's handle, once its thread has made it, and its thread's own record of it,
+  // while the thread runs it.
   std::atomic<uint64_t> processors_[kGuestMostVcpus] = {};
+  std::atomic<Processor *> live_[kGuestMostVcpus] = {};
   std::atomic<bool> started_[kGuestMostVcpus] = {};
   std::atomic<uint32_t> running_ = 0;
 

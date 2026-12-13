@@ -73,6 +73,12 @@ public:
   uint64_t bytes() const { return bytes_; }
   uint64_t pluggable() const { return pluggable_; }
 
+  // The whole pageset, the memory and then the region, and where it is in this process: what a
+  // saved guest keeps of its memory.
+  PagesetHandle pages() const { return pages_; }
+  uint8_t *contents() const { return base_; }
+  uint64_t size() const { return bytes_ + pluggable_; }
+
   // The first address above the memory.
   uint64_t top() const { return (bytes_ > kLowEnd) ? kHighStart + (bytes_ - kLowEnd) : bytes_; }
 

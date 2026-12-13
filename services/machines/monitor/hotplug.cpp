@@ -72,6 +72,36 @@ void HotplugMemory::request(uint64_t bytes) {
   }
 }
 
+bool HotplugMemory::save(Saved &saved) {
+  Device::save(saved);
+  saved.put(address_).put(size_).put(requested_).put(pluggedBlocks_);
+  // The blocks plugged, a bit each.
+  std::vector<uint8_t> bits((plugged_.size() + 7) / 8);
+  for (size_t block = 0; block < plugged_.size(); ++block) {
+    if (plugged_[block]) {
+      bits[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+    }
+  }
+  saved.bytes(bits.data(), bits.size());
+  return true;
+}
+
+bool HotplugMemory::load(Loaded &loaded) {
+  uint64_t address = 0, size = 0;
+  if (!Device::load(loaded) || !loaded.get(address) || (address != address_) || !loaded.get(size) ||
+      (size != size_) || !loaded.get(requested_) || !loaded.get(pluggedBlocks_)) {
+    return false;
+  }
+  std::vector<uint8_t> bits((plugged_.size() + 7) / 8);
+  if (!loaded.bytes(bits.data(), bits.size())) {
+    return false;
+  }
+  for (size_t block = 0; block < plugged_.size(); ++block) {
+    plugged_[block] = bits[block / 8] & (1u << (block % 8));
+  }
+  return true;
+}
+
 void HotplugMemory::reset() {
   // A driver starting again finds nothing plugged, as after UnplugAll.
   unplug(0, plugged_.size());

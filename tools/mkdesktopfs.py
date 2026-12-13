@@ -1715,6 +1715,13 @@ def main() -> int:
         help="with --update, enlarge a volume too small for what it holds, to a whole multiple of"
         f" {GROWTH // (1024 * 1024)} MiB with at least a quarter of it free, and a disk's partition with it",
     )
+    parser.add_argument(
+        "--free",
+        type=int,
+        default=0,
+        metavar="BYTES",
+        help="with --grow, count a volume with less than this free as too small",
+    )
     parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
     parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
     parser.add_argument(
@@ -1920,6 +1927,9 @@ def main() -> int:
     if options.grow and not options.update:
         sys.stderr.write("mkdesktopfs: --grow needs --update\n")
         return 1
+    if options.free and not options.grow:
+        sys.stderr.write("mkdesktopfs: --free needs --grow\n")
+        return 1
     if options.repair and not options.update:
         sys.stderr.write("mkdesktopfs: --repair needs --update\n")
         return 1
@@ -2079,7 +2089,7 @@ def main() -> int:
         options.size = fitted_blocks(root, options.compress) * BLOCK_SIZE
     grown = False
     if options.grow:
-        needed = fitted_blocks(root, options.compress) * BLOCK_SIZE
+        needed = fitted_blocks(root, options.compress) * BLOCK_SIZE + options.free
         if needed > options.size:
             wanted = needed + needed // 3
             options.size = (wanted + GROWTH - 1) // GROWTH * GROWTH

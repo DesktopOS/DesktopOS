@@ -7,6 +7,7 @@
  *   Desktop Machines Service
  **********************************************************/
 #pragma once
+#include "state.h"
 #include <functional>
 #include <stdint.h>
 
@@ -33,6 +34,10 @@ public:
 
   // A device's edge on interrupt `id`.
   void raise(unsigned id);
+
+  // Its registers, and the edges it keeps, in a saved guest.
+  void save(Saved &saved) const;
+  bool load(Loaded &loaded);
 
 private:
   void deliver(unsigned id);

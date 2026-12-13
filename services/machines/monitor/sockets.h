@@ -26,7 +26,7 @@
 namespace desktop::machines::monitor::virtio {
 
 // What a session's far end is (MachineHost.next), and so which of the agent's ports it is for.
-enum class Session : uint8_t { kCommand, kFiles, kDocker };
+enum class Session : uint8_t { kCommand, kFiles, kDocker, kServer };
 
 // vsock, the guest's stream sockets to the host, which carry the agent's protocol
 // (services/machines/agent.md). The agent connects to the host's control port and says it is
@@ -57,9 +57,12 @@ public:
   // Starts the thread.
   SystemCallError start();
 
-  // A session's channel, connected to the agent once it is ready, at the port for its kind. From
-  // any thread.
-  void add(ChannelHandle session, Session kind);
+  // A session's channel, connected to the agent once it is ready, at the port for its kind; for a
+  // server's connection, to `port` in Linux, over IPv6 if `ipv6`. From any thread.
+  void add(ChannelHandle session, Session kind, uint32_t port = 0, bool ipv6 = false);
+
+  // The ports Linux's servers listen on. Under the machine's lock.
+  std::vector<uint32_t> ports() const { return {ports_.begin(), ports_.end()}; }
 
   // How many sessions and connections to Linux's servers are open, counting running containers as
   // one, and since when there have been none and nothing was sent on a files session, in the
@@ -78,6 +81,27 @@ public:
   // Sends the agent a message on its control connection, and says whether it could: not before the
   // agent is ready. Under the machine's lock.
   bool tell(const std::string &message);
+
+  // Whether Linux has only connections a saved guest can do without: the agent's control
+  // connection and files sessions, which the Machines service makes again. Under the machine's
+  // lock.
+  bool saveable() const;
+  bool save(Saved &saved) override;
+  bool load(Loaded &loaded) override;
+
+  // Once a loaded guest's processors are made, and before they run: tells Linux that every
+  // connection it had has gone, as it has, which has the agent connect again, and listens where
+  // Linux's servers did. Under the machine's lock.
+  void resumed();
+
+  // Has the agent's next Hello answered with Save in place of what lets it go on, which answer
+  // then sends: once the guest has been saved, or has not been. Set before the guest starts.
+  bool saveFirst = false;
+
+  // Sends the agent what follows its Hello, and connects the sessions waiting: for a resumed guest
+  // the host's randomness, then the time, Prepare, the network and the user. Under the machine's
+  // lock.
+  void answer();
 
   // Called under the machine's lock with each message the agent sends on its control connection
   // but Hello.
@@ -166,8 +190,9 @@ private:
     // A connection to a server in Linux, which the host took and counts as a session.
     bool incoming = false;
 
-    // A session's kind: a files session is not counted as a session, and a Docker session carries
-    // shutdowns both ways, the guest's as an empty message once it has the rest.
+    // A session's kind: a files session is not counted as a session, and a Docker session or a
+    // server's connection carries shutdowns both ways, the guest's as an empty message once it has
+    // the rest.
     Session kind = Session::kCommand;
     bool files = false;
     bool markSent = false;
@@ -217,9 +242,16 @@ private:
   // The keys the relay's waits are bound with: a connection's ID and what it waits for.
   enum Waiting : uint64_t { kChannelReadable, kChannelWritable, kSocketReadable, kSocketWritable };
 
+  void answer(Connection &connection);
   void receive(const Header &header, const uint8_t *payload, size_t size);
   void control(Connection &connection, const uint8_t *payload, size_t size);
-  void connect(ChannelHandle session, Session kind);
+  struct Given {
+    ChannelHandle session;
+    Session kind = Session::kCommand;
+    uint32_t port = 0;
+    bool ipv6 = false;
+  };
+  void connect(const Given &given);
 
   // Something was sent on a files session: the guest is not idle, and is resumed if the host sent
   // it.
@@ -263,14 +295,18 @@ private:
   std::map<uint64_t, std::unique_ptr<Connection>> connections_;
   std::map<uint64_t, Connection *> byId_;
   std::vector<Header> replies_;
-  // Sessions given before the agent was ready, and the kind of each.
-  std::vector<std::pair<ChannelHandle, Session>> waiting_;
+  // Sessions given before the agent was ready.
+  std::vector<Given> waiting_;
   // Whether the agent last said a container runs, which counts as a session.
   bool containers_ = false;
   std::vector<uint8_t> packet_;
   // What a relay reads from the host's socket into.
   std::vector<uint8_t> received_;
   bool ready_ = false;
+  // Whether the guest was loaded from a saved one, until the agent is given the host's
+  // randomness, and whether the agent has said Hello since the monitor started.
+  bool resumed_ = false;
+  bool helloed_ = false;
   uint32_t nextPort_ = 1u << 16;
   uint64_t nextId_ = 1;
   uint64_t started_ = 0;

@@ -292,6 +292,7 @@ program_schemas += {
   'Power': [
     'power',
     'lock',
+    'machines',
     'acpi',
     'gpio',
     'window',
@@ -512,7 +513,12 @@ package_manifests += files('media/media.json')
 # manifest: the service names exactly what it may do at each start.
 capnp_schemas += {'machines': 'services/machines/machines.capnp'}
 program_sources += {
-  'Machines': files('machines/machines.cpp', 'machines/volume.cpp', 'machines/docker.cpp'),
+  'Machines': files(
+    'machines/machines.cpp',
+    'machines/volume.cpp',
+    'machines/docker.cpp',
+    'machines/servers.cpp',
+  ),
 }
 program_schemas += {
   'Machines': ['machines', 'filesystem', 'vfs', 'policy', 'open', 'loader', 'service_registry', 'logger'],
@@ -533,6 +539,7 @@ monitor_sources = files(
   'machines/monitor/machine.cpp',
   'machines/monitor/main.cpp',
   'machines/monitor/memory.cpp',
+  'machines/monitor/saving.cpp',
   'machines/monitor/sockets.cpp',
   'machines/monitor/virtio.cpp',
   'machines/monitor/watcher.cpp',

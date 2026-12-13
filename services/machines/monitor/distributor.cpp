@@ -147,6 +147,17 @@ void Distributor::write(uint64_t offset, unsigned size, uint64_t value) {
   }
 }
 
+void Distributor::save(Saved &saved) const {
+  saved.put(control_).put(groups_).put(enabled_).put(pending_).put(configuration_);
+  saved.put(priorities_).put(routes_);
+}
+
+bool Distributor::load(Loaded &loaded) {
+  return loaded.get(control_) && loaded.get(groups_) && loaded.get(enabled_) &&
+         loaded.get(pending_) && loaded.get(configuration_) && loaded.get(priorities_) &&
+         loaded.get(routes_);
+}
+
 void Distributor::raise(unsigned id) {
   if ((id >= kPrivate) && (id < kInterrupts)) {
     pending_[id / 32] |= 1u << (id % 32);

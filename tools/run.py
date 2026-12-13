@@ -157,8 +157,8 @@ MACHINE_CHECK = "mce -b 1 4 0xbe00000000000400 0x4 0x12345000 0x86"
 # so the boot and every test share it. Where QEMU translates the guest's instructions (TCG) rather than running them on
 # the host's processor, as for an x86-64 guest on Apple silicon, the whole suite takes about twice as long, so it waits
 # twice as long.
-TIMEOUT_SECONDS = 480.0
-EMULATED_TIMEOUT_SECONDS = 960.0
+TIMEOUT_SECONDS = 600.0
+EMULATED_TIMEOUT_SECONDS = 1200.0
 
 
 class Qmp:

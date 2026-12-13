@@ -380,15 +380,61 @@ void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
     base::logError("Could not start Linux's processor %u (%d).", number, static_cast<int>(error));
     stop(1);
   }
+  serve(processor);
+}
+
+void Machine::restart(SavedProcessor state) {
+  Processor processor;
+  processor.number = state.number;
+  auto error = base::vcpuCreate(configuration_.guest, state.number, &processor.vcpu);
+  auto write = [&](VcpuStateKind kind, const auto &value) {
+    if (error == SystemCallError::kSuccess) {
+      error = base::vcpuWriteState(processor.vcpu, kind, &value, sizeof(value));
+    }
+  };
+  // The interrupt state after the general state, a write of which ends a wait.
+  write(VcpuStateKind::kSystem, state.system);
+  write(VcpuStateKind::kGeneral, state.general);
+  write(VcpuStateKind::kVector, state.vector);
+  write(VcpuStateKind::kInterrupts, state.interrupts);
+  if (state.stolenTime) {
+    VcpuStolenTimeState stolen = {
+        reinterpret_cast<uint64_t>(memory_.at(kStolenTimeStart + uint64_t{state.number} * 64, 64))};
+    write(VcpuStateKind::kStolenTime, stolen);
+  }
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Could not make Linux's processor %u as it was saved (%d).", state.number,
+                   static_cast<int>(error));
+    stop(1);
+  }
+  serve(processor);
+}
+
+uint64_t Machine::stolenTime(uint32_t number) {
+  VcpuStolenTimeState stolen = {};
+  auto vcpu = VcpuHandle(processors_[number].load());
+  return (base::vcpuReadState(vcpu, VcpuStateKind::kStolenTime, &stolen, sizeof(stolen)) ==
+          SystemCallError::kSuccess) &&
+         stolen.address;
+}
+
+void Machine::saveController(Saved &saved) { distributor_->save(saved); }
+
+bool Machine::loadController(Loaded &loaded) { return distributor_->load(loaded); }
+
+void Machine::serve(Processor &processor) {
+  auto number = processor.number;
   processors_[number] = static_cast<uint64_t>(processor.vcpu);
+  live_[number] = &processor;
   running_ += 1;
 
   auto &exit = processor.exit;
   for (;;) {
     if (pausing_.load()) {
+      give(processor.vcpu, exit);
       park(processor);
     }
-    error = base::vcpuRun(processor.vcpu, &exit);
+    auto error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {
       base::logError("Linux's processor %u stopped (%d).", number, static_cast<int>(error));
       stop(1);
@@ -406,6 +452,7 @@ void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
     case VcpuExitReason::kHypervisorCall:
       if (!call(processor)) {
         // PSCI's CPU_OFF: this processor is off until a CPU_ON makes it again.
+        live_[number] = nullptr;
         processors_[number] = 0;
         (void)base::handleClose(processor.vcpu);
         started_[number] = false;

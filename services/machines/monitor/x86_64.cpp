@@ -454,15 +454,81 @@ void Machine::run(uint32_t number, uint8_t vector) {
     base::logError("Could not start Linux's processor %u (%d).", number, static_cast<int>(error));
     stop(1);
   }
+  serve(processor);
+}
+
+void Machine::restart(SavedProcessor state) {
+  Processor processor;
+  processor.number = state.number;
+  processor.stealTime = state.stolenTime;
+  auto error = base::vcpuCreate(configuration_.guest, state.number, &processor.vcpu);
+  auto write = [&](VcpuStateKind kind, const auto &value) {
+    if (error == SystemCallError::kSuccess) {
+      error = base::vcpuWriteState(processor.vcpu, kind, &value, sizeof(value));
+    }
+  };
+  // The interrupt state last: its timer is kept against the time stamp counter the system state
+  // sets, and a write of the general state ends a halt.
+  write(VcpuStateKind::kSystem, state.system);
+  write(VcpuStateKind::kGeneral, state.general);
+  write(VcpuStateKind::kVector, state.vector);
+  write(VcpuStateKind::kInterrupts, state.interrupts);
+  if (state.stolenTime & kStealTimeOn) {
+    VcpuStolenTimeState stolen = {
+        reinterpret_cast<uint64_t>(memory_.at(state.stolenTime & ~uint64_t{63}, 64))};
+    write(VcpuStateKind::kStolenTime, stolen);
+  }
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Could not make Linux's processor %u as it was saved (%d).", state.number,
+                   static_cast<int>(error));
+    stop(1);
+  }
+  serve(processor);
+}
+
+uint64_t Machine::stolenTime(uint32_t number) {
+  auto *processor = live_[number].load();
+  return processor ? processor->stealTime : 0;
+}
+
+void Machine::saveController(Saved &saved) {
+  ioApic_->save(saved);
+  saved.put(static_cast<uint32_t>(registers_.size()));
+  for (auto [number, value] : registers_) {
+    saved.put(number).put(value);
+  }
+}
+
+bool Machine::loadController(Loaded &loaded) {
+  uint32_t count = 0;
+  if (!ioApic_->load(loaded) || !loaded.get(count)) {
+    return false;
+  }
+  registers_.clear();
+  for (uint32_t index = 0; index < count; ++index) {
+    uint32_t number = 0;
+    uint64_t value = 0;
+    if (!loaded.get(number) || !loaded.get(value)) {
+      return false;
+    }
+    registers_[number] = value;
+  }
+  return true;
+}
+
+void Machine::serve(Processor &processor) {
+  auto number = processor.number;
   processors_[number] = static_cast<uint64_t>(processor.vcpu);
+  live_[number] = &processor;
   running_ += 1;
 
   auto &exit = processor.exit;
   for (;;) {
     if (pausing_.load()) {
+      give(processor.vcpu, exit);
       park(processor);
     }
-    error = base::vcpuRun(processor.vcpu, &exit);
+    auto error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {
       base::logError("Linux's processor %u stopped (%d).", number, static_cast<int>(error));
       stop(1);
@@ -488,6 +554,7 @@ void Machine::run(uint32_t number, uint8_t vector) {
       break;
     case VcpuExitReason::kHalted:
       // With its interrupts off nothing wakes it: Linux has stopped this processor for good.
+      live_[number] = nullptr;
       stopped();
       return;
     case VcpuExitReason::kShutdown:

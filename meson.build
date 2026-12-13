@@ -2329,6 +2329,7 @@ settings_schemas = {
   'system.bluetooth': files('services/bluetooth/settings.json')[0],
   'system.display': files('services/compositor/display.json')[0],
   'system.files': files('library/ui/files.json')[0],
+  'system.linux': files('services/machines/settings.json')[0],
   'system.lock': files('services/lock/settings.json')[0],
   'system.clipboard': files('services/compositor/clipboard.json')[0],
   'system.media': files('services/media/settings.json')[0],

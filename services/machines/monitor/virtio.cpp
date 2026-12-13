@@ -207,6 +207,18 @@ void Queue::give(const Memory &memory, uint16_t head, uint32_t written) {
   __atomic_store_n(reinterpret_cast<uint16_t *>(ring) + 1, nextUsed_, __ATOMIC_RELEASE);
 }
 
+void Queue::save(Saved &saved) const {
+  saved.put(most).put(size).put(ready).put(descriptors).put(driver).put(device).put(broken);
+  saved.put(nextAvailable_).put(nextUsed_);
+}
+
+bool Queue::load(Loaded &loaded) {
+  uint16_t savedMost = 0;
+  return loaded.get(savedMost) && (savedMost == most) && loaded.get(size) && (size <= most) &&
+         loaded.get(ready) && loaded.get(descriptors) && loaded.get(driver) && loaded.get(device) &&
+         loaded.get(broken) && loaded.get(nextAvailable_) && loaded.get(nextUsed_);
+}
+
 bool Queue::interrupts(const Memory &memory) const {
   auto *ring = reinterpret_cast<uint16_t *>(memory.at(driver, 4));
   return !ring || !(__atomic_load_n(&ring[0], __ATOMIC_ACQUIRE) & kNoInterrupt);
@@ -218,6 +230,35 @@ Device::Device(uint32_t type, uint64_t features, unsigned queues, Memory &memory
       raise_(std::move(raise)) {}
 
 bool Device::running() const { return status_ & kDriverOk; }
+
+bool Device::save(Saved &saved) {
+  saved.put(type_).put(features_).put(static_cast<uint32_t>(queues_.size()));
+  saved.put(status_).put(interruptStatus_).put(generation_).put(featureWord_);
+  saved.put(driverFeatureWord_).put(driverFeatures_).put(selected_).put(sharedSelected_);
+  for (const auto &queue : queues_) {
+    queue.save(saved);
+  }
+  return true;
+}
+
+bool Device::load(Loaded &loaded) {
+  uint32_t type = 0;
+  uint64_t features = 0;
+  uint32_t queues = 0;
+  if (!loaded.get(type) || (type != type_) || !loaded.get(features) || (features != features_) ||
+      !loaded.get(queues) || (queues != queues_.size()) || !loaded.get(status_) ||
+      !loaded.get(interruptStatus_) || !loaded.get(generation_) || !loaded.get(featureWord_) ||
+      !loaded.get(driverFeatureWord_) || !loaded.get(driverFeatures_) || !loaded.get(selected_) ||
+      !loaded.get(sharedSelected_)) {
+    return false;
+  }
+  for (auto &queue : queues_) {
+    if (!queue.load(loaded)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 uint32_t Device::configuration(uint64_t, unsigned) { return 0; }
 

@@ -21,6 +21,11 @@ interface Machines {
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/machines.md#what-runs-in-a-guest.
   guests @1 (processes :Bool) -> (guests :List(GuestInfo));
+
+  # Power's (`machines:power`), as the computer is about to sleep: each guest pauses, and the answer
+  # comes once each has. With `sleeping` false, as it has woken, each that ran goes on. See
+  # services/machines.md#host-sleep.
+  sleeping @2 (sleeping :Bool) -> ();
 }
 
 # A guest, and its memory: see services/machines.md#memory.
@@ -72,8 +77,10 @@ interface MachineHost {
   # (services/machines.md#memory), the name of the user commands run as, the computer's
   # (services/storage.md#the-user-name), the folders shared with Linux, which the monitor's view
   # holds, and whether Linux may reach the local network and the internet, which the monitor was
-  # given. Asked once. `status` is guestCreate's answer or why the files could not be read, and the
-  # handles are there only if it is kSuccess.
+  # given. `component` names the kernel's, the system image's and the monitor's files as they are
+  # now: another value means one was installed again (services/machines.md#saved-guests). Asked
+  # once. `status` is guestCreate's answer or why the files could not be read, and the handles are
+  # there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),
@@ -88,15 +95,26 @@ interface MachineHost {
           user       :Text,
           folders    :List(SharedFolder),
           local      :Bool,
-          internet   :Bool);
+          internet   :Bool,
+          component  :UInt64);
 
-  # The next session, answered when someone runs a command, the service reads Linux's files or a
-  # program connects to Docker. `kind` says which, and so which of the agent's ports it is for.
-  next @1 () -> (session :UInt32 $Rpc.handle(channel), kind :SessionKind);
+  # The next session, answered when someone runs a command, the service reads Linux's files, a
+  # program connects to Docker or the service takes a connection for a saved guest's server. `kind`
+  # says which, and so which of the agent's ports it is for. For a server's connection, `port` is
+  # the port it was made to, over IPv6 if `ipv6`.
+  next @1 () -> (session :UInt32 $Rpc.handle(channel), kind :SessionKind, port :UInt32,
+                 ipv6 :Bool);
 
   # Asks to end the guest, which has had no session for a while, having taken `received` sessions
-  # from `next`. `granted` is false when more were given; once it is true, no more are.
-  stop @2 (received :UInt64) -> (granted :Bool);
+  # from `next`. `granted` is false when more were given; once it is true, no more are. `ports` are
+  # those Linux's servers listen on, where the service listens once the monitor has ended, if the
+  # guest was saved (services/machines.md#servers-in-linux).
+  stop @2 (received :UInt64, ports :List(UInt32)) -> (granted :Bool);
+
+  # How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0
+  # for never: `system.linux` (services/machines.md#idle-guests). Answered at once if `known` is not
+  # the `generation` they have, and otherwise when they next change.
+  rules @3 (known :UInt64) -> (generation :UInt64, pause :UInt64, save :UInt64);
 }
 
 # What a session's far end is, which the monitor connects to the agent's port for it.
@@ -111,6 +129,10 @@ enum SessionKind {
   # (services/machines.md#docker). An empty message ends a direction, as a stream socket's
   # shutdown does (services/local-sockets.md#connections), both ways.
   docker @2;
+
+  # A connection to a server in Linux, which the service took while the guest was saved, whose bytes
+  # are the connection's. An empty message ends a direction, as for Docker.
+  server @3;
 }
 
 # A folder of the host's that Linux sees at the same path: services/machines.md#shared-folders.
@@ -129,4 +151,8 @@ interface MachineGuest {
 
   # Shares `folders` with Linux in place of those shared before. The monitor's view holds them.
   share @1 (folders :List(SharedFolder)) -> ();
+
+  # Pauses the guest as the computer is about to sleep, answering once it has; with `sleeping`
+  # false, resumes it if it ran before.
+  sleep @2 (sleeping :Bool) -> ();
 }

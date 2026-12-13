@@ -38,11 +38,9 @@
 namespace desktop::machines::monitor {
 namespace {
 
-// With no session, connection to a server in it or running container, the guest is paused after
-// kPause and ended after kStop, as long as it has used less than kBusy of a processor over each
-// kCheck, the interval this is looked at. See services/machines.md#idle-guests.
-constexpr auto kPause = std::chrono::seconds(30);
-constexpr auto kStop = std::chrono::minutes(5);
+// With no session, connection to a server in it or running container, the guest is paused and later
+// saved, after the delays MachineHost.rules gives, as long as it has used less than kBusy of a
+// processor over each kCheck, the interval this is looked at. See services/machines.md#idle-guests.
 constexpr auto kCheck = std::chrono::seconds(10);
 constexpr auto kBusy = std::chrono::milliseconds(200);
 
@@ -53,6 +51,9 @@ constexpr auto kReportWait = std::chrono::seconds(3);
 // kUnplugCheck.
 constexpr auto kUnplugWait = std::chrono::seconds(5);
 constexpr auto kUnplugCheck = std::chrono::milliseconds(250);
+
+// How long saving waits for the agent to ready Linux to be saved.
+constexpr auto kSavingWait = std::chrono::seconds(30);
 
 // How long a status waits for the agent's list of processes, after which it gives the last.
 constexpr auto kListWait = std::chrono::seconds(1);
@@ -141,6 +142,19 @@ public:
                             (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
     processors_ = configuration.processors;
+    component_ = results.getComponent();
+
+    // The guest saved when it was last idle resumes, once. Otherwise Linux as it was saved when it
+    // first started does, and the first start saves it.
+    SavedGuest saved;
+    auto resuming = Machine::openSaved(kGuestState, configuration, component_, true, saved);
+    if (resuming || (access(kGuestState, F_OK) == 0)) {
+      (void)unlink(kGuestState);
+    }
+    auto image =
+        !resuming && Machine::openSaved(kImageState, configuration, component_, false, saved);
+    resuming = resuming || image;
+
     machine_ = std::make_unique<Machine>(configuration);
     machine_->reclaimed = [this](uint64_t freed) {
       executor_.post([this, freed] {
@@ -156,14 +170,29 @@ public:
         changed_.notify();
       });
     };
-    if (!machine_->start()) {
+    machine_->saving = [this](bool ready) {
+      executor_.post([this, ready] {
+        ++savings_;
+        ready_ = ready;
+        changed_.notify();
+      });
+    };
+    if (!machine_->start(resuming ? &saved : nullptr)) {
+      // What could not be resumed is not tried again.
+      if (image) {
+        (void)unlink(kImageState);
+      }
       Machine::stop(1);
+    }
+    if (!resuming) {
+      executor_.spawn(saveImage());
     }
     if (shared_) {
       machine_->share(std::move(*shared_));
       shared_.reset();
     }
 
+    executor_.spawn(rules());
     executor_.spawn(idle());
     executor_.spawn(pressure());
     for (;;) {
@@ -185,14 +214,20 @@ public:
         kind = virtio::Session::kDocker;
         wanted = "Docker";
         break;
+      case ::SessionKind::SERVER:
+        kind = virtio::Session::kServer;
+        wanted = "a connection to its server";
+        break;
       default:
         break;
       }
-      if (machine_->paused()) {
+      // While the computer sleeps, what comes waits for it to wake.
+      if (machine_->paused() && !asleep_) {
         machine_->resume();
         base::logDebug("Linux resumed for %s.", wanted);
       }
-      machine_->sockets().add(given.handles.session.release(), kind);
+      machine_->sockets().add(given.handles.session.release(), kind, given.results().getPort(),
+                              given.results().getIpv6());
     }
   }
 
@@ -253,6 +288,23 @@ public:
     co_return;
   }
 
+  base::rpc::Handled sleep(SleepContext context) override {
+    auto sleeping = context.params().getSleeping();
+    if (machine_ && (sleeping != asleep_)) {
+      if (sleeping) {
+        ranAsleep_ = !machine_->paused();
+        machine_->pause();
+        base::logDebug("Linux paused as the computer sleeps.");
+      } else if (ranAsleep_ || machine_->sockets().sessions()) {
+        machine_->resume();
+        base::logDebug("Linux resumed as the computer woke.");
+      }
+    }
+    asleep_ = sleeping;
+    context.reply();
+    co_return;
+  }
+
 private:
   base::Task idle() {
     auto timer = base::Timer::create();
@@ -260,26 +312,75 @@ private:
     for (;;) {
       timer.setAfter(kCheck);
       co_await base::Awaitable(executor_, timer.handle());
-      auto now = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
-      auto busy = now - used >= inNanoseconds(kBusy);
-      used = now;
+      auto spent = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
+      auto busy = spent - used >= inNanoseconds(kBusy);
+      used = spent;
       auto &sockets = machine_->sockets();
-      if (sockets.sessions() || busy) {
+      if (asleep_ || sockets.sessions() || busy) {
         continue;
       }
-      auto quiet = nanoseconds(CLOCK_MONOTONIC) - sockets.idleSince();
-      if (quiet >= inNanoseconds(kStop)) {
+      auto now = nanoseconds(CLOCK_MONOTONIC);
+      auto quiet = now - sockets.idleSince();
+      if (save_ && (quiet >= save_) && (now - refused_ >= save_)) {
+        // Saving runs the guest, which pausing again below covers if it is not saved.
+        if (!machine_->saveable()) {
+          refused_ = now;
+          base::logInfo("Linux was not saved: it has connections open.");
+          continue;
+        }
+        machine_->resume();
+        auto savings = savings_;
+        if (!machine_->askSave()) {
+          refused_ = now;
+          continue;
+        }
+        auto deadline = now + inNanoseconds(kSavingWait);
+        executor_.spawn(wake(kSavingWait));
+        while ((savings_ == savings) && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+          co_await changed_;
+        }
+        if ((savings_ == savings) || !ready_) {
+          refused_ = nanoseconds(CLOCK_MONOTONIC);
+          base::logInfo("Linux was not saved: a program in it uses a shared folder.");
+          if (savings_ == savings) {
+            machine_->prepare();
+          }
+          continue;
+        }
+        // What Linux dropped is reported free, and so not saved.
+        timer.setAfter(kReportWait);
+        co_await base::Awaitable(executor_, timer.handle());
+        if (!machine_->foldersReleased()) {
+          refused_ = nanoseconds(CLOCK_MONOTONIC);
+          base::logInfo("Linux was not saved: it still holds files in its shared folders.");
+          machine_->prepare();
+          continue;
+        }
+        // Once the service grants it, no session comes, and the monitor ends.
         auto request = host_.stopRequest();
         request.setReceived(received_);
-        auto answer = co_await request.send();
-        if (answer.ok() && answer.results().getGranted()) {
-          base::logInfo("Linux stopped, having run no command for %lld minutes.",
-                        static_cast<long long>(kStop.count()));
-          Machine::stop(0);
+        auto ports = machine_->ports();
+        auto listed = request.initPorts(static_cast<unsigned>(ports.size()));
+        for (unsigned index = 0; index < listed.size(); ++index) {
+          listed.set(index, ports[index]);
         }
-        continue;
+        auto answer = co_await request.send();
+        if (!answer.ok() || !answer.results().getGranted()) {
+          machine_->prepare();
+          continue;
+        }
+        machine_->pause();
+        if (machine_->save(kGuestState, component_)) {
+          base::logInfo("Linux was saved, having run no command for %llu seconds.",
+                        static_cast<unsigned long long>(quiet / 1000000000));
+        } else {
+          base::logWarning("Linux stopped, having run no command for %llu seconds: it could not "
+                           "be saved.",
+                           static_cast<unsigned long long>(quiet / 1000000000));
+        }
+        Machine::stop(0);
       }
-      if (machine_->paused() || (quiet < inNanoseconds(kPause))) {
+      if (machine_->paused() || !pause_ || (quiet < pause_)) {
         continue;
       }
 
@@ -316,7 +417,8 @@ private:
         co_await base::Awaitable(executor_, timer.handle());
       }
       used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
-      if ((received_ != received) || sockets.sessions() || (sockets.activity() != activity)) {
+      if (asleep_ || (received_ != received) || sockets.sessions() ||
+          (sockets.activity() != activity)) {
         continue;
       }
       machine_->pause();
@@ -329,6 +431,22 @@ private:
       base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MiB.",
                     static_cast<long long>(quiet / 1000000000),
                     static_cast<unsigned long long>(freed >> 20));
+    }
+  }
+
+  // Keeps pause_ and save_ as MachineHost.rules gives them.
+  base::Task rules() {
+    uint64_t known = 0;
+    for (;;) {
+      auto request = host_.rulesRequest();
+      request.setKnown(known);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        co_return;
+      }
+      known = answer.results().getGeneration();
+      pause_ = answer.results().getPause() * 1000000;
+      save_ = answer.results().getSave() * 1000000;
     }
   }
 
@@ -398,6 +516,27 @@ private:
     }
   }
 
+  // Saves Linux as kImageState as it first says Hello, before it mounts anything, for later starts
+  // to resume; then lets it go on.
+  base::Task saveImage() {
+    auto savings = savings_;
+    auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kSavingWait);
+    executor_.spawn(wake(kSavingWait));
+    while ((savings_ == savings) && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+      co_await changed_;
+    }
+    if (savings_ == savings) {
+      base::logWarning("Linux was not saved as it started: its agent did not answer.");
+    } else if (ready_) {
+      machine_->pause();
+      if (machine_->save(kImageState, component_)) {
+        base::logInfo("Linux was saved as it started, for later starts to resume.");
+      }
+      machine_->resume();
+    }
+    machine_->answer();
+  }
+
   // Wakes whatever waits on changed_ after `after`, which then looks at the time.
   base::Task wake(std::chrono::nanoseconds after) {
     auto timer = base::Timer::create();
@@ -412,6 +551,23 @@ private:
   std::optional<std::vector<virtio::SharedFolder>> shared_;
   uint32_t processors_ = 0;
   uint64_t received_ = 0;
+
+  // Whether the computer sleeps, and whether the guest ran as it went to sleep.
+  bool asleep_ = false;
+  bool ranAsleep_ = false;
+
+  // How long the guest goes unused before it is paused and before it is saved, in nanoseconds, 0
+  // for never.
+  uint64_t pause_ = inNanoseconds(std::chrono::seconds(30));
+  uint64_t save_ = inNanoseconds(std::chrono::minutes(5));
+
+  // The Linux component's files, as MachineHost.start names them; the agent's answers to Save,
+  // counted, and whether the last said Linux is ready to be saved; and when a save was last not
+  // made, which waits save_ before the next.
+  uint64_t component_ = 0;
+  uint64_t savings_ = 0;
+  bool ready_ = false;
+  uint64_t refused_ = 0;
 
   // The agent's answers to Reclaim, counted, and the last one; and its lists of processes,
   // counted, and the last.

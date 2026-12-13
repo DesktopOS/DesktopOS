@@ -9,15 +9,19 @@ monitor and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
 The guest's address is 3 and the host's 2.
 
 - **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
-  The monitor answers with Time, Network when Linux may reach any of it, and User, and from then on
-  connects sessions. It sends Time again when the guest resumes from a pause, Reclaim when it wants
-  memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
-  the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
-  for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
-  order, Listening when the ports Linux's servers listen on change, Containers when whether a
-  container runs does, and Pressure when Linux's processes wait for memory. The monitor sends
-  Changes with changes on the host for the agent to make in Linux, which the agent answers with
-  Replayed once it has. The connection stays open while the agent runs.
+  The monitor answers with Random when the guest was [resumed](../machines.md#saved-guests), Time,
+  Prepare, Network when Linux may reach any of it, and User, and from then on connects sessions. As
+  a guest first boots, it sends Save instead, and the rest once the agent has answered Saving and
+  the guest is saved. It sends Time again when the guest resumes from a pause, Save when it would
+  save the guest, and Prepare if it then does not, Reclaim when it wants memory back, which the
+  agent answers with Reclaimed, and Processes when it is asked what runs in the guest, which the
+  agent answers with ProcessList. The agent sends Resolve and ResolveAddress for the names Linux
+  looks up, which the monitor answers with Resolved and ResolvedAddress, in any order, Listening
+  when the ports Linux's servers listen on change, Containers when whether a container runs does,
+  and Pressure when Linux's processes wait for memory. The monitor sends Changes with changes on
+  the host for the agent to make in Linux, which the agent answers with Replayed once it has. When
+  the connection ends, as it does when the guest is resumed, the agent connects again and sends
+  Hello.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -52,7 +56,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 11, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 12, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -94,7 +98,18 @@ a list of texts is a 32-bit count and the texts.
 | 40 | Answer | agent | `u32` ID, `u32` the `errno` value it failed with or 0, `u32` flags (1 more answers follow), the answer |
 | 41 | Containers | agent | `u32` 1 when a container runs, 0 when none does |
 | 42 | Pressure | agent | nothing |
+| 43 | Prepare | monitor | nothing |
+| 44 | Save | monitor | nothing |
+| 45 | Saving | agent | `u32` 1 when Linux is ready to be saved, 0 when it is not |
+| 46 | Random | monitor | the bytes |
 
+- **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
+  commands start. A command waits until then.
+- **Save** has the agent ready Linux to be saved: commands wait, the shared folders are unmounted,
+  what Linux has not written is written to the disk, and Linux's caches are dropped and its free
+  memory compacted. Saving says 0 when a folder could not be unmounted, as when a program holds a
+  file in it, and then the folders stay mounted.
+- **Random** gives the bytes to Linux's random number generator as entropy and reseeds it.
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
   `/etc/group` mounted over them. A name the image has already, or one with `:`, `/` or a line

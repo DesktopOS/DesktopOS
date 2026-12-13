@@ -34,6 +34,7 @@
 #include <loader.rpc.h>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
+#include <machines.rpc.h>
 #include <memory>
 #include <optional>
 #include <power.capnp.h>
@@ -364,8 +365,10 @@ public:
     base::logInfo("Suspending: %s", reason.empty() ? "no reason given" : reason.c_str());
 
     // Covered first, so nothing of the session shows on waking until Lock decides whether to ask
-    // for the password. See services/lock.md#sleeping.
+    // for the password. See services/lock.md#sleeping. Then guests pause, so that their clocks
+    // leave the sleep out (services/machines.md#host-sleep).
     (void)co_await tellLock(true);
+    (void)co_await tellMachines(true);
 
     auto flushed = co_await flushVolumes(false);
     if (flushed) {
@@ -416,6 +419,7 @@ public:
 
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
+    (void)co_await tellMachines(false);
     (void)co_await tellLock(false);
 
     // A lid closed while this ran, such as while the devices resumed, is acted on now that another
@@ -535,6 +539,24 @@ private:
                            : (co_await lockClient_->wokeRequest().send()).status();
     if (status != SystemCallError::kSuccess) {
       base::logWarning("Lock refused %s with %ld.", sleeping ? "covering the session" : "the wake",
+                       static_cast<long>(status));
+    }
+    co_return status == SystemCallError::kSuccess;
+  }
+
+  // Tells the Machines service the machine is about to sleep, which pauses every guest, or has
+  // woken, whether or not it slept, which resumes those that ran.
+  base::Async<bool> tellMachines(bool sleeping) {
+    if (!machinesClient_ && !co_await open("machines", rpc::Machines::kInterfaceId,
+                                           machinesTransport_, machinesClient_)) {
+      co_return false;
+    }
+    auto request = machinesClient_->sleepingRequest();
+    request.setSleeping(sleeping);
+    auto status = (co_await request.send()).status();
+    if (status != SystemCallError::kSuccess) {
+      base::logWarning("Machines refused %s with %ld.",
+                       sleeping ? "pausing its guests" : "resuming its guests",
                        static_cast<long>(status));
     }
     co_return status == SystemCallError::kSuccess;
@@ -1338,6 +1360,8 @@ private:
   std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
   std::unique_ptr<base::rpc::Client> lockTransport_;
   std::unique_ptr<rpc::Lock::Client> lockClient_;
+  std::unique_ptr<base::rpc::Client> machinesTransport_;
+  std::unique_ptr<rpc::Machines::Client> machinesClient_;
 
   bool firmwareReached_ = false;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;

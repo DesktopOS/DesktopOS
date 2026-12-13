@@ -67,6 +67,19 @@ void Balloon::started() {
   }
 }
 
+bool Balloon::save(Saved &saved) {
+  Device::save(saved);
+  saved.put(statisticsQueue_).put(reportingQueue_).put(holding_).put(holdingHead_);
+  saved.put(statistics_).put(target_).put(held_).put(reported_);
+  return true;
+}
+
+bool Balloon::load(Loaded &loaded) {
+  return Device::load(loaded) && loaded.get(statisticsQueue_) && loaded.get(reportingQueue_) &&
+         loaded.get(holding_) && loaded.get(holdingHead_) && loaded.get(statistics_) &&
+         loaded.get(target_) && loaded.get(held_) && loaded.get(reported_);
+}
+
 void Balloon::reset() {
   statisticsQueue_ = reportingQueue_ = kNoQueue;
   holding_ = false;

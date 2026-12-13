@@ -39,6 +39,9 @@ public:
 
   uint64_t size() const { return size_; }
 
+  bool save(Saved &saved) override;
+  bool load(Loaded &loaded) override;
+
 protected:
   void notified(unsigned queue) override;
   void reset() override;

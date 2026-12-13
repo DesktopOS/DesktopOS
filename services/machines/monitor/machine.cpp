@@ -21,7 +21,7 @@ namespace desktop::machines::monitor {
 
 void Machine::stop(int status) { _exit(status); }
 
-bool Machine::start() {
+bool Machine::start(SavedGuest *saved) {
   // Linux adds memory in sections of 128 MiB, and the region it plugs more into is whole sections.
   constexpr uint64_t kSection = uint64_t{128} << 20;
   auto pluggable = (configuration_.most > configuration_.bytes)
@@ -83,6 +83,7 @@ bool Machine::start() {
     configuration_.disk = -1;
     configuration_.holes = ChannelHandle();
     disk->start();
+    disk_ = disk.get();
     devices_.push_back(std::move(disk));
   }
   auto files =
@@ -131,6 +132,10 @@ bool Machine::start() {
         sockets_->containers(running != 0);
       }
     }
+    if ((type == agent::Type::kSaving) && saving) {
+      auto ready = reader.u32();
+      saving(!reader.failed() && ready);
+    }
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);
     }
@@ -146,6 +151,10 @@ bool Machine::start() {
     return false;
   }
 
+  if (saved) {
+    return restore(*saved);
+  }
+  sockets_->saveFirst = true;
   if (!load() || !build()) {
     return false;
   }
@@ -251,6 +260,18 @@ void Machine::resume() {
   sockets_->tell(agent::Writer(agent::Type::kTime).i64(nanoseconds).finish());
 }
 
+void Machine::give(VcpuHandle vcpu, VcpuExit &exit) {
+  if (!exit.changes) {
+    return;
+  }
+  (void)base::vcpuKick(vcpu);
+  auto error = base::vcpuRun(vcpu, &exit);
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Linux's processor stopped (%d).", static_cast<int>(error));
+    stop(1);
+  }
+}
+
 void Machine::park(Processor &processor) {
   {
     std::unique_lock guard(pauseLock_);
@@ -260,6 +281,36 @@ void Machine::park(Processor &processor) {
     parked_ -= 1;
   }
   setCount(processor);
+}
+
+bool Machine::askSave() {
+  std::lock_guard guard(lock_);
+  return sockets_->tell(agent::Writer(agent::Type::kSave).finish());
+}
+
+bool Machine::saveable() {
+  std::lock_guard guard(lock_);
+  return sockets_->saveable();
+}
+
+bool Machine::foldersReleased() {
+  std::unique_lock guard(lock_);
+  return !files_ || files_->released(guard);
+}
+
+std::vector<uint32_t> Machine::ports() {
+  std::lock_guard guard(lock_);
+  return sockets_->ports();
+}
+
+void Machine::answer() {
+  std::lock_guard guard(lock_);
+  sockets_->answer();
+}
+
+void Machine::prepare() {
+  std::lock_guard guard(lock_);
+  sockets_->tell(agent::Writer(agent::Type::kPrepare).finish());
 }
 
 bool Machine::reclaim(uint64_t most) {

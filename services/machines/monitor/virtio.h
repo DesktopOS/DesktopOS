@@ -8,7 +8,10 @@
  **********************************************************/
 #pragma once
 #include "memory.h"
+#include "state.h"
+#include <chrono>
 #include <functional>
+#include <mutex>
 #include <stddef.h>
 #include <stdint.h>
 #include <vector>
@@ -20,6 +23,9 @@
 namespace desktop::machines::monitor::virtio {
 
 inline constexpr uint64_t kVersion1 = uint64_t{1} << 32;
+
+// How long Device::settle waits.
+inline constexpr auto kSettleWait = std::chrono::seconds(5);
 
 // Device types.
 inline constexpr uint32_t kConsole = 3;
@@ -71,6 +77,10 @@ public:
 
   bool usable() const { return ready && !broken; }
 
+  // The queue in a saved guest (state.h).
+  void save(Saved &saved) const;
+  bool load(Loaded &loaded);
+
   // The most buffers the device takes, which the driver may lower.
   uint16_t most = kMostSize;
 
@@ -101,6 +111,20 @@ public:
   void write(uint64_t offset, unsigned size, uint32_t value);
 
   uint32_t type() const { return type_; }
+
+  // Writes the device's state into a saved guest's record, under the machine's lock with the
+  // processors paused: the transport's registers and the queues', and what the device keeps of its
+  // own. False, having written nothing of use, if the device holds what the record cannot, which it
+  // logs.
+  virtual bool save(Saved &saved);
+
+  // Reads it back into a device made as this one was, before the guest runs again. False if the
+  // record does not fit it.
+  virtual bool load(Loaded &loaded);
+
+  // Waits, with the machine's lock in `held`, until the device carries out nothing outside the
+  // lock, before save. False if it is still busy after a few seconds.
+  virtual bool settle(std::unique_lock<std::mutex> &) { return true; }
 
 protected:
   // The driver made buffers available in a queue.

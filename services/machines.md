@@ -83,7 +83,7 @@ input and output.
   `localhost:8080`.
 - **In use.** The agent watches Docker's control group and tells the monitor whether a container
   runs. A guest with a container running, or a connection to Docker open, is in use as one with a
-  command running is: it is not [paused or stopped](#idle-guests), and its servers are looked for.
+  command running is: it is not [paused or saved](#idle-guests), and its servers are looked for.
   The agent stops the engine 30 s after the last connection to it ends with no container running.
   An idle engine uses more of a processor than an idle guest may, so the guest pauses only after
   that. The next connection starts it again.
@@ -109,11 +109,12 @@ caller speaks the [agent's protocol](machines/agent.md). The service takes a fil
 [volume of Linux's files](#linux-files-on-the-host) the same way, and a Docker session for each
 connection to [Docker](#docker), on which it speaks Docker's API. `next` says which a session is.
 
-An idle guest is [paused, and later stopped](#idle-guests). Before it stops, the monitor asks
-(`MachineHost.stop`), naming how many sessions it has taken, and the service agrees only if it has
-given no more, so a session given as the monitor asks is not lost: the monitor goes on, and asks
-again later. Once the service has agreed, a new caller starts a new monitor. When a monitor ends,
-its sessions close.
+An idle guest is [paused, and later saved](#idle-guests). Before it is saved, the monitor asks
+(`MachineHost.stop`), naming how many sessions it has taken and the ports
+[Linux's servers](#servers-in-linux) listen on, and the service agrees only if it has given no more,
+so a session given as the monitor asks is not lost: the monitor goes on, and asks again later. Once
+the service has agreed, a new caller starts a new monitor, which [resumes](#saved-guests) the guest.
+When a monitor ends, its sessions close.
 
 `Machines.guests` lists each guest: its monitor's process, whether it is paused, its size, what
 Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The service
@@ -160,9 +161,15 @@ ends, and logs a restart as an error.
 Every 10 s, the monitor looks at how much processor time it has used, which includes the guest's.
 A guest that has run no command or [container](#docker), had no connection to
 [its servers](#servers-in-linux) or Docker and been sent nothing on a
-[files session](#linux-files-on-the-host) for 30 s, and has used less than 2% of a processor since
-the last look, is paused
-([main.cpp](machines/monitor/main.cpp)):
+[files session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor
+since the last look, is paused, and after longer [saved](#saved-guests)
+([main.cpp](machines/monitor/main.cpp)). How long is the `system.linux` settings domain's
+([settings.json](machines/settings.json)): `pauseAfter`, 30 seconds by default, and `saveAfter`, 5
+minutes, each 0 for never, on the Linux page of Settings. The service reads them and gives them to
+each monitor (`MachineHost.rules`), which uses a change at its next look. A guest that is still
+working, such as one running a program a command left behind, is neither paused nor saved.
+
+To pause the guest:
 
 1. The agent reclaims what Linux can free, and the monitor waits up to 10 s for its answer.
 2. It waits 3 s more, for Linux to report the free blocks that left ([below](#memory)).
@@ -174,18 +181,62 @@ where it stopped, so Linux's timers and monotonic clock leave the pause out, and
 the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
 time for a moment.
 
-After five minutes with no command, container, connection or request for files, under the same 2%
-rule, the
-guest stops: a guest
-that is still working, such as one running a program a command left behind, is neither paused nor
-stopped.
-
 On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
 (2026-12-12), measured as [kernel/time.md](../kernel/time.md#measured) does, with Linux installed in
 a new data volume and `tools/drive.py run aarch64 --size 1280x800`: the processors woke 2.8 times a
 second with no guest, 10.3 with the guest idle but for a `linux sleep` keeping it running, and 3.0
 once it paused. The monitor held 40 MiB of pagesets while the guest ran and 42 MiB paused. The guest
 paused 36 s after the command was killed.
+
+### Saved guests
+
+A saved guest is a file in `/User/State/Linux` that a monitor resumes in place of booting Linux
+([saving.cpp](machines/monitor/saving.cpp), [state.h](machines/monitor/state.h)). It holds each
+device's state, the interrupt controller's, the guest's time, each processor's registers and
+interrupt state ([kernel/guests.md](../kernel/guests.md#objects)), and the pages of the guest's
+memory that hold anything but zeroes, which `pagesetPresence`
+([memory.md](../kernel/memory/memory.md#volatile-memory-and-pressure)) finds without touching the
+rest. It is written beside its name and renamed into place. A monitor resumes a file only if the
+same monitor program saved it, from the same Linux component, with the same memory and processors;
+otherwise it boots Linux, and logs that it did. There are two:
+
+- **`Image.state`** is Linux as it first starts. A guest booted is saved as its agent first says it
+  is ready, before it mounts the disk or the shared folders or makes the user, and then goes on.
+  Each later start resumes it.
+- **`Guest.state`** is an idle guest, saved after `saveAfter`. The next start resumes it, if Linux's
+  disk is as it was saved (the same file, length and time of its last change), and removes it.
+
+To save an idle guest, the monitor resumes it and sends the agent Save. The agent holds back new
+commands, unmounts the shared folders, writes back what Linux has not written to the disk, drops
+Linux's caches and answers. The monitor waits 3 s for Linux to report what that freed, asks the
+service (`MachineHost.stop`), pauses the guest, writes the file and ends. A saved guest holds no
+memory. A guest is not saved, and is tried again `saveAfter` later, while a program in it keeps a
+connection open, through Linux's [network](#the-network) or to [its servers](#servers-in-linux),
+or holds a file or directory in a shared folder; the guest pauses meanwhile.
+
+Resuming, the monitor reads the file into the guest's memory and starts each processor as it was.
+The guest's time goes on from where it was saved, as after a pause. Linux's vsock connections are
+gone, which the monitor tells Linux's vsock driver, and the agent connects again. The monitor
+answers with 64 bytes from the host's random number generator, which Linux's is reseeded from, so
+guests resumed from one file do not share its state, then the time of day, and then tells it to
+mount the disk and the shared folders and let commands start.
+
+While a guest is saved, after a restart too, the service listens at the ports its servers listened
+on, which it keeps in `Guest.ports`, on the host's `127.0.0.1` and `::1`
+([servers.cpp](machines/servers.cpp)). A connection to one starts a monitor, which resumes the guest
+and gives the connection to the server as a running guest's monitor does. The service stops
+listening as the monitor starts.
+
+The guest is stopped, not saved, as the computer stops or restarts. A guest already saved stays
+saved, and the next start after a restart resumes it.
+
+### Host sleep
+
+As the computer is about to sleep, [Power](power.md#suspending) asks the service
+(`Machines.sleeping`, which needs `machines:power`), which has each monitor pause its guest
+(`MachineGuest.sleep`) and answers once each has. As the computer wakes, each guest that ran goes
+on, and Linux's clock is set as after any pause. Until then, a guest is neither paused nor saved
+for idleness, and a command that comes waits.
 
 ### x86_64
 
@@ -254,13 +305,14 @@ The Linux component is built in DesktopOS-Ports (its `linux` port) and installed
 an Alpine Linux userland with the agent and [Docker's engine](#docker). Linux reads the image in
 place: it is persistent memory, which Linux maps rather than copies, so programs run from the host's
 file pages. Nothing in Linux writes to it. What Linux keeps is on [the disk](#the-disk); `/tmp`,
-`/run`, `/root` and the rest that change are memory, and are lost when the guest stops.
+`/run`, `/root` and the rest that change are memory: a [saved](#saved-guests) guest keeps them, and
+they are lost when the guest stops.
 
-The agent is Linux's first process. It mounts what the image needs, the disk and the shared
-folders, tells the monitor
-it is ready, takes the time and the user's name from it, makes the user, and runs the commands
-sessions ask for as the user, in [environments](#environments) it installs on the disk. Its protocol
-is [agent.md](machines/agent.md).
+The agent is Linux's first process. It mounts what the image needs, tells the monitor it is ready,
+and once the monitor says so, mounts the disk and the shared folders, takes the time and the user's
+name from the monitor, makes the user, and runs the commands sessions ask for as the user, in
+[environments](#environments) it installs on the disk. Its protocol is
+[agent.md](machines/agent.md).
 
 ### The disk
 
@@ -443,7 +495,7 @@ a files session, a channel the monitor connects to the agent's files port as it 
 
 - **The guest starts for it.** Using the volume while no guest runs starts one, as a command does,
   and waits for it. A files session counts as no command: what is sent on it resumes a paused guest
-  and keeps it from [pausing or stopping](#idle-guests) for the usual while after, but a session
+  and keeps it from [pausing or being saved](#idle-guests) for the usual while after, but a session
   left open does not. Mounting the volume, its space and watching its directories start none.
   Without a guest, its root lists empty until it is next used a second or more later, and its space
   is the room on the volume Linux's disk is on, as far as the disk's length.
@@ -457,8 +509,8 @@ a files session, a channel the monitor connects to the agent's files port as it 
   directory's listing serves for a second, and a file its new listing gives another length or time
   is read afresh. What the host writes reaches Linux as it is written back, within 5 seconds, or at
   once when it is synced. A directory the host watches is watched in Linux with inotify, so its
-  watchers hear of Linux's changes as Linux makes them, and a watch waits through a guest's stop for
-  the next to start.
+  watchers hear of Linux's changes as Linux makes them, and a watch waits through a guest's stop or
+  save for the next to start.
 - **A file removed or replaced** while the host has it open stays readable and writable through the
   handle the agent keeps, until the host closes it or the guest stops.
 
@@ -502,8 +554,9 @@ stays that program's, and the monitor logs it.
 The monitor's listeners have `network:guests`, so Linux's servers are reached as a computer on the
 local network is: by programs that see the shared `/tmp`, the person's among them, and by programs
 in other sandboxes that have `network:local` ([reach](network.md#reach)). A connection to a server
-counts as a command for [idle guests](#idle-guests): the guest does not pause while one is open, and
-a paused guest resumes for it.
+counts as a command for [idle guests](#idle-guests): the guest does not pause while one is open, a
+paused guest resumes for it, and a saved guest's servers are listened for by the service and
+[resumed](#saved-guests) for it.
 
 ### What runs in a guest
 
@@ -596,7 +649,11 @@ image of two layers made in `system`: its userland and a layer that removes a fi
 variable its configuration names, without the files the image does not have, and with the shared
 folders, and that an image whose layer does not match its digest is not installed. Late in the run,
 `linuxPauses` waits for the idle guest to pause, and checks that it unplugged some of what it grew
-by and that a command resumes it with the time of day. Both skip themselves when the Linux component
+by and that a command resumes it with the time of day. Before its Docker checks, with `saveAfter`
+set to 15 seconds, `linux` waits for the guest to be saved, checks that a command resumes it with
+what it wrote to `/tmp` and that the saved guest is removed, waits for it to be saved again, and
+removes it to check that a command then resumes Linux as it first started, in which the Docker
+checks run. Both skip themselves when the Linux component
 is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
 one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test
 machine's 2 GiB give Linux no room to grow, so the growth check skips itself unless the run has
@@ -624,8 +681,7 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   this computer**: the monitor listens on
   loopback alone, and not for UDP.
 - **A server is found only while a command runs**, or within 5 seconds of the last ending, and up to
-  a second after it listens. One a command left running stops with the guest, five minutes after the
-  last command or connection.
+  a second after it listens.
 - **A connection to a server that has stopped listening** is taken and then closed, rather than
   refused.
 - **A connection the host cannot make is reset** once Linux has accepted it, rather than refused or
@@ -653,6 +709,11 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   of the home directory, names the host's file, not Linux's.
 - **Only the home directory** is on the host, not the rest of Linux's files or environments'.
 - **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
+- **A guest with a connection open is paused but not saved**, as one whose program keeps a
+  connection to the internet is, and so is one with a program holding a file or directory in a
+  shared folder.
+- **A guest is stopped as the computer stops**, losing what it had in memory and the programs a
+  command left running, unless it was saved first.
 - **An environment is a chroot**, not a container: its processes share Linux's with every other
   environment's, and nothing starts its services.
 - **Only an image's environment variables** are used of its configuration: not its user, working

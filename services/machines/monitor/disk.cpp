@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <base/rpc/client.h>
+#include <errno.h>
 #include <filesystem.rpc.h>
 #include <string.h>
 #include <thread>
@@ -133,10 +134,37 @@ void Disk::notified(unsigned) {
 
 void Disk::reset() { ++resets_; }
 
+bool Disk::settle(std::unique_lock<std::mutex> &held) {
+  if (!settled_.wait_for(held, kSettleWait, [this] { return waiting_ && !pending_; })) {
+    base::logWarning("Linux's disk is still busy.");
+    return false;
+  }
+  return true;
+}
+
+bool Disk::save(Saved &saved) {
+  Device::save(saved);
+  saved.put(size_);
+  // What Linux wrote is on the volume before the guest is saved.
+  if (fsync(file_) != 0) {
+    base::logError("Linux's disk could not be written out (%s).", strerror(errno));
+    return false;
+  }
+  return true;
+}
+
+bool Disk::load(Loaded &loaded) {
+  uint64_t size = 0;
+  return Device::load(loaded) && loaded.get(size) && (size == size_);
+}
+
 void Disk::serve() {
   std::unique_lock held(lock_);
   for (;;) {
+    waiting_ = true;
+    settled_.notify_all();
     wake_.wait(held, [this] { return pending_; });
+    waiting_ = false;
     pending_ = false;
 
     // A chain taken before the driver reset the device is no longer the driver's to be given back.

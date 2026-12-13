@@ -8,6 +8,7 @@
  **********************************************************/
 #include "machines.h"
 #include "docker.h"
+#include "servers.h"
 #include "volume.h"
 #include <algorithm>
 #include <base/channel.h>
@@ -26,6 +27,7 @@
 #include <base/vmar.h>
 #include <base/waiters.h>
 #include <capnp/message.h>
+#include <cmath>
 #include <deque>
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +42,9 @@
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
+#include <settings/watcher.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
@@ -63,6 +68,9 @@ constexpr char kHomeSource[] = "linux";
 // The name programs reach Docker's engine by, which /dev/docker opens
 // (services/local-sockets.md#service-sockets).
 constexpr char kDockerService[] = "machines.docker";
+
+// The scope Power opens the service with (`machines:power`), which may say the computer sleeps.
+constexpr std::string_view kPowerScope = "power";
 
 // The guest's memory: it starts with up to kStartMemory and may grow to half the computer's, and
 // to at least kLeastMemory. Its pages cost nothing until the guest touches them.
@@ -112,6 +120,14 @@ bool holdsPath(const std::vector<std::pair<std::string, bool>> &folders, const s
 
 class Machines;
 
+// How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0 for
+// never, as `system.linux` has them; and how many times they have changed.
+struct Rules {
+  uint64_t generation = 0;
+  uint64_t pause = 0;
+  uint64_t save = 0;
+};
+
 // A monitor, from its start until it ends, and the sessions given to it.
 class Monitor final : public rpc::MachineHost::Service {
 public:
@@ -120,12 +136,17 @@ public:
   base::rpc::Handled start(StartContext context) override;
   base::rpc::Handled next(NextContext context) override;
   base::rpc::Handled stop(StopContext context) override;
+  base::rpc::Handled rules(RulesContext context) override;
+
+  // Answers the monitor's wait for the idle rules to change.
+  void changed(const Rules &rules);
 
   // Gives the monitor a new session, and answers its caller with the other end.
   void give(rpc::Machines::Service::RunContext context);
 
-  // Gives the monitor a session's channel, of `kind`.
-  void pass(base::Channel session, ::SessionKind kind);
+  // Gives the monitor a session's channel, of `kind`; for a server's connection, the port it was
+  // made to and whether over IPv6.
+  void pass(base::Channel session, ::SessionKind kind, uint32_t port = 0, bool ipv6 = false);
 
   // Answers callers waiting for the guest with `status`.
   void fail(SystemCallError status);
@@ -149,13 +170,24 @@ public:
   bool started = false;
   std::vector<rpc::Machines::Service::RunContext> waiting;
 
-  // Whether the monitor has agreed to end, after which it is given nothing.
+  // Whether the monitor has agreed to end, after which it is given nothing, and whether it has.
   bool ending = false;
+  bool exited = false;
+
+  // The ports Linux's servers listened on as the monitor agreed to end.
+  std::vector<uint32_t> ports;
 
 private:
   Machines &machines_;
-  std::deque<std::pair<base::Channel, ::SessionKind>> queued_;
+  struct Queued {
+    base::Channel session;
+    ::SessionKind kind;
+    uint32_t port;
+    bool ipv6;
+  };
+  std::deque<Queued> queued_;
   std::optional<NextContext> asking_;
+  std::optional<RulesContext> waitingForRules_;
   uint64_t given_ = 0;
 };
 
@@ -163,18 +195,22 @@ class Machines final : public rpc::Machines::Service {
 public:
   explicit Machines(base::Executor &executor) : executor_(executor) {}
 
+  // The idle rules, followed from the first asked for on.
+  const Rules &rules();
+
   base::rpc::Handled run(RunContext context) override;
   base::rpc::Handled guests(GuestsContext context) override;
-
-  // Serves a caller.
-  void connect(base::Channel channel) {
-    std::erase_if(callers_, [](const std::unique_ptr<rpc::Machines::Server> &caller) {
-      return caller->finished() && caller->idle();
-    });
-    auto caller = std::make_unique<rpc::Machines::Server>(executor_, std::move(channel), *this);
-    caller->start();
-    callers_.push_back(std::move(caller));
+  // Power's alone (PowerCaller).
+  base::rpc::Handled sleeping(SleepingContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
   }
+
+  // Pauses each guest as the computer is about to sleep, or resumes each, one at a time.
+  base::rpc::Handled sleep(SleepingContext context);
+
+  // Serves a caller, with `power` Power, which may say the computer sleeps.
+  void connect(base::Channel channel, bool power);
 
   // A monitor's guest could not be had, for `status`, as Machines.run says.
   void failed(SystemCallError status) {
@@ -204,8 +240,19 @@ public:
   // Relays a program's connection to Docker's socket (docker.h).
   void docker(base::Channel client);
 
+  // A session of `kind` to the guest, which is started for it if it is not running, or why there is
+  // none, as Machines.run says; for a server's connection, the port it was made to and whether over
+  // IPv6.
+  base::Async<std::pair<SystemCallError, base::Channel>>
+  openSession(::SessionKind kind, uint32_t port = 0, bool ipv6 = false);
+
   // The volume, once made, and whether the namespace has it.
   filesystem::Volume *home() const { return home_.get(); }
+
+  // Keeps `ports`, those a guest being saved has servers on; and listens on those kept, if that
+  // guest is still saved.
+  void keepPorts(const std::vector<uint32_t> &ports);
+  void listenSaved();
 
 private:
   // What is approved for Linux.
@@ -221,15 +268,16 @@ private:
   base::Async<Access> approved();
   base::Async<bool> share(std::string folder);
   base::Async<bool> shareBound(std::string path);
-  base::Async<std::pair<SystemCallError, base::Channel>> openDocker();
   bool held(Monitor *monitor) const {
     return std::ranges::any_of(monitors_, [&](const auto &each) { return each.get() == monitor; });
   }
   base::Task watch(Monitor *monitor);
+  void readRules();
 
   base::Executor &executor_;
   std::unique_ptr<base::rpc::Client> loader_;
   std::vector<std::unique_ptr<rpc::Machines::Server>> callers_;
+  std::vector<std::unique_ptr<rpc::Machines::Service>> powerCallers_;
   std::vector<std::unique_ptr<Monitor>> monitors_;
   Monitor *current_ = nullptr;
 
@@ -248,6 +296,16 @@ private:
   HomeFormat *format_ = nullptr;
   bool attaching_ = false;
   bool attached_ = false;
+
+  // Where a saved guest's servers listened.
+  SavedServers servers_{executor_, [this](uint32_t port, bool ipv6) {
+                          return openSession(::SessionKind::SERVER, port, ipv6);
+                        }};
+
+  // `system.linux`, null if it could not be read, when the schema's defaults apply.
+  std::unique_ptr<settings::Store> settings_;
+  std::unique_ptr<settings::Watcher> settingsWatcher_;
+  Rules rules_;
 };
 
 // The pages of a file and its size, or why they could not be had.
@@ -268,6 +326,24 @@ SystemCallError pagesOf(const char *path, PagesetHandle &pages, uint64_t &size) 
     return SystemCallError::kInvalid;
   }
   return SystemCallError::kSuccess;
+}
+
+// Mixes the file at `path`, as its volume, inode, length and time of its last change, into `into`,
+// an FNV-1a hash.
+uint64_t identify(const char *path, uint64_t into) {
+  struct stat status = {};
+  if (stat(path, &status) != 0) {
+    return into;
+  }
+  uint64_t fields[] = {static_cast<uint64_t>(status.st_dev), static_cast<uint64_t>(status.st_ino),
+                       static_cast<uint64_t>(status.st_size),
+                       static_cast<uint64_t>(status.st_mtim.tv_sec),
+                       static_cast<uint64_t>(status.st_mtim.tv_nsec)};
+  const auto *bytes = reinterpret_cast<const uint8_t *>(fields);
+  for (size_t index = 0; index < sizeof(fields); ++index) {
+    into = (into ^ bytes[index]) * 0x100000001b3;
+  }
+  return into;
 }
 
 base::rpc::Handled Monitor::start(StartContext context) {
@@ -328,6 +404,8 @@ base::rpc::Handled Monitor::start(StartContext context) {
   }
   results.setLocal(local);
   results.setInternet(internet);
+  results.setComponent(
+      identify(kMonitorProgram, identify(kLinuxImage, identify(kLinuxKernel, 0xcbf29ce484222325))));
   context.reply();
 
   started = true;
@@ -355,15 +433,17 @@ void Monitor::give(rpc::Machines::Service::RunContext context) {
   context.reply();
 }
 
-void Monitor::pass(base::Channel session, ::SessionKind kind) {
+void Monitor::pass(base::Channel session, ::SessionKind kind, uint32_t port, bool ipv6) {
   if (asking_) {
     asking_->handles.session = std::move(session);
     asking_->results().setKind(kind);
+    asking_->results().setPort(port);
+    asking_->results().setIpv6(ipv6);
     asking_->reply();
     asking_.reset();
     ++given_;
   } else {
-    queued_.emplace_back(std::move(session), kind);
+    queued_.push_back({std::move(session), kind, port, ipv6});
   }
 }
 
@@ -381,8 +461,11 @@ void Monitor::fail(SystemCallError status) {
 
 base::rpc::Handled Monitor::next(NextContext context) {
   if (!queued_.empty()) {
-    context.handles.session = std::move(queued_.front().first);
-    context.results().setKind(queued_.front().second);
+    auto &queued = queued_.front();
+    context.handles.session = std::move(queued.session);
+    context.results().setKind(queued.kind);
+    context.results().setPort(queued.port);
+    context.results().setIpv6(queued.ipv6);
     queued_.pop_front();
     ++given_;
     context.reply();
@@ -396,12 +479,134 @@ base::rpc::Handled Monitor::stop(StopContext context) {
   bool granted = (context.params().getReceived() == given_) && queued_.empty() && waiting.empty();
   if (granted) {
     ending = true;
+    for (auto port : context.params().getPorts()) {
+      ports.push_back(port);
+    }
+    machines_.keepPorts(ports);
     asking_.reset();
     machines_.retire(*this);
   }
   context.results().setGranted(granted);
   context.reply();
   co_return;
+}
+
+// Power's connection, which may also say the computer sleeps.
+class PowerCaller final : public rpc::Machines::Service {
+public:
+  explicit PowerCaller(Machines &machines) : machines_(machines) {}
+
+  base::rpc::Handled run(RunContext context) override { return machines_.run(std::move(context)); }
+  base::rpc::Handled guests(GuestsContext context) override {
+    return machines_.guests(std::move(context));
+  }
+  base::rpc::Handled sleeping(SleepingContext context) override {
+    return machines_.sleep(std::move(context));
+  }
+
+private:
+  Machines &machines_;
+};
+
+void Machines::connect(base::Channel channel, bool power) {
+  std::erase_if(callers_, [](const std::unique_ptr<rpc::Machines::Server> &caller) {
+    return caller->finished() && caller->idle();
+  });
+  rpc::Machines::Service *service = this;
+  if (power) {
+    powerCallers_.push_back(std::make_unique<PowerCaller>(*this));
+    service = powerCallers_.back().get();
+  }
+  auto caller = std::make_unique<rpc::Machines::Server>(executor_, std::move(channel), *service);
+  caller->start();
+  callers_.push_back(std::move(caller));
+}
+
+base::rpc::Handled Machines::sleep(SleepingContext context) {
+  auto sleeping = context.params().getSleeping();
+  // Each client is held while it is asked, as its monitor may end and be forgotten meanwhile.
+  std::vector<std::shared_ptr<base::rpc::Client>> asked;
+  for (auto &monitor : monitors_) {
+    if (monitor->started && !monitor->ending && monitor->guest && !monitor->guest->finished()) {
+      asked.push_back(monitor->guest);
+    }
+  }
+  for (auto &client : asked) {
+    rpc::MachineGuest::Client guest(*client);
+    auto request = guest.sleepRequest();
+    request.setSleeping(sleeping);
+    (void)co_await request.send();
+  }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled Monitor::rules(RulesContext context) {
+  const auto &rules = machines_.rules();
+  if (context.params().getKnown() == rules.generation) {
+    waitingForRules_.emplace(std::move(context));
+    co_return;
+  }
+  auto results = context.results();
+  results.setGeneration(rules.generation);
+  results.setPause(rules.pause);
+  results.setSave(rules.save);
+  context.reply();
+  co_return;
+}
+
+void Monitor::changed(const Rules &rules) {
+  if (!waitingForRules_) {
+    return;
+  }
+  auto results = waitingForRules_->results();
+  results.setGeneration(rules.generation);
+  results.setPause(rules.pause);
+  results.setSave(rules.save);
+  waitingForRules_->reply();
+  waitingForRules_.reset();
+}
+
+const Rules &Machines::rules() {
+  if (rules_.generation) {
+    return rules_;
+  }
+  settings::Diagnostic error;
+  settings_ = settings::domain::open({}, "system.linux", error);
+  if (!settings_ || !error.message.empty()) {
+    base::logWarning("The Linux settings could not be read: %s.", error.format().c_str());
+  }
+  if (settings_) {
+    for (const auto *key : {"pauseAfter", "saveAfter"}) {
+      settings_->subscribe(key, [this](std::string_view, const settings::Value *,
+                                       const settings::Value *) { readRules(); });
+    }
+    settingsWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *settings_, settings::Roots{}, "system.linux",
+        [](const settings::Diagnostic &error) {
+          base::logWarning("The Linux settings were not applied: %s.", error.format().c_str());
+        });
+  }
+  readRules();
+  return rules_;
+}
+
+// Reads the idle rules again, and tells each monitor waiting for them if they changed.
+void Machines::readRules() {
+  auto milliseconds = [&](const char *key, double unit, double fallback) {
+    auto *value = settings_ ? settings_->get(key) : nullptr;
+    auto amount = (value && value->isNumber()) ? value->asNumber() : fallback;
+    return static_cast<uint64_t>(std::llround(std::max(amount, 0.0) * unit));
+  };
+  Rules read = {rules_.generation + 1, milliseconds("pauseAfter", 1000, 30),
+                milliseconds("saveAfter", 60000, 5)};
+  if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save)) {
+    return;
+  }
+  rules_ = read;
+  for (auto &monitor : monitors_) {
+    monitor->changed(rules_);
+  }
 }
 
 base::rpc::Handled Machines::run(RunContext context) {
@@ -430,6 +635,8 @@ base::rpc::Handled Machines::run(RunContext context) {
 }
 
 Monitor *Machines::makeMonitor() {
+  // The guest resumes in it, and listens again where it did.
+  servers_.close();
   auto monitor = std::make_unique<Monitor>(*this);
   auto *made = monitor.get();
   monitors_.push_back(std::move(monitor));
@@ -440,6 +647,12 @@ Monitor *Machines::makeMonitor() {
 // Launches a monitor makeMonitor() made. If it cannot be, what waits for its guest is answered, and
 // it is forgotten.
 base::Async<bool> Machines::begin(Monitor *started) {
+  // A monitor that has agreed to end may still be saving the guest, which this one resumes.
+  while (std::ranges::any_of(monitors_, [&](const auto &each) {
+    return (each.get() != started) && each->ending && !each->exited;
+  })) {
+    co_await changed_;
+  }
   auto status = co_await launch(*started);
   if (status != SystemCallError::kSuccess) {
     base::logError("The monitor could not be started (%d).", static_cast<int>(status));
@@ -490,15 +703,14 @@ base::Async<std::shared_ptr<FilesLink>> Machines::openFiles(bool start) {
 
 void Machines::docker(base::Channel client) {
   auto relay = std::make_shared<DockerRelay>(
-      executor_, std::move(client), [this] { return openDocker(); },
+      executor_, std::move(client), [this] { return openSession(::SessionKind::DOCKER); },
       [this](std::string path) { return shareBound(std::move(path)); });
   relay->start();
 }
 
-// A session to Docker's engine in the guest, which is started for it if it is not running, or why
-// there is none, as Machines.run says. While no guest runs, the person is asked about the network
-// first, as for a command.
-base::Async<std::pair<SystemCallError, base::Channel>> Machines::openDocker() {
+// While no guest runs, the person is asked about the network first, as for a command.
+base::Async<std::pair<SystemCallError, base::Channel>>
+Machines::openSession(::SessionKind kind, uint32_t port, bool ipv6) {
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     co_return std::pair{SystemCallError::kNotFound, base::Channel()};
   }
@@ -527,7 +739,7 @@ base::Async<std::pair<SystemCallError, base::Channel>> Machines::openDocker() {
     } catch (const std::exception &) {
       co_return std::pair{SystemCallError::kNoMemory, base::Channel()};
     }
-    monitor->pass(std::move(pair.first), ::SessionKind::DOCKER);
+    monitor->pass(std::move(pair.first), kind, port, ipv6);
     co_return std::pair{SystemCallError::kSuccess, std::move(pair.second)};
   }
   co_return std::pair{SystemCallError::kUnexpected, base::Channel()};
@@ -871,10 +1083,57 @@ base::Async<bool> Machines::share(std::string folder) {
   co_return (co_await told.send()).ok();
 }
 
+void Machines::keepPorts(const std::vector<uint32_t> &ports) {
+  if (ports.empty()) {
+    (void)unlink(kGuestPorts);
+    return;
+  }
+  std::string text;
+  for (auto port : ports) {
+    text += std::to_string(port) + "\n";
+  }
+  auto temporary = std::string(kGuestPorts) + ".new";
+  auto *file = fopen(temporary.c_str(), "w");
+  auto written = file && (fwrite(text.data(), 1, text.size(), file) == text.size());
+  if (file) {
+    written = (fclose(file) == 0) && written;
+  }
+  if (!written || (rename(temporary.c_str(), kGuestPorts) != 0)) {
+    base::logWarning("The ports of Linux's servers could not be kept: %s.", strerror(errno));
+    (void)unlink(temporary.c_str());
+  }
+}
+
+void Machines::listenSaved() {
+  if (access(kGuestState, F_OK) != 0) {
+    return;
+  }
+  auto *file = fopen(kGuestPorts, "r");
+  if (!file) {
+    return;
+  }
+  std::vector<uint32_t> ports;
+  unsigned port = 0;
+  while (fscanf(file, "%u", &port) == 1) {
+    if (port && (port <= 65535)) {
+      ports.push_back(port);
+    }
+  }
+  fclose(file);
+  if (!ports.empty() && !current_) {
+    servers_.listen(ports);
+  }
+}
+
 base::Task Machines::watch(Monitor *monitor) {
   (void)co_await base::Awaitable(executor_, monitor->process.handle());
   if (!monitor->started) {
     monitor->fail(SystemCallError::kUnexpected);
+  }
+  monitor->exited = true;
+  // A guest saved as it ended still answers at its servers' ports.
+  if (!monitor->ports.empty() && !current_ && (access(kGuestState, F_OK) == 0)) {
+    servers_.listen(monitor->ports);
   }
   retire(*monitor);
   monitor->ending = true;
@@ -1005,7 +1264,11 @@ public:
     } else if (service == kDockerService) {
       machines_.docker(context.paramHandles.client.take());
     } else {
-      machines_.connect(context.paramHandles.client.take());
+      auto power = false;
+      for (auto scope : context.params().getScopes()) {
+        power = power || (std::string_view(scope.cStr()) == kPowerScope);
+      }
+      machines_.connect(context.paramHandles.client.take(), power);
     }
     context.reply();
     co_return;
@@ -1042,6 +1305,9 @@ int main(int, char *[], char *[]) {
     if (!access(desktop::machines::kLinuxKernel, F_OK) &&
         !access(desktop::machines::kLinuxDisk, F_OK)) {
       executor.spawn(machines.attach());
+    }
+    if (!access(desktop::machines::kLinuxKernel, F_OK)) {
+      machines.listenSaved();
     }
     executor.run();
   } catch (const std::exception &thrown) {

@@ -38,6 +38,13 @@ public:
   // Starts the thread.
   void start();
 
+  // The disk's file.
+  int file() const { return file_; }
+
+  bool save(Saved &saved) override;
+  bool load(Loaded &loaded) override;
+  bool settle(std::unique_lock<std::mutex> &held) override;
+
 protected:
   void notified(unsigned queue) override;
   void reset() override;
@@ -66,6 +73,10 @@ private:
   std::condition_variable wake_;
   bool pending_ = false;
   uint64_t resets_ = 0;
+
+  // Under lock_: whether the thread waits for requests, which it says on settled_.
+  bool waiting_ = false;
+  std::condition_variable settled_;
 
   // The thread's buffer, through which every byte passes between the chain and the file.
   std::vector<uint8_t> buffer_;

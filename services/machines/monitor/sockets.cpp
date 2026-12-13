@@ -15,6 +15,7 @@
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
+#include <base/system/random.h>
 #include <base/system/time.h>
 #include <errno.h>
 #include <netdb.h>
@@ -29,6 +30,13 @@ namespace {
 // The queues.
 constexpr unsigned kReceive = 0;
 constexpr unsigned kTransmit = 1;
+constexpr unsigned kEvents = 2;
+
+// The event that says every connection is gone.
+constexpr uint32_t kTransportReset = 0;
+
+// The bytes of the host's randomness a resumed guest is given.
+constexpr size_t kRandomness = 64;
 
 constexpr uint16_t kStream = 1;
 
@@ -159,8 +167,8 @@ Sockets::~Sockets() {
     (void)base::handleClose(listener.readiness);
     close(listener.socket);
   }
-  for (auto [channel, kind] : waiting_) {
-    (void)base::handleClose(channel);
+  for (const auto &waiting : waiting_) {
+    (void)base::handleClose(waiting.session);
   }
 }
 
@@ -188,18 +196,19 @@ void Sockets::reset() {
   closeListeners({});
 }
 
-void Sockets::add(ChannelHandle session, Session kind) {
+void Sockets::add(ChannelHandle session, Session kind, uint32_t port, bool ipv6) {
   std::lock_guard held(lock_);
   if (kind == Session::kFiles) {
     touched(false);
   } else {
     sessions_ += 1;
   }
+  Given given = {session, kind, port, ipv6};
   if (ready_) {
-    connect(session, kind);
+    connect(given);
     deliver();
   } else {
-    waiting_.emplace_back(session, kind);
+    waiting_.push_back(given);
   }
 }
 
@@ -223,16 +232,23 @@ void Sockets::touched(bool byHost) {
   wantedByFiles_ = wantedByFiles_ || byHost;
 }
 
-void Sockets::connect(ChannelHandle session, Session kind) {
+void Sockets::connect(const Given &given) {
+  auto kind = given.kind;
   auto connection = std::make_unique<Connection>();
   connection->id = nextId_++;
   connection->hostPort = nextPort_++;
   connection->guestPort = (kind == Session::kFiles)    ? agent::kFilesPort
                           : (kind == Session::kDocker) ? agent::kDockerPort
+                          : (kind == Session::kServer) ? agent::kForwardPort
                                                        : agent::kCommandPort;
   connection->kind = kind;
   connection->files = kind == Session::kFiles;
-  connection->channel = session;
+  connection->channel = given.session;
+  // The agent connects a server's connection to the server Forward names, as one the host took.
+  if (kind == Session::kServer) {
+    connection->toGuest =
+        agent::Writer(agent::Type::kForward).u32(given.ipv6 ? 6 : 4).u32(given.port).finish();
+  }
   replies_.push_back(headerFor(*connection, kRequest));
   byId_[connection->id] = connection.get();
   connections_[keyOf(connection->hostPort, connection->guestPort)] = std::move(connection);
@@ -464,19 +480,18 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     if (version != agent::kVersion) {
       base::logError("Linux's agent speaks version %u, not %u.", version, agent::kVersion);
     }
-    base::logInfo("Linux started in %llu ms.",
-                  static_cast<unsigned long long>((now(CLOCK_MONOTONIC) - started_) / 1000000));
-    connection.toGuest +=
-        agent::Writer(agent::Type::kTime).i64(static_cast<int64_t>(now(CLOCK_REALTIME))).finish();
-    if (network) {
-      connection.toGuest += agent::Writer(agent::Type::kNetwork).u32(network).finish();
+    if (!helloed_) {
+      helloed_ = true;
+      base::logInfo("Linux %s in %llu ms.", resumed_ ? "resumed" : "started",
+                    static_cast<unsigned long long>((now(CLOCK_MONOTONIC) - started_) / 1000000));
     }
-    connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
-    ready_ = true;
-    for (auto [session, kind] : waiting_) {
-      connect(session, kind);
+    // An agent of another version may not know Save.
+    if (saveFirst && (version == agent::kVersion)) {
+      saveFirst = false;
+      connection.toGuest += agent::Writer(agent::Type::kSave).finish();
+    } else {
+      answer(connection);
     }
-    waiting_.clear();
     if (listener) {
       listener(type, message);
     }
@@ -486,6 +501,99 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     replies_.push_back(headerFor(connection, kReset));
     remove(connection);
   }
+}
+
+void Sockets::answer() {
+  for (auto &[key, connection] : connections_) {
+    if (connection->control && connection->open) {
+      answer(*connection);
+      deliver();
+      return;
+    }
+  }
+}
+
+void Sockets::answer(Connection &connection) {
+  // The randomness first, since what follows may use it.
+  if (resumed_) {
+    resumed_ = false;
+    uint8_t random[kRandomness];
+    if (base::randomRead(random, sizeof(random), kDeadlineNever) == SystemCallError::kSuccess) {
+      connection.toGuest +=
+          agent::Writer(agent::Type::kRandom).bytes(random, sizeof(random)).finish();
+    }
+  }
+  connection.toGuest +=
+      agent::Writer(agent::Type::kTime).i64(static_cast<int64_t>(now(CLOCK_REALTIME))).finish();
+  connection.toGuest += agent::Writer(agent::Type::kPrepare).finish();
+  if (network) {
+    connection.toGuest += agent::Writer(agent::Type::kNetwork).u32(network).finish();
+  }
+  connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
+  ready_ = true;
+  for (const auto &waiting : waiting_) {
+    connect(waiting);
+  }
+  waiting_.clear();
+}
+
+bool Sockets::saveable() const {
+  for (const auto &[key, connection] : connections_) {
+    if (!connection->control && !connection->files) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Sockets::save(Saved &saved) {
+  if (!saveable()) {
+    base::logWarning("Linux has connections open.");
+    return false;
+  }
+  Device::save(saved);
+  saved.put(static_cast<uint32_t>(ports_.size()));
+  for (auto port : ports_) {
+    saved.put(port);
+  }
+  return true;
+}
+
+bool Sockets::load(Loaded &loaded) {
+  uint32_t count = 0;
+  if (!Device::load(loaded) || !loaded.get(count)) {
+    return false;
+  }
+  for (uint32_t index = 0; index < count; ++index) {
+    uint32_t port = 0;
+    if (!loaded.get(port)) {
+      return false;
+    }
+    ports_.insert(port);
+  }
+  resumed_ = true;
+  return true;
+}
+
+void Sockets::resumed() {
+  // Every connection Linux had is gone, which the event queue's TRANSPORT_RESET says: its sockets
+  // are reset, and the agent connects again.
+  auto &events = queue(kEvents);
+  Chain chain;
+  if (running() && events.usable() && events.take(memory_, chain)) {
+    uint32_t event = kTransportReset;
+    auto written = chain.write(0, &event, sizeof(event));
+    events.give(memory_, chain.head, static_cast<uint32_t>(written));
+    if (events.interrupts(memory_)) {
+      used();
+    }
+  }
+  // The host listens again where Linux's servers did.
+  for (auto port : ports_) {
+    listening_.push_back({.port = port, .family = AF_INET});
+    listening_.push_back({.port = port, .family = AF_INET6});
+  }
+  wake();
 }
 
 bool Sockets::tell(const std::string &message) {
@@ -561,9 +669,10 @@ void Sockets::deliver() {
           wake();
         }
       } else if (connection.hostEnded && connection.toGuest.empty() && !connection.shutdownSent) {
-        // A relay's host, and a Docker session's caller, may still take what the guest sends, as a
-        // stream half closed does.
-        auto half = connection.relay || (connection.kind == Session::kDocker);
+        // A relay's host, a Docker session's caller and a server's connection may still take what
+        // the guest sends, as a stream half closed does.
+        auto half = connection.relay || (connection.kind == Session::kDocker) ||
+                    (connection.kind == Session::kServer);
         connection.shutdownSent = true;
         replies_.push_back(headerFor(connection, kShutdown,
                                      half ? kShutdownSend : kShutdownReceive | kShutdownSend));
@@ -1164,11 +1273,12 @@ void Sockets::serve(Connection &connection) {
   }
   credit(connection);
 
-  // A Docker session's caller that has gone takes the connection with it. Once the guest has
-  // ended its side and the caller has all it sent, the caller is sent an empty message, and the
-  // connection ends when the caller has ended its side too.
-  auto docker = connection.kind == Session::kDocker;
-  if (docker && connection.guestEnded && connection.toHost.empty() && !connection.markSent &&
+  // A Docker session and a server's connection carry each side's end of sending. The caller's
+  // going takes the connection with it. Once the guest has ended its side and the caller has all it
+  // sent, the caller is sent an empty message, and the connection ends when the caller has ended
+  // its side too.
+  auto halves = (connection.kind == Session::kDocker) || (connection.kind == Session::kServer);
+  if (halves && connection.guestEnded && connection.toHost.empty() && !connection.markSent &&
       connection.channel.isValid()) {
     auto error = base::channelWrite(connection.channel, nullptr, 0, nullptr, 0);
     if (error == SystemCallError::kNotReady) {
@@ -1177,7 +1287,7 @@ void Sockets::serve(Connection &connection) {
       connection.markSent = true;
     }
   }
-  if (docker && (!connection.channel.isValid() ||
+  if (halves && (!connection.channel.isValid() ||
                  (connection.markSent && connection.hostEnded && connection.shutdownSent))) {
     replies_.push_back(headerFor(connection, kReset));
     remove(connection);
@@ -1185,7 +1295,7 @@ void Sockets::serve(Connection &connection) {
   }
 
   // The command has ended and the caller has all it wrote: the caller sees the channel close.
-  if (!docker && connection.guestEnded && connection.toHost.empty()) {
+  if (!halves && connection.guestEnded && connection.toHost.empty()) {
     replies_.push_back(headerFor(connection, kReset));
     remove(connection);
     return;
@@ -1209,12 +1319,12 @@ void Sockets::serve(Connection &connection) {
       break;
     }
     if (!arguments.size) {
-      // An empty message, which a partial read never takes: on a Docker session, the end of what
-      // the caller sends.
+      // An empty message, which a partial read never takes: on a Docker session or a server's
+      // connection, the end of what the caller sends.
       size_t none = 0;
       size_t handles = 0;
       (void)base::channelRead(connection.channel, nullptr, &none, nullptr, &handles);
-      if (docker) {
+      if (halves) {
         connection.hostEnded = true;
         break;
       }
@@ -1226,9 +1336,9 @@ void Sockets::serve(Connection &connection) {
     }
   }
 
-  // A Docker session's caller that has ended its side is watched for going, which ends the
-  // connection, and what it sends after is dropped.
-  if (docker && connection.hostEnded && connection.channel.isValid()) {
+  // Such a caller that has ended its side is watched for going, which ends the connection, and what
+  // it sends after is dropped.
+  if (halves && connection.hostEnded && connection.channel.isValid()) {
     for (;;) {
       ChannelReceiveArguments arguments = {};
       arguments.bytes = buffer;

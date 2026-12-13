@@ -626,6 +626,9 @@ public:
     folders_ = std::make_shared<const std::vector<SharedFolder>>(std::move(kept));
   }
 
+  // Whether Linux holds nothing: no node but the root and no file open, as after DESTROY.
+  bool holdsNothing() const { return opened_.empty() && (nodes_.size() == 1); }
+
   // Forgets every node and closes every file Linux had open, as a reset of the device or DESTROY
   // does.
   void forgetAll() {
@@ -2210,12 +2213,40 @@ void Files::notified(unsigned) {
 
 void Files::reset() { ++resets_; }
 
+bool Files::settle(std::unique_lock<std::mutex> &held) {
+  auto quiet = [this] {
+    return waiting_ && !pending_ && events_.empty() && !replayer_ && replayed_.empty();
+  };
+  if (!settled_.wait_for(held, kSettleWait, quiet)) {
+    base::logWarning("Linux's shared folders are still busy.");
+    return false;
+  }
+  return true;
+}
+
+bool Files::released(std::unique_lock<std::mutex> &held) {
+  return settle(held) && (!running() || server_->holdsNothing());
+}
+
+bool Files::save(Saved &saved) {
+  // Linux unmounts the folders before it is saved, so that it holds nothing a saved guest would
+  // have to find again in files the host may change meanwhile.
+  if (running() && !server_->holdsNothing()) {
+    base::logWarning("Linux still holds files in its shared folders.");
+    return false;
+  }
+  return Device::save(saved);
+}
+
 void Files::serve() {
   std::unique_lock held(lock_);
   auto served = resets_;
   for (;;) {
+    waiting_ = true;
+    settled_.notify_all();
     wake_.wait(held,
                [this] { return pending_ || !events_.empty() || replayer_ || !replayed_.empty(); });
+    waiting_ = false;
     pending_ = false;
 
     // What the watcher and the agent said, and then the changes the agent is to make next.

@@ -85,6 +85,12 @@ void IoApic::write(uint64_t offset, uint32_t value) {
   }
 }
 
+void IoApic::save(Saved &saved) const { saved.put(id_).put(selected_).put(entries_).put(pending_); }
+
+bool IoApic::load(Loaded &loaded) {
+  return loaded.get(id_) && loaded.get(selected_) && loaded.get(entries_) && loaded.get(pending_);
+}
+
 void IoApic::raise(unsigned pin) {
   if (pin >= kPins) {
     return;

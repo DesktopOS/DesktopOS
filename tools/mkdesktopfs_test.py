@@ -878,6 +878,13 @@ class UpdateTest(unittest.TestCase):
         self.run_tool("--update", str(self.image), "--grow", "--entry", "/Home/small", str(self.root / "zshrc"))
         self.assertEqual(self.volume().blocks * desktopfs.BLOCK_SIZE, size)
 
+        # Unless it has less free than asked for.
+        self.run_tool("--update", str(self.image), "--grow", "--free", str(size))
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertGreaterEqual((volume.blocks - volume.blocks_used) * desktopfs.BLOCK_SIZE, size)
+        self.assertEqual(volume.file("/Home/large"), large.read_bytes())
+
     def test_grow_makes_room_for_runs_between_mirrored_metadata(self) -> None:
         # As many blocks as the volume has would hold both files, but not in the runs they are laid out in, between the
         # copies of the volume's metadata.

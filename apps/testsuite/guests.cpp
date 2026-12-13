@@ -33,6 +33,7 @@
 #include <optional>
 #include <poll.h>
 #include <pty.h>
+#include <settings/registry.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -226,6 +227,9 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
   }
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
+
+// Where Linux is saved when it goes unused (machines.h's kGuestState).
+constexpr char kGuestState[] = "/User/State/Linux/Guest.state";
 
 // The pages of the guest's memory its monitor holds, or -1 when no monitor runs.
 int64_t guestPages() {
@@ -1756,6 +1760,64 @@ int testLinuxDocker() {
 
 int testGuests() { return runGuestTest({}, 60); }
 
+// Whether the guest is saved, in at most 180 seconds: its monitor has ended and left its state. A
+// debug build under nested virtualization can take more than a minute to fall idle.
+bool linuxSaved() {
+  for (int waited = 0; waited < 1800; ++waited) {
+    if ((guestPages() < 0) && (access(kGuestState, F_OK) == 0)) {
+      return true;
+    }
+    usleep(100000);
+  }
+  return false;
+}
+
+// Linux is saved once it has gone unused for as long as system.linux says, holding no memory then,
+// and the next command resumes it with what it had in memory. Without that state, the next resumes
+// the state Linux was saved in as it first started.
+int testLinuxSaves() {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.linux", error);
+  if (!store || !store->set("pauseAfter", settings::Value(5.0), error) ||
+      !store->set("saveAfter", settings::Value(0.25), error) || !store->save(error)) {
+    base::logError("Linux: its settings could not be changed: %s.", error.format().c_str());
+    return 1;
+  }
+  auto failures = expectLinux({"sh", "-c", "echo kept > /tmp/saved"}, 0, "", 30);
+  auto milliseconds = [](std::chrono::steady_clock::time_point since) {
+    return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - since)
+                                      .count());
+  };
+  if (!linuxSaved()) {
+    base::logError("Linux: the guest was not saved.");
+    ++failures;
+  } else {
+    auto started = std::chrono::steady_clock::now();
+    failures += expectLinux({"cat", "/tmp/saved"}, 0, "kept\n", 60);
+    base::logInfo("Linux: resumed what it saved in %lld ms.", milliseconds(started));
+    if (access(kGuestState, F_OK) == 0) {
+      base::logError("Linux: the guest kept its saved state after it resumed.");
+      ++failures;
+    }
+    if (!linuxSaved()) {
+      base::logError("Linux: the guest was not saved a second time.");
+      ++failures;
+    } else {
+      unlink(kGuestState);
+      started = std::chrono::steady_clock::now();
+      failures += expectLinux({"test", "-e", "/tmp/saved"}, 1, "", 60);
+      base::logInfo("Linux: resumed as it first started in %lld ms.", milliseconds(started));
+    }
+  }
+  if (!store->reset("pauseAfter", error) || !store->reset("saveAfter", error) ||
+      !store->save(error)) {
+    base::logError("Linux: its settings could not be reset: %s.", error.format().c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 int testLinux() {
   if (access("/User/Apps/Linux/Kernel", F_OK)) {
     base::logInfo("Linux: skipped. It is not installed.");
@@ -1828,6 +1890,7 @@ int testLinux() {
                    seen ? seen->processes.size() : size_t{0});
     ++failures;
   }
+  failures += testLinuxSaves();
   return failures;
 }
 

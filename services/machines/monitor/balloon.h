@@ -40,6 +40,9 @@ public:
   uint32_t held() const { return held_; }
   uint64_t reported() const { return reported_; }
 
+  bool save(Saved &saved) override;
+  bool load(Loaded &loaded) override;
+
 protected:
   void notified(unsigned queue) override;
   void started() override;

@@ -29,4 +29,13 @@ inline constexpr char kLinuxImage[] = "/User/Apps/Linux/System.img";
 inline constexpr char kLinuxState[] = "/User/State/Linux";
 inline constexpr char kLinuxDisk[] = "/User/State/Linux/Disk.img";
 inline constexpr uint64_t kDiskSize = uint64_t{1} << 40;
+
+// Linux saved as it first starts, which every later start resumes, and a guest saved once it ran
+// nothing for a while, which the next start resumes once. See services/machines.md#saved-guests.
+inline constexpr char kImageState[] = "/User/State/Linux/Image.state";
+inline constexpr char kGuestState[] = "/User/State/Linux/Guest.state";
+
+// The ports the saved guest's servers listened on, one to a line, which the service listens on
+// while it is saved, after a restart too.
+inline constexpr char kGuestPorts[] = "/User/State/Linux/Guest.ports";
 } // namespace desktop::machines

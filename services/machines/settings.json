@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Linux",
+  "description": "When Linux pauses and is saved while nothing uses it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "pauseAfter": {
+      "type": "number",
+      "title": "Pause after",
+      "description": "Seconds without a command, container or connection. A paused Linux keeps its memory. 0 never pauses.",
+      "minimum": 0,
+      "maximum": 3600,
+      "default": 30,
+      "x-ui-unit": "s",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 10, 30, 60, 120, 300, 600],
+      "x-ui-enum-titles": ["Never", "10 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes"]
+    },
+    "saveAfter": {
+      "type": "number",
+      "title": "Save after",
+      "description": "Minutes without a command, container or connection. A saved Linux holds no memory and takes longer to resume. 0 never saves.",
+      "minimum": 0,
+      "maximum": 1440,
+      "default": 5,
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 2, 5, 10, 15, 30, 60],
+      "x-ui-enum-titles": ["Never", "1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour"]
+    }
+  }
+}

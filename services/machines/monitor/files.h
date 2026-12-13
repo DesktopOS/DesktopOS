@@ -59,6 +59,13 @@ public:
   void replayer(uint32_t thread);
   void replayed(uint32_t batch);
 
+  bool save(Saved &saved) override;
+  bool settle(std::unique_lock<std::mutex> &held) override;
+
+  // Whether Linux holds nothing in the shared folders, once their requests have settled, as after
+  // it unmounted them. Under the machine's lock.
+  bool released(std::unique_lock<std::mutex> &held);
+
 protected:
   void notified(unsigned queue) override;
   void reset() override;
@@ -81,5 +88,9 @@ private:
   std::vector<DirectoryEvent> events_;
   std::optional<uint32_t> replayer_;
   std::vector<uint32_t> replayed_;
+
+  // Under lock_: whether the thread waits for something to do, which it says on settled_.
+  bool waiting_ = false;
+  std::condition_variable settled_;
 };
 } // namespace desktop::machines::monitor::virtio
