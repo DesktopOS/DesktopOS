@@ -59,6 +59,7 @@ namespace desktop {
 int testGuests();
 int testLinux();
 int testLinuxPauses();
+int testLinuxRestarted();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 
 namespace {
@@ -1773,8 +1774,9 @@ bool linuxSaved() {
 }
 
 // Linux is saved once it has gone unused for as long as system.linux says, holding no memory then,
-// and the next command resumes it with what it had in memory. Without that state, the next resumes
-// the state Linux was saved in as it first started.
+// and the next command resumes it with what it had in memory, a program in it still holding the
+// files it opened in a shared folder and the one it maps. Without that state, the next resumes the
+// state Linux was saved in as it first started.
 int testLinuxSaves() {
   settings::Diagnostic error;
   auto store = settings::domain::open({}, "system.linux", error);
@@ -1784,6 +1786,22 @@ int testLinuxSaves() {
     return 1;
   }
   auto failures = expectLinux({"sh", "-c", "echo kept > /tmp/saved"}, 0, "", 30);
+  // A program left running holds two files in a shared folder open, one that Linux maps, and reads
+  // the other once told to through a FIFO, after the guest has resumed.
+  std::string mapped(2 << 20, 'x');
+  mapped += "tail";
+  if (!writeFile(kShared + "/held.txt", "held across a save\n") ||
+      !writeFile(kShared + "/mapped.bin", mapped)) {
+    base::logError("Linux: the files to hold could not be written (%s).", strerror(errno));
+    ++failures;
+  }
+  failures += expectLinux(
+      {"sh", "-c",
+       "cd " + kShared +
+           " && mkfifo /tmp/go && tail -c 4 mapped.bin && echo && (setsid sh -c 'exec 3<held.txt "
+           "4<mapped.bin; read go </tmp/go; cat <&3 >/tmp/read.new; mv /tmp/read.new /tmp/read' "
+           "</dev/null >/dev/null 2>&1 &)"},
+      0, "tail\n", 30);
   auto milliseconds = [](std::chrono::steady_clock::time_point since) {
     return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - since)
@@ -1796,6 +1814,11 @@ int testLinuxSaves() {
     auto started = std::chrono::steady_clock::now();
     failures += expectLinux({"cat", "/tmp/saved"}, 0, "kept\n", 60);
     base::logInfo("Linux: resumed what it saved in %lld ms.", milliseconds(started));
+    failures += expectLinux({"sh", "-c",
+                             "echo >/tmp/go; while [ ! -e /tmp/read ]; do sleep 0.1; done; "
+                             "cat /tmp/read; tail -c 4 " +
+                                 kShared + "/mapped.bin"},
+                            0, "held across a save\ntail", 60);
     if (access(kGuestState, F_OK) == 0) {
       base::logError("Linux: the guest kept its saved state after it resumed.");
       ++failures;
@@ -1818,7 +1841,12 @@ int testLinuxSaves() {
   return failures;
 }
 
+// Left by a run of `linux` with the guest running, which the computer's next stop saves and the
+// boot after a restart resumes (testLinuxRestarted).
+constexpr char kRestarted[] = "/User/State/LinuxRestarted";
+
 int testLinux() {
+  (void)unlink(kRestarted);
   if (access("/User/Apps/Linux/Kernel", F_OK)) {
     base::logInfo("Linux: skipped. It is not installed.");
     return 0;
@@ -1891,6 +1919,44 @@ int testLinux() {
     ++failures;
   }
   failures += testLinuxSaves();
+
+  // Left running for the computer's stop to save.
+  failures += expectLinux({"sh", "-c", "echo kept across a restart > /tmp/restarted"}, 0, "", 30);
+  if (!writeFile(kRestarted, "")) {
+    base::logError("Linux: %s could not be written (%s).", kRestarted, strerror(errno));
+    ++failures;
+  }
+  return failures;
+}
+
+// On the boot after a restart that ended a run of `linux` (tools/run.py --power restart), the guest
+// the computer saved as it stopped resumes with what it had in memory.
+int testLinuxRestarted() {
+  struct stat status = {};
+  auto left = (stat(kRestarted, &status) == 0) && (time(nullptr) - status.st_mtime < 600);
+  (void)unlink(kRestarted);
+  if (!base::commandLineOption("previouslog") || !left) {
+    base::logInfo("Linux restarted: skipped. No guest ran as the computer last restarted.");
+    return 0;
+  }
+  if (access(kGuestState, F_OK) != 0) {
+    base::logError("Linux: the guest was not saved as the computer stopped.");
+    return 1;
+  }
+  SharedFolders folders;
+  if (!folders.shared()) {
+    return 1;
+  }
+  auto started = std::chrono::steady_clock::now();
+  auto failures = expectLinux({"cat", "/tmp/restarted"}, 0, "kept across a restart\n", 120);
+  base::logInfo("Linux: resumed what it saved as the computer stopped in %lld ms.",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - started)
+                                           .count()));
+  if (access(kGuestState, F_OK) == 0) {
+    base::logError("Linux: the guest kept its saved state after it resumed.");
+    ++failures;
+  }
   return failures;
 }
 

@@ -16,6 +16,7 @@ through `watch` as `stageChanged`.
 | Stage | What happens |
 |---|---|
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
+| `savingGuests` | `Machines.stopping` has each Linux guest saved for the next start to resume ([machines.md](machines.md#as-the-computer-stops)). The Machines service answers once each is, or after 60 s, and starts no guest until the machine stops or Power tells it the stop failed. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` asks apps running in the [background](../library/loader.md#background-programs) to terminate, waits for every app to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
 | `preparingDevices` | `DeviceRegistry.prepareToStop` asks every bound device to get ready for the power going: an NVMe controller's shutdown notification, a SATA disk's cache flush and STANDBY IMMEDIATE, or a radio leaving its network and stopping. |
@@ -514,7 +515,7 @@ tools/run.py test aarch64 --headless --power restart
 tools/run.py test aarch64 --headless --trace=app
 ```
 
-The `app` trace includes `Power.closeWindows`, `Power.endPrograms`,
+The `app` trace includes `Power.closeWindows`, `Power.saveGuests`, `Power.endPrograms`,
 `Power.flushVolumes` and `Power.prepareDevices` through the last completed stage. The Power service
 flushes its trace buffer before requesting the final power action.
 

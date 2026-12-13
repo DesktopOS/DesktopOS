@@ -133,8 +133,7 @@ bool Machine::start(SavedGuest *saved) {
       }
     }
     if ((type == agent::Type::kSaving) && saving) {
-      auto ready = reader.u32();
-      saving(!reader.failed() && ready);
+      saving();
     }
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);
@@ -293,11 +292,6 @@ bool Machine::saveable() {
   return sockets_->saveable();
 }
 
-bool Machine::foldersReleased() {
-  std::unique_lock guard(lock_);
-  return !files_ || files_->released(guard);
-}
-
 std::vector<uint32_t> Machine::ports() {
   std::lock_guard guard(lock_);
   return sockets_->ports();
@@ -306,11 +300,6 @@ std::vector<uint32_t> Machine::ports() {
 void Machine::answer() {
   std::lock_guard guard(lock_);
   sockets_->answer();
-}
-
-void Machine::prepare() {
-  std::lock_guard guard(lock_);
-  sockets_->tell(agent::Writer(agent::Type::kPrepare).finish());
 }
 
 bool Machine::reclaim(uint64_t most) {

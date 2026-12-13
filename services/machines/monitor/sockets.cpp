@@ -548,8 +548,7 @@ bool Sockets::saveable() const {
 
 bool Sockets::save(Saved &saved) {
   if (!saveable()) {
-    base::logWarning("Linux has connections open.");
-    return false;
+    base::logInfo("Linux's open connections end as it is saved.");
   }
   Device::save(saved);
   saved.put(static_cast<uint32_t>(ports_.size()));

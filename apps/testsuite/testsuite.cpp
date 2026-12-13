@@ -198,6 +198,7 @@ int testUserMemory();
 int testGuests();
 int testLinux();
 int testLinuxPauses();
+int testLinuxRestarted();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
@@ -35509,6 +35510,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("previous log", usePreviousLog)) {
+    return result;
+  }
+
+  if (auto result = runTest("linux restarted", desktop::testLinuxRestarted)) {
     return result;
   }
 

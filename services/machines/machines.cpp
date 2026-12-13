@@ -23,10 +23,12 @@
 #include <base/rpc/server.h>
 #include <base/system/guest.h>
 #include <base/system/handle.h>
+#include <base/timer.h>
 #include <base/username.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
 #include <capnp/message.h>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <errno.h>
@@ -69,8 +71,12 @@ constexpr char kHomeSource[] = "linux";
 // (services/local-sockets.md#service-sockets).
 constexpr char kDockerService[] = "machines.docker";
 
-// The scope Power opens the service with (`machines:power`), which may say the computer sleeps.
+// The scope Power opens the service with (`machines:power`), which may say the computer sleeps or
+// stops.
 constexpr std::string_view kPowerScope = "power";
+
+// How long the computer's stopping waits for the guests to be saved.
+constexpr auto kSavingWait = std::chrono::seconds(60);
 
 // The guest's memory: it starts with up to kStartMemory and may grow to half the computer's, and
 // to at least kLeastMemory. Its pages cost nothing until the guest touches them.
@@ -206,8 +212,18 @@ public:
     co_return;
   }
 
+  base::rpc::Handled stopping(StoppingContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // Pauses each guest as the computer is about to sleep, or resumes each, one at a time.
   base::rpc::Handled sleep(SleepingContext context);
+
+  // Saves each guest as the computer is about to stop, and holds what would start one or give it a
+  // session until told the computer goes on.
+  base::rpc::Handled stop(StoppingContext context);
+  bool stoppingComputer() const { return stopping_; }
 
   // Serves a caller, with `power` Power, which may say the computer sleeps.
   void connect(base::Channel channel, bool power);
@@ -290,6 +306,14 @@ private:
   SystemCallError failure_ = SystemCallError::kSuccess;
   uint64_t failures_ = 0;
 
+  // Whether the computer is about to stop, from Machines.stopping, until which what would start a
+  // guest or give it a session waits.
+  bool stopping_ = false;
+  base::Async<bool> holdWhileStopping();
+
+  // Notifies changed_ after `after`.
+  base::Task wake(std::chrono::nanoseconds after);
+
   // The volume of Linux's files and its format, made at the first attach, and whether the namespace
   // has mounted it or is being asked to. A guest starting tries again where it would not.
   std::unique_ptr<filesystem::Volume> home_;
@@ -328,15 +352,14 @@ SystemCallError pagesOf(const char *path, PagesetHandle &pages, uint64_t &size) 
   return SystemCallError::kSuccess;
 }
 
-// Mixes the file at `path`, as its volume, inode, length and time of its last change, into `into`,
-// an FNV-1a hash.
+// Mixes the file at `path`, as its inode, length and time of its last change, into `into`, an
+// FNV-1a hash. Not its volume's number, which may be another once the computer starts again.
 uint64_t identify(const char *path, uint64_t into) {
   struct stat status = {};
   if (stat(path, &status) != 0) {
     return into;
   }
-  uint64_t fields[] = {static_cast<uint64_t>(status.st_dev), static_cast<uint64_t>(status.st_ino),
-                       static_cast<uint64_t>(status.st_size),
+  uint64_t fields[] = {static_cast<uint64_t>(status.st_ino), static_cast<uint64_t>(status.st_size),
                        static_cast<uint64_t>(status.st_mtim.tv_sec),
                        static_cast<uint64_t>(status.st_mtim.tv_nsec)};
   const auto *bytes = reinterpret_cast<const uint8_t *>(fields);
@@ -351,6 +374,12 @@ base::rpc::Handled Monitor::start(StartContext context) {
   if (started || ending) {
     results.setStatus(static_cast<int64_t>(SystemCallError::kExists));
     context.reply();
+    co_return;
+  }
+  if (machines_.stoppingComputer()) {
+    results.setStatus(static_cast<int64_t>(SystemCallError::kNotReady));
+    context.reply();
+    fail(SystemCallError::kNotReady);
     co_return;
   }
 
@@ -476,8 +505,11 @@ base::rpc::Handled Monitor::next(NextContext context) {
 }
 
 base::rpc::Handled Monitor::stop(StopContext context) {
-  bool granted = (context.params().getReceived() == given_) && queued_.empty() && waiting.empty();
+  // As the computer stops, what was queued for the guest is let go.
+  bool granted = machines_.stoppingComputer() ||
+                 ((context.params().getReceived() == given_) && queued_.empty() && waiting.empty());
   if (granted) {
+    queued_.clear();
     ending = true;
     for (auto port : context.params().getPorts()) {
       ports.push_back(port);
@@ -502,6 +534,9 @@ public:
   }
   base::rpc::Handled sleeping(SleepingContext context) override {
     return machines_.sleep(std::move(context));
+  }
+  base::rpc::Handled stopping(StoppingContext context) override {
+    return machines_.stop(std::move(context));
   }
 
 private:
@@ -539,6 +574,56 @@ base::rpc::Handled Machines::sleep(SleepingContext context) {
   }
   context.reply();
   co_return;
+}
+
+base::rpc::Handled Machines::stop(StoppingContext context) {
+  stopping_ = context.params().getStopping();
+  changed_.notify();
+  if (!stopping_) {
+    context.reply();
+    co_return;
+  }
+  // Each monitor saves its guest and ends, as one already saving its guest does. One that has not
+  // started its guest ends at once.
+  std::vector<std::shared_ptr<base::rpc::Client>> asked;
+  for (auto &monitor : monitors_) {
+    if (!monitor->ending && monitor->guest && !monitor->guest->finished()) {
+      asked.push_back(monitor->guest);
+    }
+  }
+  for (auto &client : asked) {
+    rpc::MachineGuest::Client guest(*client);
+    (void)co_await guest.saveRequest().send();
+  }
+  auto running = [this] {
+    return std::ranges::any_of(
+        monitors_, [](const auto &each) { return each->process.valid() && !each->exited; });
+  };
+  auto deadline = std::chrono::steady_clock::now() + kSavingWait;
+  executor_.spawn(wake(kSavingWait));
+  while (running() && (std::chrono::steady_clock::now() < deadline)) {
+    co_await changed_;
+  }
+  if (running()) {
+    base::logWarning("Linux was not saved within %lld seconds of the computer starting to stop.",
+                     static_cast<long long>(kSavingWait.count()));
+  }
+  context.reply();
+  co_return;
+}
+
+base::Async<bool> Machines::holdWhileStopping() {
+  while (stopping_) {
+    co_await changed_;
+  }
+  co_return true;
+}
+
+base::Task Machines::wake(std::chrono::nanoseconds after) {
+  auto timer = base::Timer::create();
+  timer.setAfter(after);
+  co_await base::Awaitable(executor_, timer.handle());
+  changed_.notify();
 }
 
 base::rpc::Handled Monitor::rules(RulesContext context) {
@@ -615,10 +700,12 @@ base::rpc::Handled Machines::run(RunContext context) {
     context.reply();
     co_return;
   }
+  (void)co_await holdWhileStopping();
   auto directory = resolve(context.params().getDirectory().cStr());
   if (co_await share(folderFor(directory))) {
     context.results().setDirectory(directory.c_str());
   }
+  (void)co_await holdWhileStopping();
   if (current_ && current_->started) {
     current_->give(std::move(context));
     co_return;
@@ -667,9 +754,10 @@ base::Async<bool> Machines::begin(Monitor *started) {
 }
 
 base::Async<std::shared_ptr<FilesLink>> Machines::openFiles(bool start) {
-  if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
+  if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK) || (stopping_ && !start)) {
     co_return nullptr;
   }
+  (void)co_await holdWhileStopping();
   // Twice, for a guest that was stopping as it was asked.
   for (int attempt = 0; attempt < 2; ++attempt) {
     if (!current_) {
@@ -714,9 +802,11 @@ Machines::openSession(::SessionKind kind, uint32_t port, bool ipv6) {
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     co_return std::pair{SystemCallError::kNotFound, base::Channel()};
   }
+  (void)co_await holdWhileStopping();
   if (!current_) {
     (void)co_await share({});
   }
+  (void)co_await holdWhileStopping();
   // Twice, for a guest that was stopping as it was asked.
   for (int attempt = 0; attempt < 2; ++attempt) {
     auto failures = failures_;

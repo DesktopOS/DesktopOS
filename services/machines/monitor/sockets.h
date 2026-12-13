@@ -84,7 +84,7 @@ public:
 
   // Whether Linux has only connections a saved guest can do without: the agent's control
   // connection and files sessions, which the Machines service makes again. Under the machine's
-  // lock.
+  // lock. A guest saved with others has them reset as it resumes.
   bool saveable() const;
   bool save(Saved &saved) override;
   bool load(Loaded &loaded) override;

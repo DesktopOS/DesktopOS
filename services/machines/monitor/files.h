@@ -59,12 +59,11 @@ public:
   void replayer(uint32_t thread);
   void replayed(uint32_t batch);
 
+  // A saved guest keeps what Linux holds in the shared folders, whose files a resumed guest's
+  // monitor opens again by their paths (services/machines.md#saved-guests).
   bool save(Saved &saved) override;
+  bool load(Loaded &loaded) override;
   bool settle(std::unique_lock<std::mutex> &held) override;
-
-  // Whether Linux holds nothing in the shared folders, once their requests have settled, as after
-  // it unmounted them. Under the machine's lock.
-  bool released(std::unique_lock<std::mutex> &held);
 
 protected:
   void notified(unsigned queue) override;

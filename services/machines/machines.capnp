@@ -26,6 +26,12 @@ interface Machines {
   # comes once each has. With `sleeping` false, as it has woken, each that ran goes on. See
   # services/machines.md#host-sleep.
   sleeping @2 (sleeping :Bool) -> ();
+
+  # Power's (`machines:power`), as the computer is about to stop or restart: each guest is saved and
+  # its monitor ends, and the answer comes once each has, or after a minute. Until it is told
+  # `stopping` false, as when the stop is refused, no guest starts and no session is given. See
+  # services/machines.md#as-the-computer-stops.
+  stopping @3 (stopping :Bool) -> ();
 }
 
 # A guest, and its memory: see services/machines.md#memory.
@@ -105,10 +111,11 @@ interface MachineHost {
   next @1 () -> (session :UInt32 $Rpc.handle(channel), kind :SessionKind, port :UInt32,
                  ipv6 :Bool);
 
-  # Asks to end the guest, which has had no session for a while, having taken `received` sessions
-  # from `next`. `granted` is false when more were given; once it is true, no more are. `ports` are
-  # those Linux's servers listen on, where the service listens once the monitor has ended, if the
-  # guest was saved (services/machines.md#servers-in-linux).
+  # Asks to end the guest, which has had no session for a while or is saved as the computer stops,
+  # having taken `received` sessions from `next`. `granted` is false when more were given, unless
+  # the computer stops; once it is true, no more are. `ports` are those Linux's servers listen on,
+  # where the service listens once the monitor has ended, if the guest was saved
+  # (services/machines.md#servers-in-linux).
   stop @2 (received :UInt64, ports :List(UInt32)) -> (granted :Bool);
 
   # How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0
@@ -155,4 +162,7 @@ interface MachineGuest {
   # Pauses the guest as the computer is about to sleep, answering once it has; with `sleeping`
   # false, resumes it if it ran before.
   sleep @2 (sleeping :Bool) -> ();
+
+  # Saves the guest and ends, as the computer is about to stop. Answered at once.
+  save @3 () -> ();
 }

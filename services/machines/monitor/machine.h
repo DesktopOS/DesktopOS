@@ -86,25 +86,21 @@ public:
                         bool disk, SavedGuest &saved);
 
   // Writes the paused guest to `path`, through a file beside it that replaces it, and says whether
-  // it did. Before it, the agent is to have said it is ready to be saved: otherwise Linux holds
-  // what a saved guest cannot, and the save fails, logging why. From the monitor's main thread.
+  // it did, logging why not. From the monitor's main thread.
   bool save(const char *path, uint64_t component);
 
-  // Asks the agent to ready Linux to be saved, and says whether it could ask: not before the agent
-  // is ready. `saving` is called on a processor's thread with whether Linux is ready to be saved.
+  // Asks the agent to ready Linux to be saved, which writes what Linux has not yet written to its
+  // disk, and says whether it could ask: not before the agent is ready. `saving` is called on a
+  // processor's thread once Linux is ready.
   bool askSave();
   // Whether Linux has only connections a saved guest can do without (Sockets::saveable).
   bool saveable();
   // The ports Linux's servers listen on.
   std::vector<uint32_t> ports();
-  // Whether Linux holds nothing in the shared folders (Files::released).
-  bool foldersReleased();
-  std::function<void(bool ready)> saving;
+  std::function<void()> saving;
 
-  // After the agent was asked to ready Linux to be saved: answer lets it go on from its first
-  // Hello, and prepare has it mount again what it unmounted, if the guest was not saved after all.
+  // After the agent was asked to ready Linux to be saved as it first said Hello: lets it go on.
   void answer();
-  void prepare();
 
   virtio::Sockets &sockets() { return *sockets_; }
 

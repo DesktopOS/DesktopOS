@@ -13,7 +13,7 @@ The guest's address is 3 and the host's 2.
   Prepare, Network when Linux may reach any of it, and User, and from then on connects sessions. As
   a guest first boots, it sends Save instead, and the rest once the agent has answered Saving and
   the guest is saved. It sends Time again when the guest resumes from a pause, Save when it would
-  save the guest, and Prepare if it then does not, Reclaim when it wants memory back, which the
+  save the guest, Reclaim when it wants memory back, which the
   agent answers with Reclaimed, and Processes when it is asked what runs in the guest, which the
   agent answers with ProcessList. The agent sends Resolve and ResolveAddress for the names Linux
   looks up, which the monitor answers with Resolved and ResolvedAddress, in any order, Listening
@@ -100,15 +100,13 @@ a list of texts is a 32-bit count and the texts.
 | 42 | Pressure | agent | nothing |
 | 43 | Prepare | monitor | nothing |
 | 44 | Save | monitor | nothing |
-| 45 | Saving | agent | `u32` 1 when Linux is ready to be saved, 0 when it is not |
+| 45 | Saving | agent | nothing |
 | 46 | Random | monitor | the bytes |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
   commands start. A command waits until then.
-- **Save** has the agent ready Linux to be saved: commands wait, the shared folders are unmounted,
-  what Linux has not written is written to the disk, and Linux's caches are dropped and its free
-  memory compacted. Saving says 0 when a folder could not be unmounted, as when a program holds a
-  file in it, and then the folders stay mounted.
+- **Save** has the agent ready Linux to be saved: what Linux has not written is written to the
+  disk, and Linux's caches are dropped and its free memory compacted. Saving says it has.
 - **Random** gives the bytes to Linux's random number generator as entropy and reseeds it.
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and

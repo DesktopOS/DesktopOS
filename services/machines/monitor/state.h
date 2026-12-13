@@ -14,10 +14,11 @@
 #include <type_traits>
 #include <vector>
 
-// A guest saved to a file, which a monitor resumes in place of booting Linux: services/machines.md#
-// saving. The file is a Header, the record of everything but the memory, and then the memory, page
-// aligned: a table of runs of pages and the pages of each in turn. Nothing in it is meant to be
-// read by another build of the monitor, which refuses a file of another version.
+// A guest saved to a file, which a monitor resumes in place of booting Linux
+// (services/machines.md#saved-guests). The file is a Header, the record of everything but the
+// memory, and then the memory, page aligned: a table of runs of pages and the pages of each in
+// turn. Nothing in it is meant to be read by another build of the monitor, which refuses a file of
+// another version.
 namespace desktop::machines::monitor {
 
 // What a guest's record is written into.
@@ -85,7 +86,7 @@ private:
 struct StateHeader {
   static constexpr char kMagic[8] = {'D', 'E', 'S', 'K', 'G', 'U', 'E', 'S'};
   // Changed whenever what a monitor writes changes.
-  static constexpr uint32_t kVersion = 1;
+  static constexpr uint32_t kVersion = 2;
   // The architecture's ELF machine number.
 #if defined(__x86_64__)
   static constexpr uint32_t kArchitecture = 62;

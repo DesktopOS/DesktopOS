@@ -562,6 +562,27 @@ private:
     co_return status == SystemCallError::kSuccess;
   }
 
+  // Has the Machines service save every Linux guest as the machine is about to stop, and hold what
+  // would start one until told, with `stopping` false, that the machine goes on.
+  base::Async<bool> saveGuests(bool stopping) {
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.saveGuests");
+    if (stopping) {
+      enterStage(::Power::Stage::SAVING_GUESTS);
+    }
+    if (!machinesClient_ && !co_await open("machines", rpc::Machines::kInterfaceId,
+                                           machinesTransport_, machinesClient_)) {
+      co_return false;
+    }
+    auto request = machinesClient_->stoppingRequest();
+    request.setStopping(stopping);
+    auto status = (co_await request.send()).status();
+    if (status != SystemCallError::kSuccess) {
+      base::logWarning("Machines refused %s with %ld.", stopping ? "saving its guests" : "going on",
+                       static_cast<long>(status));
+    }
+    co_return status == SystemCallError::kSuccess;
+  }
+
   // Forwards firmware button and battery events to this service's watchers.
   base::Task follow() {
     auto *firmware = co_await reachFirmware();
@@ -1027,6 +1048,7 @@ private:
                   reason.empty() ? "no reason given" : reason.c_str());
 
     co_await closeWindows();
+    co_await saveGuests(true);
     co_await endPrograms(kProgramGraceMilliseconds, initiator);
     auto flushed = co_await flushVolumes(true);
 
@@ -1048,6 +1070,7 @@ private:
     base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown",
                    static_cast<long>(failure_));
     enterStage(::Power::Stage::REFUSED);
+    co_await saveGuests(false);
 
     auto waiting = std::move(Refused);
     Refused.clear();

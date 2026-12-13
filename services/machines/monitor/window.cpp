@@ -141,6 +141,73 @@ void Window::clear() {
   scratched_ = false;
 }
 
+void Window::save(Saved &saved) {
+  std::lock_guard locked(lock_);
+  uint32_t count = 0;
+  for (const auto &range : ranges_) {
+    count += range.node ? 1 : 0;
+  }
+  saved.put(count);
+  for (uint32_t index = 0; index < ranges_.size(); ++index) {
+    const auto &range = ranges_[index];
+    if (range.node) {
+      saved.put(index).put(range.node).put(range.offset).put(range.size).put(range.write);
+    }
+  }
+  saved.put(static_cast<uint32_t>(held_.size()));
+  for (const auto &[node, held] : held_) {
+    saved.put(node).put(held.source.write);
+  }
+}
+
+bool Window::load(Loaded &loaded,
+                  const std::function<bool(uint64_t node, bool write, Source &)> &open) {
+  std::lock_guard locked(lock_);
+  uint32_t count = 0;
+  if (!loaded.get(count) || (count > ranges_.size())) {
+    return false;
+  }
+  for (uint32_t loop = 0; loop < count; ++loop) {
+    uint32_t index = 0;
+    Range range;
+    if (!loaded.get(index) || (index >= ranges_.size()) || !loaded.get(range.node) || !range.node ||
+        !loaded.get(range.offset) || !loaded.get(range.size) || !loaded.get(range.write) ||
+        !range.size || (range.size > kRange)) {
+      return false;
+    }
+    ranges_[index] = range;
+  }
+  if (!loaded.get(count)) {
+    return false;
+  }
+  for (uint32_t loop = 0; loop < count; ++loop) {
+    uint64_t node = 0;
+    bool write = false;
+    if (!loaded.get(node) || !loaded.get(write)) {
+      return false;
+    }
+    Source source;
+    if (open(node, write, source)) {
+      held_[node].source = source;
+    }
+  }
+  for (const auto &range : ranges_) {
+    auto found = held_.find(range.node);
+    if (range.node && (found != held_.end())) {
+      ++found->second.ranges;
+      found->second.writing += range.write ? 1 : 0;
+    }
+  }
+  std::erase_if(held_, [](auto &entry) {
+    if (entry.second.ranges) {
+      return false;
+    }
+    close(entry.second.source);
+    return true;
+  });
+  return true;
+}
+
 bool Window::scratched() {
   std::lock_guard locked(lock_);
   return scratched_;

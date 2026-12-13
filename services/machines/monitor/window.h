@@ -7,9 +7,11 @@
  *   Desktop Machines Service
  **********************************************************/
 #pragma once
+#include "state.h"
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <bitset>
+#include <functional>
 #include <mutex>
 #include <stdint.h>
 #include <unordered_map>
@@ -72,6 +74,13 @@ public:
 
   // Shows nothing anywhere, and closes every file.
   void clear();
+
+  // The ranges and which files they show into a saved guest's record, and back into a window made
+  // as this one was, which shows nothing yet: `open` opens a node's file again, to write too where
+  // it says, false if it cannot. Pages are shown as Linux touches them, and a range whose file
+  // cannot be opened again is one whose file has gone. load is false if the record does not fit.
+  void save(Saved &saved);
+  bool load(Loaded &loaded, const std::function<bool(uint64_t node, bool write, Source &)> &open);
 
   // Whether the window shows its own page anywhere in place of a file's, and stops showing it
   // there, now that Linux has been told the files' lengths: their pages are shown again once Linux

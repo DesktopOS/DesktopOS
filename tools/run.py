@@ -2393,8 +2393,16 @@ def main() -> int:
         expected = "Restarting-the-machine."
         again_console = ("Panic record: the last boot ended without a panic.",)
     if expected:
-        kept = re.sub(r"\b(?:tests|power|lockuptest|watchdog|debughang)=\S*", "", line).split()
-        again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=" + expected])
+        # The fixtures the first boot's suites reach are left out: the second boot's read none of them, and with them
+        # the line passes what the machine keeps.
+        kept = re.sub(
+            r"\b(?:tests|power|lockuptest|watchdog|debughang|net\w*|bt\w*|usbnettest|wirelesstest|audio\w*)=\S*",
+            "",
+            line,
+        ).split()
+        # After a restart, a guest the first boot left running resumes as it was saved.
+        tests = "previous-log,linux-restarted" if expected == "Restarting-the-machine." else "previous-log"
+        again_line = " ".join([*kept, "tests=" + tests, "power=off", "previouslog=" + expected])
         again = functools.partial(set_command_line, directory, arguments.architecture, command, again_line, medium)
 
     lock = claim(directory)

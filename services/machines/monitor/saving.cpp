@@ -125,23 +125,24 @@ bool Machine::save(const char *path, uint64_t component) {
   }
   Saved saved;
   StateHeader header = {};
-  {
-    std::unique_lock guard(lock_);
-    for (auto &device : devices_) {
-      if (!device->settle(guard)) {
-        return false;
-      }
+  // Held until the memory is written: a device's thread that took or gave a buffer in between, as
+  // the file server's does to send the agent the host's changes, would leave the memory ahead of
+  // the queues saved.
+  std::unique_lock guard(lock_);
+  for (auto &device : devices_) {
+    if (!device->settle(guard)) {
+      return false;
     }
-    saved.put(static_cast<uint32_t>(devices_.size()));
-    for (auto &device : devices_) {
-      if (!device->save(saved)) {
-        return false;
-      }
+  }
+  saved.put(static_cast<uint32_t>(devices_.size()));
+  for (auto &device : devices_) {
+    if (!device->save(saved)) {
+      return false;
     }
-    saveController(saved);
-    if (disk_) {
-      diskIdentity(disk_->file(), header);
-    }
+  }
+  saveController(saved);
+  if (disk_) {
+    diskIdentity(disk_->file(), header);
   }
 
   // The guest's time when it paused, which processors started, and the state of each that runs.
@@ -282,6 +283,8 @@ bool Machine::restore(SavedGuest &saved) {
   std::vector<SavedProcessor> states;
   bool fits = false;
   {
+    // Held until the memory is read: a device's thread, as the file server's is once a directory it
+    // watches again changes, would otherwise read its queues before they are there.
     std::lock_guard guard(lock_);
     uint32_t devices = 0;
     fits = loaded.get(devices) && (devices == devices_.size());
@@ -289,16 +292,16 @@ bool Machine::restore(SavedGuest &saved) {
       fits = fits && device->load(loaded);
     }
     fits = fits && loadController(loaded);
-  }
-  fits = fits && loaded.get(count) && loaded.get(started) && loaded.get(processors) && processors &&
-         (processors <= configuration_.processors);
-  if (fits) {
-    states.resize(processors);
-    for (auto &state : states) {
-      fits = fits && loaded.get(state) && (state.number < configuration_.processors);
+    fits = fits && loaded.get(count) && loaded.get(started) && loaded.get(processors) &&
+           processors && (processors <= configuration_.processors);
+    if (fits) {
+      states.resize(processors);
+      for (auto &state : states) {
+        fits = fits && loaded.get(state) && (state.number < configuration_.processors);
+      }
     }
+    fits = fits && loaded.finished() && readMemory(saved.file, saved.header);
   }
-  fits = fits && loaded.finished() && readMemory(saved.file, saved.header);
   close(saved.file);
   saved.file = -1;
   if (!fits) {

@@ -115,6 +115,9 @@ interface Power {
     # A suspend is under way, from the request until the machine has woken or failed to sleep;
     # then the stage is `idle` again. Not part of the stop sequence.
     suspending @7;
+
+    # Between closingWindows and endingPrograms: Linux guests are saved.
+    savingGuests @8;
   }
 }
 

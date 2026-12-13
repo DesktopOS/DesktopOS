@@ -25,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 
 namespace desktop::machines::monitor::virtio {
 namespace view = filesystem::view;
@@ -522,11 +523,19 @@ public:
   // Sends a message to the agent, false if it cannot be sent now.
   std::function<bool(const std::string &)> tell;
 
-  // The agent's thread for making the host's changes in Linux, by its ID there: a new agent, which
-  // has made none of what was sent before. Zero for none.
+  // The agent's thread for making the host's changes in Linux, by its ID there, as the agent says
+  // Hello: a new agent, which has made none of what was sent before. Zero for none. In a resumed
+  // guest it is the same agent, connected again, which may not have been given the batch it was
+  // making as the guest was saved, or may have said it made it on the connection that ended: the
+  // batch is sent again, and what the agent already made fails as already made.
   void replayer(uint32_t thread) {
+    auto resumed = std::exchange(resumed_, false);
+    if (resumed && batch_ && (thread == replayer_) && tell && tell(sent_)) {
+      return;
+    }
     replayer_ = thread;
     batch_ = 0;
+    sent_.clear();
     replaying_.clear();
   }
 
@@ -534,6 +543,7 @@ public:
   void replayed(uint32_t batch) {
     if (batch && (batch == batch_)) {
       batch_ = 0;
+      sent_.clear();
       replaying_.clear();
     }
     unscratch();
@@ -570,7 +580,7 @@ public:
 
   // Sends the agent the next changes to make, unless it is still making those sent before.
   void replay() {
-    if (!replayer_ || batch_ || dirty_.empty() || !tell) {
+    if (!replayer_ || resumed_ || batch_ || dirty_.empty() || !tell) {
       return;
     }
     {
@@ -607,8 +617,10 @@ public:
           .i64(change.modified)
           .text(change.path);
     }
-    if (tell(message.finish())) {
+    auto sending = message.finish();
+    if (tell(sending)) {
       batch_ = batch;
+      sent_ = std::move(sending);
     } else {
       // The agent has gone. What it was to make is made by the next one, if it is told.
       replaying_.clear();
@@ -625,9 +637,6 @@ public:
     std::lock_guard locked(sharing_);
     folders_ = std::make_shared<const std::vector<SharedFolder>>(std::move(kept));
   }
-
-  // Whether Linux holds nothing: no node but the root and no file open, as after DESTROY.
-  bool holdsNothing() const { return opened_.empty() && (nodes_.size() == 1); }
 
   // Forgets every node and closes every file Linux had open, as a reset of the device or DESTROY
   // does.
@@ -649,7 +658,210 @@ public:
     watched_ = 0;
     dirty_.clear();
     batch_ = 0;
+    sent_.clear();
     replaying_.clear();
+  }
+
+  // What Linux holds and has open, what it was told of the names in watched directories, the
+  // changes the agent is to make and the window's ranges, into a saved guest's record. Under the
+  // machine's lock, with the device's thread waiting.
+  void save(Saved &saved) {
+    saved.put(started_).put(mapped_).put(nextNode_).put(nextOpen_);
+    saved.put(replayer_).put(batch_).put(nextBatch_).text(sent_);
+    saved.put(static_cast<uint64_t>(nodes_.size()));
+    for (const auto &[id, held] : nodes_) {
+      saved.put(id).text(held.path).put(held.lookups).put(held.directory).put(held.gone);
+      // A watched directory's volume, by its number, which may differ when the computer has
+      // started again since.
+      auto watched = held.watch != Watch::kNone;
+      struct stat status = {};
+      auto device = (watched && (stat(held.path.c_str(), &status) == 0))
+                        ? static_cast<uint64_t>(status.st_dev)
+                        : ~uint64_t{0};
+      saved.put(watched).put(device).put(static_cast<uint64_t>(held.names.size()));
+      for (const auto &[name, told] : held.names) {
+        saved.text(name).put(told);
+      }
+    }
+    saved.put(static_cast<uint64_t>(named_.size()));
+    for (const auto &[path, id] : named_) {
+      saved.text(path).put(id);
+    }
+    saved.put(static_cast<uint64_t>(opened_.size()));
+    for (const auto &[handle, open] : opened_) {
+      saved.put(handle).put(open.node).put(open.write).put(open.directory).put(open.flags);
+      saved.put(static_cast<uint64_t>(open.entries.size()));
+      for (const auto &entry : open.entries) {
+        saved.text(entry.name).put(entry.inode).put(entry.type);
+      }
+    }
+    saved.put(static_cast<uint64_t>(dirty_.size()));
+    for (const auto &[key, reported] : dirty_) {
+      saved.put(key.first).text(key.second).put(reported);
+    }
+    saved.put(static_cast<uint64_t>(replaying_.size()));
+    for (const auto &[path, replay] : replaying_) {
+      saved.text(path).put(replay);
+    }
+    if (window_) {
+      window_->save(saved);
+    }
+  }
+
+  // Reads it back, in place of what Linux held, as the guest resumes: the files Linux had open and
+  // mapped are opened again by their paths, and the directories it held are watched again, after
+  // which what it was told of each name there is looked at again. A file that is no longer there,
+  // or no longer shared, fails what Linux asks of it. False if the record does not fit.
+  bool load(Loaded &loaded) {
+    forgetAll();
+    {
+      std::lock_guard locked(sharing_);
+      current_ = folders_;
+    }
+    nodes_.clear();
+    named_.clear();
+    uint64_t count = 0;
+    if (!loaded.get(started_) || !loaded.get(mapped_) || (mapped_ && !window_) ||
+        !loaded.get(nextNode_) || !loaded.get(nextOpen_) || !loaded.get(replayer_) ||
+        !loaded.get(batch_) || !loaded.get(nextBatch_) || !loaded.text(sent_) ||
+        !loaded.get(count)) {
+      return false;
+    }
+    for (uint64_t loop = 0; loop < count; ++loop) {
+      uint64_t id = 0;
+      Node held;
+      bool watched = false;
+      uint64_t device = 0;
+      uint64_t names = 0;
+      if (!loaded.get(id) || !loaded.text(held.path) || !loaded.get(held.lookups) ||
+          !loaded.get(held.directory) || !loaded.get(held.gone) || !loaded.get(watched) ||
+          !loaded.get(device) || !loaded.get(names)) {
+        return false;
+      }
+      for (uint64_t name = 0; name < names; ++name) {
+        std::string text;
+        Told told;
+        if (!loaded.text(text) || !loaded.get(told)) {
+          return false;
+        }
+        told.changedAt = 0;
+        held.names.emplace(std::move(text), told);
+      }
+      if (watched && (watched_ < kMostWatched)) {
+        // The numbers Linux was told carry the volume's, which follow it if it has another now.
+        struct stat status = {};
+        if ((device != ~uint64_t{0}) && (stat(held.path.c_str(), &status) == 0) &&
+            (static_cast<uint64_t>(status.st_dev) != device)) {
+          auto before = inodeOf(device, 0);
+          auto after = inodeOf(static_cast<uint64_t>(status.st_dev), 0);
+          for (auto &[name, told] : held.names) {
+            if (told.inode && (inodeOf(0, told.inode) | before) == told.inode) {
+              told.inode = inodeOf(0, told.inode) | after;
+            }
+          }
+        }
+        held.watch = Watch::kStarting;
+        ++watched_;
+        watcher_.watch(id, held.path);
+      } else {
+        held.names.clear();
+      }
+      nodes_[id] = std::move(held);
+    }
+    if (!nodes_.contains(kRoot) || !loaded.get(count)) {
+      return false;
+    }
+    for (uint64_t loop = 0; loop < count; ++loop) {
+      std::string path;
+      uint64_t id = 0;
+      if (!loaded.text(path) || !loaded.get(id)) {
+        return false;
+      }
+      named_[std::move(path)] = id;
+    }
+    if (!loaded.get(count)) {
+      return false;
+    }
+    size_t lost = 0;
+    for (uint64_t loop = 0; loop < count; ++loop) {
+      uint64_t handle = 0;
+      Open open;
+      uint64_t entries = 0;
+      if (!loaded.get(handle) || !loaded.get(open.node) || !loaded.get(open.write) ||
+          !loaded.get(open.directory) || !loaded.get(open.flags) || !loaded.get(entries)) {
+        return false;
+      }
+      for (uint64_t index = 0; index < entries; ++index) {
+        Entry entry;
+        if (!loaded.text(entry.name) || !loaded.get(entry.inode) || !loaded.get(entry.type)) {
+          return false;
+        }
+        open.entries.push_back(std::move(entry));
+      }
+      if (!open.directory) {
+        auto *held = node(open.node);
+        if (held && (place(held->path).kind == Kind::kShared)) {
+          open.file = ::open(held->path.c_str(), open.flags);
+        }
+        lost += (open.file < 0) ? 1 : 0;
+      }
+      opened_[handle] = std::move(open);
+    }
+    if (!loaded.get(count)) {
+      return false;
+    }
+    for (uint64_t loop = 0; loop < count; ++loop) {
+      uint64_t id = 0;
+      std::string name;
+      bool reported = false;
+      if (!loaded.get(id) || !loaded.text(name) || !loaded.get(reported)) {
+        return false;
+      }
+      dirty_[{id, std::move(name)}] = reported;
+    }
+    if (!loaded.get(count)) {
+      return false;
+    }
+    for (uint64_t loop = 0; loop < count; ++loop) {
+      std::string path;
+      Replay replay;
+      if (!loaded.text(path) || !loaded.get(replay)) {
+        return false;
+      }
+      replaying_[std::move(path)] = replay;
+    }
+    resumed_ = true;
+    if (window_ && !window_->load(loaded, [this](uint64_t id, bool write, Window::Source &source) {
+          auto *held = node(id);
+          if (!held || held->directory) {
+            return false;
+          }
+          auto where = place(held->path);
+          if ((where.kind != Kind::kShared) || (write && !where.write)) {
+            return false;
+          }
+          source.write = write;
+          source.descriptor =
+              ::open(held->path.c_str(), (write ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
+          if (source.descriptor < 0) {
+            return false;
+          }
+          uint64_t size = 0;
+          if (base::fileOperations()->pages(source.descriptor, &source.pages, &source.base,
+                                            &size)) {
+            close(source.descriptor);
+            source = Window::Source();
+            return false;
+          }
+          return true;
+        })) {
+      return false;
+    }
+    if (lost) {
+      base::logInfo("%zu files Linux had open in its shared folders could not be opened again.",
+                    lost);
+    }
+    return true;
   }
 
   // Answers a request, and says how many bytes that wrote into the chain: none for one Linux
@@ -820,8 +1032,10 @@ private:
     bool directory = false;
     std::vector<Entry> entries;
 
-    // The node it was opened through.
+    // The node it was opened through, and the host's flags it was opened with but those that make
+    // or empty a file, with which a resumed guest's monitor opens it again.
     uint64_t node = 0;
+    int flags = 0;
   };
 
   // One change for the agent to make, as Changes carries it.
@@ -1660,7 +1874,7 @@ private:
       return -errno;
     }
     OpenOut out = {};
-    out.handle = keep(Open{file, where.write && !replaying, false, {}, id});
+    out.handle = keep(Open{file, where.write && !replaying, false, {}, id, flags & ~O_TRUNC});
     out.openFlags = (!replaying && replayed(parentOf(held->path))) ? kKeepCache : 0;
     add(&out, sizeof(out));
     return 0;
@@ -1714,7 +1928,8 @@ private:
     entry.attributesValid = attributesValidity(path, entry.attributes.mode);
     told(path, entry.attributes, !replaying);
     OpenOut out = {};
-    out.handle = keep(Open{file, !replaying, false, {}, entry.node});
+    out.handle =
+        keep(Open{file, !replaying, false, {}, entry.node, flags & ~(O_CREAT | O_EXCL | O_TRUNC)});
     add(&entry, sizeof(entry));
     add(&out, sizeof(out));
     return 0;
@@ -2148,11 +2363,13 @@ private:
   // are yet to be looked at, with whether what one holds was reported changed.
   std::map<std::pair<uint64_t, std::string>, bool> dirty_;
 
-  // The batch of changes the agent is making, zero for none, and what its thread is to make at each
-  // path.
+  // The batch of changes the agent is making, zero for none, the message that sent it, and what its
+  // thread is to make at each path; and whether the guest resumed since the agent last said Hello.
   uint32_t batch_ = 0;
   uint32_t nextBatch_ = 1;
+  std::string sent_;
   std::unordered_map<std::string, Replay> replaying_;
+  bool resumed_ = false;
 };
 
 Files::Files(Memory &memory, std::function<void()> raise, std::mutex &lock,
@@ -2224,19 +2441,13 @@ bool Files::settle(std::unique_lock<std::mutex> &held) {
   return true;
 }
 
-bool Files::released(std::unique_lock<std::mutex> &held) {
-  return settle(held) && (!running() || server_->holdsNothing());
+bool Files::save(Saved &saved) {
+  Device::save(saved);
+  server_->save(saved);
+  return true;
 }
 
-bool Files::save(Saved &saved) {
-  // Linux unmounts the folders before it is saved, so that it holds nothing a saved guest would
-  // have to find again in files the host may change meanwhile.
-  if (running() && !server_->holdsNothing()) {
-    base::logWarning("Linux still holds files in its shared folders.");
-    return false;
-  }
-  return Device::save(saved);
-}
+bool Files::load(Loaded &loaded) { return Device::load(loaded) && server_->load(loaded); }
 
 void Files::serve() {
   std::unique_lock held(lock_);
