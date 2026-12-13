@@ -49,6 +49,10 @@ constexpr auto kBusy = std::chrono::milliseconds(200);
 // How long pausing waits for the agent to reclaim, and then for Linux to report what that freed.
 constexpr auto kReclaimWait = std::chrono::seconds(10);
 constexpr auto kReportWait = std::chrono::seconds(3);
+// How long Linux is given to unplug the memory it does not need as it pauses, looked at each
+// kUnplugCheck.
+constexpr auto kUnplugWait = std::chrono::seconds(5);
+constexpr auto kUnplugCheck = std::chrono::milliseconds(250);
 
 // How long a status waits for the agent's list of processes, after which it gives the last.
 constexpr auto kListWait = std::chrono::seconds(1);
@@ -128,6 +132,7 @@ public:
     configuration.imageSize = results.getImageSize();
     configuration.processors = results.getProcessors();
     configuration.bytes = results.getBytes();
+    configuration.most = results.getMost();
     configuration.user = results.getUser();
     for (auto folder : results.getFolders()) {
       configuration.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
@@ -136,7 +141,6 @@ public:
                             (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
     processors_ = configuration.processors;
-    bytes_ = configuration.bytes;
     machine_ = std::make_unique<Machine>(configuration);
     machine_->reclaimed = [this](uint64_t freed) {
       executor_.post([this, freed] {
@@ -210,8 +214,9 @@ public:
 
     auto guest = context.results().initGuest();
     guest.setProcessors(processors_);
-    guest.setBytes(bytes_);
     if (machine_) {
+      guest.setBytes(machine_->bytes());
+      guest.setMost(machine_->most());
       guest.setPaused(machine_->paused());
       guest.setBallooned(uint64_t{machine_->ballooned()} * 4096);
       auto statistics = machine_->statistics();
@@ -295,6 +300,21 @@ private:
       machine_->refresh();
       timer.setAfter(kReportWait);
       co_await base::Awaitable(executor_, timer.handle());
+      // Then what it plugged in and does not need, as much as it unplugs in kUnplugWait.
+      auto before = machine_->bytes();
+      if (machine_->shrink()) {
+        auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kUnplugWait);
+        while (machine_->shrinking() && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+          timer.setAfter(kUnplugCheck);
+          co_await base::Awaitable(executor_, timer.handle());
+        }
+        machine_->settle();
+        base::logDebug("Linux unplugged %llu MiB.",
+                       static_cast<unsigned long long>((before - machine_->bytes()) >> 20));
+        machine_->refresh();
+        timer.setAfter(kReportWait);
+        co_await base::Awaitable(executor_, timer.handle());
+      }
       used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
       if ((received_ != received) || sockets.sessions() || (sockets.activity() != activity)) {
         continue;
@@ -353,7 +373,7 @@ private:
         continue;
       }
       auto pages = machine_->ballooned() + (statistics.available - kReserve) / 4096;
-      machine_->balloon(static_cast<uint32_t>(std::min<uint64_t>(pages, bytes_ / 4096)));
+      machine_->balloon(static_cast<uint32_t>(std::min<uint64_t>(pages, machine_->bytes() / 4096)));
       base::logInfo("Memory is critically short: Linux is asked for %llu MiB.",
                     static_cast<unsigned long long>((statistics.available - kReserve) >> 20));
     }
@@ -391,7 +411,6 @@ private:
   std::unique_ptr<Machine> machine_;
   std::optional<std::vector<virtio::SharedFolder>> shared_;
   uint32_t processors_ = 0;
-  uint64_t bytes_ = 0;
   uint64_t received_ = 0;
 
   // The agent's answers to Reclaim, counted, and the last one; and its lists of processes,

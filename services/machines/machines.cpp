@@ -64,10 +64,10 @@ constexpr char kHomeSource[] = "linux";
 // (services/local-sockets.md#service-sockets).
 constexpr char kDockerService[] = "machines.docker";
 
-// The guest's memory: half the computer's, within these bounds. Its pages cost nothing until the
-// guest touches them.
+// The guest's memory: it starts with up to kStartMemory and may grow to half the computer's, and
+// to at least kLeastMemory. Its pages cost nothing until the guest touches them.
 constexpr uint64_t kLeastMemory = uint64_t{512} << 20;
-constexpr uint64_t kMostMemory = uint64_t{4} << 30;
+constexpr uint64_t kStartMemory = uint64_t{1} << 30;
 
 // The person's home directory, in and above which a git work tree's root is not looked for: a
 // repository of their settings there would share all of it.
@@ -304,9 +304,10 @@ base::rpc::Handled Monitor::start(StartContext context) {
 
   auto processors = sysconf(_SC_NPROCESSORS_ONLN);
   auto pages = sysconf(_SC_PHYS_PAGES);
-  auto bytes = std::clamp<uint64_t>(static_cast<uint64_t>(std::max<long>(pages, 0)) * 4096 / 2,
-                                    kLeastMemory, kMostMemory) &
-               ~uint64_t{(2 << 20) - 1};
+  auto most =
+      std::max<uint64_t>(static_cast<uint64_t>(std::max<long>(pages, 0)) * 4096 / 2, kLeastMemory) &
+      ~uint64_t{(2 << 20) - 1};
+  auto bytes = std::min(most, kStartMemory);
   results.setStatus(static_cast<int64_t>(SystemCallError::kSuccess));
   context.handles.guest = base::OwnedHandle(guest);
   context.handles.memory = base::Vmar(memory);
@@ -317,6 +318,7 @@ base::rpc::Handled Monitor::start(StartContext context) {
   results.setProcessors(
       static_cast<uint32_t>(std::clamp<long>(processors, 1, static_cast<long>(kGuestMostVcpus))));
   results.setBytes(bytes);
+  results.setMost(most);
   const char *user = getlogin();
   results.setUser((user && base::isUserName(user)) ? user : base::kDefaultUserName);
   auto shared = results.initFolders(static_cast<unsigned>(folders.size()));

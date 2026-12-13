@@ -10,6 +10,7 @@
 #include "../agent.h"
 #include "devices.h"
 #include "disk.h"
+#include "hotplug.h"
 #include <algorithm>
 #include <base/log.h>
 #include <chrono>
@@ -21,7 +22,12 @@ namespace desktop::machines::monitor {
 void Machine::stop(int status) { _exit(status); }
 
 bool Machine::start() {
-  auto error = memory_.create(configuration_.memory, configuration_.bytes);
+  // Linux adds memory in sections of 128 MiB, and the region it plugs more into is whole sections.
+  constexpr uint64_t kSection = uint64_t{128} << 20;
+  auto pluggable = (configuration_.most > configuration_.bytes)
+                       ? (configuration_.most - configuration_.bytes) & ~(kSection - 1)
+                       : 0;
+  auto error = memory_.create(configuration_.memory, configuration_.bytes, pluggable);
   if (error != SystemCallError::kSuccess) {
     base::logError("Could not make Linux's memory (%d).", static_cast<int>(error));
     return false;
@@ -38,8 +44,7 @@ bool Machine::start() {
 
   // The window Linux maps files into, past the system image: as large as its memory, up to a
   // gigabyte, since Linux spends 64 bytes of memory on each page of the window. A whole number of
-  // the 128 MiB sections Linux adds memory in.
-  constexpr uint64_t kSection = uint64_t{128} << 20;
+  // sections.
   auto windowSize = (std::min(configuration_.bytes, kGigabyte) + kSection - 1) & ~(kSection - 1);
   auto windowAddress =
       (imageAddress_ + configuration_.imageSize + kGigabyte - 1) & ~(kGigabyte - 1);
@@ -47,6 +52,16 @@ bool Machine::start() {
   if (!window_->start()) {
     base::logWarning("Linux reads files through copies: its window could not be made.");
     window_.reset();
+  }
+
+  // The region Linux plugs more memory into, at the next gigabyte past the window.
+  auto pluggableAddress = (windowAddress + windowSize + kGigabyte - 1) & ~(kGigabyte - 1);
+  if (pluggable &&
+      ((error = memory_.mapPluggable(pluggableAddress)) != SystemCallError::kSuccess)) {
+    base::logWarning("Linux cannot grow past %llu MiB: its memory could not be mapped (%d).",
+                     static_cast<unsigned long long>(configuration_.bytes >> 20),
+                     static_cast<int>(error));
+    pluggable = 0;
   }
 
   early_ = base::logEnabled(base::LogLevel::kDebug);
@@ -80,6 +95,12 @@ bool Machine::start() {
   });
   files->start();
   devices_.push_back(std::move(files));
+  if (pluggable) {
+    auto hotplug = std::make_unique<virtio::HotplugMemory>(
+        memory_, line(static_cast<unsigned>(devices_.size())), pluggableAddress, pluggable);
+    hotplug_ = hotplug.get();
+    devices_.push_back(std::move(hotplug));
+  }
   sockets_->user = configuration_.user;
   sockets_->network = configuration_.network;
   sockets_->wanted = [this] {
@@ -100,6 +121,9 @@ bool Machine::start() {
       if (!reader.failed()) {
         files_->replayed(batch);
       }
+    }
+    if (type == agent::Type::kPressure) {
+      grow();
     }
     if (type == agent::Type::kContainers) {
       auto running = reader.u32();
@@ -266,5 +290,63 @@ void Machine::balloon(uint32_t pages) {
 uint32_t Machine::ballooned() {
   std::lock_guard guard(lock_);
   return balloon_->held();
+}
+
+uint64_t Machine::bytes() {
+  std::lock_guard guard(lock_);
+  return memory_.bytes() + (hotplug_ ? hotplug_->plugged() : 0);
+}
+
+uint64_t Machine::most() {
+  std::lock_guard guard(lock_);
+  return memory_.bytes() + (hotplug_ ? hotplug_->size() : 0);
+}
+
+void Machine::grow() {
+  // A quarter more than Linux has, and at least kLeastGrowth.
+  constexpr uint64_t kLeastGrowth = uint64_t{256} << 20;
+  if (!hotplug_) {
+    return;
+  }
+  // Unplugging as the guest pauses stalls Linux's processes too.
+  if (hotplug_->requested() < hotplug_->plugged()) {
+    return;
+  }
+  auto asked = hotplug_->requested();
+  auto growth = std::max(kLeastGrowth, (memory_.bytes() + asked) / 4);
+  hotplug_->request(asked + growth);
+  if (hotplug_->requested() > asked) {
+    base::logDebug(
+        "Linux is short of memory and may grow to %llu MiB.",
+        static_cast<unsigned long long>((memory_.bytes() + hotplug_->requested()) >> 20));
+  }
+}
+
+bool Machine::shrink() {
+  // What Linux keeps free of what it plugged in, for what it does next.
+  constexpr uint64_t kKeep = uint64_t{128} << 20;
+  std::lock_guard guard(lock_);
+  if (!hotplug_ || !hotplug_->plugged()) {
+    return false;
+  }
+  auto statistics = balloon_->statistics();
+  if (!statistics.known || (statistics.free <= kKeep)) {
+    return false;
+  }
+  auto plugged = hotplug_->plugged();
+  hotplug_->request(plugged - std::min(plugged, statistics.free - kKeep));
+  return hotplug_->requested() < plugged;
+}
+
+bool Machine::shrinking() {
+  std::lock_guard guard(lock_);
+  return hotplug_ && (hotplug_->requested() < hotplug_->plugged());
+}
+
+void Machine::settle() {
+  std::lock_guard guard(lock_);
+  if (hotplug_) {
+    hotplug_->request(hotplug_->plugged());
+  }
 }
 } // namespace desktop::machines::monitor

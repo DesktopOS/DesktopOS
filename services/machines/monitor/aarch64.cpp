@@ -213,6 +213,9 @@ std::string Machine::commandLine() const {
   }
   line += " root=/dev/pmem0 rootfstype=erofs rootflags=dax ro rootwait";
   line += " init=/usr/lib/desktop/agent";
+  // Memory plugged in goes where it can be unplugged again, as far as Linux's own needs allow. An
+  // allocation larger than the memory Linux has is not refused: Linux grows as it is touched.
+  line += " memory_hotplug.online_policy=auto-movable sysctl.vm.overcommit_memory=1";
   return line;
 }
 

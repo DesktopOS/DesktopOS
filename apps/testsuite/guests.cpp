@@ -284,11 +284,17 @@ int testLinuxMemory() {
   }
 }
 
-// What Machines.guests says of the guest it lists first: whether it is paused, the memory Linux
-// last said it has, and with `processes` the names of Linux's processes. Nothing if it lists none
-// or does not answer within ten seconds.
+// The memory the guest grew to in testLinuxGrowth, which it gives back as it pauses; zero when it
+// did not grow.
+uint64_t grownTo = 0;
+
+// What Machines.guests says of the guest it lists first: whether it is paused, its memory and the
+// most it may grow to, the memory Linux last said it has, and with `processes` the names of Linux's
+// processes. Nothing if it lists none or does not answer within ten seconds.
 struct GuestSeen {
   bool paused = false;
+  uint64_t bytes = 0;
+  uint64_t most = 0;
   uint64_t total = 0;
   std::vector<std::string> processes;
 };
@@ -308,7 +314,8 @@ std::optional<GuestSeen> guestSeen(bool processes) {
       auto answer = co_await request.send();
       if (answer.ok() && (answer.results().getGuests().size() > 0)) {
         auto guest = answer.results().getGuests()[0];
-        seen = GuestSeen{guest.getPaused(), guest.getTotal(), {}};
+        seen =
+            GuestSeen{guest.getPaused(), guest.getBytes(), guest.getMost(), guest.getTotal(), {}};
         for (auto process : guest.getProcesses()) {
           seen->processes.push_back(process.getName().cStr());
         }
@@ -333,6 +340,43 @@ std::optional<GuestSeen> guestSeen(bool processes) {
 std::optional<bool> guestPaused() {
   auto seen = guestSeen(false);
   return seen ? std::optional<bool>(seen->paused) : std::nullopt;
+}
+
+// Linux grows as it runs short of memory: dd, filling one buffer 256 MiB larger than the memory
+// Linux has, has Linux plug more in. Only where the guest may grow, as it may not on a machine of
+// 2 GiB or less: run with --memory 4G.
+int testLinuxGrowth() {
+  auto seen = guestSeen(false);
+  if (!seen || !seen->total) {
+    base::logError("Linux: Machines.guests gave no memory figures for the guest.");
+    return 1;
+  }
+  if (seen->most <= seen->bytes) {
+    base::logInfo("Linux growing: skipped. The guest may not grow past %llu MiB.",
+                  static_cast<unsigned long long>(seen->bytes >> 20));
+    return 0;
+  }
+  auto bytes = seen->total + (uint64_t{256} << 20);
+  std::string output, errors;
+  auto status = runLinux(
+      {"sh", "-c", "dd if=/dev/zero bs=" + std::to_string(bytes) + " count=1 2>/dev/null | wc -c"},
+      output, 120, nullptr, &errors);
+  auto grown = guestSeen(false);
+  if ((status != 0) || (strtoull(output.c_str(), nullptr, 10) != bytes) || !grown ||
+      (grown->bytes <= seen->bytes)) {
+    base::logError("Linux: filling %llu MiB exited with %d, printing \"%s\" and \"%s\", and the "
+                   "guest went from %llu MiB to %llu.",
+                   static_cast<unsigned long long>(bytes >> 20), status, output.c_str(),
+                   errors.c_str(), static_cast<unsigned long long>(seen->bytes >> 20),
+                   static_cast<unsigned long long>(grown ? grown->bytes >> 20 : 0));
+    return 1;
+  }
+  grownTo = grown->bytes;
+  base::logInfo("Linux: grew from %llu MiB to %llu MiB of %llu.",
+                static_cast<unsigned long long>(seen->bytes >> 20),
+                static_cast<unsigned long long>(grown->bytes >> 20),
+                static_cast<unsigned long long>(grown->most >> 20));
+  return 0;
 }
 
 // Time the host takes from Linux's processors is stolen time to Linux: with twice as many threads
@@ -1626,15 +1670,25 @@ int testLinuxDocker() {
   if (start("desktop-served", "while :; do nc -l -p 80 < /www/hello.txt; done",
             R"({"Binds":["/Home/LinuxShared:/www:ro"],"PortBindings":{"80/tcp":[{"HostPort":")" +
                 std::to_string(kPublished) + R"("}]}})")) {
-    auto socket = connectWhenListening(kPublished, 60);
+    // Docker's proxy listens before nc does, and ends a connection it cannot pass on at once.
     std::string received;
-    if ((socket < 0) || !exchange(socket, {}, received, 30) || (received != "from the host\n")) {
-      base::logError("Docker: the published port %s, and gave \"%s\".",
-                     (socket < 0) ? "could not be connected to" : "failed", received.c_str());
-      ++failures;
-    }
-    if (socket >= 0) {
+    bool connected = false;
+    for (int tries = 0; tries < 60 && received.empty(); ++tries) {
+      if (tries) {
+        sleep(1);
+      }
+      auto socket = connectWhenListening(kPublished, 60);
+      if (socket < 0) {
+        break;
+      }
+      connected = true;
+      (void)exchange(socket, {}, received, 30);
       close(socket);
+    }
+    if (received != "from the host\n") {
+      base::logError("Docker: the published port %s, and gave \"%s\".",
+                     connected ? "failed" : "could not be connected to", received.c_str());
+      ++failures;
     }
     removeContainer("desktop-served");
   }
@@ -1758,6 +1812,7 @@ int testLinux() {
   failures += testLinuxServers();
   failures += testLinuxEnvironments();
   failures += testLinuxMemory();
+  failures += testLinuxGrowth();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();
   failures += testLinuxDocker();
@@ -1804,6 +1859,13 @@ int testLinuxPauses() {
   auto seen = guestSeen(false);
   if (!seen || (seen->total == 0)) {
     base::logError("Linux: Machines.guests gave a paused guest no memory figures from Linux.");
+    return 1;
+  }
+  // What it grew to, it unplugged as it paused.
+  if (grownTo && (seen->bytes >= grownTo)) {
+    base::logError("Linux: the guest paused with %llu MiB, having grown to %llu.",
+                   static_cast<unsigned long long>(seen->bytes >> 20),
+                   static_cast<unsigned long long>(grownTo >> 20));
     return 1;
   }
 

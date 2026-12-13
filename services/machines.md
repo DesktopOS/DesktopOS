@@ -99,8 +99,9 @@ the monitor, and answers with the guest, the pages of the component's files, the
 guest's size:
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
-- **Memory:** half the computer's, from 512 MiB to 4 GiB, in 2 MiB steps. A page costs nothing
-  until Linux touches it, and what Linux frees [comes back](#memory).
+- **Memory:** up to 1 GiB to start, and the most it may [grow](#memory) to: half the computer's,
+  or 512 MiB where that is more, in 2 MiB steps. A page costs nothing until Linux touches it, and
+  what Linux frees [comes back](#memory).
 
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
 whose other end the monitor takes with `MachineHost.next` and connects to Linux, and on which the
@@ -140,12 +141,16 @@ architecture's part):
   and run but not write.
 - **The window** Linux [maps files](#mapped-files) into, at the next gigabyte boundary after the
   system image, as long as the memory up to 1 GiB ([window.cpp](machines/monitor/window.cpp)).
+- **The region** Linux [grows](#memory) into, at the next gigabyte boundary after the window: the
+  rest of the memory the guest may have, in whole 128 MiB sections. Its pages are the memory's.
 - **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
   a balloon ([balloon.cpp](machines/monitor/balloon.cpp), [below](#memory)), the disk
-  ([disk.cpp](machines/monitor/disk.cpp), [below](#the-disk)), when there is one, and the shared
-  folders ([files.cpp](machines/monitor/files.cpp), [below](#shared-folders)).
+  ([disk.cpp](machines/monitor/disk.cpp), [below](#the-disk)), when there is one, the shared
+  folders ([files.cpp](machines/monitor/files.cpp), [below](#shared-folders)), and the region's
+  memory device ([hotplug.cpp](machines/monitor/hotplug.cpp), [below](#memory)), when there is
+  one.
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the monitor
 ends, and logs a restart as an error.
@@ -513,7 +518,21 @@ beneath its monitor.
 ## Memory
 
 The guest's memory is one pageset, charged to its monitor. A page costs nothing until Linux
-touches it, and Linux gives memory back through its balloon driver:
+touches it. Linux starts with part of the memory it may have, and grows and shrinks through
+virtio-mem:
+
+- **Growing.** The rest is the region, a virtio-mem device's, which Linux plugs in 4 MiB at a time,
+  up to the size the monitor asks for, and onlines where it can unplug it again as far as its own
+  needs allow (`memory_hotplug.online_policy=auto-movable`). Linux keeps a record of each page only
+  once it has plugged it in. When Linux's processes wait for memory, the agent sends Pressure
+  ([agent.md](machines/agent.md)), and the monitor asks for a quarter more than Linux has, and at
+  least 256 MiB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
+  however much larger than the memory it has, and grows as the program touches it.
+- **Unplugging.** As the guest pauses, once it has reclaimed, the monitor asks Linux to unplug all
+  it plugged in but 128 MiB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
+  can move every page off; the rest stays plugged.
+
+It gives memory back through its balloon driver:
 
 - **Free page reporting.** Linux reports free blocks of 2 MiB or more about 2 s after they are
   freed, up to 32 at a time, and leaves them alone until the monitor answers. The monitor discards
@@ -555,35 +574,38 @@ its root, and in a folder approved while the guest runs, that the home directory
 `/Volumes/Linux`, where the host reads a file, a link and a 300 KB file Linux made, Linux reads as
 the user's a file and a 200 KiB one the host writes, and sees the host's rename and removals, and a
 directory the host watches tells it of a file Linux adds, that memory a command filled comes back
-once it ends, that a busy command on a busy host has stolen time, that `linux` with no input ends on
-SIGTERM and Linux hangs up on its command, that a server in Linux is reached at its port on the
-host's loopback, both ways and with each end ending its sending in turn, and by a program in another
-sandbox with `network:local`, and that `Machines.guests` lists the agent but not Linux's kernel
-threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image made in `system`
-of its BusyBox and musl, and runs a container from it that serves a shared folder at the port it
-publishes on the host's loopback, and one that looks a name up and writes to a shared folder, that a
-container binding a declined folder is refused with a message naming it, and that `exec` carries
-input and output on its upgraded connection, with each end's end of sending. Where the run attaches
-a network, Linux may reach the local network and not the internet, and `linux` checks that it
-fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the
-run's DNS server over UDP, looks up `localhost` through the host, and is refused a name and an
-address on the internet. Every command but those checking [environments](#environments) runs in
-`system`. The suite removes Linux's disk before it starts the guest, so no environment is installed:
-`linux` checks that Debian 13 is not installed without a terminal or `--install`, nor without the
-internet. Where the run attaches a network, the suite serves a registry at the computer's own
-address over HTTP, with an image of two layers made in `system`: its userland and a layer that
-removes a file and adds one. `linux` checks that `--install` installs it and that a command in it
-runs as the user, with the variable its configuration names, without the files the image does not
-have, and with the shared folders, and that an image whose layer does not match its digest is not
-installed. Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a
-command resumes it with the time of day. Both skip themselves when the Linux component is not
-installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than one
-processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component
-in the test media first:
+once it ends, that Linux grows to fill one buffer 256 MiB larger than the memory it has, that a busy
+command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and Linux hangs
+up on its command, that a server in Linux is reached at its port on the host's loopback, both ways
+and with each end ending its sending in turn, and by a program in another sandbox with
+`network:local`, and that `Machines.guests` lists the agent but not Linux's kernel threads. At
+`/dev/docker`, `linux` checks that the engine answers, loads an image made in `system` of its
+BusyBox and musl, and runs a container from it that serves a shared folder at the port it publishes
+on the host's loopback, and one that looks a name up and writes to a shared folder, that a container
+binding a declined folder is refused with a message naming it, and that `exec` carries input and
+output on its upgraded connection, with each end's end of sending. Where the run attaches a network,
+Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
+and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
+server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
+internet. Every command but those checking [environments](#environments) runs in `system`. The suite
+removes Linux's disk before it starts the guest, so no environment is installed: `linux` checks that
+Debian 13 is not installed without a terminal or `--install`, nor without the internet. Where the
+run attaches a network, the suite serves a registry at the computer's own address over HTTP, with an
+image of two layers made in `system`: its userland and a layer that removes a file and adds one.
+`linux` checks that `--install` installs it and that a command in it runs as the user, with the
+variable its configuration names, without the files the image does not have, and with the shared
+folders, and that an image whose layer does not match its digest is not installed. Late in the run,
+`linuxPauses` waits for the idle guest to pause, and checks that it unplugged some of what it grew
+by and that a command resumes it with the time of day. Both skip themselves when the Linux component
+is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
+one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test
+machine's 2 GiB give Linux no room to grow, so the growth check skips itself unless the run has
+`--memory 4G` or more. Install the component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
 tools/run.py test aarch64 --headless --tests linux,linuxPauses
+tools/run.py test aarch64 --headless --tests linux,linuxPauses --memory 4G
 
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch x86_64)
 tools/run.py test x86_64 --headless --tests linux,linuxPauses --command-line smp=1

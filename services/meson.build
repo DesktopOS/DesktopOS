@@ -529,6 +529,7 @@ monitor_sources = files(
   'machines/monitor/devices.cpp',
   'machines/monitor/disk.cpp',
   'machines/monitor/files.cpp',
+  'machines/monitor/hotplug.cpp',
   'machines/monitor/machine.cpp',
   'machines/monitor/main.cpp',
   'machines/monitor/memory.cpp',

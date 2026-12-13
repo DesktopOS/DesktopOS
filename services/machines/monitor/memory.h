@@ -15,7 +15,8 @@
 namespace desktop::machines::monitor {
 
 // The guest's physical address space. Memory is below kLowEnd and from kHighStart, devices in the
-// gap between, and the system image above the memory.
+// gap between, and the system image above the memory, and past it the region Linux plugs more
+// memory into.
 inline constexpr uint64_t kLowEnd = 0xc0000000;
 inline constexpr uint64_t kHighStart = uint64_t{1} << 32;
 
@@ -40,7 +41,8 @@ inline constexpr uint64_t kRedistributorSize = 0x20000;
 #endif
 
 // The guest's memory: one pageset, mapped into the guest at its physical addresses and into this
-// process whole, so that the monitor reads and writes it where the guest does.
+// process whole, so that the monitor reads and writes it where the guest does. Past the memory
+// Linux starts with, the pageset holds the region it plugs more into (virtio::HotplugMemory).
 class Memory {
 public:
   Memory() = default;
@@ -49,8 +51,12 @@ public:
   ~Memory();
 
   // Makes `bytes` of memory, a multiple of 2 MiB, and maps it into `guest`, the guest's physical
-  // address space, from address zero.
-  SystemCallError create(VmarHandle guest, uint64_t bytes);
+  // address space, from address zero, and `pluggable` bytes more for the region, which
+  // mapPluggable places.
+  SystemCallError create(VmarHandle guest, uint64_t bytes, uint64_t pluggable);
+
+  // Maps the region into the guest at `address`, which is past everything else.
+  SystemCallError mapPluggable(uint64_t address);
 
   // Maps `size` bytes of `pages` into the guest at `address`, to read and run but not write: the
   // guest runs programs from it in place.
@@ -65,6 +71,7 @@ public:
   SystemCallError discard(const uint8_t *at, uint64_t size);
 
   uint64_t bytes() const { return bytes_; }
+  uint64_t pluggable() const { return pluggable_; }
 
   // The first address above the memory.
   uint64_t top() const { return (bytes_ > kLowEnd) ? kHighStart + (bytes_ - kLowEnd) : bytes_; }
@@ -77,5 +84,7 @@ private:
   VmarHandle window_;
   uint8_t *base_ = nullptr;
   uint64_t bytes_ = 0;
+  uint64_t pluggable_ = 0;
+  uint64_t pluggableAddress_ = 0;
 };
 } // namespace desktop::machines::monitor

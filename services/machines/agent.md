@@ -14,10 +14,10 @@ The guest's address is 3 and the host's 2.
   memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
   the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
   for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
-  order, Listening when the ports Linux's servers listen on change, and Containers when whether a
-  container runs does. The monitor sends Changes with changes on the host for the agent to make in
-  Linux, which the agent answers with Replayed once it has. The connection stays open while the
-  agent runs.
+  order, Listening when the ports Linux's servers listen on change, Containers when whether a
+  container runs does, and Pressure when Linux's processes wait for memory. The monitor sends
+  Changes with changes on the host for the agent to make in Linux, which the agent answers with
+  Replayed once it has. The connection stays open while the agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -52,7 +52,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 10, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 11, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -93,6 +93,7 @@ a list of texts is a 32-bit count and the texts.
 | 39 | Unwatch | service | `u32` ID, text path |
 | 40 | Answer | agent | `u32` ID, `u32` the `errno` value it failed with or 0, `u32` flags (1 more answers follow), the answer |
 | 41 | Containers | agent | `u32` 1 when a container runs, 0 when none does |
+| 42 | Pressure | agent | nothing |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -126,6 +127,9 @@ a list of texts is a 32-bit count and the texts.
   or the step made other processes wait more than 10 ms for memory. It then compacts free memory
   into the blocks the [balloon](../machines.md#memory) reports, and answers with how much free
   memory grew. Reclaims are answered in the order asked, while Time is still taken.
+- **Pressure** is sent when Linux's processes have waited 10 ms for memory within half a second,
+  at most once in that time, by a pressure trigger on `/proc/pressure/memory`, but not while Reclaim
+  runs. The monitor answers by asking Linux to [grow](../machines.md#memory).
 - **ProcessList** has every process in `/proc` but the kernel's threads (kthreadd and its children),
   in the order Linux lists them, as many as fit in one message. The processor time is user and system
   time, counted in Linux's 10 ms ticks.

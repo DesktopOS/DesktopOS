@@ -33,7 +33,8 @@ struct GuestInfo {
 
   processors @2 :UInt32;
 
-  # The memory it was given, and how much of it the balloon has taken back, in bytes.
+  # Its memory, what it started with and what it has plugged in since, and how much of it the
+  # balloon has taken back, in bytes.
   bytes @3 :UInt64;
   ballooned @4 :UInt64;
 
@@ -46,6 +47,9 @@ struct GuestInfo {
   # Only when asked for: Linux's processes but its kernel's threads, as its agent last listed them,
   # and while the guest is paused, those it had as it paused.
   processes @9 :List(GuestProcess);
+
+  # The most memory it may grow to, in bytes.
+  most @10 :UInt64;
 }
 
 # A process in a guest, by Linux's own figures.
@@ -64,11 +68,12 @@ struct GuestProcess {
 # What a monitor asks the Machines service, on the channel it was started with.
 interface MachineHost {
   # The guest, which `payer` pays for, and what to start in it: the kernel's and the system image's
-  # pages and sizes, how many processors and bytes of memory to give it, the name of the user
-  # commands run as, the computer's (services/storage.md#the-user-name), the folders shared with
-  # Linux, which the monitor's view holds, and whether Linux may reach the local network and the
-  # internet, which the monitor was given. Asked once. `status` is guestCreate's answer or why the
-  # files could not be read, and the handles are there only if it is kSuccess.
+  # pages and sizes, how many processors and bytes of memory to give it and the most it may grow to
+  # (services/machines.md#memory), the name of the user commands run as, the computer's
+  # (services/storage.md#the-user-name), the folders shared with Linux, which the monitor's view
+  # holds, and whether Linux may reach the local network and the internet, which the monitor was
+  # given. Asked once. `status` is guestCreate's answer or why the files could not be read, and the
+  # handles are there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),
@@ -79,6 +84,7 @@ interface MachineHost {
           imageSize  :UInt64,
           processors :UInt32,
           bytes      :UInt64,
+          most       :UInt64,
           user       :Text,
           folders    :List(SharedFolder),
           local      :Bool,

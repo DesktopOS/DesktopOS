@@ -19,25 +19,27 @@ Memory::~Memory() {
   (void)base::handleClose(pages_);
 }
 
-SystemCallError Memory::create(VmarHandle guest, uint64_t bytes) {
+SystemCallError Memory::create(VmarHandle guest, uint64_t bytes, uint64_t pluggable) {
   guest_ = guest;
   bytes_ = bytes;
+  pluggable_ = pluggable;
+  auto whole = bytes + pluggable;
   // Its pages are made as the guest first touches each.
-  auto error = base::pagesetCreate(bytes, 0, &pages_);
+  auto error = base::pagesetCreate(whole, 0, &pages_);
   if ((error != SystemCallError::kSuccess) ||
-      ((error = base::pagesetAlloc(pages_, 0, bytes)) != SystemCallError::kSuccess)) {
+      ((error = base::pagesetAlloc(pages_, 0, whole)) != SystemCallError::kSuccess)) {
     return error;
   }
 
   uintptr_t start = 0;
-  error = base::vmarReserve(kCurrentAddressSpace, bytes, 0, &start, &window_);
+  error = base::vmarReserve(kCurrentAddressSpace, whole, 0, &start, &window_);
   if (error != SystemCallError::kSuccess) {
     return error;
   }
   VmarMapRequest request = {};
   request.vmar = window_;
   request.requestedStart = start;
-  request.size = bytes;
+  request.size = whole;
   request.protection = request.maximumProtection = MemoryPermissions::kReadWrite;
   request.cache = MemoryCache::kWriteBack;
   request.pageset = pages_;
@@ -62,6 +64,17 @@ SystemCallError Memory::create(VmarHandle guest, uint64_t bytes) {
     return map(kHighStart, kLowEnd, bytes - kLowEnd);
   }
   return SystemCallError::kSuccess;
+}
+
+SystemCallError Memory::mapPluggable(uint64_t address) {
+  if (!pluggable_) {
+    return SystemCallError::kSuccess;
+  }
+  auto error = map(address, bytes_, pluggable_);
+  if (error == SystemCallError::kSuccess) {
+    pluggableAddress_ = address;
+  }
+  return error;
 }
 
 SystemCallError Memory::map(uint64_t address, uint64_t offset, uint64_t size) {
@@ -99,8 +112,9 @@ SystemCallError Memory::mapImage(PagesetHandle pages, uint64_t address, uint64_t
 
 SystemCallError Memory::discard(const uint8_t *at, uint64_t size) {
   constexpr uint64_t kPage = 4096;
-  if ((at < base_) || (static_cast<uint64_t>(at - base_) > bytes_) ||
-      (size > bytes_ - static_cast<uint64_t>(at - base_))) {
+  auto whole = bytes_ + pluggable_;
+  if ((at < base_) || (static_cast<uint64_t>(at - base_) > whole) ||
+      (size > whole - static_cast<uint64_t>(at - base_))) {
     return SystemCallError::kOutOfBounds;
   }
   auto offset = static_cast<uint64_t>(at - base_);
@@ -111,6 +125,11 @@ SystemCallError Memory::discard(const uint8_t *at, uint64_t size) {
 }
 
 uint8_t *Memory::at(uint64_t address, uint64_t size) const {
+  if (pluggableAddress_ && (address >= pluggableAddress_) &&
+      (address - pluggableAddress_ < pluggable_) &&
+      (size <= pluggable_ - (address - pluggableAddress_))) {
+    return base_ + bytes_ + (address - pluggableAddress_);
+  }
   if (size > bytes_) {
     return nullptr;
   }

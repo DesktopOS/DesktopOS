@@ -9,6 +9,7 @@
 #pragma once
 #include "balloon.h"
 #include "files.h"
+#include "hotplug.h"
 #include "memory.h"
 #include "sockets.h"
 #include "window.h"
@@ -39,7 +40,9 @@ struct Configuration {
   PagesetHandle image;
   uint64_t imageSize = 0;
   uint32_t processors = 1;
+  // The memory Linux starts with, and the most it may grow to (virtio::HotplugMemory).
   uint64_t bytes = 0;
+  uint64_t most = 0;
   std::string user;
 
   // Linux's disk, open to read and write, and its length; -1 without one. `holes` is a File channel
@@ -98,6 +101,18 @@ public:
   void balloon(uint32_t pages);
   uint32_t ballooned();
 
+  // Linux's memory: what it started with and what it has plugged in since (hotplug.h), and the
+  // most it may grow to.
+  uint64_t bytes();
+  uint64_t most();
+
+  // Asks Linux to unplug what it does not need of the memory it plugged in, keeping kKeep of what
+  // it has free, and says whether it asked. shrinking says whether it has more to unplug, and
+  // settle stops it trying to.
+  bool shrink();
+  bool shrinking();
+  void settle();
+
   // Ends the monitor, and with it the guest.
   [[noreturn]] static void stop(int status);
 
@@ -140,6 +155,9 @@ private:
   void setCount(Processor &processor);
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
+  // Asks Linux to plug in more memory, up to the most it may have, as the agent says it runs
+  // short; under lock_.
+  void grow();
 
 #if defined(__x86_64__)
   // The thread of a processor: the first enters Linux, and the others start in real mode at the
@@ -177,6 +195,7 @@ private:
   virtio::Sockets *sockets_ = nullptr;
   virtio::Balloon *balloon_ = nullptr;
   virtio::Files *files_ = nullptr;
+  virtio::HotplugMemory *hotplug_ = nullptr;
   std::unique_ptr<Window> window_;
   std::atomic<uint64_t> roomLogged_ = 0;
 
