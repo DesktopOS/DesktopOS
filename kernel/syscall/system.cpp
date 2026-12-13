@@ -239,9 +239,8 @@ SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t *cou
     return SystemCallError::kFault;
   }
 
-  // Staged on the kernel stack, which bounds the count. The region table needs no lock (it is
-  // written once during boot), but copying out entry by entry through a user pointer would be
-  // wasteful.
+  // Staged on the kernel stack, which bounds the count. regionInfo copies under the allocator's
+  // lock, and copying out to a user pointer, which can fault, must not happen under it.
   desktop::SystemRegionInfo staged[desktop::kMaxRegionInfoCount];
   auto written = regionInfo(staged, capacity);
 

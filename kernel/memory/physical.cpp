@@ -524,7 +524,11 @@ size_t physicalRanges(PhysicalRange *into, size_t capacity) {
   return RegionCount;
 }
 
+// Under the allocator lock, unlike the totals above: the free count and the free blocks change
+// together only under it, so a copy made while a processor allocates or frees can disagree with
+// itself by whatever that processor took, such as a magazine's batch.
 size_t regionInfo(desktop::SystemRegionInfo *into, size_t count) {
+  Spinlock::Region lock(regionLock);
   size_t reported = 0;
 
   for (size_t i = 0; (i < RegionCount) && (reported < count); ++i) {

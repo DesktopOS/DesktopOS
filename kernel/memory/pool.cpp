@@ -509,12 +509,15 @@ void unmapIoSpace(void *address) {
 
 static_assert(kPoolOrderCount == desktop::kPoolOrderCount);
 
+// Under the pool lock, as regionInfo is under the allocator's, so the free count and the free
+// blocks come from one moment.
 void poolInfo(desktop::SystemPoolInfo &into) {
   into = {};
   into.pages = kNumPages;
-  into.freePages = FreePages;
   into.magazinePages = magazinePageCount();
 
+  Spinlock::Region lock(poolLock);
+  into.freePages = FreePages;
   for (unsigned order = 0; order < kPoolOrderCount; ++order) {
     into.freeBlocks[order] = FreeBlocks[order];
   }
