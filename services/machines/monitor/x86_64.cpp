@@ -57,13 +57,17 @@ constexpr uint8_t kKeyboardReset = 0xfe;
 constexpr uint16_t kResetControl = 0xcf9;
 
 // Linux's model-specific registers that the guest may read and write and that change nothing here:
-// the microcode revision, debugging control, the memory type ranges, and AMD's configuration
-// registers that Linux sets for errata.
+// the microcode revision, debugging control, Intel's miscellaneous features, the memory type
+// ranges, and AMD's configuration registers that Linux sets for errata.
+constexpr uint32_t kMiscEnable = 0x1a0;
 constexpr uint32_t kMemoryTypeRanges = 0xfe;
 constexpr uint32_t kMemoryTypeDefault = 0x2ff;
 constexpr uint32_t kKeptRegisters[] = {
-    0x8b,       0x1d9,      kMemoryTypeRanges, kMemoryTypeDefault, 0xc0010015,
-    0xc0011020, 0xc0011021, 0xc0011022,        0xc0011023,         0xc0011029};
+    0x8b,       0x1d9,      kMiscEnable, kMemoryTypeRanges, kMemoryTypeDefault, 0xc0010015,
+    0xc0011020, 0xc0011021, 0xc0011022,  0xc0011023,        0xc0011029};
+
+// Fast string operations on, and branch trace and precise event sampling not there.
+constexpr uint64_t kMiscEnableDefault = 0x1801;
 
 // KVM's steal time register, which a processor writes the address of its record to, with the low
 // bit set to turn it on.
@@ -198,6 +202,7 @@ struct Machine::Processor {
 
 Machine::Machine(const Configuration &configuration) : configuration_(configuration) {
   registers_[kMemoryTypeDefault] = kWriteBackDefault;
+  registers_[kMiscEnable] = kMiscEnableDefault;
 }
 
 void Machine::makeInterruptController() {

@@ -11,6 +11,7 @@
 #include <arch/context.h>
 #include <arch/descriptor.h>
 #include <arch/svm.h>
+#include <arch/vmx.h>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 
@@ -111,6 +112,30 @@ void desktop::kernel::asmoffsets() {
   ENTRY(R14, registers.r14);
   ENTRY(R15, registers.r15);
 #undef ENTRY
+
+  // VmxSwitch
+#define ENTRY(sym, mem) OFFSET(Vx##sym, desktop::kernel::VmxSwitch, mem)
+  ENTRY(Launched, launched);
+  ENTRY(Vectors, vectors);
+  ENTRY(Xcr0, xcr0);
+  ENTRY(Cr2, cr2);
+  ENTRY(Rax, registers.rax);
+  ENTRY(Rbx, registers.rbx);
+  ENTRY(Rcx, registers.rcx);
+  ENTRY(Rdx, registers.rdx);
+  ENTRY(Rsi, registers.rsi);
+  ENTRY(Rdi, registers.rdi);
+  ENTRY(Rbp, registers.rbp);
+  ENTRY(R8, registers.r8);
+  ENTRY(R9, registers.r9);
+  ENTRY(R10, registers.r10);
+  ENTRY(R11, registers.r11);
+  ENTRY(R12, registers.r12);
+  ENTRY(R13, registers.r13);
+  ENTRY(R14, registers.r14);
+  ENTRY(R15, registers.r15);
+#undef ENTRY
+  DEFINE(VmxHostRsp, desktop::kernel::Vmx::kHostRsp);
   DEFINE(InitialMxcsr, desktop::kernel::kInitialMxcsr);
 
   // Selectors the system call entry stub writes into its frame, which sysretq restores. Taken from

@@ -45,7 +45,8 @@ returns `kBusy`.
 
 Once every processor has stopped, the boot processor disables interrupts and
 moves to the freezing phase, in which nothing can ask anything of anyone. Each
-processor then records its control registers, descriptor tables, gs and fs bases
+processor then leaves VMX operation if a guest put it there (`suspendGuests`),
+records its control registers, descriptor tables, gs and fs bases
 and protection level, saves its callee-saved registers and stack with
 `saveSleepContext` ([sleep.S](arch/x86_64/sleep.S), a `setjmp`), writes back its
 caches, and spins. The boot processor records the I/O APICs' redirection entries,
@@ -94,7 +95,8 @@ What power removal takes, and what puts it back:
 | The PIT's periodic interrupt, which firmware starts again | `boot::stopLegacyTimer`, as at boot |
 | P-states | `resumePerformanceState`, the governor's choice |
 | What the machine check banks report | `initializeMachineChecks`, as at boot ([watchdog.md](watchdog.md#machine-checks)) |
-| SVM's registers, and translations cached for [guests](guests.md) | `Svm::resumeProcessor` |
+| SVM's registers, and translations cached for [guests](guests.md) | `resumeGuests` |
+| VMX operation, left before the suspend | the next guest that runs ([guests.md](guests.md#intel)) |
 | Energy counter values, which may restart | `resumeEnergyCounters`, which counts on from the next reading ([energy.md](energy.md)) |
 | The timestamp counter, which restarts | `resumeMonotonicClock` |
 

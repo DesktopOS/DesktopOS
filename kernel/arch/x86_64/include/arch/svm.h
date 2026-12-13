@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <arch/context.h>
+#include <arch/guest_cpu.h>
 #include <base/system/guest.h>
 #include <boost/core/noncopyable.hpp>
 #include <cstddef>
@@ -17,8 +18,9 @@
 #include <kernel/user_tables.h>
 
 // SVM: the control block that holds a guest processor, the processor's part in running one, and the
-// switch between host and guest. What a guest's exits mean is in guest.cpp. Field offsets, bits and
-// exit codes are from AMD64 Architecture Programmer's Manual, volume 2, appendices B and C.
+// switch between host and guest. What a guest's exits mean to the rest of the kernel is in
+// guest.cpp. Field offsets, bits and exit codes are from AMD64 Architecture Programmer's Manual,
+// volume 2, appendices B and C.
 
 namespace desktop::kernel {
 
@@ -177,23 +179,13 @@ public:
     kInvalid = ~uint64_t{0},
   };
 
-  // Vectors of the exceptions raised or intercepted here.
-  static constexpr uint8_t kDebug = 1;
-  static constexpr uint8_t kInvalidOpcode = 6;
-  static constexpr uint8_t kGeneralProtection = 13;
-  static constexpr uint8_t kAlignmentCheck = 17;
-  static constexpr uint8_t kMachineCheck = 18;
+  // Whether this processor has SVM, which is all the boot processor asks before choosing it.
+  static bool present();
 
-  // Registers of the model-specific kind that a guest reaches without an exit, or that are kept in
-  // the control block.
-  static constexpr uint64_t kEferSyscall = 1u << 0;
-  static constexpr uint64_t kEferLongMode = 1u << 8;
-  static constexpr uint64_t kEferLongModeActive = 1u << 10;
-  static constexpr uint64_t kEferNoExecute = 1u << 11;
-
-  // Turns SVM on for this processor if it has what is needed, as it starts and again after power
-  // took its registers. See guestsSupported for the result.
-  static void initializeProcessor();
+  // Readies this processor for guests, or says why it cannot and returns false. The boot
+  // processor's turn also says what it has. resumeProcessor gives SVM its registers again after
+  // power took them.
+  static bool initializeProcessor();
   static void resumeProcessor();
 
   // Guests' memory is translated by `memory`. Throws if there is no memory for the control block.
@@ -203,6 +195,9 @@ public:
   // The pages one of these holds.
   static constexpr unsigned kPages = 2;
 
+  // Nothing to do: the control block is in memory, where any processor reaches it.
+  void take() {}
+
   // Puts every register but those of the time stamp counter and the interrupt controller as a reset
   // does.
   void reset();
@@ -210,7 +205,7 @@ public:
   // Runs the guest until it exits. Interrupts are off, and stay off; one that arrives ends this and
   // is taken once the caller turns them back on. `timeStampOffset` is what the guest's time stamp
   // counter reads above this processor's.
-  void run(uint64_t timeStampOffset);
+  GuestExit run(uint64_t timeStampOffset);
 
   VcpuGeneralState &registers() { return switch_.registers; }
   FpuState &vectors() { return *switch_.vectors; }
@@ -228,9 +223,11 @@ public:
   bool setPat(uint64_t value);
   bool setEfer(uint64_t value);
   bool setTimeStampAux(uint64_t value);
+  bool setCstar(uint64_t value);
   uint64_t pat() const { return vmcb_->pat; }
   uint64_t efer() const { return vmcb_->efer & ~kEferSvm; }
   uint64_t timeStampAux() const { return timeStampAux_; }
+  uint64_t cstar() const { return vmcb_->cstar; }
 
   bool privileged() const { return vmcb_->privilege == 0; }
   bool interruptsOn() const { return switch_.registers.rflags & kInterruptFlag; }
@@ -240,43 +237,31 @@ public:
   bool interruptible() const { return interruptsOn() && !(vmcb_->interruptShadow & 1) && !event_; }
 
   // Delivers an event on the next entry. False if one is already to be.
-  bool raiseInterrupt(uint8_t vector) { return raise(vector | kValid); }
-  bool raiseException(uint8_t vector) { return raise(vector | kExceptionType | kValid); }
+  bool raiseInterrupt(uint8_t vector) { return raise(vector | GuestEvent::kValid); }
+  bool raiseException(uint8_t vector) {
+    return raise(vector | GuestEvent::kException | GuestEvent::kValid);
+  }
   bool raiseException(uint8_t vector, uint32_t code) {
-    return raise(vector | kExceptionType | kCodeValid | kValid | (uint64_t{code} << 32));
+    return raise(vector | GuestEvent::kException | GuestEvent::kCodeValid | GuestEvent::kValid |
+                 (uint64_t{code} << 32));
   }
 
-  // After an exit for a debug exception or an alignment check, which the guest is to have after
-  // all: delivers it on the next entry, in place of an event whose delivery raised it, as the
-  // processor does. They exit because delivering either can raise it again, without end, in a guest
-  // arranged so, and no interrupt gets in between.
-  void returnException();
-
-  // The event the next entry delivers, in the event injection field's form, and whether the guest
-  // holds interrupts back for one instruction: VcpuInterruptState's. An event is valid if it is
-  // zero, or of a type raise gives or keepInterruptedEvent keeps with no reserved bit set.
+  // The event the next entry delivers, and whether the guest holds interrupts back for one
+  // instruction: VcpuInterruptState's.
   uint64_t event() const { return event_; }
-  static bool eventValid(uint64_t event);
   void setEvent(uint64_t event) { event_ = event; }
   bool interruptShadow() const { return vmcb_->interruptShadow & 1; }
   void setInterruptShadow(bool on) { vmcb_->interruptShadow = on ? 1 : 0; }
 
-  // Asks for an exit with kWindow once the guest would take an interrupt of this priority class, or
-  // whatever its task priority for a class of zero, which is for one that priority already allows.
+  // Asks for an exit once the guest would take an interrupt of this priority class, or whatever its
+  // task priority for a class of zero, which is for one that priority already allows.
   void openWindow(uint8_t priority);
   void closeWindow();
-
-  // After an exit with kWindow.
-  void windowOpened();
 
   uint8_t taskClass() const { return vmcb_->interruptControl & kTaskClass; }
   void setTaskClass(uint8_t level) {
     vmcb_->interruptControl = (vmcb_->interruptControl & ~kTaskClass) | level;
   }
-
-  // Why the last run ended.
-  uint64_t exitCode() const { return vmcb_->exitCode; }
-  uint64_t exitInformation(unsigned index) const { return vmcb_->exitInformation[index]; }
 
   // The guest's code at rip, as far as the processor fetched it: for a memory access, on a
   // processor that says.
@@ -288,9 +273,6 @@ public:
   // Carries on from there.
   void skipInstruction();
 
-  // Lets the guest use its debug registers, which it is kept from until it tries to.
-  void enableDebugRegisters();
-
 private:
   static constexpr uint64_t kEferSvm = 1u << 12;
   static constexpr uint64_t kInterruptFlag = 1u << 9;
@@ -301,13 +283,6 @@ private:
   static constexpr unsigned kWindowPriorityShift = 16;
   static constexpr uint32_t kWindowAnyPriority = 1u << 20;
   static constexpr uint32_t kVirtualMasking = 1u << 24;
-
-  // Vmcb::enterEvent and exitEvent. An external interrupt is type zero.
-  static constexpr uint64_t kTypeMask = 7u << 8;
-  static constexpr uint64_t kNonMaskableType = 2u << 8;
-  static constexpr uint64_t kExceptionType = 3u << 8;
-  static constexpr uint64_t kCodeValid = 1u << 11;
-  static constexpr uint64_t kValid = 1u << 31;
 
   bool raise(uint64_t event) {
     if (event_) {
@@ -324,6 +299,21 @@ private:
 
   // Keeps an event the exit came in the middle of, to deliver on the next entry.
   void keepInterruptedEvent();
+
+  // What the exit means, and what it leaves the guest.
+  GuestExit classify();
+
+  // After an exit for a debug exception or an alignment check, which the guest is to have after
+  // all: delivers it on the next entry, in place of an event whose delivery raised it, as the
+  // processor does. They exit because delivering either can raise it again, without end, in a guest
+  // arranged so, and no interrupt gets in between.
+  void returnException();
+
+  // After an exit with kWindow.
+  void windowOpened();
+
+  // Lets the guest use its debug registers, which it is kept from until it tries to.
+  void enableDebugRegisters();
 
   void loadDebugRegisters();
   void saveDebugRegisters();

@@ -8,8 +8,12 @@
  **********************************************************/
 #include <algorithm>
 #include <arch/guest_apic.h>
+#include <arch/guest_cpu.h>
 #include <arch/svm.h>
 #include <arch/time.h>
+#include <arch/vmx.h>
+#include <atomic>
+#include <kernel/debug.h>
 #include <kernel/guest.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -19,12 +23,16 @@
 namespace desktop::kernel {
 namespace {
 
+// Chosen by the boot processor, and kNone once any processor cannot run guests. All of them start
+// before any program does.
+std::atomic<GuestExtension> Extension{GuestExtension::kNone};
+
 // The host's cycles, which carry on over a suspend. Guests' timers and time stamp counters are
 // kept in these.
 uint64_t cycles() { return __rdtsc() + monotonicCycleOffset(); }
 
 // The model-specific registers the kernel keeps for a guest, besides those the guest reaches
-// itself (createPermissions in svm.cpp). Every other is its monitor's.
+// itself (createPermissions in svm.cpp, createBitmap in vmx.cpp). Every other is its monitor's.
 enum ModelRegister : uint32_t {
   kTimeStampCounter = 0x10,
   kApicBase = 0x1b,
@@ -33,6 +41,7 @@ enum ModelRegister : uint32_t {
   kApicFirst = 0x800,
   kApicLast = 0x8ff,
   kEfer = 0xc0000080,
+  kCstar = 0xc0000083,
   kTimeStampAux = 0xc0000103,
 };
 
@@ -41,12 +50,12 @@ enum ModelRegister : uint32_t {
 constexpr uint64_t kApicBaseValue = 0xfee00000 | (1u << 11) | (1u << 10);
 constexpr uint64_t kApicBootProcessor = 1u << 8;
 
-// A guest processor on x86_64: its registers, its interrupt controller, and the loop that runs it.
-// See kernel/guests.md.
-class Processor : public Vcpu {
+// A guest processor on x86_64: its registers, its interrupt controller, and the loop that runs it,
+// with `Cpu` the extension's class (Svm or Vmx). See kernel/guests.md.
+template <typename Cpu> class Processor : public Vcpu {
 public:
   Processor(const GuestRef &guest, uint32_t number)
-      : Vcpu(guest, number), svm_(guest->memory().tables()),
+      : Vcpu(guest, number), cpu_(guest->memory().tables()),
         apic_(number, TscCyclesInOneMicrosecond), timeStampOffset_(-cycles()) {}
 
   SystemCallError runGuest(VcpuExit &exit) override;
@@ -80,10 +89,9 @@ private:
   void prepareTimer();
 
   // Deals with the exit that just happened. True if the monitor has to, with `exit` filled in.
-  bool handleExit(VcpuExit &exit);
-  bool handlePageFault(VcpuExit &exit);
-  bool handlePort(VcpuExit &exit);
-  bool handleModelRegister(VcpuExit &exit);
+  bool handleExit(const GuestExit &stop, VcpuExit &exit);
+  bool handlePageFault(const GuestExit &stop, VcpuExit &exit);
+  bool handleModelRegister(const GuestExit &stop, VcpuExit &exit);
   void handleXsetbv();
 
   Access readModelRegister(uint32_t index, uint64_t &value);
@@ -96,7 +104,7 @@ private:
   uint64_t guestTime(uint64_t now) const { return now + timeStampOffset_; }
   void setGuestTime(uint64_t value);
 
-  Svm svm_;
+  Cpu cpu_;
   GuestApic apic_;
 
   // Guests' time stamp counters start from zero. Added to cycles().
@@ -106,7 +114,8 @@ private:
   bool halted_ = false;
 };
 
-SystemCallError Processor::runGuest(VcpuExit &exit) {
+template <typename Cpu> SystemCallError Processor<Cpu>::runGuest(VcpuExit &exit) {
+  cpu_.take();
   if (!applyChanges(exit)) {
     return SystemCallError::kInvalid;
   }
@@ -130,35 +139,30 @@ SystemCallError Processor::runGuest(VcpuExit &exit) {
 
     prepareInterrupts(cycles());
     prepareTimer();
-    svm_.run(monotonicCycleOffset() + timeStampOffset_);
+    auto stop = cpu_.run(monotonicCycleOffset() + timeStampOffset_);
     leaveGuest();
-
-    // The processor drops a machine check it exits for, where it keeps an interrupt.
-    if (svm_.exitCode() == Svm::kException + Svm::kMachineCheck) {
-      asm volatile("int $0x12" ::: "memory");
-    }
     asm volatile("sti" ::: "memory");
 
-    // The guest changes its task priority without an exit.
-    apic_.setTaskClass(svm_.taskClass());
-    if (handleExit(exit)) {
+    // On AMD's processors the guest changes its task priority without an exit.
+    apic_.setTaskClass(cpu_.taskClass());
+    if (handleExit(stop, exit)) {
       break;
     }
   }
 
-  exit.registers = svm_.registers();
+  exit.registers = cpu_.registers();
   return SystemCallError::kSuccess;
 }
 
-bool Processor::applyChanges(const VcpuExit &exit) {
+template <typename Cpu> bool Processor<Cpu>::applyChanges(const VcpuExit &exit) {
   if (exit.changes & kVcpuException) {
     // Vector 2 is the NMI, which is not an exception.
     if ((exit.exception >= 32) || (exit.exception == 2)) {
       return false;
     }
     auto raised = (exit.changes & kVcpuExceptionCode)
-                      ? svm_.raiseException(exit.exception, exit.exceptionCode)
-                      : svm_.raiseException(exit.exception);
+                      ? cpu_.raiseException(exit.exception, exit.exceptionCode)
+                      : cpu_.raiseException(exit.exception);
     if (!raised) {
       return false;
     }
@@ -166,13 +170,13 @@ bool Processor::applyChanges(const VcpuExit &exit) {
   }
 
   if (exit.changes & kVcpuRegisters) {
-    svm_.setRegisters(exit.registers);
+    cpu_.setRegisters(exit.registers);
     halted_ = false;
   }
   return true;
 }
 
-bool Processor::waitForInterrupt() {
+template <typename Cpu> bool Processor<Cpu>::waitForInterrupt() {
   for (;;) {
     auto now = cycles();
     apic_.update(now);
@@ -192,24 +196,24 @@ bool Processor::waitForInterrupt() {
   }
 }
 
-void Processor::prepareInterrupts(uint64_t now) {
+template <typename Cpu> void Processor<Cpu>::prepareInterrupts(uint64_t now) {
   apic_.update(now);
-  if (auto vector = apic_.deliverable(); (vector >= 0) && svm_.interruptible()) {
+  if (auto vector = apic_.deliverable(); (vector >= 0) && cpu_.interruptible()) {
     apic_.accept(static_cast<uint8_t>(vector));
-    svm_.raiseInterrupt(static_cast<uint8_t>(vector));
+    cpu_.raiseInterrupt(static_cast<uint8_t>(vector));
   }
 
-  svm_.setTaskClass(apic_.taskClass());
+  cpu_.setTaskClass(apic_.taskClass());
   auto next = apic_.waiting();
   if (next < 0) {
-    svm_.closeWindow();
+    cpu_.closeWindow();
   } else {
     auto priority = static_cast<uint8_t>(next >> 4);
-    svm_.openWindow((priority > apic_.taskClass()) ? 0 : priority);
+    cpu_.openWindow((priority > apic_.taskClass()) ? 0 : priority);
   }
 }
 
-void Processor::prepareTimer() {
+template <typename Cpu> void Processor<Cpu>::prepareTimer() {
   auto expiry = apic_.expiry();
   if (expiry == GuestApic::kNever) {
     return;
@@ -222,96 +226,60 @@ void Processor::prepareTimer() {
   }
 }
 
-bool Processor::handleExit(VcpuExit &exit) {
-  switch (auto code = svm_.exitCode()) {
-  case Svm::kInterrupt:
-  case Svm::kNonMaskable:
-  case Svm::kManagement:
-  case Svm::kInit:
-  case Svm::kException + Svm::kMachineCheck:
-    // The host's, and taken by now.
+template <typename Cpu> bool Processor<Cpu>::handleExit(const GuestExit &stop, VcpuExit &exit) {
+  switch (stop.kind) {
+  case GuestExit::Kind::kNone:
     return false;
 
-  case Svm::kException + Svm::kDebug:
-  case Svm::kException + Svm::kAlignmentCheck:
-    svm_.returnException();
-    return false;
+  case GuestExit::Kind::kMemory:
+    return handlePageFault(stop, exit);
 
-  case Svm::kWindow:
-    svm_.windowOpened();
-    return false;
-
-  case Svm::kNestedPageFault:
-    return handlePageFault(exit);
-
-  case Svm::kPort:
-    return handlePort(exit);
-
-  case Svm::kMsr:
-    return handleModelRegister(exit);
-
-  case Svm::kCpuid:
-    exit.reason = VcpuExitReason::kProcessorIdentity;
-    exit.nextInstruction = svm_.nextInstruction();
+  case GuestExit::Kind::kPort:
+    exit.reason = VcpuExitReason::kPortAccess;
+    exit.port = stop.port;
+    exit.size = stop.size;
+    exit.access = stop.access;
+    exit.nextInstruction = cpu_.nextInstruction();
     return true;
 
-  case Svm::kHlt:
-    svm_.skipInstruction();
-    if (!svm_.interruptsOn()) {
+  case GuestExit::Kind::kModelRegister:
+    return handleModelRegister(stop, exit);
+
+  case GuestExit::Kind::kIdentity:
+    exit.reason = VcpuExitReason::kProcessorIdentity;
+    exit.nextInstruction = cpu_.nextInstruction();
+    return true;
+
+  case GuestExit::Kind::kHalt:
+    cpu_.skipInstruction();
+    if (!cpu_.interruptsOn()) {
       exit.reason = VcpuExitReason::kHalted;
       return true;
     }
     halted_ = true;
     return false;
 
-  case Svm::kXsetbv:
+  case GuestExit::Kind::kXsetbv:
     handleXsetbv();
     return false;
 
-  case Svm::kInvd:
-  case Svm::kWbinvd:
-    // The processor keeps its caches coherent with everything a guest can reach.
-    svm_.skipInstruction();
-    return false;
-
-  case Svm::kRdpmc:
-    svm_.raiseException(Svm::kGeneralProtection, 0);
-    return false;
-
-  case Svm::kShutdown:
-    // What the processor leaves in the control block after one is undefined.
-    svm_.reset();
+  case GuestExit::Kind::kShutdown:
     exit.reason = VcpuExitReason::kShutdown;
     return true;
 
-  case Svm::kInvalid:
-    // Nor does it say what it leaves after refusing to enter, which may be the host's registers.
-    svm_.reset();
+  case GuestExit::Kind::kInvalidState:
     exit.reason = VcpuExitReason::kInvalidState;
     return true;
-
-  default:
-    if ((code >= Svm::kReadDebug) && (code < Svm::kException)) {
-      svm_.enableDebugRegisters();
-      return false;
-    }
-
-    // What is left are the instructions of SVM itself and the monitor and mwait pair, none of which
-    // a guest has.
-    svm_.raiseException(Svm::kInvalidOpcode);
-    return false;
   }
+  return false;
 }
 
-bool Processor::handlePageFault(VcpuExit &exit) {
-  constexpr uint64_t kWrite = 1u << 1;
-  constexpr uint64_t kFetch = 1u << 4;
-  constexpr uint64_t kPageTable = uint64_t{1} << 33;
-
-  auto error = svm_.exitInformation(0);
-  auto address = svm_.exitInformation(1);
-  auto result = guest().memory().fault(reinterpret_cast<void *>(address), error & kWrite,
-                                       error & kFetch, !currentThread()->servicingPager());
+template <typename Cpu>
+bool Processor<Cpu>::handlePageFault(const GuestExit &stop, VcpuExit &exit) {
+  auto write = (stop.access & kVcpuAccessWrite) != 0;
+  auto fetch = (stop.access & kVcpuAccessFetch) != 0;
+  auto result = guest().memory().fault(reinterpret_cast<void *>(stop.address), write, fetch,
+                                       !currentThread()->servicingPager());
 
   // A wait for a pager also ends when the thread is to end, which is not the guest's to be told.
   if (result.resolved || currentThread()->wantedAtReturn()) {
@@ -319,35 +287,18 @@ bool Processor::handlePageFault(VcpuExit &exit) {
   }
 
   exit.reason = VcpuExitReason::kMemoryAccess;
-  exit.address = address;
-  exit.access = ((error & kWrite) ? kVcpuAccessWrite : 0) |
-                ((error & kFetch) ? kVcpuAccessFetch : 0) |
-                ((error & kPageTable) ? kVcpuAccessPageTable : 0);
+  exit.address = stop.address;
+  exit.access = stop.access;
   exit.error = result.error;
-  exit.instructionLength = static_cast<uint8_t>(svm_.instruction(exit.instruction));
+  exit.instructionLength = static_cast<uint8_t>(cpu_.instruction(exit.instruction));
   return true;
 }
 
-bool Processor::handlePort(VcpuExit &exit) {
-  constexpr uint64_t kIn = 1u << 0;
-  constexpr uint64_t kString = 1u << 2;
-  constexpr uint64_t kRepeat = 1u << 3;
-
-  auto information = svm_.exitInformation(0);
-  exit.reason = VcpuExitReason::kPortAccess;
-  exit.port = static_cast<uint16_t>(information >> 16);
-  exit.size = (information >> 4) & 7;
-  exit.access = ((information & kIn) ? 0 : kVcpuAccessWrite) |
-                ((information & kString) ? kVcpuAccessString : 0) |
-                ((information & kRepeat) ? kVcpuAccessRepeat : 0);
-  exit.nextInstruction = svm_.nextInstruction();
-  return true;
-}
-
-bool Processor::handleModelRegister(VcpuExit &exit) {
-  auto &registers = svm_.registers();
+template <typename Cpu>
+bool Processor<Cpu>::handleModelRegister(const GuestExit &stop, VcpuExit &exit) {
+  auto &registers = cpu_.registers();
   auto index = static_cast<uint32_t>(registers.rcx);
-  auto write = svm_.exitInformation(0) == 1;
+  auto write = (stop.access & kVcpuAccessWrite) != 0;
 
   Access access;
   if (write) {
@@ -364,11 +315,11 @@ bool Processor::handleModelRegister(VcpuExit &exit) {
 
   switch (access) {
   case Access::kDone:
-    svm_.skipInstruction();
+    cpu_.skipInstruction();
     return false;
 
   case Access::kRefused:
-    svm_.raiseException(Svm::kGeneralProtection, 0);
+    cpu_.raiseException(GuestEvent::kGeneralProtection, 0);
     return false;
 
   case Access::kMonitor:
@@ -377,16 +328,17 @@ bool Processor::handleModelRegister(VcpuExit &exit) {
 
   // A command is written once the controller has it, whatever the monitor makes of it.
   if (exit.reason == VcpuExitReason::kInterruptCommand) {
-    svm_.skipInstruction();
+    cpu_.skipInstruction();
     return true;
   }
 
   exit.reason = write ? VcpuExitReason::kWriteRegister : VcpuExitReason::kReadRegister;
-  exit.nextInstruction = svm_.nextInstruction();
+  exit.nextInstruction = cpu_.nextInstruction();
   return true;
 }
 
-Processor::Access Processor::readModelRegister(uint32_t index, uint64_t &value) {
+template <typename Cpu>
+typename Processor<Cpu>::Access Processor<Cpu>::readModelRegister(uint32_t index, uint64_t &value) {
   auto now = cycles();
   switch (index) {
   case kTimeStampCounter:
@@ -396,17 +348,20 @@ Processor::Access Processor::readModelRegister(uint32_t index, uint64_t &value) 
     value = kApicBaseValue | (number() ? 0 : kApicBootProcessor);
     return Access::kDone;
   case kPat:
-    value = svm_.pat();
+    value = cpu_.pat();
     return Access::kDone;
   case kTimeStampDeadline:
     apic_.update(now);
     value = apic_.deadline();
     return Access::kDone;
   case kEfer:
-    value = svm_.efer();
+    value = cpu_.efer();
+    return Access::kDone;
+  case kCstar:
+    value = cpu_.cstar();
     return Access::kDone;
   case kTimeStampAux:
-    value = svm_.timeStampAux();
+    value = cpu_.timeStampAux();
     return Access::kDone;
   }
 
@@ -416,7 +371,9 @@ Processor::Access Processor::readModelRegister(uint32_t index, uint64_t &value) 
   return Access::kMonitor;
 }
 
-Processor::Access Processor::writeModelRegister(uint32_t index, uint64_t value, VcpuExit &exit) {
+template <typename Cpu>
+typename Processor<Cpu>::Access Processor<Cpu>::writeModelRegister(uint32_t index, uint64_t value,
+                                                                   VcpuExit &exit) {
   auto answer = [](bool taken) { return taken ? Access::kDone : Access::kRefused; };
   auto now = cycles();
   switch (index) {
@@ -427,14 +384,16 @@ Processor::Access Processor::writeModelRegister(uint32_t index, uint64_t value, 
     // The controller neither moves nor changes mode.
     return answer(value == (kApicBaseValue | (number() ? 0 : kApicBootProcessor)));
   case kPat:
-    return answer(svm_.setPat(value));
+    return answer(cpu_.setPat(value));
   case kTimeStampDeadline:
     apic_.setDeadline(value, guestTime(now), now);
     return Access::kDone;
   case kEfer:
-    return answer(svm_.setEfer(value));
+    return answer(cpu_.setEfer(value));
+  case kCstar:
+    return answer(cpu_.setCstar(value));
   case kTimeStampAux:
-    return answer(svm_.setTimeStampAux(value));
+    return answer(cpu_.setTimeStampAux(value));
   }
 
   if ((index < kApicFirst) || (index > kApicLast)) {
@@ -459,7 +418,7 @@ Processor::Access Processor::writeModelRegister(uint32_t index, uint64_t value, 
   return Access::kRefused;
 }
 
-void Processor::send(uint64_t command) {
+template <typename Cpu> void Processor<Cpu>::send(uint64_t command) {
   auto vector = static_cast<uint8_t>(command);
   auto to = GuestApic::destinationOf(command);
   if (to.kind == GuestApic::Destination::Kind::kSelf) {
@@ -490,39 +449,40 @@ void Processor::send(uint64_t command) {
   }
 }
 
-void Processor::handleXsetbv() {
+template <typename Cpu> void Processor<Cpu>::handleXsetbv() {
   // As the instruction does, which is intercepted before it checks: ring zero, and the one register
   // there is.
-  auto &registers = svm_.registers();
+  auto &registers = cpu_.registers();
   auto value = (registers.rdx << 32) | static_cast<uint32_t>(registers.rax);
-  if (svm_.privileged() && !static_cast<uint32_t>(registers.rcx) && svm_.setXcr0(value)) {
-    svm_.skipInstruction();
+  if (cpu_.privileged() && !static_cast<uint32_t>(registers.rcx) && cpu_.setXcr0(value)) {
+    cpu_.skipInstruction();
   } else {
-    svm_.raiseException(Svm::kGeneralProtection, 0);
+    cpu_.raiseException(GuestEvent::kGeneralProtection, 0);
   }
 }
 
-void Processor::setGuestTime(uint64_t value) {
+template <typename Cpu> void Processor<Cpu>::setGuestTime(uint64_t value) {
   auto now = cycles();
   timeStampOffset_ = value - now;
   apic_.countChanged(value, now);
 }
 
-SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
+template <typename Cpu> SystemCallError Processor<Cpu>::readState(VcpuStateKind kind, void *state) {
+  cpu_.take();
   switch (kind) {
   case VcpuStateKind::kGeneral:
-    *static_cast<VcpuGeneralState *>(state) = svm_.registers();
+    *static_cast<VcpuGeneralState *>(state) = cpu_.registers();
     return SystemCallError::kSuccess;
 
   case VcpuStateKind::kSystem: {
     auto &system = *static_cast<VcpuSystemState *>(state);
-    svm_.readSystem(system);
+    cpu_.readSystem(system);
     system.timeStampCounter = guestTime(cycles());
     return SystemCallError::kSuccess;
   }
 
   case VcpuStateKind::kVector:
-    readVectorState(svm_.vectors(), *static_cast<VcpuVectorState *>(state));
+    readVectorState(cpu_.vectors(), *static_cast<VcpuVectorState *>(state));
     return SystemCallError::kSuccess;
 
   case VcpuStateKind::kStolenTime:
@@ -533,24 +493,26 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
     interrupts = {};
     apic_.save(interrupts, timeStampOffset_);
     interrupts.flags =
-        (halted_ ? kVcpuHalted : 0) | (svm_.interruptShadow() ? kVcpuInterruptShadow : 0);
-    interrupts.event = svm_.event();
+        (halted_ ? kVcpuHalted : 0) | (cpu_.interruptShadow() ? kVcpuInterruptShadow : 0);
+    interrupts.event = cpu_.event();
     return SystemCallError::kSuccess;
   }
   }
   return SystemCallError::kInvalid;
 }
 
-SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
+template <typename Cpu>
+SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state) {
+  cpu_.take();
   switch (kind) {
   case VcpuStateKind::kGeneral:
-    svm_.setRegisters(*static_cast<const VcpuGeneralState *>(state));
+    cpu_.setRegisters(*static_cast<const VcpuGeneralState *>(state));
     halted_ = false;
     return SystemCallError::kSuccess;
 
   case VcpuStateKind::kSystem: {
     const auto &system = *static_cast<const VcpuSystemState *>(state);
-    if (!svm_.writeSystem(system)) {
+    if (!cpu_.writeSystem(system)) {
       return SystemCallError::kInvalid;
     }
     setGuestTime(system.timeStampCounter);
@@ -558,7 +520,7 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
   }
 
   case VcpuStateKind::kVector:
-    return writeVectorState(svm_.vectors(), *static_cast<const VcpuVectorState *>(state))
+    return writeVectorState(cpu_.vectors(), *static_cast<const VcpuVectorState *>(state))
                ? SystemCallError::kSuccess
                : SystemCallError::kInvalid;
 
@@ -568,12 +530,12 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
   case VcpuStateKind::kInterrupts: {
     const auto &interrupts = *static_cast<const VcpuInterruptState *>(state);
     if ((interrupts.flags & ~(kVcpuHalted | kVcpuInterruptShadow)) ||
-        !Svm::eventValid(interrupts.event) || !apic_.restore(interrupts, timeStampOffset_)) {
+        !GuestEvent::valid(interrupts.event) || !apic_.restore(interrupts, timeStampOffset_)) {
       return SystemCallError::kInvalid;
     }
-    svm_.setEvent(interrupts.event);
+    cpu_.setEvent(interrupts.event);
     halted_ = interrupts.flags & kVcpuHalted;
-    svm_.setInterruptShadow(interrupts.flags & kVcpuInterruptShadow);
+    cpu_.setInterruptShadow(interrupts.flags & kVcpuInterruptShadow);
     return SystemCallError::kSuccess;
   }
   }
@@ -581,10 +543,69 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
 }
 } // namespace
 
+GuestExtension guestExtension() { return Extension.load(std::memory_order_relaxed); }
+
+bool guestsSupported() { return guestExtension() != GuestExtension::kNone; }
+
+void initializeGuests() {
+  if (currentPcb()->number == 0) {
+    if (Svm::present()) {
+      Extension.store(GuestExtension::kSvm);
+    } else if (Vmx::present()) {
+      Extension.store(GuestExtension::kVmx);
+    } else {
+      reportPrintf("Guests: off, the processor has neither SVM nor VMX");
+      return;
+    }
+  }
+
+  auto ready = false;
+  switch (guestExtension()) {
+  case GuestExtension::kNone:
+    return;
+  case GuestExtension::kSvm:
+    ready = Svm::initializeProcessor();
+    break;
+  case GuestExtension::kVmx:
+    ready = Vmx::initializeProcessor();
+    break;
+  }
+  if (!ready) {
+    Extension.store(GuestExtension::kNone);
+  }
+}
+
+void suspendGuests() {
+  if (guestExtension() == GuestExtension::kVmx) {
+    Vmx::suspendProcessor();
+  }
+}
+
+void resumeGuests() {
+  if (guestExtension() == GuestExtension::kSvm) {
+    Svm::resumeProcessor();
+  }
+}
+
+void unloadGuest() {
+  if (guestExtension() == GuestExtension::kVmx) {
+    Vmx::unloadProcessor();
+  }
+}
+
 VcpuRef Vcpu::create(const GuestRef &guest, uint32_t number) {
-  auto vcpu = (new Processor(guest, number))->makeShared<Vcpu>();
+  VcpuRef vcpu;
+  if (guestExtension() == GuestExtension::kVmx) {
+    vcpu = (new Processor<Vmx>(guest, number))->makeShared<Vcpu>();
+  } else {
+    vcpu = (new Processor<Svm>(guest, number))->makeShared<Vcpu>();
+  }
   return vcpu->attach() ? vcpu : nullptr;
 }
 
-uint64_t Vcpu::kernelBytes() { return sizeof(Processor) + Svm::kPages * kPageSize; }
+uint64_t Vcpu::kernelBytes() {
+  return (guestExtension() == GuestExtension::kVmx)
+             ? sizeof(Processor<Vmx>) + Vmx::kPages * kPageSize
+             : sizeof(Processor<Svm>) + Svm::kPages * kPageSize;
+}
 } // namespace desktop::kernel

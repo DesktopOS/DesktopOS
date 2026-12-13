@@ -13,7 +13,6 @@
 #include <atomic>
 #include <cstring>
 #include <kernel/debug.h>
-#include <kernel/guest.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/processor.h>
@@ -58,17 +57,10 @@ Svm::Processor Svm::Processor::All[kMost];
 namespace {
 constexpr uint32_t kTimeStampAuxRegister = 0xc0000103;
 
-// The debug registers' values with nothing set, which are the host's.
-constexpr uint64_t kInitialDr6 = 0xffff0ff0;
-constexpr uint64_t kInitialDr7 = 0x400;
-
 // The bits of dr7 that turn a breakpoint on.
 constexpr uint64_t kBreakpointsOn = 0xff;
 
 constexpr uint16_t kAllRegisters = 0xffff;
-
-// Cleared by the first processor that cannot run guests. All of them start before any program does.
-std::atomic<bool> Supported{true};
 
 // What the boot processor has, which the others are taken to have too.
 bool HasNextInstruction;
@@ -102,17 +94,16 @@ void createPermissions() {
   }
 }
 
+constexpr uint32_t kSvmFeatures = 0x8000000a;
+
 // Why this processor cannot run guests, or null. `asids` receives how many address space
 // identifiers it has.
 const char *missing(uint32_t &asids) {
-  constexpr uint32_t kFeatures = 0x80000001;
-  constexpr uint32_t kSvmFeatures = 0x8000000a;
-  constexpr uint32_t kSvm = 1u << 2;
   constexpr uint32_t kNestedPaging = 1u << 0;
   constexpr uint32_t kVmCr = 0xc0010114;
   constexpr uint64_t kVmCrDisabled = 1u << 4;
 
-  if ((cpuid(0x80000000).eax < kSvmFeatures) || !(cpuid(kFeatures).ecx & kSvm)) {
+  if (!Svm::present()) {
     return "the processor has no SVM";
   }
 
@@ -127,47 +118,22 @@ const char *missing(uint32_t &asids) {
   return nullptr;
 }
 
-// Whether a base or an instruction's address is one: bits 47 to 63 agree.
-bool isCanonical(uint64_t address) {
-  return static_cast<uint64_t>(static_cast<int64_t>(address << 16) >> 16) == address;
-}
-
-// Whether every byte of a page attribute table is a memory type.
-bool isPat(uint64_t value) {
-  for (unsigned i = 0; i < 8; ++i) {
-    auto type = (value >> (i * 8)) & 0xff;
-    if ((type > 7) || (type == 2) || (type == 3)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool isXcr0(uint64_t value) {
-  constexpr uint64_t kX87 = 1;
-  constexpr uint64_t kSse = 2;
-  constexpr uint64_t kAvx = 4;
-  return !(value & ~(kX87 | kSse | kAvx)) && (value & kX87) && (!(value & kAvx) || (value & kSse));
-}
-
 // The bit that intercepts an instruction or interrupt, in the word for its group of 32 exit codes.
 constexpr uint32_t intercept(Svm::Exit exit) { return 1u << (exit & 0x1f); }
 } // namespace
 
-bool guestsSupported() { return Supported.load(std::memory_order_relaxed); }
+bool Svm::present() {
+  constexpr uint32_t kSvm = 1u << 2;
+  return (cpuid(0x80000000).eax >= kSvmFeatures) && (cpuid(0x80000001).ecx & kSvm);
+}
 
-void Svm::initializeProcessor() {
-  if (!guestsSupported()) {
-    return;
-  }
-
+bool Svm::initializeProcessor() {
   auto number = currentPcb()->number;
   uint32_t asids = 0;
   auto *reason = (number < Processor::kMost) ? missing(asids) : "there are too many processors";
   if (reason) {
-    Supported.store(false);
     reportPrintf("Guests: off, %s", reason);
-    return;
+    return false;
   }
 
   if (number == 0) {
@@ -184,13 +150,10 @@ void Svm::initializeProcessor() {
   processor.host = allocatePage(true);
   processor.asidLimit = asids;
   processor.turnOn();
+  return true;
 }
 
-void Svm::resumeProcessor() {
-  if (guestsSupported()) {
-    Processor::All[currentPcb()->number].turnOn();
-  }
-}
+void Svm::resumeProcessor() { Processor::All[currentPcb()->number].turnOn(); }
 
 Svm::Svm(const UserTables &memory) : memory_(memory) {
   auto control = allocatePage(true);
@@ -207,7 +170,8 @@ Svm::Svm(const UserTables &memory) : memory_(memory) {
 
   vmcb_->interceptDebugReads = kAllRegisters;
   vmcb_->interceptDebugWrites = kAllRegisters;
-  vmcb_->interceptExceptions = (1u << kDebug) | (1u << kAlignmentCheck) | (1u << kMachineCheck);
+  vmcb_->interceptExceptions = (1u << GuestEvent::kDebug) | (1u << GuestEvent::kAlignmentCheck) |
+                               (1u << GuestEvent::kMachineCheck);
   vmcb_->interceptInstructions[0] =
       intercept(kInterrupt) | intercept(kNonMaskable) | intercept(kManagement) | intercept(kInit) |
       intercept(kRdpmc) | intercept(kCpuid) | intercept(kInvd) | intercept(kHlt) |
@@ -241,25 +205,8 @@ void Svm::reset() {
   vmcb_->interruptControl = kVirtualMasking;
   vmcb_->interceptInstructions[0] &= ~intercept(kWindow);
 
-  auto &vectors = *switch_.vectors;
-  vectors = {};
-  vectors.controlWord = kInitialControlWord;
-  vectors.mxcsr = kInitialMxcsr;
-  vectors.xstateBv = 3;
-
-  VcpuSystemState state = {};
-  constexpr VcpuSegment kData = {0, 0x93, 0xffff, 0};
-  state.cs = {0xf000, 0x9b, 0xffff, 0xffff0000};
-  state.ds = state.es = state.fs = state.gs = state.ss = kData;
-  state.tr = {0, 0x8b, 0xffff, 0};
-  state.ldtr = {0, 0x82, 0xffff, 0};
-  state.gdtr = state.idtr = {0, 0, 0xffff, 0};
-  state.cr0 = 0x60000010;
-  state.xcr0 = 1;
-  state.pat = 0x0007040600070406;
-  state.dr6 = kInitialDr6;
-  state.dr7 = kInitialDr7;
-  [[maybe_unused]] auto written = writeSystem(state);
+  resetGuestVectors(*switch_.vectors);
+  [[maybe_unused]] auto written = writeSystem(guestResetState());
   assert(written);
 }
 
@@ -284,7 +231,7 @@ void Svm::chooseAsid(Processor &processor) {
   memoryGeneration_ = memoryGeneration;
 }
 
-void Svm::run(uint64_t timeStampOffset) {
+GuestExit Svm::run(uint64_t timeStampOffset) {
   auto *block = currentPcb();
   auto &processor = Processor::All[block->number];
 
@@ -314,8 +261,8 @@ void Svm::run(uint64_t timeStampOffset) {
   if (debugOn_) {
     saveDebugRegisters();
   }
-  if (vmcb_->dr6 != kInitialDr6) {
-    asm volatile("mov %0, %%dr6" ::"r"(kInitialDr6));
+  if (vmcb_->dr6 != kGuestInitialDr6) {
+    asm volatile("mov %0, %%dr6" ::"r"(kGuestInitialDr6));
   }
   if (timeStampAux_) {
     // Zero is the host's, and what rdtscp gives every program.
@@ -328,46 +275,116 @@ void Svm::run(uint64_t timeStampOffset) {
   registers.rflags = vmcb_->rflags;
   keepInterruptedEvent();
   block->guestTables.store(0);
+
+  // The processor drops a machine check it exits for, where it keeps an interrupt.
+  if (vmcb_->exitCode == kException + GuestEvent::kMachineCheck) {
+    asm volatile("int $0x12" ::: "memory");
+  }
+  return classify();
 }
 
 void Svm::keepInterruptedEvent() {
-  auto event = vmcb_->exitEvent;
-  if (!(event & kValid)) {
-    return;
-  }
-
-  // An event the guest's own instruction raised is raised again by the instruction, which rip still
-  // names: int n, int3 and into.
-  constexpr uint8_t kBreakpoint = 3;
-  constexpr uint8_t kOverflow = 4;
-  auto type = event & kTypeMask;
-  auto vector = static_cast<uint8_t>(event);
-  if ((type == 0) || (type == kNonMaskableType) ||
-      ((type == kExceptionType) && (vector != kBreakpoint) && (vector != kOverflow))) {
-    event_ = event;
+  if (GuestEvent::kept(vmcb_->exitEvent)) {
+    event_ = vmcb_->exitEvent;
   }
 }
 
-bool Svm::eventValid(uint64_t event) {
-  constexpr uint64_t kReserved = 0x7ffff000;
-  constexpr uint8_t kNonMaskableVector = 2;
-  if (!event) {
-    return true;
-  }
-  if (!(event & kValid) || (event & kReserved)) {
-    return false;
+GuestExit Svm::classify() {
+  GuestExit exit;
+  switch (auto code = vmcb_->exitCode) {
+  case kInterrupt:
+  case kNonMaskable:
+  case kManagement:
+  case kInit:
+  case kException + GuestEvent::kMachineCheck:
+    // The host's, and taken by now or once interrupts are on.
+    return exit;
+
+  case kException + GuestEvent::kDebug:
+  case kException + GuestEvent::kAlignmentCheck:
+    returnException();
+    return exit;
+
+  case kWindow:
+    windowOpened();
+    return exit;
+
+  case kNestedPageFault: {
+    constexpr uint64_t kWrite = 1u << 1;
+    constexpr uint64_t kFetch = 1u << 4;
+    constexpr uint64_t kPageTable = uint64_t{1} << 33;
+    auto error = vmcb_->exitInformation[0];
+    exit.kind = GuestExit::Kind::kMemory;
+    exit.address = vmcb_->exitInformation[1];
+    exit.access = ((error & kWrite) ? kVcpuAccessWrite : 0) |
+                  ((error & kFetch) ? kVcpuAccessFetch : 0) |
+                  ((error & kPageTable) ? kVcpuAccessPageTable : 0);
+    return exit;
   }
 
-  auto vector = static_cast<uint8_t>(event);
-  switch (event & kTypeMask) {
-  case 0:
-    return (vector >= 16) && !(event & kCodeValid);
-  case kNonMaskableType:
-    return (vector == kNonMaskableVector) && !(event & kCodeValid);
-  case kExceptionType:
-    return (vector < 32) && (vector != kNonMaskableVector);
+  case kPort: {
+    constexpr uint64_t kIn = 1u << 0;
+    constexpr uint64_t kString = 1u << 2;
+    constexpr uint64_t kRepeat = 1u << 3;
+    auto information = vmcb_->exitInformation[0];
+    exit.kind = GuestExit::Kind::kPort;
+    exit.port = static_cast<uint16_t>(information >> 16);
+    exit.size = (information >> 4) & 7;
+    exit.access = ((information & kIn) ? 0 : kVcpuAccessWrite) |
+                  ((information & kString) ? kVcpuAccessString : 0) |
+                  ((information & kRepeat) ? kVcpuAccessRepeat : 0);
+    return exit;
+  }
+
+  case kMsr:
+    exit.kind = GuestExit::Kind::kModelRegister;
+    exit.access = (vmcb_->exitInformation[0] == 1) ? kVcpuAccessWrite : 0;
+    return exit;
+
+  case kCpuid:
+    exit.kind = GuestExit::Kind::kIdentity;
+    return exit;
+
+  case kHlt:
+    exit.kind = GuestExit::Kind::kHalt;
+    return exit;
+
+  case kXsetbv:
+    exit.kind = GuestExit::Kind::kXsetbv;
+    return exit;
+
+  case kInvd:
+  case kWbinvd:
+    // The processor keeps its caches coherent with everything a guest can reach.
+    skipInstruction();
+    return exit;
+
+  case kRdpmc:
+    raiseException(GuestEvent::kGeneralProtection, 0);
+    return exit;
+
+  case kShutdown:
+    // What the processor leaves in the control block after one is undefined.
+    reset();
+    exit.kind = GuestExit::Kind::kShutdown;
+    return exit;
+
+  case kInvalid:
+    // Nor does it say what it leaves after refusing to enter, which may be the host's registers.
+    reset();
+    exit.kind = GuestExit::Kind::kInvalidState;
+    return exit;
+
   default:
-    return false;
+    if ((code >= kReadDebug) && (code < kException)) {
+      enableDebugRegisters();
+      return exit;
+    }
+
+    // What is left are the instructions of SVM itself and the monitor and mwait pair, none of which
+    // a guest has.
+    raiseException(GuestEvent::kInvalidOpcode);
+    return exit;
   }
 }
 
@@ -436,8 +453,8 @@ bool Svm::writeSystem(const VcpuSystemState &state) {
       return false;
     }
   }
-  if ((state.efer & ~kEferBits) || !isXcr0(state.xcr0) || !isPat(state.pat) || (state.cr0 >> 32) ||
-      (state.dr6 >> 32) || (state.dr7 >> 32) || (state.sfmask >> 32) ||
+  if ((state.efer & ~kEferBits) || !isXcr0(state.xcr0) || !isPageAttributes(state.pat) ||
+      (state.cr0 >> 32) || (state.dr6 >> 32) || (state.dr7 >> 32) || (state.sfmask >> 32) ||
       !setTimeStampAux(state.timeStampCounterAux)) {
     return false;
   }
@@ -486,7 +503,7 @@ bool Svm::setXcr0(uint64_t value) {
 }
 
 bool Svm::setPat(uint64_t value) {
-  if (!isPat(value)) {
+  if (!isPageAttributes(value)) {
     return false;
   }
   vmcb_->pat = value;
@@ -506,6 +523,14 @@ bool Svm::setEfer(uint64_t value) {
   return true;
 }
 
+bool Svm::setCstar(uint64_t value) {
+  if (!isCanonical(value)) {
+    return false;
+  }
+  vmcb_->cstar = value;
+  return true;
+}
+
 bool Svm::setTimeStampAux(uint64_t value) {
   if ((value >> 32) || (value && !HasTimeStampAux)) {
     return false;
@@ -520,7 +545,7 @@ void Svm::returnException() {
 
   auto vector = static_cast<uint8_t>(vmcb_->exitCode - kException);
   event_ = 0;
-  if (vector == kAlignmentCheck) {
+  if (vector == GuestEvent::kAlignmentCheck) {
     raiseException(vector, 0);
     return;
   }
@@ -607,7 +632,7 @@ void Svm::saveDebugRegisters() {
   asm volatile("mov %%dr1, %0" : "=r"(debug_[1]));
   asm volatile("mov %%dr2, %0" : "=r"(debug_[2]));
   asm volatile("mov %%dr3, %0" : "=r"(debug_[3]));
-  asm volatile("mov %0, %%dr7" ::"r"(kInitialDr7));
+  asm volatile("mov %0, %%dr7" ::"r"(kGuestInitialDr7));
 
   if (!(vmcb_->dr7 & kBreakpointsOn)) {
     debugOn_ = false;

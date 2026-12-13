@@ -26,6 +26,11 @@ constexpr uint16_t kUserCode32Selector = 0x30;
 constexpr uint16_t kUserDataSelector = 0x38 | 3;
 constexpr uint16_t kUserCodeSelector = 0x40 | 3;
 
+// The TSS descriptor's busy bit, in the descriptor's second word: ltr sets it, and refuses a
+// descriptor that already has it.
+constexpr unsigned kTssDescriptorHigh = (kTssSelector / 4) + 1;
+constexpr uint32_t kTssDescriptorBusy = 0x200;
+
 void unexpectedTrap();
 
 struct GdtRegister {
@@ -95,6 +100,11 @@ struct Tss {
 // Fills a TSS's bitmap to deny every port and points ioMapAddress at it. Used for the boot
 // processor's TSS and each one startProcessor allocates.
 void initializeIoMap(Tss &tss);
+
+// Loads the task register again, from this processor's TSS descriptor, giving it back the limit
+// that covers the I/O permission bitmap. An exit from an Intel guest leaves the limit at the TSS's
+// header.
+void reloadTaskRegister();
 
 // The TSS descriptor limit, which must include the segment's last byte for the bitmap to be used.
 inline constexpr uint32_t kTssLimit = sizeof(Tss) - 1;

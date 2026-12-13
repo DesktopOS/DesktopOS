@@ -203,6 +203,10 @@ struct ProcessorControlBlock {
   IoPortRange ioPortRanges[kMaxIoPortRanges];
   unsigned ioPortRangeCount;
 
+  // Whether the task register's limit stops short of the TSS's I/O permission bitmap, as an exit
+  // from an Intel guest leaves it, until reloadTaskRegister. Only a process holding ports notices.
+  bool taskLimitCut = false;
+
   // The kernel stack a ring three system call lands on, and where it saves the user stack pointer
   // while building its frame. The syscall instruction does not switch stacks, so the entry stub
   // does it using these. Unused on aarch64, where the exception vectors get sp_el1 from the
@@ -324,6 +328,12 @@ void setKernelStack(void *top);
 //
 // No-op on aarch64, which has no I/O space.
 void setIoPortPermissions(Process *process);
+
+// Lets go of the guest state the processor holds for the thread switched away from, so another
+// processor can take it. Called on every switch.
+//
+// No-op on aarch64, and on processors without VMX.
+void unloadGuest();
 
 // Ends the running thread. Used by fault handlers to unwind a thread that cannot continue, and by
 // the trap return when a thread has been asked to terminate.

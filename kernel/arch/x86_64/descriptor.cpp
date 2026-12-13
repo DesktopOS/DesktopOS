@@ -57,6 +57,15 @@ void setKernelStack(void *top) {
   currentPcb()->kernelStack = top;
 }
 
+void reloadTaskRegister() {
+  GdtRegister gdtr;
+  asm volatile("sgdt %0" : "=m"(gdtr));
+  auto *gdt = reinterpret_cast<uint32_t *>(gdtr.base);
+  gdt[kTssDescriptorHigh] &= ~kTssDescriptorBusy;
+  asm volatile("ltr %w0" ::"r"(kTssSelector) : "memory");
+  currentPcb()->taskLimitCut = false;
+}
+
 void initializeIoMap(Tss &tss) {
   memset(tss.ioMap, 0xff, sizeof(tss.ioMap));
   tss.ioMapTerminator = 0xff;
@@ -86,6 +95,9 @@ void setIoPortPermissions(Process *process) {
 
   if (!wanted && !block->ioPortRangeCount) {
     return;
+  }
+  if (wanted && block->taskLimitCut) {
+    reloadTaskRegister();
   }
 
   auto &tss = *static_cast<Tss *>(block->tss);

@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/apic.h>
+#include <arch/guest_cpu.h>
 #include <arch/pte.h>
 #include <atomic>
 #include <cstdio>
@@ -225,8 +226,9 @@ void invalidateTlb(void *address) {
 // before it reads that count (switchAddressSpace), each with a full barrier between its two
 // accesses: so either this sees the processor on `root`, or the processor sees the new count.
 //
-// So does a processor about to run a guest whose memory `root` is (Svm::run). Interrupting it is
-// enough: it leaves the guest to take the interrupt, and reads the count before it goes back.
+// So does a processor about to run a guest whose memory `root` is (Svm::run and Vmx::run).
+// Interrupting it is enough: it leaves the guest to take the interrupt, and reads the count before
+// it goes back.
 static uint64_t processorsUsing(physaddr_t root) {
   uint64_t targets = 0;
   for (unsigned i = 0; (i < processorCount()) && (i < 64); ++i) {
@@ -344,6 +346,16 @@ Pte *findUserPte(physaddr_t root, const void *address) {
   return &table[tableIndex(address, 1)];
 }
 
+// A leaf mapping `physical` into `tables`: in the host's format, or for a guest's memory on Intel's
+// processors in that of their extended page tables, whose intermediate entries the host's are too.
+static Pte userLeaf(const UserTables &tables, physaddr_t physical, MemoryPermissions permissions,
+                    MemoryCache cache) {
+  if (tables.guest && (guestExtension() == GuestExtension::kVmx)) {
+    return Pte::eptPage(physical, permissions, cache);
+  }
+  return Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true);
+}
+
 PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
                             MemoryPermissions permissions, MemoryCache cache) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
@@ -373,7 +385,7 @@ PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t 
   // Must be invalid, not just non-present: protected and compressed pages are both invalid to the
   // hardware but still refer to something the kernel owns, and mapping over them would lose it.
   assert(pte->invalid());
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true));
+  pte->update(userLeaf(tables, physical, permissions, cache));
   return {1, built};
 }
 
@@ -385,7 +397,7 @@ void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->present());
 
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
+  pte->update(userLeaf(tables, physical, permissions, cache).copied(true));
 
   // Unlike a new mapping, this replaces one that may be cached on a processor running this address
   // space.
@@ -441,7 +453,7 @@ void protectUserPages(UserTables &tables, void *address, size_t size, MemoryPerm
     }
 
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    pte.update(Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied));
+    pte.update(userLeaf(tables, physical, applied, cache).copied(copied));
   });
 
   if (first < end) {
@@ -720,7 +732,7 @@ void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied) {
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->invalid());
-  pte->update(Pte(Pte::Type::kPhysical, frame, permissions, cache).user(true).copied(copied));
+  pte->update(userLeaf(tables, frame, permissions, cache).copied(copied));
 }
 
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied) {
@@ -733,7 +745,7 @@ void decompressUserPage(const UserTables &tables, void *address, physaddr_t phys
                         MemoryPermissions permissions, MemoryCache cache, bool copied) {
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->compressed());
-  pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(copied));
+  pte->update(userLeaf(tables, physical, permissions, cache).copied(copied));
 }
 
 PageRelease unmapUserPages(UserTables &tables, void *address, size_t size) {
@@ -851,7 +863,7 @@ bool takeBackLazyUserPage(const UserTables &tables, void *address, MemoryPermiss
   // No invalidation: the entry was invalid, or, for a page a read showed, only gains write access.
   // Another processor still holding the read-only translation faults on a write, finds the entry
   // allowing it, and returns, and the fault drops that translation.
-  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache).user(true));
+  pte->update(userLeaf(tables, pte->physicalAddress(), permissions, cache));
   return true;
 }
 
@@ -863,10 +875,7 @@ void showLazyUserPage(const UserTables &tables, void *address, MemoryPermissions
   }
 
   // The entry was invalid, so nothing holds a translation of it.
-  pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), permissions, cache)
-                  .user(true)
-                  .readOnly()
-                  .lazy(true));
+  pte->update(userLeaf(tables, pte->physicalAddress(), permissions, cache).readOnly().lazy(true));
 }
 
 PageRelease dropLazyUserPages(UserTables &tables, void *address, size_t size, size_t wanted,

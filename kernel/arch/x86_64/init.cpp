@@ -12,10 +12,10 @@
 #include <arch/cpuid.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/guest_cpu.h>
 #include <arch/machine_check.h>
 #include <arch/msr.h>
 #include <arch/port.h>
-#include <arch/svm.h>
 #include <arch/time.h>
 #include <kernel/boot.h>
 #include <kernel/commandline.h>
@@ -306,7 +306,7 @@ static void initializeProcessor() {
   initializeLocalApic();
   initializeEnergyCounters();
   initializePerformance();
-  Svm::initializeProcessor();
+  initializeGuests();
 
   if (currentPcb()->number == 0) {
     calibrateTimer();

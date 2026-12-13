@@ -1043,6 +1043,9 @@ void Thread::selectThread() {
                 now, values, count);
   }
 
+  // Let go of any guest the outgoing thread left loaded, so another processor can run it.
+  unloadGuest();
+
   // Point the TSS at the incoming thread's kernel stack, so the next trap from user mode lands
   // there.
   setKernelStack(selected->kernelStackTop());

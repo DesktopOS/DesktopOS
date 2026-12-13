@@ -12,9 +12,9 @@
 #include <arch/cpuid.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/guest_cpu.h>
 #include <arch/machine_check.h>
 #include <arch/msr.h>
-#include <arch/svm.h>
 #include <arch/time.h>
 #include <atomic>
 #include <base/system/system.h>
@@ -70,11 +70,6 @@ constexpr uint32_t kMtrrVariableBase = 0x200;
 constexpr uint32_t kMtrrFixed[] = {0x250, 0x258, 0x259, 0x268, 0x269, 0x26a,
                                    0x26b, 0x26c, 0x26d, 0x26e, 0x26f};
 constexpr unsigned kMaxVariableMtrrs = 32;
-
-// The TSS descriptor's busy bit, in the descriptor's second word: ltr sets it, and refuses a
-// descriptor that already has it.
-constexpr unsigned kTssDescriptorHigh = (kTssSelector / 4) + 1;
-constexpr uint32_t kTssBusy = 0x200;
 
 // Masks are 64 bits wide, as ipiCall's are.
 constexpr unsigned kMaxProcessors = 64;
@@ -365,7 +360,7 @@ void resumeProcessor() {
   boot::initializeSystemCallRegisters();
   boot::initializeLocalApic();
   resumePerformanceState();
-  Svm::resumeProcessor();
+  resumeGuests();
   swapIrql(saved.irql);
   initializeMachineChecks();
 
@@ -379,7 +374,7 @@ void resumeProcessor() {
 void prepareTrampoline(unsigned number) {
   auto &startup = startupData();
   auto *gdt = reinterpret_cast<uint32_t *>(Saved[number].gdtr.base);
-  gdt[kTssDescriptorHigh] &= ~kTssBusy;
+  gdt[kTssDescriptorHigh] &= ~kTssDescriptorBusy;
 
   startup.pcb = pcb(static_cast<int>(number));
   startup.gdt = gdt;
@@ -649,6 +644,7 @@ void sleepOnBootProcessor(void *) {
   auto ticks = getMonotonicTicks();
 
   auto &saved = Saved[0];
+  suspendGuests();
   readControlRegisters(saved);
   prepareTrampoline(0);
   if (!saveSleepContext(&saved.context)) {
@@ -694,6 +690,7 @@ void sleepHandler(TrapFrame *) {
   if (SleepPhase.load() == Phase::kFreezing) {
     asm volatile("cli");
     auto &saved = Saved[currentPcb()->number];
+    suspendGuests();
     readControlRegisters(saved);
     if (!saveSleepContext(&saved.context)) {
       asm volatile("wbinvd" ::: "memory");

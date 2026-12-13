@@ -7,7 +7,8 @@ one guest and gives it every command, and a [monitor](#the-monitor) program runs
 kernel's [guests](../kernel/guests.md). It also serves the Linux user's home directory as the
 volume `/Volumes/Linux` ([Linux files on the host](#linux-files-on-the-host)).
 
-The guest is of the computer's own architecture: on x86_64 with AMD's SVM, and on aarch64 at EL2.
+The guest is of the computer's own architecture: on x86_64 with AMD's SVM or Intel's VMX, and on
+aarch64 at EL2.
 Where the kernel runs no guests, `Machines.run` is `kNoCall`.
 
 ## Running a command

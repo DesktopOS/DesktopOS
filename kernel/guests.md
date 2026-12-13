@@ -15,17 +15,18 @@ refuses. `guestCreate` needs `SystemRights::kMachines`, which a system manifest 
 
 ## Where it runs
 
-x86_64 with AMD's SVM and nested paging. Each processor says whether it can as it starts
-(`Svm::initializeProcessor` in [svm.cpp](arch/x86_64/svm.cpp)), and one that cannot, or a 65th
-processor, turns guests off for the machine: `guestCreate` is then `kNoCall`. The boot log has a
-line starting `Guests:` that gives the number of address space identifiers, or says `off` and why.
-Firmware can turn SVM off, which no operating system can undo; the line then says so.
+x86_64 with AMD's SVM and nested paging, or Intel's VMX with extended page tables and guests in
+real mode ([Intel](#intel)). The boot processor takes SVM if it has it and VMX if not, and each
+processor then says whether it can run guests as it starts (`initializeGuests` in
+[guest.cpp](arch/x86_64/guest.cpp)). One that cannot, or a 65th processor, turns guests off for the
+machine: `guestCreate` is then `kNoCall`. The boot log has a line starting `Guests:` that gives the
+number of address space identifiers for SVM, or whether VMX has virtual processor identifiers, or
+says `off` and why. Firmware can turn either off, which no operating system can undo; the line then
+says so.
 
 aarch64 when the kernel is entered at EL2 ([aarch64](#aarch64)). Its `Guests:` line gives the
 number of list registers, the guest addresses' width and the VMIDs' width, or says `off` when the
 kernel was started at EL1.
-
-Intel's VMX is not supported, and `guestCreate` is `kNoCall` there.
 
 ## Objects
 
@@ -84,17 +85,21 @@ What differs from a program's address space:
   would, if the monitor pays for the guest.
 
 A translation the kernel takes back is gone from every processor before the call that took it
-returns. `Svm::run` names the guest's tables in the processor's control block and then reads how
-often their translations have been invalidated; an invalidation is counted first and then looks for
-processors using the tables. So either the processor is seen and interrupted, which makes it leave
-the guest, or it sees the count. A changed count gives the guest a new address space identifier
-(ASID), under which nothing is cached. ASIDs are each processor's own, given out in order; when they
-run out the processor flushes them all and starts again.
+returns. `Svm::run` and `Vmx::run` name the guest's tables in the processor's control block and then
+read how often their translations have been invalidated; an invalidation is counted first and then
+looks for processors using the tables. So either the processor is seen and interrupted, which makes
+it leave the guest, or it sees the count. On AMD's processors a changed count gives the guest a new
+address space identifier (ASID), under which nothing is cached. ASIDs are each processor's own, given
+out in order; when they run out the processor flushes them all and starts again. On Intel's a
+changed count, or a guest processor that last ran on another processor, drops what the processor
+cached of the guest's memory with `invept`.
 
 AMD's nested tables have the format of the processor's own, which is why the kernel's page table code
-serves both. aarch64's stage 2 tables differ only in a leaf's attributes and permissions, which the
-same code writes for a guest (`Pte::guestPage` in [pte.h](arch/aarch64/include/arch/pte.h)).
-Intel's differ more.
+serves both. Intel's extended page tables share the intermediate entries' format and a leaf's frame,
+and a leaf's permissions and memory type differ. aarch64's stage 2 tables differ only in a leaf's
+attributes and permissions. On both the same code writes a guest's leaves (`Pte::eptPage` in
+[x86_64's pte.h](arch/x86_64/include/arch/pte.h), `Pte::guestPage` in
+[aarch64's](arch/aarch64/include/arch/pte.h)).
 
 ## Interrupts
 
@@ -150,9 +155,12 @@ counted.
 
 ## The switch
 
-On x86_64, `svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all interrupts held off by `clgi`, non-maskable ones
-included, and the guest with them on: one for the host ends the guest's turn and is taken as soon as
-the host's registers are back. The host takes a machine check raised in a guest as its own.
+On AMD's processors, `svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all interrupts held off by
+`clgi`, non-maskable ones included, and the guest with them on: one for the host ends the guest's
+turn and is taken as soon as the host's registers are back. On Intel's, `vmxSwitch`
+([vmx.S](arch/x86_64/vmx.S)) runs with interrupts off and the guest with its own: one for the host
+ends the guest's turn and waits until the kernel turns interrupts on, and a non-maskable one is passed
+to the host's handler at once. The host takes a machine check raised in a guest as its own.
 
 Two of a guest's exceptions leave it and are given back: the debug exception and the alignment check.
 Delivering either can raise it again, and a guest can arrange for that never to end. The processor
@@ -164,18 +172,52 @@ returns to the monitor, which decides what the guest is told it has.
 
 The guest reaches a few model-specific registers without leaving: those the switch loads, for system
 calls and the segment bases. The kernel keeps its page attribute table, `EFER`, time stamp counter and
-APIC, and every other returns to the monitor. Every port does. The debug registers are switched only
-for a guest that uses them.
+APIC, and on Intel's processors `CSTAR`, and every other returns to the monitor. Every port does. The
+debug registers are switched only for a guest that uses them.
 
 Nothing is done against side channels between a guest and the host, or between guests.
 
-A processor that refuses to enter a guest, because its registers do not fit together, does not say what
-it leaves in the control block. QEMU leaves some of the host's registers and drops the setting that
-lets a host interrupt end the turn of a guest that has its own off. The guest's processor is therefore
-put back as after a reset, the interrupt setting included, as it is after a triple fault.
+A processor that refuses to enter a guest, because its registers do not fit together, ends the run
+with `kInvalidState`, and a triple fault ends it with `kShutdown`. Either way the guest's processor is
+put back as after a reset. SVM does not say what it leaves in the control block after a refusal: QEMU
+leaves some of the host's registers and drops the setting that lets a host interrupt end the turn of a
+guest that has its own off, which the reset puts back.
 
 The processor can be told which parts of a guest's control block have not changed since it last ran
 it. The kernel does not say: QEMU ignores it, so a mistake would show only on a real machine.
+
+## Intel
+
+Intel's VMX ([vmx.h](arch/x86_64/include/arch/vmx.h), [vmx.cpp](arch/x86_64/vmx.cpp)) runs the
+same guests behind the same calls. The loop in [guest.cpp](arch/x86_64/guest.cpp) runs either
+extension's class, and each turns its exits into the same few kinds (`GuestExit` in
+[guest_cpu.h](arch/x86_64/include/arch/guest_cpu.h)). What differs:
+
+- A processor enters VMX operation the first time it runs a guest, and leaves it before a suspend.
+  At boot each enters and leaves it once, to know that it can.
+- A guest processor's control structure is loaded on one processor at most, as VMX requires. It
+  stays loaded between runs. A processor clears the one it holds when it switches threads, and a
+  thread on another processor that reads or writes the guest processor's state has it cleared first
+  with an interrupt.
+- An exit leaves the descriptor tables' limits at their largest and the task register's short of the
+  I/O permission bitmap. The tables are loaded again after every exit, and the task register when
+  the process holds ports (`reloadTaskRegister` in [descriptor.cpp](arch/x86_64/descriptor.cpp)).
+- The guest leaves to change its task priority through `cr8`, so an interrupt the priority held back
+  is delivered at the next entry.
+- `cr0`'s cache disable and not-write-through bits read as the guest wrote them but stay clear
+  while it runs: the host's memory types decide how its memory is cached. The guest may not set
+  `cr4`'s VMX or SMX bit.
+- A memory access gives the monitor no instruction bytes (`instructionLength` is zero), and it reads
+  the instruction itself.
+- A task switch through a task gate or to a TSS is refused: the run ends with `kInvalidState`, as for
+  a guest whose registers do not fit together.
+- A system state written with 32-bit PAE paging on has no page directory pointers until the guest
+  next loads `cr3`. Entry does not read them from memory.
+- An exit the kernel does not expect, or a refusal it does not take, is reported in the log, at most
+  16 times after boot, and ends the run with `kInvalidState`.
+
+None of this has run on an Intel processor yet. QEMU's emulator has no VMX, so `guests` and `linux`
+test it only on a real machine ([Testing](#testing)).
 
 ## aarch64
 
@@ -287,7 +329,8 @@ memory that interrupts a running guest, is therefore tested on x86_64 only on a 
 
 QEMU's PC is an AMD model with SVM ([meson.build](../meson.build)), which TCG emulates without some of
 what real processors have: the length of an instruction that exits, the bytes of one that faults, and
-flushing one ASID. The kernel needs none of them.
+flushing one ASID. The kernel needs none of them. TCG has no VMX, so the Intel back end runs only on a
+real machine, where `guests` runs with every processor.
 
 QEMU does not hold a guest in. In 11.1.4 a guest that sets the upper half of rcx reads and writes the
 host's model-specific registers, its interrupt controller's among them, since QEMU looks in the wrong

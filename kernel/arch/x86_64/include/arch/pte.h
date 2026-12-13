@@ -16,14 +16,16 @@ namespace desktop::kernel {
 class Pte {
 public:
   // The numeric values matter. Bit 0 is the hardware present bit, so only types the hardware should
-  // walk may set it: kPhysical is 1 and every software-only type is even. The hardware stops at the
-  // present bit, so the software types occupy bits it never reads. Do not add an odd-valued type
-  // that is not a real hardware mapping.
+  // walk may set it: kPhysical is 1. The software-only types leave bits 0 to 2 clear as well, since
+  // Intel's extended page tables, the format of a guest's memory there (eptPage), read those three
+  // as read, write and execute, and take an entry with any of them set as present or misconfigured.
+  // Neither format reads further on an entry with them clear, so the software types occupy bits 3
+  // and 4. Do not add a type that sets bits 0 to 2 and is not a real hardware mapping.
   //
-  // kCompressed uses the last even value three bits can hold. A fifth software type needs mType
-  // widened to four bits, which is free on both ports: bit 3 is PWT here and AttrIndx[0] on
-  // aarch64, and neither is read on an entry the hardware does not walk.
-  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 2, kProtected = 4, kCompressed = 6 };
+  // kCompressed uses the last value two bits can hold. A fifth software type needs mType widened
+  // to six bits: bit 5 is the accessed bit, which nothing reads on an entry the hardware does not
+  // walk.
+  enum class Type { kInvalid = 0, kPhysical = 1, kReserved = 8, kProtected = 16, kCompressed = 24 };
 
   // Produces an invalid entry. constexpr so the page table arrays boot fills from assembly can be
   // constinit; they are written before any C++ runs, and a dynamic initializer would run later from
@@ -93,6 +95,49 @@ public:
     Pte pte(Type::kPhysical, 0, permissions, cache);
     pte.hardware.mPfn = address / kPageSize;
     pte.hardware.mPat = 1;
+    return pte;
+  }
+
+  // A leaf in Intel's extended page table format, which a guest's memory takes there (Vmx). Bits 0
+  // to 2 are read, write and execute, and bits 3 to 5 the memory type, which the guest's own page
+  // attributes then refine as they do a page's cache type on the host. Bit 6, which would ignore
+  // them, stays clear. The copied and lazy bits are where they are in the host format, which these
+  // tables leave alone, and so are the frame and the write bit, so physicalAddress(), writable(),
+  // readOnly(), copied() and lazy() serve either format. permissions(), cache(), user() and
+  // global() do not.
+  static constexpr Pte eptPage(physaddr_t address, MemoryPermissions permissions,
+                               MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(permissions != MemoryPermissions::kNoAccess);
+
+    Pte pte;
+    pte.hardware = {};
+    pte.hardware.mPresent = 1;
+    pte.physicalAddress(address);
+    pte.hardware.mWrite = (permissions == MemoryPermissions::kReadWrite) ||
+                          (permissions == MemoryPermissions::kReadWriteExecute);
+    pte.hardware.mUser = (permissions == MemoryPermissions::kReadExecute) ||
+                         (permissions == MemoryPermissions::kReadWriteExecute);
+
+    // Uncacheable 0, write-combining 1, write-through 4 and write-back 6, in bits 3 to 5.
+    unsigned type = 6;
+    switch (cache) {
+    case MemoryCache::kWriteBack:
+      break;
+    case MemoryCache::kWriteThrough:
+      type = 4;
+      break;
+    case MemoryCache::kUncacheable:
+    case MemoryCache::kStrongUncacheable:
+      type = 0;
+      break;
+    case MemoryCache::kWriteCombining:
+      type = 1;
+      break;
+    }
+
+    pte.hardware.mWt = type & 1;
+    pte.hardware.mCd = (type >> 1) & 1;
+    pte.hardware.mAccessed = (type >> 2) & 1;
     return pte;
   }
 
@@ -286,15 +331,15 @@ private:
     } hardware;
 
     struct {
-      uint64_t mType : 3;
-      uint64_t mIgnored : 61;
+      uint64_t mType : 5;
+      uint64_t mIgnored : 59;
     } software;
 
     // The copied and lazy bits are at the same positions as hardware.mCopied and hardware.mLazy, so
     // both survive a page being put behind kNoAccess and brought back.
     struct {
-      uint64_t mType : 3;
-      uint64_t mIgnored : 6;
+      uint64_t mType : 5;
+      uint64_t mIgnored : 4;
       uint64_t mCopied : 1;
       uint64_t mLazy : 1;
       uint64_t mIgnored2 : 1;
@@ -306,8 +351,8 @@ private:
     // The copied bit is at the same position as hardware.mCopied, so copied() reads it from any
     // kind of entry.
     struct {
-      uint64_t mType : 3;
-      uint64_t mIgnored : 6;
+      uint64_t mType : 5;
+      uint64_t mIgnored : 4;
       uint64_t mCopied : 1;
       uint64_t mIgnored2 : 2;
       uint64_t mHandle : 36;
@@ -328,6 +373,10 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).p
 static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWrite).physicalAddress() ==
               0x1000);
 static_assert(Pte(Pte::Type::kReserved).reserved());
+static_assert(Pte::eptPage(0x1000, MemoryPermissions::kRead).present());
+static_assert(!Pte::eptPage(0x1000, MemoryPermissions::kRead).writable());
+static_assert(Pte::eptPage(0x1000, MemoryPermissions::kReadWrite).writable());
+static_assert(Pte::eptPage(0x1000, MemoryPermissions::kReadWrite).physicalAddress() == 0x1000);
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 

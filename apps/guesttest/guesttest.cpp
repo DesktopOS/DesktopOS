@@ -1008,9 +1008,13 @@ void measure() {
                     std::chrono::duration_cast<std::chrono::nanoseconds>(took).count() / kExits));
 }
 
-// Whether the processor could run guests, whatever the firmware and kernel make of it.
+// Whether the processor could run guests, whatever the firmware and kernel make of it: one with
+// VMX, or with SVM and nested paging.
 bool capable() {
   unsigned a, b, c, d;
+  if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 5))) {
+    return true;
+  }
   return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & (1u << 2)) &&
          __get_cpuid(0x8000000a, &a, &b, &c, &d) && (d & 1);
 }

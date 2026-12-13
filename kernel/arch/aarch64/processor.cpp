@@ -427,6 +427,9 @@ void setKernelStack(void *top) {}
 // this is never reached with anything to do.
 void setIoPortPermissions(Process *process) {}
 
+// Nothing to do: each run saves a guest's state as it stops.
+void unloadGuest() {}
+
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr),
       dpcLock("processor dpc queue", Irql::kHigh), ipiContext(nullptr), ipiFunction(nullptr),
