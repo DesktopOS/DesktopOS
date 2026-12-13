@@ -84,14 +84,27 @@ interface MachineHost {
           local      :Bool,
           internet   :Bool);
 
-  # The next session, answered when someone runs a command or the service reads Linux's files.
-  # Its far end is a caller of Machines.run, or with `files` the service's volume of Linux's files
-  # (services/machines.md#linux-files-on-the-host), for the agent's files port.
-  next @1 () -> (session :UInt32 $Rpc.handle(channel), files :Bool);
+  # The next session, answered when someone runs a command, the service reads Linux's files or a
+  # program connects to Docker. `kind` says which, and so which of the agent's ports it is for.
+  next @1 () -> (session :UInt32 $Rpc.handle(channel), kind :SessionKind);
 
   # Asks to end the guest, which has had no session for a while, having taken `received` sessions
   # from `next`. `granted` is false when more were given; once it is true, no more are.
   stop @2 (received :UInt64) -> (granted :Bool);
+}
+
+# What a session's far end is, which the monitor connects to the agent's port for it.
+enum SessionKind {
+  # A caller of Machines.run, which speaks the agent's protocol (services/machines/agent.md).
+  command @0;
+
+  # The service's volume of Linux's files (services/machines.md#linux-files-on-the-host).
+  files @1;
+
+  # A program connected to Docker's socket, through the service, whose bytes are the engine's
+  # (services/machines.md#docker). An empty message ends a direction, as a stream socket's
+  # shutdown does (services/local-sockets.md#connections), both ways.
+  docker @2;
 }
 
 # A folder of the host's that Linux sees at the same path: services/machines.md#shared-folders.

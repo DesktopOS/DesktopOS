@@ -43,6 +43,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -1256,6 +1257,13 @@ private:
 // registry the suite serves at this computer's address, and commands run in it as the user, with
 // what its configuration names and the shared folders. One whose layer does not match its digest
 // is not installed.
+// The image's userland, for a layer: what a command in `system` sees but the agent and Docker's
+// engine, as tar's arguments.
+constexpr char kUserland[] =
+    "--exclude=usr/lib/desktop --exclude=etc/shadow --exclude=usr/bin/dockerd "
+    "--exclude=usr/bin/docker-proxy --exclude=usr/bin/docker-init --exclude=usr/bin/containerd "
+    "--exclude=usr/bin/containerd-shim-runc-v2 --exclude=usr/bin/runc bin etc lib sbin usr";
+
 int testLinuxEnvironments() {
   int failures = 0;
   auto expectRefused = [&](std::vector<std::string> arguments, const char *saying, int seconds) {
@@ -1278,10 +1286,9 @@ int testLinuxEnvironments() {
     return failures;
   }
   std::string first, second, errors;
-  auto status = runLinux({"sh", "-c",
-                          "tar -czf - -C / --exclude=usr/lib/desktop --exclude=etc/shadow bin etc "
-                          "lib sbin usr 2>/dev/null; test -e /etc/motd"},
-                         first, 120, nullptr, &errors);
+  auto status = runLinux(
+      {"sh", "-c", std::string("tar -czf - -C / ") + kUserland + " 2>/dev/null; test -e /etc/motd"},
+      first, 120, nullptr, &errors);
   status = status
                ? status
                : runLinux({"sh", "-c",
@@ -1359,6 +1366,338 @@ int testLinuxEnvironments() {
   return failures;
 }
 
+// An answer from Docker's engine: its status, headers and body, the chunks of one sent in chunks
+// joined.
+struct DockerAnswer {
+  int status = 0;
+  std::string headers;
+  std::string body;
+};
+
+// A connection to Docker's socket, /dev/docker, which sends requests and reads their answers.
+class DockerClient {
+public:
+  DockerClient() {
+    socket_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, "/dev/docker");
+    if ((socket_ >= 0) &&
+        connect(socket_, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+      base::logError("Docker: /dev/docker could not be connected to: %s.", strerror(errno));
+      close(socket_);
+      socket_ = -1;
+    }
+  }
+  ~DockerClient() {
+    if (socket_ >= 0) {
+      close(socket_);
+    }
+  }
+
+  int socket() const { return socket_; }
+
+  // Sends a request with `body` as JSON, or as `type` when it names one, and reads its answer.
+  bool ask(const std::string &method, const std::string &path, const std::string &body,
+           DockerAnswer &answer, int seconds, const std::string &type = "application/json",
+           const std::string &headers = {}) {
+    deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    auto request = method + " /v1.47" + path + " HTTP/1.1\r\nHost: docker\r\n" + headers;
+    if (!body.empty()) {
+      request +=
+          "Content-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+    }
+    request += "\r\n" + body;
+    if (!send(request) || !line(answer.headers, "\r\n\r\n")) {
+      return false;
+    }
+    answer.status = atoi(answer.headers.c_str() + answer.headers.find(' ') + 1);
+    answer.body.clear();
+    auto field = [&](const char *name) {
+      auto at = answer.headers.find(std::string("\r\n") + name + ": ");
+      return (at == std::string::npos) ? std::string()
+                                       : answer.headers.substr(at + strlen(name) + 4,
+                                                               answer.headers.find("\r\n", at + 2) -
+                                                                   at - strlen(name) - 4);
+    };
+    if (answer.status == 101) {
+      return true;
+    }
+    if (field("Transfer-Encoding") == "chunked") {
+      for (;;) {
+        std::string size;
+        if (!line(size, "\r\n")) {
+          return false;
+        }
+        auto count = strtoul(size.c_str(), nullptr, 16);
+        std::string chunk;
+        if (!take(count + 2, chunk)) {
+          return false;
+        }
+        if (!count) {
+          return true;
+        }
+        answer.body += chunk.substr(0, count);
+      }
+    }
+    return take(strtoul(field("Content-Length").c_str(), nullptr, 10), answer.body);
+  }
+
+  bool send(const std::string &bytes) {
+    for (size_t sent = 0; sent < bytes.size();) {
+      auto count = ::send(socket_, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL);
+      if (count <= 0) {
+        return false;
+      }
+      sent += static_cast<size_t>(count);
+    }
+    return true;
+  }
+
+  // Reads until the other end has ended its sending.
+  bool rest(std::string &into, int seconds) {
+    deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (fill()) {
+    }
+    into += std::exchange(buffered_, {});
+    return ended_;
+  }
+
+private:
+  bool fill() {
+    pollfd waiting = {socket_, POLLIN, 0};
+    while (std::chrono::steady_clock::now() < deadline_) {
+      if (poll(&waiting, 1, 100) <= 0) {
+        continue;
+      }
+      char buffer[64 << 10];
+      auto count = recv(socket_, buffer, sizeof(buffer), 0);
+      if (count <= 0) {
+        ended_ = true;
+        return false;
+      }
+      buffered_.append(buffer, static_cast<size_t>(count));
+      return true;
+    }
+    return false;
+  }
+
+  // Takes what is buffered up to and including `end`.
+  bool line(std::string &into, const char *end) {
+    for (;;) {
+      auto at = buffered_.find(end);
+      if (at != std::string::npos) {
+        into = buffered_.substr(0, at + strlen(end));
+        buffered_.erase(0, at + strlen(end));
+        return true;
+      }
+      if (!fill()) {
+        return false;
+      }
+    }
+  }
+
+  bool take(size_t count, std::string &into) {
+    while (buffered_.size() < count) {
+      if (!fill()) {
+        return false;
+      }
+    }
+    into += buffered_.substr(0, count);
+    buffered_.erase(0, count);
+    return true;
+  }
+
+  int socket_ = -1;
+  std::string buffered_;
+  bool ended_ = false;
+  std::chrono::steady_clock::time_point deadline_;
+};
+
+// What a container wrote, from its logs' frames: each a byte for the stream, three of nothing, a
+// 32-bit length in network order and the bytes.
+std::string unframed(const std::string &frames) {
+  std::string out;
+  for (size_t at = 0; at + 8 <= frames.size();) {
+    auto length = (uint32_t{static_cast<uint8_t>(frames[at + 4])} << 24) |
+                  (uint32_t{static_cast<uint8_t>(frames[at + 5])} << 16) |
+                  (uint32_t{static_cast<uint8_t>(frames[at + 6])} << 8) |
+                  uint32_t{static_cast<uint8_t>(frames[at + 7])};
+    out += frames.substr(at + 8, length);
+    at += 8 + length;
+  }
+  return out;
+}
+
+// Docker's engine runs in Linux and is reached at /dev/docker: it loads an image made of the
+// image's userland, and a container of it binds a shared folder through /Home, publishes a port
+// the host reaches on its loopback, looks a name up and writes to a shared folder; a container
+// binding a declined folder is refused; an exec carries its input's end and its output both ways
+// on an upgraded connection; and with every container removed, the guest can pause.
+int testLinuxDocker() {
+  constexpr uint16_t kPublished = 8125;
+  int failures = 0;
+  auto fail = [&](const char *what, const DockerAnswer &answer) {
+    base::logError("Docker: %s answered %d: %s%s", what, answer.status, answer.headers.c_str(),
+                   answer.body.c_str());
+    ++failures;
+  };
+
+  DockerClient client;
+  DockerAnswer answer;
+  if (!client.ask("GET", "/_ping", {}, answer, 120) || (answer.status != 200) ||
+      (answer.body != "OK")) {
+    fail("GET /_ping", answer);
+    return failures;
+  }
+  // A second request on the same connection.
+  if (!client.ask("GET", "/version", {}, answer, 30) || (answer.status != 200) ||
+      (answer.body.find("\"Os\":\"linux\"") == std::string::npos)) {
+    fail("GET /version", answer);
+  }
+
+  // An image of one layer, BusyBox and the C library from the image's userland, as `docker save`
+  // writes one.
+  std::string archive, errors;
+  auto status = runLinux(
+      {"sh", "-c",
+       "set -e; rm -rf /tmp/image; mkdir /tmp/image; cd /tmp/image; m=$(uname -m); "
+       "tar -cf layer.tar -C / bin/busybox bin/sh bin/cat bin/sleep usr/bin/nc usr/bin/nslookup "
+       "lib/ld-musl-$m.so.1 lib/libc.musl-$m.so.1; layer=$(sha256sum layer.tar | cut -d' ' -f1); "
+       "case $m in aarch64) arch=arm64;; *) arch=amd64;; esac; "
+       "printf '{\"architecture\":\"%s\",\"os\":\"linux\",\"config\":{\"Env\":[\"PATH=/usr/"
+       "sbin:/usr/bin:/sbin:/bin\"]},\"rootfs\":{\"type\":\"layers\",\"diff_ids\":["
+       "\"sha256:%s\"]}}' $arch $layer > config.json; "
+       "printf '[{\"Config\":\"config.json\",\"RepoTags\":[\"desktop-test:1\"],\"Layers\":["
+       "\"layer.tar\"]}]' > manifest.json; tar -cf - manifest.json config.json layer.tar; "
+       "cd /; rm -r /tmp/image"},
+      archive, 120, nullptr, &errors);
+  if (status || (archive.size() < (256 << 10))) {
+    base::logError("Docker: the image could not be made: %d, %zu bytes, \"%s\".", status,
+                   archive.size(), errors.c_str());
+    return failures + 1;
+  }
+  if (!client.ask("POST", "/images/load?quiet=1", archive, answer, 120, "application/x-tar") ||
+      (answer.status != 200) || (answer.body.find("desktop-test:1") == std::string::npos)) {
+    fail("POST /images/load", answer);
+    return failures;
+  }
+
+  // Creates and starts the container `name` of the image, running `command` with `host` JSON for
+  // its HostConfig, and says whether it could.
+  auto start = [&](const std::string &name, const std::string &command, const std::string &host) {
+    auto body = R"({"Image":"desktop-test:1","Cmd":["sh","-c",")" + command +
+                R"("],"ExposedPorts":{"80/tcp":{}},"HostConfig":)" + host + "}";
+    DockerAnswer created;
+    if (!client.ask("POST", "/containers/create?name=" + name, body, created, 60) ||
+        (created.status != 201)) {
+      fail(("creating " + name).c_str(), created);
+      return false;
+    }
+    DockerAnswer started;
+    if (!client.ask("POST", "/containers/" + name + "/start", {}, started, 60) ||
+        (started.status != 204)) {
+      fail(("starting " + name).c_str(), started);
+      return false;
+    }
+    return true;
+  };
+  // Waits for a container to end, and says what it wrote, or nothing if it failed.
+  auto ended = [&](const std::string &name) -> std::optional<std::string> {
+    DockerAnswer waited, logs;
+    if (!client.ask("POST", "/containers/" + name + "/wait", {}, waited, 60) ||
+        (waited.status != 200) || (waited.body.find("\"StatusCode\":0") == std::string::npos) ||
+        !client.ask("GET", "/containers/" + name + "/logs?stdout=1&stderr=1", {}, logs, 30) ||
+        (logs.status != 200)) {
+      fail(("waiting for " + name).c_str(), waited.status == 200 ? logs : waited);
+      return std::nullopt;
+    }
+    return unframed(logs.body);
+  };
+  auto removeContainer = [&](const std::string &name) {
+    DockerAnswer removed;
+    if (!client.ask("DELETE", "/containers/" + name + "?force=1", {}, removed, 60) ||
+        (removed.status != 204)) {
+      fail(("removing " + name).c_str(), removed);
+    }
+  };
+
+  // A server in a container, of a shared folder bound through /Home, at a port the host reaches.
+  if (start("desktop-served", "while :; do nc -l -p 80 < /www/hello.txt; done",
+            R"({"Binds":["/Home/LinuxShared:/www:ro"],"PortBindings":{"80/tcp":[{"HostPort":")" +
+                std::to_string(kPublished) + R"("}]}})")) {
+    auto socket = connectWhenListening(kPublished, 60);
+    std::string received;
+    if ((socket < 0) || !exchange(socket, {}, received, 30) || (received != "from the host\n")) {
+      base::logError("Docker: the published port %s, and gave \"%s\".",
+                     (socket < 0) ? "could not be connected to" : "failed", received.c_str());
+      ++failures;
+    }
+    if (socket >= 0) {
+      close(socket);
+    }
+    removeContainer("desktop-served");
+  }
+
+  // A container looks a name up at its bridge, and writes to a shared folder.
+  (void)unlink((kShared + "/written").c_str());
+  if (start("desktop-names",
+            "nslookup localhost >/dev/null && echo looked up; echo from a container > "
+            "/out/written",
+            R"({"Binds":[")" + kShared + R"(:/out"]})")) {
+    auto wrote = ended("desktop-names");
+    if (wrote && (*wrote != "looked up\n")) {
+      base::logError("Docker: the container wrote \"%s\", expecting \"looked up\".",
+                     wrote->c_str());
+      ++failures;
+    }
+    if (readFile(kShared + "/written") != "from a container\n") {
+      base::logError("Docker: the host read \"%s\" from what a container wrote to a shared "
+                     "folder.",
+                     readFile(kShared + "/written").c_str());
+      ++failures;
+    }
+    removeContainer("desktop-names");
+  }
+
+  // A folder Linux may not use is refused, and the connection goes on.
+  if (!client.ask("POST", "/containers/create?name=desktop-declined",
+                  R"({"Image":"desktop-test:1","HostConfig":{"Binds":[")" + kDeclined +
+                      R"(/sub:/x"]}})",
+                  answer, 30) ||
+      (answer.status != 403) ||
+      (answer.body.find(kDeclined + "/sub is not shared with Linux.") == std::string::npos)) {
+    fail("creating a container binding a declined folder", answer);
+  }
+
+  // An exec on an upgraded connection: its input's end reaches it, and its output and end come
+  // back.
+  if (start("desktop-exec", "sleep 60", "{}")) {
+    DockerAnswer exec;
+    if (!client.ask("POST", "/containers/desktop-exec/exec",
+                    R"({"Cmd":["cat"],"AttachStdin":true,"AttachStdout":true})", exec, 30) ||
+        (exec.status != 201)) {
+      fail("creating an exec", exec);
+    } else {
+      auto id = exec.body.substr(exec.body.find("\"Id\":\"") + 6, 64);
+      DockerClient upgraded;
+      DockerAnswer switched;
+      std::string output;
+      if (!upgraded.ask("POST", "/exec/" + id + "/start", R"({"Detach":false,"Tty":false})",
+                        switched, 30, "application/json",
+                        "Connection: Upgrade\r\nUpgrade: tcp\r\n") ||
+          (switched.status != 101) || !upgraded.send("through cat\n") ||
+          shutdown(upgraded.socket(), SHUT_WR) || !upgraded.rest(output, 30) ||
+          (unframed(output) != "through cat\n")) {
+        base::logError("Docker: an exec on an upgraded connection answered %d and gave \"%s\".",
+                       switched.status, unframed(output).c_str());
+        ++failures;
+      }
+    }
+    removeContainer("desktop-exec");
+  }
+  return failures;
+}
 } // namespace
 
 int testGuests() { return runGuestTest({}, 60); }
@@ -1421,6 +1760,7 @@ int testLinux() {
   failures += testLinuxMemory();
   failures += testLinuxStolenTime();
   failures += testLinuxTerminated();
+  failures += testLinuxDocker();
 
   // The agent is among Linux's processes, and Linux's kernel threads are not.
   auto seen = guestSeen(true);

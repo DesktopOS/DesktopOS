@@ -38,9 +38,9 @@
 namespace desktop::machines::monitor {
 namespace {
 
-// With no session or connection to a server in it, the guest is paused after kPause and ended after
-// kStop, as long as it has used less than kBusy of a processor over each kCheck, the interval this
-// is looked at. See services/machines.md#idle-guests.
+// With no session, connection to a server in it or running container, the guest is paused after
+// kPause and ended after kStop, as long as it has used less than kBusy of a processor over each
+// kCheck, the interval this is looked at. See services/machines.md#idle-guests.
 constexpr auto kPause = std::chrono::seconds(30);
 constexpr auto kStop = std::chrono::minutes(5);
 constexpr auto kCheck = std::chrono::seconds(10);
@@ -170,12 +170,25 @@ public:
         Machine::stop(0);
       }
       ++received_;
-      auto files = given.results().getFiles();
+      auto kind = virtio::Session::kCommand;
+      const char *wanted = "a command";
+      switch (given.results().getKind()) {
+      case ::SessionKind::FILES:
+        kind = virtio::Session::kFiles;
+        wanted = "its files";
+        break;
+      case ::SessionKind::DOCKER:
+        kind = virtio::Session::kDocker;
+        wanted = "Docker";
+        break;
+      default:
+        break;
+      }
       if (machine_->paused()) {
         machine_->resume();
-        base::logDebug("Linux resumed for %s.", files ? "its files" : "a command");
+        base::logDebug("Linux resumed for %s.", wanted);
       }
-      machine_->sockets().add(given.handles.session.release(), files);
+      machine_->sockets().add(given.handles.session.release(), kind);
     }
   }
 

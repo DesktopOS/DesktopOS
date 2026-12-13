@@ -7,6 +7,7 @@
  *   Desktop Machines Service
  **********************************************************/
 #include "machines.h"
+#include "docker.h"
 #include "volume.h"
 #include <algorithm>
 #include <base/channel.h>
@@ -49,14 +50,19 @@
 #include <vfs.rpc.h>
 
 // Starts the Linux guest's monitor when a command is asked for, and gives it the guest, the files
-// to start, and each command's session; and serves the Linux user's home directory as a volume,
-// which starts the guest too. See services/machines.md.
+// to start, and each command's session; serves the Linux user's home directory as a volume, and
+// relays programs' connections to Docker's socket to the engine in Linux, which start the guest
+// too. See services/machines.md.
 namespace desktop::machines::service {
 namespace {
 
 // The name the namespace reaches the volume of Linux's files by, and its source there.
 constexpr char kFileSystemService[] = "filesystem.linux";
 constexpr char kHomeSource[] = "linux";
+
+// The name programs reach Docker's engine by, which /dev/docker opens
+// (services/local-sockets.md#service-sockets).
+constexpr char kDockerService[] = "machines.docker";
 
 // The guest's memory: half the computer's, within these bounds. Its pages cost nothing until the
 // guest touches them.
@@ -118,8 +124,8 @@ public:
   // Gives the monitor a new session, and answers its caller with the other end.
   void give(rpc::Machines::Service::RunContext context);
 
-  // Gives the monitor a session's channel: a command's, or with `files`, the volume's.
-  void pass(base::Channel session, bool files);
+  // Gives the monitor a session's channel, of `kind`.
+  void pass(base::Channel session, ::SessionKind kind);
 
   // Answers callers waiting for the guest with `status`.
   void fail(SystemCallError status);
@@ -148,7 +154,7 @@ public:
 
 private:
   Machines &machines_;
-  std::deque<std::pair<base::Channel, bool>> queued_;
+  std::deque<std::pair<base::Channel, ::SessionKind>> queued_;
   std::optional<NextContext> asking_;
   uint64_t given_ = 0;
 };
@@ -170,6 +176,12 @@ public:
     callers_.push_back(std::move(caller));
   }
 
+  // A monitor's guest could not be had, for `status`, as Machines.run says.
+  void failed(SystemCallError status) {
+    failure_ = status;
+    ++failures_;
+  }
+
   // The monitor that is no longer the one to give sessions to.
   void retire(Monitor &monitor) {
     if (current_ == &monitor) {
@@ -189,6 +201,9 @@ public:
   // Mounts the volume of Linux's files under /Volumes, once.
   base::Task attach();
 
+  // Relays a program's connection to Docker's socket (docker.h).
+  void docker(base::Channel client);
+
   // The volume, once made, and whether the namespace has it.
   filesystem::Volume *home() const { return home_.get(); }
 
@@ -205,6 +220,8 @@ private:
   base::Async<bool> begin(Monitor *started);
   base::Async<Access> approved();
   base::Async<bool> share(std::string folder);
+  base::Async<bool> shareBound(std::string path);
+  base::Async<std::pair<SystemCallError, base::Channel>> openDocker();
   bool held(Monitor *monitor) const {
     return std::ranges::any_of(monitors_, [&](const auto &each) { return each.get() == monitor; });
   }
@@ -220,6 +237,10 @@ private:
   // its guest or no longer gives sessions.
   base::Waiters launched_{executor_};
   base::Waiters changed_{executor_};
+
+  // Why a guest last could not be had, and how many times one could not.
+  SystemCallError failure_ = SystemCallError::kSuccess;
+  uint64_t failures_ = 0;
 
   // The volume of Linux's files and its format, made at the first attach, and whether the namespace
   // has mounted it or is being asked to. A guest starting tries again where it would not.
@@ -326,25 +347,26 @@ void Monitor::give(rpc::Machines::Service::RunContext context) {
     context.reply();
     return;
   }
-  pass(std::move(pair.first), false);
+  pass(std::move(pair.first), ::SessionKind::COMMAND);
   context.results().setStatus(static_cast<int64_t>(SystemCallError::kSuccess));
   context.handles.session = std::move(pair.second);
   context.reply();
 }
 
-void Monitor::pass(base::Channel session, bool files) {
+void Monitor::pass(base::Channel session, ::SessionKind kind) {
   if (asking_) {
     asking_->handles.session = std::move(session);
-    asking_->results().setFiles(files);
+    asking_->results().setKind(kind);
     asking_->reply();
     asking_.reset();
     ++given_;
   } else {
-    queued_.emplace_back(std::move(session), files);
+    queued_.emplace_back(std::move(session), kind);
   }
 }
 
 void Monitor::fail(SystemCallError status) {
+  machines_.failed(status);
   auto callers = std::move(waiting);
   waiting.clear();
   for (auto &caller : callers) {
@@ -358,7 +380,7 @@ void Monitor::fail(SystemCallError status) {
 base::rpc::Handled Monitor::next(NextContext context) {
   if (!queued_.empty()) {
     context.handles.session = std::move(queued_.front().first);
-    context.results().setFiles(queued_.front().second);
+    context.results().setKind(queued_.front().second);
     queued_.pop_front();
     ++given_;
     context.reply();
@@ -456,12 +478,88 @@ base::Async<std::shared_ptr<FilesLink>> Machines::openFiles(bool start) {
     } catch (const std::exception &) {
       co_return nullptr;
     }
-    monitor->pass(std::move(pair.first), true);
+    monitor->pass(std::move(pair.first), ::SessionKind::FILES);
     auto link = std::make_shared<FilesLink>(executor_, std::move(pair.second));
     link->start();
     co_return link;
   }
   co_return nullptr;
+}
+
+void Machines::docker(base::Channel client) {
+  auto relay = std::make_shared<DockerRelay>(
+      executor_, std::move(client), [this] { return openDocker(); },
+      [this](std::string path) { return shareBound(std::move(path)); });
+  relay->start();
+}
+
+// A session to Docker's engine in the guest, which is started for it if it is not running, or why
+// there is none, as Machines.run says. While no guest runs, the person is asked about the network
+// first, as for a command.
+base::Async<std::pair<SystemCallError, base::Channel>> Machines::openDocker() {
+  if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
+    co_return std::pair{SystemCallError::kNotFound, base::Channel()};
+  }
+  if (!current_) {
+    (void)co_await share({});
+  }
+  // Twice, for a guest that was stopping as it was asked.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    auto failures = failures_;
+    if (!current_ && !co_await begin(makeMonitor())) {
+      co_return std::pair{SystemCallError::kUnexpected, base::Channel()};
+    }
+    auto *monitor = current_;
+    while (monitor && held(monitor) && !monitor->started && !monitor->ending) {
+      co_await changed_;
+    }
+    if (!monitor || !held(monitor) || monitor->ending) {
+      if (failures_ != failures) {
+        co_return std::pair{failure_, base::Channel()};
+      }
+      continue;
+    }
+    base::ChannelPair pair;
+    try {
+      pair = base::Channel::create();
+    } catch (const std::exception &) {
+      co_return std::pair{SystemCallError::kNoMemory, base::Channel()};
+    }
+    monitor->pass(std::move(pair.first), ::SessionKind::DOCKER);
+    co_return std::pair{SystemCallError::kSuccess, std::move(pair.second)};
+  }
+  co_return std::pair{SystemCallError::kUnexpected, base::Channel()};
+}
+
+// Shares the folder holding `path`, which a container or volume binds and names the host's, as a
+// command's folder is shared: the folder the nearest directory there that exists is in, since the
+// engine makes the rest in Linux. See services/machines.md#docker.
+base::Async<bool> Machines::shareBound(std::string path) {
+  // Docker cleans the path, so "." and ".." are taken as it would take them.
+  std::vector<std::string_view> kept;
+  for (auto part : filesystem::view::components(path)) {
+    if (part == "..") {
+      if (!kept.empty()) {
+        kept.pop_back();
+      }
+    } else if (part != ".") {
+      kept.push_back(part);
+    }
+  }
+  std::string directory;
+  for (auto part : kept) {
+    directory += '/';
+    directory += part;
+  }
+  // A path under /Home resolves through the host's link to /User/Home, which Linux has too.
+  for (;;) {
+    struct stat status = {};
+    if (directory.empty() || (stat(directory.c_str(), &status) == 0 && S_ISDIR(status.st_mode))) {
+      break;
+    }
+    directory.resize(directory.rfind('/'));
+  }
+  co_return co_await share(folderFor(resolve(directory.empty() ? "/" : directory)));
 }
 
 void Machines::guestStarted() {
@@ -887,8 +985,9 @@ private:
   Machines &machines_;
 };
 
-// Answers the Loader's Provider.connect for both services: a Machines channel for `machines`, and
-// the namespace's FileSystem channel for filesystem.linux.
+// Answers the Loader's Provider.connect for its services: a Machines channel for `machines`, the
+// namespace's FileSystem channel for filesystem.linux, and a connection to Docker's socket for
+// machines.docker.
 class Provider : public rpc::Provider::Service {
 public:
   Provider(base::Executor &executor, Machines &machines)
@@ -901,6 +1000,8 @@ public:
           executor_, context.paramHandles.client.take(), files_);
       server->start();
       fileSystems_.push_back(std::move(server));
+    } else if (service == kDockerService) {
+      machines_.docker(context.paramHandles.client.take());
     } else {
       machines_.connect(context.paramHandles.client.take());
     }

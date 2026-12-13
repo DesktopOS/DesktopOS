@@ -511,11 +511,13 @@ package_manifests += files('media/media.json')
 # `linux` command; see machines.md. The monitor runs guests of its own architecture, and has no
 # manifest: the service names exactly what it may do at each start.
 capnp_schemas += {'machines': 'services/machines/machines.capnp'}
-program_sources += {'Machines': files('machines/machines.cpp', 'machines/volume.cpp')}
+program_sources += {
+  'Machines': files('machines/machines.cpp', 'machines/volume.cpp', 'machines/docker.cpp'),
+}
 program_schemas += {
   'Machines': ['machines', 'filesystem', 'vfs', 'policy', 'open', 'loader', 'service_registry', 'logger'],
 }
-program_libraries += {'Machines': ['filesystem']}
+program_libraries += {'Machines': ['filesystem', 'settings']}
 service_programs += ['Machines']
 package_manifests += files('machines/machines.json')
 program_sources += {'linux': files('machines/linux.cpp')}

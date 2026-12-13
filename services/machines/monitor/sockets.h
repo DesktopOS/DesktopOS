@@ -25,6 +25,9 @@
 
 namespace desktop::machines::monitor::virtio {
 
+// What a session's far end is (MachineHost.next), and so which of the agent's ports it is for.
+enum class Session : uint8_t { kCommand, kFiles, kDocker };
+
 // vsock, the guest's stream sockets to the host, which carry the agent's protocol
 // (services/machines/agent.md). The agent connects to the host's control port and says it is
 // ready, and each session's channel, a stream of bytes from a caller of Machines.run, is connected
@@ -35,7 +38,9 @@ namespace desktop::machines::monitor::virtio {
 // each connection it takes is passed to the agent's forward port
 // (services/machines.md#the-network). A files session's channel, which the Machines service reads
 // Linux's files through, is connected to the agent's files port
-// (services/machines.md#linux-files-on-the-host).
+// (services/machines.md#linux-files-on-the-host), and a Docker session's, a program's connection to
+// Docker's socket, to its Docker port, where each end's shutdown is carried to the other
+// (services/machines.md#docker).
 //
 // A thread of its own moves bytes between the sessions' channels or the host's sockets and the
 // guest, waiting on a port for them and for what the processors' threads tell it. Each direction
@@ -52,14 +57,18 @@ public:
   // Starts the thread.
   SystemCallError start();
 
-  // A session's channel, connected to the agent once it is ready: to its command port, or to its
-  // files port for `files`. From any thread.
-  void add(ChannelHandle session, bool files);
+  // A session's channel, connected to the agent once it is ready, at the port for its kind. From
+  // any thread.
+  void add(ChannelHandle session, Session kind);
 
-  // How many sessions and connections to Linux's servers are open, and since when there have been
-  // none and nothing was sent on a files session, in the monotonic clock's nanoseconds. A files
-  // session is not counted: what is sent on it counts as using the guest when it is sent.
+  // How many sessions and connections to Linux's servers are open, counting running containers as
+  // one, and since when there have been none and nothing was sent on a files session, in the
+  // monotonic clock's nanoseconds. A files session is not counted: what is sent on it counts as
+  // using the guest when it is sent.
   uint32_t sessions() const { return sessions_.load(); }
+
+  // Whether a container runs, as the agent's Containers says. Under the machine's lock.
+  void containers(bool running);
   uint64_t idleSince() const { return idleSince_.load(); }
 
   // Counts what has been sent on files sessions, either way, so that whoever is about to pause the
@@ -157,8 +166,11 @@ private:
     // A connection to a server in Linux, which the host took and counts as a session.
     bool incoming = false;
 
-    // A files session's, which is not counted as a session.
+    // A session's kind: a files session is not counted as a session, and a Docker session carries
+    // shutdowns both ways, the guest's as an empty message once it has the rest.
+    Session kind = Session::kCommand;
     bool files = false;
+    bool markSent = false;
   };
 
   // A host socket listening on loopback at a port a server in Linux listens on, made outside the
@@ -207,7 +219,7 @@ private:
 
   void receive(const Header &header, const uint8_t *payload, size_t size);
   void control(Connection &connection, const uint8_t *payload, size_t size);
-  void connect(ChannelHandle session, bool files);
+  void connect(ChannelHandle session, Session kind);
 
   // Something was sent on a files session: the guest is not idle, and is resumed if the host sent
   // it.
@@ -251,8 +263,10 @@ private:
   std::map<uint64_t, std::unique_ptr<Connection>> connections_;
   std::map<uint64_t, Connection *> byId_;
   std::vector<Header> replies_;
-  // Sessions given before the agent was ready, and whether each is a files session.
-  std::vector<std::pair<ChannelHandle, bool>> waiting_;
+  // Sessions given before the agent was ready, and the kind of each.
+  std::vector<std::pair<ChannelHandle, Session>> waiting_;
+  // Whether the agent last said a container runs, which counts as a session.
+  bool containers_ = false;
   std::vector<uint8_t> packet_;
   // What a relay reads from the host's socket into.
   std::vector<uint8_t> received_;

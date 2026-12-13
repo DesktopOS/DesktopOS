@@ -101,6 +101,12 @@ bool Machine::start() {
         files_->replayed(batch);
       }
     }
+    if (type == agent::Type::kContainers) {
+      auto running = reader.u32();
+      if (!reader.failed()) {
+        sockets_->containers(running != 0);
+      }
+    }
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);
     }

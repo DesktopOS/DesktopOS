@@ -990,6 +990,8 @@ int run() {
              std::pair{"network:tunnel", BundleUse::kAsked},
              std::pair{"devices:gpu", BundleUse::kGiven},
              std::pair{"devices:hid", BundleUse::kAsked},
+             std::pair{"machines.docker", BundleUse::kAsked},
+             std::pair{"machines", BundleUse::kRefused},
              std::pair{"devices:keyboard", BundleUse::kRefused},
              std::pair{"bluetooth.passkeys", BundleUse::kGiven},
              std::pair{"bluetooth", BundleUse::kRefused},

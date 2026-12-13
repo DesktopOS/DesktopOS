@@ -159,7 +159,7 @@ Sockets::~Sockets() {
     (void)base::handleClose(listener.readiness);
     close(listener.socket);
   }
-  for (auto [channel, files] : waiting_) {
+  for (auto [channel, kind] : waiting_) {
     (void)base::handleClose(channel);
   }
 }
@@ -188,18 +188,30 @@ void Sockets::reset() {
   closeListeners({});
 }
 
-void Sockets::add(ChannelHandle session, bool files) {
+void Sockets::add(ChannelHandle session, Session kind) {
   std::lock_guard held(lock_);
-  if (files) {
+  if (kind == Session::kFiles) {
     touched(false);
   } else {
     sessions_ += 1;
   }
   if (ready_) {
-    connect(session, files);
+    connect(session, kind);
     deliver();
   } else {
-    waiting_.emplace_back(session, files);
+    waiting_.emplace_back(session, kind);
+  }
+}
+
+void Sockets::containers(bool running) {
+  if (running == containers_) {
+    return;
+  }
+  containers_ = running;
+  if (running) {
+    sessions_ += 1;
+  } else if (sessions_.fetch_sub(1) == 1) {
+    idleSince_ = now(CLOCK_MONOTONIC);
   }
 }
 
@@ -211,12 +223,15 @@ void Sockets::touched(bool byHost) {
   wantedByFiles_ = wantedByFiles_ || byHost;
 }
 
-void Sockets::connect(ChannelHandle session, bool files) {
+void Sockets::connect(ChannelHandle session, Session kind) {
   auto connection = std::make_unique<Connection>();
   connection->id = nextId_++;
   connection->hostPort = nextPort_++;
-  connection->guestPort = files ? agent::kFilesPort : agent::kCommandPort;
-  connection->files = files;
+  connection->guestPort = (kind == Session::kFiles)    ? agent::kFilesPort
+                          : (kind == Session::kDocker) ? agent::kDockerPort
+                                                       : agent::kCommandPort;
+  connection->kind = kind;
+  connection->files = kind == Session::kFiles;
   connection->channel = session;
   replies_.push_back(headerFor(*connection, kRequest));
   byId_[connection->id] = connection.get();
@@ -229,9 +244,10 @@ void Sockets::remove(Connection &connection) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
   }
-  // The agent has gone, and with it what Linux listened on.
+  // The agent has gone, and with it what Linux listened on and its containers.
   if (connection.control) {
     closeListeners({});
+    containers(false);
   }
   // Closing the channel or the event ends its waits too; their last packets name an ID no longer
   // here. The socket is closed outside the lock.
@@ -457,8 +473,8 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     }
     connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
     ready_ = true;
-    for (auto [session, files] : waiting_) {
-      connect(session, files);
+    for (auto [session, kind] : waiting_) {
+      connect(session, kind);
     }
     waiting_.clear();
     if (listener) {
@@ -545,11 +561,12 @@ void Sockets::deliver() {
           wake();
         }
       } else if (connection.hostEnded && connection.toGuest.empty() && !connection.shutdownSent) {
-        // A relay's host may still take what the guest sends, as a stream half closed does.
+        // A relay's host, and a Docker session's caller, may still take what the guest sends, as a
+        // stream half closed does.
+        auto half = connection.relay || (connection.kind == Session::kDocker);
         connection.shutdownSent = true;
-        replies_.push_back(
-            headerFor(connection, kShutdown,
-                      connection.relay ? kShutdownSend : kShutdownReceive | kShutdownSend));
+        replies_.push_back(headerFor(connection, kShutdown,
+                                     half ? kShutdownSend : kShutdownReceive | kShutdownSend));
         progress = true;
       }
     }
@@ -1147,8 +1164,28 @@ void Sockets::serve(Connection &connection) {
   }
   credit(connection);
 
+  // A Docker session's caller that has gone takes the connection with it. Once the guest has
+  // ended its side and the caller has all it sent, the caller is sent an empty message, and the
+  // connection ends when the caller has ended its side too.
+  auto docker = connection.kind == Session::kDocker;
+  if (docker && connection.guestEnded && connection.toHost.empty() && !connection.markSent &&
+      connection.channel.isValid()) {
+    auto error = base::channelWrite(connection.channel, nullptr, 0, nullptr, 0);
+    if (error == SystemCallError::kNotReady) {
+      watch(connection, true);
+    } else {
+      connection.markSent = true;
+    }
+  }
+  if (docker && (!connection.channel.isValid() ||
+                 (connection.markSent && connection.hostEnded && connection.shutdownSent))) {
+    replies_.push_back(headerFor(connection, kReset));
+    remove(connection);
+    return;
+  }
+
   // The command has ended and the caller has all it wrote: the caller sees the channel close.
-  if (connection.guestEnded && connection.toHost.empty()) {
+  if (!docker && connection.guestEnded && connection.toHost.empty()) {
     replies_.push_back(headerFor(connection, kReset));
     remove(connection);
     return;
@@ -1172,16 +1209,47 @@ void Sockets::serve(Connection &connection) {
       break;
     }
     if (!arguments.size) {
-      // An empty message, which a partial read never takes.
+      // An empty message, which a partial read never takes: on a Docker session, the end of what
+      // the caller sends.
       size_t none = 0;
       size_t handles = 0;
       (void)base::channelRead(connection.channel, nullptr, &none, nullptr, &handles);
+      if (docker) {
+        connection.hostEnded = true;
+        break;
+      }
       continue;
     }
     connection.toGuest.append(reinterpret_cast<const char *>(buffer), arguments.size);
     if (connection.files) {
       touched(true);
     }
+  }
+
+  // A Docker session's caller that has ended its side is watched for going, which ends the
+  // connection, and what it sends after is dropped.
+  if (docker && connection.hostEnded && connection.channel.isValid()) {
+    for (;;) {
+      ChannelReceiveArguments arguments = {};
+      arguments.bytes = buffer;
+      arguments.size = sizeof(buffer);
+      arguments.mode = ChannelReadMode::kPartial;
+      auto error = base::channelReceive(connection.channel, &arguments);
+      if (error == SystemCallError::kNotReady) {
+        watch(connection, false);
+        return;
+      }
+      if (error != SystemCallError::kSuccess) {
+        break;
+      }
+      if (!arguments.size) {
+        size_t none = 0;
+        size_t handles = 0;
+        (void)base::channelRead(connection.channel, nullptr, &none, nullptr, &handles);
+      }
+    }
+    replies_.push_back(headerFor(connection, kReset));
+    remove(connection);
   }
 }
 } // namespace desktop::machines::monitor::virtio

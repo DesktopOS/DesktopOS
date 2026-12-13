@@ -840,7 +840,7 @@ anything being written. Names are matched ignoring case, as on the volumes.
 ### Devices
 
 `/dev` is one directory, holding the devices `null`, `zero` and `urandom`, the
-[service socket](local-sockets.md#service-sockets) `ssh-agent`, and the
+[service sockets](local-sockets.md#service-sockets) `ssh-agent` and `docker`, and the
 [sockets](local-sockets.md#application-sockets) that installed applications listen on now. A device there is of kind
 `stream`, and opening it returns a
 [Stream](terminal/terminal.capnp) channel rather than a File, which `Directory.open`

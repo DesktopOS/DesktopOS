@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 9;
+inline constexpr uint32_t kVersion = 10;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -27,13 +27,14 @@ inline constexpr uint64_t kHostCid = 2;
 
 // The host port the agent connects to when it is ready, the guest port it takes commands on, the
 // host port it connects to for each connection Linux makes elsewhere, the guest port the monitor
-// connects to for each connection to a server in Linux, and the guest port the agent serves the
-// user's files to the host on.
+// connects to for each connection to a server in Linux, the guest port the agent serves the user's
+// files to the host on, and the guest port the monitor connects to for each connection to Docker.
 inline constexpr uint32_t kControlPort = 1024;
 inline constexpr uint32_t kCommandPort = 1024;
 inline constexpr uint32_t kRelayPort = 1025;
 inline constexpr uint32_t kForwardPort = 1025;
 inline constexpr uint32_t kFilesPort = 1026;
+inline constexpr uint32_t kDockerPort = 1027;
 
 // The most bytes a message carries after its header, so that a whole message fits in one channel
 // message.
@@ -80,6 +81,7 @@ enum class Type : uint32_t {
   kWatch = 38,
   kUnwatch = 39,
   kAnswer = 40,
+  kContainers = 41,
 };
 
 // Network's flags: what the guest may reach through the monitor.

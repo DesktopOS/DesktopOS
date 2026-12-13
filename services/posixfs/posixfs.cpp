@@ -844,6 +844,7 @@ Volume::Volume(base::Executor &executor)
   devices->names.emplace_back("zero", ::Kind::STREAM, Content::kZero);
   devices->names.emplace_back("urandom", ::Kind::STREAM, Content::kRandom);
   devices->names.emplace_back("ssh-agent", "keys", "ssh-agent");
+  devices->names.emplace_back("docker", "machines.docker", "docker");
   sources_.push_back(std::move(devices));
 
   auto settings = std::make_unique<Source>("etc", kFixedEtc);

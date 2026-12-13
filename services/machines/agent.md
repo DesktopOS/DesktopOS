@@ -14,9 +14,10 @@ The guest's address is 3 and the host's 2.
   memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
   the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
   for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
-  order, and Listening when the ports Linux's servers listen on change. The monitor sends Changes
-  with changes on the host for the agent to make in Linux, which the agent answers with Replayed
-  once it has. The connection stays open while the agent runs.
+  order, Listening when the ports Linux's servers listen on change, and Containers when whether a
+  container runs does. The monitor sends Changes with changes on the host for the agent to make in
+  Linux, which the agent answers with Replayed once it has. The connection stays open while the
+  agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -35,6 +36,12 @@ The guest's address is 3 and the host's 2.
 - **Files.** For each files session the Machines service takes, the monitor connects to the guest's
   port 1026 and from then on moves bytes as it does a command's. The service sends the requests of
   [files](#files), and the agent answers each with Answer.
+- **Docker.** For each Docker session the Machines service takes, the monitor connects to the
+  guest's port 1027. The agent starts Docker's engine if it is not running and relays the connection
+  to the engine's socket, `/run/docker.sock`, or closes it if it cannot. It stops the engine 30 s
+  after the last connection ends with no container running. Bytes pass each way
+  unchanged, and each end's shutdown for sending is passed on as the other's; on the session, an
+  empty channel message is the end of sending ([Docker](../machines.md#docker)).
 
 ## Messages
 
@@ -45,7 +52,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 9, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 10, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -85,6 +92,7 @@ a list of texts is a 32-bit count and the texts.
 | 38 | Watch | service | `u32` ID, text path |
 | 39 | Unwatch | service | `u32` ID, text path |
 | 40 | Answer | agent | `u32` ID, `u32` the `errno` value it failed with or 0, `u32` flags (1 more answers follow), the answer |
+| 41 | Containers | agent | `u32` 1 when a container runs, 0 when none does |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -130,10 +138,14 @@ a list of texts is a 32-bit count and the texts.
   one family only is found, with no addresses of the other. **ResolvedAddress** gives the name an
   address's reverse record gives.
 - **Listening** names every port of a TCP socket listening in Linux on loopback or on every address,
-  but for the agent's own, each once. The agent looks every second while a command runs and for 5
-  seconds after the last ends, and sends the list when it differs from the last it sent. The monitor
+  but for the agent's own, each once. The agent looks every second while a command, a Docker
+  connection or a container runs, and for 5 seconds after the last ends, and sends the list when it differs from the last it sent. The monitor
   stops listening at the ports it no longer names
   ([servers in Linux](../machines.md#servers-in-linux)).
+- **Containers** is sent whenever Docker's control group, `/sys/fs/cgroup/docker`, comes to hold a
+  process or no longer does. The monitor counts a running container as a command for
+  [idle guests](../machines.md#idle-guests), until the agent says none runs or the control
+  connection ends.
 - **Forward** names the family of the address the host's connection came to and its port. The agent
   connects to that port at `127.0.0.1` or `::1`, that family's first.
 - **Changes** are made by one thread, which the agent starts before Hello and never lets go of, so

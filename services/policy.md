@@ -204,7 +204,9 @@ synthesizes input, so `useBootFileGrants` checks what the service gives once it 
 
 The Machines service asks `Policy.shareFolder` before a command runs in a folder Linux does not see
 ([shared folders](machines.md#shared-folders)), and, while no guest runs, whether Linux may reach
-the internet and the local network ([the network](machines.md#the-network)). A folder an approved
+the internet and the local network ([the network](machines.md#the-network)). It asks the same before
+a connection to Docker starts Linux, and for each folder a Docker container or volume binds
+([Docker](machines.md#docker)). A folder an approved
 one holds is shared, and one declined is not, without asking. Otherwise the folder sheet
 ([allowsheet.cpp](policy/allowsheet.cpp)) asks whether Linux may use the folder, by its name and
 path, and says that programs in Linux can read and change everything in it. Beneath, it asks about

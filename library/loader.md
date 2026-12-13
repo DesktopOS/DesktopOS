@@ -787,6 +787,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `network:tunnel` | Asked: providing a [tunnel](../services/network.md#tunnels), as a VPN client does, which sees everything routed to it |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
+| `machines.docker` | Asked: [Docker's engine](../services/machines.md#docker) in Linux, whose containers reach what Linux may, and which asks the person before Linux is given a folder a container binds |
 
 `jit` is given as declared too: a hostile program has no need of it, since it runs native code
 already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is

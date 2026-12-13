@@ -43,6 +43,48 @@ machines, when the guest could not start or stopped while the command ran, and w
 is not installed and could not be. The Machines service's, the monitor's and the agent's log
 lines say why.
 
+## Docker
+
+Docker's engine runs in Linux, from the system image: `dockerd`, `containerd` and `runc` of Docker's
+static release, as root. Programs on the host reach its API at `/dev/docker`, a
+[service socket](local-sockets.md#service-sockets) the Machines service serves as
+`machines.docker`. Full-access programs have it, and a bundle that declares it is
+[asked about it](../library/loader.md#what-a-bundle-may-use) once.
+
+Each connection is relayed to the engine's socket on a session of its own
+([docker.cpp](machines/docker.cpp)). Its first request starts the guest if none runs, asking first
+about [the network](#the-network) as a command does, and the agent starts the engine if it is not
+running and waits up to a minute for it ([the protocol](machines/agent.md#connections)). When Linux
+cannot start, each request is answered with status 500 and a message saying why, as `linux` says it;
+when the engine cannot, the connection closes and the agent's log says why. What either end stops
+sending ends the other's sending in turn, so `docker exec` and `docker attach` see the end of their
+input and output.
+
+- **Bound folders.** The service reads each request to create a container or a volume, up to 4 MiB,
+  for the host's folders it binds: the sources of its binds and bind mounts, and a local volume's
+  device bound to a folder, under `/User`, `/Volumes` or `/Home`. Each is
+  [shared with Linux](#shared-folders) as the folder a command runs in is, asking the person where it
+  is not yet; one that is not shared answers the request with status 403 and a message naming it and
+  how to share it. Since a shared folder is at the same path in Linux,
+  `docker run -v "$PWD":/data` binds the host's folder as it would on Linux. Other paths are Linux's
+  own. Past 4 MiB, a request is passed on unread, and so is everything after a request that upgrades
+  the connection.
+- **What is kept.** Images, containers and volumes are on [the disk](#the-disk), in
+  `/var/lib/desktop/docker`, and without one in memory.
+- **The network.** Containers are on Docker's bridge, `172.17.0.0/16`, at `172.17.0.1` from Linux's
+  side. The engine makes no firewall rules: what containers send elsewhere reaches Linux, whose
+  agent [relays it](#the-network) as it does Linux's own, so containers reach what Linux may. They
+  ask for names at `172.17.0.1`, where the agent answers as it does at `127.0.0.53`. Docker's proxy
+  listens in Linux at each port a container publishes, where the host finds it as it finds any
+  [server in Linux](#servers-in-linux): `docker run -p 8080:80` serves the host's
+  `localhost:8080`.
+- **In use.** The agent watches Docker's control group and tells the monitor whether a container
+  runs. A guest with a container running, or a connection to Docker open, is in use as one with a
+  command running is: it is not [paused or stopped](#idle-guests), and its servers are looked for.
+  The agent stops the engine 30 s after the last connection to it ends with no container running.
+  An idle engine uses more of a processor than an idle guest may, so the guest pauses only after
+  that. The next connection starts it again.
+
 ## The service
 
 `Machines.run` is `kNotFound` without the Linux component, `/User/Apps/Linux/Kernel` and
@@ -60,7 +102,8 @@ guest's size:
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
 whose other end the monitor takes with `MachineHost.next` and connects to Linux, and on which the
 caller speaks the [agent's protocol](machines/agent.md). The service takes a files session for the
-[volume of Linux's files](#linux-files-on-the-host) the same way.
+[volume of Linux's files](#linux-files-on-the-host) the same way, and a Docker session for each
+connection to [Docker](#docker), on which it speaks Docker's API. `next` says which a session is.
 
 An idle guest is [paused, and later stopped](#idle-guests). Before it stops, the monitor asks
 (`MachineHost.stop`), naming how many sessions it has taken, and the service agrees only if it has
@@ -107,21 +150,24 @@ ends, and logs a restart as an error.
 ### Idle guests
 
 Every 10 s, the monitor looks at how much processor time it has used, which includes the guest's.
-A guest that has run no command, had no connection to [its servers](#servers-in-linux) and been
-sent nothing on a [files session](#linux-files-on-the-host) for 30 s, and has used less than 2% of
-a processor since the last look, is paused
+A guest that has run no command or [container](#docker), had no connection to
+[its servers](#servers-in-linux) or Docker and been sent nothing on a
+[files session](#linux-files-on-the-host) for 30 s, and has used less than 2% of a processor since
+the last look, is paused
 ([main.cpp](machines/monitor/main.cpp)):
 
 1. The agent reclaims what Linux can free, and the monitor waits up to 10 s for its answer.
 2. It waits 3 s more, for Linux to report the free blocks that left ([below](#memory)).
 3. If no command has come meanwhile, it stops each processor's thread from entering the guest.
 
-The next command, connection to a server in Linux or request for Linux's files resumes it. A paused guest's time stands still: each processor's count goes on from
+The next command, connection to a server in Linux or to Docker, or request for Linux's files
+resumes it. A paused guest's time stands still: each processor's count goes on from
 where it stopped, so Linux's timers and monotonic clock leave the pause out, and the monitor sends
 the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
 time for a moment.
 
-After five minutes with no command, connection or request for files, under the same 2% rule, the
+After five minutes with no command, container, connection or request for files, under the same 2%
+rule, the
 guest stops: a guest
 that is still working, such as one running a program a command left behind, is neither paused nor
 stopped.
@@ -197,10 +243,10 @@ unsupported call.
 
 The Linux component is built in DesktopOS-Ports (its `linux` port) and installed in
 `/User/Apps/Linux`: `Kernel`, a Linux kernel built for this guest, and `System.img`, an EROFS image of
-an Alpine Linux userland with the agent. Linux reads the image in place: it is persistent memory,
-which Linux maps rather than copies, so programs run from the host's file pages. Nothing in Linux
-writes to it. What Linux keeps is on [the disk](#the-disk); `/tmp`, `/run`, `/root` and the rest that
-change are memory, and are lost when the guest stops.
+an Alpine Linux userland with the agent and [Docker's engine](#docker). Linux reads the image in
+place: it is persistent memory, which Linux maps rather than copies, so programs run from the host's
+file pages. Nothing in Linux writes to it. What Linux keeps is on [the disk](#the-disk); `/tmp`,
+`/run`, `/root` and the rest that change are memory, and are lost when the guest stops.
 
 The agent is Linux's first process. It mounts what the image needs, the disk and the shared
 folders, tells the monitor
@@ -419,14 +465,14 @@ and `network:guests` always ([reach](network.md#reach)), and names the first two
 `MachineHost.start`. A change applies when the guest next starts. With neither, Linux has only
 loopback, and [its servers](#servers-in-linux) can still be reached from the host.
 
-In Linux, every address is routed to loopback, and a BPF program in the socket lookup gives the
-agent each TCP connection and UDP datagram for an address outside `127.0.0.0/8` and `::1`. For each
-connection, and each exchange of datagrams between two endpoints, the agent connects to the host's
-port 1025 and says where it was for ([the protocol](machines/agent.md#connections)). The monitor
-makes it with a socket of its own and relays the bytes or datagrams both ways, so Linux reaches what
-the host reaches, as the host's rules allow it. A program's `connect` succeeds once the agent
-accepts it; one the host cannot make is reset straight after. An exchange of datagrams ends after
-30 seconds with nothing passing either way.
+In Linux, every address but [Docker's bridge](#docker) is routed to loopback, and a BPF program in
+the socket lookup gives the agent each TCP connection and UDP datagram for an address outside
+`127.0.0.0/8` and `::1`. For each connection, and each exchange of datagrams between two endpoints,
+the agent connects to the host's port 1025 and says where it was for ([the
+protocol](machines/agent.md#connections)). The monitor makes it with a socket of its own and relays
+the bytes or datagrams both ways, so Linux reaches what the host reaches, as the host's rules allow
+it. A program's `connect` succeeds once the agent accepts it; one the host cannot make is reset
+straight after. An exchange of datagrams ends after 30 seconds with nothing passing either way.
 
 Linux's `/etc/resolv.conf` names `127.0.0.53`, where the agent answers DNS questions over UDP and
 TCP by asking the monitor, which looks the names up as the host does
@@ -510,22 +556,27 @@ once it ends, that a busy command on a busy host has stolen time, that `linux` w
 SIGTERM and Linux hangs up on its command, that a server in Linux is reached at its port on the
 host's loopback, both ways and with each end ending its sending in turn, and by a program in another
 sandbox with `network:local`, and that `Machines.guests` lists the agent but not Linux's kernel
-threads. Where the run attaches a network, Linux may reach the local network and not the internet,
-and `linux` checks that it fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that
-come back the same, asks the run's DNS server over UDP, looks up `localhost` through the host, and
-is refused a name and an address on the internet. Every command but those checking
-[environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
-guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
-terminal or `--install`, nor without the internet. Where the run attaches a network, the suite
-serves a registry at the computer's own address over HTTP, with an image of two layers made in
-`system`: its userland and a layer that removes a file and adds one. `linux` checks that `--install`
-installs it and that a command in it runs as the user, with the variable its configuration names,
-without the files the image does not have, and with the shared folders, and that an image whose
-layer does not match its digest is not installed. Late in the run, `linuxPauses` waits for the idle
-guest to pause, and checks that a command resumes it with the time of day. Both skip themselves when
-the Linux component is not installed, when the machine runs no guests, and under QEMU's x86_64
-emulation with more than one processor, as `guests` does
-([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test media first:
+threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image made in `system`
+of its BusyBox and musl, and runs a container from it that serves a shared folder at the port it
+publishes on the host's loopback, and one that looks a name up and writes to a shared folder, that a
+container binding a declined folder is refused with a message naming it, and that `exec` carries
+input and output on its upgraded connection, with each end's end of sending. Where the run attaches
+a network, Linux may reach the local network and not the internet, and `linux` checks that it
+fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the
+run's DNS server over UDP, looks up `localhost` through the host, and is refused a name and an
+address on the internet. Every command but those checking [environments](#environments) runs in
+`system`. The suite removes Linux's disk before it starts the guest, so no environment is installed:
+`linux` checks that Debian 13 is not installed without a terminal or `--install`, nor without the
+internet. Where the run attaches a network, the suite serves a registry at the computer's own
+address over HTTP, with an image of two layers made in `system`: its userland and a layer that
+removes a file and adds one. `linux` checks that `--install` installs it and that a command in it
+runs as the user, with the variable its configuration names, without the files the image does not
+have, and with the shared folders, and that an image whose layer does not match its digest is not
+installed. Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a
+command resumes it with the time of day. Both skip themselves when the Linux component is not
+installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than one
+processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component
+in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
@@ -544,7 +595,8 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 ## Limitations
 
 - **Only TCP and UDP** go through: `ping` and raw sockets do not work.
-- **Only Linux's TCP servers can be reached, and only from this computer**: the monitor listens on
+- **Only Linux's TCP servers, containers' published ports among them, can be reached, and only from
+  this computer**: the monitor listens on
   loopback alone, and not for UDP.
 - **A server is found only while a command runs**, or within 5 seconds of the last ending, and up to
   a second after it listens. One a command left running stops with the guest, five minutes after the
@@ -587,5 +639,9 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **A full user volume** fails Linux's writes to its disk, after which ext4 makes the disk read-only
   until the guest next starts.
 - **The disk does not grow**: its file system is the terabyte it was made with.
+- **No `docker` command**: programs speak Docker's API at `/dev/docker` themselves.
+- **Docker makes no firewall rules**, so what it would enforce with them, such as keeping its
+  networks apart, is not enforced.
+- **Only images of the computer's architecture** run: Linux has no emulator for others.
 - **Nothing installs the component** but `ports.py install`.
 - **Untried on a real computer.**
