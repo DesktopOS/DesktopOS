@@ -7,6 +7,7 @@
  *   Desktop Machines Service
  **********************************************************/
 #include "files.h"
+#include "../agent.h"
 #include <algorithm>
 #include <base/log.h>
 #include <dirent.h>
@@ -14,6 +15,7 @@
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
+#include <map>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -94,9 +96,25 @@ constexpr uint64_t kRoot = 1;
 // Every file is the guest's user's, whose number the agent gives it (../agent.md#user).
 constexpr uint32_t kOwner = 1000;
 
-// How long Linux keeps a name or attributes without asking again. Short, as files change on the
-// host without Linux being told.
+// How long Linux keeps a name or attributes without asking again: a second where the host's changes
+// are not replayed to it, and an hour where they are, in a watched directory. A directory's own
+// attributes, which change with its names, always keep the short time.
 constexpr uint64_t kValidSeconds = 1;
+constexpr uint64_t kWatchedSeconds = 3600;
+
+// The most directories watched at once. Names in any other keep the short time.
+constexpr size_t kMostWatched = 4096;
+
+// How long after Linux itself changed a file a report of its change, finding the length and time as
+// Linux last saw them, is taken for Linux's own: a write is reported when writeback collects it,
+// some seconds later (services/files.md#watching-directories).
+constexpr uint64_t kOwnChangeSeconds = 10;
+
+// OPEN's answer: Linux keeps what it cached of the file's pages.
+constexpr uint32_t kKeepCache = 1u << 1;
+
+// The most bytes of entries a Changes message carries.
+constexpr size_t kMostChanges = agent::kMostPayload - 8;
 
 // The most a READ or WRITE carries, and the arguments kept of any other request: two names and a
 // link's target.
@@ -335,6 +353,28 @@ std::string join(std::string_view directory, std::string_view name) {
   return path;
 }
 
+// The directory holding `path` and the name in it; the root has neither.
+std::pair<std::string_view, std::string_view> split(std::string_view path) {
+  auto slash = path.rfind('/');
+  if ((slash == std::string_view::npos) || (path.size() < 2)) {
+    return {};
+  }
+  return {slash ? path.substr(0, slash) : path.substr(0, 1), path.substr(slash + 1)};
+}
+
+// Names in the host's order, which folds case as its file systems do.
+struct NameOrder {
+  bool operator()(const std::string &left, const std::string &right) const {
+    return filesystem::compareNames(left, right) < 0;
+  }
+};
+
+uint64_t seconds() {
+  timespec now = {};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return static_cast<uint64_t>(now.tv_sec);
+}
+
 // The error for a name Linux gives, or zero: one component, with neither "." nor ".." nor a slash.
 int nameError(std::string_view name) {
   if (name.size() > 255) {
@@ -418,15 +458,118 @@ Attributes attributesOf(const struct stat &status, bool write) {
 // is not looked through. Paths are resolved by the host, which follows links in the directories
 // above a file, but only within this process's own view: the folders and Linux's state
 // (services/machines.md#shared-folders).
+//
+// Each directory in a shared folder that Linux holds is watched, up to kMostWatched, and what Linux
+// was told of each name in it is kept. A change on the host that leaves a name other than as Linux
+// was told is sent to the agent, whose thread makes it again in Linux, and the requests that thread
+// makes for it are answered as done without changing anything on the host. Linux then drops what
+// it cached of the name and reports the change to inotify, so it may keep the names in a watched
+// directory for kWatchedSeconds (services/machines.md#changes-on-the-host).
 class FileServer {
 public:
-  explicit FileServer(std::vector<SharedFolder> folders) {
+  FileServer(std::vector<SharedFolder> folders, std::function<void(DirectoryEvent)> report)
+      : watcher_(std::move(report)) {
     share(std::move(folders));
     started_ = static_cast<uint64_t>(time(nullptr));
     forgetAll();
   }
 
   ~FileServer() { forgetAll(); }
+
+  // Sends a message to the agent, false if it cannot be sent now.
+  std::function<bool(const std::string &)> tell;
+
+  // The agent's thread for making the host's changes in Linux, by its ID there: a new agent, which
+  // has made none of what was sent before. Zero for none.
+  void replayer(uint32_t thread) {
+    replayer_ = thread;
+    batch_ = 0;
+    replaying_.clear();
+  }
+
+  // The agent made the changes `batch` sent, or failed to.
+  void replayed(uint32_t batch) {
+    if (batch && (batch == batch_)) {
+      batch_ = 0;
+      replaying_.clear();
+    }
+  }
+
+  // What the watcher reported of a directory.
+  void noted(const DirectoryEvent &event) {
+    auto *directory = node(event.id);
+    if (!directory || (directory->watch == Watch::kNone)) {
+      return;
+    }
+    switch (event.kind) {
+    case DirectoryEvent::Kind::kWatching:
+      // What Linux was told before the watch began may have changed since.
+      directory->watch = Watch::kWatching;
+      for (auto &[name, told] : directory->names) {
+        dirty_.try_emplace({event.id, name}, false);
+      }
+      break;
+    case DirectoryEvent::Kind::kEnded:
+      unwatch(event.id, *directory);
+      break;
+    case DirectoryEvent::Kind::kChanged:
+      for (const auto &changed : event.names) {
+        auto &reported = dirty_[{event.id, changed.name}];
+        reported = reported || changed.changed;
+      }
+      if (!event.complete) {
+        rescan(event.id, *directory);
+      }
+      break;
+    }
+  }
+
+  // Sends the agent the next changes to make, unless it is still making those sent before.
+  void replay() {
+    if (!replayer_ || batch_ || dirty_.empty() || !tell) {
+      return;
+    }
+    {
+      std::lock_guard locked(sharing_);
+      current_ = folders_;
+    }
+    // A change takes 28 bytes and its path, which is at most a page.
+    std::vector<Change> changes;
+    size_t size = 8;
+    while (!dirty_.empty() && (size + 2 * (28 + kPage) <= kMostChanges)) {
+      auto first = dirty_.begin();
+      auto [id, name] = first->first;
+      auto reported = first->second;
+      dirty_.erase(first);
+      auto before = changes.size();
+      reconcile(id, name, reported, changes);
+      for (auto index = before; index < changes.size(); ++index) {
+        size += 28 + changes[index].path.size();
+      }
+    }
+    if (changes.empty()) {
+      return;
+    }
+    auto batch = nextBatch_++;
+    if (!nextBatch_) {
+      nextBatch_ = 1;
+    }
+    agent::Writer message(agent::Type::kChanges);
+    message.u32(batch).u32(static_cast<uint32_t>(changes.size()));
+    for (const auto &change : changes) {
+      message.u32(change.kind)
+          .u32(change.type)
+          .u64(change.size)
+          .i64(change.modified)
+          .text(change.path);
+    }
+    if (tell(message.finish())) {
+      batch_ = batch;
+    } else {
+      // The agent has gone. What it was to make is made by the next one, if it is told.
+      replaying_.clear();
+    }
+  }
 
   void share(std::vector<SharedFolder> folders) {
     std::vector<SharedFolder> kept;
@@ -452,6 +595,11 @@ public:
     named_.clear();
     nodes_[kRoot] = Node{"/", 0, true, false};
     named_["/"] = kRoot;
+    watcher_.unwatchAll();
+    watched_ = 0;
+    dirty_.clear();
+    batch_ = 0;
+    replaying_.clear();
   }
 
   // Answers a request, and says how many bytes that wrote into the chain: none for one Linux
@@ -470,6 +618,7 @@ public:
 
     chain_ = &chain;
     written_ = sizeof(OutHeader);
+    fromReplayer_ = replayer_ && (header.process == replayer_);
     int error = 0;
     switch (header.opcode) {
     case kForget: {
@@ -575,11 +724,32 @@ public:
   }
 
 private:
+  enum class Watch { kNone, kStarting, kWatching };
+
+  // What Linux was last told of a name in a watched directory: whether it is there, and if so its
+  // type (the mode's S_IFMT bits) and number, and its length and modification time once measured.
+  struct Told {
+    bool present = false;
+    bool measured = false;
+    uint32_t type = 0;
+    uint64_t inode = 0;
+    uint64_t size = 0;
+    uint64_t modified = 0;
+
+    // When Linux last changed it, in seconds of the monotonic clock.
+    uint64_t changedAt = 0;
+  };
+
   struct Node {
     std::string path;
     uint64_t lookups = 0;
     bool directory = false;
     bool gone = false;
+
+    // For a directory in a shared folder: whether it is watched, and if so what Linux was told of
+    // the names in it.
+    Watch watch = Watch::kNone;
+    std::map<std::string, Told, NameOrder> names;
   };
 
   struct Entry {
@@ -593,6 +763,28 @@ private:
     bool write = false;
     bool directory = false;
     std::vector<Entry> entries;
+
+    // The node it was opened through.
+    uint64_t node = 0;
+  };
+
+  // One change for the agent to make, as Changes carries it.
+  struct Change {
+    uint32_t kind = 0;
+    uint32_t type = 0;
+    uint64_t size = 0;
+    int64_t modified = 0;
+    std::string path;
+  };
+
+  // What the agent's thread is to do at a path in the batch it is making: remove what Linux was
+  // told is there, add what the host has, and open and truncate it to its length.
+  struct Replay {
+    bool removing = false;
+    Told removed;
+    bool adding = false;
+    uint32_t added = 0;
+    bool changing = false;
   };
 
   // The arguments as the structure `T` starts them, false if they are shorter.
@@ -667,19 +859,39 @@ private:
                                                                                 : &found->second;
   }
 
-  // Linux holds the node at `path` once more, made if it held none.
-  uint64_t remember(const std::string &path, bool directory) {
+  // Linux holds the node at `path` once more, made if it held none. A directory in a shared folder
+  // is watched while Linux holds it, unless `watch` says not to.
+  uint64_t remember(const std::string &path, bool directory, bool watch = true) {
     auto found = named_.find(path);
+    uint64_t id = 0;
     if (found != named_.end()) {
-      auto &held = nodes_[found->second];
+      id = found->second;
+      auto &held = nodes_[id];
       ++held.lookups;
       held.directory = directory;
-      return found->second;
+    } else {
+      id = nextNode_++;
+      nodes_[id] = Node{path, 1, directory, false};
+      named_[path] = id;
     }
-    auto id = nextNode_++;
-    nodes_[id] = Node{path, 1, directory, false};
-    named_[path] = id;
+    auto &held = nodes_[id];
+    if (watch && directory && (held.watch == Watch::kNone) && (watched_ < kMostWatched) &&
+        (place(path).kind == Kind::kShared)) {
+      held.watch = Watch::kStarting;
+      ++watched_;
+      watcher_.watch(id, path);
+    }
     return id;
+  }
+
+  void unwatch(uint64_t id, Node &held) {
+    if (held.watch == Watch::kNone) {
+      return;
+    }
+    watcher_.unwatch(id);
+    held.watch = Watch::kNone;
+    held.names.clear();
+    --watched_;
   }
 
   void forget(uint64_t id, uint64_t lookups) {
@@ -696,7 +908,164 @@ private:
     if ((name != named_.end()) && (name->second == id)) {
       named_.erase(name);
     }
+    unwatch(id, held);
     nodes_.erase(found);
+  }
+
+  // The directory node holding `path`, null if Linux holds none.
+  Node *parentOf(std::string_view path) {
+    auto [parent, name] = split(path);
+    if (name.empty()) {
+      return nullptr;
+    }
+    auto found = named_.find(std::string(parent));
+    return (found == named_.end()) ? nullptr : node(found->second);
+  }
+
+  // Whether Linux is told when names in `directory` change on the host.
+  bool replayed(const Node *directory) const {
+    return replayer_ && directory && (directory->watch == Watch::kWatching);
+  }
+
+  // How long Linux may keep the name `path`.
+  uint64_t entryValidity(std::string_view path) {
+    return replayed(parentOf(path)) ? kWatchedSeconds : kValidSeconds;
+  }
+
+  // How long Linux may keep the attributes of `path`, of `type`.
+  uint64_t attributesValidity(std::string_view path, uint32_t type) {
+    return ((type & S_IFMT) != S_IFDIR) ? entryValidity(path) : kValidSeconds;
+  }
+
+  // What Linux was told of `path`, null where that is not kept.
+  Told *toldOf(std::string_view path) {
+    auto *directory = parentOf(path);
+    if (!directory || (directory->watch == Watch::kNone)) {
+      return nullptr;
+    }
+    return &directory->names[std::string(split(path).second)];
+  }
+
+  // Linux is told `path` has `attributes`, by its own change where `changed` says.
+  void told(std::string_view path, const Attributes &attributes, bool changed) {
+    auto *told = toldOf(path);
+    if (!told) {
+      return;
+    }
+    told->present = told->measured = true;
+    told->type = attributes.mode & S_IFMT;
+    told->inode = attributes.inode;
+    told->size = attributes.size;
+    told->modified = attributes.modified;
+    if (changed) {
+      told->changedAt = seconds();
+    }
+  }
+
+  // Linux is told nothing is at `path`.
+  void toldMissing(std::string_view path, bool changed) {
+    auto *told = toldOf(path);
+    if (!told) {
+      return;
+    }
+    *told = Told{false, false, 0, 0, 0, 0, changed ? seconds() : told->changedAt};
+  }
+
+  // Linux is told what an open file is now, after changing it.
+  void toldOpen(const Open &open) {
+    auto *held = node(open.node);
+    struct stat status = {};
+    if (held && (fstat(open.file, &status) == 0)) {
+      told(held->path, attributesOf(status, open.write), true);
+    }
+  }
+
+  // The agent's thread is making changes at `path`, null if not.
+  Replay *replaying(std::string_view path) {
+    if (!fromReplayer_) {
+      return nullptr;
+    }
+    auto found = replaying_.find(std::string(path));
+    return (found == replaying_.end()) ? nullptr : &found->second;
+  }
+
+  // Every name in the directory is to be looked at: what Linux was told, and what is there now.
+  void rescan(uint64_t id, Node &directory) {
+    for (auto &[name, told] : directory.names) {
+      dirty_.try_emplace({id, name}, false);
+    }
+    if (auto *listing = opendir(directory.path.c_str())) {
+      while (auto *entry = readdir(listing)) {
+        std::string_view name(entry->d_name);
+        if ((name != ".") && (name != "..")) {
+          dirty_.try_emplace({id, std::string(name)}, false);
+        }
+      }
+      closedir(listing);
+    }
+  }
+
+  // Adds to `changes` what the agent is to make for `name` in a watched directory to leave it as
+  // the host has it, and takes Linux to be told so. `reported` says the host reported a change to
+  // what it holds, which a change that keeps its length within the same second does not show.
+  void reconcile(uint64_t id, const std::string &name, bool reported,
+                 std::vector<Change> &changes) {
+    auto *directory = node(id);
+    if (!directory || (directory->watch == Watch::kNone)) {
+      return;
+    }
+    auto path = join(directory->path, name);
+    if (place(path).kind != Kind::kShared) {
+      return;
+    }
+    auto found = directory->names.find(name);
+    auto *told = (found == directory->names.end()) ? nullptr : &found->second;
+    struct stat status = {};
+    if (lstat(path.c_str(), &status) != 0) {
+      if (told && told->present) {
+        changes.push_back({agent::kChangeRemoved, told->type, 0, 0, path});
+        auto &replay = replaying_[path];
+        replay.removing = true;
+        replay.removed = *told;
+      }
+      if (told) {
+        *told = Told{false, false, 0, 0, 0, 0, told->changedAt};
+      }
+      return;
+    }
+
+    auto now = attributesOf(status, true);
+    auto type = now.mode & S_IFMT;
+    auto add = !told || !told->present;
+    auto change = false;
+    // A listing may not give a type or number, which then match any.
+    if (!add &&
+        ((told->inode && (told->inode != now.inode)) || (told->type && (told->type != type)))) {
+      changes.push_back({agent::kChangeRemoved, told->type, 0, 0, path});
+      auto &replay = replaying_[path];
+      replay.removing = true;
+      replay.removed = *told;
+      add = true;
+    } else if (!add && (type == S_IFREG)) {
+      change = !told->measured || (told->size != now.size) || (told->modified != now.modified) ||
+               (reported && (seconds() - told->changedAt >= kOwnChangeSeconds));
+    }
+    if (add || change) {
+      changes.push_back({add ? agent::kChangeAdded : agent::kChangeChanged, type, now.size,
+                         static_cast<int64_t>(now.modified), path});
+      auto &replay = replaying_[path];
+      replay.adding = add;
+      replay.added = type;
+      replay.changing = (type == S_IFREG);
+    }
+    if (!told) {
+      told = &directory->names[name];
+    }
+    told->present = told->measured = true;
+    told->type = type;
+    told->inode = now.inode;
+    told->size = now.size;
+    told->modified = now.modified;
   }
 
   void batchForget(const Chain &chain) {
@@ -719,6 +1088,7 @@ private:
     for (auto &[id, held] : nodes_) {
       if ((id != kRoot) && !held.gone && view::holds(path, held.path)) {
         held.gone = true;
+        unwatch(id, held);
         auto name = named_.find(held.path);
         if ((name != named_.end()) && (name->second == id)) {
           named_.erase(name);
@@ -749,6 +1119,10 @@ private:
       }
       held.path = std::move(path);
       named_[held.path] = id;
+      if (held.watch != Watch::kNone) {
+        held.watch = Watch::kStarting;
+        watcher_.watch(id, held.path);
+      }
     }
   }
 
@@ -780,16 +1154,47 @@ private:
     return 0;
   }
 
-  // Answers with the entry at `path`, which Linux holds once more.
-  int enter(const std::string &path) {
+  // Answers with the entry at `path`, which Linux holds once more and is told of, having changed it
+  // where `changed` says.
+  int enter(const std::string &path, bool changed = false) {
     EntryOut entry = {};
     if (auto error = attributesAt(path, entry.attributes)) {
       return error;
     }
     entry.node = remember(path, S_ISDIR(entry.attributes.mode));
-    entry.entryValid = entry.attributesValid = kValidSeconds;
+    entry.entryValid = entryValidity(path);
+    entry.attributesValid = attributesValidity(path, entry.attributes.mode);
+    told(path, entry.attributes, changed);
     add(&entry, sizeof(entry));
     return 0;
+  }
+
+  // Answers the agent's thread looking up what Linux was told is at `path`, to remove it: the host
+  // no longer has it, so the entry is what Linux was told, for this request alone.
+  int enterRemoved(const std::string &path, const Told &told) {
+    EntryOut entry = {};
+    auto &attributes = entry.attributes;
+    attributes.inode = told.inode;
+    attributes.size = told.size;
+    attributes.accessed = attributes.modified = attributes.changed = told.modified;
+    attributes.mode = told.type | ((told.type == S_IFDIR) ? 0755 : 0644);
+    attributes.links = 1;
+    attributes.user = attributes.group = kOwner;
+    attributes.blockSize = kPage;
+    entry.node = remember(path, told.type == S_IFDIR, false);
+    add(&entry, sizeof(entry));
+    return 0;
+  }
+
+  // The path of `name` in `parent` for the agent's thread, and what it is making there: null if it
+  // is making nothing there.
+  Replay *replayingAt(uint64_t parent, std::string_view name, std::string &path) {
+    auto *directory = node(parent);
+    if (!fromReplayer_ || !directory || !directory->directory || nameError(name)) {
+      return nullptr;
+    }
+    path = join(directory->path, name);
+    return replaying(path);
   }
 
   // The path of `name` in the directory `parent`, an error if it is not one Linux may add, remove
@@ -851,14 +1256,36 @@ private:
     if (auto error = nameError(name)) {
       return error;
     }
-    return enter(join(directory->path, name));
+    auto path = join(directory->path, name);
+    if (auto *replay = replaying(path)) {
+      if (replay->removing) {
+        return enterRemoved(path, replay->removed);
+      }
+      if (replay->adding) {
+        return -ENOENT;
+      }
+    }
+    auto error = enter(path);
+    if (error != -ENOENT) {
+      return error;
+    }
+    toldMissing(path, false);
+    // Linux keeps that a name is missing for as long as it keeps a name, where it is told when that
+    // changes.
+    if (!replayed(directory)) {
+      return error;
+    }
+    EntryOut entry = {};
+    entry.entryValid = kWatchedSeconds;
+    add(&entry, sizeof(entry));
+    return 0;
   }
 
   int getAttributes(uint64_t id) {
     GetAttributesIn in = {};
     (void)argument(in);
     AttributesOut out = {};
-    out.valid = kValidSeconds;
+    auto *held = node(id);
     auto *open = (in.flags & kAttributesOfHandle) ? opened(in.handle, false) : nullptr;
     if (open) {
       struct stat status = {};
@@ -867,7 +1294,6 @@ private:
       }
       out.attributes = attributesOf(status, open->write);
     } else {
-      auto *held = node(id);
       if (!held) {
         return -ENOENT;
       }
@@ -875,6 +1301,7 @@ private:
         return error;
       }
     }
+    out.valid = held ? attributesValidity(held->path, out.attributes.mode) : kValidSeconds;
     add(&out, sizeof(out));
     return 0;
   }
@@ -886,6 +1313,9 @@ private:
     }
     auto *held = node(id);
     auto *open = (in.valid & kSetHandle) ? opened(in.handle, false) : nullptr;
+    if (fromReplayer_) {
+      return replaySetAttributes(held);
+    }
     if (!held && !open) {
       return -ENOENT;
     }
@@ -929,11 +1359,31 @@ private:
     }
 
     AttributesOut out = {};
-    out.valid = kValidSeconds;
     if ((open ? fstat(open->file, &status) : lstat(path, &status)) != 0) {
       return -errno;
     }
     out.attributes = attributesOf(status, true);
+    out.valid = held ? attributesValidity(held->path, out.attributes.mode) : kValidSeconds;
+    if (held) {
+      told(held->path, out.attributes, true);
+    }
+    add(&out, sizeof(out));
+    return 0;
+  }
+
+  // The agent's thread truncating a file the host changed to the length it has: answered with what
+  // the file is now, changing nothing.
+  int replaySetAttributes(Node *held) {
+    auto *replay = held ? replaying(held->path) : nullptr;
+    if (!replay || replay->adding || replay->removing || !replay->changing) {
+      return -EPERM;
+    }
+    AttributesOut out = {};
+    if (auto error = attributesAt(held->path, out.attributes)) {
+      return error;
+    }
+    out.valid = attributesValidity(held->path, out.attributes.mode);
+    told(held->path, out.attributes, false);
     add(&out, sizeof(out));
     return 0;
   }
@@ -952,10 +1402,29 @@ private:
     return 0;
   }
 
+  // The agent's thread making again what the host added: answered with what the host has, if it is
+  // of the type made, changing nothing.
+  int replayMake(uint64_t parent, std::string_view name, uint32_t type) {
+    std::string path;
+    auto *replay = replayingAt(parent, name, path);
+    if (!replay || replay->removing || !replay->adding || (replay->added != type)) {
+      return -EPERM;
+    }
+    replay->adding = false;
+    struct stat status = {};
+    if ((lstat(path.c_str(), &status) != 0) || ((status.st_mode & S_IFMT) != type)) {
+      return -ENOENT;
+    }
+    return enter(path);
+  }
+
   int makeLink(uint64_t parent) {
     size_t at = 0;
     auto name = text(at);
     auto target = text(at);
+    if (fromReplayer_) {
+      return replayMake(parent, name, S_IFLNK);
+    }
     std::string path;
     if (auto error = changeable(parent, name, path)) {
       return error;
@@ -966,18 +1435,23 @@ private:
     if (symlink(std::string(target).c_str(), path.c_str()) != 0) {
       return -errno;
     }
-    return enter(path);
+    return enter(path, true);
   }
 
-  // Only a regular file: the host keeps no devices, pipes or sockets in its folders.
+  // Only a regular file: the host keeps no devices or pipes in its folders. The agent's thread
+  // makes what the host added of any other type, such as a socket.
   int makeNode(uint64_t parent) {
     MakeNodeIn in = {};
     if (!argument(in)) {
       return -EINVAL;
     }
     size_t at = sizeof(in);
+    auto name = text(at);
+    if (fromReplayer_) {
+      return replayMake(parent, name, in.mode & S_IFMT);
+    }
     std::string path;
-    if (auto error = changeable(parent, text(at), path)) {
+    if (auto error = changeable(parent, name, path)) {
       return error;
     }
     if (!S_ISREG(in.mode)) {
@@ -988,7 +1462,7 @@ private:
       return -errno;
     }
     close(file);
-    return enter(path);
+    return enter(path, true);
   }
 
   int makeDirectory(uint64_t parent) {
@@ -997,26 +1471,42 @@ private:
       return -EINVAL;
     }
     size_t at = sizeof(in);
+    auto name = text(at);
+    if (fromReplayer_) {
+      return replayMake(parent, name, S_IFDIR);
+    }
     std::string path;
-    if (auto error = changeable(parent, text(at), path)) {
+    if (auto error = changeable(parent, name, path)) {
       return error;
     }
     if (mkdir(path.c_str(), in.mode & 07777) != 0) {
       return -errno;
     }
-    return enter(path);
+    return enter(path, true);
   }
 
   int remove(uint64_t parent, bool directory) {
     size_t at = 0;
+    auto name = text(at);
     std::string path;
-    if (auto error = changeable(parent, text(at), path)) {
+    if (fromReplayer_) {
+      // The agent's thread removing what the host removed: nothing is left to remove.
+      auto *replay = replayingAt(parent, name, path);
+      if (!replay || !replay->removing) {
+        return -EPERM;
+      }
+      replay->removing = false;
+      gone(path);
+      return 0;
+    }
+    if (auto error = changeable(parent, name, path)) {
       return error;
     }
     if ((directory ? rmdir(path.c_str()) : unlink(path.c_str())) != 0) {
       return -errno;
     }
     gone(path);
+    toldMissing(path, true);
     return 0;
   }
 
@@ -1034,6 +1524,9 @@ private:
     }
     auto name = text(at);
     auto newName = text(at);
+    if (fromReplayer_) {
+      return -EPERM;
+    }
     std::string from, to;
     if (auto error = changeable(parent, name, from)) {
       return error;
@@ -1049,6 +1542,10 @@ private:
       return -errno;
     }
     moved(from, to);
+    toldMissing(from, true);
+    if (lstat(to.c_str(), &status) == 0) {
+      told(to, attributesOf(status, true), true);
+    }
     return 0;
   }
 
@@ -1078,7 +1575,12 @@ private:
     if (!hostFlags(in.flags, flags)) {
       return -EINVAL;
     }
-    if (writes(in.flags) && !where.write) {
+    // The agent's thread opens a file the host changed only to truncate it to its length, which
+    // changes nothing. What Linux cached of the file's pages is dropped as it opens.
+    auto replaying = fromReplayer_;
+    if (replaying) {
+      flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+    } else if (writes(in.flags) && !where.write) {
       return -EROFS;
     }
     auto file = ::open(held->path.c_str(), flags);
@@ -1086,7 +1588,8 @@ private:
       return -errno;
     }
     OpenOut out = {};
-    out.handle = keep(Open{file, where.write, false, {}});
+    out.handle = keep(Open{file, where.write && !replaying, false, {}, id});
+    out.openFlags = (!replaying && replayed(parentOf(held->path))) ? kKeepCache : 0;
     add(&out, sizeof(out));
     return 0;
   }
@@ -1097,15 +1600,27 @@ private:
       return -EINVAL;
     }
     size_t at = sizeof(in);
+    auto name = text(at);
     std::string path;
-    if (auto error = changeable(parent, text(at), path)) {
-      return error;
-    }
+    auto replaying = fromReplayer_;
     int flags = 0;
-    if (!hostFlags(in.flags, flags)) {
-      return -EINVAL;
+    if (replaying) {
+      // The agent's thread making again a file the host added: it is opened as it is.
+      auto *replay = replayingAt(parent, name, path);
+      if (!replay || replay->removing || !replay->adding || (replay->added != S_IFREG)) {
+        return -EPERM;
+      }
+      replay->adding = false;
+      flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+    } else {
+      if (auto error = changeable(parent, name, path)) {
+        return error;
+      }
+      if (!hostFlags(in.flags, flags)) {
+        return -EINVAL;
+      }
+      flags |= O_CREAT | ((in.flags & kExclusive) ? O_EXCL : 0);
     }
-    flags |= O_CREAT | ((in.flags & kExclusive) ? O_EXCL : 0);
     auto file = ::open(path.c_str(), flags, in.mode & 07777);
     if (file < 0) {
       return -errno;
@@ -1116,12 +1631,18 @@ private:
       close(file);
       return -error;
     }
+    if (!S_ISREG(status.st_mode)) {
+      close(file);
+      return -ENOENT;
+    }
     EntryOut entry = {};
     entry.attributes = attributesOf(status, true);
     entry.node = remember(path, false);
-    entry.entryValid = entry.attributesValid = kValidSeconds;
+    entry.entryValid = entryValidity(path);
+    entry.attributesValid = attributesValidity(path, entry.attributes.mode);
+    told(path, entry.attributes, !replaying);
     OpenOut out = {};
-    out.handle = keep(Open{file, true, false, {}});
+    out.handle = keep(Open{file, !replaying, false, {}, entry.node});
     add(&entry, sizeof(entry));
     add(&out, sizeof(out));
     return 0;
@@ -1205,6 +1726,9 @@ private:
         break;
       }
     }
+    if (done) {
+      toldOpen(*open);
+    }
     WriteOut out = {static_cast<uint32_t>(done), 0};
     add(&out, sizeof(out));
     return 0;
@@ -1274,8 +1798,15 @@ private:
     if (in.mode) {
       return -EOPNOTSUPP;
     }
-    return -posix_fallocate(open->file, static_cast<off_t>(in.offset),
-                            static_cast<off_t>(in.length));
+    if (!open->write) {
+      return -EBADF;
+    }
+    auto error =
+        posix_fallocate(open->file, static_cast<off_t>(in.offset), static_cast<off_t>(in.length));
+    if (!error) {
+      toldOpen(*open);
+    }
+    return -error;
   }
 
   // Lists the directory once, as it is opened: in a shared folder what the host lists, and above
@@ -1339,6 +1870,16 @@ private:
         }
       }
       closedir(directory);
+
+      // Linux is told the names listed, though not their lengths and times. One it was told is
+      // missing stays so: it learns otherwise when the change that added it is made in it.
+      if (held->watch != Watch::kNone) {
+        for (const auto &entry : open.entries) {
+          if ((entry.name != ".") && (entry.name != "..")) {
+            held->names.try_emplace(entry.name, Told{true, false, entry.type << 12, entry.inode});
+          }
+        }
+      }
     }
     OpenOut out = {};
     out.handle = keep(std::move(open));
@@ -1392,12 +1933,35 @@ private:
 
   // The time the directories above the folders give, as they are of no file's.
   uint64_t started_ = 0;
+
+  // The directories watched, and how many.
+  Watcher watcher_;
+  size_t watched_ = 0;
+
+  // The agent's thread that makes the host's changes in Linux, by its ID there, and whether the
+  // request being answered is that thread's.
+  uint32_t replayer_ = 0;
+  bool fromReplayer_ = false;
+
+  // Names in watched directories, by the directory's node, that the host reported changed and that
+  // are yet to be looked at, with whether what one holds was reported changed.
+  std::map<std::pair<uint64_t, std::string>, bool> dirty_;
+
+  // The batch of changes the agent is making, zero for none, and what its thread is to make at each
+  // path.
+  uint32_t batch_ = 0;
+  uint32_t nextBatch_ = 1;
+  std::unordered_map<std::string, Replay> replaying_;
 };
 
 Files::Files(Memory &memory, std::function<void()> raise, std::mutex &lock,
              std::vector<SharedFolder> folders)
     : Device(kFiles, 0, 2, memory, std::move(raise)), lock_(lock),
-      server_(std::make_unique<FileServer>(std::move(folders))) {}
+      server_(std::make_unique<FileServer>(std::move(folders), [this](DirectoryEvent event) {
+        std::lock_guard held(lock_);
+        events_.push_back(std::move(event));
+        wake_.notify_one();
+      })) {}
 
 Files::~Files() = default;
 
@@ -1406,6 +1970,20 @@ void Files::start() {
 }
 
 void Files::share(std::vector<SharedFolder> folders) { server_->share(std::move(folders)); }
+
+void Files::tellWith(std::function<bool(const std::string &)> tell) {
+  server_->tell = std::move(tell);
+}
+
+void Files::replayer(uint32_t thread) {
+  replayer_ = thread;
+  wake_.notify_one();
+}
+
+void Files::replayed(uint32_t batch) {
+  replayed_.push_back(batch);
+  wake_.notify_one();
+}
 
 uint32_t Files::configuration(uint64_t offset, unsigned size) {
   Configuration configuration = {};
@@ -1425,8 +2003,36 @@ void Files::serve() {
   std::unique_lock held(lock_);
   auto served = resets_;
   for (;;) {
-    wake_.wait(held, [this] { return pending_; });
+    wake_.wait(held,
+               [this] { return pending_ || !events_.empty() || replayer_ || !replayed_.empty(); });
     pending_ = false;
+
+    // What the watcher and the agent said, and then the changes the agent is to make next.
+    {
+      auto events = std::move(events_);
+      events_.clear();
+      auto replayer = replayer_;
+      replayer_.reset();
+      auto replayed = std::move(replayed_);
+      replayed_.clear();
+      auto resets = resets_;
+      held.unlock();
+      if (resets != served) {
+        server_->forgetAll();
+        served = resets;
+      }
+      if (replayer) {
+        server_->replayer(*replayer);
+      }
+      for (auto batch : replayed) {
+        server_->replayed(batch);
+      }
+      for (const auto &event : events) {
+        server_->noted(event);
+      }
+      server_->replay();
+      held.lock();
+    }
 
     // Each queue in turn, the high-priority one first, until neither has a request: Linux's
     // forgetting what it no longer holds comes on the first, everything else on the second. A

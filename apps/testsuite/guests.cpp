@@ -624,6 +624,95 @@ int testLinuxFolders(SharedFolders &folders) {
                           kLater + "/src");
   return failures;
 }
+// How many lines of `text` are `line`.
+size_t linesOf(const std::string &text, const std::string &line) {
+  size_t count = 0;
+  for (size_t at = 0; at < text.size();) {
+    auto end = text.find('\n', at);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    count += text.compare(at, end - at, line) == 0;
+    at = end + 1;
+  }
+  return count;
+}
+
+// Waits up to `seconds` for `path` to hold more than `count` lines that are `line`.
+bool waitForLines(const std::string &path, const std::string &line, size_t count, int seconds) {
+  for (int tries = 0; tries < seconds * 10; ++tries) {
+    if (linesOf(readFile(path), line) > count) {
+      return true;
+    }
+    usleep(100'000);
+  }
+  return false;
+}
+
+// What the host changes in a folder Linux holds, Linux hears of as inotify reports a change made in
+// Linux: a file added, rewritten to the same length, and removed, and a directory added and
+// removed. Linux reads the file as rewritten, sees a name it had found missing once the host adds
+// it, and is told of its own change once.
+int testLinuxChanges() {
+  const auto folder = kShared + "/watched";
+  const auto events = kShared + "/events";
+  (void)mkdir(folder.c_str(), 0755);
+  (void)unlink(events.c_str());
+  int status = -1;
+  std::string output, errors;
+  std::thread watching([&] {
+    status = runLinux({"sh", "-c",
+                       "cd " + folder + " && inotifyd - .:ncdw > " + events +
+                           " & watcher=$!; sleep 1; touch " + folder +
+                           "/ready; while [ ! -e stop ]; do sleep 0.1; done; kill $watcher"},
+                      output, 120, nullptr, &errors, folder);
+  });
+
+  int failures = 0;
+  auto step = [&](const char *what, const std::string &line, size_t count = 0) {
+    if (!waitForLines(events, line, count, 20)) {
+      base::logError("Linux: inotify did not report %s on the host.", what);
+      ++failures;
+    }
+  };
+  for (int tries = 0; (tries < 300) && access((folder + "/ready").c_str(), F_OK); ++tries) {
+    usleep(100'000);
+  }
+  if (!writeFile(folder + "/a.txt", "one\n")) {
+    base::logError("Linux: a file could not be written for Linux to hear of.");
+    ++failures;
+  }
+  step("a file added", "n\t.\ta.txt");
+  usleep(1'000'000);
+  failures += expectLinux({"cat", folder + "/a.txt"}, 0, "one\n", 30);
+  auto modified = linesOf(readFile(events), "c\t.\ta.txt");
+  (void)writeFile(folder + "/a.txt", "two\n");
+  step("a file rewritten", "c\t.\ta.txt", modified);
+  failures += expectLinux({"cat", folder + "/a.txt"}, 0, "two\n", 30);
+  (void)mkdir((folder + "/sub").c_str(), 0755);
+  step("a directory added", "n\t.\tsub");
+  (void)unlink((folder + "/a.txt").c_str());
+  step("a file removed", "d\t.\ta.txt");
+  (void)rmdir((folder + "/sub").c_str());
+  step("a directory removed", "d\t.\tsub");
+
+  // The loop ends once Linux sees the name it found missing.
+  (void)writeFile(folder + "/stop", "");
+  watching.join();
+  if (status != 0) {
+    base::logError("Linux: the command watching a shared folder exited with %d (%s).", status,
+                   errors.c_str());
+    ++failures;
+  }
+  auto reported = readFile(events);
+  if (linesOf(reported, "n\t.\tready") != 1) {
+    base::logError("Linux: inotify reported a file Linux added %zu times, not once:\n%s",
+                   linesOf(reported, "n\t.\tready"), reported.c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 // Linux reaches the local network through the host, and not the internet, which it was refused:
 // the run's HTTP server and DNS server, at QEMU's host, over TCP and UDP. Names it looks up are the
 // host's, which may not ask DNS servers without the internet, but knows localhost. Only with a
@@ -1090,6 +1179,7 @@ int testLinux() {
   }
   failures += testLinuxDisk();
   failures += testLinuxFolders(folders);
+  failures += testLinuxChanges();
   failures += testLinuxNetwork();
   failures += testLinuxServers();
   failures += testLinuxEnvironments();

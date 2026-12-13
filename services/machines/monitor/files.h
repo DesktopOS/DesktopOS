@@ -8,9 +8,12 @@
  **********************************************************/
 #pragma once
 #include "virtio.h"
+#include "watcher.h"
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,15 @@ public:
   // shared goes missing to what Linux looks up next, while what it holds open stays open.
   void share(std::vector<SharedFolder> folders);
 
+  // How to send the agent the changes on the host it is to make in Linux: `tell` sends a message,
+  // and is called on the device's thread without the machine's lock.
+  void tellWith(std::function<bool(const std::string &)> tell);
+
+  // The agent's thread that makes them, by its ID in Linux, as Hello gives it, and that it made the
+  // changes Changes `batch` sent. Called with the machine's lock held.
+  void replayer(uint32_t thread);
+  void replayed(uint32_t batch);
+
 protected:
   void notified(unsigned queue) override;
   void reset() override;
@@ -58,8 +70,12 @@ private:
 
   // Under lock_: whether the driver has made requests available since the thread last looked, and
   // how many times it has reset the device, which drops what was taken before and what Linux held.
+  // Then what the watcher and the agent said since.
   std::condition_variable wake_;
   bool pending_ = false;
   uint64_t resets_ = 0;
+  std::vector<DirectoryEvent> events_;
+  std::optional<uint32_t> replayer_;
+  std::vector<uint32_t> replayed_;
 };
 } // namespace desktop::machines::monitor::virtio

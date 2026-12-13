@@ -445,6 +445,9 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
       connect(session);
     }
     waiting_.clear();
+    if (listener) {
+      listener(type, message);
+    }
   }
   if (malformed) {
     base::logError("Linux's agent sent a malformed message.");

@@ -60,6 +60,10 @@ bool Machine::start() {
       std::make_unique<virtio::Files>(memory_, line(static_cast<unsigned>(devices_.size())), lock_,
                                       std::move(configuration_.folders));
   files_ = files.get();
+  files->tellWith([this](const std::string &message) {
+    std::lock_guard held(lock_);
+    return sockets_->tell(message);
+  });
   files->start();
   devices_.push_back(std::move(files));
   sockets_->user = configuration_.user;
@@ -71,11 +75,22 @@ bool Machine::start() {
     }
   };
   sockets_->listener = [this](agent::Type type, std::string_view payload) {
+    agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+    if (type == agent::Type::kHello) {
+      (void)reader.u32();
+      auto replayer = reader.u32();
+      files_->replayer(reader.failed() ? 0 : replayer);
+    }
+    if (type == agent::Type::kReplayed) {
+      auto batch = reader.u32();
+      if (!reader.failed()) {
+        files_->replayed(batch);
+      }
+    }
     if ((type == agent::Type::kProcessList) && listed) {
       listed(payload);
     }
     if ((type == agent::Type::kReclaimed) && reclaimed) {
-      agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
       auto freed = reader.u64();
       if (!reader.failed()) {
         reclaimed(freed);

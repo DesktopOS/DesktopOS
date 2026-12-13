@@ -14,8 +14,9 @@ The guest's address is 3 and the host's 2.
   memory back, which the agent answers with Reclaimed, and Processes when it is asked what runs in
   the guest, which the agent answers with ProcessList. The agent sends Resolve and ResolveAddress
   for the names Linux looks up, which the monitor answers with Resolved and ResolvedAddress, in any
-  order, and Listening when the ports Linux's servers listen on change. The connection stays open
-  while the agent runs.
+  order, and Listening when the ports Linux's servers listen on change. The monitor sends Changes
+  with changes on the host for the agent to make in Linux, which the agent answers with Replayed
+  once it has. The connection stays open while the agent runs.
 - **Commands.** For each session, the monitor connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `Machines.run` speaks to the agent directly. The caller sends Start first; the agent answers
@@ -41,7 +42,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 7 |
+| 1 | Hello | agent | `u32` version, 8, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -64,6 +65,8 @@ a list of texts is a 32-bit count and the texts.
 | 21 | Datagram | either | the datagram |
 | 22 | Listening | agent | `u32` count, then each port as a `u32` |
 | 23 | Forward | monitor | `u32` family (4 or 6), `u32` port |
+| 24 | Changes | monitor | `u32` batch, `u32` count, then for each `u32` kind (1 added, 2 removed, 3 changed), `u32` type, `u64` length, `i64` modification time in seconds since 1970, text path |
+| 25 | Replayed | agent | `u32` batch |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -115,9 +118,28 @@ a list of texts is a 32-bit count and the texts.
   ([servers in Linux](../machines.md#servers-in-linux)).
 - **Forward** names the family of the address the host's connection came to and its port. The agent
   connects to that port at `127.0.0.1` or `::1`, that family's first.
+- **Changes** are made by one thread, which the agent starts before Hello and never lets go of, so
+  its ID stays the thread's ([changes on the host](#changes-on-the-host)).
 
 The agent closes a command connection whose first message is not a well-formed Start, and the
 monitor closes the control connection when the agent sends what it cannot read; each logs it. The
 monitor also resets a relay whose first message is not a well-formed Connect, and one of datagrams
-that carries a message too long to be one. A
-version the monitor does not speak is logged as an error.
+that carries a message too long to be one. A version the monitor does not speak is logged as an
+error.
+
+## Changes on the host
+
+Each change in Changes is to a name in a shared folder, at `path` on the host, and the agent makes
+it at the same path under `/run/desktop/host`. `type` is the file's type as the mode's `S_IFMT`
+bits give it, and `length` the length the host has for it.
+
+- **Added**: a directory is made with `mkdir`, a link with `symlink`, and a regular file is created
+  with `O_CREAT | O_EXCL`, truncated to `length` and closed. Any other type is made with `mknod`.
+- **Removed**: a directory with `rmdir`, anything else with `unlink`.
+- **Changed**: a regular file is opened to write, truncated to `length` and closed.
+
+The monitor answers what the thread asks of FUSE for a path it sent as done, changing nothing on the
+host: a lookup finds what Linux was told is there, for a removal, and nothing, for an addition. A
+change the thread cannot make, as where Linux already has the name, is passed over. Replayed follows
+once every change in the batch has been made or passed over, and the monitor sends the next batch
+only then.

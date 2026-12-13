@@ -302,8 +302,10 @@ changed; `/User` and `/Volumes` are there with nothing shared.
 - **Owner and mode.** Every file is the user's, with the mode the host keeps. In a folder shared to
   read, modes lose their write bits, and a change is refused with `EROFS`.
 - **Times.** A file has the time it was last changed, in whole seconds, as its three times.
-- **Caching.** Linux keeps a name and a file's attributes for a second, and a file's pages until its
-  size or time changes, so a change made on the host shows within a second.
+- **Caching.** In a directory the monitor watches, Linux keeps names, including one it found
+  missing, and a file's attributes for an hour, and a file's pages across opens, until a change on
+  the host is [made again in it](#changes-on-the-host). Elsewhere, and for a directory's own
+  attributes, it keeps them for a second, and a file's pages until its length or time changes.
 - **Not kept:** hard links (`EPERM`), devices, pipes and sockets (`EPERM`), extended attributes
   (`EOPNOTSUPP`), exchanging two names (`EINVAL`), and preallocation but of a range to fill
   (`EOPNOTSUPP`). Locks are Linux's own, which programs on the host do not see.
@@ -312,6 +314,33 @@ The monitor names a file by its path, which Linux builds one name at a time. Wha
 renames through it changes the paths it holds below, and a file removed or replaced is missing from
 then on, so a link made where a directory was is not looked through. The host follows links in the
 directories above a file, but within the monitor's view: the shared folders and Linux's own state.
+
+#### Changes on the host
+
+The monitor watches each directory in a shared folder that Linux holds, up to 4,096 at once, with
+`Directory.watch` ([watching directories](files.md#watching-directories),
+[watcher.cpp](machines/monitor/watcher.cpp)), and keeps what it last told Linux of each name in one:
+whether it is there, and the file's type, number, length and time
+([files.cpp](machines/monitor/files.cpp)). When the host reports a change to a name, the monitor
+looks at the name again, and where it is not as Linux was told, sends the agent the change
+([Changes](machines/agent.md#changes-on-the-host)). One thread of the agent's makes it again in
+Linux, at the same path under `/run/desktop/host`: it creates what was added, removes what was
+removed, and opens a file whose contents changed and truncates it to the length it has. FUSE
+requests carry the ID of the thread that made them, and the monitor answers that thread's requests
+for a name it was sent as done, changing nothing on the host. Linux then drops what it cached of
+the name, and inotify reports the change as it would one made in Linux: `IN_CREATE`, `IN_DELETE`,
+or `IN_MODIFY` and then `IN_CLOSE_WRITE`.
+
+Linux learns of a name added or removed as soon as the host reports it, and of a file's new
+contents once its writer closes or flushes it, or once writeback collects its pages, about five
+seconds after it was written. Linux's own changes are reported to the monitor as well, and leave
+the names as Linux was told, so nothing is made again. The host gives times to the second, so a
+rewrite that leaves a file's length and time as Linux last saw them is made again only when Linux
+last changed the file more than 10 seconds before.
+
+A watch that missed changes, as one more than 32 changes behind does, has every name in its
+directory looked at again. A directory beyond the first 4,096, and one whose watch ended, keeps the
+second-long caching.
 
 ### The network
 
@@ -397,33 +426,35 @@ prints it.
 ## Testing
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
-missing command and the terminal's size, that commands run as the user in its home on the disk,
-that 16 MiB written to the disk and removed comes back to the user volume, that a shared folder is
-at its path with only the names leading to it above, where Linux reads, writes, renames, links and
-dates files as the host then sees and a 3 MiB file it copies is the same, that one shared to read
-refuses a change, that a command starts in a shared folder run in through `/Home`, in its home in a
-git work tree declined from below its root, and in a folder approved while the guest runs, that
-memory a command filled comes back once it ends, that a busy command on a busy host has stolen
-time, that `linux` with no input ends on SIGTERM and Linux hangs up on its command, that a server
-in Linux is reached at its port on the host's loopback, both ways and with each end ending its
-sending in turn, and by a program in another sandbox with `network:local`, and that
-`Machines.guests` lists the agent but not Linux's kernel threads. Where the run attaches a network,
-Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
-and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
-server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
-internet. Every command but those checking [environments](#environments) runs in `system`. The suite
-removes Linux's disk before it starts the guest, so no environment is installed: `linux` checks that
-Debian 13 is not installed without a terminal or `--install`, nor without the internet. Where the run
-attaches a network, the suite serves a registry at the computer's own address over HTTP, with an
-image of two layers made in `system`: its userland and a layer that removes a file and adds one.
-`linux` checks that `--install` installs it and that a command in it runs as the user, with the
-variable its configuration names, without the files the image does not have, and with the shared
-folders, and that an image whose layer does not match its digest is not installed.
-Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that a command resumes
-it with the time of day. Both skip themselves when the Linux component is not installed,
-when the machine runs no guests, and under QEMU's x86_64 emulation with more than one processor, as
-`guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the component in the test
-media first:
+missing command and the terminal's size, that commands run as the user in its home on the disk, that
+16 MiB written to the disk and removed comes back to the user volume, that a shared folder is at its
+path with only the names leading to it above, where Linux reads, writes, renames, links and dates
+files as the host then sees and a 3 MiB file it copies is the same, that one shared to read refuses
+a change, that inotify in Linux reports a file the host adds, rewrites to the same length and
+removes, and a directory it adds and removes, that Linux then reads the file rewritten, sees a name
+it found missing once the host adds it, and is told of its own change once, that a command starts in
+a shared folder run in through `/Home`, in its home in a git work tree declined from below its root,
+and in a folder approved while the guest runs, that memory a command filled comes back once it ends,
+that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
+Linux hangs up on its command, that a server in Linux is reached at its port on the host's loopback,
+both ways and with each end ending its sending in turn, and by a program in another sandbox with
+`network:local`, and that `Machines.guests` lists the agent but not Linux's kernel threads. Where
+the run attaches a network, Linux may reach the local network and not the internet, and `linux`
+checks that it fetches a page and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the
+same, asks the run's DNS server over UDP, looks up `localhost` through the host, and is refused a
+name and an address on the internet. Every command but those checking [environments](#environments)
+runs in `system`. The suite removes Linux's disk before it starts the guest, so no environment is
+installed: `linux` checks that Debian 13 is not installed without a terminal or `--install`, nor
+without the internet. Where the run attaches a network, the suite serves a registry at the
+computer's own address over HTTP, with an image of two layers made in `system`: its userland and a
+layer that removes a file and adds one. `linux` checks that `--install` installs it and that a
+command in it runs as the user, with the variable its configuration names, without the files the
+image does not have, and with the shared folders, and that an image whose layer does not match its
+digest is not installed. Late in the run, `linuxPauses` waits for the idle guest to pause, and
+checks that a command resumes it with the time of day. Both skip themselves when the Linux component
+is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
+one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). Install the
+component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
@@ -452,8 +483,14 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **A connection the host cannot make is reset** once Linux has accepted it, rather than refused or
   timed out: a program sees `ECONNRESET` where it would see `ECONNREFUSED` or `EHOSTUNREACH`.
 - **Names are A, AAAA and PTR only**, and answers last 10 seconds, whatever the records say.
-- **Changes on the host are not announced** to Linux, which sees them within a second, and programs
-  that watch files there are not told.
+- **A rename on the host reaches Linux as a removal and an addition**: inotify reports `IN_DELETE`
+  and `IN_CREATE` rather than a move, and a program in Linux in a directory renamed finds it
+  deleted.
+- **A rewrite on the host within 10 seconds of Linux's own change to a file**, leaving its length
+  and time to the second as they were, is taken for Linux's: Linux keeps what it cached of the file
+  for up to an hour.
+- **Only 4,096 directories are watched at once.** In any further directory Linux holds, it sees a
+  change on the host within a second, and inotify is not told.
 - **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
 - **An environment is a chroot**, not a container: its processes share Linux's with every other
   environment's, and nothing starts its services.

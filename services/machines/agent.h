@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 7;
+inline constexpr uint32_t kVersion = 8;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -61,6 +61,8 @@ enum class Type : uint32_t {
   kDatagram = 21,
   kListening = 22,
   kForward = 23,
+  kChanges = 24,
+  kReplayed = 25,
 };
 
 // Network's flags: what the guest may reach through the monitor.
@@ -84,6 +86,11 @@ inline constexpr uint32_t kStartInstall = 1u << 1;
 // Exit's kinds.
 inline constexpr uint32_t kExitCode = 0;
 inline constexpr uint32_t kExitSignal = 1;
+
+// Changes' kinds: what became of a name in a shared folder.
+inline constexpr uint32_t kChangeAdded = 1;
+inline constexpr uint32_t kChangeRemoved = 2;
+inline constexpr uint32_t kChangeChanged = 3;
 
 // Output's streams.
 inline constexpr uint32_t kStandardOut = 1;
