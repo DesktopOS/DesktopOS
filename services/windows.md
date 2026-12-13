@@ -222,11 +222,11 @@ process. It is:
   ([vulkan.h](../user-include/drawing/vulkan.h)): textures drawn into, such as a translucent
   window's layer, a workspace snapshot and the frame caches, and buffers of vertices, uniforms
   and uploads, which it keeps once drawn with to use again: up to `VulkanContext::kBudget`,
-  96 MiB, for the context, and four of an output's images' worth, at least 32 MiB, for its
+  96 MB, for the context, and four of an output's images' worth, at least 32 MB, for its
   recorder (`VulkanDisplay::budget`);
 - each output's uploads of images that were not on the GPU, such as the wallpaper and cached
   raster glyphs, which Graphite does not count against any budget, since the display holds
-  them; the trims below and a 64 MiB cap limit them instead;
+  them; the trims below and a 64 MB cap limit them instead;
 - and the driver's own: its state pools, the pipelines Graphite compiles, which it never frees,
   and the [mirrors](#backends) of buffers it cannot sample.
 
@@ -237,7 +237,7 @@ last pass, it frees everything nothing uses, and again a second after that: Grap
 resource as used when it learns it was let go, which the first trim may be the first to learn,
 so what the last passes let go of goes with the second. Each trim also lets go of an output's
 uploads whose image nothing besides the display holds, so a replaced wallpaper's goes, while
-the shown one is never uploaded again however long windows cover it; past 64 MiB of uploads the
+the shown one is never uploaded again however long windows cover it; past 64 MB of uploads the
 least recently drawn go at once. When memory comes under pressure
 ([`systemPressureObject`](../kernel/memory/memory.md#volatile-memory-and-pressure)), everything
 nothing uses goes at once, and at the critical level also each recorder's atlases and glyphs and
@@ -1487,7 +1487,7 @@ scaled draw described at `Scene::show`. A JPEG is decoded reduced, in libjpeg-tu
 far as its placement allows without enlarging it again; other formats decode whole. The picture
 slides with its workspace during a [workspace transition](#workspace-transitions).
 
-A path that cannot be read, a file larger than 64 MiB, one that will not decode, or one that would
+A path that cannot be read, a file larger than 64 MB, one that will not decode, or one that would
 decode to more than 2^25 pixels logs an error and shows the color. The host tests check placement
 and drawing; the suite's `useWallpaper` checks reading and the PNG and JPEG decoders, and its
 `ImageFixture` Skia's WebP and AVIF ones.
@@ -1656,9 +1656,9 @@ normalization, including embedded NULs. The formats in use are `text/plain`,
 programs write beside text, such as Chromium's `text/html`.
 
 A copy holds at most [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h)
-(64 MiB) in at most `kMaximumClipboardFormats` (16) formats, each named by a MIME type without
+(64 MB) in at most `kMaximumClipboardFormats` (16) formats, each named by a MIME type without
 parameters, lower case (`window::validClipboardFormat`). Its bytes travel in the call's message
-while they come to at most `kInlineClipboardBytes` (32 KiB) together, which is what fits beside
+while they come to at most `kInlineClipboardBytes` (32 KB) together, which is what fits beside
 RPC framing in a channel message, and otherwise in one anonymous pageset the writer sends with the
 call, each format at an offset in it. The compositor takes such a pageset only when it cannot
 fault or stall copying from it: anonymous, not revocable, holding the range, and given with
@@ -1670,7 +1670,7 @@ pageset of the compositor's, charged to the writer while it runs ([Pageset
 charges](../kernel/memory/memory.md#pageset-charges)), which the kernel may compress while
 nothing reads it ([Clip](compositor/clip.h)). A read answers in its message up to the same bound,
 and otherwise with a new pageset holding that format's bytes alone, charged to the reader, so a
-reader holds none of the compositor's memory. Copying 64 MiB in and out takes the compositor's
+reader holds none of the compositor's memory. Copying 64 MB in and out takes the compositor's
 thread for the time of the copy; no frame is drawn meanwhile.
 
 Writes past those bounds, with a format named twice or not a MIME type, with bytes in the message
@@ -1700,7 +1700,7 @@ and lists leave the caller's string or list unchanged on failure. Pending calls 
 stop/drain/close lifetime. Toolkit integration and single-line paste policy are described in
 [text editing](../library/ui/README.md#text-editing). The suite's window test checks the bounds
 and the pagesets the compositor refuses with a service of its own; `useClipboardChanges` checks a
-copy of several MiB, the change notice and expiry through the compositor, and `useLockedSession`
+copy of several MB, the change notice and expiry through the compositor, and `useLockedSession`
 a secret cleared by the lock.
 
 #### Clipboard history
@@ -1719,13 +1719,13 @@ makes that entry the newest again rather than adding another. `keep` decides the
 - `current` and `secret` join nothing: the entry is what the clipboard holds until another is, or the
   clipboard is cleared, and then goes.
 
-Past 25 entries, or past 64 MiB in entries other than the one the clipboard holds, the oldest go, and
-one over 16 MiB is kept only while the clipboard holds it (`ClipboardHistory::kEntries`, `kBytes`,
+Past 25 entries, or past 64 MB in entries other than the one the clipboard holds, the oldest go, and
+one over 16 MB is kept only while the clipboard holds it (`ClipboardHistory::kEntries`, `kBytes`,
 `kEntryBytes`). The history is the session's: restarting the compositor empties it, but for the
 pinned entries. With `system.clipboard`'s `history` off ([clipboard.json](compositor/clipboard.json)),
 every entry but the pinned ones and the one the clipboard holds is forgotten, and no more are kept.
 
-Pinned entries are kept apart from those bounds, at most 25 of them and 64 MiB together, and a secret
+Pinned entries are kept apart from those bounds, at most 25 of them and 64 MB together, and a secret
 or `current` copy cannot be pinned. They are kept on the user volume until they are unpinned
 ([clipboard-pins.h](compositor/clipboard-pins.h)): an index,
 `/User/State/Compositor/Clipboard.json`, rewritten whole as the [workspaces'](#keeping-workspaces)
@@ -1839,7 +1839,7 @@ an edge it slides along it rather than leaving. Without one the cursor alone sho
 nothing does while a finger holds it ([touchscreens](#touchscreens)).
 
 The input queue's events carry the formats on `dragEnter`, so an answer to `Window.input` stops
-short of 64 events once their text and formats reach 32 KiB, and the rest follow on the next read.
+short of 64 events once their text and formats reach 32 KB, and the rest follow on the next read.
 A queue overflow loses drag events as it loses others; a client treats `reset` as the drag having
 left. The suite's window presentation test checks what the service refuses and what the window
 library sends and reads; the build machine's input routing test checks where a drag goes.
@@ -2320,7 +2320,7 @@ image when it arrives and draws it scaled to the output, with the nearest pixel 
 whole number of screen pixels per picture pixel and linear filtering otherwise, and casts no shadow
 for it. A picture with no
 pixels hides the cursor over the content, and `setCursor` goes back to a named cursor. Pictures are
-limited to 256 pixels a side and 48 KiB
+limited to 256 pixels a side and 48 KB
 ([window/cursor.h](../user-include/window/cursor.h)), since they travel in the message; a
 client with a larger cursor scales it down and raises the scale. The scene's host tests check
 where a picture is drawn and its transparency; the suite checks the refusals.

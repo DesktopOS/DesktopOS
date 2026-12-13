@@ -886,9 +886,9 @@ bundle finds what was installed beside its program, and libbase keeps it as
 
 ### The initial stack
 
-The initial stack is at least 1 MiB. An executable's `PT_GNU_STACK.p_memsz`
+The initial stack is at least 1 MB. An executable's `PT_GNU_STACK.p_memsz`
 can request a larger size, rounded up to a page, through the linker's
-`-z stack-size=<bytes>` option. Requests above 64 MiB and duplicate stack
+`-z stack-size=<bytes>` option. Requests above 64 MB and duplicate stack
 headers are invalid images. Shared libraries' stack requests do not contribute.
 The stack is mapped read/write; `PT_GNU_STACK` flags do not enable execution.
 The Loader owns its backing pages and releases its temporary mapping after

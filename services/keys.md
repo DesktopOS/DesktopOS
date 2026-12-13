@@ -277,7 +277,7 @@ looks there find it. A program that cannot see `/dev`, or was not given `keys`, 
 Everything else fails: locking, smart cards and PKCS#11, certificates, security keys (`sk-` types),
 DSA, OpenSSH's destination constraints (`ssh-add -h`), and its `session-bind@openssh.com`, which
 only they use. A key that asks for a constraint the agent does not keep is refused rather than held
-without it. A message is at most 256 KiB, OpenSSH's limit, and a connection sending more, or a
+without it. A message is at most 256 KB, OpenSSH's limit, and a connection sending more, or a
 length of zero, is closed.
 
 ## The keys command

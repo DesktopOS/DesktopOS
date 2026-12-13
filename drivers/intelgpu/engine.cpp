@@ -1086,8 +1086,8 @@ void Engine::compress(const Compression &compression) {
   compression_ = compression;
   compressedAt_ = base::MonotonicClock::now();
   if (!std::exchange(announcedCompression_, true)) {
-    base::logInfo("The panel's plane is compressed: %u:1 at worst, into %u KiB of stolen memory "
-                  "at %u KiB.",
+    base::logInfo("The panel's plane is compressed: %u:1 at worst, into %u KB of stolen memory "
+                  "at %u KB.",
                   layout.limit, layout.bytes >> 10, compression.base >> 10);
   }
 }

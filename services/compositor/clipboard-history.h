@@ -60,7 +60,7 @@ inline uint32_t little32(std::string_view bytes, size_t at) {
 }
 
 // An image's size in pixels from its header, or zeroes: PNG's IHDR, the first JPEG frame header
-// within the first 64 KiB, GIF's screen and BMP's information header.
+// within the first 64 KB, GIF's screen and BMP's information header.
 inline std::pair<uint32_t, uint32_t> imageSize(std::string_view bytes) {
   if (bytes.size() >= 24 && bytes.starts_with(std::string_view("\x89PNG\r\n\x1a\n", 8)) &&
       bytes.substr(12, 4) == "IHDR") {

@@ -63,14 +63,14 @@ when the engine cannot, the connection closes and the agent's log says why. What
 sending ends the other's sending in turn, so `docker exec` and `docker attach` see the end of their
 input and output.
 
-- **Bound folders.** The service reads each request to create a container or a volume, up to 4 MiB,
+- **Bound folders.** The service reads each request to create a container or a volume, up to 4 MB,
   for the host's folders it binds: the sources of its binds and bind mounts, and a local volume's
   device bound to a folder, under `/User`, `/Volumes` or `/Home`. Each is
   [shared with Linux](#shared-folders) as the folder a command runs in is, asking the person where it
   is not yet; one that is not shared answers the request with status 403 and a message naming it and
   how to share it. Since a shared folder is at the same path in Linux,
   `docker run -v "$PWD":/data` binds the host's folder as it would on Linux. Other paths are Linux's
-  own. Past 4 MiB, a request is passed on unread, and so is everything after a request that upgrades
+  own. Past 4 MB, a request is passed on unread, and so is everything after a request that upgrades
   the connection.
 - **What is kept.** Images, containers and volumes are on [the disk](#the-disk), in
   `/var/lib/desktop/docker`, and without one in memory.
@@ -99,8 +99,8 @@ the monitor, and answers with the guest, the pages of the component's files, the
 guest's size:
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
-- **Memory:** up to 1 GiB to start, and the most it may [grow](#memory) to: half the computer's,
-  or 512 MiB where that is more, in 2 MiB steps. A page costs nothing until Linux touches it, and
+- **Memory:** up to 1 GB to start, and the most it may [grow](#memory) to: half the computer's,
+  or 512 MB where that is more, in 2 MB steps. A page costs nothing until Linux touches it, and
   what Linux frees [comes back](#memory).
 
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
@@ -137,14 +137,14 @@ virtio devices ([machine.cpp](machines/monitor/machine.cpp) for what is common, 
 [x86_64.cpp](machines/monitor/x86_64.cpp) and [aarch64.cpp](machines/monitor/aarch64.cpp) for each
 architecture's part):
 
-- **Memory** below 3 GiB, and from 4 GiB for the rest. The monitor maps the same pages into itself
+- **Memory** below 3 GB, and from 4 GB for the rest. The monitor maps the same pages into itself
   to read and write what Linux shares with its devices ([memory.cpp](machines/monitor/memory.cpp)).
-- **The system image** at the first gigabyte boundary above the memory and 4 GiB, mapped to read
+- **The system image** at the first gigabyte boundary above the memory and 4 GB, mapped to read
   and run but not write.
 - **The window** Linux [maps files](#mapped-files) into, at the next gigabyte boundary after the
-  system image, as long as the memory up to 1 GiB ([window.cpp](machines/monitor/window.cpp)).
+  system image, as long as the memory up to 1 GB ([window.cpp](machines/monitor/window.cpp)).
 - **The region** Linux [grows](#memory) into, at the next gigabyte boundary after the window: the
-  rest of the memory the guest may have, in whole 128 MiB sections. Its pages are the memory's.
+  rest of the memory the guest may have, in whole 128 MB sections. Its pages are the memory's.
 - **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](machines/monitor/virtio.cpp),
   [devices.cpp](machines/monitor/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](machines/monitor/sockets.cpp)), the system image as persistent memory, entropy,
@@ -182,11 +182,11 @@ where it stopped, so Linux's timers and monotonic clock leave the pause out, and
 the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
 time for a moment.
 
-On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
+On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GB guest
 (2026-12-12), measured as [kernel/time.md](../kernel/time.md#measured) does, with Linux installed in
 a new data volume and `tools/drive.py run aarch64 --size 1280x800`: the processors woke 2.8 times a
 second with no guest, 10.3 with the guest idle but for a `linux sleep` keeping it running, and 3.0
-once it paused. The monitor held 40 MiB of pagesets while the guest ran and 42 MiB paused. The guest
+once it paused. The monitor held 40 MB of pagesets while the guest ran and 42 MB paused. The guest
 paused 36 s after the command was killed.
 
 ### Saved guests
@@ -238,11 +238,11 @@ on, which it keeps in `Guest.ports`, on the host's `127.0.0.1` and `::1`
 and gives the connection to the server as a running guest's monitor does. The service stops
 listening as the monitor starts.
 
-On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
+On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GB guest
 (2026-12-13), with `tools/drive.py run aarch64 --size 1280x800`, `saveAfter` at 15 seconds and
 zsh's `time`, `linux --environment system true` took 1.99 s to boot Linux and save it as it first
-started, and 0.19 s with the guest running. Resuming the idle guest's 66 MiB file took 0.25 s, and
-resuming the 57 MiB `Image.state` 0.44 s, its disk left as a guest stopped mid-use leaves it. The
+started, and 0.19 s with the guest running. Resuming the idle guest's 66 MB file took 0.25 s, and
+resuming the 57 MB `Image.state` 0.44 s, its disk left as a guest stopped mid-use leaves it. The
 monitor's part of each resume was under 45 ms. The first save came 75 s after the command that
 booted Linux, and the next 19 s after the command that resumed it.
 
@@ -275,7 +275,7 @@ for idleness, and a command that comes waits.
 
 The guest is a PC with nothing of a PC's but its processors:
 
-- **Memory** leaves out the display's range below 1 MiB.
+- **Memory** leaves out the display's range below 1 MB.
 - **Interrupts:** the kernel's x2APIC on each processor, and an I/O APIC with 24 pins, edge only
   ([ioapic.cpp](machines/monitor/ioapic.cpp)). A multiprocessor table at `0xf0000` names the
   processors, the I/O APIC and its pins. There is no ACPI, PIC, PIT or PCI.
@@ -292,7 +292,7 @@ The guest is a PC with nothing of a PC's but its processors:
 - **Ports** read as zero, which tells Linux there is no PIC or PIT, except the first serial port's
   status. A write to the keyboard controller's or the reset control port's reset stops the guest.
 
-Linux starts in 64-bit mode at its kernel's entry, with an identity map of the first 4 GiB, its
+Linux starts in 64-bit mode at its kernel's entry, with an identity map of the first 4 GB, its
 boot parameters and a memory map, as a boot loader leaves it. The first processor's start-up
 interrupts to the others start their threads in real mode. The guest stops when every processor
 halts with its interrupts off, as Linux's `poweroff` leaves them, or when one resets, as a panic
@@ -319,7 +319,7 @@ does through `reboot=t`.
   processor's [stolen time](../kernel/guests.md#stolen-time) record's address, which is in a page
   below its kernel that the devicetree reserves. Other calls are not supported.
 
-Linux starts at its image, loaded 2 MiB into memory, with the devicetree after it and its address in
+Linux starts at its image, loaded 2 MB into memory, with the devicetree after it and its address in
 `x0`, at EL1 with its translation off, as the arm64 boot protocol asks.
 
 ### Debugging
@@ -353,7 +353,7 @@ Linux's disk is `/User/State/Linux/Disk.img`, a sparse file a terabyte long that
 when it first starts, and that takes space only for what Linux has written. Without it, as without
 a user volume, the guest starts with no disk, says so in the log, and keeps nothing.
 
-The monitor gives it to Linux as a virtio block device of 4 KiB blocks
+The monitor gives it to Linux as a virtio block device of 4 KB blocks
 ([disk.cpp](machines/monitor/disk.cpp)). Requests are carried out on the device's own thread, so a
 processor never waits on the host's files: reads and writes at the same offsets in the file, a flush
 as `fsync`, and a discard, or a range Linux asks to be zeroes, as a hole punched in the file
@@ -490,18 +490,18 @@ second-long caching.
 
 #### Mapped files
 
-Linux maps a regular file of 1 MiB or more on the user volume into a window of the guest's
+Linux maps a regular file of 1 MB or more on the user volume into a window of the guest's
 physical addresses, rather than reading copies into its own cache: virtio-fs's DAX, which the agent
 mounts with `dax=inode`, so the monitor's attributes for each file say whether it is mapped. The
 window is the virtio file system's shared memory region, and costs Linux 64 bytes of its memory for
-each 4 KiB page of it. Linux maps 2 MiB of a file at a time (`FUSE_SETUPMAPPING`), and takes ranges
+each 4 KB page of it. Linux maps 2 MB of a file at a time (`FUSE_SETUPMAPPING`), and takes ranges
 back as the window fills or it lets go of the file (`FUSE_REMOVEMAPPING`). The monitor opens the
 file itself and maps the file's pages, which are the host's cache of it, at the window's addresses
 ([window.cpp](machines/monitor/window.cpp)). Linux reads, writes and runs the file there as memory,
 so what either side stores the other reads at once.
 
 - **Which files.** Linux decides as it first looks a file up, so one it holds from before it was
-  1 MiB is read through requests until Linux lets go of it. Files on other volumes are always read
+  1 MB is read through requests until Linux lets go of it. Files on other volumes are always read
   through requests.
 - **Writing.** A write that lengthens a file goes through a request. A range Linux maps to write has
   the file's blocks in it allocated first, so a full volume fails the write with `ENOSPC` there.
@@ -607,23 +607,23 @@ The guest's memory is one pageset, charged to its monitor. A page costs nothing 
 touches it. Linux starts with part of the memory it may have, and grows and shrinks through
 virtio-mem:
 
-- **Growing.** The rest is the region, a virtio-mem device's, which Linux plugs in 4 MiB at a time,
+- **Growing.** The rest is the region, a virtio-mem device's, which Linux plugs in 4 MB at a time,
   up to the size the monitor asks for, and onlines where it can unplug it again as far as its own
   needs allow (`memory_hotplug.online_policy=auto-movable`). Linux keeps a record of each page only
   once it has plugged it in. When Linux's processes wait for memory, the agent sends Pressure
   ([agent.md](machines/agent.md)), and the monitor asks for a quarter more than Linux has, and at
-  least 256 MiB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
+  least 256 MB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
   however much larger than the memory it has, and grows as the program touches it.
 - **Unplugging.** As the guest pauses, once it has reclaimed, the monitor asks Linux to unplug all
-  it plugged in but 128 MiB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
+  it plugged in but 128 MB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
   can move every page off; the rest stays plugged.
 
 It gives memory back through its balloon driver:
 
-- **Free page reporting.** Linux reports free blocks of 2 MiB or more about 2 s after they are
+- **Free page reporting.** Linux reports free blocks of 2 MB or more about 2 s after they are
   freed, up to 32 at a time, and leaves them alone until the monitor answers. The monitor discards
   them from the guest's memory, so they cost nothing until Linux uses them again, when they read
-  as zeroes. Linux reports only while 64 MiB more is free than it keeps in reserve.
+  as zeroes. Linux reports only while 64 MB more is free than it keeps in reserve.
 - **The balloon** gives up as many pages as the monitor asks for, which it discards the same way.
   Linux takes them back as it runs out of memory.
 - **Statistics:** Linux says how much of its memory is free, available, and holding its caches as
@@ -635,11 +635,11 @@ It gives memory back through its balloon driver:
 
 The monitor asks for reclaim as it pauses the guest, and when the host's
 [memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) rises to warning. At
-critical, it also asks the balloon for all Linux has available beyond 128 MiB, and gives it back
+critical, it also asks the balloon for all Linux has available beyond 128 MB, and gives it back
 when pressure returns to normal. A paused guest is asked nothing: it gave back what it could as it
 paused.
 
-On an M4 Mac mini under HVF (aarch64, a 1 GiB guest, 2026-12-12), 256 MiB a command filled came
+On an M4 Mac mini under HVF (aarch64, a 1 GB guest, 2026-12-12), 256 MB a command filled came
 back between 0.8 and 1.8 s after the command ended, in eight runs of the suite's `linux`, which
 prints it.
 
@@ -647,20 +647,20 @@ prints it.
 
 The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit codes, output, a
 missing command and the terminal's size, that commands run as the user in its home on the disk, that
-16 MiB written to the disk and removed comes back to the user volume, that a shared folder is at its
+16 MB written to the disk and removed comes back to the user volume, that a shared folder is at its
 path with only the names leading to it above, where Linux reads, writes, renames, links and dates
-files as the host then sees and a 3 MiB file it copies is the same, that one shared to read refuses
+files as the host then sees and a 3 MB file it copies is the same, that one shared to read refuses
 a change, that inotify in Linux reports a file the host adds, rewrites to the same length and
 removes, and a directory it adds and removes, that Linux then reads the file rewritten, sees a name
-it found missing once the host adds it, and is told of its own change once, that reading a 3 MiB
+it found missing once the host adds it, and is told of its own change once, that reading a 3 MB
 file the host made leaves Linux's cache as it was, that Linux's copy of it is the same, that the
 host reads what Linux writes into it at once, and Linux what the host adds to it, that a command
 starts in a shared folder run in through `/Home`, in its home in a git work tree declined from below
 its root, and in a folder approved while the guest runs, that the home directory is at
 `/Volumes/Linux`, where the host reads a file, a link and a 300 KB file Linux made, Linux reads as
-the user's a file and a 200 KiB one the host writes, and sees the host's rename and removals, and a
+the user's a file and a 200 KB one the host writes, and sees the host's rename and removals, and a
 directory the host watches tells it of a file Linux adds, that memory a command filled comes back
-once it ends, that Linux grows to fill one buffer 256 MiB larger than the memory it has, that a busy
+once it ends, that Linux grows to fill one buffer 256 MB larger than the memory it has, that a busy
 command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and Linux hangs
 up on its command, that a server in Linux is reached at its port on the host's loopback, both ways
 and with each end ending its sending in turn, and by a program in another sandbox with
@@ -671,7 +671,7 @@ on the host's loopback, and one that looks a name up and writes to a shared fold
 binding a declined folder is refused with a message naming it, and that `exec` carries input and
 output on its upgraded connection, with each end's end of sending. Where the run attaches a network,
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
-and 4 MiB from the run's HTTP server, posts 2.5 MiB that come back the same, asks the run's DNS
+and 4 MB from the run's HTTP server, posts 2.5 MB that come back the same, asks the run's DNS
 server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
 internet. Every command but those checking [environments](#environments) runs in `system`. The suite
 removes Linux's disk before it starts the guest, so no environment is installed: `linux` checks that
@@ -692,7 +692,7 @@ after the restart, and `linuxRestarted` checks that a command then resumes the g
 saved as it stopped with what it wrote to `/tmp`. These skip themselves when the Linux component
 is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
 one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test
-machine's 2 GiB give Linux no room to grow, so the growth check skips itself unless the run has
+machine's 2 GB give Linux no room to grow, so the growth check skips itself unless the run has
 `--memory 4G` or more. Install the component in the test media first:
 
 ```bash

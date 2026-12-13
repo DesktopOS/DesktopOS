@@ -85,7 +85,7 @@ upstream change fails the build rather than quietly dropping a change:
   end the server or ssh it started. Not tried.
 - **Other implementations.** The suite tests Apple's openrsync, the Mac's `/usr/bin/rsync`, as
   the server. rsync 3.x as the other side, an rsync:// server that answers, transfers larger than
-  32 MiB and long transfers have not been tried.
+  32 MB and long transfers have not been tried.
 
 ## Validation
 

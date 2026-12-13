@@ -27,7 +27,7 @@ repository because they hold serial numbers and session keys. Statements marked
 |---|---|---|
 | Processor | Intel Core 5 320 (Wildcat Lake, family 6 model 0xD5): CPUs 0-1 are P-cores (4.6 and 4.8 GHz, 3 MB L2 each, 6 MB L3), CPUs 2-5 are LP E-cores (3.4 GHz, one shared 4 MB L2, no L3). No SMT. HWP, EPP, HFI and Thread Director. TSC 2496 MHz from CPUID 0x15 | intel_pstate, intel_idle (from `_CST`) |
 | Interrupts | Firmware leaves the local APIC in x2APIC mode; the MADT lists processors only as x2APIC entries, APIC IDs 0, 8, 0x40-0x46 | |
-| GPU | Xe3 (8086:fd80): graphics IP 30.03, media 30.02, display 30.02. 2 Xe cores, 16 EUs; render, copy and compute engines on the main GT, one decode and one enhancement engine on the media GT. No VRAM; 56 MiB stolen memory | xe |
+| GPU | Xe3 (8086:fd80): graphics IP 30.03, media 30.02, display 30.02. 2 Xe cores, 16 EUs; render, copy and compute engines on the main GT, one decode and one enhancement engine on the media GT. No VRAM; 56 MB stolen memory | xe |
 | Panel | Sharp LQ134Z1, 13.4-inch LCD, 2560x1600 at 120 Hz, 10 bits per component, adaptive sync 30-120 Hz. eDP 1.5 at up to 5.4 Gbps on 4 lanes; PSR2 and Panel Replay capable; brightness by PWM only | xe display |
 | External displays | Two USB-C ports with DisplayPort alternate mode (Type-C ports D and E). No HDMI | xe display, UCSI |
 | Wi-Fi | Intel Wi-Fi 7 BE213 (CNVi, 8086:4d40): Bz MAC with Wh radio, 2x2, up to 160 MHz, 2.4/5/6 GHz. Firmware `iwlwifi-bz-b0-wh-b0-c109.ucode` | iwlwifi, op mode iwlmld |
@@ -36,7 +36,7 @@ repository because they hold serial numbers and session keys. Statements marked
 | Touchscreen | LXT2021 29BD:3102 on LPSS I2C at 00:19.0 | the same |
 | Keyboard | PS/2 through an 8042 (`MSFT0001`, `_CID PNP0303`); the AUX port is disabled | i8042, atkbd |
 | Sound | Intel audio DSP (8086:4d28) with SOF firmware over IPC4; a Cirrus CS42L43 on SoundWire link 2, two CS35L56 amplifiers on its SPI bus; microphones on the CS42L43. HDMI/DP through the display's HDA codec (8086:2823). No headphone jack | SOF, SoundWire, cs42l43, cs35l56 |
-| Storage | Kioxia EG6 NVMe (DRAM-less, asks for a 64 MiB host memory buffer) behind root port 00:1c.0. No VMD | nvme |
+| Storage | Kioxia EG6 NVMe (DRAM-less, asks for a 64 MB host memory buffer) behind root port 00:1c.0. No VMD | nvme |
 | USB | Two xHCI 1.2 controllers: 00:0d.0 (USB-C SuperSpeed) and 00:14.0 (USB 2 lanes, webcam) | xhci |
 | TPM | Intel PTT over the Command Response Buffer interface (`INTC7002`, `_CID MSFT0101`, 0xFED40000) | tpm_crb |
 | IOMMU | Intel VT-d, three units, no RMRRs | intel-iommu (interrupt remapping only) |

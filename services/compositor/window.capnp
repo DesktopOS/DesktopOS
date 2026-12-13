@@ -1352,7 +1352,7 @@ interface Window {
   # are no ownership callbacks.
   #
   # A write's items carry their bytes in the message while they come to at most
-  # window::kInlineClipboardBytes (32 KiB) together, and otherwise in `pages`, one anonymous
+  # window::kInlineClipboardBytes (32 KB) together, and otherwise in `pages`, one anonymous
   # pageset holding every item's bytes, each at its `offset` for its `size`, with kRead and kAlloc,
   # which the compositor copies before it checks them. `keep` says whether it joins the history,
   # and `expires`, when not zero, clears the clipboard that many microseconds later if it still
@@ -1363,7 +1363,7 @@ interface Window {
   # as empty. clipboardFormats lists the formats it holds, in the order the write gave them, with
   # their sizes, and its generation, which changes whenever what it holds does.
   #
-  # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (64 MiB), for
+  # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (64 MB), for
   # more than window::kMaximumClipboardFormats formats, for a format named twice or not a MIME type
   # window::validClipboardFormat takes, for bytes in the message past the inline bound or beside a
   # pageset, and for a pageset that is not anonymous, is revocable, lacks kRead or kAlloc, or is
@@ -1397,7 +1397,7 @@ interface Window {
   #
   # Over the frame, the frame still chooses. kInvalid for pixels that are not width × height × 4
   # bytes, a side over window::kMaximumCursorSide (256) or more than window::kMaximumCursorBytes
-  # (48 KiB), a hotspot outside the picture, or a zero scale.
+  # (48 KB), a hotspot outside the picture, or a zero scale.
   setCursorImage @15 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32,
                       scale :UInt32, pixels :Data) -> ();
 

@@ -273,7 +273,7 @@ guestAsk:
     cli
     hlt
 
-# Reads, then writes, the page at 2 MiB until either leaves the guest.
+# Reads, then writes, the page at 2 MB until either leaves the guest.
 .global guestRead
 guestRead:
     mov rax, qword ptr [0x200000]
@@ -349,8 +349,8 @@ using namespace desktop;
 using namespace desktop::guest_test;
 using namespace std::chrono_literals;
 
-// Where things are in every guest's memory. The first gigabyte is mapped as it is, in 2 MiB pages,
-// though only the first 2 MiB are memory.
+// Where things are in every guest's memory. The first gigabyte is mapped as it is, in 2 MB pages,
+// though only the first 2 MB are memory.
 constexpr size_t kMemory = 2 << 20;
 constexpr uint64_t kTables = 0x1000;
 constexpr uint64_t kSegments = 0x4000;
@@ -821,7 +821,7 @@ void testState() {
     return;
   }
 
-  // As it comes: in real mode, at the top of the first 4 GiB.
+  // As it comes: in real mode, at the top of the first 4 GB.
   VcpuExit exit = {};
   expect("vcpuRun", base::vcpuRun(reset, &exit));
   check("a reset processor does not start where one does",

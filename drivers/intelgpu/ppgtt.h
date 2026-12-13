@@ -27,28 +27,28 @@
 // the uncached PAT index.
 //
 // A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing is
-// bound: its empty entries are NULL entries (XE_PTE_NULL) up to the 1 GiB level, and above it they
-// point at shared tables, one a level, whose leaves are NULL 1 GiB entries, as
+// bound: its empty entries are NULL entries (XE_PTE_NULL) up to the 1 GB level, and above it they
+// point at shared tables, one a level, whose leaves are NULL 1 GB entries, as
 // xe_vm_create_scratch makes them.
 namespace desktop::intel_gpu::ppgtt {
 
 inline constexpr unsigned kLevels = 5;
-// The levels whose entries may be leaves: 4 KiB, 2 MiB and 1 GiB (MAX_HUGEPTE_LEVEL is 2).
+// The levels whose entries may be leaves: 4 KB, 2 MB and 1 GB (MAX_HUGEPTE_LEVEL is 2).
 inline constexpr unsigned kHugeLevels = 2;
 inline constexpr unsigned kEntries = 512;
 inline constexpr uint64_t kPage = 4096;
 inline constexpr unsigned kAddressBits = 48;
 inline constexpr uint64_t kAddressLimit = uint64_t{1} << kAddressBits;
-// What an entry at `level` maps: 4 KiB at level 0, 2 MiB at 1, 1 GiB at 2, and so on up.
+// What an entry at `level` maps: 4 KB at level 0, 2 MB at 1, 1 GB at 2, and so on up.
 constexpr uint64_t span(unsigned level) { return kPage << (9 * level); }
-// The run of 4 KiB pages a 4 KiB entry's hint names.
+// The run of 4 KB pages a 4 KB entry's hint names.
 inline constexpr uint64_t kRun = 64 * 1024;
 
 // Entry bits (regs/xe_gtt_defs.h).
 inline constexpr uint64_t kPresent = 1u << 0;
 inline constexpr uint64_t kWritable = 1u << 1;
 inline constexpr uint64_t kNull = 1u << 9;
-// In a 4 KiB entry: one of the 16 of a 64 KiB run, aligned in both the VM and memory, which the
+// In a 4 KB entry: one of the 16 of a 64 KB run, aligned in both the VM and memory, which the
 // GPU may hold as one translation (XE_PTE_PS64).
 inline constexpr uint64_t kHint64K = 1u << 8;
 inline constexpr uint64_t kAddressMask = 0x0000fffffffff000;
@@ -61,7 +61,7 @@ inline constexpr unsigned kNullPat = 2;
 
 // A table entry pointing at the next level's table at `address`.
 uint64_t pde(uint64_t address);
-// A leaf entry at `level` (0 for 4 KiB, 1 for 2 MiB, 2 for 1 GiB) mapping `address` with PAT
+// A leaf entry at `level` (0 for 4 KB, 1 for 2 MB, 2 for 1 GB) mapping `address` with PAT
 // index `pat`, writable unless `readOnly` (xelp_pte_encode_addr).
 uint64_t pte(uint64_t address, unsigned pat, unsigned level, bool readOnly = false);
 // What an empty entry at `level`, 0 to kHugeLevels, holds: a NULL leaf with scratch pages, nothing
@@ -80,7 +80,7 @@ bool compressed(unsigned pat);
 const char *patProblem(unsigned pat);
 
 // The range a selective TLB invalidation covers for [start, end): a power of two of at least
-// 4 KiB, aligned to itself, and 16 MiB or more once it reaches 2 MiB
+// 4 KB, aligned to itself, and 16 MB or more once it reaches 2 MB
 // (normalize_invalidation_range).
 struct Range {
   uint64_t start;
@@ -117,11 +117,11 @@ public:
   uint64_t descriptor() const;
   bool scratch() const { return scratch_; }
 
-  // Points the 4 KiB pages from `address` at `pages`, a device address each, with `pat`. Each part
-  // takes the largest leaf it can, as xe_pt_stage_bind does: a 1 GiB or 2 MiB one where the range
+  // Points the 4 KB pages from `address` at `pages`, a device address each, with `pat`. Each part
+  // takes the largest leaf it can, as xe_pt_stage_bind does: a 1 GB or 2 MB one where the range
   // covers its aligned span, the pages run on from an address aligned alike, and no table holds its
-  // place; else 4 KiB entries, hinted where their aligned 64 KiB run lies within the range and its
-  // pages run on from a 64 KiB-aligned address. A larger page the range covers part of is split
+  // place; else 4 KB entries, hinted where their aligned 64 KB run lies within the range and its
+  // pages run on from a 64 KB-aligned address. A larger page the range covers part of is split
   // into a table of its pieces first, and a run it covers part of loses its hint. False where a
   // table could not be allocated, after undoing nothing: the entries already written stay.
   bool map(uint64_t address, std::span<const uint64_t> pages, unsigned pat, bool readOnly);
@@ -132,7 +132,7 @@ public:
   // What unmap did.
   struct Unmapped {
     // The range whose translations the GPU must drop: the one asked for, widened to a larger page
-    // it split and a 64 KiB run it broke, since the GPU may hold those whole.
+    // it split and a 64 KB run it broke, since the GPU may hold those whole.
     uint64_t start = 0;
     uint64_t end = 0;
     // The tables it left empty, out of the tree, for the caller to free once the GPU has dropped
@@ -163,7 +163,7 @@ private:
   // Empties [start, end) within `table`, whose span starts at `base`, taking out the tables below
   // it left empty. Whether `table` is empty now.
   bool clear(Table &table, uint64_t base, uint64_t start, uint64_t end, Unmapped &unmapped);
-  // Takes the hint off the 64 KiB run holding `address`, where `address` is within it rather than
+  // Takes the hint off the 64 KB run holding `address`, where `address` is within it rather than
   // at its start.
   void breakHint(uint64_t address);
   // Whether `entry`, at `level` with no table below it, maps something rather than being empty.

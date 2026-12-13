@@ -282,7 +282,7 @@ guestAsk:
     hvc #0
     b .
 
-// Reads, then writes, the page at 2 MiB until either leaves the guest.
+// Reads, then writes, the page at 2 MB until either leaves the guest.
 .global guestRead
 guestRead:
     mov x20, #0xa000
@@ -302,7 +302,7 @@ guestWrite:
     str x2, [x20, #0x40]
     b 1b
 
-// Cleans and invalidates the page at 2 MiB, then calls.
+// Cleans and invalidates the page at 2 MB, then calls.
 .global guestInvalidate
 guestInvalidate:
     mov x1, #0x200000
@@ -361,8 +361,8 @@ using namespace desktop;
 using namespace desktop::guest_test;
 using namespace std::chrono_literals;
 
-// Where things are in every guest's memory. Its first 16 MiB are mapped as normal memory and the
-// rest of the first gigabyte as a device's, in 2 MiB blocks, though only the first 2 MiB are
+// Where things are in every guest's memory. Its first 16 MB are mapped as normal memory and the
+// rest of the first gigabyte as a device's, in 2 MB blocks, though only the first 2 MB are
 // memory.
 constexpr size_t kMemory = 2 << 20;
 constexpr uint64_t kTables = 0x1000;
@@ -375,7 +375,7 @@ constexpr uint64_t kRedistributors = 0x080a0000;
 constexpr uint64_t kDevice = 0x10000000;
 
 // The EL1 registers the guests start with: translation and both caches on, a 39-bit address space
-// with 4 KiB pages, normal memory in MAIR_EL1's first attribute and a device's in its second, and
+// with 4 KB pages, normal memory in MAIR_EL1's first attribute and a device's in its second, and
 // floating point not trapped.
 constexpr uint64_t kSctlr = 0x30d00800 | (1 << 0) | (1 << 2) | (1 << 12);
 constexpr uint64_t kTcr = 25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (uint64_t{1} << 32);

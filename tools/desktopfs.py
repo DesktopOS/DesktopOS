@@ -112,7 +112,7 @@ def partner_of(block: int, distance: int) -> int:
 
 
 def mirror_distance(blocks: int) -> int:
-    """The mirror distance a writable volume of that many blocks is made with: 512 MiB, or on one under 2 GiB the
+    """The mirror distance a writable volume of that many blocks is made with: 512 MB, or on one under 2 GB the
     largest power of two no more than a quarter of it. Zero, mirroring nothing, unless the blocks an empty volume uses
     past its root area, and their copies, all fit below the root area at its end. As mirrorDistance in
     services/desktopfs/desktopfs.cpp."""

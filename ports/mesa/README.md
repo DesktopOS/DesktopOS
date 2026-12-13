@@ -174,7 +174,7 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   of ANV skips one; ANGLE lists such a format for some of Chromium's shared images. The port skips
   it there too, so the image is not compressed, as a build without assertions decides; Chromium's
   GPU process runs on the XPS 13 with compression offered since (2026-12-02).
-- Each of ANV's state pools keeps its table in a 1 GiB anonymous file, mapped again at each size
+- Each of ANV's state pools keeps its table in a 1 GB anonymous file, mapped again at each size
   the table grows to so that entries read through an older mapping stay valid. Without
   `memfd_create`, Mesa would make the file in `/tmp`, whose
   [limit](../../services/files.md#temporary-files) counts a file's whole length, so a device's

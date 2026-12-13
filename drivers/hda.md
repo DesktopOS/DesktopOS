@@ -111,10 +111,10 @@ service](../services/audio.md#choosing-the-output) moves it.
 ## Playback memory and completion
 
 `info` reports 48,000 Hz, `minPeriodFrames=128`, `maxPeriodFrames=1024`, and
-`queuePeriods=8`. `configure` allocates a new 32 KiB ordinary pageset, split into
+`queuePeriods=8`. `configure` allocates a new 32 KB ordinary pageset, split into
 eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
 ring. Each period holds exactly the requested number of stereo S16 frames.
-The producer pool is not device memory. Only the driver's private 128 KiB
+The producer pool is not device memory. Only the driver's private 128 KB
 allocation is DMA-addressable; it contains CORB commands, RIRB responses,
 the buffer descriptor list, and PCM storage. The driver uses a read-only mapping
 of the producer pool and copies each submitted period into private PCM storage.

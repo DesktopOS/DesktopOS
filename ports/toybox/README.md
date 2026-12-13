@@ -160,7 +160,7 @@ and `sntp -d` are the built commands that start children.
   `find -execdir` runs its command where it changed to.
 - A child that cannot be started reports `exec NAME` on standard error and counts as one that
   exited with 127.
-- `xargs` and `find -exec +` size command lines from `sysconf(_SC_ARG_MAX)`, which is 32 KiB
+- `xargs` and `find -exec +` size command lines from `sysconf(_SC_ARG_MAX)`, which is 32 KB
   because the arguments and environment travel to the Loader in one message.
 - A command that restarts itself in a child (`xpopen_setup()` with no `argv`) runs the toybox
   binary again with the same arguments and the high bit of the first byte of `argv[0]` set, as

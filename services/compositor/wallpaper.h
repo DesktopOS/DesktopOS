@@ -28,7 +28,7 @@ namespace desktop::compositor {
 constexpr size_t kLargestWallpaperFile = 64 << 20;
 
 // Pictures that would decode to more pixels than this are refused rather than allocated, after a
-// JPEG's reduction (see composeWallpaper). 2^25 pixels is 128 MiB at four bytes each.
+// JPEG's reduction (see composeWallpaper). 2^25 pixels is 128 MB at four bytes each.
 constexpr uint64_t kLargestWallpaperPixels = uint64_t(1) << 25;
 
 // An image file's bytes, or null with the reason in `why`.

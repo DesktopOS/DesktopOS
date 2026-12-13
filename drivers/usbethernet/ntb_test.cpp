@@ -16,7 +16,7 @@
 namespace {
 using namespace desktop::usb_ethernet;
 
-// A GET_NTB_PARAMETERS answer: both formats, 16 KiB blocks in and out, and datagrams and tables
+// A GET_NTB_PARAMETERS answer: both formats, 16 KB blocks in and out, and datagrams and tables
 // aligned to four bytes.
 const uint8_t kParameters[] = {0x1c, 0x00, 0x03, 0x00, 0x00, 0x40, 0x00, 0x00, 0x04, 0x00,
                                0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,

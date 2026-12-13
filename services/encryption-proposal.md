@@ -228,9 +228,9 @@ U ──HKDF("key store")──────────► the key store's key, 
 - **Wrapping** is AES-256-GCM with a random nonce: slots are written rarely, and one that was
   changed fails to unwrap rather than giving a wrong key.
 - **Argon2id** (RFC 9106) is tuned to take about a second on the machine that sets the password,
-  with up to 1 GiB of memory and four lanes; LUKS2 aims at two seconds within the same limits. The
+  with up to 1 GB of memory and four lanes; LUKS2 aims at two seconds within the same limits. The
   parameters go in the slot. On 2026-11-23, Homebrew's OpenSSL 4.1.0 on the Apple M4 Mac mini took
-  0.34 s with 256 MiB and 1.44 s with 1 GiB, three passes and four lanes, on the one thread its
+  0.34 s with 256 MB and 1.44 s with 1 GB, three passes and four lanes, on the one thread its
   command line runs (`openssl kdf -keylen 32 -kdfopt pass:… -kdfopt hexsalt:… -kdfopt
   memcost:262144 -kdfopt iter:3 -kdfopt lanes:4 ARGON2ID`, and `memcost:1048576`). Lock runs the
   lanes on threads.

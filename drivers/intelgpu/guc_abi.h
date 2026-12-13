@@ -332,7 +332,7 @@ constexpr uint32_t registerSteeringGroup(uint32_t group) { return (group & 0x1f)
 constexpr uint32_t registerSteeringInstance(uint32_t instance) { return (instance & 0xf) << 20; }
 
 // The page fault queues the UM init parameters describe: page faults, fault responses and access
-// counters, 64 KiB each.
+// counters, 64 KB each.
 inline constexpr unsigned kUmQueues = 3;
 inline constexpr size_t kUmQueueSize = 64 * 1024;
 } // namespace desktop::intel_gpu::guc

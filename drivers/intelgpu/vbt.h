@@ -23,7 +23,7 @@ namespace desktop::intel_gpu::vbt {
 inline constexpr size_t kOpRegionSize = 0x2000;
 inline constexpr char kOpRegionSignature[] = "IntelGraphicsMem";
 
-// Where the VBT is, given the OpRegion's 8 KiB: an offset into them (mailbox 4), or a separate
+// Where the VBT is, given the OpRegion's 8 KB: an offset into them (mailbox 4), or a separate
 // region of `size` bytes `offset` past ASLS (RVDA from OpRegion 2.1), or `physical` for
 // OpRegion 2.0, whose RVDA is a physical address. Nothing if the OpRegion is not one.
 struct Location {

@@ -401,8 +401,8 @@ void session(Checks &checks) {
   }
 }
 // A holder of the slave end can write every byte of the pages, and the master's process may be
-// trusted where its own is not. Told the rings hold 2 GiB or more than they have room for, and that
-// the line being edited is 2 GiB long, the master still copies only within the rings and the line.
+// trusted where its own is not. Told the rings hold 2 GB or more than they have room for, and that
+// the line being edited is 2 GB long, the master still copies only within the rings and the line.
 void boundsScribbles(Checks &checks) {
   int master = -1;
   int slave = -1;
@@ -443,7 +443,7 @@ void boundsScribbles(Checks &checks) {
 
     header.line.length.store(0x80000000u);
     checks.check(type(master, "\177\025ok\r") && (readSome(slave) == "ok\n"),
-                 "erasing a line said to be 2 GiB long did not leave the next line whole");
+                 "erasing a line said to be 2 GB long did not leave the next line whole");
     drain(master);
   }
   close(master);

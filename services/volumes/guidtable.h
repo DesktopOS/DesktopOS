@@ -54,7 +54,7 @@ inline constexpr size_t kGptNameOffset = 56;
 inline constexpr size_t kGptNameUnits = 36;
 
 // Only the standard layout is read: the primary header in block 1 and its array from block 2, of
-// at most 128 entries of at most 128 bytes, so the array is at most 16 KiB.
+// at most 128 entries of at most 128 bytes, so the array is at most 16 KB.
 inline constexpr uint64_t kGptHeaderBlock = 1;
 inline constexpr uint32_t kGptMaxEntryCount = 128;
 inline constexpr uint32_t kGptMaxEntrySize = 128;

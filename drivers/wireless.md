@@ -21,7 +21,7 @@ and of 2026-10-06 by [tools/capture-wifi-linux.sh](../tools/capture-wifi-linux.s
 |---|---|
 | Device | `02:00.0`, PCI `8086:2526`, subsystem `8086:0014`, revision `0x29` (Linux reports `rev=0x321`) |
 | Name | Intel Dual Band Wireless-AC 9260 160MHz 2x2 ("Thunder Peak", JF radio on a TH MAC) |
-| Registers | one 16 KiB BAR at `0xf0800000`; MSI, one vector |
+| Registers | one 16 KB BAR at `0xf0800000`; MSI, one vector |
 | Firmware | `9260-th-b0-jf-b0-46.ucode`, version `46.7e3e4b69.0`, op mode `iwlmvm` |
 | Address | `8c:8d:28:xx:xx:xx` from the card's OTP |
 | IOMMU group | 9, which holds nothing else |
@@ -526,9 +526,9 @@ address could not be read is declined.
 - **Memory** for the device is [dma.cpp](wireless/dma.cpp), installed as the layer's
   DMA allocator before `bsd_init`: contiguous runs of device addresses below 2^36,
   since iwm addresses descriptors with 36 bits, allocated through the function's device
-  handle from its bind (see [Devices](README.md#devices)). Up to 64 KiB an allocation
+  handle from its bind (see [Devices](README.md#devices)). Up to 64 KB an allocation
   rounds up to a power of two, which keeps it aligned to its size on the bus, and is
-  carved from 512 KiB chunks and reused through free lists; larger ones get blocks of
+  carved from 512 KB chunks and reused through free lists; larger ones get blocks of
   their own, unmapped and returned when freed. One device serves the process, since the
   layer's mbufs are shared by every interface; a second card's memory would be reached
   through the first's device, which is only right while device addresses are physical.

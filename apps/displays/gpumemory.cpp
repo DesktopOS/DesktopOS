@@ -35,17 +35,17 @@ int usage(int status) {
   return status;
 }
 
-// "12.3 MiB" for 12,897,484 bytes.
-std::string mebibytes(uint64_t bytes) {
+// "12.3 MB" for 12,897,484 bytes.
+std::string megabytes(uint64_t bytes) {
   char text[32];
-  snprintf(text, sizeof(text), "%.1f MiB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
   return text;
 }
 
-// "30.2 MiB kept, 10.1 MiB of it unused, budget 96.0 MiB".
+// "30.2 MB kept, 10.1 MB of it unused, budget 96.0 MB".
 std::string graphite(::GraphiteMemory::Reader memory) {
-  return mebibytes(memory.getKept()) + " kept, " + mebibytes(memory.getUnused()) +
-         " of it unused, budget " + mebibytes(memory.getBudget());
+  return megabytes(memory.getKept()) + " kept, " + megabytes(memory.getUnused()) +
+         " of it unused, budget " + megabytes(memory.getBudget());
 }
 
 desktop::base::Async<bool> show(desktop::rpc::Compositor::Client &compositor) {
@@ -64,8 +64,8 @@ desktop::base::Async<bool> show(desktop::rpc::Compositor::Client &compositor) {
   printf("Wrapping buffers: %s\n", graphite(memory.getWrapping()).c_str());
   for (auto output : memory.getOutputs()) {
     printf("Output %u: swapchain %s; recorder %s; uploads %s in %u image(s)\n", output.getOutput(),
-           mebibytes(output.getSwapchain()).c_str(), graphite(output.getRecorder()).c_str(),
-           mebibytes(output.getUploads()).c_str(), output.getUploadCount());
+           megabytes(output.getSwapchain()).c_str(), graphite(output.getRecorder()).c_str(),
+           megabytes(output.getUploads()).c_str(), output.getUploadCount());
   }
   co_return true;
 }

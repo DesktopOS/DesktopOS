@@ -71,7 +71,7 @@ namespace {
 
 constexpr size_t kPageSize = 0x1000;
 
-// The longest file written or sized here, as ext4 bounds one with 4 KiB blocks: 16 TiB. A
+// The longest file written or sized here, as ext4 bounds one with 4 KB blocks: 16 TB. A
 // description maps its whole file, so the bound keeps that mapping well within a process's
 // addresses.
 constexpr uint64_t kLongestFile = uint64_t{1} << 44;
@@ -80,7 +80,7 @@ constexpr uint64_t kLongestFile = uint64_t{1} << 44;
 // be closed or replaced by dup2(). See services/output.md.
 constexpr int kStandardStreams = 3;
 
-// The most bytes one Stream message carries in either direction, below the kernel's 64 KiB message
+// The most bytes one Stream message carries in either direction, below the kernel's 64 KB message
 // limit with room for the envelope. A larger write is sent as several; a larger read asks for this
 // much, which a read may always return less than.
 constexpr size_t kStreamChunk = 32 * 1024;

@@ -465,8 +465,8 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
   created->pinned_ = true;
   created->reserveSlots(0, pages);
 
-  // In the largest blocks free, up to 2 MiB, each split into pages the pageset frees one at a time,
-  // as TTM's pool takes a GPU buffer's pages: a device that maps 64 KiB or 2 MiB pages, or gathers
+  // In the largest blocks free, up to 2 MB, each split into pages the pageset frees one at a time,
+  // as TTM's pool takes a GPU buffer's pages: a device that maps 64 KB or 2 MB pages, or gathers
   // runs, finds them as far as fragmentation allows. An order that fails is not tried again; single
   // pages come through allocatePages, which may drain other processors' magazines and use the
   // reserve.

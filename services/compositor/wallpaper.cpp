@@ -130,7 +130,7 @@ sk_sp<SkData> readWallpaper(const std::string &path, std::string &why) {
   } else if (!S_ISREG(status.st_mode)) {
     why = "it is not a file";
   } else if (static_cast<uint64_t>(status.st_size) > kLargestWallpaperFile) {
-    why = "it is larger than " + std::to_string(kLargestWallpaperFile >> 20) + " MiB";
+    why = "it is larger than " + std::to_string(kLargestWallpaperFile >> 20) + " MB";
   } else {
     auto size = static_cast<size_t>(status.st_size);
     auto data = SkData::MakeUninitialized(size);

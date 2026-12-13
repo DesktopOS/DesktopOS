@@ -22,7 +22,7 @@ namespace desktop::machines::monitor::virtio {
 
 inline constexpr uint32_t kBlock = 2;
 
-// Linux's disk, a file of the host's: a virtio block device of 4 KiB blocks. Requests are taken
+// Linux's disk, a file of the host's: a virtio block device of 4 KB blocks. Requests are taken
 // under the machine's lock and carried out outside it, on a thread of the device's own, so a
 // processor never waits on the host's files: a read or write at the same offset in the file, a
 // flush as fsync, and a discard or a range to zero as a hole punched in the file. See

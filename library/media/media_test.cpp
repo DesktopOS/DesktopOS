@@ -263,7 +263,7 @@ std::vector<uint8_t> film(bool cued, bool streamed) {
   return std::move(written.bytes);
 }
 
-// A source in memory that notes which 64 KiB stretches reads reach, each a volume's fault.
+// A source in memory that notes which 64 KB stretches reads reach, each a volume's fault.
 class Noting : public desktop::media::Source {
 public:
   static constexpr uint64_t kStretch = 64 * 1024;
@@ -315,8 +315,8 @@ void manyClusters() {
     if (!container) {
       continue;
     }
-    std::fprintf(stderr, "%s: %zu stretches of 64 KiB, %zu read opening it, lasting %lld us\n",
-                 name, noting->stretches(), noting->reached(),
+    std::fprintf(stderr, "%s: %zu stretches of 64 KB, %zu read opening it, lasting %lld us\n", name,
+                 noting->stretches(), noting->reached(),
                  static_cast<long long>(container->duration));
     // A streamed film says neither how long it is nor where its clusters are, so opening it reads
     // every cluster's place for its last block's time.

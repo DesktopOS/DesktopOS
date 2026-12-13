@@ -326,7 +326,7 @@ bool Guest::create() {
   return !failures_ && map(0, kMemory, MemoryPermissions::kReadWriteExecute);
 }
 
-// Translation tables for the first gigabyte, in 2 MiB blocks of normal memory or a device's, and
+// Translation tables for the first gigabyte, in 2 MB blocks of normal memory or a device's, and
 // random code.
 void Guest::fill() {
   auto *words = reinterpret_cast<uint64_t *>(mapped_);

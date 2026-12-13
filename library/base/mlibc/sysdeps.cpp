@@ -1020,7 +1020,7 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
     // A child's arguments and environment travel to the Loader in one launch message, which the
     // kernel caps at 65536 bytes. Cap'n Proto spends a pointer and up to seven bytes of padding on
     // each string beyond what POSIX counts, so half the cap leaves room for that and the rest of
-    // the request. mlibc's table says 2 MiB, which xargs and find -exec + would fill into launches
+    // the request. mlibc's table says 2 MB, which xargs and find -exec + would fill into launches
     // that fail.
     *result = 32768;
     return 0;
@@ -1285,7 +1285,7 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
   // Gathered into one buffer rather than written per vector: each write is a round trip to whoever
   // serves the descriptor, and a caller with many short vectors (toybox's yes(1) passes 256 of six
   // bytes) would make one pipe write into hundreds. All of it at once when it fits in memory, so
-  // an O_APPEND writev is one append, as POSIX has it, and not one per 4 KiB.
+  // an O_APPEND writev is one append, as POSIX has it, and not one per 4 KB.
   if (total > 4096) {
     if (auto *whole = static_cast<char *>(malloc(total))) {
       size_t at = 0;

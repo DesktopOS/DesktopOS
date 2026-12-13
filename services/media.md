@@ -16,7 +16,7 @@ as an optional entry of its restriction
   copied into `/User/Apps` is used at the next. No extension is an empty path.
 - **One process for each connection and extension.** The first ask a connection makes that an
   extension answers starts its program, restricted to nothing: no service, not even the log, no file,
-  and at most 1 GiB of memory, with the channel its one handle. Later asks of the same connection
+  and at most 1 GB of memory, with the channel its one handle. Later asks of the same connection
   that the same extension answers give its path and no channel, since the connection has it already.
 - **Ending.** When a connection closes, as Previewer's does when it ends, the service ends every
   extension it started for it.

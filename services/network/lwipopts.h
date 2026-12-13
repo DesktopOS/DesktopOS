@@ -98,7 +98,7 @@
 #define SO_REUSE 1
 #define TCP_LISTEN_BACKLOG 1
 
-// Throughput is at most the window over the round trip, so the windows are scaled: 768 KiB each
+// Throughput is at most the window over the round trip, so the windows are scaled: 768 KB each
 // way keeps a link of 1.5 Gb/s busy at a round trip of 4 ms, about what Wi-Fi takes. The receive
 // window must fit the client's receive ring (kStreamRingSize in user-include/network/socket.h),
 // since the window reopens only as the client consumes.

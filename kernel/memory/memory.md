@@ -429,9 +429,9 @@ translation faults on its next write, finds the entry allowing it, and drops its
 same way. A valid read-only entry would let reads go on without faulting, but then every
 take-back would have to invalidate the translation the faulting processor holds. With
 `tools/run.py test aarch64 --headless --tests measureHeapChurn --command-line measure=heap`
-under HVF on an M4 Mac mini (one run, 2026-12-04), writing 16 MiB back took 722 µs from
+under HVF on an M4 Mac mini (one run, 2026-12-04), writing 16 MB back took 722 µs from
 invalid entries, 2310 µs from read-only ones each invalidated on every processor, and
-1408 µs for 16 MiB decommitted and faulted in as zero pages.
+1408 µs for 16 MB decommitted and faulted in as zero pages.
 
 The mark survives `vmarProtect`: a lazily freed page stays invalid whatever protection
 its range is given, and a shown one is made invalid again, so its first access still

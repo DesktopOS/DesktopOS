@@ -23,7 +23,7 @@ inline constexpr uint32_t kHotplugMemory = 24;
 // The calls below are made under the machine's lock, as the device's registers are.
 class HotplugMemory : public Device {
 public:
-  // The device's block. Linux plugs and unplugs whole page blocks, of 4 MiB as the port builds it,
+  // The device's block. Linux plugs and unplugs whole page blocks, of 4 MB as the port builds it,
   // two of these.
   static constexpr uint64_t kBlock = uint64_t{2} << 20;
 

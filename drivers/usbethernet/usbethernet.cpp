@@ -98,7 +98,7 @@ constexpr ethernet::Layout kLayout{kReceiveBuffers, kTransmitBuffers, kBufferSiz
                                    0};
 
 // Each direction's transfer buffer, a frame at a time for ECM and a block for NCM, which the device
-// is told to keep to: 16 KiB, the most a datagram table of the 32 datagrams sent at once needs.
+// is told to keep to: 16 KB, the most a datagram table of the 32 datagrams sent at once needs.
 constexpr size_t kBlockSize = 16384;
 constexpr size_t kBlockDatagrams = 32;
 

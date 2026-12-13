@@ -150,7 +150,7 @@ sent as its path, decoded, and any other URI as it is. So a link goes through th
 selected path or URL, and opens in what the person chose for it. A URI longer than plumbing takes is
 not sent. A click without Control selects as it would anywhere.
 
-At most 8,192 distinct URIs of 1 MiB in all are kept, the unused freed when that is reached; a link
+At most 8,192 distinct URIs of 1 MB in all are kept, the unused freed when that is reached; a link
 that still does not fit is drawn as plain text.
 
 ## Finding text
@@ -234,7 +234,7 @@ Limitations:
   above standard error by `posix_spawn`.
 - There is no `forkpty()`, since there is no `fork`: start a program on the slave end with
   `posix_spawn` instead.
-- Each pseudoterminal is 140 KiB of pages, made as they are first touched and charged to the
+- Each pseudoterminal is 140 KB of pages, made as they are first touched and charged to the
   process that created it.
 
 ## Modes and reads
@@ -441,7 +441,7 @@ Output that rewrites it with the same text leaves it selected.
 Super+C, or **Copy** in the [menu](#menu), puts the selected text on the
 [clipboard](windows.md#clipboard) as `text/plain`. Rows are joined by a newline, except a row whose
 text reached the right edge and wrapped onto the next, and the blank cells that end a row are left
-out. Combining marks are copied with their characters. Text longer than the clipboard's 64 MiB is
+out. Combining marks are copied with their characters. Text longer than the clipboard's 64 MB is
 cut at the last whole character that fits. Super+X copies too: the screen is the program's output,
 so nothing can be cut from it. With nothing selected, both do nothing.
 

@@ -202,9 +202,9 @@ access does not carry it, so nothing started from a terminal provides a tunnel.
   goes when the provider gives it none, and goes for good when the provider closes the tunnel or ends;
   connections on its address fail then. A tunnel has no hardware address, no gateway and no DHCP, its
   addresses are on no subnet, and `configuration` gives them the origin `tunnel`. The service allows
-  eight tunnels, and among them 512 routes and 256 domains of 8 KiB together, so that `configuration`
+  eight tunnels, and among them 512 routes and 256 domains of 8 KB together, so that `configuration`
   fits in one reply.
-- **Packets.** The service and the provider share two rings of IP packets, 1 MiB each way, with no link
+- **Packets.** The service and the provider share two rings of IP packets, 1 MB each way, with no link
   header, and an event pair that says when there are packets or room. The pages are charged to the
   provider, as a socket's are to its client. The service keeps its own indices and copies each packet
   out before it looks at it, so a provider that writes nonsense breaks only its own tunnel.
@@ -239,7 +239,7 @@ access does not carry it, so nothing started from a terminal provides a tunnel.
 The suite's `useTunnel` ([apps/testsuite/tunnel.cpp](../apps/testsuite/tunnel.cpp)) has a copy of
 AccessProbe provide a tunnel and send back what it is given with the source and destination exchanged,
 so a connection to an address in the tunnel arrives at the machine's own address in it. It checks
-echoes, fragmented datagrams and 4 MiB each way over TCP, on IPv4 and IPv6, then the order of routes,
+echoes, fragmented datagrams and 4 MB each way over TCP, on IPv4 and IPv6, then the order of routes,
 [reach](#reach), the provider's own sockets, and that the tunnel ends with its provider. The copy is
 also a DNS server in its tunnel, for [names](#names-in-tunnels) in its domains and then for every name,
 and the suite checks which names it is asked about and by whom. It also provides tunnels itself to check refused configurations, packets a provider may not send, a full ring
@@ -369,13 +369,13 @@ their own timeouts.
 **The pages.** [user-include/network/socket.h](../user-include/network/socket.h) is the
 layout both sides use: a header with the ring indices, the state flags and a recorded
 error, then a receive ring the service fills and a transmit ring the client fills, each
-with one producer and one consumer. A stream ring holds bytes and is 1 MiB, larger
+with one producer and one consumer. A stream ring holds bytes and is 1 MB, larger
 than lwIP's receive window, which [socket.cpp](network/socket.cpp) reopens only as the
 client consumes, so a slow reader holds the peer back rather than losing data. The
-windows are scaled, 768 KiB each way: a connection moves at most a window per round
-trip, and the largest unscaled window, 64 KiB, would hold a 4 ms Wi-Fi round trip to
+windows are scaled, 768 KB each way: a connection moves at most a window per round
+trip, and the largest unscaled window, 64 KB, would hold a 4 ms Wi-Fi round trip to
 130 Mb/s. A
-datagram ring holds records of an address, a port and the payload, and is 128 KiB, so
+datagram ring holds records of an address, a port and the payload, and is 128 KB, so
 the largest UDP datagram always fits once it drains. A datagram arriving at a full ring
 is dropped, as UDP allows.
 
@@ -464,7 +464,7 @@ edge-triggered epoll set, `FIONREAD`, `MSG_PEEK`, receive timeouts and the end o
 stream, UDP with and without `connect` including a truncated
 60000-byte datagram, and an exchange over `::1`. With a network attached,
 `tools/run.py` starts a TCP echo server on the host's loopback and passes its port as
-`netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back,
+`netecho=`; the suite sends it 256 KB through `10.0.2.2` and checks what comes back,
 and checks that connected datagram sockets are named by the lease and, beyond the link,
 by the address autoconfigured in QEMU's IPv6 prefix. Ending a connection on an ICMP
 error is checked by hand: QEMU's network answers a connection its host cannot make

@@ -56,8 +56,8 @@ constexpr uint64_t kDataRun = 256;
 // which may start a run of its own (DesktopFormat::takeNear).
 constexpr uint64_t kStreamingWrite = 16;
 
-// How many leaves DesktopFormat keeps, each a block's worth of pointers covering 512 KiB of a file:
-// 32 MiB of files in about 256 KiB.
+// How many leaves DesktopFormat keeps, each a block's worth of pointers covering 512 KB of a file:
+// 32 MB of files in about 256 KB.
 constexpr size_t kCachedLeaves = 64;
 } // namespace
 

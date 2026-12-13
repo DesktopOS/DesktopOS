@@ -26,7 +26,7 @@ reproducing a failure that depends on the layout ([commandline.md](commandline.m
 The kernel's automatic placement, for every `vmarReserve` that names no address, starts each address
 space at a random page, its cursor, and takes the first hole at or above the cursor that fits; then
 the lowest hole below it; then anything ([vmar.h](../common-include/base/system/vmar.h)). The cursor
-is a page in the lower half of the arena below `kUserImageStart` (64 TiB), so at least half of that
+is a page in the lower half of the arena below `kUserImageStart` (64 TB), so at least half of that
 part lies above it: one of about 2^33 pages. One cursor rather than a random choice per reservation
 keeps a process's memory together, so it needs no more page tables than packed placement would.
 
@@ -129,9 +129,9 @@ Measured with the suite's own figures on the Mac mini (Apple M4, HVF), aarch64 t
 
 **Memory.** At the placement test of `tools/run.py test aarch64 --headless --tests placement`, a
 temporary sum over `processList` found the 23 processes then running owning 16,434 pages when each
-relocated its own copies and 15,285 sharing reference copies, about 4.5 MiB less, with 1,104 more pages
+relocated its own copies and 15,285 sharing reference copies, about 4.5 MB less, with 1,104 more pages
 free. Each process saves its objects' RELRO and the data it does not write, less the pages it binds
-differently. A larger program saves more: the ports' Chromium has 11.5 MiB of RELRO, 0.6 MiB of
+differently. A larger program saves more: the ports' Chromium has 11.5 MB of RELRO, 0.6 MB of
 other writable content and 1,079,919 relative relocations, each of which every Chromium process
 after the first no longer copies or applies.
 
@@ -149,7 +149,7 @@ pages of its own where packed placement shares them. Any scheme in which a file 
 across processes pays this. Simulated from the aarch64 build's objects, counting only the pages
 mapping each program's objects:
 
-| Program | Packed | Spread over 1 GiB | Spread over 4 GiB |
+| Program | Packed | Spread over 1 GB | Spread over 4 GB |
 |---|---:|---:|---:|
 | toybox | 5 | 9.5 | 11.6 |
 | Vfs | 5 | 8.5 | 10.3 |
@@ -157,7 +157,7 @@ mapping each program's objects:
 | Shell | 13 | 33.6 | 37.0 |
 | TestSuite | 19 | 41.4 | 44.7 |
 
-That is about one 4 KiB page per object, against RELRO of 89 KiB for toybox and 422 KiB for the
+That is about one 4 KB page per object, against RELRO of 89 KB for toybox and 422 KB for the
 Shell. The memory figures above already include it.
 
 ## Security

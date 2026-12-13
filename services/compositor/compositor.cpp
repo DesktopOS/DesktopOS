@@ -9300,7 +9300,7 @@ desktop::base::Task Screen::trimGpuUnderPressure() {
     }
     auto after = gpuKept();
     desktop::base::logInfo(
-        "Memory is %s: freed %llu KiB of GPU memory nothing used.",
+        "Memory is %s: freed %llu KB of GPU memory nothing used.",
         critical ? "critically short" : "short",
         static_cast<unsigned long long>((before - std::min(before, after)) / 1024));
   }

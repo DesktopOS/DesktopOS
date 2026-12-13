@@ -95,7 +95,7 @@ default button, whether `set` takes a value, the actions `execute` takes, its bo
 logical units and the part of them in view, and its children. A value longer than
 `automation::kMaximumValue` bytes is cut at a character's end and marked cut.
 
-One answer fits in a message, at most 64 KiB, so a large tree is given in parts: each node says how
+One answer fits in a message, at most 64 KB, so a large tree is given in parts: each node says how
 many children it has, and where an answer left some out, reading that node's path gives them.
 [`automation::Controls::get`](../../user-include/automation/automation.h) does so until the tree
 is whole, starting over if the window changed between reads.

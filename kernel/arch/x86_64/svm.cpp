@@ -87,7 +87,7 @@ void createPermissions() {
   auto *bits = static_cast<uint8_t *>(physicalAddressToVirtual(RegisterPermissions));
   memset(bits, 0xff, 2 * kPageSize);
 
-  // Two bits a register, in 2 KiB for each range of 0x2000: the one at zero, then the one at
+  // Two bits a register, in 2 KB for each range of 0x2000: the one at zero, then the one at
   // 0xc0000000.
   constexpr uint32_t kSysenter[] = {0x174, 0x175, 0x176};
   constexpr uint32_t kExtended[] = {0x81, 0x82, 0x83, 0x84, 0x100, 0x101, 0x102};

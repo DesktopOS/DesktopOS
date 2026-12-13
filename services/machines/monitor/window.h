@@ -20,7 +20,7 @@
 namespace desktop::machines::monitor {
 
 // Guest physical addresses past the memory and the system image where Linux maps files in shared
-// folders, as virtio-fs's DAX window: FUSE_SETUPMAPPING shows 2 MiB of a file at an offset in it,
+// folders, as virtio-fs's DAX window: FUSE_SETUPMAPPING shows 2 MB of a file at an offset in it,
 // and Linux reads, writes and runs the file there as it does its own memory, in the host's cache of
 // the file and not a copy. The file server maps and unmaps on its thread, and the processors'
 // threads take the faults the guest meets in the window. See services/machines.md#mapped-files.

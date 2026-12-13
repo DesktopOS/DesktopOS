@@ -131,13 +131,13 @@ void *reportStacks(void *argument) {
 int useStackBounds() {
   Checks checks{"Stack bounds"};
 
-  // The first thread's stack is the Loader's, at least 1 MiB (library/loader.md).
+  // The first thread's stack is the Loader's, at least 1 MB (library/loader.md).
   auto main = stackOf(pthread_self());
   checks.check(!main.error, "pthread_getattr_np failed on the main thread");
   if (!main.error) {
     checks.check(main.size >= 256 * kPageSize && !(main.size % kPageSize) &&
                      !(main.low % kPageSize),
-                 "the main thread's stack is not whole pages of at least 1 MiB");
+                 "the main thread's stack is not whole pages of at least 1 MB");
     checks.check(frameNearTop(main, main.size), "the main thread runs outside its reported stack");
   }
 
@@ -175,7 +175,7 @@ int useStackBounds() {
     checks.check(suppliedReport.nearTop, "a thread on a supplied stack runs outside it");
   }
 
-  desktop::base::logInfo("The main thread's stack is %zu KiB at %#lx.", main.size / 1024,
+  desktop::base::logInfo("The main thread's stack is %zu KB at %#lx.", main.size / 1024,
                          static_cast<unsigned long>(main.low));
   return checks.failures;
 }
@@ -578,7 +578,7 @@ int measureHeapChurn() {
     long delay;
     long decommits;
   };
-  constexpr Load kLoads[] = {{"256-byte blocks", 256}, {"1 MiB blocks", 1 << 20}};
+  constexpr Load kLoads[] = {{"256-byte blocks", 256}, {"1 MB blocks", 1 << 20}};
   constexpr Purge kPurges[] = {
       {"lazily at once", 0, 0}, {"decommitted at once", 0, 1}, {"delayed a second", 1000, 0}};
   constexpr size_t kBytes = 16 << 20;
@@ -632,10 +632,9 @@ int measureHeapChurn() {
           giving += Clock::now() - written;
         }
       }
-      base::logInfo(
-          "Heap churn: a range %s: %lld us writing it and %lld us giving it back, %zu MiB",
-          lazily ? "lazily freed" : "decommitted", microseconds(writing) / kRounds,
-          microseconds(giving) / kRounds, kBytes >> 20);
+      base::logInfo("Heap churn: a range %s: %lld us writing it and %lld us giving it back, %zu MB",
+                    lazily ? "lazily freed" : "decommitted", microseconds(writing) / kRounds,
+                    microseconds(giving) / kRounds, kBytes >> 20);
     }
     base::release(range, kBytes);
   }
@@ -652,7 +651,7 @@ int measureHeapChurn() {
         round(load.block);
       }
       base::logInfo("Heap churn: %s, purged %s: %lld us allocating and %lld us freeing a round of "
-                    "%zu MiB",
+                    "%zu MB",
                     load.name, purge.name, microseconds(allocating) / kRounds,
                     microseconds(freeing) / kRounds, kBytes >> 20);
 

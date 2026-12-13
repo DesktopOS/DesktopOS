@@ -1016,7 +1016,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "                   intel_virtio_bo_size(device->fd, gem_handle) :\n"
         "                   lseek(fd, 0, SEEK_END);\n",
     )
-    # Each state pool's table is a 1 GiB anonymous file mapped again at each size it grows to, so
+    # Each state pool's table is a 1 GB anonymous file mapped again at each size it grows to, so
     # that entries read through an older mapping stay valid. Without memfd_create, Mesa makes the
     # file in /tmp, whose limit counts a file's whole length, so a device's eleven tables pass it.
     # Pages are allocated on demand here, so one reservation of the whole range does the same, and

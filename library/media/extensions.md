@@ -61,7 +61,7 @@ container and codecs; and a film whose sound none decodes plays without it.
 
 The Media service starts an extension's program for the Previewer asking, through a
 [restricted launch](../loader.md#restricted-launch) that names no service at all (not `vfs`, the
-log, `loader` or the GPU), sees no file, and has at most 1 GiB of memory, as Previewer has. Its one
+log, `loader` or the GPU), sees no file, and has at most 1 GB of memory, as Previewer has. Its one
 handle is the channel it serves Previewer on, `kExtensionStartupHandle`. One process serves
 everything one Previewer opens from that extension, and the service ends it when that Previewer's
 connection closes, as it does when the preview moves on. An extension that ends, or crashes,
@@ -90,12 +90,12 @@ engine's own interfaces, so the film and recording players use them unchanged.
   thread for its answer, through one blocking client: the kernel gives each reply to the thread
   whose call it answers.
 - **Transfer buffers.** Bytes beyond a few fields never travel in messages, which are at most
-  64 KiB: packets, configurations, pictures and samples go in a pageset the side writing them made,
+  64 KB: packets, configurations, pictures and samples go in a pageset the side writing them made,
   which the other side maps to read, made again larger when what is to be written does not fit
   ([protocol.h](extension/protocol.h)). A message that carries a buffer replaces the last one in the
   same direction for the same object.
 - **The file.** An extension cannot open the file it reads. Previewer serves its reads of it, a
-  MiB at a time, on a thread of its own ([client.cpp](extension/client.cpp)), from the read-ahead the
+  MB at a time, on a thread of its own ([client.cpp](extension/client.cpp)), from the read-ahead the
   engine's own readers read through, into a buffer the extension made.
 - **Pictures** are copied by the extension's thread into its buffer, a plane after another, and
   from there by Previewer as a picture of the engine's own decoders is: into the film's surface as

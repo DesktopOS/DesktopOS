@@ -48,7 +48,7 @@ Balloon::Balloon(Memory &memory, std::function<void()> raise)
              std::move(raise)),
       statisticsQueue_(kNoQueue), reportingQueue_(kNoQueue) {
   // Linux reports as many blocks at once as the reporting queue takes buffers, and only while
-  // that many more are free than it keeps in reserve: 32 blocks of 2 MiB, as QEMU has. The queue
+  // that many more are free than it keeps in reserve: 32 blocks of 2 MB, as QEMU has. The queue
   // is the third or the fourth, as the driver accepts statistics or not, and the statistics queue
   // holds one buffer.
   queue(2).limit(32);
@@ -186,7 +186,7 @@ void Balloon::inflate(const Chain &chain) {
 }
 
 void Balloon::report(const Chain &chain) {
-  // Free blocks of 2 MiB or more, each a buffer Linux leaves alone until it is given back.
+  // Free blocks of 2 MB or more, each a buffer Linux leaves alone until it is given back.
   uint64_t bytes = 0;
   for (auto &buffer : chain.writable) {
     if (memory_.discard(buffer.data, buffer.size) == SystemCallError::kSuccess) {
@@ -194,7 +194,7 @@ void Balloon::report(const Chain &chain) {
     }
   }
   reported_ += bytes;
-  base::logDebug("Linux reported %llu KiB free.", static_cast<unsigned long long>(bytes >> 10));
+  base::logDebug("Linux reported %llu KB free.", static_cast<unsigned long long>(bytes >> 10));
 }
 
 void Balloon::statistics(const Chain &chain) {

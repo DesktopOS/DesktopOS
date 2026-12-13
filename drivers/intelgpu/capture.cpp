@@ -218,7 +218,7 @@ std::string describe(const Captured &captured) {
   };
   std::optional<uint32_t> low;
   for (const auto &[offset, value] : captured.values) {
-    // An instance list's offsets are from the engine's base, which is a multiple of 4 KiB, in case
+    // An instance list's offsets are from the engine's base, which is a multiple of 4 KB, in case
     // the GuC gives them with it added.
     auto relative = captured.type == kTypeInstance ? offset & 0xfff : offset;
     const Register *named = nullptr;

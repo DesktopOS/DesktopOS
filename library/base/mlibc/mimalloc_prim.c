@@ -44,7 +44,7 @@ int _mi_prim_free(void *address, size_t size) {
 }
 
 // Every allocation is readable and writable, its pages supplied when first touched, so a range
-// asked for uncommitted (as pages with an alignment above 64 KiB are, from the OS directly) is
+// asked for uncommitted (as pages with an alignment above 64 KB are, from the OS directly) is
 // allocated the same way, and committing it later has nothing to do.
 int _mi_prim_alloc(void *hint, size_t size, size_t alignment, bool commit, bool allow_large,
                    bool *is_large, bool *is_zero, void **address) {

@@ -36,7 +36,7 @@ static_assert(sizeof(Uuid::bytes) == desktopfs::kUuidSize);
 constexpr size_t kChunk = 1024 * 1024;
 
 // How much of the front of a partition is read to recognize what it holds: enough for every
-// signature below, the furthest of which is Btrfs's, 64 bytes past 64 KiB.
+// signature below, the furthest of which is Btrfs's, 64 bytes past 64 KB.
 constexpr size_t kFront = 72 * 1024;
 
 // GPT types of partitions that hold no file system of their own, or one another system boots from.

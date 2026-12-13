@@ -131,7 +131,7 @@ stop of a grow ([fuzzing.md](../fuzzing.md#growing)).
 A volume's metadata is written twice: the volume's own structures, directories, link targets, and
 every node of every tree but those just above a file's data. A file's data and those lowest nodes
 have one copy, as ZFS's `redundant_metadata=most` keeps them: they are nearly all of what a commit
-writes for a file changed in place, and losing one loses at most 512 KiB of one file. So do the
+writes for a file changed in place, and losing one loses at most 512 KB of one file. So do the
 intent log, which lasts until the next commit, and the root area, which has its own copy at the
 other end of the volume. A sealed volume mirrors nothing, since it is written again rather than
 repaired. [desktopfs-format-proposal.md](desktopfs-format-proposal.md#mirrored-metadata) compares
@@ -139,12 +139,12 @@ other systems.
 
 A block's copy is at its *partner*, the block with the superblock's mirror distance flipped,
 `block XOR D` (`partnerOf` in [desktopfs.h](desktopfs/desktopfs.h)). `D` is a power of two fixed
-when the volume is made: 512 MiB on a volume of 2 GiB or more, and on a smaller one the largest
+when the volume is made: 512 MB on a volume of 2 GB or more, and on a smaller one the largest
 power of two no more than a quarter of it (`mirrorDistance` in
 [desktopfs.cpp](desktopfs/desktopfs.cpp), and `mirror_distance` in
 [desktopfs.py](../tools/desktopfs.py)). An empty volume's blocks past its root area are its
 first metadata, and they and their copies have to fit below the root area at its end, so a volume
-under 64 blocks or over 16 TiB, whose free map alone is longer than 512 MiB, has a distance of zero
+under 64 blocks or over 16 TB, whose free map alone is longer than 512 MB, has a distance of zero
 and mirrors nothing. The copies of a run of blocks that lies inside one aligned stretch of `D` are a
 run too, so they take no more requests to write than the blocks do. A pointer to a mirrored block has
 `kPointerMirrored` in its flags, and the checkpoint records `kFeatureMirrored`, which a build that
@@ -203,7 +203,7 @@ that snapshot's pass went over, and skipping a node skips what it names, since n
 earlier than its children. Each block is read once a pass. Reads go through the reader's
 background buffers: past its cache, so they read the device itself, and through its second
 connection, so a fault does not wait behind them and `Reader::quiet` does not count them. A piece
-is about 1,024 blocks, 4 MiB, which is the longest a commit or an `fsync` waits for one.
+is about 1,024 blocks, 4 MB, which is the longest a commit or an `fsync` waits for one.
 
 A pass reports how many blocks it read, how many copies it wrote again, how many blocks no copy of
 which matched, with what each held (a file's path, found through each object's parent, and the
@@ -1114,7 +1114,7 @@ What is not built:
 - **A writable replica.** Nothing turns a replica back into an ordinary volume; what it holds is
   copied out of it, or of its mounted snapshots, as from any volume. Nor is a replica's key
   changed once it is one: [converting](#converting) it is refused.
-- **Measurements.** A stream moves between processes 32 KiB per `Stream.read`, through the
+- **Measurements.** A stream moves between processes 32 KB per `Stream.read`, through the
   `snapshot` command when it goes from one volume to another. Its throughput is unmeasured.
 
 `desktopfs-crashpoints --send` ([crash points](../fuzzing.md#desktopfs-crash-points)) sends a
@@ -1182,7 +1182,7 @@ installed bundles with it ([changed applications](policy.md#changed-applications
 ## Compression and sealing
 
 The host writer, with `--compress`, stores files a *chunk* at a time: sixteen blocks,
-64 KiB, aligned within the file, which is what a page fault reads. A chunk is
+64 KB, aligned within the file, which is what a page fault reads. A chunk is
 compressed with LZ4 only when that saves at least one block, and is then stored as the
 length of the LZ4 block, four bytes, then the block, in as few blocks as hold them. The
 chunk's first pointer names the first of those blocks and records in its flags the
@@ -1334,7 +1334,7 @@ published it and nothing uses it (`Object::busy`), so a conversion leaves no mor
 than writing files does. Compressed chunks are written again as stored, and orphans, which no
 checkpoint names, are passed over.
 
-The pass commits every four pieces, 16 MiB, which records how far it has got and frees what it
+The pass commits every four pieces, 16 MB, which records how far it has got and frees what it
 replaced. When every object is done, the commit that finishes it writes again what of the object
 table, object map, free map, snapshot table and dead and kept lists is still under another
 generation, records no conversion, and has every free block [discarded](#discarding-free-blocks),
@@ -1363,8 +1363,8 @@ key.
 
 - **The password slot** wraps a random 256-bit *wrapping key* under HKDF-SHA256 of the password
   stretched by Argon2id, with the salt and Argon2id's memory, passes and lanes beside it:
-  256 MiB, three passes and four lanes, run on one thread. They are checked against bounds when
-  read, up to 1 GiB, 16 passes and 16 lanes, since whoever holds a disk can write its key area.
+  256 MB, three passes and four lanes, run on one thread. They are checked against bounds when
+  read, up to 1 GB, 16 passes and 16 lanes, since whoever holds a disk can write its key area.
 - **A password slot sealed to a TPM**, which the Lock service keeps in its place on a machine with
   one, also holds what the TPM sealed, a random 256-bit secret under an auth value derived from the
   stretched password, and wraps the key under HKDF-SHA256 of the stretched password salted with that
@@ -1440,7 +1440,7 @@ goes on from where the sync left it and finishes, after which they read back aga
 the first key's slot, and the volume decrypted comes back in the clear.
 
 `tools/run.py test aarch64 --headless --command-line measure=crypto --tests measureCrypto` times
-the cipher on one thread over buffers of a block, 64 KiB and 1 MiB.
+the cipher on one thread over buffers of a block, 64 KB and 1 MB.
 
 ## FAT
 
@@ -1947,9 +1947,9 @@ label that makes none; `meson test "user names"` checks the rule on the build ma
 `tools/mkdesktopfs.py --update` writes an image's live tree again with files
 added, replacing any already at the same path, and keeps its label, identity and
 size. It drops the volume's snapshots, refuses a sealed or damaged volume, and
-reads a disk image's volume at the 1 MiB offset the build writes it at. With
+reads a disk image's volume at the 1 MB offset the build writes it at. With
 `--grow`, a volume too small for what it holds is enlarged, to a whole number of
-64 MiB with at least a quarter of it free, and a disk image's partition with it.
+64 MB with at least a quarter of it free, and a disk image's partition with it.
 `--free` counts a volume with less than that many bytes free as too small. The
 image is written sparse, so the room costs nothing on the host until it is
 used. This is

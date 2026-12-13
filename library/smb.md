@@ -82,7 +82,7 @@ checks one a person typed. The agent and `PasswordLogin` compute the answer alik
 
 ## Requests
 
-Requests go out one at a time under a lock, each charged one credit per 64 KiB of the larger of
+Requests go out one at a time under a lock, each charged one credit per 64 KB of the larger of
 what it sends and what may come back, and each waits while the server has granted too few. The
 client asks for credits until it holds 256. Replies are matched to requests by message identifier,
 by a coroutine that reads the socket for as long as it is open, and a response chained after

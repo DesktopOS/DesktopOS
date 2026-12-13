@@ -53,7 +53,7 @@ public:
   // (DRM_XE_VM_BIND_FLAG_NULL). False after logging.
   bool mapNull(uint64_t address, uint64_t size);
   // Waits for the jobs the VM's contexts had queued, then empties the range and has each GT
-  // invalidate its translations of it, and of any larger page or 64 KiB run the range covers part
+  // invalidate its translations of it, and of any larger page or 64 KB run the range covers part
   // of, as xe's unbind waits on the VM's work before its page table update and invalidation. Page
   // tables left empty are freed after that. Once this answers true, memory mapped only there may be
   // freed. False after logging, leaving the mapping where the jobs did not finish.

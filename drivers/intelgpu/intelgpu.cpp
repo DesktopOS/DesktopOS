@@ -97,7 +97,7 @@ constexpr size_t kRevision = 0x08;
 constexpr const char *kDmcPath = "/Desktop/Firmware/i915/xe3lpd_3002_dmc.bin";
 
 // GGC, in BAR 0's copy of the graphics device's configuration: the stolen memory's size in units
-// of 32 MiB, less the WOPCM's 8 MiB at its top.
+// of 32 MB, less the WOPCM's 8 MB at its top.
 constexpr uint32_t kGgc = 0x108040;
 constexpr uint64_t kStolenUnit = 32ull << 20;
 constexpr uint64_t kWopcm = 8ull << 20;
@@ -108,7 +108,7 @@ constexpr uint32_t kGfxFlushEnable = 1u << 0;
 // Stolen memory starts this far into BAR 2, after the GGTT.
 constexpr uint64_t kStolenOffset = 8ull << 20;
 
-// The driver's surfaces in stolen memory, and their GGTT addresses: each at a 16 MiB boundary,
+// The driver's surfaces in stolen memory, and their GGTT addresses: each at a 16 MB boundary,
 // away from GGTT address zero, which PLANE_SURF uses for "none".
 constexpr uint64_t kSurfaceAlignment = 64ull << 10;
 constexpr uint32_t kGgttSlot = 16u << 20;
@@ -116,7 +116,7 @@ constexpr uint32_t kGgttSlot = 16u << 20;
 // the first surface's.
 constexpr uint32_t kCursorGgtt = 8u << 20;
 // Frame buffer compression's CFB takes the rest of stolen memory from the page after them, as far
-// as FBC reaches: ILK_DPFC_CB_BASE holds offsets below 256 MiB (intel_fbc_cfb_base_max).
+// as FBC reaches: ILK_DPFC_CB_BASE holds offsets below 256 MB (intel_fbc_cfb_base_max).
 constexpr uint64_t kCfbReach = 256ull << 20;
 
 // The south display's PWM counts a 38.4 MHz clock (cnp_setup_backlight's rawclk), and the VBT gives
@@ -1436,7 +1436,7 @@ private:
         (uint64_t{plan.stride} * timing.height + kSurfaceAlignment - 1) & ~(kSurfaceAlignment - 1);
     if ((surfaceBytes > kGgttSlot) || (2 * surfaceBytes > stolenSize)) {
       why = "stolen memory (" + std::to_string(stolenSize >> 20) +
-            " MiB) does not hold two surfaces of the mode";
+            " MB) does not hold two surfaces of the mode";
       return std::nullopt;
     }
     plan.surfaces = {kGgttSlot, 2 * kGgttSlot};

@@ -10305,9 +10305,9 @@ static int useSmbMount() {
     }
   }
 
-  // A reader that starts in order and then strides through a file, a page every 1.5 MiB, as one
+  // A reader that starts in order and then strides through a file, a page every 1.5 MB, as one
   // reading where each of a film's clusters begins does, is not read ahead of once it skips a chunk
-  // (services/files.md#reading-ahead): the share sends a few of the file's 32 MiB, not all of it.
+  // (services/files.md#reading-ahead): the share sends a few of the file's 32 MB, not all of it.
   {
     constexpr size_t kStriding = 32 * 1024 * 1024, kStride = 1536 * 1024;
     auto received = [] {
@@ -10338,7 +10338,7 @@ static int useSmbMount() {
     check(ok, "a file on a share did not read where a reader strode through it");
     check(sent < kStriding / 4, "a share's volume read ahead of a reader striding through a file");
     if (sent >= kStriding / 4) {
-      desktop::base::logError("striding.bin: %llu bytes received for a page every %zu KiB of %zu.",
+      desktop::base::logError("striding.bin: %llu bytes received for a page every %zu KB of %zu.",
                               static_cast<unsigned long long>(sent), kStride / 1024, kStriding);
     }
     if (striding >= 0) {
@@ -21511,7 +21511,7 @@ static int useClipboardChanges() {
               formats[0].size == 5,
           "the clipboard did not list its format with its size");
 
-    // Several MiB of text, which no message holds.
+    // Several MB of text, which no message holds.
     std::string large(5 * 1024 * 1024 + 3, 'a');
     for (size_t at = 0; at < large.size(); at += 4093) {
       large[at] = static_cast<char>('a' + (at / 4093) % 26);
@@ -21519,7 +21519,7 @@ static int useClipboardChanges() {
     std::string read;
     check(co_await window.writeClipboard(large) && co_await window.readClipboard(read) &&
               read == large,
-          "a copy of several MiB did not come back as it was written");
+          "a copy of several MB did not come back as it was written");
     check(co_await window.clipboardFormats(formats, &after) && after != before &&
               formats.size() == 1 && formats[0].size == large.size(),
           "the generation and size did not follow the copy");
@@ -28954,7 +28954,7 @@ static int discardsFreedBlocks() {
 static int overwritesOnAFullVolume() {
   debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
-  // The build's data volume is 64 MiB. One that took the rest of a disk at its first boot is
+  // The build's data volume is 64 MB. One that took the rest of a disk at its first boot is
   // gigabytes, which would take most of a run to fill, and more than the machine's memory to hold
   // while writeback catches up, since nothing holds back a writer while it does.
   constexpr uint64_t kLargest = uint64_t{256} * 1024 * 1024;

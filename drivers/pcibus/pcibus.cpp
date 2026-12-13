@@ -68,7 +68,7 @@ constexpr size_t kSubordinateBus = 0x1a;
 
 // A bridge's non-prefetchable memory window: bits 31-20 of its first and last addresses, in bits
 // 15-4 of each register. A base above the limit is a closed window, forwarding nothing. The window
-// is 32-bit and aligned to 1 MiB.
+// is 32-bit and aligned to 1 MB.
 constexpr size_t kMemoryBase = 0x20;
 constexpr size_t kMemoryLimit = 0x22;
 constexpr uint64_t kBridgeWindowAlignment = uint64_t{1} << 20;
@@ -1264,7 +1264,7 @@ private:
     }
   }
 
-  // Bus addresses from a host-bridge window for `size` bytes, below 4 GiB when `low`, or zero.
+  // Bus addresses from a host-bridge window for `size` bytes, below 4 GB when `low`, or zero.
   uint64_t fromHost(uint64_t size, uint64_t alignment, bool low,
                     const std::vector<BusRange> &used) {
     for (const auto &window : windows_) {
@@ -1341,7 +1341,7 @@ private:
               used.push_back({window, window + span});
               busAddress = window;
               desktop::base::logInfo("Opened the memory window of the bridge%s in front of %s at "
-                                     "%llx, %llu KiB.",
+                                     "%llx, %llu KB.",
                                      bridges.size() > 1 ? "s" : "", name.c_str(),
                                      static_cast<unsigned long long>(window),
                                      static_cast<unsigned long long>(span >> 10));

@@ -38,7 +38,7 @@ threats it answers, how other systems answer them, what was chosen and what was 
 | | Windows 11 | macOS 26 | DesktopOS |
 |---|---|---|---|
 | Where | Win+V | Spotlight's clipboard view | The launcher's Clipboard menu, Super+Shift+V |
-| How much | 25 entries, 4 MB each; text, HTML and bitmaps ([Microsoft](https://support.microsoft.com/help/4028529/windows-10-clipboard)) | Kept 30 minutes, 8 hours or 7 days since 26.1, or off, with a Clear button ([MacRumors](https://www.macrumors.com/2025/11/04/more-spotlight-clipboard-settings-macos-26-1/)) | 25 entries, 16 MiB each, 64 MiB together, any formats |
+| How much | 25 entries, 4 MB each; text, HTML and bitmaps ([Microsoft](https://support.microsoft.com/help/4028529/windows-10-clipboard)) | Kept 30 minutes, 8 hours or 7 days since 26.1, or off, with a Clear button ([MacRumors](https://www.macrumors.com/2025/11/04/more-spotlight-clipboard-settings-macos-26-1/)) | 25 entries, 16 MB each, 64 MB together, any formats |
 | Kept across restarts | Pinned entries | — | Pinned entries |
 | Keeping secrets out | The writer adds `ExcludeClipboardContentFromMonitorProcessing` or `CanIncludeInClipboardHistory` formats ([clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)); Chromium's Incognito does | The nspasteboard.org Concealed and Transient types, by convention | `keep`, `expires`; Chromium marks passwords and Incognito copies |
 | Who reads it | The system | The system | The Shell, with `windows:clipboard` |
@@ -55,8 +55,8 @@ The person's, on 2026-11-29:
 2. A program the focused program launched takes the focus as it opens; there are no activation
    tokens for launching programs to pass on. Lineage counts whenever the launching program has the
    focus, without asking for recent input to it, since the suite's and a script's windows have none.
-3. The bounds: 64 MiB a copy in 16 formats, 32 KiB in a message, 25 entries of at most 16 MiB and
-   64 MiB together, 25 pinned in 64 MiB.
+3. The bounds: 64 MB a copy in 16 formats, 32 KB in a message, 25 entries of at most 16 MB and
+   64 MB together, 25 pinned in 64 MB.
 4. Choosing an entry pastes it, as Win+V does.
 5. Super+Shift+V opens the menu, which follows Apps.
 6. A switch turns the history off, on by default (`system.clipboard`).
@@ -66,7 +66,7 @@ The person's, on 2026-11-29:
 
 - **Lazy formats** (X11 and Wayland selections, Windows' delayed rendering, macOS promises): a paste
   would wait on the writer, and fail once it ended, and the history needs the bytes anyway. With
-  64 MiB held whole, the cases they serve are rare.
+  64 MB held whole, the cases they serve are rare.
 - **A paste gesture for reads**, as macOS 26 asks for: only Super+V and the Clipboard menu's paste
   are the system's own gestures; Ctrl+V is a key a program interprets (the Terminal's shell takes it
   as quoted insert), so the compositor cannot tell a paste from a snoop, and asking on every other
@@ -84,7 +84,7 @@ The person's, on 2026-11-29:
   its password manager's copies as secrets and an Incognito window's copies from its pages, omnibox
   and bookmarks as current, but those from its other fields, such as the find bar, as ordinary
   copies.
-- Copying, pinning and reading back up to 64 MiB takes the compositor's thread for the time of the
+- Copying, pinning and reading back up to 64 MB takes the compositor's thread for the time of the
   copy or the file access, and no frame is drawn meanwhile.
 - A file list loses its files when used again after the program that copied it ended, the Files
   application's included, since the Open service answers for running programs alone; a pinned file

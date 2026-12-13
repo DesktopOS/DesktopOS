@@ -153,7 +153,7 @@ side and a few far from any. At the end, repair over a copy must find nothing to
   follows it.
 - **Failing devices.** Every request succeeds, so a commit failing at its checkpoint, which stops
   the volume writing until it is mounted again, is not reached.
-- Blocks are the format's 4 KiB, so a device with smaller sectors tearing inside a block is covered
+- Blocks are the format's 4 KB, so a device with smaller sectors tearing inside a block is covered
   only by the torn stop.
 
 ## Service interfaces
@@ -176,7 +176,7 @@ two, page and message sizes. Text comes from words services act on (service name
 format directives, bytes that are not UTF-8, an embedded NUL), paths of them, long runs and random
 bytes. Lists are mostly a few long and now and then hundreds; enumerants and union members are now
 and then past the last; structs are filled less often the deeper they nest. Most messages stay
-under the 64 KiB a channel carries.
+under the 64 KB a channel carries.
 
 ### Handles
 
@@ -314,7 +314,7 @@ A child's seed is in the log; `Fuzz calls --seed N --verbose` logs each call it 
 have to cross to reach the kernel: the handling of each exit, the interrupt controller, and the calls
 a monitor makes.
 
-Each guest has two processors, 256 KiB of memory, and 16 KiB of code drawn mostly from instructions
+Each guest has two processors, 256 KB of memory, and 16 KB of code drawn mostly from instructions
 that leave the guest or change what it is. On x86_64 those are model-specific registers, ports,
 control and debug registers, descriptor tables, the flags, halts, and SVM's own. A processor starts
 in 64-bit, protected or real mode, one time in four with a few registers changed at random. Every

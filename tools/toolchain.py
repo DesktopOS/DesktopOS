@@ -156,7 +156,7 @@ CMAKE_DEFINITIONS = {
     # Off, so the aliases (llvm-readelf, llvm-addr2line) have install targets; the components limit what installs.
     "LLVM_INSTALL_TOOLCHAIN_ONLY": "OFF",
     "LLVM_DISTRIBUTION_COMPONENTS": ";".join(COMPONENTS),
-    # Linking clang takes several GiB; more than two at once exhausts a 16 GiB machine.
+    # Linking clang takes several GB; more than two at once exhausts a 16 GB machine.
     "LLVM_PARALLEL_LINK_JOBS": "2",
 }
 

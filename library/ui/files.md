@@ -132,7 +132,7 @@ Cutting or copying writes the clipboard in [two formats](../../services/windows.
 `application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
 separated by NULs (`clipboardItems`, `parseClipboard`), and plain text with a path on each line, so
 copied files paste into text as their paths. The plain text is left out when the two would not fit
-in the clipboard's 64 MiB, and the status line says when the files alone do not. The compositor
+in the clipboard's 64 MB, and the status line says when the files alone do not. The compositor
 takes them only from a program that sees them, and for a cut may change them
 ([files cut and copied](../../services/windows.md#files-cut-and-copied)), which the Files application
 and the Open service always do; otherwise the status line says the clipboard did not take them. A
@@ -189,7 +189,7 @@ a `file:` URI a line, each line ending in CR LF, with every byte but a letter, d
 entries too ([drag and drop](../../services/windows.md#drag-and-drop)), to change as far as the
 dragging program may, so a confined program they are dropped on can open them. The drag offers a
 move or a copy. What a drag carries, the paths it hands over included, fits in the clipboard's 32
-KiB: the plain text and then the URIs are left out when they would not, more than
+KB: the plain text and then the URIs are left out when they would not, more than
 `window::kMaximumDragFiles` (64) entries are not handed over, so only a program that sees them
 already, such as another Files window, can take them, and entries whose paths alone do not fit are
 not dragged, which the status line says.
@@ -372,7 +372,7 @@ A preview decodes the picture a file holds, or reads its text, in Previewer
 ([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
-file and the system's fonts, to read, with the audio service, and with at most 1 GiB of memory
+file and the system's fonts, to read, with the audio service, and with at most 1 GB of memory
 (`kPreviewerMemory`): it cannot open the log, start a program or see any other file. A helper for a
 file whose name gives it a `video/` type in the [registry](../../services/open.md#file-types) may
 also open the GPU (`devices:gpu`), to decode the film there ([films](#films)); the entry is
@@ -406,7 +406,7 @@ space where that composes wide, or into sRGB; the answer's pixels say which, and
 toolkit makes of them is tagged with it. A font's specimen, an SVG, a document's page and a
 recording's cover are sRGB. An AVIF file's primaries and transfer
 function count as its profile ([Skia's patch](../../ports/skia/README.md#patches)). A damaged file shows what decoded of it. A
-file larger than 128 MiB, or a picture of more than 64 Mi pixels as decoded, is too large.
+file larger than 128 MB, or a picture of more than 64 Mi pixels as decoded, is too large.
 
 A GIF, WebP or AVIF with more than one frame is an animation. `open` answers its first frame and how
 long it shows, and `nextFrame` each frame after it, decoded over what the frames before it left as
@@ -423,9 +423,9 @@ preview moves on. The status line says the picture is animated.
 A file no decoder takes is text if it holds no NUL byte and no more than one byte in a hundred is
 not UTF-8 or is a control character other than white space, backspace and escape, so a text in
 another encoding or a log with a few terminal sequences still shows, those bytes as the replacement
-character. The helper gives at most the first MiB of it (`kLargestPreviewText`, cut where a
+character. The helper gives at most the first MB of it (`kLargestPreviewText`, cut where a
 character begins), saying when there was more, without a UTF-8 byte order mark and with each
-`\r\n` or lone `\r` made a newline. Of a file larger than 128 MiB only that first MiB is read, for
+`\r\n` or lone `\r` made a newline. Of a file larger than 128 MB only that first MB is read, for
 its text; a picture that large is too large. An empty file is neither. Text in UTF-16 is not recognized.
 
 The helper answers with what the file is shown as (a picture, an animation or text), the format, the
@@ -543,7 +543,7 @@ ends the helper, and with it the sound.
 A file holding a film, in a container the [media engine](../media/README.md) reads and a codec it
 decodes, H.264, HEVC, VP8, VP9 or AV1 in an MP4, QuickTime, WebM or Matroska file, is shown as its pictures, played by the helper
 ([movie.cpp](../../apps/previewer/movie.cpp)), which reads the file where it is rather than whole,
-since a film is often far larger than the 128 MiB a picture may be. `open` answers its first
+since a film is often far larger than the 128 MB a picture may be. `open` answers its first
 picture, upright as the file says to turn it and no larger than asked for, its size, how long it
 lasts, and its format, the container and codecs (`MP4, H.264, AAC`); a film in a codec the system
 does not decode answers `unknown` with its format, which the card shows.
@@ -646,7 +646,7 @@ a list of what it holds, read from its entries' headers without extracting anyth
 path within it, whether it is a folder, and its size and modified time where the archive gives them,
 in the archive's order. The format is the archive's and the compression around it, if any: `ZIP
 archive`, `7-Zip archive`, `tar archive, xz`. At most the first 5,000 entries are listed
-(`kLargestListing`), or as many as fit in a MiB of listing, and a damaged archive lists those before
+(`kLargestListing`), or as many as fit in a MB of listing, and a damaged archive lists those before
 the damage; either says it holds more. Listing a compressed tar decompresses as far as its last
 header, so a large one takes as long as that does, within the ten seconds a helper is given.
 

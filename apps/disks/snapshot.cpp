@@ -144,7 +144,7 @@ public:
     co_return;
   }
 
-  // What one reply can carry, under the kernel's 64 KiB message limit.
+  // What one reply can carry, under the kernel's 64 KB message limit.
   static constexpr uint32_t kMostPerReply = 32 * 1024;
 
   uint64_t moved = 0;

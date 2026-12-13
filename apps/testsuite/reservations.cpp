@@ -401,7 +401,7 @@ void replace(Checks &checks) {
 }
 
 // Reservations and allocations placed at a multiple of a large power of two, as the V8 sandbox (4
-// GB) and PartitionAlloc's pools (32 GiB) are.
+// GB) and PartitionAlloc's pools (32 GB) are.
 void align(Checks &checks) {
   constexpr size_t kGigabyte = size_t{1} << 30;
 

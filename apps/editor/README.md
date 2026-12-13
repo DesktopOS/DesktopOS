@@ -10,7 +10,7 @@ empty and untitled.
 
 ## Files
 
-A file is read whole, up to 64 MiB. Its bytes are kept as they are, so text that is not UTF-8
+A file is read whole, up to 64 MB. Its bytes are kept as they are, so text that is not UTF-8
 round-trips; a UTF-8 byte order mark and CR LF line endings, when most lines end with them, are
 noted and written back the same way, while the editor sees newlines alone. A file that is not there
 starts empty under its name and is made when saved, as vi does. The status line says what was read

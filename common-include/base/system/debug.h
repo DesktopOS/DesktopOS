@@ -31,7 +31,7 @@ namespace desktop::base {
 // Writes diagnostics to the kernel debug port without requiring special rights.
 // `written` may be short if only part of the buffer is mapped. Libraries use this
 // when Logger is unavailable; ordinary program output uses streams instead.
-// See services/output.md. A write of up to 2 KiB reaches the port whole, never cut
+// See services/output.md. A write of up to 2 KB reaches the port whole, never cut
 // by another processor's, which trace lines depend on (library/trace.md).
 SystemCall SystemCallError debugWrite(const void *buffer, size_t length, size_t *written);
 

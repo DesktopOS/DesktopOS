@@ -26,9 +26,9 @@ A virtual machine's system disk (System.disk) holds the boot partition and the s
 (User.disk) the data volume alone, so that a later release can replace the one and keep the other: each package's
 update.sh copies its system into an earlier copy of the machine and leaves that copy's user disk as it was. Each data
 volume takes the rest of its disk at its first boot (services/storage.md#a-first-boot): the stick it is written to,
-and the virtual machines' 64 GiB user disks, which the qcow2 images hold sparsely.
+and the virtual machines' 64 GB user disks, which the qcow2 images hold sparsely.
 
-The QEMU commands are the build's own for its two-disk virtio machine (qemu-command-disk.txt), with 4 GiB of memory,
+The QEMU commands are the build's own for its two-disk virtio machine (qemu-command-disk.txt), with 4 GB of memory,
 without the display and stop-at-exit options tools/run.py uses, and with an accelerator chosen where the script runs:
 HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
 installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
@@ -90,11 +90,11 @@ X86_64_SYSTEM = "System.qcow2"
 X86_64_USER = "User.qcow2"
 
 # A virtual machine's user disk, as qemu-img sizes it, all of which its data volume takes at its first boot; and the
-# memory the scripts give the machine, in MiB.
+# memory the scripts give the machine, in MB.
 VM_DISK_SIZE = "64G"
 VM_MEMORY = "4096"
 
-# GitHub refuses a release asset of 2 GiB or more.
+# GitHub refuses a release asset of 2 GB or more.
 ASSET_LIMIT = 2 << 30
 
 
@@ -651,7 +651,7 @@ def main() -> int:
 
     for asset in assets:
         if os.path.getsize(os.path.join(output, asset)) >= ASSET_LIMIT:
-            raise SystemExit(f"release: {asset} is 2 GiB or more, which GitHub refuses as a release asset")
+            raise SystemExit(f"release: {asset} is 2 GB or more, which GitHub refuses as a release asset")
     with open(os.path.join(output, "SHA256SUMS"), "w", encoding="utf-8") as sums:
         for asset in assets:
             sums.write(f"{sha256(os.path.join(output, asset))}  {asset}\n")
@@ -659,7 +659,7 @@ def main() -> int:
 
     print(f"\nThe release is in {os.path.relpath(output, ROOT)}:")
     for asset in assets:
-        print(f"  {asset}  {os.path.getsize(os.path.join(output, asset)) / (1 << 20):.1f} MiB")
+        print(f"  {asset}  {os.path.getsize(os.path.join(output, asset)) / (1 << 20):.1f} MB")
     print(f"\nIt was built from commit {git('rev-parse', 'HEAD')}, and its system volumes are sealed:")
     for architecture in ARCHITECTURES:
         with open(os.path.join(build_directory(architecture), target(MODE, SEAL)), encoding="ascii") as seal:

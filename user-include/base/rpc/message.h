@@ -36,8 +36,8 @@ struct BuilderSegment {
 
 // A message being built for sending, whose first segment is part of this object.
 //
-// capnp::MallocMessageBuilder allocates and zeroes an 8 KiB first segment for each message, where a
-// call or reply is typically a few dozen words. This holds 1 KiB, so building one allocates nothing
+// capnp::MallocMessageBuilder allocates and zeroes an 8 KB first segment for each message, where a
+// call or reply is typically a few dozen words. This holds 1 KB, so building one allocates nothing
 // more unless it outgrows that, when later segments are allocated as usual and send() joins them.
 class Builder : private BuilderSegment, public capnp::MallocMessageBuilder {
 public:

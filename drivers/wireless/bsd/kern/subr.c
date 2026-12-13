@@ -25,7 +25,7 @@ int tick = 1000000 / 100;
 int tickfix = 0;
 long bsd_physmem = 0;
 
-/* What the mbuf code expects the kernel's configuration to have set: 32768 2 KiB clusters. */
+/* What the mbuf code expects the kernel's configuration to have set: 32768 2 KB clusters. */
 long nmbclust = 32768;
 
 const struct kmem_pa_mode kp_dma_contig;

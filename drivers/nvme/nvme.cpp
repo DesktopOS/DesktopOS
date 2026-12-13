@@ -91,7 +91,7 @@ constexpr size_t kMaxQueues = 4;
 // share of the pool holds, seven. File system reads are page faults, which wait for a slot rather
 // than being refused, as in VirtioBlock. A request costs its round trips through the callers and
 // this driver whatever it moves, so a slot holds half of the file system's largest reads, a
-// program's code faulted in 256 KiB at a time (services/files.md#reading-ahead).
+// program's code faulted in 256 KB at a time (services/files.md#reading-ahead).
 constexpr size_t kSlotSize = 32 * kPageSize;
 constexpr size_t kPrpListSize = (kSlotSize / kPageSize) * sizeof(uint64_t);
 constexpr size_t kQueueRegionSize =

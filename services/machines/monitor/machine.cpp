@@ -22,7 +22,7 @@ namespace desktop::machines::monitor {
 void Machine::stop(int status) { _exit(status); }
 
 bool Machine::start(SavedGuest *saved) {
-  // Linux adds memory in sections of 128 MiB, and the region it plugs more into is whole sections.
+  // Linux adds memory in sections of 128 MB, and the region it plugs more into is whole sections.
   constexpr uint64_t kSection = uint64_t{128} << 20;
   auto pluggable = (configuration_.most > configuration_.bytes)
                        ? (configuration_.most - configuration_.bytes) & ~(kSection - 1)
@@ -58,7 +58,7 @@ bool Machine::start(SavedGuest *saved) {
   auto pluggableAddress = (windowAddress + windowSize + kGigabyte - 1) & ~(kGigabyte - 1);
   if (pluggable &&
       ((error = memory_.mapPluggable(pluggableAddress)) != SystemCallError::kSuccess)) {
-    base::logWarning("Linux cannot grow past %llu MiB: its memory could not be mapped (%d).",
+    base::logWarning("Linux cannot grow past %llu MB: its memory could not be mapped (%d).",
                      static_cast<unsigned long long>(configuration_.bytes >> 20),
                      static_cast<int>(error));
     pluggable = 0;
@@ -357,7 +357,7 @@ void Machine::grow() {
   hotplug_->request(asked + growth);
   if (hotplug_->requested() > asked) {
     base::logDebug(
-        "Linux is short of memory and may grow to %llu MiB.",
+        "Linux is short of memory and may grow to %llu MB.",
         static_cast<unsigned long long>((memory_.bytes() + hotplug_->requested()) >> 20));
   }
 }

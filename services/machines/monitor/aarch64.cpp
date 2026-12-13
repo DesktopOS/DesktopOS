@@ -20,11 +20,11 @@
 namespace desktop::machines::monitor {
 namespace {
 
-// Where the kernel's image goes, from the start of memory: a 2 MiB boundary, as Linux's arm64 boot
+// Where the kernel's image goes, from the start of memory: a 2 MB boundary, as Linux's arm64 boot
 // protocol asks.
 constexpr uint64_t kKernelBase = 0x200000;
 
-// The image's header: "ARM\x64" at 56, and the offset from the 2 MiB boundary, the bytes the
+// The image's header: "ARM\x64" at 56, and the offset from the 2 MB boundary, the bytes the
 // kernel uses from its start, and its flags at 8, 16 and 24. Flag 0 is a big-endian kernel.
 constexpr size_t kHeaderSize = 64;
 constexpr uint32_t kImageMagic = 0x644d5241;

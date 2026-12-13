@@ -17,7 +17,7 @@ to the last packet decoding can begin with that is presented no later than a tim
 cursors are independent of each other and of other tracks', so sound and pictures are read on
 different threads; a cursor reads through its container, which outlives it.
 
-`media::identify` names the container the first 4 KiB of a file hold, as a type of the
+`media::identify` names the container the first 4 KB of a file hold, as a type of the
 [registry](../../services/open.md#file-types): those this reads, and AVI, ASF, Flash video, MPEG
 transport and program streams, Ogg Theora, and AC-3, E-AC-3, DTS, Monkey's Audio, WavPack and AMR
 streams, which a [media extension](extensions.md) may read. Previewer reads a file it names this way
@@ -33,7 +33,7 @@ Tracks that Matroska carries as Video for Windows and the Audio Compression Mana
 are named from their BITMAPINFOHEADER's FourCC or WAVEFORMATEX's format tag ([riff.cpp](riff.cpp)).
 
 - **MP4 and QuickTime** ([mp4.cpp](mp4.cpp)), ISO/IEC 14496-12's boxes. The movie box is read
-  whole, at most 64 MiB of it, and each track's sample table is built from it: where each sample
+  whole, at most 64 MB of it, and each track's sample table is built from it: where each sample
   is, its size, when it is decoded and presented, and which samples begin decoding. PCM's samples,
   each a frame of every channel, are read a chunk at a time, each chunk a packet. A fragmented
   file's fragments are read as it opens, into the same table. The first edit of a track's edit list
@@ -64,7 +64,7 @@ checks that AC-3, E-AC-3 and QuickTime's PCM are named and PCM read in chunks, t
 `identify` knows is told by its first bytes, from clips in each, and that Matroska's Video for
 Windows and Audio Compression Manager tracks are named. It
 also makes two-minute WebM films of 60 clusters with libwebm's muxer, cued, without cues, and
-written as a stream, and checks which 64 KiB stretches opening one and seeking its sound and
+written as a stream, and checks which 64 KB stretches opening one and seeking its sound and
 pictures read, and that every packet is read after a seek. The test suite's previews decode and play
 them, check each codec's colors against a picture of four known blocks, and check those blocks fill
 an embedded surface a playing film is shown on.
@@ -170,14 +170,14 @@ by every thread that draws.
 
 `media::readAhead` wraps a source so that a thread of its own reads it ahead of where it is read
 ([ahead.cpp](ahead.cpp)): up to its window past each of up to four places reading goes on, as a
-film's pictures and its sound are read from two, in blocks of 256 KiB, the place nearest to running
+film's pictures and its sound are read from two, in blocks of 256 KB, the place nearest to running
 out first. A read is answered from what was read ahead where it can be, waits for a block still
 being read, and reads the rest from the source itself; blocks no place's window reaches are let go.
 A block that cannot be read is left to the reads that reach it, which fail as the source does, and
 nothing more is read ahead until reading moves. With no window it reads nothing ahead.
 
 Previewer reads a film or recording ahead by as many bytes as it plays in ten seconds, on average,
-from its length and the file's, between 4 and 64 MiB, so a share whose network stalls holds up
+from its length and the file's, between 4 and 64 MB, so a share whose network stalls holds up
 neither its pictures nor its sound until that runs out. Below it, the volume serving a share reads
 ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 

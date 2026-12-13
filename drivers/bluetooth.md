@@ -37,7 +37,7 @@ The Dell XPS 13 DX13260's, read from its Linux on 2026-11-29 ([Data from Linux](
 
 | | |
 |---|---|
-| Device | PCI `8086:4d76` at `00:14.7`, Intel's BlazarIW: a Bluetooth 6.0 controller integrated in the chipset (CNVi type `0x901` step 1, with radio CNVr `0xa10` step 1), hardware variant `0x22`. A root complex integrated endpoint with a 16 KiB BAR 0, MSI-X with 32 vectors, function level reset, and `NoSoftRst+` |
+| Device | PCI `8086:4d76` at `00:14.7`, Intel's BlazarIW: a Bluetooth 6.0 controller integrated in the chipset (CNVi type `0x901` step 1, with radio CNVr `0xa10` step 1), hardware variant `0x22`. A root complex integrated endpoint with a 16 KB BAR 0, MSI-X with 32 vectors, function level reset, and `NoSoftRst+` |
 | Firmware | `intel/ibt-1190-01a1-iml.sfi`, an intermediate loader, then `intel/ibt-1190-01a1-pci.sfi`, the operational firmware the loader names, and its `.ddc` |
 | Boot | Starts in its ROM's bootloader, with secure boot on (ECDSA, secure boot engine type 1) and the API lock on. Linux sent the intermediate loader in 60 ms and it booted in 2 ms; the operational firmware took 0.56 s and booted in 39 ms. Reloading Linux's driver resets the controller to its ROM |
 | Machine | The firmware's `UefiCnvCommonDSBR` variable sets the drive strength of the controller's link to its radio, which Linux sent as enabled, value `0x0f`. No `BRDS` method, so Linux sent no SAR limits |
@@ -110,7 +110,7 @@ code ([XPS 13 decisions](xps13-proposal.md#decisions)). It has not run on the la
 
 - **Memory.** One allocation the controller reaches: a page holding the transmit and receive
   descriptors, the four index arrays and the context information, at btintel_pcie's offsets, then
-  a 4 KiB buffer for each of the 32 transmit and 64 receive descriptors. The context names the
+  a 4 KB buffer for each of the 32 transmit and 64 receive descriptors. The context names the
   rings and the index arrays, and the host writes its address to the controller before starting
   it.
 - **Packets** carry a four-byte type before them: command 1, ACL data 2, SCO 3, event 4, ISO 5.

@@ -29,7 +29,7 @@ namespace desktop::intel_gpu {
 namespace {
 using namespace std::chrono_literals;
 
-// Where the code goes in the WOPCM: below 8 KiB is the GuC's stack.
+// Where the code goes in the WOPCM: below 8 KB is the GuC's stack.
 constexpr uint32_t kLoadOffset = 0x2000;
 // xe's limits: the DMA, the GuC's start (GUC_LOAD_TIMEOUT_SEC), a message's answer, and a busy
 // GuC's final answer.
@@ -387,7 +387,7 @@ void Guc::writeParameters(const GucParameters &parameters) {
 }
 
 // guc_prepare_xfer, guc_xfer_rsa and uc_fw_xfer: the shim, doorbells, ARAT interrupts, where the
-// signature is, and the DMA of the header and code into the WOPCM at 8 KiB.
+// signature is, and the DMA of the header and code into the WOPCM at 8 KB.
 base::Async<bool> Guc::transfer() {
   gt_.write(gt::kGucShimControl, gt::kGucEnableReadCacheLogic | gt::kGucEnableReadCacheForSram |
                                      gt::kGucEnableReadCacheForWopcm |
@@ -809,11 +809,10 @@ base::Async<bool> Guc::invalidateVm(uint32_t asid, uint64_t start, uint64_t end)
     }
   }
   if (!done()) {
-    base::logError(
-        "%s: the GuC did not finish invalidating VM %u's translations of %llx (%llu KiB) "
-        "in time (%u sent, %u done).",
-        gt_.name(), asid, static_cast<unsigned long long>(range.start),
-        static_cast<unsigned long long>(range.length >> 10), seqno, invalidationsDone_);
+    base::logError("%s: the GuC did not finish invalidating VM %u's translations of %llx (%llu KB) "
+                   "in time (%u sent, %u done).",
+                   gt_.name(), asid, static_cast<unsigned long long>(range.start),
+                   static_cast<unsigned long long>(range.length >> 10), seqno, invalidationsDone_);
     co_return false;
   }
   co_return true;

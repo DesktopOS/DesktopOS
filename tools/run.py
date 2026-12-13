@@ -591,7 +591,7 @@ def add_tpm(command: list[str], architecture: str, path: str) -> list[str]:
     """The machine with a TPM 2.0 behind swtpm's socket at `path`: QEMU's tpm-tis on the PC, which its ACPI tables
     describe as MSFT0101, and tpm-tis-device on the virt board's platform bus, which its device tree describes. Both
     speak the FIFO interface drivers/tpm drives. The virt board's has no physical presence interface, whose page of RAM
-    Hypervisor.framework refuses to map, being smaller than its 16 KiB pages, and which nothing here uses."""
+    Hypervisor.framework refuses to map, being smaller than its 16 KB pages, and which nothing here uses."""
     device = "tpm-tis" if architecture == "x86_64" else "tpm-tis-device,ppi=off"
     memory = command.index("-m")
     return [
@@ -1019,7 +1019,7 @@ SMB_FIXTURE_BIG = 3 * 1024 * 1024 + 12345
 # for the suite to check that what was read ahead of a reader is not read once another client changes the file.
 SMB_FIXTURE_FLIPPING = 4 * 1024 * 1024
 
-# The SMB fixture's striding.bin: this many bytes of 0x33, which the suite reads a page of every 1.5 MiB, to check that
+# The SMB fixture's striding.bin: this many bytes of 0x33, which the suite reads a page of every 1.5 MB, to check that
 # the share's volume does not read a reader striding through a file ahead of it (services/files.md#reading-ahead).
 SMB_FIXTURE_STRIDING = 32 * 1024 * 1024
 

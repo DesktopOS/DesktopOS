@@ -43,7 +43,7 @@ class Client;
 namespace desktop::ui::files::previewer {
 
 // A file larger than this is not read, and a picture with more pixels than this is not decoded:
-// 256 MiB of them at four bytes each.
+// 256 MB of them at four bytes each.
 inline constexpr uint64_t kLargestFile = 128ull << 20;
 inline constexpr uint64_t kLargestPixels = 64ull << 20;
 

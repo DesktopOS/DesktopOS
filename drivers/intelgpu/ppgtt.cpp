@@ -40,8 +40,8 @@ unsigned patOf(uint64_t leaf, unsigned level) {
 }
 
 // Entry `which` of the table a leaf at `level` splits into: a leaf a level down with the same PAT
-// index and access, mapping its part of the same memory, or nothing where the leaf is NULL. A 2 MiB
-// page's 4 KiB pieces run on from 64 KiB-aligned addresses, so they carry the hint.
+// index and access, mapping its part of the same memory, or nothing where the leaf is NULL. A 2 MB
+// page's 4 KB pieces run on from 64 KB-aligned addresses, so they carry the hint.
 uint64_t splitEntry(uint64_t leaf, unsigned level, unsigned which) {
   auto pat = patOf(leaf, level);
   bool readOnly = !(leaf & kWritable);
@@ -155,8 +155,8 @@ Tree::Tree(Pages &pages, bool scratch) : pages_(pages), scratch_(scratch) {
   root->level = kLevels - 1;
   root->children = std::make_unique<std::array<std::unique_ptr<Table>, kEntries>>();
   if (scratch_) {
-    // xe_vm_create_scratch: a shared table for each level from the 1 GiB one up to below the
-    // root, the lowest of NULL 1 GiB entries and each above pointing at the one below.
+    // xe_vm_create_scratch: a shared table for each level from the 1 GB one up to below the
+    // root, the lowest of NULL 1 GB entries and each above pointing at the one below.
     for (unsigned level = kHugeLevels; level < kLevels - 1; ++level) {
       auto page = pages_.allocate();
       if (!page) {
@@ -199,7 +199,7 @@ Tree::~Tree() {
   }
 }
 
-// __xe_pt_empty_pte: nothing without scratch pages; with them, a NULL leaf up to the 1 GiB level
+// __xe_pt_empty_pte: nothing without scratch pages; with them, a NULL leaf up to the 1 GB level
 // and above it the next level's shared scratch table.
 uint64_t Tree::emptyEntry(unsigned level) const {
   if (!scratch_ || (level < kHugeLevels + 1)) {
@@ -329,7 +329,7 @@ bool Tree::map(uint64_t address, std::span<const uint64_t> pages, unsigned pat, 
     }
     return true;
   };
-  // The 64 KiB run last looked at, and whether its entries carry the hint.
+  // The 64 KB run last looked at, and whether its entries carry the hint.
   uint64_t run = ~uint64_t{0};
   bool hinted = false;
   auto placed =
@@ -447,8 +447,8 @@ std::optional<uint64_t> Tree::leaf(uint64_t address) const {
     }
     const Table *child = (*table->children)[index(address, level)].get();
     if (!child) {
-      // Above the 1 GiB level an empty entry points at the scratch tables, whose leaves are all
-      // the NULL 1 GiB entry.
+      // Above the 1 GB level an empty entry points at the scratch tables, whose leaves are all
+      // the NULL 1 GB entry.
       return (scratch_ && (level > kHugeLevels)) ? empty(kHugeLevels, true) : entry;
     }
     table = child;

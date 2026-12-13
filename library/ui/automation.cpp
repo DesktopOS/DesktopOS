@@ -21,7 +21,7 @@
 namespace desktop::ui {
 namespace {
 
-// How much of one answer's 64 KiB the nodes a read gives may take, by the estimate below, leaving
+// How much of one answer's 64 KB the nodes a read gives may take, by the estimate below, leaving
 // the rest for what the estimate misses.
 constexpr size_t kBudget = 40 * 1024;
 

@@ -81,7 +81,7 @@ interface UsbDevice {
   # has something, as a Bluetooth controller sends ACL data or a network adapter frames: it waits
   # until the device sends, and removing the device ends it with kCanceled. A patient transfer
   # copies through a buffer of the endpoint's own, which the first patient transfer sizes, a page or
-  # its length if longer, up to 64 KiB; from then on every transfer on that endpoint moves at most
+  # its length if longer, up to 64 KB; from then on every transfer on that endpoint moves at most
   # that much. It holds up no other endpoint. `patient` means nothing for other endpoints.
   #
   # A stall fails with kNotReady and leaves the endpoint halted until `clearHalt`. Another error,

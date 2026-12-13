@@ -50,7 +50,7 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
      and does not plan a mode it cannot carry.
    - The panel power sequencer's delays are the larger of firmware's registers and the VBT's, as
      `pps_init_delays` takes them, and are written back.
-   - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MiB). The cursor's
+   - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MB). The cursor's
      pictures and [frame buffer compression](#frame-buffer-compression)'s buffer take what is
      left where it holds them.
 5. If the plan fails, or `intelgpu.modeset=0` is on the command line, the driver keeps firmware's
@@ -132,7 +132,7 @@ timing's refresh rate. The plane can also show a buffer a GPU client drew
 ### The cursor
 
 Pipe A's cursor plane shows `Output.setCursor`'s picture, so moving the pointer redraws nothing.
-Two 256 by 256 ARGB pictures sit after the surfaces in stolen memory, at GGTT 8 MiB; where stolen
+Two 256 by 256 ARGB pictures sit after the surfaces in stolen memory, at GGTT 8 MB; where stolen
 memory has no room for them, `setCursor` answers `kNoCall` and the compositor draws the cursor,
 as it does when the driver keeps firmware's lighting. A new picture is copied, padded with
 transparent pixels, into the one the cursor is not scanning out, once an earlier change has
@@ -149,8 +149,8 @@ While the picture is still, the plane reads a compressed copy of its surface rat
 surface itself, as Linux's FBC does on this panel, so scanning out reads less memory. FBC A keeps
 the copy in a compressed frame buffer (CFB) in stolen memory, after the surfaces and the cursor's
 pictures. [fbc.h](fbc.h) sizes it as `intel_fbc.c` does and `display_test.cpp` checks it: each of
-the panel's 2560-pixel lines takes 10,752 bytes (Wa_16011863758), 16.4 MiB in all at 1:1, which
-fits the 24 MiB stolen memory has left. With less left the CFB is planned at 2:1 or 4:1, the most
+the panel's 2560-pixel lines takes 10,752 bytes (Wa_16011863758), 16.4 MB in all at 1:1, which
+fits the 24 MB stolen memory has left. With less left the CFB is planned at 2:1 or 4:1, the most
 each line may then take; where even 4:1 does not fit, or with `intelgpu.fbc=0` on the command
 line, the plane is not compressed.
 
@@ -169,8 +169,8 @@ line, the plane is not compressed.
   compressor's clock is gated again.
 - An underrun turns compression off until the driver restarts, as Linux leaves it.
 
-The log says "The panel's plane is compressed: 1:1 at worst, into 16800 KiB of stolen memory at
-32512 KiB." the first time compression goes on, and, once, at the first flip a second after that,
+The log says "The panel's plane is compressed: 1:1 at worst, into 16800 KB of stolen memory at
+32512 KB." the first time compression goes on, and, once, at the first flip a second after that,
 how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2). None of it has run on the
 laptop.
 
@@ -341,15 +341,15 @@ alone.
 2. It reads the GuC firmware, `/Desktop/Firmware/xe/ptl_guc_70.bin`
    ([firmware/README.md](../../firmware/README.md#xe)), checking its CSS header as xe's
    `parse_css_header` does: 70.83.0 with a 384-byte signature, which the boot ROM reads from
-   memory, and 9 MiB of private data the GuC asks for in its ADS. Then the HuC's firmware (see
+   memory, and 9 MB of private data the GuC asks for in its ADS. Then the HuC's firmware (see
    [The HuC](#the-huc)), without which the GTs come up all the same.
 3. With each GT's forcewake domain awake ([gt.cpp](gt.cpp)), it programs the GT's PAT, the 32
    memory types the GGTT's and page tables' entries name, as `xe3_lpg_pat_table`: multicast under
    the steering semaphore on the primary GT, plainly on the media GT.
 4. Its own memory is system memory the device handle allocates, mapped write-back into the driver
    and into the GGTT at PAT index 2, write-back and coherent both ways, as xe maps its own buffers
-   ([memory.cpp](memory.cpp)). Its GGTT addresses start at 48 MiB, above the display's surfaces and
-   the WOPCM's 8 MiB the GuC cannot see through the GGTT, and stay below 0xfee00000, above which
+   ([memory.cpp](memory.cpp)). Its GGTT addresses start at 48 MB, above the display's surfaces and
+   the WOPCM's 8 MB the GuC cannot see through the GGTT, and stay below 0xfee00000, above which
    the GuC cannot reach. Each update empties the GGTT's write buffer and invalidates each GT's
    GuC TLB through its descriptors. The GuCs' page fault queues are physically contiguous and
    mapped at PAT index 3, uncached, as xe maps them.
@@ -362,23 +362,23 @@ alone.
    "other", instances 0 and 16.
 6. For each GT in turn, the GuC's first load, as `xe_guc_min_load_for_hwconfig` makes it
    ([guc.cpp](guc.cpp)):
-   - The WOPCM's GuC part must be locked, as the XPS 13's firmware leaves it (6 MiB for the
-     primary GT's, 5,136 KiB for the media GT's, 832 KiB each, under Linux); the driver does not
+   - The WOPCM's GuC part must be locked, as the XPS 13's firmware leaves it (6 MB for the
+     primary GT's, 5,136 KB for the media GT's, 832 KB each, under Linux); the driver does not
      partition it.
    - A GuC already running, as one this driver loaded before it restarted would be, is reset first.
    - The minimal ADS: the scheduling policies, no engines, the doorbells, and the private data.
    - The GT raised to its fused maximum (2,500 MHz and 1,200 MHz), the parameters (the log's and
      ADS's addresses, no workarounds or features, the log off, the device ID), the shim, the
      doorbells, the ARAT interrupt, the signature's address, and the DMA of the header and code into
-     the WOPCM at 8 KiB.
+     the WOPCM at 8 KB.
    - `GUC_STATUS` every 10 ms until the microkernel says it is ready, up to 3 s, or either it or
      the boot ROM reaches a state it does not leave, which is logged with what it means. Under
      Linux the GuC took 10 and 19 ms.
    - On the primary GT, the hardware configuration table (`GET_HWCONFIG`, twice: its size, then
      its copy), logged entry by entry as xe's debugfs prints it.
    - The GuC's interrupt unmasked and its command transport ([ct.cpp](ct.cpp)) registered with six
-     self-configuration KLVs and enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KiB
-     of requests to the GuC and 128 KiB from it.
+     self-configuration KLVs and enabled (`CONTROL_CTB`): a descriptor for each direction, 16 KB
+     of requests to the GuC and 128 KB from it.
 7. Then the GT's setup ([gt_setup.cpp](gt_setup.cpp)), from what the GT reports of itself: its IP
    version and stepping, and its fuses (the DSS, the L3 nodes and banks and the compute engines on
    the primary GT; the decode and enhancement engines on the media GT), logged with the engines
@@ -400,7 +400,7 @@ alone.
    register list for the GuC to restore after resetting it (multicast registers with their
    steering), the golden contexts' places, the registers the GuC captures at a hang
    ([Hangs](#hangs)), the page fault, fault response and
-   access counter queues (64 KiB each), the doorbells, and the workaround KLVs xe's rules give for
+   access counter queues (64 KB each), the doorbells, and the workaround KLVs xe's rules give for
    the GT and the firmware's version; and the parameters with SLPC, lite restore and the
    workaround bits xe's rules give (the dual queue, on the GT with compute engines).
 9. Its communication again, then each engine class's default context, recorded as
@@ -452,9 +452,9 @@ does for an exec queue of width one; [lrc.cpp](lrc.cpp) builds the contexts and 
 rings run, and the host test checks them against the default contexts xe's debugfs printed on the
 laptop.
 
-- A queue's context is one buffer in the GGTT: a 16 KiB ring, the context image (the
-  per-process status page, the register state and the engine state: 16 KiB for render, 12 KiB
-  for compute, 8 KiB for the others) and a page for the workaround batch the engine runs after
+- A queue's context is one buffer in the GGTT: a 16 KB ring, the context image (the
+  per-process status page, the register state and the engine state: 16 KB for render, 12 KB
+  for compute, 8 KB for the others) and a page for the workaround batch the engine runs after
   restoring it, which records which engine runs the context (`setup_utilization_wa`). A page beside
   it takes the sequence numbers jobs write as they start and finish, and the context's timestamp
   as its last job finished ([Watching the GPU](#watching-the-gpu)). The register state comes
@@ -534,7 +534,7 @@ As the GuC resets a context it captures registers, as it does for xe:
   the group holding the reset context, a line each for the GT, the engine class and the engine:
   "GT0: rcs0, context 7: HWSTAM 0x..., RING_HWS_PGA 0x..., ...", 64-bit registers whole.
 
-The GuC's own log runs at xe's default level, so its 64 KiB event buffer holds only the entries it
+The GuC's own log runs at xe's default level, so its 64 KB event buffer holds only the entries it
 always makes, and nothing reads it while the GuC runs. When the GuC posts a crash dump or takes an
 exception, the driver logs the log, once a boot: the state of its three buffers, then the event and
 crash dump buffers in base64, 720 bytes to a line ("GT0: GuC log event 002d0 ..."), which only
@@ -560,8 +560,8 @@ selects PPGTT mode.
   faulted.
 
 - A VM made with scratch pages, as Mesa asks for, reads zeros and drops writes wherever nothing
-  is mapped: empty entries are NULL entries of their level up to the 1 GiB one, and above it point
-  at shared scratch tables, one a level, ending in NULL 1 GiB entries, as `xe_vm_create_scratch`
+  is mapped: empty entries are NULL entries of their level up to the 1 GB one, and above it point
+  at shared scratch tables, one a level, ending in NULL 1 GB entries, as `xe_vm_create_scratch`
   makes them. Mapping to nothing
   (`DRM_XE_VM_BIND_FLAG_NULL`) writes NULL entries, as large as the range allows.
 - Mappings carry the PAT index the mapping gives. A client's may not take an index the hardware
@@ -569,22 +569,22 @@ selects PPGTT mode.
   write-back, so these would read stale data), which leaves one compressed index, 16, under the
   rules in [Compression](#compression). The driver's own mappings may take any index the
   hardware has.
-- Each part of a mapping takes the largest entry it can, as `xe_pt_stage_bind` chooses: a 1 GiB
-  or 2 MiB leaf where the mapping covers that aligned span, its memory runs on unbroken from an
-  address aligned alike, and no table holds the place; otherwise 4 KiB entries, each marked as
-  one of a 64 KiB run (`XE_PTE_PS64`) where its aligned 64 KiB lies within the mapping and its
-  memory runs on from a 64 KiB-aligned address, so the GPU can hold the run as one translation.
-  The kernel gives a buffer its pages in the largest blocks free up to 2 MiB, each aligned to its
+- Each part of a mapping takes the largest entry it can, as `xe_pt_stage_bind` chooses: a 1 GB
+  or 2 MB leaf where the mapping covers that aligned span, its memory runs on unbroken from an
+  address aligned alike, and no table holds the place; otherwise 4 KB entries, each marked as
+  one of a 64 KB run (`XE_PTE_PS64`) where its aligned 64 KB lies within the mapping and its
+  memory runs on from a 64 KB-aligned address, so the GPU can hold the run as one translation.
+  The kernel gives a buffer its pages in the largest blocks free up to 2 MB, each aligned to its
   size (`deviceAllocate`), so how much of it takes larger entries depends on how fragmented memory
-  is. xe's compact tables of 64 KiB entries are not used.
+  is. xe's compact tables of 64 KB entries are not used.
 - A mapping or unmapping that covers part of a larger leaf splits it into a table of its pieces,
-  and one that covers part of a hinted 64 KiB run takes the hint off the rest of it.
+  and one that covers part of a hinted 64 KB run takes the hint off the rest of it.
 - Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's
   translations in its ring commands first, as xe does for such VMs, and one in another VM does so
   after the VM was mapped since that context's last job.
 - Unmapping waits for the jobs the VM's contexts had queued, empties the entries, and has both
   GuCs invalidate that range of the VM's translations (`TLB_INVALIDATION`, page-selective by
-  ASID, rounded out as xe rounds it), widened to any leaf it split and any 64 KiB run it broke,
+  ASID, rounded out as xe rounds it), widened to any leaf it split and any 64 KB run it broke,
   waiting for their answers; only then may the memory go. Tables it left empty come out of the
   tree, and are freed once both GuCs answered, or else kept until the VM goes. ASIDs are not
   reused.
@@ -594,11 +594,11 @@ selects PPGTT mode.
   Unanswered, the context would wait until its preemption timeout.
 
 After both GTs, the log shows "GPU: VM 1's page tables took writes from rcs0, bcs0, bcs8,
-ccs0, vcs0, vecs0, dropped those to nothing, followed its buffer's move, and split a 2 MiB
-page": every engine wrote through the page tables to a buffer at 32 GiB, and to a range mapped
+ccs0, vcs0, vecs0, dropped those to nothing, followed its buffer's move, and split a 2 MB
+page": every engine wrote through the page tables to a buffer at 32 GB, and to a range mapped
 to nothing and an unmapped one without faulting, then the buffer was unmapped and mapped near the
-top of the space, and a write to its old address did not reach it. Then a 2 MiB buffer mapped as
-one 2 MiB entry took writes at both ends, and once a page was unmapped from its middle, a write
+top of the space, and a write to its old address did not reach it. Then a 2 MB buffer mapped as
+one 2 MB entry took writes at both ends, and once a page was unmapped from its middle, a write
 there was dropped while those to the pages either side of it landed. The large pages, hints and
 splitting have not run on the laptop.
 
@@ -682,7 +682,7 @@ buffer can be shown as it is.
   `DRM_XE_QUERY_CONFIG_FLAG_HAS_NO_COMPRESSION_HINT`.
 - **Starting.** After the VM check the driver reads whether firmware set flat CCS up
   (`XE2_FLAT_CCS_BASE_RANGE_LOWER`, as `probe_has_flat_ccs` reads it), makes the queue, and
-  clears a 64 KiB buffer of its own holding a pattern, checking the pattern is unchanged: the log
+  clears a 64 KB buffer of its own holding a pattern, checking the pattern is unchanged: the log
   shows "GPU: flat CCS is set up; clients may compress. Clearing a 64 KB buffer's took N us."
   Where a step fails, or `intelgpu.compression=0` is on the command line, nothing is compressed:
   the capset names no index, compressed mappings are refused, CONFIG has no hint, and only
@@ -696,7 +696,7 @@ buffer can be shown as it is.
 charged to the display's caller, and what is made or adopted through it can be presented on
 output 0 ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
 buffer that fills the panel's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
-ignored) or A2R10G10B10 (XRGB2101010), with rows of at most 128 KiB, and not private to a VM, in
+ignored) or A2R10G10B10 (XRGB2101010), with rows of at most 128 KB, and not private to a VM, in
 one of three layouts. `presentModifiers` offers the first two, which Mesa's swapchains choose over
 linear:
 
@@ -706,9 +706,9 @@ linear:
   Tile4's watermarks, as xe programs it. Its memory must allow compression, and its flat CCS is
   cleared first if no compressed mapping has cleared it, so what was written to it uncompressed
   shows as it is.
-- Tile4 (`I915_FORMAT_MOD_4_TILED`): rows a multiple of a tile's 128 bytes, starting on a 4 KiB
+- Tile4 (`I915_FORMAT_MOD_4_TILED`): rows a multiple of a tile's 128 bytes, starting on a 4 KB
   tile in the buffer, which holds the rows rounded up to whole 32-row tiles.
-- Linear: rows a multiple of 64 bytes, starting a multiple of 256 KiB into the buffer, as i915
+- Linear: rows a multiple of 64 bytes, starting a multiple of 256 KB into the buffer, as i915
   aligns linear scan-out.
 
 Anything else is refused. The display does not snoop the processor's caches, which a client's
@@ -716,10 +716,10 @@ write-back mapping of the buffer may leave pixels in, so what is presented must 
 the GPU, whose caches the end of each submission writes back.
 
 The first time a linear buffer is presented it is mapped into the GGTT, uncached as xe maps what
-the display reads, 256 KiB aligned, until its memory goes. A Tile4 buffer, compressed or not, is
+the display reads, 256 KB aligned, until its memory goes. A Tile4 buffer, compressed or not, is
 read through a display page table instead, as display 30 reads every tiled surface: a table of
 GGTT-style entries, one for each tile, uncached, which the plane's address names by the table's
-own GGTT address, 2 MiB aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
+own GGTT address, 2 MB aligned. The plane steps from one row of tiles to the next by the stride rounded up to a power of
 two, at least 8 tiles, so each row's entries start that far apart, as Linux's remapped view lays
 them out (`DisplayTable` in native.cpp). The buffer's memory keeps the table for the layout it was
 last presented in. Presenting writes the plane's stride (in 64-byte units linear, in tiles

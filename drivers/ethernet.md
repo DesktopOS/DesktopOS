@@ -152,7 +152,7 @@ network header four-byte aligned after the Ethernet header. A device without the
 MAC feature gets a random locally administered address, and one without the status
 feature is always up.
 
-The pool is 64 receive and 64 transmit buffers of 2 KiB, two to a page, allocated as
+The pool is 64 receive and 64 transmit buffers of 2 KB, two to a page, allocated as
 scattered pages through the device handle (see [Devices](README.md#devices)): a buffer
 never crosses a page, so each is one run of device addresses. Buffers hold one frame each, so the MTU is limited to
 what fits, 2016 bytes. The rings are in the Device Manager's DMA pool, a page per
@@ -196,7 +196,7 @@ reset again when it closes.
 The receive ring has 1024 sixteen-byte descriptors, the most the chip takes, and the
 transmit ring 256. Both are in the Device Manager's pool, with one descriptor per
 buffer, so posting and queueing never find a ring full. The frame pool is 1024 receive
-and 256 transmit buffers of 2 KiB in scattered pages. A receive descriptor
+and 256 transmit buffers of 2 KB in scattered pages. A receive descriptor
 points at the start of its buffer, so frames start at offset 0 and the network header
 is not four-byte aligned. The reported
 length includes the frame check sequence, which the driver subtracts. Received
@@ -285,7 +285,7 @@ The function is described by functional descriptors after the communication
 interface's own: the Union names the data interface, which the driver opens beside
 it with `UsbDevice.openInterface`, and the Ethernet Networking descriptor names the
 string holding the MAC address, as twelve hex digits, and the longest frame, which
-gives the MTU, up to what a 2 KiB pool buffer holds. An adapter missing either, or whose address string cannot be
+gives the MTU, up to what a 2 KB pool buffer holds. An adapter missing either, or whose address string cannot be
 read, is declined, as Linux's `usbnet_cdc_bind` declines it. The data interface has
 no endpoints in setting 0 and its bulk pair in setting 1, which the driver selects.
 Like Linux's `cdc_ether` and `cdc_ncm`, it then sets the adapter's packet filter to
@@ -295,9 +295,9 @@ without a list of groups; an adapter that refuses keeps its own filter.
 An NCM adapter is set up as Linux's `cdc_ncm_bind_common` sets it up: setting 1
 then 0, to reset the function, then in setting 0 its transfer block parameters are
 read (`GET_NTB_PARAMETERS`), 16-bit blocks are chosen where 32-bit ones are offered,
-blocks it sends are limited to 16 KiB with `SET_NTB_INPUT_SIZE` where it would send
+blocks it sends are limited to 16 KB with `SET_NTB_INPUT_SIZE` where it would send
 more, and CRCs turned off where it can append them; then, after 20 ms, setting 1. An
-adapter that will not keep its blocks to 16 KiB is declined, since every block would
+adapter that will not keep its blocks to 16 KB is declined, since every block would
 overrun the receive buffer. Blocks are parsed and built by
 [ntb.cpp](usbethernet/ntb.cpp), which the build machine tests: a received block's
 datagram tables are followed, up to eight of them, and a datagram outside the block

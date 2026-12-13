@@ -441,7 +441,7 @@ bool throughChild(const char *const arguments[], uint64_t &microseconds) {
   }
   return right;
 }
-// Any holder of an end can write every byte of the pages. One claiming the ring holds 2 GiB, or
+// Any holder of an end can write every byte of the pages. One claiming the ring holds 2 GB, or
 // more than it has room for, leaves the others copying no more than the ring holds.
 void boundsScribbledIndices(Checks &checks) {
   int ends[2];
@@ -535,7 +535,7 @@ int benchmarkPipes() {
 
     // logInfo, as for the RPC benchmark, so this reaches the captured console at any level.
     auto rate = kBytes * 1000000ull / (each.microseconds ? each.microseconds : 1) / 1024;
-    desktop::base::logInfo("Pipe benchmark: %s, %zu KiB in %llu us (%llu KiB/s).", each.name,
+    desktop::base::logInfo("Pipe benchmark: %s, %zu KB in %llu us (%llu KB/s).", each.name,
                            kBytes / 1024, static_cast<unsigned long long>(each.microseconds),
                            static_cast<unsigned long long>(rate));
   }

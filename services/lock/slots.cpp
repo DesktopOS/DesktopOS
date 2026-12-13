@@ -59,7 +59,7 @@ constexpr size_t kPasswordSize = kPasswordSealed + kNonceSize + kWrappingKeySize
 constexpr size_t kRecoverySize = kRecoverySealed + kNonceSize + kWrappingKeySize + kTagSize;
 constexpr size_t kVolumeSize = kVolumeSealed + kNonceSize + kVolumeKeySize + kTagSize;
 
-// Argon2id's bounds, in the units Stretch has: up to 1 GiB, as the proposal tunes it, and at least
+// Argon2id's bounds, in the units Stretch has: up to 1 GB, as the proposal tunes it, and at least
 // what RFC 9106 allows for the lanes.
 constexpr uint32_t kMostMemory = 1024 * 1024;
 constexpr uint32_t kMostPasses = 16;

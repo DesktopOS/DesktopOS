@@ -131,7 +131,7 @@ it, until a read that copies through the kernel, as `pagesetWrite` does for writ
 ### Reading ahead
 
 The kernel asks a pager for at most 16 pages a fault, from the faulting page on, and reads
-nothing further ahead, so a file read in order costs the volume a request every 64 KiB, and
+nothing further ahead, so a file read in order costs the volume a request every 64 KB, and
 the reader waits through each: a round trip to a share's server, and through whatever stalls the network
 meanwhile, or a request through the block driver to a disk. A format may therefore have
 the volume read a file ahead of a reader going through it in order (`Format::readAhead`),
@@ -139,16 +139,16 @@ into memory of the volume's own, as Linux's page cache reads ahead of its reader
 
 A program's code and constant data are read where its calls lead rather than in order, so
 a fault in an image mapping ([code files](../library/loader.md#code-files)) asks instead for
-the aligned 256 KiB around it, as far as its pages on either side are unrequested
+the aligned 256 KB around it, as far as its pages on either side are unrequested
 (`Pageset::kImageFaultWindow`), the most the file system library fills from one buffer, and
 the mapping maps up to as many present pages after the fault. A cold launch of Chromium
-waited out about 2,000 faults of 64 KiB on its main thread before its first window, each a
+waited out about 2,000 faults of 64 KB on its main thread before its first window, each a
 round trip of about 1.4 ms of which the disk took 0.15 ms (the HP laptop, 2026-11-21).
 
 The Loader also sends `File.prefetch` ([filesystem.capnp](filesystem.capnp)) for each
-executable segment of 16 MiB or more of a program or library it maps, before it closes the
+executable segment of 16 MB or more of a program or library it maps, before it closes the
 file's channel. The file system library answers it once per file while the volume is
-mounted: four coroutines read the range a 1 MiB piece at a time, each taking the next, in the
+mounted: four coroutines read the range a 1 MB piece at a time, each taking the next, in the
 reader's background buffers, whose transfers go through a second connection to the device, a
 window the reader opens within its own. A driver with several queues, as NVMe has, serves that connection on
 another, so a fault's fill waits for neither a buffer nor the prefetch's commands. Each worker
@@ -163,10 +163,10 @@ above. Other file systems ignore the hint.
 The volume follows up to four readers of each file from the faults they make, since
 `read()` copies through a mapping and the volume hears of nothing else. A fault where
 none was expected starts following a reader; its next fault in order starts reading it
-ahead, in chunks of 1 MiB, several in flight, up to a window of 2 MiB past where the
+ahead, in chunks of 1 MB, several in flight, up to a window of 2 MB past where the
 reader is, doubling with each chunk it reaches up to what the format allows. A share's
 chunk is one `Format::fetch` and so one request to its server; a disk's is read into the
-volume's claimed buffers, the only memory the block driver reads into, 256 KiB at a time,
+volume's claimed buffers, the only memory the block driver reads into, 256 KB at a time,
 and copied into the chunk. A fault in what was read ahead is answered from memory: the
 chunk holding it, and any before it the reader skipped, are given to the kernel whole,
 waiting for one still being read, and the reader is read further ahead. Its next fault is
@@ -175,7 +175,7 @@ skipped a whole chunk shows a reader striding through the file rather than readi
 one reading where each of a film's clusters begins does, which reading ahead would give
 the whole file for a page a stride: what was read ahead of it past the fault goes, and it
 is followed again from there, read ahead once two of its faults come in order. A fault outside
-every reader's read-ahead is filled as before. A volume holds at most 32 MiB read ahead of
+every reader's read-ahead is filled as before. A volume holds at most 32 MB read ahead of
 all its readers at once; a reader past that goes on being filled as before beyond what it
 was read ahead.
 
@@ -184,9 +184,9 @@ change seen elsewhere), when its length changes, when it is written or holds wri
 yet stored, when nothing has it open, and when the volume goes. A fault waiting for a
 chunk that was dropped meanwhile is filled as before rather than given the chunk. The
 format is asked at each fault, so one that can no longer promise that what it reads
-stays what the file holds stops reading ahead there: SmbFs reads ahead 8 MiB while a lease
+stays what the file holds stops reading ahead there: SmbFs reads ahead 8 MB while a lease
 lets it cache the file's reads ([smb.md](smb.md#leases)), and desktopfs and FAT, whose
-files nothing else changes, always read ahead 4 MiB.
+files nothing else changes, always read ahead 4 MB.
 
 ## Namespace and mounting
 
@@ -855,7 +855,7 @@ device a name is.
 | `urandom` | bytes from the kernel's generator, as `getentropy` reads it (see [random.md](../kernel/random.md)) | discarded, not mixed into the generator |
 
 The C library opens a device as a descriptor of its own. Reads and writes are messages
-to PosixFs, a read of at most 32 KiB each, and a read is waited for without the table
+to PosixFs, a read of at most 32 KB each, and a read is waited for without the table
 lock as a standard stream's is. `stat` reports a character device, `isatty` says no,
 seeking is `ESPIPE`, `mmap` is `ENODEV` and `ftruncate` is `EINVAL`; `O_TRUNC` and
 `O_APPEND` are ignored, so `> /dev/null` works. A device has no readiness event, so
@@ -1095,7 +1095,7 @@ program's own descriptors change. `MS_ASYNC` and `MS_INVALIDATE` change nothing,
 timer already collects what a mapping stored and every mapping of a file shows its one set of
 pages, and a range with nothing mapped is not refused with `ENOMEM`. Standard streams are ordinary descriptor entries and return their
 actual kind through `fstat` and terminal queries. Each `Stream` message carries at
-most 32 KiB, under the kernel's 64 KiB channel message limit: a larger blocking write
+most 32 KB, under the kernel's 64 KB channel message limit: a larger blocking write
 is sent as several messages, ending early only if the stream takes less than it was
 given, and a read asks for at most that much.
 
@@ -1201,7 +1201,7 @@ channel (see [local sockets](local-sockets.md#connections)).
 The suite's descriptor benchmark (`benchmarkDescriptors` in
 [descriptors.cpp](../apps/testsuite/descriptors.cpp)) logs how three workloads
 scale from one thread to four, each thread on descriptors of its own, beside a
-reference that copies the same 16 KiB from memory of the thread's own and
+reference that copies the same 16 KB from memory of the thread's own and
 touches no descriptor:
 
 ```sh
@@ -1291,7 +1291,7 @@ thread's write.
 
 ## Pipes
 
-A pipe is not a service's. `pipe()` creates a pageset holding a header and a 64 KiB
+A pipe is not a service's. `pipe()` creates a pageset holding a header and a 64 KB
 ring, and an event pair whose two ends stand for the read and write sides; see
 [pipe.h](../user-include/base/pipe.h) for the layout and
 [pipes.cpp](../library/base-cpp/pipes.cpp) and [rings.cpp](../library/base-cpp/rings.cpp) for
@@ -1364,7 +1364,7 @@ Limitations:
   of file, until the `poll()` returns.
 - A pipe end cannot be passed over a local socket (see
   [local sockets](local-sockets.md#what-can-be-passed)).
-- Each pipe is 68 KiB of pages, made as they are first touched and charged to the
+- Each pipe is 68 KB of pages, made as they are first touched and charged to the
   process that created it, which goes on paying after it exits while others hold the
   pipe (see [memory.md](../kernel/memory/memory.md)).
 
@@ -1374,7 +1374,7 @@ has exited, `poll` and `FIONREAD` on what a child wrote, nonblocking reads, and 
 a nonblocking read after `poll` finds bytes while another thread writes in small
 pieces, and a nonblocking write after `poll` finds room while one reads them.
 
-Its pipe benchmark (`benchmarkPipes`, same file) pushes 4 MiB through a pipe between
+Its pipe benchmark (`benchmarkPipes`, same file) pushes 4 MB through a pipe between
 two threads, through `toybox cat` with a pipe on each side, and through
 `zsh -fc "toybox cat | toybox cat"`:
 
@@ -1384,9 +1384,9 @@ grep "Pipe benchmark" out/aarch64/test/run.log
 ```
 
 Measured 2026-10-15 on aarch64 test builds under QEMU TCG with 4 processors on an
-Apple M1 Pro, one run per row, in KiB/s. The first row is a build that served a
+Apple M1 Pro, one run per row, in KB/s. The first row is a build that served a
 child's pipe to it as a Stream, as a descriptor that cannot be given to a child is,
-32 KiB per round trip, with a pipeline's bytes going through the shell:
+32 KB per round trip, with a pipeline's bytes going through the shell:
 
 | Build | Within a process | Through a child | Through a two-stage pipeline |
 |---|---|---|---|
@@ -1603,7 +1603,7 @@ Hard links and atime are unsupported. Removing a directory something has open is
 deferred as a file's removal is: its cached copy goes stale, and a watch on it fails
 with `kNotFound`.
 
-The C library writes, sizes and allocates files up to 16 TiB, as ext4 does with 4 KiB blocks,
+The C library writes, sizes and allocates files up to 16 TB, as ext4 does with 4 KB blocks,
 and refuses a longer one with `EFBIG`. A description maps its whole file, which the bound keeps
 well within a process's addresses.
 

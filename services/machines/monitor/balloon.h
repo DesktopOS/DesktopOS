@@ -33,7 +33,7 @@ public:
   // Asks Linux to say again, which it does a moment later.
   void refresh();
 
-  // Asks Linux to give up `pages` 4 KiB pages, or with zero, to take back any it gave up.
+  // Asks Linux to give up `pages` 4 KB pages, or with zero, to take back any it gave up.
   void target(uint32_t pages);
 
   // The pages it has given up, and the bytes of free memory it has reported, since it started.

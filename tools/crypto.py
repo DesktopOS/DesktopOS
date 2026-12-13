@@ -143,7 +143,7 @@ def _derive(algorithm: bytes, length: int, *entries: tuple[bytes, int, object]) 
 
 
 def argon2id(password: bytes, salt: bytes, memory: int, passes: int, lanes: int, length: int = 32) -> bytes:
-    """RFC 9106's Argon2id, `memory` in KiB, on one thread, as slots.cpp runs it."""
+    """RFC 9106's Argon2id, `memory` in KB, on one thread, as slots.cpp runs it."""
     return _derive(
         b"ARGON2ID",
         length,

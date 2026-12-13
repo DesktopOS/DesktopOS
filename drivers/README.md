@@ -144,11 +144,11 @@ reaches its register BAR.
 Firmware-assigned BARs keep their addresses. PciBus assigns the ones firmware left
 zero once every function is sized, so it knows each range in use, largest first:
 
-- On the root bus, from a host-bridge window, never below 1 MiB, where firmware
+- On the root bus, from a host-bridge window, never below 1 MB, where firmware
   describes the legacy VGA and BIOS ranges.
 - Behind bridges, inside the innermost bridge's non-prefetchable memory window if it
   is open. If every bridge on the way is closed, PciBus opens them all onto a
-  1 MiB-aligned range of a host window and enables their memory forwarding and bus
+  1 MB-aligned range of a host window and enables their memory forwarding and bus
   mastering. A function behind a mix of open and closed bridges is published without
   the register, with a warning.
 
@@ -865,7 +865,7 @@ lock would let one waiting endpoint block every other transfer to the same devic
 bulk IN transfer the class driver marks `patient` waits the same way, for a device that
 sends when it has something, as a Bluetooth controller sends ACL data and a network
 adapter frames: its endpoint is given a buffer and a lock of its own at its first patient
-transfer, a page or that transfer's length if longer, up to 64 KiB, and from then on moves
+transfer, a page or that transfer's length if longer, up to 64 KB, and from then on moves
 at most that much a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
 pending, and resume queues it again, as it does an interrupt poll. The Bluetooth driver's
 USB transport and [UsbEthernet](ethernet.md#usb-adapters) ask for them; QEMU runs only

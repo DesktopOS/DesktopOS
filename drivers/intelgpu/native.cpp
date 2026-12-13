@@ -49,15 +49,15 @@ constexpr uint32_t kPriorityLow = 0;
 constexpr uint32_t kPriorityNormal = 1;
 constexpr uint32_t kPriorityHigh = 2;
 
-// Where a presented linear surface starts in the GGTT: on a 256 KiB boundary, as i915 aligns
+// Where a presented linear surface starts in the GGTT: on a 256 KB boundary, as i915 aligns
 // linear surfaces from display 9 (intel_linear_alignment).
 constexpr uint32_t kScanoutAlignment = 256u << 10;
 
-// Where a display page table starts in the GGTT: on a 2 MiB boundary, 512 times the 4 KiB a Tile4
+// Where a display page table starts in the GGTT: on a 2 MB boundary, 512 times the 4 KB a Tile4
 // surface needs, as tgl_plane_min_alignment asks of PLANE_SURF's GGTT address of a DPT.
 constexpr uint32_t kTableAlignment = 2u << 20;
 
-// A Tile4 tile: 4 KiB, 128 bytes wide and 32 rows high.
+// A Tile4 tile: 4 KB, 128 bytes wide and 32 rows high.
 constexpr uint32_t kTileBytes = 0x1000;
 constexpr uint32_t kTileWidth = 128;
 constexpr uint32_t kTileRows = 32;

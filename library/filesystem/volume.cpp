@@ -69,7 +69,7 @@ constexpr uint64_t kAheadMemory = 32 * 1024 * 1024;
 
 // How many pieces a File.prefetch reads at once: one per buffer of the reader's background pool,
 // which is its own, so the fills faults make keep all of theirs. A piece is a buffer's worth,
-// 1 MiB.
+// 1 MB.
 constexpr size_t kPrefetchWorkers = 4;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }

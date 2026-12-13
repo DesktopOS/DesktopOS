@@ -350,7 +350,7 @@ base::Async<Response> Connection::State::transact(Request request) {
   auto self = shared_from_this();
   Response failure;
 
-  // Credits: one per 64 KiB of the larger of what is sent and what may come back ([MS-SMB2]
+  // Credits: one per 64 KB of the larger of what is sent and what may come back ([MS-SMB2]
   // 3.2.4.1.5).
   auto largest = std::max<size_t>(request.body.size() + kHeaderSize, request.expected);
   auto charge =

@@ -1713,7 +1713,7 @@ def main() -> int:
         "--grow",
         action="store_true",
         help="with --update, enlarge a volume too small for what it holds, to a whole multiple of"
-        f" {GROWTH // (1024 * 1024)} MiB with at least a quarter of it free, and a disk's partition with it",
+        f" {GROWTH // (1024 * 1024)} MB with at least a quarter of it free, and a disk's partition with it",
     )
     parser.add_argument(
         "--free",

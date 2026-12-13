@@ -73,7 +73,7 @@ constexpr uint64_t kPrime64Five = 0x27d4eb2f165667c5ull;
 
 constexpr size_t kStripe = 64;
 
-// How many stripes go between scrambles: a round of 1 KiB.
+// How many stripes go between scrambles: a round of 1 KB.
 constexpr size_t kStripesPerRound = (sizeof(kSecret) - kStripe) / 8;
 
 // One 64-byte stripe into the eight accumulators, keyed by the secret at `key`.

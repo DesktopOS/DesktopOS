@@ -33,11 +33,11 @@ constexpr uint64_t kCommandLine = 0x20000;
 constexpr size_t kMostCommandLine = 2048;
 constexpr uint64_t kMultiprocessorTable = 0xf0000;
 
-// The first 640 KiB but its last, and memory from 1 MiB up, are Linux's to use.
+// The first 640 KB but its last, and memory from 1 MB up, are Linux's to use.
 constexpr uint64_t kBaseMemoryEnd = 0x9fc00;
 constexpr uint64_t kExtendedMemory = 0x100000;
 
-// The identity map Linux is entered with, in 2 MiB pages: enough for its image.
+// The identity map Linux is entered with, in 2 MB pages: enough for its image.
 constexpr uint64_t kIdentityMapped = uint64_t{4} << 30;
 
 constexpr uint16_t kCodeSelector = 0x10;
@@ -109,7 +109,7 @@ constexpr uint32_t kLeaf7Ecx = (1u << 9) | (1u << 10) | (1u << 22);
 constexpr uint32_t kLeaf7Edx = 1u << 4;
 
 // Extended leaf 1: LAHF, LZCNT, SSE4A, misaligned SSE, PREFETCHW, XOP, FMA4 and TBM in ecx; in edx
-// SYSCALL, NX, MMXEXT, 1 GiB pages, RDTSCP and long mode, with leaf 1's bits AMD repeats here.
+// SYSCALL, NX, MMXEXT, 1 GB pages, RDTSCP and long mode, with leaf 1's bits AMD repeats here.
 constexpr uint32_t kExtendedEcx = (1u << 0) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) |
                                   (1u << 11) | (1u << 16) | (1u << 21);
 constexpr uint32_t kExtendedEdx = (kLeaf1Edx & 0x0183f3ff) | (1u << 11) | (1u << 20) | (1u << 22) |
@@ -301,14 +301,14 @@ bool Machine::build() {
   }
   memcpy(command, line.c_str(), line.size() + 1);
 
-  // The base memory's size in KiB, where a PC's firmware leaves it.
+  // The base memory's size in KB, where a PC's firmware leaves it.
   put<uint16_t>(bios + 0x13, kBaseMemoryEnd >> 10);
 
   // Segments for Linux's 64-bit entry: its code at 0x10 and data at 0x18.
   put<uint64_t>(segments + kCodeSelector, 0x00af9b000000ffff);
   put<uint64_t>(segments + kDataSelector, 0x00cf93000000ffff);
 
-  // The first 4 GiB mapped as they are.
+  // The first 4 GB mapped as they are.
   put<uint64_t>(tables, (kTables + 0x1000) | 3);
   for (uint64_t gigabyte = 0; gigabyte < kIdentityMapped >> 30; ++gigabyte) {
     auto directory = kTables + 0x2000 + gigabyte * 0x1000;

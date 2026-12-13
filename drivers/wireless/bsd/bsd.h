@@ -51,7 +51,7 @@ enum {
 };
 
 struct bsd_pci {
-  volatile void *configuration; // 4 KiB of configuration space
+  volatile void *configuration; // 4 KB of configuration space
   volatile void *windows[6];
   uint64_t window_sizes[6];
   int interrupt; // BSD_PCI_MSI or BSD_PCI_MSIX, whichever the program programmed

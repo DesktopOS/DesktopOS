@@ -51,7 +51,7 @@ The guest's address is 3 and the host's 2.
 
 Each message is an 8-byte header, its type and the length of its payload as two 32-bit numbers,
 then the payload. A payload is at most 65528 bytes, so that a whole message fits in one channel
-message (64 KiB). Numbers are little-endian. A text is a 32-bit length and that many bytes of UTF-8;
+message (64 KB). Numbers are little-endian. A text is a 32-bit length and that many bytes of UTF-8;
 a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
@@ -135,7 +135,7 @@ a list of texts is a 32-bit count and the texts.
 - **Output** after the command's process ends is read for up to 200 ms more, for what processes it
   left behind write, and Exit follows.
 - **Reclaim** first has Linux write back what it has not written to the disk (`sync`). It then asks
-  Linux, through the root control group's `memory.reclaim`, for 32 MiB at a time of the memory it
+  Linux, through the root control group's `memory.reclaim`, for 32 MB at a time of the memory it
   can drop, such as its caches, until a step cannot be had in full, the bytes asked for are reached,
   or the step made other processes wait more than 10 ms for memory. It then compacts free memory
   into the blocks the [balloon](../machines.md#memory) reports, and answers with how much free

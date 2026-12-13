@@ -118,7 +118,7 @@ public:
     co_return;
   }
 
-  // At most what one reply can carry, under the kernel's 64 KiB message limit. The C library asks
+  // At most what one reply can carry, under the kernel's 64 KB message limit. The C library asks
   // for no more than this, but a child is not obliged to use it.
   base::rpc::Handled read(ReadContext context) override {
     constexpr uint32_t kMostPerReply = 32 * 1024;

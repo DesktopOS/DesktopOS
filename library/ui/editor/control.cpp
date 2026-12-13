@@ -415,7 +415,7 @@ public:
     return true;
   }
 
-  // A multi-line text field to an accessibility provider: its text as its value, up to 64 KiB.
+  // A multi-line text field to an accessibility provider: its text as its value, up to 64 KB.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     if (auto document = document_.lock()) {

@@ -20,8 +20,8 @@ int useCipher() {
 }
 
 // measure=crypto: how fast this machine's AES instructions encrypt and decrypt desktopfs blocks, a
-// block at a time over buffers of one block, of a 64 KiB run and of a 1 MiB one, each passed over
-// until 256 MiB has gone through, on one thread. See services/encryption-proposal.md#performance.
+// block at a time over buffers of one block, of a 64 KB run and of a 1 MB one, each passed over
+// until 256 MB has gone through, on one thread. See services/encryption-proposal.md#performance.
 int measureCrypto() {
   namespace desktopfs = desktop::filesystem::desktopfs;
   if (!desktopfs::Cipher::available()) {
@@ -65,7 +65,7 @@ int measureCrypto() {
       seconds[decrypting] = now() - start;
     }
 
-    desktop::base::logInfo("Cipher: AES-256-XTS over %zu KiB at a time: encrypting %.0f MB/s, "
+    desktop::base::logInfo("Cipher: AES-256-XTS over %zu KB at a time: encrypting %.0f MB/s, "
                            "decrypting %.0f MB/s.",
                            size / 1024, kTotal / seconds[0] / 1e6, kTotal / seconds[1] / 1e6);
   }

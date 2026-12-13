@@ -87,7 +87,7 @@ the profile does.
 A bundle carries its schema beside its program, so it brings its settings with it wherever it is
 installed. No two applications share a domain, since a bundle named like a system program is not
 installed ([loader.md](loader.md#installed-bundles)) and `/User/Apps` holds one bundle of a name.
-A bundle's schema may be at most 64 KiB, since a bundle is not trusted and the Settings command
+A bundle's schema may be at most 64 KB, since a bundle is not trusted and the Settings command
 reads its schema as the program does.
 
 A program opens its own domain with `domain::openApplication`, which finds it from where the

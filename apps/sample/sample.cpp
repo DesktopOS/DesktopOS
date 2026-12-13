@@ -37,7 +37,7 @@ namespace {
 constexpr double kDefaultSeconds = 5;
 constexpr double kMostSeconds = 10;
 
-// How often the buffers are read while recording. Each processor's holds 1 MiB, which a busy one
+// How often the buffers are read while recording. Each processor's holds 1 MB, which a busy one
 // recording scheduling as well as samples can fill in a few seconds; records it cannot hold are
 // lost.
 constexpr double kDrainSeconds = 1;

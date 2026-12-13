@@ -191,7 +191,7 @@ def main() -> int:
     parser.add_argument("--initrd", required=True, help="the boot archive, Boot.img")
     parser.add_argument("--system-disk", required=True, help="the system disk, a qcow2 image of System.disk")
     parser.add_argument("--user-disk", required=True, help="the user disk, a qcow2 image of User.disk")
-    parser.add_argument("--memory", type=int, default=DEFAULT_MEMORY, help="MiB (default: %(default)s)")
+    parser.add_argument("--memory", type=int, default=DEFAULT_MEMORY, help="MB (default: %(default)s)")
     parser.add_argument("--processors", type=int, default=DEFAULT_PROCESSORS, help="(default: %(default)s)")
     options = parser.parse_args()
 

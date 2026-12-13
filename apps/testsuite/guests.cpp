@@ -253,7 +253,7 @@ int64_t guestPages() {
   }
 }
 
-// Memory Linux frees comes back: a command that fills 256 MiB raises what the monitor holds, and
+// Memory Linux frees comes back: a command that fills 256 MB raises what the monitor holds, and
 // once it ends, the free blocks Linux reports bring it down again. Prints how long that took.
 int testLinuxMemory() {
   constexpr int64_t kFilled = (int64_t{256} << 20) / 4096;
@@ -264,7 +264,7 @@ int testLinuxMemory() {
   auto ended = std::chrono::steady_clock::now();
   auto filled = guestPages();
   if ((status != 0) || (before < 0) || (filled < before + kFilled * 3 / 4)) {
-    base::logError("Linux: filling 256 MiB exited with %d and took the guest from %lld pages to "
+    base::logError("Linux: filling 256 MB exited with %d and took the guest from %lld pages to "
                    "%lld.",
                    status, static_cast<long long>(before), static_cast<long long>(filled));
     return 1;
@@ -273,14 +273,14 @@ int testLinuxMemory() {
     auto pages = guestPages();
     auto waited = std::chrono::steady_clock::now() - ended;
     if ((pages >= 0) && (pages <= filled - kFilled * 3 / 4)) {
-      base::logInfo("Linux: 256 MiB it freed came back in %lld ms, leaving %lld MiB.",
+      base::logInfo("Linux: 256 MB it freed came back in %lld ms, leaving %lld MB.",
                     static_cast<long long>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()),
                     static_cast<long long>(pages * 4096 >> 20));
       return 0;
     }
     if (waited > std::chrono::seconds(60)) {
-      base::logError("Linux: 256 MiB it freed did not come back: the guest holds %lld pages, "
+      base::logError("Linux: 256 MB it freed did not come back: the guest holds %lld pages, "
                      "having held %lld.",
                      static_cast<long long>(pages), static_cast<long long>(filled));
       return 1;
@@ -347,9 +347,9 @@ std::optional<bool> guestPaused() {
   return seen ? std::optional<bool>(seen->paused) : std::nullopt;
 }
 
-// Linux grows as it runs short of memory: dd, filling one buffer 256 MiB larger than the memory
+// Linux grows as it runs short of memory: dd, filling one buffer 256 MB larger than the memory
 // Linux has, has Linux plug more in. Only where the guest may grow, as it may not on a machine of
-// 2 GiB or less: run with --memory 4G.
+// 2 GB or less: run with --memory 4G.
 int testLinuxGrowth() {
   auto seen = guestSeen(false);
   if (!seen || !seen->total) {
@@ -357,7 +357,7 @@ int testLinuxGrowth() {
     return 1;
   }
   if (seen->most <= seen->bytes) {
-    base::logInfo("Linux growing: skipped. The guest may not grow past %llu MiB.",
+    base::logInfo("Linux growing: skipped. The guest may not grow past %llu MB.",
                   static_cast<unsigned long long>(seen->bytes >> 20));
     return 0;
   }
@@ -369,15 +369,15 @@ int testLinuxGrowth() {
   auto grown = guestSeen(false);
   if ((status != 0) || (strtoull(output.c_str(), nullptr, 10) != bytes) || !grown ||
       (grown->bytes <= seen->bytes)) {
-    base::logError("Linux: filling %llu MiB exited with %d, printing \"%s\" and \"%s\", and the "
-                   "guest went from %llu MiB to %llu.",
+    base::logError("Linux: filling %llu MB exited with %d, printing \"%s\" and \"%s\", and the "
+                   "guest went from %llu MB to %llu.",
                    static_cast<unsigned long long>(bytes >> 20), status, output.c_str(),
                    errors.c_str(), static_cast<unsigned long long>(seen->bytes >> 20),
                    static_cast<unsigned long long>(grown ? grown->bytes >> 20 : 0));
     return 1;
   }
   grownTo = grown->bytes;
-  base::logInfo("Linux: grew from %llu MiB to %llu MiB of %llu.",
+  base::logInfo("Linux: grew from %llu MB to %llu MB of %llu.",
                 static_cast<unsigned long long>(seen->bytes >> 20),
                 static_cast<unsigned long long>(grown->bytes >> 20),
                 static_cast<unsigned long long>(grown->most >> 20));
@@ -508,7 +508,7 @@ int testLinuxDisk() {
   failures +=
       expectLinux({"sh", "-c", "df -P ~ | tail -n 1 | cut -d ' ' -f 1"}, 0, "/dev/vda\n", 30);
 
-  // 16 MiB written and synced, then removed and synced: the test volume has little more free.
+  // 16 MB written and synced, then removed and synced: the test volume has little more free.
   constexpr long long kWritten = 16;
   auto free = [] {
     struct statvfs volume = {};
@@ -528,8 +528,8 @@ int testLinuxDisk() {
     freed = free();
   }
   if (status || (written < 0) || (freed - written < kWritten * 3 / 4)) {
-    base::logError("Linux: writing and removing %lld MiB exited with %d, and /User had %lld MiB "
-                   "free before removing and %lld MiB after.",
+    base::logError("Linux: writing and removing %lld MB exited with %d, and /User had %lld MB "
+                   "free before removing and %lld MB after.",
                    kWritten, status, written, freed);
     ++failures;
   }
@@ -792,7 +792,7 @@ int testLinuxMapped() {
        "before=$(awk '/^Cached:/ {print $2}' /proc/meminfo); cat " + path +
            " > /dev/null; after=$(awk '/^Cached:/ {print $2}' /proc/meminfo); "
            "[ $((after - before)) -lt 1024 ] && echo mapped || echo \"cached $((after - before)) "
-           "KiB\""},
+           "KB\""},
       0, "mapped\n", 30);
   failures += expectLinux({"cp", path, kShared + "/mapped-copy"}, 0, "", 60);
   if (readFile(kShared + "/mapped-copy") != pattern(0, kFirst)) {
@@ -1983,7 +1983,7 @@ int testLinuxPauses() {
     }
     sleep(1);
   }
-  base::logInfo("Linux: paused, holding %lld MiB.",
+  base::logInfo("Linux: paused, holding %lld MB.",
                 static_cast<long long>(guestPages() * 4096 >> 20));
   auto seen = guestSeen(false);
   if (!seen || (seen->total == 0)) {
@@ -1992,7 +1992,7 @@ int testLinuxPauses() {
   }
   // What it grew to, it unplugged as it paused.
   if (grownTo && (seen->bytes >= grownTo)) {
-    base::logError("Linux: the guest paused with %llu MiB, having grown to %llu.",
+    base::logError("Linux: the guest paused with %llu MB, having grown to %llu.",
                    static_cast<unsigned long long>(seen->bytes >> 20),
                    static_cast<unsigned long long>(grownTo >> 20));
     return 1;

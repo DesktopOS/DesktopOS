@@ -88,8 +88,8 @@ rewritten where this system has no POSIX equivalent underneath
   not resolve fails the spawn. Both functions resolve a name as the Loader does,
   without searching `PATH`, and a relative path with a slash from the child's
   working directory.
-  `sysconf(_SC_ARG_MAX)` is 32 KiB, since a child's arguments and environment
-  travel to the Loader in one message, which the kernel caps at 64 KiB.
+  `sysconf(_SC_ARG_MAX)` is 32 KB, since a child's arguments and environment
+  travel to the Loader in one message, which the kernel caps at 64 KB.
 - **Time.** The clocks, the calendar and local time are
   [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
   database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).
@@ -141,14 +141,14 @@ rewritten where this system has no POSIX equivalent underneath
   starts mimalloc ([dynamic.cpp](base/mlibc/dynamic.cpp)), without which it treats the process as
   still loading and returns nothing. The suite's `useHeapRelease` checks that large and small
   blocks go back as they are freed, and are counted as lazily freed. `measure=heap` times rounds
-  of allocating, writing and freeing 16 MiB under each purge; on aarch64 under HVF on an M4 Mac
+  of allocating, writing and freeing 16 MB under each purge; on aarch64 under HVF on an M4 Mac
   mini (`tools/run.py test aarch64 --headless --tests measureHeapChurn --command-line
   measure=heap`, one run, 2026-12-04):
 
-  | Round of 16 MiB | Purged lazily at once | Decommitted at once | Delayed a second |
+  | Round of 16 MB | Purged lazily at once | Decommitted at once | Delayed a second |
   | --- | --- | --- | --- |
   | 256-byte blocks, allocating / freeing | 1543 / 951 µs | 1980 / 1210 µs | 585 / 573 µs |
-  | 1 MiB blocks, allocating / freeing | 613 / 44 µs | 1097 / 318 µs | 36 / 1 µs |
+  | 1 MB blocks, allocating / freeing | 613 / 44 µs | 1097 / 318 µs | 36 / 1 µs |
 
   The delayed purge's rounds reuse pages it has not yet given back, so they show what reuse costs
   when nothing is given back at all.
@@ -164,7 +164,7 @@ rewritten where this system has no POSIX equivalent underneath
   them: on the aarch64 production build under HVF on an Apple M4 (`tools/drive.py`, 2026-11-21), in
   MB a second, against mlibc's:
 
-  | | 8 bytes | 64 bytes | 4 KiB | 16 MiB |
+  | | 8 bytes | 64 bytes | 4 KB | 16 MB |
   |---|---:|---:|---:|---:|
   | `memcpy` | 6,000 (5,100) | 31,000 (42,000) | 113,000 (109,000) | 47,000 (46,000) |
   | `memset` | 7,800 (3,300) | 34,000 (23,000) | 122,000 (122,000) | 104,000 (79,000) |

@@ -44,7 +44,7 @@ constexpr unsigned kFanoutShift = 7;
 static_assert(kFanout == (1u << kFanoutShift));
 
 // Block numbers and births are 48 bits, which leaves the top sixteen of each eight bytes for the
-// pointer's flags and its key generation. 2^48 blocks of 4 KiB is 1 EiB.
+// pointer's flags and its key generation. 2^48 blocks of 4 KB is 1 EB.
 constexpr uint64_t kPointerFieldMask = (uint64_t{1} << 48) - 1;
 
 // The root area: the superblock, the checkpoint slots and the key area, which the volume holds
@@ -184,10 +184,10 @@ constexpr uint64_t kKnownFeatures = kFeatureMirrored | kFeatureConverting | kFea
 // stretch of that length has its copies in a run too.
 inline uint64_t partnerOf(uint64_t block, uint64_t distance) { return block ^ distance; }
 
-// The mirror distance a writable volume of that many blocks is made with: 512 MiB, or on one under
-// 2 GiB the largest power of two no more than a quarter of it. Zero, mirroring nothing, unless the
+// The mirror distance a writable volume of that many blocks is made with: 512 MB, or on one under
+// 2 GB the largest power of two no more than a quarter of it. Zero, mirroring nothing, unless the
 // blocks an empty volume uses past its root area, and their copies, all fit below the root area at
-// its end: so not under 64 blocks, nor over 16 TiB, whose free map alone is longer than 512 MiB.
+// its end: so not under 64 blocks, nor over 16 TB, whose free map alone is longer than 512 MB.
 uint64_t mirrorDistance(uint64_t blockCount);
 
 // SHA-256, for what XXH3 cannot do.

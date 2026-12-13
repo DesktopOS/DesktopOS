@@ -61,7 +61,7 @@ capacity by 128. Its fields are narrower, which makes room for the rest:
 
 | Bytes | Field |
 |---|---|
-| 0–5 | Block number, 48 bits: up to 1 EiB at 4 KiB a block |
+| 0–5 | Block number, 48 bits: up to 1 EB at 4 KB a block |
 | 6–7 | Flags: whether the block has a [mirror](#mirrored-metadata), and for the first block of a [compressed chunk](#compression), the algorithm and how many blocks the chunk occupies |
 | 8–13 | Birth, 48 bits: the generation of the commit that first published the block, out of 2.8 × 10^14 |
 | 14–15 | The [key generation](encryption-proposal.md#pointers-and-checkpoints) the block is encrypted under; 0 means the block is stored in the clear |
@@ -199,7 +199,7 @@ older generation, whose tree names blocks the newer one freed, which may since h
 
 ### Snapshot records
 
-A snapshot record grows to 1 KiB. Besides the generation, time, table and dead list, it holds:
+A snapshot record grows to 1 KB. Besides the generation, time, table and dead list, it holds:
 
 - **a name**, any valid file name;
 - **a UUID**, which names the snapshot across volumes for send and receive;
@@ -230,7 +230,7 @@ second copy to a block written with one where no pair was free.
 A file's lowest nodes, the ones that name its data blocks, keep one copy, as ZFS's
 `redundant_metadata=most` does. They are nearly all of a tree's nodes, and most of what a commit
 rewrites for a file changed in place, such as a database, so mirroring them would double most of a
-commit's writes. Losing one loses at most 512 KiB of one file, which the scrub reports and a backup
+commit's writes. Losing one loses at most 512 KB of one file, which the scrub reports and a backup
 restores. Everything that would lose a directory, many files or the volume has two copies.
 
 The second address is computed rather than stored. A stored one needs room in the pointer that the
@@ -403,7 +403,7 @@ want a proposal of their own.
 ### Sealed volumes
 
 Does a sealed volume need more than its one checksum? Yes. Today's seal is a SHA-256 of the whole
-volume's blocks in use, which the first mount checks by reading and hashing all of them (132 MiB on
+volume's blocks in use, which the first mount checks by reading and hashing all of them (132 MB on
 today's aarch64 production build). After that:
 
 - **A block changed after mount goes unnoticed.** Whatever changes it, a write to the partition or
@@ -433,7 +433,7 @@ could look for collisions in 2^64, but could then put anything in it.
 
 ### Compression
 
-A **chunk** is 16 blocks of a file, 64 KiB, aligned within the file. That is one page fault's read
+A **chunk** is 16 blocks of a file, 64 KB, aligned within the file. That is one page fault's read
 today ([storage.md](storage.md#compression-and-sealing)).
 
 - **Layout.** A compressed chunk is stored in `n` blocks, fewer than 16, named by the chunk's first
@@ -449,18 +449,18 @@ today ([storage.md](storage.md#compression-and-sealing)).
   today's aarch64 production system volume are compressed without saving a block. Each of their
   reads then decompresses for nothing.
 
-Measured on `build/aarch64/production-Desktop.img`, built 2026-11-23, holding 205.6 MiB of file
+Measured on `build/aarch64/production-Desktop.img`, built 2026-11-23, holding 205.6 MB of file
 data:
 
 | How the files are stored | Space |
 |---|---:|
-| Today: an LZ4 stream per file | 128.9 MiB |
-| LZ4, per chunk | 134.9 MiB |
-| zstd level 3, per chunk | 111.4 MiB |
-| zstd level 19, per chunk | 100.5 MiB |
+| Today: an LZ4 stream per file | 128.9 MB |
+| LZ4, per chunk | 134.9 MB |
+| zstd level 3, per chunk | 111.4 MB |
+| zstd level 19, per chunk | 100.5 MB |
 
 Rounding each chunk up to whole blocks costs LZ4 4.7%. zstd more than makes that up, at a cost when
-decompressing. Throughput for the same data in independent 64 KiB blocks, on one core of the M4,
+decompressing. Throughput for the same data in independent 64 KB blocks, on one core of the M4,
 2026-11-23 (`lz4 -b1 -B4` from lz4 and `zstd -b3 -B65536` and `-b19` from zstd, both Homebrew):
 
 | Algorithm | Compressing | Decompressing |
@@ -480,7 +480,7 @@ decompressing. Throughput for the same data in independent 64 KiB blocks, on one
 Other systems:
 
 - **ZFS** compresses each record with LZ4 by default.
-- **Btrfs** compresses extents of up to 128 KiB with zstd, LZO or zlib.
+- **Btrfs** compresses extents of up to 128 KB with zstd, LZO or zlib.
 - **Windows** compresses read-mostly files in the background with CompactOS, outside NTFS's own
   compression.
 - **APFS** compresses files only when a tool writes them so, not on the ordinary write path.
@@ -507,7 +507,7 @@ is known points the other way for now:
   for it.
 - **What it does not change.** The number of requests follows a file's runs, not its bytes.
 - **What encryption and sealing change.** Both work on the bytes stored, so compression gives them
-  less to do. On one core of the M4, a 64 KiB chunk stored in two thirds of the space saves about
+  less to do. On one core of the M4, a 64 KB chunk stored in two thirds of the space saves about
   1.6 µs of AES-256-XTS against 13 µs of LZ4 decompression. On a sealed volume it saves about 7 µs
   of SHA-256, since hashing is slower than the cipher. The laptop's AES, without VAES, is unmeasured
   and would make the cipher's share larger.
@@ -594,7 +594,7 @@ The new layout costs the following, to be measured against version 2 on freshly 
 | Mirrored metadata | Twice the metadata blocks per commit, with the same barriers | `measure=fsync`, `measure=manyfiles` |
 | 128-byte headers | Table blocks hold half as many objects; mount reads the object map instead | `measure=manyfiles`, mount time with many files |
 | XXH3-128 and checked fills | One hash over each block read; XXH3 is the faster xxHash, but unmeasured here | `measure=crypto`, which the encryption proposal adds, extended to the hashes |
-| Copies of checkpoints | One more 4 KiB write per commit, before the same barrier | `measure=fsync` |
+| Copies of checkpoints | One more 4 KB write per commit, before the same barrier | `measure=fsync` |
 | Checked sealed reads | SHA-256 over each block a fill reads, against today's one pass over the whole volume at mount | Time to `/Desktop` mounted and to the shell, at boot |
 | Compression per chunk | 4.7% more space than today's LZ4 stream | `Desktop.img`'s size |
 

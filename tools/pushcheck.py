@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 
-# GitHub warns about files larger than 50 MiB and refuses ones larger than 100 MiB.
+# GitHub warns about files larger than 50 MB and refuses ones larger than 100 MB.
 LARGE = 50 << 20
 
 BUILT_IN = [
@@ -125,7 +125,7 @@ def check(revisions: list[list[str]]) -> list[str]:
         oid, kind, size = line.split()
         kinds[oid] = kind
         if int(size) > LARGE:
-            findings.append((oid, f"{int(size) / (1 << 20):.1f} MiB, more than GitHub takes without complaint"))
+            findings.append((oid, f"{int(size) / (1 << 20):.1f} MB, more than GitHub takes without complaint"))
             continue
         reader.stdin.write(oid.encode() + b"\n")
         reader.stdin.flush()

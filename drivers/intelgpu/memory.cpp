@@ -149,7 +149,7 @@ std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
     buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
     buffer->device_ = device_;
   } catch (const std::exception &thrown) {
-    base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
+    base::logError("Could not allocate %zu KB for the GPU's %s: %s.", size >> 10, name,
                    thrown.what());
     return nullptr;
   }
@@ -169,7 +169,7 @@ std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name
       buffer->addresses_[page] = address + page * kPage;
     }
   } catch (const std::exception &thrown) {
-    base::logError("Could not allocate %zu KiB of contiguous memory for the GPU's %s: %s.",
+    base::logError("Could not allocate %zu KB of contiguous memory for the GPU's %s: %s.",
                    size >> 10, name, thrown.what());
     return nullptr;
   }
@@ -190,7 +190,7 @@ std::unique_ptr<Buffer> Memory::allocateClient(size_t size, const base::Process 
       buffer->pages_.charge(payer->handle());
     }
   } catch (const std::exception &thrown) {
-    base::logWarning("Could not allocate %zu KiB for a GPU client: %s.", size >> 10, thrown.what());
+    base::logWarning("Could not allocate %zu KB for a GPU client: %s.", size >> 10, thrown.what());
     return nullptr;
   }
   return buffer;
@@ -205,7 +205,7 @@ std::unique_ptr<Buffer> Memory::allocatePages(size_t size, const char *name) {
     buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
     buffer->device_ = device_;
   } catch (const std::exception &thrown) {
-    base::logError("Could not allocate %zu KiB for the GPU's %s: %s.", size >> 10, name,
+    base::logError("Could not allocate %zu KB for the GPU's %s: %s.", size >> 10, name,
                    thrown.what());
     return nullptr;
   }
@@ -230,7 +230,7 @@ std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char
   }
   auto address = ggtt_.reserve(buffer->size_);
   if (!address) {
-    base::logError("The GGTT has no room for the GPU's %s (%zu KiB).", name, buffer->size_ >> 10);
+    base::logError("The GGTT has no room for the GPU's %s (%zu KB).", name, buffer->size_ >> 10);
     return nullptr;
   }
   buffer->ggtt_ = *address;

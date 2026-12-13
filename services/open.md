@@ -220,7 +220,7 @@ A file's type is a media type from the system's registry, [types.json](../librar
 which the build checks with the parser the system reads it with and installs as
 `/Desktop/Data/Types.json`. The registry is on the sealed system volume, so nothing installed later
 adds a type or changes how one is recognized. Each type has a description, the broader types it
-conforms to, the extensions that name it, and marks: conditions on its first 4 KiB, each bytes or
+conforms to, the extensions that name it, and marks: conditions on its first 4 KB, each bytes or
 ASCII text at an offset, every condition of one mark holding. HTML conforms to text and text to
 data, `application/octet-stream`; a family such as `image/*` is a type of its own that its members
 conform to. A folder is `inode/directory`, which conforms to nothing. `Types` in
@@ -308,10 +308,10 @@ the caller sees; Files gives a file to write when it may write it.
 The service never reads a file's contents itself, nor runs a pattern over text a caller sent. For
 each request it starts Sniffer ([sniffer.cpp](open/sniffer.cpp)), a helper without a manifest,
 through a [restricted launch](../library/loader.md#restricted-launch) that keeps only `vfs` and whose
-view is the files asked about, to read, or nothing for text, with at most 64 MiB of memory: it cannot
+view is the files asked about, to read, or nothing for text, with at most 64 MB of memory: it cannot
 open the log, start a program or see any other file. The
 service passes it the registry's text and the paths on a startup channel, and it answers there with
-a type for each, read from the file's first 4 KiB as `Types::identify` does; a folder is a folder,
+a type for each, read from the file's first 4 KB as `Types::identify` does; a folder is a folder,
 and a device or anything else that is not a plain file is data, unread. The launch names the caller
 as its `grantor`, and the Loader refuses it with `kAccessDenied` unless that view is within what the
 caller sees, so the helper cannot be used to learn anything about a file the caller could not read.
@@ -353,7 +353,7 @@ removes one with `null`; an issue number alone, `#123`, needs a rule naming a pe
 repository. A rule starts no command: what it makes is opened as any URL or file is, by the
 application chosen for it, so a rule decides what is opened, never what runs.
 
-The text, trimmed of the space around it, is at most `kMaximumPlumb` (1 KiB) without control
+The text, trimmed of the space around it, is at most `kMaximumPlumb` (1 KB) without control
 characters, else `kInvalid`. The [sniffer](#the-sniffer) matches it, seeing no file.
 
 - **A URL** goes to the application the person chose for its scheme in `system.opening.schemes`,

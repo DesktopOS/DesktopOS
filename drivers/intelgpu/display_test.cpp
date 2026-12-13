@@ -251,7 +251,7 @@ int main() {
 
   {
     // Frame buffer compression's CFB for the panel's surfaces, in what the driver leaves of the
-    // laptop's 56 MiB of stolen memory after two surfaces and the cursor's pictures. The stride
+    // laptop's 56 MB of stolen memory after two surfaces and the cursor's pictures. The stride
     // is Linux's for 2560 pixels: 10240 bytes raised to Wa_16011863758's 10752.
     constexpr uint32_t kLeft = 56 * 1024 * 1024 - 2 * 16'384'000 - 2 * 256 * 256 * 4;
     checkValue("the CFB's stride", fbc::cfbStride(2560, 10240), 10752);

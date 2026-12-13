@@ -33,7 +33,7 @@ inline constexpr uint64_t kDisplayEnd = 0xc0000;
 inline constexpr uint64_t kIoApicStart = 0xfec00000;
 inline constexpr uint64_t kIoApicSize = 0x1000;
 #elif defined(__aarch64__)
-// The GIC's distributor, and its redistributors: a pair of 64 KiB frames for each processor.
+// The GIC's distributor, and its redistributors: a pair of 64 KB frames for each processor.
 inline constexpr uint64_t kDistributorStart = 0xf0000000;
 inline constexpr uint64_t kDistributorSize = 0x10000;
 inline constexpr uint64_t kRedistributorsStart = 0xf0100000;
@@ -50,7 +50,7 @@ public:
   Memory &operator=(const Memory &) = delete;
   ~Memory();
 
-  // Makes `bytes` of memory, a multiple of 2 MiB, and maps it into `guest`, the guest's physical
+  // Makes `bytes` of memory, a multiple of 2 MB, and maps it into `guest`, the guest's physical
   // address space, from address zero, and `pluggable` bytes more for the region, which
   // mapPluggable places.
   SystemCallError create(VmarHandle guest, uint64_t bytes, uint64_t pluggable);

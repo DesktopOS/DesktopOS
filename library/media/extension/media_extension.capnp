@@ -6,7 +6,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # both (library/media/extensions.md#the-protocol). libmediaextension speaks both ends of it: an
 # extension implements <media/extension.h>'s Provider and never sees these messages.
 #
-# Bytes beyond a few fields travel in transfer buffers, never in messages, which are at most 64 KiB:
+# Bytes beyond a few fields travel in transfer buffers, never in messages, which are at most 64 KB:
 # a pageset the side writing the bytes made, mapped by the side reading them. A message that brings
 # a buffer replaces the one before it in the same direction for the same object, and a span names
 # bytes in the latest.

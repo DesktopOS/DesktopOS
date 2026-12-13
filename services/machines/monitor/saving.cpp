@@ -249,7 +249,7 @@ bool Machine::writeMemory(int file, StateHeader &header) {
     }
     at += run.pages * kPage;
   }
-  base::logDebug("Saved %llu MiB of Linux's memory in %zu runs.",
+  base::logDebug("Saved %llu MB of Linux's memory in %zu runs.",
                  static_cast<unsigned long long>((saved * kPage) >> 20), runs.size());
   return true;
 }

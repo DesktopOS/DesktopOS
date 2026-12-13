@@ -101,7 +101,7 @@ halves a sample, which matters on a console that moves a byte per register write
 Transport lines contain base64 record fragments, process/thread identities and
 sequence information. Each line is emitted in one `debugWrite` call and contains
 whole records, so a lost line does not prevent decoding later lines. The kernel puts a
-call of up to 2 KiB on the port whole, under one hold of its lock
+call of up to 2 KB on the port whole, under one hold of its lock
 ([debug.cpp](../kernel/syscall/debug.cpp)), and a processor waiting for the lock keeps
 waiting while the holder is still writing, so lines from processors flushing at once
 do not interleave.
@@ -418,7 +418,7 @@ Limitations:
   (`desktop_window_surface_commit`) sends no stamp, so a window drawn on the GPU through it is
   not measured. A hidden window's frames are answered with zero and measured nothing.
 - **Production builds flush nothing on request.** A program's records reach the console when
-  its 64 KiB buffer fills, and the kernel's only when something calls `traceFlushKernel`, which
+  its 64 KB buffer fills, and the kernel's only when something calls `traceFlushKernel`, which
   in a production build nothing does, so a drive run shows the spans but not their critical
   path.
 
@@ -528,7 +528,7 @@ driver's defaults. Exceptions still use the unwind tables
   targets keep records only in aarch64's non-leaf functions unless a build passes
   `-C force-frame-pointers=yes` ([the Rust targets](../toolchain/README.md#the-rust-targets)).
   JIT code, such as V8's, has no image to name it.
-- **Capacity.** Samples share the kernel's 1 MiB per-processor buffers, which drain only on
+- **Capacity.** Samples share the kernel's 1 MB per-processor buffers, which drain only on
   request. At the size measured below a buffer holds about fourteen thousand samples,
   fourteen seconds of a busy processor, and less with `sched` recorded as well, so a trace
   started at boot of a long workload drops the later records and counts them. Trace the

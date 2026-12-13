@@ -80,8 +80,8 @@ Debug. A helper whose launcher has ended is reported as an application.
   listed as still running. A thread blocked in a call reads as it entered the call.
 - **Each thread's stack**, from its stack pointer, less the x86-64 red zone, to the end of its
   reservation or the first page that cannot be read: for a thread in `thread-stacks`, the guard
-  below the next thread's stack. Up to 256 KiB of the thread that raised the exception, 64 KiB of
-  each other, 8 MiB in all.
+  below the next thread's stack. Up to 256 KB of the thread that raised the exception, 64 KB of
+  each other, 8 MB in all.
 - **Each thread's frames**, by [unwinding](#unwinding) its registers over that memory.
 
 A handle with only `kInspect` reads no page the process's pager has not supplied, rather than ask
@@ -100,7 +100,7 @@ pointer: every function the tree compiles keeps one, the caller's frame pointer 
 return address, on both architectures ([frame records](../library/trace.md#frame-records)), which
 the sampling profiler walks the same way. The first frame is the program counter; each after it is
 a return address. The walk ends at a record that holds zero, or that is not above the one before
-it, or more than 1 MiB above it, or below the stack pointer, and after 256 frames.
+it, or more than 1 MB above it, or below the stack pointer, and after 256 frames.
 
 The unwind tables are not read, so the walk has the profiler's limits: a thread stopped in the
 first instructions of a function, before it stores its record, or the last, after it loads its
@@ -252,7 +252,7 @@ leaves a position-independent program where it was linked; see
 A program whose manifest declares `crashreporter` can ask what the service has kept since it
 started. `CrashReporter.recent` lists each crash in a line: the program, the process and thread,
 when, what happened, and where its reports are. `CrashReporter.crash` gives one of them with its
-threads' frames and the objects loaded. A reply is one message, at most 64 KiB, so it keeps the
+threads' frames and the objects loaded. A reply is one message, at most 64 KB, so it keeps the
 frames the log gives, 64 of the thread that raised the exception and 16 of each other, and drops
 the frames of threads past what fits, the raising thread's last; `shortened` says it did. The text
 report has every frame.

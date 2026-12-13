@@ -77,7 +77,7 @@ and written through `Vfs.keyArea` and `Vfs.setKeyArea` (`vfs:unlock`), whether o
 encrypted. A first password makes the record: a random 256-bit key, the person's key, wrapped
 under the password and under a new recovery key ([slots.cpp](lock/slots.cpp)), the password's slot
 sealed to the machine's TPM where it has one. Changing the password writes a new password slot over
-the same key and keeps the rest. Checking a password runs Argon2id at 256 MiB on LockScreen's one
+the same key and keeps the rest. Checking a password runs Argon2id at 256 MB on LockScreen's one
 thread, so its windows do not draw for the fraction of a second that takes. Without a user volume (`user=none`), there is no record, and so no password:
 `setPassword` fails with `kNotFound` and the lock screen takes Enter.
 

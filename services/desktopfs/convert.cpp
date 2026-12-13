@@ -36,7 +36,7 @@ namespace {
 constexpr uint64_t kConvertPiece = 1024;
 
 // How many pieces go by between the commits the pass makes, which record how far it has got and
-// free the blocks it replaced: 16 MiB. Nothing else commits a volume nothing writes to.
+// free the blocks it replaced: 16 MB. Nothing else commits a volume nothing writes to.
 constexpr unsigned kPiecesPerCommit = 4;
 
 bool same(const desktopfs::Pointer &one, const desktopfs::Pointer &other) {

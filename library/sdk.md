@@ -299,7 +299,7 @@ does not open, or an icon it does not hold, draws the generic application pictur
 ## Bundle settings
 
 A bundle with settings of its own carries their schema beside its program as
-`Settings.schema.json`, at most 64 KiB, and links the `settings` package. The schema declares the
+`Settings.schema.json`, at most 64 KB, and links the `settings` package. The schema declares the
 domain `apps.<program>`, and the program opens it with `domain::openApplication`, which finds the
 schema from where the Loader says the program is, so the bundle reads its own wherever it is
 installed. What a person changes goes to `/User/State/<Program>/Settings.json`, in the program's

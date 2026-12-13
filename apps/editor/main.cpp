@@ -191,7 +191,7 @@ std::string reason(int error) {
   case EISDIR:
     return "it is a folder";
   case EFBIG:
-    return "it is larger than 64 MiB";
+    return "it is larger than 64 MB";
   case ENOSPC:
     return "the volume is full";
   case EROFS:

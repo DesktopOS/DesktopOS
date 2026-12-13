@@ -80,7 +80,7 @@ records the compiler when it configures: `meson setup --wipe build/<arch>` does.
   language modes, `unix`) and, with `-pthread`, `_REENTRANT`;
 - searches a sysroot's `include/c++/v1` (libc++), then its own headers, then the sysroot's
   `include/`, and links against the sysroot's `lib/`;
-- links with ld.lld, 4 KiB pages, an `.eh_frame_hdr`, `-z now`, which puts `.got.plt` inside
+- links with ld.lld, 4 KB pages, an `.eh_frame_hdr`, `-z now`, which puts `.got.plt` inside
   `PT_GNU_RELRO` since the Loader binds everything before a program runs, and no program
   interpreter: a program is a position-independent executable, and gets the startup archive
   `libbase-dynamic.a`, then `libbase-cpp`, `libc++`, `libbase` and compiler-rt's builtins,

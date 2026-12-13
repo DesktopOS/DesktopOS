@@ -27,7 +27,7 @@ sends SET_PARAMS followed by PREPARE, and returns `pages`, whose size the pagese
 reports. Choose a rate from `info`, 1–1024 frames per period, and one of the
 [outputs](#outputs) by its identifier, or none for the device's first. Map the returned
 pageset once with read/write permissions and write-back caching. Each configuration has a
-separate 32 KiB allocation, one run of device addresses, containing eight page-aligned
+separate 32 KB allocation, one run of device addresses, containing eight page-aligned
 PCM ranges.
 Queue rings, transfer headers, and device-written completion status remain in the
 private DMA allocation and are never exposed to the producer.

@@ -142,7 +142,7 @@ private:
   std::vector<Handle> attached_;
 
   // Roughly how many bytes of text, data and lists this call has drawn, which keeps most messages
-  // under the 64 KiB a channel carries.
+  // under the 64 KB a channel carries.
   size_t drawn_ = 0;
 };
 } // namespace desktop::fuzz

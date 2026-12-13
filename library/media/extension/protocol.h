@@ -21,7 +21,7 @@
 // library/media/extensions.md#the-protocol.
 namespace desktop::media::extension {
 
-// The largest a transfer buffer grows to: a picture of 8K's 4:4:4 samples at 16 bits is 200 MiB.
+// The largest a transfer buffer grows to: a picture of 8K's 4:4:4 samples at 16 bits is 200 MB.
 inline constexpr size_t kLargestBuffer = 512u << 20;
 
 // Bytes this side writes for the other to read, in a pageset it made and maps to write. It is made

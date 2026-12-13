@@ -38,7 +38,7 @@ the default.
 ## Later
 
 The `go` command on DesktopOS. It needs a linker on the system, or the internal linking below;
-`go build` spawning the compiler and linker with command lines under the 32 KiB
+`go build` spawning the compiler and linker with command lines under the 32 KB
 `sysconf(_SC_ARG_MAX)`; and `x/sys` support in the toolchain's own vendored copy.
 
 ## Gaps and risks

@@ -66,7 +66,7 @@ suspend.
 DSP's downlink mailbox; its reply, and the firmware's notifications, come through the
 controller's interrupt. A reply that does not come within 500 ms fails the message, and a
 refusal fails what sent it. A module's large configuration goes in chunks of the mailbox's
-4 KiB.
+4 KB.
 
 ### The speakers' path
 

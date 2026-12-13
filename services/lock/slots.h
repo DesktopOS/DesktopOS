@@ -46,7 +46,7 @@ constexpr size_t kSaltSize = 16;
 // held to.
 constexpr size_t kMostSealed = 1024;
 
-// Argon2id's parameters, which a password slot records: memory in KiB, passes and lanes. Each is
+// Argon2id's parameters, which a password slot records: memory in KB, passes and lanes. Each is
 // checked against bounds when read, since whoever holds a disk can write its key area.
 struct Stretch {
   uint32_t memory = 256 * 1024;

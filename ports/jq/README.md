@@ -44,7 +44,7 @@ into the executable; this port does not install a separate libjq or libonig SDK
 library. Copyright notices for jq, decNumber and Oniguruma are installed under
 `/Desktop/Licenses/jq`.
 
-jq requests an 8 MiB initial stack through `PT_GNU_STACK` to support upstream's
+jq requests an 8 MB initial stack through `PT_GNU_STACK` to support upstream's
 deeply nested value operations. See the [Loader contract](../../library/loader.md#image-placement-and-relocation)
 for stack sizing. Calendar conversions and local time use the system C library's
 [time functions](../../services/time.md#local-time-in-the-c-library).

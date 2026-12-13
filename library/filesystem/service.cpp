@@ -59,7 +59,7 @@ class SendStream : public rpc::Stream::Service {
 public:
   explicit SendStream(std::unique_ptr<Sending> sending) : sending_(std::move(sending)) {}
 
-  // What one reply can carry, under the kernel's 64 KiB message limit, as a descriptor's Stream
+  // What one reply can carry, under the kernel's 64 KB message limit, as a descriptor's Stream
   // answers (library/base-cpp/spawn.cpp).
   static constexpr uint32_t kMostPerReply = 32 * 1024;
 

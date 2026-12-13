@@ -116,7 +116,7 @@ around the caret that are not white space, as a path and a line a compiler print
 
 vi's unnamed register and Emacs's kill ring follow the clipboard: what they take is copied to it
 (`Tree::requestCopy`), and vi's `p` and Emacs's `C-y` read it first (`Tree::requestEdit`), so text
-copied in another program is put. The clipboard holds at most 64 MiB
+copied in another program is put. The clipboard holds at most 64 MB
 ([`kMaximumClipboardBytes`](../../user-include/window/clipboard.h)); a larger yank or kill stays in
 the editor, which puts it without reading the clipboard until the next copy reaches it. vi keeps
 whether a register held lines when the clipboard still holds what it copied, and takes text from
@@ -248,7 +248,7 @@ keyboard macros, sentences, s-expressions, and any mode's own keys.
 ## Accessibility
 
 To an [accessibility provider](README.md#accessibility) the editor is a text field whose value is
-its text, up to 64 KiB, which it can focus.
+its text, up to 64 KB, which it can focus.
 
 ## Validation
 

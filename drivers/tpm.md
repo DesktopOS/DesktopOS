@@ -56,7 +56,7 @@ PC, which QEMU's ACPI tables describe as `MSFT0101`, and `tpm-tis-device` on the
 board puts that on its platform bus, a `simple-bus` whose `ranges` move it to `0x0c000000`, which
 the kernel's device tree walk translates ([devicetree.cpp](../kernel/machine/qemuarm64/devicetree.cpp)).
 Its physical presence interface is turned off, since Hypervisor.framework refuses to map that page
-of RAM, being smaller than its own 16 KiB pages.
+of RAM, being smaller than its own 16 KB pages.
 
 A test run's TPM starts empty, so its dictionary-attack counter starts at zero, and the suite's
 `useTpm` ([tpm.cpp](../apps/testsuite/tpm.cpp)) then requires the driver: random numbers, a

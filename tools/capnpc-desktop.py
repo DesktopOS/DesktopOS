@@ -968,7 +968,7 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("")
 
     # One function per method, kept out of dispatch and taking the message by reference: a context
-    # holds a message and a reply builder, several KiB, and inlined into one switch, or passed a
+    # holds a message and a reply builder, several KB, and inlined into one switch, or passed a
     # message of its own, every method's would be on the stack at once.
     for method in interface.methods:
         name = capitalise(method.name)

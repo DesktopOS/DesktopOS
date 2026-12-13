@@ -440,7 +440,7 @@ private:
           co_await base::Awaitable(executor_, timer.handle());
         }
         machine_->settle();
-        base::logDebug("Linux unplugged %llu MiB.",
+        base::logDebug("Linux unplugged %llu MB.",
                        static_cast<unsigned long long>((before - machine_->bytes()) >> 20));
         machine_->refresh();
         timer.setAfter(kReportWait);
@@ -458,7 +458,7 @@ private:
         machine_->resume();
         continue;
       }
-      base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MiB.",
+      base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MB.",
                     static_cast<long long>(quiet / 1000000000),
                     static_cast<unsigned long long>(freed >> 20));
     }
@@ -522,7 +522,7 @@ private:
       }
       auto pages = machine_->ballooned() + (statistics.available - kReserve) / 4096;
       machine_->balloon(static_cast<uint32_t>(std::min<uint64_t>(pages, machine_->bytes() / 4096)));
-      base::logInfo("Memory is critically short: Linux is asked for %llu MiB.",
+      base::logInfo("Memory is critically short: Linux is asked for %llu MB.",
                     static_cast<unsigned long long>((statistics.available - kReserve) >> 20));
     }
   }

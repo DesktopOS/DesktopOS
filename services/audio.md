@@ -17,7 +17,7 @@ returns a shared pageset, `maxFrames`, `queueBuffers`, the chosen
 `outputRate`, and `outputPeriodFrames` (the device period at that rate).
 Map the pageset once with read/write permissions and write-back
 caching. There are eight input buffers, each holding up to 1,024 frames, in a
-32 KiB pool. Use `acquire`'s offset and capacity rather than deriving their layout.
+32 KB pool. Use `acquire`'s offset and capacity rather than deriving their layout.
 The service bounds both connections and configured streams to 32.
 
 `acquire` grants a buffer ID and fresh lease token. Write the submitted frames

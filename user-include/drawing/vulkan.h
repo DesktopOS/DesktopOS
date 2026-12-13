@@ -82,7 +82,7 @@ public:
   // How much Graphite keeps for the context and for each recorder made with recorderOptions(): past
   // it, what nothing uses goes, least recently used first. What is in use may exceed it. A
   // display's recorder has its own; see VulkanDisplay::budget. Chromium's figure for a machine with
-  // less than 4 GB; Skia's default is 256 MiB.
+  // less than 4 GB; Skia's default is 256 MB.
   static constexpr uint64_t kBudget = 96 * 1024 * 1024;
 
   // Null when there is no Vulkan device Skia can use, with `why` saying what was missing.
@@ -208,7 +208,7 @@ private:
 // An image drawn through recorder() that is not on the GPU, such as a cached raster glyph, is
 // uploaded the first time it is drawn and the upload drawn from then on, so it must not change
 // afterwards. Draw changing pixels from a texture, such as a VulkanSharedImage. An upload lasts
-// while anything besides the display holds its image: trim() lets go of the rest, and past 64 MiB
+// while anything besides the display holds its image: trim() lets go of the rest, and past 64 MB
 // of uploads the least recently drawn go at once.
 //
 // Graphite keeps what it drew with for reuse, up to the display's budget(), until trim() or
@@ -234,7 +234,7 @@ public:
   SkISize size() const { return size_; }
 
   // How much Graphite keeps for the recorder of a display `size` big: past it, what nothing uses
-  // goes, least recently used first. Four of its images' worth, and at least 32 MiB: what a frame
+  // goes, least recently used first. Four of its images' worth, and at least 32 MB: what a frame
   // draws into besides its image, such as a translucent window's layer or a workspace snapshot, is
   // mostly the output's size, so what it needs follows the output's area.
   static uint64_t budget(SkISize size);

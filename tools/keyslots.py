@@ -30,7 +30,7 @@ PASSWORD_INFO = b"desktop password slot"
 RECOVERY_INFO = b"desktop recovery slot"
 VOLUME_INFO = b"desktop volume key"
 
-# Argon2id's parameters, memory in KiB, and the bounds a reader holds a slot's to.
+# Argon2id's parameters, memory in KB, and the bounds a reader holds a slot's to.
 MEMORY = 256 * 1024
 PASSES = 3
 LANES = 4

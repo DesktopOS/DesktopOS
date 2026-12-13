@@ -18,7 +18,7 @@ sockets in the same descriptor table ([files.md](files.md#libc-descriptors-and-c
 `SOCK_CLOEXEC` changes nothing, since no program image replaces another. Another family
 fails with `EOPNOTSUPP`.
 
-**Streams.** A write is sent as messages of up to the kernel's 64 KiB limit, taken
+**Streams.** A write is sent as messages of up to the kernel's 64 KB limit, taken
 directly from the caller's buffer where one iovec holds a whole message. A read takes
 bytes with `channelReceive`'s partial mode (see
 [channel.h](../common-include/base/system/channel.h)), which takes as many bytes as
@@ -31,11 +31,11 @@ messages while they are already queued and stops at the first wait, except under
 
 **Records.** `SOCK_SEQPACKET` and `SOCK_DGRAM` send one message per record and read one
 whole, truncating it to the buffer and setting `MSG_TRUNC` as Linux does. A record can
-hold up to 64 KiB less what descriptors sent with it take; a larger one fails with
+hold up to 64 KB less what descriptors sent with it take; a larger one fails with
 `EMSGSIZE`. An empty record is a message like any other.
 
 **Waiting.** A blocked send waits for the channel end's `kSignalWritable`, which the
-kernel sets while a message of the largest size fits in the peer's queue of up to 1 MiB
+kernel sets while a message of the largest size fits in the peer's queue of up to 1 MB
 or 256 messages. A blocked receive waits for `kSignalReady`. Either waits on a port of
 its own and holds no lock while it does, and `kSignalPeerClosed` ends both.
 `SO_RCVTIMEO` and `SO_SNDTIMEO` bound the waits and then fail with `EAGAIN`.
@@ -71,7 +71,7 @@ no channel yet (unconnected) has no source and is always ready.
 
 **What a socket reports.** `fstat` reports `S_IFSOCK`; seeking is `ESPIPE`.
 `getsockopt` answers `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL`, `SO_ERROR` (always zero),
-`SO_ACCEPTCONN`, `SO_RCVBUF` and `SO_SNDBUF` (the 1 MiB queue), the two timeouts,
+`SO_ACCEPTCONN`, `SO_RCVBUF` and `SO_SNDBUF` (the 1 MB queue), the two timeouts,
 `SO_PEERCRED` and, for a connection to an [application socket](#application-sockets),
 `SO_PEERSEC`. There is one user, so a peer's credentials are this process's user and
 group; the process is this one for a `socketpair()` and zero, unknown, otherwise.

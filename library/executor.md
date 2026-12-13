@@ -133,7 +133,7 @@ waiting again.
 
 Calls and replies are kept without limit, since each already has a caller waiting
 on it. A one-way message is kept only up to the channel's own limits (256 messages
-or 1 MiB), past which `notify` returns `kNotReady`, so a sender that never waits
+or 1 MB), past which `notify` returns `kNotReady`, so a sender that never waits
 cannot grow its memory without bound.
 
 A server reads no more calls while it has replies kept. A caller that does not
@@ -298,12 +298,12 @@ the run, so it includes about one extra round trip spread over 200. With `rpc`
 tracing on, each call's span adds two clock reads to the client's count.
 
 Measured 2026-11-21 under HVF with QEMU 11.1.3 on an Apple M4 Mac mini, 4 processors
-and 2 GiB, a test build, three runs of `tools/run.py test aarch64 --headless --tests
+and 2 GB, a test build, three runs of `tools/run.py test aarch64 --headless --tests
 "RPC benchmark"` with nothing else running. Times are the range of the three medians in
 microseconds; calls are per round trip, client and service. TCG timings of this path vary
 widely between boots, so under TCG compare the call counts, which repeat exactly.
 
-| Client | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
+| Client | 64-byte echo | 16 KB echo | Calls, 64 bytes | Calls, 16 KB |
 |---|---|---|---|---|
 | Edge-triggered reader, outbox | 8.2-9.1 | 18.4-19.2 | 1.99, 1.99 | 2.00-2.02, 1.99 |
 | Blocking client (`channelCall`) | 8.8-9.4 | 18.2-18.9 | 0.99-1.00, 1.99-2.00 | 0.99, 1.99-2.00 |
@@ -318,10 +318,10 @@ Allocation in this path makes no system calls in steady state, as the counts sho
 On aarch64, allocating a call record, a flat copy of the message and a buffer to frame
 it in for each call cost five calls per round trip, likely mimalloc's clock reads and
 page releases, so the path avoids them. A call is built in an `rpc::Builder`, whose
-1 KiB first segment is part of the object; `send()` copies the header, segment table
+1 KB first segment is part of the object; `send()` copies the header, segment table
 and segments once into a buffer its thread reuses; and the client reuses its call records. A receive takes a buffer a
 message destroyed earlier on the same thread left behind, so a message no larger
-than one read before, up to 32 KiB, is read in one call. What each call still
+than one read before, up to 32 KB, is read in one call. What each call still
 allocates is the request's builder and the reply's reader, and on the service the
 handler's coroutine frame and the reply's builder. See
 [message.h](../user-include/base/rpc/message.h).

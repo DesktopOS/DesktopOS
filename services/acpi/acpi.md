@@ -280,7 +280,7 @@ the service copies them while binding and answers `variable` from that copy.
 
 What a driver reads is therefore the variable as the machine started, and only of
 those vendors: a variable of any other vendor, or one on a machine that did not
-start through the loader, returns `kNotFound`. A value larger than 4 KiB, or a
+start through the loader, returns `kNotFound`. A value larger than 4 KB, or a
 name that is not printable ASCII, is skipped. A variable written at runtime by
 another system cannot appear until the next boot.
 

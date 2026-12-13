@@ -308,7 +308,7 @@ public:
   base::Async<Held> claim();
 
   // A buffer for background reading, as a prefetch does, from a pool of its own of the largest
-  // buffers a driver lends, 1 MiB: size() says how much it holds. Its transfers, and discard()'s,
+  // buffers a driver lends, 1 MB: size() says how much it holds. Its transfers, and discard()'s,
   // go through a second connection to the device, a window the reader opens within its own, which
   // a driver with several queues serves on another, so they do not wait behind the transfers faults
   // wait for. If the reader's connection opens no windows, a buffer like claim()'s, through it.
