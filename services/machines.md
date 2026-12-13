@@ -47,9 +47,12 @@ lines say why.
 
 Docker's engine runs in Linux, from the system image: `dockerd`, `containerd` and `runc` of Docker's
 static release, as root. Programs on the host reach its API at `/dev/docker`, a
-[service socket](local-sockets.md#service-sockets) the Machines service serves as
-`machines.docker`. Full-access programs have it, and a bundle that declares it is
-[asked about it](../library/loader.md#what-a-bundle-may-use) once.
+[service socket](local-sockets.md#service-sockets) the Machines service serves as `machines.docker`.
+Full-access programs have it, among them what Terminal runs, and an installed application that
+declares it has it once a person approves it on its
+[review sheet](../library/loader.md#what-a-bundle-may-use). The `docker` command is the
+[docker port](https://github.com/desktopos/DesktopOS-Ports/blob/master/docker/README.md), which
+talks to `/dev/docker` unless told otherwise.
 
 Each connection is relayed to the engine's socket on a session of its own
 ([docker.cpp](machines/docker.cpp)). Its first request starts the guest if none runs, asking first
@@ -639,7 +642,6 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **A full user volume** fails Linux's writes to its disk, after which ext4 makes the disk read-only
   until the guest next starts.
 - **The disk does not grow**: its file system is the terabyte it was made with.
-- **No `docker` command**: programs speak Docker's API at `/dev/docker` themselves.
 - **Docker makes no firewall rules**, so what it would enforce with them, such as keeping its
   networks apart, is not enforced.
 - **Only images of the computer's architecture** run: Linux has no emulator for others.
