@@ -230,6 +230,14 @@ listening as the monitor starts.
 The guest is stopped, not saved, as the computer stops or restarts. A guest already saved stays
 saved, and the next start after a restart resumes it.
 
+On an M4 Mac mini under HVF, a production aarch64 build with four processors and a 1 GiB guest
+(2026-12-13), with `tools/drive.py run aarch64 --size 1280x800`, `saveAfter` at 15 seconds and
+zsh's `time`, `linux --environment system true` took 1.99 s to boot Linux and save it as it first
+started, and 0.19 s with the guest running. Resuming the idle guest's 66 MiB file took 0.25 s, and
+resuming the 57 MiB `Image.state` 0.44 s, its disk left as a guest stopped mid-use leaves it. The
+monitor's part of each resume was under 45 ms. The first save came 75 s after the command that
+booted Linux, and the next 19 s after the command that resumed it.
+
 ### Host sleep
 
 As the computer is about to sleep, [Power](power.md#suspending) asks the service
@@ -713,7 +721,8 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   connection to the internet is, and so is one with a program holding a file or directory in a
   shared folder.
 - **A guest is stopped as the computer stops**, losing what it had in memory and the programs a
-  command left running, unless it was saved first.
+  command left running, unless it was saved first. Linux is not told: what it has not yet written
+  to its disk is lost, and the next start replays the disk's journal.
 - **An environment is a chroot**, not a container: its processes share Linux's with every other
   environment's, and nothing starts its services.
 - **Only an image's environment variables** are used of its configuration: not its user, working
