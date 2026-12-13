@@ -84,9 +84,10 @@ interface MachineHost {
           local      :Bool,
           internet   :Bool);
 
-  # The next command's session, answered when someone runs one. Its far end is a caller of
-  # Machines.run.
-  next @1 () -> (session :UInt32 $Rpc.handle(channel));
+  # The next session, answered when someone runs a command or the service reads Linux's files.
+  # Its far end is a caller of Machines.run, or with `files` the service's volume of Linux's files
+  # (services/machines.md#linux-files-on-the-host), for the agent's files port.
+  next @1 () -> (session :UInt32 $Rpc.handle(channel), files :Bool);
 
   # Asks to end the guest, which has had no session for a while, having taken `received` sessions
   # from `next`. `granted` is false when more were given; once it is true, no more are.

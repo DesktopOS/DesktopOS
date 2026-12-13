@@ -4,7 +4,8 @@
 the `linux` command. It serves `Machines` ([machines.capnp](machines/machines.capnp)) as `machines`,
 which the full-access programs a person runs declare ([manifest.h](loader/manifest.h)). It starts
 one guest and gives it every command, and a [monitor](#the-monitor) program runs that guest on the
-kernel's [guests](../kernel/guests.md).
+kernel's [guests](../kernel/guests.md). It also serves the Linux user's home directory as the
+volume `/Volumes/Linux` ([Linux files on the host](#linux-files-on-the-host)).
 
 The guest is of the computer's own architecture: on x86_64 with AMD's SVM, and on aarch64 at EL2.
 Where the kernel runs no guests, `Machines.run` is `kNoCall`.
@@ -58,7 +59,8 @@ guest's size:
 
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
 whose other end the monitor takes with `MachineHost.next` and connects to Linux, and on which the
-caller speaks the [agent's protocol](machines/agent.md).
+caller speaks the [agent's protocol](machines/agent.md). The service takes a files session for the
+[volume of Linux's files](#linux-files-on-the-host) the same way.
 
 An idle guest is [paused, and later stopped](#idle-guests). Before it stops, the monitor asks
 (`MachineHost.stop`), naming how many sessions it has taken, and the service agrees only if it has
@@ -105,20 +107,22 @@ ends, and logs a restart as an error.
 ### Idle guests
 
 Every 10 s, the monitor looks at how much processor time it has used, which includes the guest's.
-A guest that has run no command and had no connection to [its servers](#servers-in-linux) for 30 s,
-and has used less than 2% of a processor since the last look, is paused
+A guest that has run no command, had no connection to [its servers](#servers-in-linux) and been
+sent nothing on a [files session](#linux-files-on-the-host) for 30 s, and has used less than 2% of
+a processor since the last look, is paused
 ([main.cpp](machines/monitor/main.cpp)):
 
 1. The agent reclaims what Linux can free, and the monitor waits up to 10 s for its answer.
 2. It waits 3 s more, for Linux to report the free blocks that left ([below](#memory)).
 3. If no command has come meanwhile, it stops each processor's thread from entering the guest.
 
-The next command, or connection to a server in Linux, resumes it. A paused guest's time stands still: each processor's count goes on from
+The next command, connection to a server in Linux or request for Linux's files resumes it. A paused guest's time stands still: each processor's count goes on from
 where it stopped, so Linux's timers and monotonic clock leave the pause out, and the monitor sends
 the agent the time of day, which sets Linux's clock. A command that starts at once may see the old
 time for a moment.
 
-After five minutes with no command or connection, under the same 2% rule, the guest stops: a guest
+After five minutes with no command, connection or request for files, under the same 2% rule, the
+guest stops: a guest
 that is still working, such as one running a program a command left behind, is neither paused nor
 stopped.
 
@@ -372,6 +376,38 @@ so what either side stores the other reads at once.
 - **Changes.** Linux's stores make no request, so a change the host reports to a file mapped to
   write that keeps its length is taken for Linux's and not made again.
 
+### Linux files on the host
+
+The Linux user's home directory, `/home/<name>` on [the disk](#the-disk), is the host's volume
+`Linux`, at `/Volumes/Linux`, where Files and every other program read and change it. The service
+mounts it with `Vfs.attach` ([attached sources](files.md#attached-sources)) once Linux has a disk:
+as the system starts, which starts the service, or else as a guest first starts. It serves the
+volume through library/filesystem as a [format without a device](files.md#formats-without-a-device)
+([volume.cpp](machines/volume.cpp)), and asks the agent for each listing, read, write and change on
+a files session, a channel the monitor connects to the agent's files port as it does a command's
+([agent.md](machines/agent.md#files)).
+
+- **The guest starts for it.** Using the volume while no guest runs starts one, as a command does,
+  and waits for it. A files session counts as no command: what is sent on it resumes a paused guest
+  and keeps it from [pausing or stopping](#idle-guests) for the usual while after, but a session
+  left open does not. Mounting the volume, its space and watching its directories start none.
+  Without a guest, its root lists empty until it is next used a second or more later, and its space
+  is the room on the volume Linux's disk is on, as far as the disk's length.
+- **As the user.** The agent does the host's requests on threads with the user's file-system user
+  and group IDs, so the host may do in the home directory what the user may, and what it makes is
+  the user's.
+- **Paths** are found in the home directory through no link and not out of it (`openat2` with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`). The host follows links itself, in its own namespace.
+  FIFOs, sockets and devices are not shown.
+- **Caching** is a share's ([formats without a device](files.md#formats-without-a-device)): a
+  directory's listing serves for a second, and a file its new listing gives another length or time
+  is read afresh. What the host writes reaches Linux as it is written back, within 5 seconds, or at
+  once when it is synced. A directory the host watches is watched in Linux with inotify, so its
+  watchers hear of Linux's changes as Linux makes them, and a watch waits through a guest's stop for
+  the next to start.
+- **A file removed or replaced** while the host has it open stays readable and writable through the
+  handle the agent keeps, until the host closes it or the guest stops.
+
 ### The network
 
 Linux has no network interface. The monitor makes its connections on the host, with what the person
@@ -466,7 +502,10 @@ it found missing once the host adds it, and is told of its own change once, that
 file the host made leaves Linux's cache as it was, that Linux's copy of it is the same, that the
 host reads what Linux writes into it at once, and Linux what the host adds to it, that a command
 starts in a shared folder run in through `/Home`, in its home in a git work tree declined from below
-its root, and in a folder approved while the guest runs, that memory a command filled comes back
+its root, and in a folder approved while the guest runs, that the home directory is at
+`/Volumes/Linux`, where the host reads a file, a link and a 300 KB file Linux made, Linux reads as
+the user's a file and a 200 KiB one the host writes, and sees the host's rename and removals, and a
+directory the host watches tells it of a file Linux adds, that memory a command filled comes back
 once it ends, that a busy command on a busy host has stolen time, that `linux` with no input ends on
 SIGTERM and Linux hangs up on its command, that a server in Linux is reached at its port on the
 host's loopback, both ways and with each end ending its sending in turn, and by a program in another
@@ -529,6 +568,13 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   processors, rather than failing.
 - **A store past the end of a mapped file the host has just shortened is lost**, rather than
   faulting.
+- **Linux files on the host are cached as a share's are**: outside a watched directory, a program
+  on the host sees Linux's change within a second, and a file it keeps open and reads without
+  looking it up again is not checked.
+- **What the host writes in Linux's files reaches Linux within 5 seconds**, or when synced.
+- **A link in Linux's files leads where its target does on the host**: an absolute target, or one out
+  of the home directory, names the host's file, not Linux's.
+- **Only the home directory** is on the host, not the rest of Linux's files or environments'.
 - **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
 - **An environment is a chroot**, not a container: its processes share Linux's with every other
   environment's, and nothing starts its services.

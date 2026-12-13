@@ -1,6 +1,7 @@
 {
   "program": "Machines",
-  "services": ["machines"],
-  "uses": ["policy:machines", "network:local", "network:internet", "network:guests"],
-  "system": ["machines"]
+  "services": ["machines", "filesystem.linux"],
+  "uses": ["policy:machines", "network:local", "network:internet", "network:guests", "vfs:attach"],
+  "system": ["machines"],
+  "start": "boot"
 }

@@ -19,19 +19,21 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::machines::agent {
 
-inline constexpr uint32_t kVersion = 8;
+inline constexpr uint32_t kVersion = 9;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
 inline constexpr uint64_t kHostCid = 2;
 
 // The host port the agent connects to when it is ready, the guest port it takes commands on, the
-// host port it connects to for each connection Linux makes elsewhere, and the guest port the
-// monitor connects to for each connection to a server in Linux.
+// host port it connects to for each connection Linux makes elsewhere, the guest port the monitor
+// connects to for each connection to a server in Linux, and the guest port the agent serves the
+// user's files to the host on.
 inline constexpr uint32_t kControlPort = 1024;
 inline constexpr uint32_t kCommandPort = 1024;
 inline constexpr uint32_t kRelayPort = 1025;
 inline constexpr uint32_t kForwardPort = 1025;
+inline constexpr uint32_t kFilesPort = 1026;
 
 // The most bytes a message carries after its header, so that a whole message fits in one channel
 // message.
@@ -63,6 +65,21 @@ enum class Type : uint32_t {
   kForward = 23,
   kChanges = 24,
   kReplayed = 25,
+  kList = 26,
+  kOpen = 27,
+  kRead = 28,
+  kWrite = 29,
+  kClose = 30,
+  kSync = 31,
+  kMake = 32,
+  kRemove = 33,
+  kRename = 34,
+  kChange = 35,
+  kSpace = 36,
+  kReadLink = 37,
+  kWatch = 38,
+  kUnwatch = 39,
+  kAnswer = 40,
 };
 
 // Network's flags: what the guest may reach through the monitor.
@@ -91,6 +108,19 @@ inline constexpr uint32_t kExitSignal = 1;
 inline constexpr uint32_t kChangeAdded = 1;
 inline constexpr uint32_t kChangeRemoved = 2;
 inline constexpr uint32_t kChangeChanged = 3;
+
+// The files requests' flags: Open's, Remove's, Rename's, Change's, and Answer's.
+inline constexpr uint32_t kOpenWrite = 1u << 0;
+inline constexpr uint32_t kRemoveDirectory = 1u << 0;
+inline constexpr uint32_t kRemoveKeep = 1u << 1;
+inline constexpr uint32_t kRenameReplace = 1u << 0;
+inline constexpr uint32_t kChangeLength = 1u << 0;
+inline constexpr uint32_t kChangeTime = 1u << 1;
+inline constexpr uint32_t kChangeMode = 1u << 2;
+inline constexpr uint32_t kAnswerMore = 1u << 0;
+
+// The most bytes one Read is answered with, after Answer's own fields.
+inline constexpr uint32_t kMostRead = static_cast<uint32_t>(kMostPayload) - 12;
 
 // Output's streams.
 inline constexpr uint32_t kStandardOut = 1;

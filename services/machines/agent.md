@@ -32,6 +32,9 @@ The guest's address is 3 and the host's 2.
 - **Servers.** For each connection the host takes at a port Listening named, the monitor connects to
   the guest's port 1025 and sends Forward. The agent connects to the server and carries the bytes as
   a relayed TCP connection does, or closes the connection if it cannot.
+- **Files.** For each files session the Machines service takes, the monitor connects to the guest's
+  port 1026 and from then on moves bytes as it does a command's. The service sends the requests of
+  [files](#files), and the agent answers each with Answer.
 
 ## Messages
 
@@ -42,7 +45,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 8, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 9, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | monitor | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -67,6 +70,21 @@ a list of texts is a 32-bit count and the texts.
 | 23 | Forward | monitor | `u32` family (4 or 6), `u32` port |
 | 24 | Changes | monitor | `u32` batch, `u32` count, then for each `u32` kind (1 added, 2 removed, 3 changed), `u32` type, `u64` length, `i64` modification time in seconds since 1970, text path |
 | 25 | Replayed | agent | `u32` batch |
+| 26 | List | service | `u32` ID, text path |
+| 27 | Open | service | `u32` ID, `u32` flags (1 to write), text path |
+| 28 | Read | service | `u32` ID, `u32` handle, `u64` offset, `u32` length |
+| 29 | Write | service | `u32` ID, `u32` handle, `u64` offset, the bytes |
+| 30 | Close | service | `u32` ID, `u32` handle |
+| 31 | Sync | service | `u32` ID, `u32` handle |
+| 32 | Make | service | `u32` ID, `u32` type, `u32` mode, text path, text a link's target |
+| 33 | Remove | service | `u32` ID, `u32` flags (1 a directory, 2 keep a handle), text path |
+| 34 | Rename | service | `u32` ID, `u32` flags (1 replace), text from, text to |
+| 35 | Change | service | `u32` ID, `u32` what (1 length, 2 time, 4 mode), `u64` length, `i64` modification time in seconds since 1970, `u32` mode, `u32` handle, text path |
+| 36 | Space | service | `u32` ID |
+| 37 | ReadLink | service | `u32` ID, text path |
+| 38 | Watch | service | `u32` ID, text path |
+| 39 | Unwatch | service | `u32` ID, text path |
+| 40 | Answer | agent | `u32` ID, `u32` the `errno` value it failed with or 0, `u32` flags (1 more answers follow), the answer |
 
 - **User.** The agent makes the user from the first it is sent: user and group ID 1000, a home
   directory `/home/<name>` and the shell `/bin/sh`, added to copies of `/etc/passwd` and
@@ -143,3 +161,45 @@ host: a lookup finds what Linux was told is there, for a removal, and nothing, f
 change the thread cannot make, as where Linux already has the name, is passed over. Replayed follows
 once every change in the batch has been made or passed over, and the monitor sends the next batch
 only then.
+
+## Files
+
+The files port serves the user's home directory to the Machines service
+([Linux files on the host](../machines.md#linux-files-on-the-host)), and waits for the user to be
+made first. Each request starts with an ID, which its Answer names; requests are worked on a few at
+a time, and answered as each ends. A path is relative to the home directory, which is the empty
+path, and is found through no link and not out of it. A handle names a file Open or Make opened,
+or Remove or Rename kept, until Close or the connection's end. The agent works as the user: on
+threads with the user's file-system user and group IDs and the user's group.
+
+An entry, in an answer, is `u64` inode, `u32` mode, as `st_mode`, `u64` length and `i64`
+modification time in seconds since 1970. An inode on another file system than the home directory's
+is its own mixed with its device's number, and has the top bit set.
+
+- **List** is answered with `u32` count and that many entries, each followed by its text name,
+  in as many answers as they take, all but the last with flag 1. It has every name but `.`, `..`,
+  FIFOs, sockets and devices.
+- **Open** opens a regular file to read, and with flag 1 to write as well, and is answered with
+  `u32` handle and the file's entry.
+- **Read** is answered with the bytes, at most 65516 of them: fewer at the file's end.
+- **Write** writes all the bytes, and is answered with nothing.
+- **Make** makes a regular file, a directory or a link, as `type`'s `S_IFMT` bits say, with mode
+  `mode`, whatever the umask, and is answered with its entry and a `u32` handle, to write a
+  regular file with, or 0.
+- **Remove** removes a name: with flag 1 a directory's, which must be empty. With flag 2 the file is
+  opened first, to write if the user may and otherwise to read, and the answer is its `u32` handle.
+- **Rename** fails where `to` exists, unless flag 1 replaces it. A regular file replaced is opened
+  first as Remove's flag 2 opens one, and the answer is its `u32` handle, or 0 for none.
+- **Change** makes its changes through the handle, unless it is 0, or else at the path, which is not
+  the home directory's own, and is answered with the entry. The time is set to the second, and
+  the time of a link is the link's own.
+- **Space** is answered with `u64` block size, `u64` blocks and `u64` blocks free to the user, of
+  the home directory's file system.
+- **ReadLink** is answered with the link's target as text.
+- **Watch** is answered when a name in the directory is added, removed, renamed, written or has its
+  attributes changed, or at once when one was since the last Watch of the directory was answered:
+  the directory stays watched with inotify from the first Watch until Unwatch. **Unwatch** ends the
+  watch, answers a Watch waiting on it with `ECANCELED`, and is answered with nothing.
+
+A request that cannot be read is answered with `EINVAL`, and one of a type the agent does not know
+with `ENOSYS`.

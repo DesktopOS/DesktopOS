@@ -41,7 +41,7 @@ lists that hold files, as `smb shares` prints, and `Shares.connected` what is co
 Opening `smb` is declared use ([loader.md](../library/loader.md#declared-use)): Files and the `smb`
 command declare it, a program run with full access may open it as any service, and no bundle may declare
 it, so a confined program cannot mount a share with the person's login. Logging on takes
-`keys:ntlm`, which SmbFs declares, and mounting takes `vfs:attach`, which only it declares.
+`keys:ntlm`, which SmbFs declares, and mounting takes `vfs:attach`, which no bundle may declare.
 
 ## Logging on
 

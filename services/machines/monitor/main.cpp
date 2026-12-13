@@ -170,11 +170,12 @@ public:
         Machine::stop(0);
       }
       ++received_;
+      auto files = given.results().getFiles();
       if (machine_->paused()) {
         machine_->resume();
-        base::logDebug("Linux resumed for a command.");
+        base::logDebug("Linux resumed for %s.", files ? "its files" : "a command");
       }
-      machine_->sockets().add(given.handles.session.release());
+      machine_->sockets().add(given.handles.session.release(), files);
     }
   }
 
@@ -266,6 +267,7 @@ private:
 
       // Smallest first: what Linux can free goes back to the host before its processors stop.
       auto received = received_;
+      auto activity = sockets.activity();
       auto reclaims = reclaims_;
       uint64_t freed = 0;
       if (machine_->reclaim(0)) {
@@ -281,13 +283,13 @@ private:
       timer.setAfter(kReportWait);
       co_await base::Awaitable(executor_, timer.handle());
       used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
-      if ((received_ != received) || sockets.sessions()) {
+      if ((received_ != received) || sockets.sessions() || (sockets.activity() != activity)) {
         continue;
       }
       machine_->pause();
-      // A connection to a server in Linux counted as the guest paused, which resumed it already
-      // or found it running.
-      if (sockets.sessions()) {
+      // A connection to a server in Linux counted, or a files session used, as the guest paused,
+      // which resumed it already or found it running.
+      if (sockets.sessions() || (sockets.activity() != activity)) {
         machine_->resume();
         continue;
       }

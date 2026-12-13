@@ -3854,8 +3854,8 @@ private:
   std::function<void(uint64_t, std::vector<filesystem::FileGrant>)> extended_;
 };
 
-// What a caller given vfs:attach reaches: the whole namespace, and attach and detach. SmbFs is one;
-// see services/files.md#attached-sources.
+// What a caller given vfs:attach reaches: the whole namespace, and attach and detach. SmbFs and the
+// Machines service are; see services/files.md#attached-sources.
 class AttachingNamespace : public rpc::Vfs::Service {
 public:
   explicit AttachingNamespace(Namespace &tree) : tree_(tree) {}

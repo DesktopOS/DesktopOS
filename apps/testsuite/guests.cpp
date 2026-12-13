@@ -12,11 +12,13 @@
 #include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pathwatch.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/process.h>
 #include <base/timer.h>
 #include <chrono>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <filesystem>
@@ -779,6 +781,171 @@ int testLinuxMapped() {
   return failures;
 }
 
+std::string digestOf(const std::string &bytes);
+
+// Counts what vfs::PathWatch reports of a directory's names, on an executor of its own thread.
+class DirectoryFollower {
+public:
+  explicit DirectoryFollower(const std::string &path) : runner_([this] { executor_.run(); }) {
+    executor_.post([this, path] {
+      watch_ = std::make_unique<vfs::PathWatch>(
+          executor_, path, [this] { ++calls; }, 0, vfs::PathWatch::Scope::kContents);
+    });
+  }
+
+  ~DirectoryFollower() {
+    executor_.post([this] {
+      watch_.reset();
+      executor_.stop();
+    });
+    runner_.join();
+  }
+
+  // Waits up to `seconds` for the count to pass `seen`. Whether it did.
+  bool passes(unsigned seen, int seconds) const {
+    for (int waited = 0; (calls <= seen) && (waited < seconds * 100); ++waited) {
+      usleep(10'000);
+    }
+    return calls > seen;
+  }
+
+  std::atomic<unsigned> calls{0};
+
+private:
+  base::Executor executor_;
+  std::unique_ptr<vfs::PathWatch> watch_;
+  std::thread runner_;
+};
+
+// Writes a file and syncs it, which hands it to Linux at once rather than as it is written back.
+bool writeSynced(const std::string &path, const std::string &bytes) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
+  if (descriptor < 0) {
+    return false;
+  }
+  auto written = write(descriptor, bytes.data(), bytes.size());
+  auto synced = fsync(descriptor) == 0;
+  return (close(descriptor) == 0) && synced && (written == static_cast<ssize_t>(bytes.size()));
+}
+
+// The names in a directory, sorted, a line each.
+std::string namesIn(const std::string &path) {
+  std::vector<std::string> names;
+  if (auto *directory = opendir(path.c_str())) {
+    while (auto *entry = readdir(directory)) {
+      std::string name = entry->d_name;
+      if ((name != ".") && (name != "..")) {
+        names.push_back(name);
+      }
+    }
+    closedir(directory);
+  }
+  std::sort(names.begin(), names.end());
+  std::string listed;
+  for (const auto &name : names) {
+    listed += name + "\n";
+  }
+  return listed;
+}
+
+// Linux's home directory is a volume of the host's once a guest has run: the host reads what Linux
+// made there, a link and a file of many reads included, and Linux reads what the host makes,
+// renames and removes there, as its user. A directory the host watches tells it of a file Linux
+// adds.
+int testLinuxHome() {
+  // The namespace names it for its label, which no other volume of the run has.
+  const std::string volume = "/Volumes/Linux";
+  for (int tries = 0; (tries < 100) && access(volume.c_str(), F_OK); ++tries) {
+    usleep(100'000);
+  }
+  if (access(volume.c_str(), F_OK)) {
+    base::logError("Linux: its files are not at %s.", volume.c_str());
+    return 1;
+  }
+  const auto folder = volume + "/hosted";
+  int failures = 0;
+  std::string digest;
+  auto status = runLinux({"sh", "-c",
+                          "rm -rf ~/hosted && mkdir -p ~/hosted/sub && printf 'made in Linux\\n' > "
+                          "~/hosted/a.txt && ln -s a.txt ~/hosted/link && head -c 300000 "
+                          "/dev/urandom > ~/hosted/large && sha256sum ~/hosted/large"},
+                         digest, 30);
+  digest = "sha256:" + digest.substr(0, digest.find(' '));
+  if (status != 0) {
+    base::logError("Linux: files for the host to read could not be made (%d).", status);
+    return 1;
+  }
+  if (readFile(folder + "/a.txt") != "made in Linux\n") {
+    base::logError("Linux: the host read \"%s\" from a file Linux made.",
+                   readFile(folder + "/a.txt").c_str());
+    ++failures;
+  }
+  char target[64] = {};
+  auto length = readlink((folder + "/link").c_str(), target, sizeof(target) - 1);
+  if ((length != 5) || strcmp(target, "a.txt")) {
+    base::logError("Linux: the host read a link Linux made as \"%s\" (%zd).", target, length);
+    ++failures;
+  }
+  if (digestOf(readFile(folder + "/large")) != digest) {
+    base::logError("Linux: the host read a different large file than Linux made.");
+    ++failures;
+  }
+  struct stat found = {};
+  if ((stat((folder + "/sub").c_str(), &found) != 0) || !S_ISDIR(found.st_mode) ||
+      (namesIn(folder) != "a.txt\nlarge\nlink\nsub\n")) {
+    base::logError("Linux: the host listed \"%s\" where Linux made a.txt, large, link and sub.",
+                   namesIn(folder).c_str());
+    ++failures;
+  }
+
+  // What the host makes is the user's in Linux.
+  std::string large(200 * 1024 + 17, '\0');
+  for (size_t index = 0; index < large.size(); ++index) {
+    large[index] = static_cast<char>(index % 253);
+  }
+  if (!writeSynced(folder + "/b.txt", "made on the host\n") ||
+      !writeSynced(folder + "/written", large)) {
+    base::logError("Linux: the host could not write in Linux's home directory.");
+    ++failures;
+  }
+  failures += expectLinux({"sh", "-c", "cat ~/hosted/b.txt"}, 0, "made on the host\n", 30);
+  std::string written;
+  status = runLinux({"sh", "-c", "stat -c %u ~/hosted/b.txt && sha256sum ~/hosted/written"},
+                    written, 30);
+  auto newline = written.find('\n');
+  if ((status != 0) || (newline == std::string::npos) || (written.substr(0, newline) != "1000") ||
+      ("sha256:" + written.substr(newline + 1, written.find(' ', newline) - newline - 1) !=
+       digestOf(large))) {
+    base::logError("Linux: what the host wrote reads in Linux as \"%s\" (%d).", written.c_str(),
+                   status);
+    ++failures;
+  }
+
+  if ((rename((folder + "/b.txt").c_str(), (folder + "/c.txt").c_str()) != 0) ||
+      (unlink((folder + "/written").c_str()) != 0) || (rmdir((folder + "/sub").c_str()) != 0)) {
+    base::logError("Linux: the host could not rename and remove in Linux's home directory: %s.",
+                   strerror(errno));
+    ++failures;
+  }
+  failures += expectLinux({"sh", "-c", "ls ~/hosted"}, 0, "a.txt\nc.txt\nlarge\nlink\n", 30);
+
+  {
+    DirectoryFollower follower(folder);
+    if (!follower.passes(0, 10)) {
+      base::logError("Linux: the host could not watch a directory in Linux's home directory.");
+      ++failures;
+    }
+    auto seen = follower.calls.load();
+    failures += expectLinux({"sh", "-c", "touch ~/hosted/d.txt"}, 0, "", 30);
+    if (!follower.passes(seen, 10)) {
+      base::logError("Linux: the host was not told of a file Linux added where it watches.");
+      ++failures;
+    }
+  }
+  failures += expectLinux({"sh", "-c", "rm -r ~/hosted"}, 0, "", 30);
+  return failures;
+}
+
 // Linux reaches the local network through the host, and not the internet, which it was refused:
 // the run's HTTP server and DNS server, at QEMU's host, over TCP and UDP. Names it looks up are the
 // host's, which may not ask DNS servers without the internet, but knows localhost. Only with a
@@ -1247,6 +1414,7 @@ int testLinux() {
   failures += testLinuxFolders(folders);
   failures += testLinuxChanges();
   failures += testLinuxMapped();
+  failures += testLinuxHome();
   failures += testLinuxNetwork();
   failures += testLinuxServers();
   failures += testLinuxEnvironments();

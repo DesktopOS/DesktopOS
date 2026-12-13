@@ -33,7 +33,9 @@ namespace desktop::machines::monitor::virtio {
 // and asks on the control connection for the names Linux looks up, which the host resolves. The
 // agent says which TCP ports Linux's servers listen on, the host listens on loopback at each, and
 // each connection it takes is passed to the agent's forward port
-// (services/machines.md#the-network).
+// (services/machines.md#the-network). A files session's channel, which the Machines service reads
+// Linux's files through, is connected to the agent's files port
+// (services/machines.md#linux-files-on-the-host).
 //
 // A thread of its own moves bytes between the sessions' channels or the host's sockets and the
 // guest, waiting on a port for them and for what the processors' threads tell it. Each direction
@@ -50,13 +52,19 @@ public:
   // Starts the thread.
   SystemCallError start();
 
-  // A session's channel, connected to the agent once it is ready. From any thread.
-  void add(ChannelHandle session);
+  // A session's channel, connected to the agent once it is ready: to its command port, or to its
+  // files port for `files`. From any thread.
+  void add(ChannelHandle session, bool files);
 
   // How many sessions and connections to Linux's servers are open, and since when there have been
-  // none, in the monotonic clock's nanoseconds.
+  // none and nothing was sent on a files session, in the monotonic clock's nanoseconds. A files
+  // session is not counted: what is sent on it counts as using the guest when it is sent.
   uint32_t sessions() const { return sessions_.load(); }
   uint64_t idleSince() const { return idleSince_.load(); }
+
+  // Counts what has been sent on files sessions, either way, so that whoever is about to pause the
+  // guest can tell whether something was meanwhile.
+  uint64_t activity() const { return activity_.load(); }
 
   // Sends the agent a message on its control connection, and says whether it could: not before the
   // agent is ready. Under the machine's lock.
@@ -74,7 +82,8 @@ public:
   uint32_t network = 0;
 
   // Called without the lock, on the sockets' thread, once a connection to a server in Linux has
-  // been counted: a paused guest is resumed. Set before start.
+  // been counted, or after the host sent something on a files session: a paused guest is resumed.
+  // Set before start.
   std::function<void()> wanted;
 
 protected:
@@ -147,6 +156,9 @@ private:
     bool shut = false;
     // A connection to a server in Linux, which the host took and counts as a session.
     bool incoming = false;
+
+    // A files session's, which is not counted as a session.
+    bool files = false;
   };
 
   // A host socket listening on loopback at a port a server in Linux listens on, made outside the
@@ -195,7 +207,11 @@ private:
 
   void receive(const Header &header, const uint8_t *payload, size_t size);
   void control(Connection &connection, const uint8_t *payload, size_t size);
-  void connect(ChannelHandle session);
+  void connect(ChannelHandle session, bool files);
+
+  // Something was sent on a files session: the guest is not idle, and is resumed if the host sent
+  // it.
+  void touched(bool byHost);
   void remove(Connection &connection);
   Header headerFor(Connection &connection, uint16_t operation, uint32_t flags = 0);
   void refuse(const Header &packet);
@@ -235,7 +251,8 @@ private:
   std::map<uint64_t, std::unique_ptr<Connection>> connections_;
   std::map<uint64_t, Connection *> byId_;
   std::vector<Header> replies_;
-  std::vector<ChannelHandle> waiting_;
+  // Sessions given before the agent was ready, and whether each is a files session.
+  std::vector<std::pair<ChannelHandle, bool>> waiting_;
   std::vector<uint8_t> packet_;
   // What a relay reads from the host's socket into.
   std::vector<uint8_t> received_;
@@ -270,5 +287,9 @@ private:
   std::thread thread_;
   std::atomic<uint32_t> sessions_ = 0;
   std::atomic<uint64_t> idleSince_ = 0;
+  std::atomic<uint64_t> activity_ = 0;
+
+  // The host sent something on a files session since the relay thread last called wanted.
+  bool wantedByFiles_ = false;
 };
 } // namespace desktop::machines::monitor::virtio

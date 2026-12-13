@@ -159,7 +159,7 @@ Sockets::~Sockets() {
     (void)base::handleClose(listener.readiness);
     close(listener.socket);
   }
-  for (auto channel : waiting_) {
+  for (auto [channel, files] : waiting_) {
     (void)base::handleClose(channel);
   }
 }
@@ -188,22 +188,35 @@ void Sockets::reset() {
   closeListeners({});
 }
 
-void Sockets::add(ChannelHandle session) {
+void Sockets::add(ChannelHandle session, bool files) {
   std::lock_guard held(lock_);
-  sessions_ += 1;
+  if (files) {
+    touched(false);
+  } else {
+    sessions_ += 1;
+  }
   if (ready_) {
-    connect(session);
+    connect(session, files);
     deliver();
   } else {
-    waiting_.push_back(session);
+    waiting_.emplace_back(session, files);
   }
 }
 
-void Sockets::connect(ChannelHandle session) {
+void Sockets::touched(bool byHost) {
+  activity_ += 1;
+  if (!sessions_.load()) {
+    idleSince_ = now(CLOCK_MONOTONIC);
+  }
+  wantedByFiles_ = wantedByFiles_ || byHost;
+}
+
+void Sockets::connect(ChannelHandle session, bool files) {
   auto connection = std::make_unique<Connection>();
   connection->id = nextId_++;
   connection->hostPort = nextPort_++;
-  connection->guestPort = agent::kCommandPort;
+  connection->guestPort = files ? agent::kFilesPort : agent::kCommandPort;
+  connection->files = files;
   connection->channel = session;
   replies_.push_back(headerFor(*connection, kRequest));
   byId_[connection->id] = connection.get();
@@ -211,7 +224,7 @@ void Sockets::connect(ChannelHandle session) {
 }
 
 void Sockets::remove(Connection &connection) {
-  if ((!connection.control && !connection.relay) || connection.incoming) {
+  if ((!connection.control && !connection.relay && !connection.files) || connection.incoming) {
     if (sessions_.fetch_sub(1) == 1) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
@@ -393,6 +406,9 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
       break;
     }
     connection.toHost.append(reinterpret_cast<const char *>(payload), size);
+    if (connection.files) {
+      touched(false);
+    }
     wake();
     break;
   case kCreditRequest:
@@ -441,8 +457,8 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     }
     connection.toGuest += agent::Writer(agent::Type::kUser).text(user).finish();
     ready_ = true;
-    for (auto session : waiting_) {
-      connect(session);
+    for (auto [session, files] : waiting_) {
+      connect(session, files);
     }
     waiting_.clear();
     if (listener) {
@@ -580,6 +596,7 @@ void Sockets::relay() {
   std::vector<Listener> listening, accepting;
   std::vector<Accepted> accepted;
   std::vector<int> shutting, closing;
+  bool wantedByFiles = false;
   for (;;) {
     PortPacket packets[16];
     size_t count = 16;
@@ -641,6 +658,10 @@ void Sockets::relay() {
       accepting.swap(accepting_);
       shutting.swap(shutting_);
       closing.swap(closing_);
+      wantedByFiles = std::exchange(wantedByFiles_, false);
+    }
+    if (wantedByFiles && wanted) {
+      wanted();
     }
 
     // What may wait on the network service, without the lock. A socket is shut before any close
@@ -1158,6 +1179,9 @@ void Sockets::serve(Connection &connection) {
       continue;
     }
     connection.toGuest.append(reinterpret_cast<const char *>(buffer), arguments.size);
+    if (connection.files) {
+      touched(true);
+    }
   }
 }
 } // namespace desktop::machines::monitor::virtio

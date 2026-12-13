@@ -7,6 +7,7 @@
  *   Desktop Machines Service
  **********************************************************/
 #include "machines.h"
+#include "volume.h"
 #include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -27,7 +28,10 @@
 #include <deque>
 #include <errno.h>
 #include <fcntl.h>
+#include <filesystem.rpc.h>
+#include <filesystem/format.h>
 #include <filesystem/view.h>
+#include <filesystem/volume.h>
 #include <limits.h>
 #include <loader.rpc.h>
 #include <machines.rpc.h>
@@ -39,13 +43,20 @@
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <vector>
+#include <vfs.rpc.h>
 
 // Starts the Linux guest's monitor when a command is asked for, and gives it the guest, the files
-// to start, and each command's session. See services/machines.md.
+// to start, and each command's session; and serves the Linux user's home directory as a volume,
+// which starts the guest too. See services/machines.md.
 namespace desktop::machines::service {
 namespace {
+
+// The name the namespace reaches the volume of Linux's files by, and its source there.
+constexpr char kFileSystemService[] = "filesystem.linux";
+constexpr char kHomeSource[] = "linux";
 
 // The guest's memory: half the computer's, within these bounds. Its pages cost nothing until the
 // guest touches them.
@@ -107,6 +118,9 @@ public:
   // Gives the monitor a new session, and answers its caller with the other end.
   void give(rpc::Machines::Service::RunContext context);
 
+  // Gives the monitor a session's channel: a command's, or with `files`, the volume's.
+  void pass(base::Channel session, bool files);
+
   // Answers callers waiting for the guest with `status`.
   void fail(SystemCallError status);
 
@@ -134,7 +148,7 @@ public:
 
 private:
   Machines &machines_;
-  std::deque<base::Channel> queued_;
+  std::deque<std::pair<base::Channel, bool>> queued_;
   std::optional<NextContext> asking_;
   uint64_t given_ = 0;
 };
@@ -161,7 +175,22 @@ public:
     if (current_ == &monitor) {
       current_ = nullptr;
     }
+    changed_.notify();
   }
+
+  // A monitor has its guest: the volume of Linux's files is there from now on, and what waits for
+  // a guest to watch its directories in goes on.
+  void guestStarted();
+
+  // A files session to the guest, started for it with `start` if it is not running; none if it
+  // could not be had, or without `start`, if no guest is running.
+  base::Async<std::shared_ptr<FilesLink>> openFiles(bool start);
+
+  // Mounts the volume of Linux's files under /Volumes, once.
+  base::Task attach();
+
+  // The volume, once made, and whether the namespace has it.
+  filesystem::Volume *home() const { return home_.get(); }
 
 private:
   // What is approved for Linux.
@@ -172,6 +201,8 @@ private:
   };
 
   base::Async<SystemCallError> launch(Monitor &monitor);
+  Monitor *makeMonitor();
+  base::Async<bool> begin(Monitor *started);
   base::Async<Access> approved();
   base::Async<bool> share(std::string folder);
   bool held(Monitor *monitor) const {
@@ -185,8 +216,17 @@ private:
   std::vector<std::unique_ptr<Monitor>> monitors_;
   Monitor *current_ = nullptr;
 
-  // Notified as each launch ends, which a folder shared meanwhile waits for.
+  // Notified as each launch ends, which a folder shared meanwhile waits for; and as a monitor has
+  // its guest or no longer gives sessions.
   base::Waiters launched_{executor_};
+  base::Waiters changed_{executor_};
+
+  // The volume of Linux's files and its format, made at the first attach, and whether the namespace
+  // has mounted it or is being asked to. A guest starting tries again where it would not.
+  std::unique_ptr<filesystem::Volume> home_;
+  HomeFormat *format_ = nullptr;
+  bool attaching_ = false;
+  bool attached_ = false;
 };
 
 // The pages of a file and its size, or why they could not be had.
@@ -273,6 +313,7 @@ base::rpc::Handled Monitor::start(StartContext context) {
   for (auto &caller : callers) {
     give(std::move(caller));
   }
+  machines_.guestStarted();
   co_return;
 }
 
@@ -285,17 +326,22 @@ void Monitor::give(rpc::Machines::Service::RunContext context) {
     context.reply();
     return;
   }
+  pass(std::move(pair.first), false);
+  context.results().setStatus(static_cast<int64_t>(SystemCallError::kSuccess));
+  context.handles.session = std::move(pair.second);
+  context.reply();
+}
+
+void Monitor::pass(base::Channel session, bool files) {
   if (asking_) {
-    asking_->handles.session = std::move(pair.first);
+    asking_->handles.session = std::move(session);
+    asking_->results().setFiles(files);
     asking_->reply();
     asking_.reset();
     ++given_;
   } else {
-    queued_.push_back(std::move(pair.first));
+    queued_.emplace_back(std::move(session), files);
   }
-  context.results().setStatus(static_cast<int64_t>(SystemCallError::kSuccess));
-  context.handles.session = std::move(pair.second);
-  context.reply();
 }
 
 void Monitor::fail(SystemCallError status) {
@@ -311,7 +357,8 @@ void Monitor::fail(SystemCallError status) {
 
 base::rpc::Handled Monitor::next(NextContext context) {
   if (!queued_.empty()) {
-    context.handles.session = std::move(queued_.front());
+    context.handles.session = std::move(queued_.front().first);
+    context.results().setFiles(queued_.front().second);
     queued_.pop_front();
     ++given_;
     context.reply();
@@ -352,22 +399,142 @@ base::rpc::Handled Machines::run(RunContext context) {
     co_return;
   }
 
-  auto monitor = std::make_unique<Monitor>(*this);
-  auto *started = monitor.get();
-  monitors_.push_back(std::move(monitor));
-  current_ = started;
+  auto *started = makeMonitor();
   started->waiting.push_back(std::move(context));
+  (void)co_await begin(started);
+  co_return;
+}
+
+Monitor *Machines::makeMonitor() {
+  auto monitor = std::make_unique<Monitor>(*this);
+  auto *made = monitor.get();
+  monitors_.push_back(std::move(monitor));
+  current_ = made;
+  return made;
+}
+
+// Launches a monitor makeMonitor() made. If it cannot be, what waits for its guest is answered, and
+// it is forgotten.
+base::Async<bool> Machines::begin(Monitor *started) {
   auto status = co_await launch(*started);
   if (status != SystemCallError::kSuccess) {
     base::logError("The monitor could not be started (%d).", static_cast<int>(status));
     started->fail(SystemCallError::kUnexpected);
     std::erase_if(monitors_, [started](const auto &each) { return each.get() == started; });
     launched_.notify();
-    co_return;
+    co_return false;
   }
   launched_.notify();
   executor_.spawn(watch(started));
-  co_return;
+  co_return true;
+}
+
+base::Async<std::shared_ptr<FilesLink>> Machines::openFiles(bool start) {
+  if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
+    co_return nullptr;
+  }
+  // Twice, for a guest that was stopping as it was asked.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (!current_) {
+      if (!start || !co_await begin(makeMonitor())) {
+        co_return nullptr;
+      }
+    }
+    auto *monitor = current_;
+    if (!monitor || (!start && !monitor->started)) {
+      co_return nullptr;
+    }
+    while (held(monitor) && !monitor->started && !monitor->ending) {
+      co_await changed_;
+    }
+    if (!held(monitor) || monitor->ending) {
+      continue;
+    }
+    base::ChannelPair pair;
+    try {
+      pair = base::Channel::create();
+    } catch (const std::exception &) {
+      co_return nullptr;
+    }
+    monitor->pass(std::move(pair.first), true);
+    auto link = std::make_shared<FilesLink>(executor_, std::move(pair.second));
+    link->start();
+    co_return link;
+  }
+  co_return nullptr;
+}
+
+void Machines::guestStarted() {
+  changed_.notify();
+  if (format_) {
+    format_->guestStarted();
+  }
+  executor_.spawn(attach());
+}
+
+// What Linux's disk has room to grow into, which the volume's space gives while no guest runs: the
+// room on the volume it is on, as far as the disk's length.
+bool room(filesystem::Space &into) {
+  struct statvfs volume = {};
+  if (statvfs(kLinuxState, &volume) != 0) {
+    return false;
+  }
+  into.blockSize = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
+  if (!into.blockSize) {
+    return false;
+  }
+  into.totalBlocks = kDiskSize / into.blockSize;
+  into.freeBlocks = std::min<uint64_t>(volume.f_bavail, into.totalBlocks);
+  return true;
+}
+
+base::Task Machines::attach() {
+  if (attached_ || attaching_) {
+    co_return;
+  }
+  attaching_ = true;
+  struct Attaching {
+    bool &flag;
+    ~Attaching() { flag = false; }
+  } attaching{attaching_};
+
+  // Kept from the first try on, since the namespace asks this service about the source as it
+  // attaches it.
+  if (!home_) {
+    auto connect = [this](bool start) { return openFiles(start); };
+    auto made = std::make_unique<HomeFormat>(executor_, std::move(connect), room);
+    auto *format = made.get();
+    auto volume = std::make_unique<filesystem::Volume>(
+        executor_, std::move(made), std::make_unique<filesystem::Reader>(executor_));
+    if (!co_await volume->mount()) {
+      base::logError("The volume of Linux's files could not be made.");
+      co_return;
+    }
+    home_ = std::move(volume);
+    format_ = format;
+  }
+  auto opened = co_await base::openService(executor_, "vfs");
+  if (!opened.ok()) {
+    base::logError("The volume of Linux's files could not be mounted (%d).",
+                   static_cast<int>(opened.status()));
+    co_return;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Vfs::kInterfaceId);
+  transport.start();
+  rpc::Vfs::Client vfs(transport);
+  auto request = vfs.attachRequest();
+  request.setService(kFileSystemService);
+  request.setSource(kHomeSource);
+  request.setQualifier("");
+  auto answered = co_await request.send();
+  transport.stop();
+  if (!answered.ok()) {
+    base::logError("The volume of Linux's files could not be mounted (%d).",
+                   static_cast<int>(answered.status()));
+    co_return;
+  }
+  attached_ = true;
+  base::logInfo("Linux's files are at %s.", answered.results().getTarget().cStr());
 }
 
 base::rpc::Handled Machines::guests(GuestsContext context) {
@@ -620,18 +787,132 @@ base::Task Machines::watch(Monitor *monitor) {
   });
 }
 
+// What the namespace mounts the volume of Linux's files through.
+class FileSystemService final : public rpc::FileSystem::Service {
+public:
+  explicit FileSystemService(Machines &machines) : machines_(machines) {}
+
+  base::rpc::Handled probe(ProbeContext context) override {
+    auto *volume = found(context.params().getSource().cStr());
+    context.results().setRecognised(volume != nullptr);
+    if (volume) {
+      context.results().setLabel(volume->label().c_str());
+      context.results().setIdentifier(volume->identifier().c_str());
+      context.results().setFormat("linux");
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mount(MountContext context) override {
+    auto *volume = found(context.params().getSource().cStr());
+    if (!volume) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (context.params().getReadOnly()) {
+      volume->restrict();
+    }
+    context.results().setLabel(volume->label().c_str());
+    context.results().setIdentifier(volume->identifier().c_str());
+    context.results().setReadOnly(volume->readOnly());
+    context.results().setFormat("linux");
+    context.handles.root = base::Channel(volume->serveRoot());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled space(SpaceContext context) override {
+    auto *volume = found(context.params().getSource().cStr());
+    filesystem::Space room;
+    if (!volume) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await volume->space(room)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setBlockSize(room.blockSize);
+    context.results().setTotalBlocks(room.totalBlocks);
+    context.results().setFreeBlocks(room.freeBlocks);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled flush(FlushContext context) override {
+    auto *volume = found(context.params().getSource().cStr());
+    if (!volume) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await volume->flush()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled unmount(UnmountContext context) override {
+    if (!found(context.params().getSource().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    context.results().initSnapshots(0);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+private:
+  filesystem::Volume *found(std::string_view source) const {
+    return (source == kHomeSource) ? machines_.home() : nullptr;
+  }
+
+  Machines &machines_;
+};
+
+// Answers the Loader's Provider.connect for both services: a Machines channel for `machines`, and
+// the namespace's FileSystem channel for filesystem.linux.
 class Provider : public rpc::Provider::Service {
 public:
-  explicit Provider(Machines &machines) : machines_(machines) {}
+  Provider(base::Executor &executor, Machines &machines)
+      : executor_(executor), machines_(machines), files_(machines) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    machines_.connect(context.paramHandles.client.take());
+    std::string_view service = context.params().getService().cStr();
+    if (service == kFileSystemService) {
+      auto server = std::make_unique<rpc::FileSystem::Server>(
+          executor_, context.paramHandles.client.take(), files_);
+      server->start();
+      fileSystems_.push_back(std::move(server));
+    } else {
+      machines_.connect(context.paramHandles.client.take());
+    }
     context.reply();
     co_return;
   }
 
 private:
+  base::Executor &executor_;
   Machines &machines_;
+  FileSystemService files_;
+  std::vector<std::unique_ptr<rpc::FileSystem::Server>> fileSystems_;
 };
 } // namespace
 } // namespace desktop::machines::service
@@ -650,9 +931,15 @@ int main(int, char *[], char *[]) {
   }
   try {
     desktop::machines::service::Machines machines(executor);
-    desktop::machines::service::Provider provided(machines);
+    desktop::machines::service::Provider provided(executor, machines);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
+    // Started at boot to mount Linux's files once Linux has kept some: its disk is made as it
+    // first starts.
+    if (!access(desktop::machines::kLinuxKernel, F_OK) &&
+        !access(desktop::machines::kLinuxDisk, F_OK)) {
+      executor.spawn(machines.attach());
+    }
     executor.run();
   } catch (const std::exception &thrown) {
     desktop::base::logError("The Machines service stopped: %s.", thrown.what());
