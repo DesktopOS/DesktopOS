@@ -155,7 +155,7 @@ void testDoubleTap() {
   auto lifted = run.lift();
   assert(lifted[0].x == unitsX(100) && lifted[0].y == unitsY(50));
 
-  // A drag between them ends the pair.
+  // A scroll between them ends the pair.
   run.feed({finger(5, 100, 50)});
   run.feed({finger(5, 110, 50)});
   run.lift();
@@ -179,11 +179,13 @@ void testDrag() {
   run.feed({finger(1, 101, 50)});
   assert(run.buttons().empty());
 
-  // Moving farther than a tap may presses where it landed, then follows the finger.
+  // Held until it presses, then moving farther than a tap may, it follows the finger.
+  auto pressed = run.gestures.wait(run.gestures.deadline());
+  assert(pressed.size() == 1 && pressed[0].button == kLeft && pressed[0].action == kPress);
+  assert(pressed[0].x == unitsX(100));
+  run.reports.insert(run.reports.end(), pressed.begin(), pressed.end());
   auto moved = run.feed({finger(1, 104, 50)});
-  assert(moved.size() == 2);
-  assert(moved[0].button == kLeft && moved[0].action == kPress && moved[0].x == unitsX(100));
-  assert(moved[1].moves && !moved[1].button && moved[1].x == unitsX(104));
+  assert(moved.size() == 1 && moved[0].moves && !moved[0].button && moved[0].x == unitsX(104));
 
   moved = run.feed({finger(1, 110, 60)});
   assert(moved.size() == 1 && moved[0].moves && moved[0].x == unitsX(110));
@@ -206,7 +208,7 @@ void testHold() {
   Run run;
   run.feed({finger(1, 100, 50)});
   auto deadline = run.gestures.deadline();
-  assert(deadline == run.time + 150000);
+  assert(deadline == run.time + 300000);
   assert(run.gestures.wait(deadline - 1).empty());
 
   auto pressed = run.gestures.wait(deadline);
@@ -225,7 +227,7 @@ void testHold() {
   // Frames past the time press as well, without waiting.
   Run framed;
   framed.feed({finger(1, 100, 50)});
-  framed.hold({finger(1, 100, 50)}, 160000);
+  framed.hold({finger(1, 100, 50)}, 310000);
   assert((framed.buttons() == std::vector<std::pair<uint16_t, uint8_t>>{{kLeft, kPress}}));
 }
 
@@ -270,6 +272,59 @@ void testTwoFingerTap() {
   slow.hold({finger(1, 100, 50), finger(2, 120, 50)}, 400000);
   slow.lift();
   assert(slow.buttons().empty());
+}
+
+void testOneFingerScroll() {
+  Run run;
+  run.feed({finger(1, 100, 50)});
+  // Moving slowly down 30 mm brings what is above into view: 200 logical units, 600 120ths of a
+  // detent, away from the user.
+  for (int step = 1; step <= 60; ++step) {
+    run.feed({finger(1, 100, 50 + step * 0.5)});
+    run.hold({finger(1, 100, 50 + step * 0.5)}, 16000);
+  }
+  assert(!run.gestures.deadline());
+  run.hold({finger(1, 100, 80)}, 100000);
+  run.lift();
+  assert(std::abs(run.scrolledVertically() - 600) <= 3);
+  assert(run.scrolledHorizontally() == 0);
+  // It begins where the finger landed, and never moves the pointer with the finger.
+  for (const auto &report : run.reports) {
+    if (report.scrollPhase == ScrollPhase::kBegan) {
+      assert(report.moves && report.x == unitsX(100) && report.y == unitsY(50));
+    } else {
+      assert(!report.moves || report.y == unitsY(50));
+    }
+  }
+  assert(run.buttons().empty());
+  assert(!run.gestures.coasting());
+  assert(
+      (run.phases() == std::vector<ScrollPhase>{ScrollPhase::kBegan, ScrollPhase::kChanged,
+                                                ScrollPhase::kEnded, ScrollPhase::kMomentumEnded}));
+
+  // Another finger landing while one scrolls changes nothing.
+  Run joined;
+  joined.feed({finger(1, 100, 50)});
+  for (int step = 1; step <= 10; ++step) {
+    joined.feed({finger(1, 100, 50 + step)});
+    joined.hold({finger(1, 100, 50 + step)}, 16000);
+  }
+  auto scrolled = joined.scrolledVertically();
+  joined.feed({finger(1, 100, 60), finger(2, 140, 60)});
+  joined.feed({finger(1, 100, 70), finger(2, 140, 60)});
+  joined.hold({finger(1, 100, 70), finger(2, 140, 60)}, 100000);
+  assert(joined.scrolledVertically() > scrolled);
+  joined.lift();
+  assert(joined.buttons().empty());
+
+  // A flick coasts.
+  Run flicked;
+  flicked.feed({finger(1, 100, 50)});
+  for (int step = 1; step <= 10; ++step) {
+    flicked.feed({finger(1, 100, 50 + step * 3)});
+  }
+  flicked.lift();
+  assert(flicked.gestures.coasting());
 }
 
 void testScroll() {
@@ -325,7 +380,7 @@ void testFlick() {
                                                    ScrollPhase::kEnded, ScrollPhase::kMomentum,
                                                    ScrollPhase::kMomentumEnded}));
 
-  // A finger landing while it coasts stops it, and does nothing else.
+  // A finger landing while it coasts stops it, and neither clicks nor presses.
   Run stopped;
   stopped.feed({finger(1, 100, 50), finger(2, 120, 50)});
   for (int step = 1; step <= 10; ++step) {
@@ -335,10 +390,29 @@ void testFlick() {
   assert(stopped.gestures.coasting());
   auto landed = stopped.feed({finger(3, 100, 50)});
   assert(!stopped.gestures.coasting());
-  assert(landed.size() == 1 && landed[0].scrollPhase == ScrollPhase::kMomentumEnded);
-  assert(!landed[0].moves);
+  assert(!landed.empty() && landed[0].scrollPhase == ScrollPhase::kMomentumEnded);
+  assert(!stopped.gestures.deadline());
+  stopped.hold({finger(3, 100, 50)}, 400000);
   assert(stopped.lift().empty());
   assert(stopped.buttons().empty());
+
+  // Moving on, it scrolls.
+  Run caught;
+  caught.feed({finger(1, 100, 50)});
+  for (int step = 1; step <= 10; ++step) {
+    caught.feed({finger(1, 100, 50 + step * 3)});
+  }
+  caught.lift();
+  assert(caught.gestures.coasting());
+  caught.feed({finger(2, 100, 50)});
+  auto coasted = caught.scrolledVertically();
+  for (int step = 1; step <= 10; ++step) {
+    caught.feed({finger(2, 100, 50 + step)});
+    caught.hold({finger(2, 100, 50 + step)}, 16000);
+  }
+  assert(caught.scrolledVertically() > coasted);
+  caught.lift();
+  assert(caught.buttons().empty());
 }
 
 void testThreeFingers() {
@@ -399,6 +473,7 @@ void testPalm() {
 void testCancel() {
   Run run;
   run.feed({finger(1, 100, 50)});
+  run.hold({finger(1, 100, 50)}, 310000);
   run.feed({finger(1, 110, 50)});
   auto canceled = run.gestures.cancel();
   assert(canceled.size() == 1 && canceled[0].button == kLeft && canceled[0].action == kRelease);
@@ -411,15 +486,20 @@ void testCancel() {
   run.lift();
   assert(run.buttons().size() == 4);
 
-  // Canceling a scroll ends it.
-  Run scrolling;
-  scrolling.feed({finger(1, 100, 50), finger(2, 120, 50)});
-  for (int step = 1; step <= 10; ++step) {
-    scrolling.feed({finger(1, 100, 50 + step), finger(2, 120, 50 + step)});
+  // Canceling a scroll ends it, with one finger or two.
+  for (auto two : {false, true}) {
+    Run scrolling;
+    for (int step = 0; step <= 10; ++step) {
+      std::vector<TouchContact> contacts = {finger(1, 100, 50 + step)};
+      if (two) {
+        contacts.push_back(finger(2, 120, 50 + step));
+      }
+      scrolling.feed(contacts);
+    }
+    auto ended = scrolling.gestures.cancel();
+    assert(ended.size() == 2 && ended[0].scrollPhase == ScrollPhase::kEnded &&
+           ended[1].scrollPhase == ScrollPhase::kMomentumEnded);
   }
-  auto ended = scrolling.gestures.cancel();
-  assert(ended.size() == 2 && ended[0].scrollPhase == ScrollPhase::kEnded &&
-         ended[1].scrollPhase == ScrollPhase::kMomentumEnded);
 }
 
 void testNoSize() {
@@ -436,7 +516,8 @@ void testNoSize() {
       gestures.frame({.time = time,
                       .arrived = time,
                       .contacts = {{.identifier = 1, .x = 120, .y = 100, .touching = true}}});
-  assert(moved.size() == 2 && moved[0].button == kLeft && moved[0].action == kPress);
+  assert(moved.size() == 1 && moved[0].scrollPhase == ScrollPhase::kBegan);
+  assert(moved[0].scrollHorizontal < 0);
 }
 } // namespace
 
@@ -446,6 +527,7 @@ int main() {
   testDrag();
   testHold();
   testTwoFingerTap();
+  testOneFingerScroll();
   testScroll();
   testFlick();
   testThreeFingers();

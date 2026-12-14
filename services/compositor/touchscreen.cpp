@@ -19,13 +19,13 @@ constexpr uint16_t kRight = 2;
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
 
-// How far a finger may move and still be tapping or holding still, and how far two fingers move
-// before they scroll.
+// How far a finger may move and still be tapping or holding still, and how far fingers move before
+// they scroll.
 constexpr double kSlop = 2.0;
 
-// A finger held still this long presses. Until then, a second finger landing makes the touch a
-// two-finger one, with nothing pressed.
-constexpr uint64_t kHold = 150 * 1000;
+// A finger held still this long presses. Until then, moving scrolls, and a second finger landing
+// makes the touch a two-finger one, with nothing pressed.
+constexpr uint64_t kHold = 300 * 1000;
 
 // Two fingers down and up within this time, without scrolling, right click.
 constexpr uint64_t kTwoFingerTap = 250 * 1000;
@@ -114,12 +114,15 @@ std::vector<TouchPointer> TouchscreenGestures::frame(const TouchscreenFrame &fra
   }
   fingers_ = std::move(down);
 
-  // A finger landing stops coasting, and the touch it starts does nothing else.
+  // A finger landing stops coasting. The touch it starts can scroll on, and does nothing else.
   if (landed && momentum_.coasting()) {
     momentum_.stop();
     output.push_back({.scrollPhase = ScrollPhase::kMomentumEnded});
     tapping_ = false;
-    mode_ = Mode::kInert;
+    caught_ = true;
+    if (mode_ != Mode::kIdle) {
+      mode_ = Mode::kInert;
+    }
   }
 
   // A finger the device judges not to be one after all ends the touch it was part of, as though it
@@ -147,11 +150,11 @@ std::vector<TouchPointer> TouchscreenGestures::frame(const TouchscreenFrame &fra
       startTwo();
     } else if (const auto *finger = find(pointing_);
                millimeters(finger->x - finger->startX, finger->y - finger->startY) > kSlop) {
-      // A drag: pressed where it landed, then moving with the finger.
-      press(output);
-      dragging_ = true;
-      output.push_back(at(finger->x, finger->y));
-    } else if (frame.arrived >= landed_ + kHold) {
+      // Moving before it presses scrolls, starting with all of the way it has come.
+      startScroll(finger->startX, finger->startY);
+      mode_ = Mode::kOne;
+      follow(frame, finger->x, finger->y, output);
+    } else if (!caught_ && (frame.arrived >= landed_ + kHold)) {
       press(output);
     }
     break;
@@ -169,6 +172,19 @@ std::vector<TouchPointer> TouchscreenGestures::frame(const TouchscreenFrame &fra
       }
     } else {
       output.push_back({.button = kLeft, .action = kRelease});
+      mode_ = Mode::kInert;
+    }
+    break;
+
+  case Mode::kOne:
+    // Other fingers landing while one scrolls change nothing.
+    if (const auto *finger = find(pointing_)) {
+      follow(frame, finger->x, finger->y, output);
+    } else {
+      if (scrolling_) {
+        momentum_.release();
+        endScroll(momentum_.coasting(), output);
+      }
       mode_ = Mode::kInert;
     }
     break;
@@ -245,9 +261,14 @@ void TouchscreenGestures::startTwo() {
   }
   const auto *first = find(pointing_);
   const auto *second = find(second_);
-  middleX_ = (first->x + second->x) / 2.0;
-  middleY_ = (first->y + second->y) / 2.0;
-  tapping_ = true;
+  startScroll((first->x + second->x) / 2.0, (first->y + second->y) / 2.0);
+  tapping_ = !caught_;
+  mode_ = Mode::kTwo;
+}
+
+void TouchscreenGestures::startScroll(double x, double y) {
+  middleX_ = x;
+  middleY_ = y;
   scrolled_ = false;
   scrolling_ = false;
   pendingScrollX_ = 0;
@@ -255,7 +276,6 @@ void TouchscreenGestures::startTwo() {
   scrollRemainderX_ = 0;
   scrollRemainderY_ = 0;
   momentum_.clear();
-  mode_ = Mode::kTwo;
 }
 
 void TouchscreenGestures::moveTwo(const TouchscreenFrame &frame,
@@ -267,9 +287,13 @@ void TouchscreenGestures::moveTwo(const TouchscreenFrame &frame,
     tapping_ = false;
   }
 
-  // The point midway between them, in millimeters moved.
-  auto x = (first->x + second->x) / 2.0;
-  auto y = (first->y + second->y) / 2.0;
+  // The point midway between them.
+  follow(frame, (first->x + second->x) / 2.0, (first->y + second->y) / 2.0, output);
+}
+
+void TouchscreenGestures::follow(const TouchscreenFrame &frame, double x, double y,
+                                 std::vector<TouchPointer> &output) {
+  // In millimeters moved.
   auto dx = (x - middleX_) * millimetersPerUnitX_;
   auto dy = (y - middleY_) * millimetersPerUnitY_;
   middleX_ = x;
@@ -284,7 +308,7 @@ void TouchscreenGestures::moveTwo(const TouchscreenFrame &frame,
 
   if (!scrolled_) {
     // Fingers resting for a tap are never quite still, so scrolling waits until they have moved
-    // farther than a tap may, and then starts with all of it.
+    // farther than a tap may, and then starts with all of it. One finger has already.
     pendingScrollX_ += dx;
     pendingScrollY_ += dy;
     if (std::hypot(pendingScrollX_, pendingScrollY_) <= kSlop) {
@@ -343,6 +367,9 @@ void TouchscreenGestures::lifted(uint64_t arrived, std::vector<TouchPointer> &ou
     break;
 
   case Mode::kPending: {
+    if (caught_) {
+      break;
+    }
     // A tap: a click where the finger landed.
     auto click = at(landX_, landY_);
     click.button = kLeft;
@@ -362,6 +389,7 @@ void TouchscreenGestures::lifted(uint64_t arrived, std::vector<TouchPointer> &ou
     tapped_ = 0;
     break;
 
+  case Mode::kOne:
   case Mode::kTwo:
     if (scrolling_) {
       momentum_.release();
@@ -384,16 +412,17 @@ void TouchscreenGestures::lifted(uint64_t arrived, std::vector<TouchPointer> &ou
     break;
   }
   tapping_ = false;
+  caught_ = false;
   mode_ = Mode::kIdle;
 }
 
 uint64_t TouchscreenGestures::deadline() const {
-  return mode_ == Mode::kPending ? landed_ + kHold : 0;
+  return (mode_ == Mode::kPending) && !caught_ ? landed_ + kHold : 0;
 }
 
 std::vector<TouchPointer> TouchscreenGestures::wait(uint64_t now) {
   std::vector<TouchPointer> output;
-  if ((mode_ == Mode::kPending) && (now >= landed_ + kHold)) {
+  if ((mode_ == Mode::kPending) && !caught_ && (now >= landed_ + kHold)) {
     press(output);
   }
   return output;

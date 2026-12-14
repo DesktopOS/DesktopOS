@@ -49,8 +49,8 @@ struct TouchPointer {
   ScrollPhase scrollPhase = ScrollPhase::kWheel;
 };
 
-// The size of the area touches land on, in logical units per unit of the surface. Two fingers
-// scroll content by as far as they move over it.
+// The size of the area touches land on, in logical units per unit of the surface. Fingers scroll
+// content by as far as they move over it.
 struct TouchscreenScale {
   double logicalPerUnitX = 0;
   double logicalPerUnitY = 0;
@@ -65,12 +65,13 @@ public:
 
   std::vector<TouchPointer> frame(const TouchscreenFrame &frame);
 
-  // While one finger is down and has not pressed, when holding it still presses, on the monotonic
-  // clock; otherwise zero. The caller calls `wait` with its own clock once that time has come.
+  // While one finger is down and has neither pressed nor scrolled, when holding it still presses,
+  // on the monotonic clock; otherwise zero. The caller calls `wait` with its own clock once that
+  // time has come.
   uint64_t deadline() const;
   std::vector<TouchPointer> wait(uint64_t now);
 
-  // Scrolling that continues after a two-finger flick, as Gestures::coast.
+  // Scrolling that continues after a flick, as Gestures::coast.
   bool coasting() const { return momentum_.coasting(); }
   std::vector<TouchPointer> coast(uint64_t now);
 
@@ -81,8 +82,10 @@ public:
 private:
   enum class Mode : uint8_t {
     kIdle,    // nothing down
-    kPending, // one finger down that has not pressed yet: a tap, a press or a second finger
+    kPending, // one finger down that has not pressed yet: a tap, a press, a scroll or a second
+              // finger
     kPressed, // one finger holding the left button and moving the pointer
+    kOne,     // one finger scrolling
     kTwo,     // two fingers, scrolling once they move
     kInert,   // ignored until every finger lifts
   };
@@ -100,7 +103,9 @@ private:
   void land(const TouchscreenFrame &frame, std::vector<TouchPointer> &output);
   void press(std::vector<TouchPointer> &output);
   void startTwo();
+  void startScroll(double x, double y);
   void moveTwo(const TouchscreenFrame &frame, std::vector<TouchPointer> &output);
+  void follow(const TouchscreenFrame &frame, double x, double y, std::vector<TouchPointer> &output);
   bool scroll(double dx, double dy, ScrollPhase phase, std::vector<TouchPointer> &output);
   void endScroll(bool coasts, std::vector<TouchPointer> &output);
   void lifted(uint64_t arrived, std::vector<TouchPointer> &output);
@@ -133,8 +138,12 @@ private:
   int32_t tapX_ = 0;
   int32_t tapY_ = 0;
 
-  // Two fingers: which, the point midway between them, and whether they are still a tap, have
-  // moved far enough to scroll, and have reported scrolling that has not ended.
+  // Whether the touch began by stopping a flick, which leaves it only scrolling.
+  bool caught_ = false;
+
+  // Two fingers: which. Scrolling: the point it follows, the first finger or the one midway between
+  // two; whether two fingers are still a tap; and whether the fingers have moved far enough to
+  // scroll and have reported scrolling that has not ended.
   uint32_t second_ = 0;
   double middleX_ = 0;
   double middleY_ = 0;

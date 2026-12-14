@@ -1987,7 +1987,7 @@ A touchscreen reports contacts as a touchpad does ([touchscreen.capnp](../driver
 and [touchscreen.h](compositor/touchscreen.h) turns them into the input a mouse would have made,
 tested on the build machine. Touch is an addition to the mouse rather than a mode: nothing is drawn
 larger, the cursor stays where the mouse left it, and windows receive a touch as pointer input,
-telling it from a mouse's only by the phases of two-finger [scrolling](#scrolling). There are no
+telling it from a mouse's only by the phases of its [scrolling](#scrolling). There are no
 settings.
 
 Touches land on the built-in display, the panel a laptop's touchscreen covers, the surface's range
@@ -1998,15 +1998,17 @@ not light the screen. What they do:
 - A finger landing puts the pointer under it. Lifted without having pressed, it is a tap: a left
   click where it landed. A tap within 500 ms and 5 mm of the last clicks where that one did, so two
   make a double click.
-- A finger that moves more than 2 mm presses the left button where it landed and drags. One held
-  still for 150 ms presses where it is, and drags once it moves more than 2 mm.
-- A second finger landing before the first presses makes it a two-finger touch. Moving together more
-  than 2 mm, the fingers scroll, the content following them by the logical units they cross at 40 a
-  detent, the distance the native toolkit moves a scroll region by; a flick coasts as a touchpad's
-  does. Lifted within 250 ms of the first landing without scrolling, they right click where the first
-  landed.
-- Fingers landing during a press change nothing. A third finger ends a two-finger touch, and three
-  landing together do nothing. A finger landing while a flick coasts stops it and does nothing else.
+- A finger that moves more than 2 mm before it presses scrolls, the content following it by the
+  logical units it crosses at 40 a detent, the distance the native toolkit moves a scroll region by;
+  a flick coasts as a touchpad's does. The pointer stays where the finger landed.
+- A finger held still for 300 ms presses the left button where it is, and drags once it moves more
+  than 2 mm.
+- A second finger landing before the first presses or scrolls makes it a two-finger touch. Moving
+  together more than 2 mm, the fingers scroll as one does. Lifted within 250 ms of the first landing
+  without scrolling, they right click where the first landed.
+- Fingers landing during a press or a one-finger scroll change nothing. A third finger ends a
+  two-finger touch, and three landing together do nothing. A finger landing while a flick coasts
+  stops it, then scrolls if it moves, and neither clicks nor presses.
 - A contact the device marks as not a finger is ignored until it lifts, and a finger marked so
   during a touch ends the touch without a click.
 
@@ -2027,12 +2029,13 @@ Windows receive scrolling in 120ths of a detent ([window.capnp](compositor/windo
 content scrolls smoothly. The native controls move a scroll region by that distance, 40 logical
 units a detent, and step lists and sliders once a whole row or detent has added up; see
 [library/ui/README.md](../library/ui/README.md). A client that moves content 40 logical units a
-detent keeps it under a touchscreen's fingers, as Chromium does with two fingers' scrolling.
+detent keeps it under a touchscreen's fingers, as Chromium does with a touchscreen's or touchpad's
+scrolling.
 
-Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. Two fingers on a touchpad
-or a touchscreen send `began` with the first distance they scroll, `changed` as they go on, and
-`ended`, with no distance, once they stop: one lifts, another lands or a touchpad's button is
-pressed or released. Coasting after a flick is
+Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. Two fingers on a touchpad,
+or one or two on a touchscreen, send `began` with the first distance they scroll, `changed` as they
+go on, and `ended`, with no distance, once they stop: one lifts, another joins two or a touchpad's
+button is pressed or released. Coasting after a flick is
 `momentum`, and `momentumEnded`, with no distance, closes the gesture, as coasting stops, as a
 finger landing stops it, or at once after `ended` when nothing coasts. Every event of a gesture
 goes to the window it began over, until `momentumEnded`, though the pointer moves to another
