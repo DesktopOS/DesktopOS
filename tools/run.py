@@ -145,13 +145,14 @@ LOCKUP_RESET_SECONDS = 75.0
 # that comes before the kernel reports the lockup.
 LOCKUP_MARKER = "LOCKUP requested"
 
-# What QEMU's monitor is told at that line for --lockup check: a machine check exception for processor 1, with an error
-# in its bank 4, and (-b) for every other processor, as Intel's raise it. The arguments after the bank are the bank's
+# What QEMU's monitor is told at that line for --lockup check: a machine check exception for processor 1 alone, with an
+# error in its bank 4, as AMD's processors raise it; QEMU refuses to raise it on every processor, as Intel's do, for the
+# AMD model the test machine has (meson.build's qemu_cpu). The arguments after the bank are the bank's
 # status (valid, uncorrected, enabled, its address and misc valid, the processor's context corrupt, and the error code
 # for an internal timer, which is what a processor that stops retiring instructions logs), the global status (an
 # exception in progress), the address and misc. QEMU refuses it unless the kernel has turned the bank's reporting on,
 # and resets the machine unless the exception is on.
-MACHINE_CHECK = "mce -b 1 4 0xbe00000000000400 0x4 0x12345000 0x86"
+MACHINE_CHECK = "mce 1 4 0xbe00000000000400 0x4 0x12345000 0x86"
 
 # How long a headless run waits by default for the suite to pass or the shell to be ready, counted from starting QEMU,
 # so the boot and every test share it. Where QEMU translates the guest's instructions (TCG) rather than running them on

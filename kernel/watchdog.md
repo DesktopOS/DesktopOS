@@ -339,8 +339,8 @@ first boot must panic with the double fault the kernel names as a stack overflow
 `Kernel stack overflow:` in what the first kept.
 
 `--lockup check` hangs nothing. The suite says it is ready, and the harness has
-QEMU's monitor raise a machine check exception on every processor, with an
-uncorrected error in a bank of processor 1. QEMU refuses unless the kernel has
+QEMU's monitor raise a machine check exception on processor 1 alone, as AMD's
+processors do, with an uncorrected error in one of its banks. QEMU refuses unless the kernel has
 turned that bank's reporting on, and resets the machine at once unless the
 exception is on. The first boot must panic, and the second must find in what it
 kept that the exception was processor 1's, with its bank.
