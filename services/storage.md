@@ -1626,7 +1626,7 @@ two to keep one build while the next is written, and the installed system a
 [user volume](#a-persistent-user-volume). `partition prepare` and [Setup](../apps/setup/README.md)
 make those a disk does not have, in its free space, and change nothing that is there
 ([prepare.cpp](../library/setup/prepare.cpp)): an EFI system partition of 512 MB, formatted as FAT32;
-enough slots of 1 GB to make two, left empty, or one where there is no room for another; and, unless
+enough slots of 4 GB to make two, left empty, or one where there is no room for another; and, unless
 the disk has a volume that is marked as a user volume or is `/User`, one in all of the largest space
 left, if that is 1 GB at least, labeled with a [user name](#the-user-name): the one Setup asks for,
 or `partition prepare --user` names, `User` without it. All are made in one change to the table,

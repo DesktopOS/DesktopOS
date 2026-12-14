@@ -375,11 +375,13 @@ holding `\EFI\DesktopOS\Boot.img`, so an installed system updates with no more
 said; otherwise `sysinstall` lists them and stops. `--esp` names one by its
 unique GUID or mount point, on any disk, since the boot archive finds its system
 volume by seal wherever it is. `\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
-so it is left alone unless `--removable` says the disk is ours alone. Without
-`--removable`, the firmware needs a
+so it is left alone unless `--removable` says the disk is ours alone. The firmware
+starts `\EFI\DesktopOS\` only through a
 [boot entry](../services/storage.md#boot-entries) naming the loader, which an
-install ends by making, first in the firmware's order. One that is there already is
-left where it is, so every later install keeps it. `sysinstall --boot-entry` makes
+install ends by making, first in the firmware's order, unless `--no-boot-entry`
+says not to. The entry and the order are the only firmware variables an install
+writes. One that is there
+already is left where it is, so every later install keeps it. `sysinstall --boot-entry` makes
 it alone. Where the firmware cannot be given one, the build is installed all the
 same, and `sysinstall` says how Linux makes the entry.
 
@@ -451,7 +453,7 @@ system partition holding another system's file, and two empty slots) with a
 second, empty EFI system partition; the suite runs `sysinstall --list`, a
 `--dry-run` that has to be told which EFI system partition to write and one that
 `--esp` tells by mount point, refusals, an install naming the first by its
-GUID with `--removable`, and `--boot-entry`, which adds one entry and then finds it,
+GUID with `--removable` and `--no-boot-entry`, and `--boot-entry`, which adds one entry and then finds it,
 then a `--dry-run` that finds the build installed already, and one with `--reinstall`
 that finds that partition by the build it now holds. run.py starts
 the first boot with a new variable store, and gives QEMU no boot order for the others,

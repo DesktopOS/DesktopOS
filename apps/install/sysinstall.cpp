@@ -52,6 +52,7 @@ struct Options {
   bool list = false;
   bool dryRun = false;
   bool removable = false;
+  bool noBootEntry = false;
   bool force = false;
   bool update = false;
   bool reinstall = false;
@@ -343,9 +344,8 @@ desktop::base::Async<bool> install(setup::Services &services, const setup::Surve
   installed = true;
   printf("Installed.\n");
 
-  // The firmware finds a removable disk's build by itself. Without an entry the build is installed
-  // all the same.
-  if (!options.removable && !co_await addEntry(services, *target.esp)) {
+  // Without an entry the build is installed all the same.
+  if (!options.noBootEntry && !co_await addEntry(services, *target.esp)) {
     printf("The firmware has no boot entry for %s and will not start the installed build. To add "
            "one from Linux:\n"
            "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> --label %s "
@@ -398,52 +398,52 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
 
 int usage(int status) {
   auto *out = status ? stderr : stdout;
-  fprintf(
-      out,
-      "usage: sysinstall --list\n"
-      "       sysinstall --confirm\n"
-      "       sysinstall --boot-entry [--esp PARTITION]\n"
-      "       sysinstall --set-command-line TEXT\n"
-      "       sysinstall --set-user-volume VOLUME | --clear-user-volume VOLUME\n"
-      "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--esp PARTITION]\n"
-      "                  [--command-line TEXT] [--removable] [--force] [--reinstall] [--reboot]\n"
-      "                  [--dry-run]\n"
-      "Installs a build on a disk: the system volume in a GPT partition named\n"
-      "\"%s\", and the boot files in \\EFI\\DesktopOS\\ on that disk's EFI system\n"
-      "partition. The build is the running one unless --from or --update names another.\n"
-      "  --list          show every partition and what it holds, and the firmware's\n"
-      "                  boot entries\n"
-      "  --confirm       keep the running build: the loader stops counting its boots\n"
-      "                  and no longer falls back to the previous build\n"
-      "  --boot-entry    make the installed build the firmware's first boot entry,\n"
-      "                  unless it has an entry already, and install nothing\n"
-      "  --set-command-line TEXT\n"
-      "                  set the command line this boot's loader reads next time, and\n"
-      "                  install nothing\n"
-      "  --set-user-volume VOLUME\n"
-      "                  mark a volume, by mount point, partition or unique GUID, as a\n"
-      "                  user volume, one the next boot may mount at /User when its\n"
-      "                  command line has no user=, and install nothing\n"
-      "  --clear-user-volume VOLUME\n"
-      "                  remove that mark\n"
-      "  --from SOURCE   fetch the build from an http or https URL or a directory that\n"
-      "                  holds %s, and remember SOURCE for --update\n"
-      "  --update        fetch the build from the remembered source\n"
-      "  --slot PARTUUID install to this partition, by unique GUID, not a named slot\n"
-      "  --esp PARTITION write the boot files to this EFI system partition, by unique\n"
-      "                  GUID or mount point; needed when the slots' disk has several\n"
-      "                  and none holds this boot's loader or an installed build\n"
-      "  --command-line TEXT\n"
-      "                  the installed command line (default: the running one, or with\n"
-      "                  --from or --update, the installed one)\n"
-      "  --removable     also write \\EFI\\BOOT\\, the path firmware starts without a boot\n"
-      "                  entry\n"
-      "  --force         overwrite a slot holding a volume that is not a system volume\n"
-      "  --reinstall     install even if the disk already boots this build\n"
-      "  --reboot        restart after a successful install\n"
-      "  --dry-run       show what would be written and write nothing; a fetched build\n"
-      "                  is still fetched and checked\n",
-      setup::kSlotName, setup::kManifest);
+  fprintf(out,
+          "usage: sysinstall --list\n"
+          "       sysinstall --confirm\n"
+          "       sysinstall --boot-entry [--esp PARTITION]\n"
+          "       sysinstall --set-command-line TEXT\n"
+          "       sysinstall --set-user-volume VOLUME | --clear-user-volume VOLUME\n"
+          "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--esp PARTITION]\n"
+          "                  [--command-line TEXT] [--removable] [--no-boot-entry] [--force]\n"
+          "                  [--reinstall] [--reboot] [--dry-run]\n"
+          "Installs a build on a disk: the system volume in a GPT partition named\n"
+          "\"%s\", and the boot files in \\EFI\\DesktopOS\\ on that disk's EFI system\n"
+          "partition. The build is the running one unless --from or --update names another.\n"
+          "  --list          show every partition and what it holds, and the firmware's\n"
+          "                  boot entries\n"
+          "  --confirm       keep the running build: the loader stops counting its boots\n"
+          "                  and no longer falls back to the previous build\n"
+          "  --boot-entry    make the installed build the firmware's first boot entry,\n"
+          "                  unless it has an entry already, and install nothing\n"
+          "  --set-command-line TEXT\n"
+          "                  set the command line this boot's loader reads next time, and\n"
+          "                  install nothing\n"
+          "  --set-user-volume VOLUME\n"
+          "                  mark a volume, by mount point, partition or unique GUID, as a\n"
+          "                  user volume, one the next boot may mount at /User when its\n"
+          "                  command line has no user=, and install nothing\n"
+          "  --clear-user-volume VOLUME\n"
+          "                  remove that mark\n"
+          "  --from SOURCE   fetch the build from an http or https URL or a directory that\n"
+          "                  holds %s, and remember SOURCE for --update\n"
+          "  --update        fetch the build from the remembered source\n"
+          "  --slot PARTUUID install to this partition, by unique GUID, not a named slot\n"
+          "  --esp PARTITION write the boot files to this EFI system partition, by unique\n"
+          "                  GUID or mount point; needed when the slots' disk has several\n"
+          "                  and none holds this boot's loader or an installed build\n"
+          "  --command-line TEXT\n"
+          "                  the installed command line (default: the running one, or with\n"
+          "                  --from or --update, the installed one)\n"
+          "  --removable     also write \\EFI\\BOOT\\, the path firmware starts without a boot\n"
+          "                  entry\n"
+          "  --no-boot-entry do not make the installed build the firmware's first boot entry\n"
+          "  --force         overwrite a slot holding a volume that is not a system volume\n"
+          "  --reinstall     install even if the disk already boots this build\n"
+          "  --reboot        restart after a successful install\n"
+          "  --dry-run       show what would be written and write nothing; a fetched build\n"
+          "                  is still fetched and checked\n",
+          setup::kSlotName, setup::kManifest);
   return status;
 }
 } // namespace
@@ -462,6 +462,8 @@ int main(int argc, char *argv[], char *[]) {
       options.dryRun = true;
     } else if (argument == "--removable") {
       options.removable = true;
+    } else if (argument == "--no-boot-entry") {
+      options.noBootEntry = true;
     } else if (argument == "--force") {
       options.force = true;
     } else if (argument == "--update") {
@@ -495,11 +497,12 @@ int main(int argc, char *argv[], char *[]) {
   // What --set-command-line, --set-user-volume and --clear-user-volume do alone.
   auto anythingElse = options.list || options.confirm || options.update || !options.from.empty() ||
                       options.commandLine || options.reboot || options.dryRun ||
-                      options.removable || !options.slot.empty() || !options.esp.empty();
+                      options.removable || options.noBootEntry || !options.slot.empty() ||
+                      !options.esp.empty();
   if (options.bootEntry &&
       (options.list || options.confirm || options.update || !options.from.empty() ||
        options.commandLine || options.setCommandLine || options.markVolume || options.reboot ||
-       options.dryRun || options.removable || !options.slot.empty())) {
+       options.dryRun || options.removable || options.noBootEntry || !options.slot.empty())) {
     fprintf(stderr, "sysinstall: --boot-entry takes only --esp.\n");
     return usage(1);
   }

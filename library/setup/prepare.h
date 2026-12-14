@@ -26,7 +26,7 @@ namespace desktop::setup {
 // What each is made. An EFI system partition holds up to three sets of boot files while an install
 // writes one, and a slot a system volume with room for later ones to be larger.
 inline constexpr uint64_t kEfiBytes = 512ull * 1024 * 1024;
-inline constexpr uint64_t kSlotBytes = 1024ull * 1024 * 1024;
+inline constexpr uint64_t kSlotBytes = 4096ull * 1024 * 1024;
 inline constexpr size_t kSlots = 2;
 
 // The least a user volume is made.

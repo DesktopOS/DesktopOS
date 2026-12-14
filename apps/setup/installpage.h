@@ -69,6 +69,7 @@ private:
   ui::State<std::string> chosen_{std::string()};
   ui::State<std::string> from_{std::string()};
   ui::State<std::string> source_{std::string()};
+  ui::State<bool> bootEntry_{true};
   ui::State<bool> removable_{false};
 
   Asking asking_ = Asking::kNothing;

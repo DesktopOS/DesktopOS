@@ -16,9 +16,11 @@ from a web address or a folder
 offered are those that can be written and are not RAM disks. At first it chooses one that is ready
 for an install, or else one the running system is not on, or else one inside the machine, and the
 largest of several. Below the choices it says where the build would go and what is kept to fall back
-to, or everything in the way of installing it, each with what to do about it. An install can also be
-given to [any PC the disk is plugged into](../../kernel/boot.md#installing-to-a-disk), as `sysinstall
---removable` does. Once it has finished, the machine can be restarted.
+to, or everything in the way of installing it, each with what to do about it. An install ends by
+putting the build first in this PC's [boot entries](../../services/storage.md#boot-entries) unless
+that is turned off, as `sysinstall --no-boot-entry` does, and can also make the disk start on
+[any PC it is plugged into](../../kernel/boot.md#installing-to-a-disk), as `sysinstall --removable`
+does. Neither depends on the other. Once it has finished, the machine can be restarted.
 
 The choices `sysinstall` has options for that the page does not are the command line, which is the
 one `sysinstall` would choose, the partitions written, overwriting a slot that holds another kind of

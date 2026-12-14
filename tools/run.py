@@ -1571,7 +1571,7 @@ def make_format_disk(directory: str) -> str:
 # system's file system has all of does, which is given a table only with --force
 # (services/storage.md#partitioning-a-disk).
 WHOLE_DISK = "Whole.disk"
-WHOLE_DISK_SIZE = 5 * 1024 * 1024 * 1024
+WHOLE_DISK_SIZE = 10 * 1024 * 1024 * 1024
 
 
 def make_whole_disk(directory: str) -> str:

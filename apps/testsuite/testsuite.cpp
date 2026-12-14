@@ -33824,7 +33824,7 @@ static int usePartitioning() {
   };
 
   auto listed = run({"list"});
-  auto disk = lineWith(listed, "  5.0 GB  ");
+  auto disk = lineWith(listed, "  10.0 GB  ");
   if (!expect((code == 0) && disk.starts_with("block/"), "the disk was not listed.")) {
     return failures;
   }
@@ -33879,7 +33879,7 @@ static int usePartitioning() {
   run({"grow", kMount});
   expect(code == 0, "the partition was not made longer.");
   listed = run({"list"});
-  expect((wholeLine(listed, "Renamed Test").find("  5.0 GB  ") != std::string::npos) &&
+  expect((wholeLine(listed, "Renamed Test").find("  10.0 GB  ") != std::string::npos) &&
              (listed.find("Second Test") == std::string::npos),
          "the disk does not have the one partition, renamed and as long as it can be.");
   expect(contentsOf(file) == "kept\n", "changing its partition lost the volume's file.");
@@ -33889,7 +33889,7 @@ static int usePartitioning() {
   if (withdrawMount(kMount)) {
     expect(contentsOf(file) == "kept\n", "growing the volume lost its file.");
     expect(!statvfs(kMount, &space) &&
-               (space.f_blocks * space.f_frsize > 4ull * 1024 * 1024 * 1024),
+               (space.f_blocks * space.f_frsize > 9ull * 1024 * 1024 * 1024),
            "the volume did not fill the partition when it was mounted again.");
   } else {
     ++failures;
@@ -34013,15 +34013,15 @@ static int installSystem() {
   }
   line.replace(at, strlen("installtest=write"), "installtest=boot");
 
-  auto installed = runToybox({kProgram, "--removable", "--esp", kTestEsp, "--command-line", line},
-                             code, failures);
+  auto installed = runToybox(
+      {kProgram, "--removable", "--no-boot-entry", "--esp", kTestEsp, "--command-line", line}, code,
+      failures);
   logOutput("sysinstall", installed);
   failures += code != 0;
 
   // The firmware starts it from now on, by an entry that is first and is made once. The install
-  // above was for a removable disk, which the firmware needs none for, so this asks for it alone,
-  // as an install without --removable ends. The later boots start through it; see
-  // confirmInstalledBoot.
+  // above made none, so this asks for it alone, as an install without --no-boot-entry ends. The
+  // later boots start through it; see confirmInstalledBoot.
   auto entry = runToybox({kProgram, "--boot-entry"}, code, failures);
   logOutput("sysinstall --boot-entry", entry);
   failures += code != 0;

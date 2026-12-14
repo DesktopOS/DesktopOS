@@ -104,7 +104,7 @@ std::string planned(const Target &target) {
 }
 
 base::Async<bool> installing(Services &services, Told &told, Found found, std::string name,
-                             std::string source, bool removable) {
+                             std::string source, bool bootEntry, bool removable) {
   auto &report = services.report();
   const auto &survey = found->survey;
   std::unique_ptr<Build> build;
@@ -140,13 +140,14 @@ base::Async<bool> installing(Services &services, Told &told, Found found, std::s
   }
   told.installed = title + " is installed.";
 
-  // The firmware finds a removable disk's build by itself. Without an entry the build is installed
-  // all the same.
+  // Without an entry the build is installed all the same.
   auto added = false;
-  if (!removable && !co_await addBootEntry(services, *target.esp, added)) {
+  if (bootEntry && !co_await addBootEntry(services, *target.esp, added)) {
     told.installed +=
         " The firmware could not be set to start it. Choose it in the firmware's boot menu: " +
         installedLoader() + ".";
+  } else if (!bootEntry && !removable) {
+    told.installed += " To start it, choose " + installedLoader() + " in the firmware's boot menu.";
   }
   co_return true;
 }
@@ -302,9 +303,14 @@ ui::Element InstallPage::view() {
   rows.push_back(ui::labelled(
       "disk", ui::label("caption", "On"),
       {ui::comboBox("choice", titles_, chosen_.bind(), act([this] { suggestSource(); }))}));
-  auto removable = ui::checkbox("choice", "Make the disk start on any PC", removable_.bind());
-  removable.tooltip = "Also writes the boot files where firmware looks on an unfamiliar disk, "
-                      "replacing any other system’s there.";
+  auto entry = ui::checkbox("choice", "Add to this PC’s boot menu", bootEntry_.bind());
+  entry.tooltip = "Puts DesktopOS first in this PC’s boot order. An entry it has already stays "
+                  "where it is.";
+  rows.push_back(ui::labelled("entry", ui::label("caption", ""), {std::move(entry)}));
+  auto removable =
+      ui::checkbox("choice", "Also start from this disk on other PCs", removable_.bind());
+  removable.tooltip = "Writes \\EFI\\BOOT\\, which a PC starts from a disk it has no boot entry "
+                      "for. Replaces any other system’s files there.";
   rows.push_back(ui::labelled("removable", ui::label("caption", ""), {std::move(removable)}));
 
   std::vector<ui::Element> parts;
@@ -469,8 +475,8 @@ void InstallPage::install() {
   frame_.perform(
       "Installing on " + titleOf(*disk()),
       [found = found_, name = disk()->name, source = fetching() ? source_.get() : std::string(),
-       removable = removable_.get()](Services &services, Told &told) {
-        return installing(services, told, found, name, source, removable);
+       bootEntry = bootEntry_.get(), removable = removable_.get()](Services &services, Told &told) {
+        return installing(services, told, found, name, source, bootEntry, removable);
       },
       [this](const Outcome &outcome) {
         if (outcome.okay && !outcome.told.installed.empty()) {
