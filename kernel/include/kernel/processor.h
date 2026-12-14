@@ -159,7 +159,7 @@ void idleForever() NoReturn;
 void stopOtherProcessors();
 
 // Asks the next panic's stopOtherProcessors to report what each processor in `processors`, a mask
-// of processor numbers, was running when it stopped, for a panic about one processor waiting on
+// of processor numbers, was running when it stopped, for a panic whose cause may be running on
 // another. x86-64 stops them with an NMI, which arrives whatever they were doing; aarch64's halt
 // interrupt does not reach a processor that masked it, so it reports nothing.
 void requestPanicSnapshots(uint64_t processors);

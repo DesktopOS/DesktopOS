@@ -23,6 +23,14 @@ enum class Hang : uint32_t {
 
   // Recurses in the kernel, on the calling thread, until its kernel stack overflows. Never returns.
   kStack = 2,
+
+  // Stops nothing now: the kernel reports every thread and panics unless a call with this or
+  // kUnwatch comes within 30 seconds, or the calling process ends first. For a machine whose user
+  // space stops while the kernel runs.
+  kWatch = 3,
+
+  // Ends what kWatch started.
+  kUnwatch = 4,
 };
 } // namespace desktop
 

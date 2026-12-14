@@ -110,12 +110,15 @@ What the kernel prints or records for symbolizing on another machine names code 
 as `Kernel.dbg` does, whatever the slide (`kernelLinkAddress`):
 
 - a panic's instruction pointer, link register, stack trace and return addresses
-  ([output.md](../services/output.md#logs));
+  ([output.md](../services/output.md#logs)), and the other processors' frames;
+- the kernel stacks of a [thread report](watchdog.md#a-stopped-user-space), less their high half;
 - the lockup watchdog's warning;
 - a trace's kernel frames and wake sources ([trace.md](../library/trace.md#sampling)).
 
 So `llvm-symbolizer --obj=build/<arch>/kernel/<mode>-Kernel.dbg` and `tools/trace-report.py` read
-them as they always have. A panic also prints `Kernel slide:`, for any other pointer into the image
+them as they always have. `tools/panic.py --arch <arch> <log>` writes a panic's report, as a console
+or `logview -p` gave it, with each of these addresses' functions and lines under it; `--kernel`
+names the `Kernel.dbg` of a build other than the last one. A panic also prints `Kernel slide:`, for any other pointer into the image
 a register or the stack held: less the slide, it is the linked address. Test builds log the whole
 layout early in boot.
 

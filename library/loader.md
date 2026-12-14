@@ -208,7 +208,7 @@ program has what its declaration and its launcher's **authority** both allow, as
   can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
   own, for a program that starts what it is asked to but needs a manifest of its own, as
-  `lldb-server` does, so the programs it starts are not limited to its network scope. The scope
+  `lldb-server` and `logview --watch` do, so the programs it starts are not limited to its own uses. The scope
   is a system grant, so a bundle cannot declare it, and a launcher without it narrows it
   away, with the delegation, from what it starts. Terminal instead asks for each launch of
   its program to be a [profile launch](#profile-launches), and the desktop's launcher

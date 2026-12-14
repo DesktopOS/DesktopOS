@@ -15,11 +15,18 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <spawn.h>
+#include <string>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
+
+extern char **environ;
 
 namespace {
 
@@ -27,7 +34,7 @@ constexpr useconds_t kPollMicroseconds = 100 * 1000;
 
 int usage(int status) {
   auto *output = status ? stderr : stdout;
-  fprintf(output, "usage: logview [-w | -p | --hang soft|hard|stack]\n");
+  fprintf(output, "usage: logview [-w | -p | --hang soft|hard|stack | --watch [program ...]]\n");
   fprintf(output, "  Prints the system log.\n");
   fprintf(output, "  -w  keep printing new output\n");
   fprintf(output,
@@ -40,7 +47,82 @@ int usage(int status) {
   fprintf(output,
           "      processor at dispatch level (soft) or with interrupts masked (hard), or a\n");
   fprintf(output, "      kernel stack overflow. Needs debughang=1 on the kernel command line.\n");
+  fprintf(output, "  --watch [program ...]\n");
+  fprintf(output,
+          "      until stopped, run each program every 10 seconds, and have the kernel panic\n");
+  fprintf(output,
+          "      with what every thread was doing if a round takes over 30. Needs debughang=1.\n");
   return status;
+}
+
+// Runs `program` with no arguments and its output discarded, and waits for it to end. Empty if it
+// succeeded, or else what went wrong, as the end of a sentence.
+std::string runQuietly(const char *program) {
+  auto null = open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (null < 0) {
+    return std::string("could not open /dev/null: ") + strerror(errno);
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  for (int descriptor = 0; descriptor <= 2; ++descriptor) {
+    posix_spawn_file_actions_adddup2(&actions, null, descriptor);
+  }
+  char *arguments[] = {const_cast<char *>(program), nullptr};
+  pid_t child = -1;
+  auto error = posix_spawnp(&child, program, &actions, nullptr, arguments, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(null);
+  if (error) {
+    return std::string("could not start: ") + strerror(error);
+  }
+
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0) {
+    if (errno != EINTR) {
+      return std::string("could not wait for it: ") + strerror(errno);
+    }
+  }
+  if (WIFSIGNALED(status)) {
+    return "ended by signal " + std::to_string(WTERMSIG(status));
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+    return "ended with status " + std::to_string(WEXITSTATUS(status));
+  }
+  return {};
+}
+
+// Has the kernel panic with what every thread was doing unless this calls again within 30 seconds,
+// which it does every 10 once each of `programs` has run: a program waiting on a service that
+// stopped holds the next call back. The kernel stops watching when this process ends.
+int watchUserSpace(char **programs, int count) {
+  constexpr unsigned kCallSeconds = 10;
+  std::vector<bool> failed(static_cast<size_t>(count));
+  for (bool first = true;; first = false) {
+    for (int index = 0; index < count; ++index) {
+      auto problem = runQuietly(programs[index]);
+      if (!problem.empty() && !failed[static_cast<size_t>(index)]) {
+        fprintf(stderr, "logview: %s %s.\n", programs[index], problem.c_str());
+      }
+      failed[static_cast<size_t>(index)] = !problem.empty();
+    }
+
+    auto error = desktop::base::debugHang(desktop::Hang::kWatch);
+    if (error == desktop::SystemCallError::kAccessDenied) {
+      fprintf(stderr, "logview: the kernel watches only when booted with debughang=1.\n");
+      return 1;
+    }
+    if (error != desktop::SystemCallError::kSuccess) {
+      fprintf(stderr, "logview: debugHang failed (%ld).\n", static_cast<long>(error));
+      return 1;
+    }
+    if (first) {
+      printf("logview: watching. If this stops for 30 seconds, the kernel panics with what each "
+             "thread was doing, and logview -p prints it after the restart. Press Control-C to "
+             "stop.\n");
+      fflush(stdout);
+    }
+    sleep(kCallSeconds);
+  }
 }
 
 bool writeAll(const unsigned char *data, size_t length) {
@@ -169,6 +251,9 @@ int main(int argc, char *argv[], char *[]) {
         return 1;
       }
       return 0;
+    }
+    if (!std::strcmp(argv[index], "--watch")) {
+      return watchUserSpace(argv + index + 1, argc - index - 1);
     }
     if (!std::strcmp(argv[index], "-w")) {
       watch = true;

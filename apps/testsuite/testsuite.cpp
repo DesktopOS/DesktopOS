@@ -7303,19 +7303,21 @@ static int hangProcessor() {
   }
 }
 
-// debugHang stops the machine, so the kernel refuses it unless the boot command line has
-// debughang=1, which only tools/run.py --lockup gives. A kernel that took it here would hang a
-// processor, and the run would end in a panic. See kernel/watchdog.md#testing.
+// debugHang stops the machine, or has it panic once the caller stops calling, so the kernel refuses
+// it unless the boot command line has debughang=1, which only tools/run.py --lockup gives. A kernel
+// that took either here would end the run in a panic. See kernel/watchdog.md#testing.
 static int refuseHang() {
   if (bootOption("debughang", "") == "1") {
     return 0;
   }
 
-  auto error = desktop::base::debugHang(desktop::Hang::kDispatch);
-  if (error != desktop::SystemCallError::kAccessDenied) {
-    debugf("  debugHang without debughang=1 returned %ld rather than kAccessDenied.\n",
-           static_cast<long>(error));
-    return 1;
+  for (auto hang : {desktop::Hang::kDispatch, desktop::Hang::kWatch}) {
+    auto error = desktop::base::debugHang(hang);
+    if (error != desktop::SystemCallError::kAccessDenied) {
+      debugf("  debugHang(%d) without debughang=1 returned %ld rather than kAccessDenied.\n",
+             static_cast<int>(hang), static_cast<long>(error));
+      return 1;
+    }
   }
   return 0;
 }

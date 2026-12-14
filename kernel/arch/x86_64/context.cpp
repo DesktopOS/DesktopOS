@@ -192,6 +192,11 @@ FrameLocation locateFrame(const TrapFrame &frame) {
   return {frame.rip, frame.rbp, frame.rsp, (frame.cs & 3) != 0};
 }
 
+// The scheduler interrupt saves the stack pointer with nothing pushed below the frame.
+const TrapFrame &switchedFrame(const uintptr_t *stackPointer) {
+  return *reinterpret_cast<const TrapFrame *>(stackPointer);
+}
+
 // The trap flag is the thread's own: it is restored with the rest of rflags, and raises a
 // single-step exception after each instruction for as long as it stays set.
 void writeSingleStep(TrapFrame &frame, Thread &, bool step) {

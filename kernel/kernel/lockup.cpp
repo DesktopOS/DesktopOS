@@ -262,6 +262,39 @@ void checkOthers(unsigned self, uint64_t now) {
   }
 }
 
+// When user space must next call watchUserSpace, in monotonic microseconds, or zero if it is not
+// watched; and the process that called.
+std::atomic_uint64_t UserDeadline{0};
+std::atomic_uint64_t UserWatcher{0};
+
+// Reports every thread and panics if user space was watched and has not called in. A look comes
+// every ten to fifteen seconds, so the panic comes that much after the deadline at most.
+void checkUserSpace() {
+  auto deadline = UserDeadline.load(std::memory_order_acquire);
+  if (!deadline || (getMonotonicTicks() < deadline)) {
+    return;
+  }
+
+  // A watcher that ended, as one a person stopped does, stopped watching.
+  auto watcher = UserWatcher.load(std::memory_order_relaxed);
+  ProcessListEntry entry{};
+  if (!Process::list(watcher, &entry, 1) || (entry.id != watcher)) {
+    UserDeadline.compare_exchange_strong(deadline, 0, std::memory_order_relaxed);
+    return;
+  }
+
+  Process::reportThreads();
+  char message[96];
+  snprintf(message, sizeof(message), "User space stopped calling in: nothing did for %llu seconds.",
+           static_cast<unsigned long long>(kUserWatchSeconds));
+
+  // What the others were running, which names the threads the report shows as running. At dispatch
+  // level, so the processor left out is the one that panics.
+  InterruptProtection::Region region(Irql::kDispatch);
+  requestPanicSnapshots(~(uint64_t{1} << currentPcb()->number));
+  panic(message, nullptr, PanicKind::kOther);
+}
+
 // Looks at every processor, which finds one that stopped while every other was idle, and pets the
 // hardware watchdog.
 int watchThread(void *) {
@@ -305,6 +338,7 @@ int watchThread(void *) {
       }
     }
 
+    checkUserSpace();
     machineWatchdogPet();
   }
 }
@@ -386,6 +420,12 @@ uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now) {
 
   lockup.due = now + kCheckPeriod;
   return lockup.due;
+}
+
+void watchUserSpace(bool watch, uint64_t process) {
+  UserWatcher.store(process, std::memory_order_relaxed);
+  UserDeadline.store(watch ? getMonotonicTicks() + kUserWatchSeconds * 1'000'000 : 0,
+                     std::memory_order_release);
 }
 
 void startLockupWatchdog() {

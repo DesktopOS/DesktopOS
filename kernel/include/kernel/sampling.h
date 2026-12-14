@@ -28,6 +28,10 @@ struct FrameLocation {
 
 FrameLocation locateFrame(const TrapFrame &frame);
 
+// The frame a thread that is not running left on its kernel stack as it was switched out, or that
+// its creation laid down for its first switch, found from the stack pointer the switch saved.
+const TrapFrame &switchedFrame(const uintptr_t *stackPointer);
+
 // Follows the chain of frame records on a kernel stack from `framePointer`, appending each return
 // address to `into`, and returns how many it appended. The walk reads only [low, high), which the
 // caller has checked is committed stack, and stops where the chain leaves it. panic uses it too.

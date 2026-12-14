@@ -117,6 +117,12 @@ public:
   // but would be freed.
   static ProcessRef largest();
 
+  // Writes every live process to the log with the state of each of its threads, and each kernel
+  // stack a stopped thread is on, once for all the threads on it: what a machine whose user space
+  // has stopped was doing (kernel/watchdog.md#a-stopped-user-space). At passive level. Small enough
+  // to fit in what a panic keeps of the log, and allocates nothing but the thread lists it reads.
+  static void reportThreads();
+
   // Writes entries for every process with an ID of at least `after`, oldest first, up to `count`,
   // and returns how many were written.
   //

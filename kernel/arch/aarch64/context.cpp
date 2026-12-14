@@ -139,4 +139,9 @@ FrameLocation locateFrame(const TrapFrame &frame) {
 
   return {frame.elr, frame.x[29], reinterpret_cast<uintptr_t>(&frame) + sizeof(TrapFrame), false};
 }
+
+// switchThread saves the stack pointer below the frame and the frame record it pushes.
+const TrapFrame &switchedFrame(const uintptr_t *stackPointer) {
+  return *reinterpret_cast<const TrapFrame *>(stackPointer + 2);
+}
 } // namespace desktop::kernel

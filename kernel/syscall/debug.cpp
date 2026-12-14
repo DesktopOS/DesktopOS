@@ -11,6 +11,7 @@
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/lockup.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
 #include <memory>
@@ -197,6 +198,10 @@ SystemCallError debugHang(desktop::Hang kind) {
     reportPrintf("Thread %llu is overflowing its kernel stack, as a test asked.",
                  static_cast<unsigned long long>(currentThread()->getId()));
     overflowStack(0);
+    return SystemCallError::kSuccess;
+  case desktop::Hang::kWatch:
+  case desktop::Hang::kUnwatch:
+    watchUserSpace(kind == desktop::Hang::kWatch, currentProcess()->getId());
     return SystemCallError::kSuccess;
   default:
     return SystemCallError::kInvalid;

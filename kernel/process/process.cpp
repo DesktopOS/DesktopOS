@@ -8,7 +8,10 @@
  **********************************************************/
 #include "process_int.h"
 
+#include <iterator>
+#include <kernel/layout.h>
 #include <kernel/power.h>
+#include <kernel/sampling.h>
 
 namespace desktop::kernel {
 
@@ -295,6 +298,226 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
   }
 
   return true;
+}
+
+namespace {
+// The return addresses reportThreads keeps of a kernel stack: a system call's wait from its entry
+// to the switch fits. And how many stacks it tells apart, beyond which a thread's is not named.
+constexpr size_t kReportedDepth = 10;
+constexpr size_t kReportedStacks = 48;
+
+struct ReportedStack {
+  uint64_t returns[kReportedDepth];
+  size_t count;
+};
+
+// Static: a report comes once, just before a panic, on a machine that may be short of memory.
+ReportedStack ReportedStacks[kReportedStacks];
+size_t ReportedStackCount;
+
+// A process's line of the report: its threads' tokens, a run of equal ones as one, such as W3x4.
+// Written whenever it fills, and continued on the next line.
+class ReportLine {
+public:
+  explicit ReportLine(const char *head) {
+    used_ = std::min(static_cast<size_t>(std::max(snprintf(text_, sizeof(text_), "%s", head), 0)),
+                     kWidth);
+  }
+
+  void add(const char *token) {
+    if (repeats_ && !strcmp(token, last_)) {
+      ++repeats_;
+      return;
+    }
+    flush();
+    snprintf(last_, sizeof(last_), "%s", token);
+    repeats_ = 1;
+  }
+
+  void finish() {
+    flush();
+    reportPrintf("%s", text_);
+  }
+
+private:
+  static constexpr size_t kWidth = 160;
+
+  void flush() {
+    if (!repeats_) {
+      return;
+    }
+
+    char piece[32];
+    auto length = (repeats_ > 1) ? snprintf(piece, sizeof(piece), " %sx%u", last_, repeats_)
+                                 : snprintf(piece, sizeof(piece), " %s", last_);
+    auto size = std::min(static_cast<size_t>(std::max(length, 0)), sizeof(piece) - 1);
+    if (used_ + size > kWidth) {
+      reportPrintf("%s", text_);
+      used_ = static_cast<size_t>(snprintf(text_, sizeof(text_), " "));
+    }
+    memcpy(text_ + used_, piece, size + 1);
+    used_ += size;
+    repeats_ = 0;
+  }
+
+  char text_[kWidth + 1];
+  size_t used_ = 0;
+  char last_[24] = {};
+  unsigned repeats_ = 0;
+};
+} // namespace
+
+void Process::reportThreads() {
+  ReportedStackCount = 0;
+  auto now = getMonotonicTicks();
+
+  // Which of ReportedStacks a stopped thread is on, adding its stack if new, or -1 if it has none
+  // in the kernel or the table is full. The thread may start running while this reads its stack,
+  // which only makes what it reads wrong: the walk stays within the stack, which the reference
+  // keeps.
+  auto stackOf = [](Thread &thread) -> int {
+    auto top = reinterpret_cast<uintptr_t>(thread.kernelStackTop());
+    auto bottom = top - Thread::kernelStackBytes();
+    auto *saved = __atomic_load_n(&thread.kernelStackPointer_, __ATOMIC_RELAXED);
+    auto address = reinterpret_cast<uintptr_t>(saved);
+    if ((address < bottom) || (address >= top) || (top - address < sizeof(TrapFrame) + 16)) {
+      return -1;
+    }
+
+    auto where = locateFrame(switchedFrame(saved));
+    if (where.user) {
+      return -1;
+    }
+
+    uint64_t returns[kReportedDepth];
+    returns[0] = where.pc;
+    size_t count = 1;
+    if ((where.stackPointer >= bottom) && (where.stackPointer < top)) {
+      count += walkKernelFrames(where.framePointer, where.stackPointer, top, returns + 1,
+                                kReportedDepth - 1);
+    }
+
+    for (size_t index = 0; index < ReportedStackCount; ++index) {
+      const auto &known = ReportedStacks[index];
+      if ((known.count == count) && !memcmp(known.returns, returns, count * sizeof(returns[0]))) {
+        return static_cast<int>(index);
+      }
+    }
+
+    if (ReportedStackCount == kReportedStacks) {
+      return -1;
+    }
+
+    auto &added = ReportedStacks[ReportedStackCount];
+    memcpy(added.returns, returns, count * sizeof(returns[0]));
+    added.count = count;
+    return static_cast<int>(ReportedStackCount++);
+  };
+
+  auto tokenOf = [&](Thread &thread, char *token, size_t size) {
+    auto stopped = [&](char letter) {
+      auto stack = stackOf(thread);
+      if (stack < 0) {
+        snprintf(token, size, "%c", letter);
+      } else {
+        snprintf(token, size, "%c%d", letter, stack);
+      }
+    };
+
+    switch (thread.getState()) {
+    case Thread::kRunning:
+      snprintf(token, size, "R");
+      break;
+
+    case Thread::kReady: {
+      auto since = __atomic_load_n(&thread.readySince_, __ATOMIC_RELAXED);
+      auto waited = (since && (now > since)) ? (now - since) / 1'000'000 : 0;
+      snprintf(token, size, "Q%llu", static_cast<unsigned long long>(waited));
+      break;
+    }
+
+    case Thread::kWaiting:
+    case Thread::kWaitCommitted:
+    case Thread::kWaitProcessing:
+      stopped('W');
+      break;
+
+    case Thread::kSuspended:
+      stopped('S');
+      break;
+
+    case Thread::kCreating:
+      snprintf(token, size, "C");
+      break;
+
+    default:
+      snprintf(token, size, "E");
+      break;
+    }
+  };
+
+  auto report = [&](Process &process) {
+    const auto &image = process.getImageName();
+    auto slash = image.rfind('/');
+    char head[80];
+    snprintf(head, sizeof(head), "%llu %s:", static_cast<unsigned long long>(process.getId()),
+             image.c_str() + ((slash == std::string::npos) ? 0 : slash + 1));
+
+    ReportLine line(head);
+    for (const auto &thread : process.threads()) {
+      char token[24];
+      tokenOf(*thread, token, sizeof(token));
+      line.add(token);
+    }
+    line.finish();
+  };
+
+  reportPrintf("Threads by process: R running, Qn ready for n s, Wk waiting and Sk suspended on "
+               "kernel stack k, C starting, E ending.");
+  report(*system());
+
+  // The live list is in ID order, so the next to report is the first past the last reported.
+  for (uint64_t after = 0;;) {
+    ProcessRef next;
+    {
+      Spinlock::Region lock(LiveLock);
+      for (auto &process : Live) {
+        if ((process.getId() > after) && process.tryReference()) {
+          next = ProcessRef(&process, false);
+          break;
+        }
+      }
+    }
+    if (!next) {
+      break;
+    }
+    after = next->getId();
+    report(*next);
+  }
+
+  // Kernel addresses are below 4 GB from the image's base, so the low half tells them apart.
+  auto base = kernelLinkAddress(reinterpret_cast<uintptr_t>(&Process::reportThreads)) >> 32;
+  reportPrintf("Kernel stacks, newest call first, in Kernel.dbg's addresses less %08llx00000000:",
+               static_cast<unsigned long long>(base));
+  for (size_t index = 0; index < ReportedStackCount; ++index) {
+    const auto &stack = ReportedStacks[index];
+    char text[16 + kReportedDepth * 9];
+    auto used = static_cast<size_t>(snprintf(text, sizeof(text), "%zu:", index));
+    for (size_t at = 0; at < stack.count; ++at) {
+      used += static_cast<size_t>(
+          snprintf(text + used, sizeof(text) - used, " %08x",
+                   static_cast<uint32_t>(kernelLinkAddress(stack.returns[at]))));
+    }
+    reportPrintf("%s", text);
+  }
+
+  static const char *const kLevels[] = {"normal", "warning", "critical"};
+  auto level = static_cast<size_t>(memoryPressure());
+  reportPrintf("Memory: %llu of %llu pages free, %llu cached; pressure %s.",
+               static_cast<unsigned long long>(freePageCount()),
+               static_cast<unsigned long long>(totalPageCount()),
+               static_cast<unsigned long long>(cachedPageCount()),
+               (level < std::size(kLevels)) ? kLevels[level] : "unknown");
 }
 
 ProcessRef Process::create(const std::string &name, uint64_t parentId) {

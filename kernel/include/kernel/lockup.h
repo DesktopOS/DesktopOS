@@ -67,6 +67,13 @@ void lockupRest(bool woke);
 // Returns when the next check is due, or kNoDeadline while the processor is idle.
 uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now);
 
+// Has the watchdog thread report every thread and panic unless this is called again within
+// kUserWatchSeconds, or stops it with false. Stops too once `process`, the caller's, has ended. For
+// a machine whose user space stops while the kernel still schedules, which no other check notices
+// (kernel/watchdog.md#a-stopped-user-space).
+constexpr uint64_t kUserWatchSeconds = 30;
+void watchUserSpace(bool watch, uint64_t process);
+
 // Starts the watchdog thread, which notices a processor that no longer takes interrupts, and arms
 // the machine's hardware watchdog, which that thread pets. Called once, before user space starts.
 void startLockupWatchdog();

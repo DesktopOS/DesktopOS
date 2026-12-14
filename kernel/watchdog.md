@@ -79,6 +79,48 @@ Two gaps remain:
   other processor idle a hard lockup there is left to the hardware watchdog,
   whose reset the last boot's log then shows no panic for.
 
+## A stopped user space
+
+A machine whose programs all stop while the kernel goes on scheduling, such as
+one where every service waits on one that waits on something that never comes,
+trips none of this: each processor switches threads or sleeps, and the watchdog
+thread runs and pets the hardware watchdog. The pointer and the keyboard stop,
+nothing answers on the network, and the kept log on disk stops with the logger
+that writes it, so nothing says why.
+
+For that, a person can have the kernel watch user space. Booted with
+`debughang=1`, `logview --watch [program ...]` runs each program every ten
+seconds, with its output thrown away and what logview's launcher could give it
+([`loader:delegate`](../library/loader.md#bounded-launches)), and then calls
+`debugHang` with `kWatch`, which puts a deadline thirty seconds away. A program
+that waits on a service that stopped holds the next call back, so the programs
+to give are ones that ask the services that might stop, such as `gpumemory` the
+compositor, `net` the network and `ps` the statistics service. When the watchdog
+thread finds the deadline passed, it writes what every thread was doing
+(`Process::reportThreads`, in [process.cpp](process/process.cpp)) and panics
+with `User space stopped calling in`, so on a PC the report reaches the next
+boot through [the panic's text](#the-panics-text). The watch ends when the
+process that last called ends, as `logview --watch` does on Control-C, or with
+`kUnwatch`.
+
+The report has a line for each process, with a token for each thread in the
+order the process made them, a run of equal ones written once with its count,
+such as `W3x4`:
+
+- `R` running, `Qn` ready to run for `n` seconds.
+- `Wk` waiting, and `Sk` suspended, with `k` the kernel stack it is on. A thread
+  that has none to read has no number.
+- `C` starting, and `E` ending.
+
+Then each kernel stack once: the address the thread was switched out at, then
+the return addresses above it, as `Kernel.dbg` names them, with the high half
+the line before them gives left off to fit more in the 16 KB a panic keeps.
+Then free and cached pages and the memory pressure level. A thread can start
+running while its stack is read, which only makes that stack wrong. On x86-64
+the panic then gives each other processor's frame and process, as a lockup's
+does, which says what the threads shown running were doing. `tools/panic.py`
+names the code in all of it ([layout.md](layout.md#debugging)).
+
 ## The hardware watchdog
 
 The watchdog thread also pets the machine's hardware watchdog, which resets the
