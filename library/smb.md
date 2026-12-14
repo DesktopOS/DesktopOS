@@ -151,6 +151,7 @@ encryption of both ciphers' examples against Microsoft's Open Specifications blo
 ([testsuite/smbvectors.h](../apps/testsuite/smbvectors.h)); GMAC has no published example. `useSmb`
 runs the `smb` command against Samba, which `tools/run.py` starts when Homebrew's `samba` is
 installed, with a share that signs and one that demands encryption, and skips without it: the
-shares, directories, a file read in four pieces, GMAC and AES-128-GCM negotiated, encryption asked
+shares, directories, a file read in four pieces, AES-128-GCM negotiated and signing with GMAC (CMAC
+from Samba 4.25.3, which no longer offers GMAC), encryption asked
 for and demanded, and the messages for a wrong password, a login not kept, and a missing share and
 file.

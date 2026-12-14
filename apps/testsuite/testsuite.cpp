@@ -9826,10 +9826,11 @@ static int useSmb() {
     ++failures;
   }
 
-  // Samba prefers GMAC and AES-128-GCM, so asking for both first gets them, and from 4.22 on
-  // leases directories as well as files.
+  // Asking for AES-128-GCM first gets it. Signing is GMAC up to Samba 4.25.2 and CMAC from 4.25.3,
+  // which signs with GMAC no more (CVE-2026-126983, nonces reused on session binds, which this
+  // client never makes). From 4.22 on Samba leases directories as well as files.
   run({"smb", "info", url + "/plain"}, 0,
-      {"Signing:    AES-128-GMAC", "Cipher:     AES-128-GCM", "Leases:     files and directories",
+      {"Signing:    AES-128-", "Cipher:     AES-128-GCM", "Leases:     files and directories",
        "plain, signed"});
   run({"smb", "info", url + "/secret"}, 0, {"secret, encrypted"});
   run({"smb", "info", "--encrypt", url + "/plain"}, 0, {"plain, encrypted"});
