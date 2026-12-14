@@ -143,7 +143,7 @@ void loopback() {
   expect(probe("network,loader,vfs", kSandbox, {"pair"}), kAllowed,
          "a connection over loopback between two programs in one sandbox");
 
-  // A listener with network:guests, as the Machines service's monitor is, takes connections from
+  // A listener with network:guests, as VmWorker is, takes connections from
   // other sandboxes with network:local, and only those. Each listener has network:local to give it.
   expect(probe("network:guests,network:local,loader,vfs", kSandbox,
                {"pair", "network:local", kGuestSandbox}),

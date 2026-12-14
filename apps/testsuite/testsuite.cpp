@@ -14256,7 +14256,7 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
       desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
       desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
-      desktop::SystemRights::kMachines;
+      desktop::SystemRights::kVms;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,

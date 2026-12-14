@@ -57,12 +57,12 @@ namespace {
 // only the key agent holds, the one that lets it show a Bluetooth pairing's passkey, which only the
 // bluetooth service holds, the one that lets it list and take back what is kept, which only
 // Settings holds for its Privacy page, and the one that lets it ask which folders Linux sees, which
-// only the Machines service holds.
+// only VmManager holds.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
 constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
-constexpr const char *kMachinesScope = "machines";
+constexpr const char *kVmsScope = "vms";
 
 // The application Linux's answers are kept for: the Linux component, named as an installed
 // bundle's program would be. See services/policy.md#linux.
@@ -998,9 +998,9 @@ private:
 class Connection final : public rpc::Policy::Service {
 public:
   Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayBluetooth,
-             bool mayManage, bool mayMachines)
+             bool mayManage, bool mayVms)
       : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
-        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayMachines_(mayMachines) {}
+        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayVms_(mayVms) {}
 
   base::rpc::Handled review(ReviewContext context) override {
     if (!mayOpen(context)) {
@@ -1284,9 +1284,8 @@ public:
   }
 
   base::rpc::Handled guestAccess(GuestAccessContext context) override {
-    if (!mayMachines_) {
-      base::logWarning("%s asked what Linux may use without policy:machines.",
-                       application_.c_str());
+    if (!mayVms_) {
+      base::logWarning("%s asked what Linux may use without policy:vms.", application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -1311,8 +1310,8 @@ public:
   }
 
   base::rpc::Handled shareFolder(ShareFolderContext context) override {
-    if (!mayMachines_) {
-      base::logWarning("%s asked to share a folder with Linux without policy:machines.",
+    if (!mayVms_) {
+      base::logWarning("%s asked to share a folder with Linux without policy:vms.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -1464,7 +1463,7 @@ private:
   const bool mayKeys_;
   const bool mayBluetooth_;
   const bool mayManage_;
-  const bool mayMachines_;
+  const bool mayVms_;
 
   // The pairing sheet pairDevice is showing, or waiting to show.
   std::shared_ptr<PairingSheet> pairing_;
@@ -1480,20 +1479,19 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false,
-         mayMachines = false;
+    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false, mayVms = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
       mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
       mayBluetooth = mayBluetooth || (std::string_view(scope.cStr()) == kBluetoothScope);
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
-      mayMachines = mayMachines || (std::string_view(scope.cStr()) == kMachinesScope);
+      mayVms = mayVms || (std::string_view(scope.cStr()) == kVmsScope);
     }
 
     Caller caller;
     caller.connection =
         std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen,
-                                     mayKeys, mayBluetooth, mayManage, mayMachines);
+                                     mayKeys, mayBluetooth, mayManage, mayVms);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

@@ -89,7 +89,7 @@ public:
         desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
         desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
         desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
-        desktop::SystemRights::kMachines;
+        desktop::SystemRights::kVms;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -339,7 +339,7 @@ int main(int, char *argv[], char *[]) {
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
       desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
       desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice |
-      desktop::SystemRights::kMachines;
+      desktop::SystemRights::kVms;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

@@ -201,7 +201,7 @@ connections until something listened on it again, as a stale name does on Linux.
 
 A few names in `/dev` are sockets a service answers rather than a listening program:
 `/dev/ssh-agent`, the [key agent](keys.md#the-ssh-agent-protocol), and `/dev/docker`, Docker's
-engine in [Linux](machines.md#docker). Connecting to one, PosixFs
+engine in [Linux](vms.md#docker). Connecting to one, PosixFs
 answers `Directory.connect` with the name of a service and a *facet*, the protocol the connection is
 to speak, and drops the channel it was sent; the C library then opens that service itself
 (`ServiceRegistry.open` in [service_registry.capnp](loader/service_registry.capnp)) and makes a

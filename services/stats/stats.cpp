@@ -22,8 +22,6 @@
 #include <exception>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
-#include <machines.capnp.h>
-#include <machines.rpc.h>
 #include <map>
 #include <memory>
 #include <network.capnp.h>
@@ -38,6 +36,8 @@
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
+#include <vms.capnp.h>
+#include <vms.rpc.h>
 
 // Machine statistics.
 //
@@ -576,13 +576,13 @@ public:
   }
 
   base::rpc::Handled guests(GuestsContext context) override {
-    auto machines = co_await reachMachines();
-    if (!machines) {
+    auto manager = co_await reachVmManager();
+    if (!manager) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto request = machines->client.guestsRequest();
+    auto request = manager->client.guestsRequest();
     request.setProcesses(true);
     auto answer = co_await request.send();
     if (!answer.ok()) {
@@ -873,35 +873,34 @@ private:
     co_return network_;
   }
 
-  // The Machines service connection, kept like the network service's.
-  struct MachinesConnection {
-    MachinesConnection(base::Executor &executor, base::Channel channel)
-        : transport(executor, std::move(channel), rpc::Machines::kInterfaceId), client(transport) {
+  // The connection to VmManager, kept like the network service's.
+  struct VmManagerConnection {
+    VmManagerConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::VmManager::kInterfaceId), client(transport) {
       transport.start();
     }
 
     base::rpc::Client transport;
-    rpc::Machines::Client client;
+    rpc::VmManager::Client client;
   };
 
-  base::Async<std::shared_ptr<MachinesConnection>> reachMachines() {
-    if (machines_ && !base::connectionLost(machines_->transport)) {
-      co_return machines_;
+  base::Async<std::shared_ptr<VmManagerConnection>> reachVmManager() {
+    if (vmManager_ && !base::connectionLost(vmManager_->transport)) {
+      co_return vmManager_;
     }
-    machines_.reset();
+    vmManager_.reset();
 
     auto request = registry_.openRequest();
-    request.setName("machines");
+    request.setName("vms");
 
     auto opened = co_await request.send();
     if (!opened.ok()) {
-      base::logError("Could not reach the Machines service: %ld.",
-                     static_cast<long>(opened.status()));
+      base::logError("Could not reach VmManager: %ld.", static_cast<long>(opened.status()));
       co_return nullptr;
     }
 
-    machines_ = std::make_shared<MachinesConnection>(executor_, opened.handles.service.take());
-    co_return machines_;
+    vmManager_ = std::make_shared<VmManagerConnection>(executor_, opened.handles.service.take());
+    co_return vmManager_;
   }
 
   // The Device Manager connection, opened and kept like the namespace connection.
@@ -969,7 +968,7 @@ private:
   bool networkReached_ = false;
   std::shared_ptr<NetworkConnection> network_;
 
-  std::shared_ptr<MachinesConnection> machines_;
+  std::shared_ptr<VmManagerConnection> vmManager_;
 
   DeviceConnections<rpc::Gpu> gpus_;
   DeviceConnections<rpc::Sensors> sensors_;

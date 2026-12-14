@@ -182,8 +182,8 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
-  if (name == "machines") {
-    right = desktop::SystemRights::kMachines;
+  if (name == "vms") {
+    right = desktop::SystemRights::kVms;
     return true;
   }
 
@@ -954,8 +954,8 @@ BundleUse bundleUse(std::string_view entry) {
       // (drivers/i2c.md#programs).
       {"devices:hid", BundleUse::kAsked},
       // Docker's engine in Linux, whose containers reach what Linux may and the folders shared
-      // with it, each of which the person is asked about first (services/machines.md#docker).
-      {"machines.docker", BundleUse::kAsked},
+      // with it, each of which the person is asked about first (services/vms.md#docker).
+      {"vms.docker", BundleUse::kAsked},
   };
   for (const auto &[known, use] : kUses) {
     if (entry == known) {

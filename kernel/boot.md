@@ -220,7 +220,7 @@ boot restarts the machine, its last line is the [ACPI service's](../services/acp
 `Restarting the machine.`, which it waits for the Logger to write before it resets.
 The harness then boots again in the same QEMU, whose reset keeps memory as a warm
 reset does, with the suite's `previous log` and
-[`linux restarted`](../services/machines.md#testing) tests and
+[`linux restarted`](../services/vms.md#testing) tests and
 `previouslog=Restarting-the-machine.`, which `previous log` requires in what the
 first boot kept. The options naming the servers the first boot's tests reach are
 left out.

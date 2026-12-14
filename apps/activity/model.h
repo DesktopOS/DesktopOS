@@ -35,7 +35,7 @@ struct Sample {
   // not asked about, or ended before it could be.
   std::map<uint64_t, std::vector<stats::Thread>> threads;
 
-  // The guests, when the threads of a guest's monitor are shown.
+  // The guests, when the threads of a guest's worker are shown.
   std::vector<stats::Guest> guests;
   stats::Energy energy;
   std::vector<stats::Gpu> gpus;
@@ -180,7 +180,7 @@ public:
   const std::vector<ProcessUse> &processes() const { return processes_; }
   const std::vector<ThreadUse> *threadsOf(uint64_t process) const;
 
-  // The guest a process runs as its monitor, and Linux's processes there, while its threads are
+  // The guest a process runs as its worker, and Linux's processes there, while its threads are
   // shown.
   const stats::Guest *guestOf(uint64_t process) const;
   const std::vector<GuestProcessUse> *guestProcessesOf(uint64_t process) const;

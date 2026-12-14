@@ -34,7 +34,6 @@
 #include <loader.rpc.h>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
-#include <machines.rpc.h>
 #include <memory>
 #include <optional>
 #include <power.capnp.h>
@@ -48,6 +47,7 @@
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
+#include <vms.rpc.h>
 #include <window.capnp.h>
 #include <window.rpc.h>
 
@@ -366,9 +366,9 @@ public:
 
     // Covered first, so nothing of the session shows on waking until Lock decides whether to ask
     // for the password. See services/lock.md#sleeping. Then guests pause, so that their clocks
-    // leave the sleep out (services/machines.md#host-sleep).
+    // leave the sleep out (services/vms.md#host-sleep).
     (void)co_await tellLock(true);
-    (void)co_await tellMachines(true);
+    (void)co_await tellVmManager(true);
 
     auto flushed = co_await flushVolumes(false);
     if (flushed) {
@@ -419,7 +419,7 @@ public:
 
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
-    (void)co_await tellMachines(false);
+    (void)co_await tellVmManager(false);
     (void)co_await tellLock(false);
 
     // A lid closed while this ran, such as while the devices resumed, is acted on now that another
@@ -544,41 +544,41 @@ private:
     co_return status == SystemCallError::kSuccess;
   }
 
-  // Tells the Machines service the machine is about to sleep, which pauses every guest, or has
+  // Tells VmManager the machine is about to sleep, which pauses every guest, or has
   // woken, whether or not it slept, which resumes those that ran.
-  base::Async<bool> tellMachines(bool sleeping) {
-    if (!machinesClient_ && !co_await open("machines", rpc::Machines::kInterfaceId,
-                                           machinesTransport_, machinesClient_)) {
+  base::Async<bool> tellVmManager(bool sleeping) {
+    if (!vmManagerClient_ && !co_await open("vms", rpc::VmManager::kInterfaceId,
+                                            vmManagerTransport_, vmManagerClient_)) {
       co_return false;
     }
-    auto request = machinesClient_->sleepingRequest();
+    auto request = vmManagerClient_->sleepingRequest();
     request.setSleeping(sleeping);
     auto status = (co_await request.send()).status();
     if (status != SystemCallError::kSuccess) {
-      base::logWarning("Machines refused %s with %ld.",
+      base::logWarning("VmManager refused %s with %ld.",
                        sleeping ? "pausing its guests" : "resuming its guests",
                        static_cast<long>(status));
     }
     co_return status == SystemCallError::kSuccess;
   }
 
-  // Has the Machines service save every Linux guest as the machine is about to stop, and hold what
+  // Has VmManager save every Linux guest as the machine is about to stop, and hold what
   // would start one until told, with `stopping` false, that the machine goes on.
   base::Async<bool> saveGuests(bool stopping) {
     DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.saveGuests");
     if (stopping) {
       enterStage(::Power::Stage::SAVING_GUESTS);
     }
-    if (!machinesClient_ && !co_await open("machines", rpc::Machines::kInterfaceId,
-                                           machinesTransport_, machinesClient_)) {
+    if (!vmManagerClient_ && !co_await open("vms", rpc::VmManager::kInterfaceId,
+                                            vmManagerTransport_, vmManagerClient_)) {
       co_return false;
     }
-    auto request = machinesClient_->stoppingRequest();
+    auto request = vmManagerClient_->stoppingRequest();
     request.setStopping(stopping);
     auto status = (co_await request.send()).status();
     if (status != SystemCallError::kSuccess) {
-      base::logWarning("Machines refused %s with %ld.", stopping ? "saving its guests" : "going on",
-                       static_cast<long>(status));
+      base::logWarning("VmManager refused %s with %ld.",
+                       stopping ? "saving its guests" : "going on", static_cast<long>(status));
     }
     co_return status == SystemCallError::kSuccess;
   }
@@ -1383,8 +1383,8 @@ private:
   std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
   std::unique_ptr<base::rpc::Client> lockTransport_;
   std::unique_ptr<rpc::Lock::Client> lockClient_;
-  std::unique_ptr<base::rpc::Client> machinesTransport_;
-  std::unique_ptr<rpc::Machines::Client> machinesClient_;
+  std::unique_ptr<base::rpc::Client> vmManagerTransport_;
+  std::unique_ptr<rpc::VmManager::Client> vmManagerClient_;
 
   bool firmwareReached_ = false;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;

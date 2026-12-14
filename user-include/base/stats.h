@@ -354,7 +354,7 @@ struct Network {
   std::vector<NetworkProtocol> protocols;
 };
 
-// A process in a Linux guest, by Linux's figures: services/machines/agent.md.
+// A process in a Linux guest, by Linux's figures: services/vms/agent.md.
 struct GuestProcess {
   uint32_t id = 0;
   uint32_t parent = 0;
@@ -363,10 +363,10 @@ struct GuestProcess {
   uint64_t residentBytes = 0;
 };
 
-// A Linux guest, what it holds and its processes; see services/machines.md#memory.
+// A Linux guest, what it holds and its processes; see services/vms.md#memory.
 struct Guest {
-  // Its monitor's process identity.
-  uint64_t monitor = 0;
+  // Its worker's process identity.
+  uint64_t worker = 0;
   bool paused = false;
   uint32_t processors = 0;
 

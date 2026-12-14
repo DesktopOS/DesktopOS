@@ -31,7 +31,7 @@ struct Reach {
   // `network:providers`, which lets it see how the programs that provide tunnels are doing.
   bool providers = false;
   // `network:guests`, which lets programs in other sandboxes with `network:local` connect to its
-  // listeners on this machine, as the Machines service's monitor listens for Linux's servers.
+  // listeners on this machine, as VmWorker listens for Linux's servers.
   bool guests = false;
   // Which running program it is, or zero for the Loader's own connections: every connection a
   // program makes has the same one, and no other program's has.

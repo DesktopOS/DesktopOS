@@ -12,8 +12,8 @@ forget its [recent documents](#recent-documents), keep and read the folders chos
 partition ([boot files](#boot-files)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
-pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:machines`, which only the
-[Machines service](machines.md) declares, lets it ask whether Linux may use a folder and the network,
+pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:vms`, which only the
+[VmManager](vms.md) declares, lets it ask whether Linux may use a folder and the network,
 and read what it may ([Linux](#linux)); `policy:manage`, which only Settings declares, lets it list and
 take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is
 not attack surface for one.
@@ -202,11 +202,11 @@ synthesizes input, so `useBootFileGrants` checks what the service gives once it 
 
 ## Linux
 
-The Machines service asks `Policy.shareFolder` before a command runs in a folder Linux does not see
-([shared folders](machines.md#shared-folders)), and, while no guest runs, whether Linux may reach
-the internet and the local network ([the network](machines.md#the-network)). It asks the same before
+VmManager asks `Policy.shareFolder` before a command runs in a folder Linux does not see
+([shared folders](vms.md#shared-folders)), and, while no guest runs, whether Linux may reach
+the internet and the local network ([the network](vms.md#the-network)). It asks the same before
 a connection to Docker starts Linux, and for each folder a Docker container or volume binds
-([Docker](machines.md#docker)). A folder an approved
+([Docker](vms.md#docker)). A folder an approved
 one holds is shared, and one declined is not, without asking. Otherwise the folder sheet
 ([allowsheet.cpp](policy/allowsheet.cpp)) asks whether Linux may use the folder, by its name and
 path, and says that programs in Linux can read and change everything in it. Beneath, it asks about
@@ -221,11 +221,11 @@ each use checked, and declines each unchecked. Don't Allow declines the folder a
 the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
 the sheet closing keep nothing, so the next command asks again. When no sheet can be shown,
 `shareFolder` fails with `kNoCall` and nothing is shared. It waits its turn behind any other sheet.
-`guestAccess` gives what is approved, which the Machines service gives Linux as the guest starts.
+`guestAccess` gives what is approved, which VmManager gives Linux as the guest starts.
 
 The Privacy page lists Linux with its answers. Revoking one takes it away from the guest's next
 start, and Ask Again forgets every answer, so the next command asks again. The suite cannot answer
-the sheet, so `linux` writes the answers and checks what the Machines service does with them.
+the sheet, so `linux` writes the answers and checks what VmManager does with them.
 
 ## Bluetooth pairing
 

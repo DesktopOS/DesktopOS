@@ -25,7 +25,6 @@
 #include <fstream>
 #include <ifaddrs.h>
 #include <iterator>
-#include <machines.rpc.h>
 #include <map>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -49,12 +48,13 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <vms.rpc.h>
 #if defined(__x86_64__)
 #include <cpuid.h>
 #endif
 
 // Virtual machines, which GuestTest (apps/guesttest) runs: this starts it and waits for it. Then
-// Linux, which `linux` runs (services/machines.md).
+// Linux, which `linux` runs (services/vms.md).
 namespace desktop {
 int testGuests();
 int testLinux();
@@ -229,10 +229,10 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-// Where Linux is saved when it goes unused (machines.h's kGuestState).
+// Where Linux is saved when it goes unused (vmmanager.h's kGuestState).
 constexpr char kGuestState[] = "/User/State/Linux/Guest.state";
 
-// The pages of the guest's memory its monitor holds, or -1 when no monitor runs.
+// The pages of the guest's memory its worker holds, or -1 when no worker runs.
 int64_t guestPages() {
   ProcessListEntry entries[kMaxProcessListBatch];
   uint64_t after = 0;
@@ -242,7 +242,7 @@ int64_t guestPages() {
       return -1;
     }
     for (size_t i = 0; i < count; ++i) {
-      if (std::string_view(entries[i].name, entries[i].nameLength) == "Monitor") {
+      if (std::string_view(entries[i].name, entries[i].nameLength) == "VmWorker") {
         return static_cast<int64_t>(entries[i].pagesetPages);
       }
     }
@@ -253,7 +253,7 @@ int64_t guestPages() {
   }
 }
 
-// Memory Linux frees comes back: a command that fills 256 MB raises what the monitor holds, and
+// Memory Linux frees comes back: a command that fills 256 MB raises what the worker holds, and
 // once it ends, the free blocks Linux reports bring it down again. Prints how long that took.
 int testLinuxMemory() {
   constexpr int64_t kFilled = (int64_t{256} << 20) / 4096;
@@ -293,7 +293,7 @@ int testLinuxMemory() {
 // did not grow.
 uint64_t grownTo = 0;
 
-// What Machines.guests says of the guest it lists first: whether it is paused, its memory and the
+// What VmManager.guests says of the guest it lists first: whether it is paused, its memory and the
 // most it may grow to, the memory Linux last said it has, and with `processes` the names of Linux's
 // processes. Nothing if it lists none or does not answer within ten seconds.
 struct GuestSeen {
@@ -308,13 +308,13 @@ std::optional<GuestSeen> guestSeen(bool processes) {
   base::Executor executor;
   std::optional<GuestSeen> seen;
   auto ask = [&]() -> base::Task {
-    auto opened = co_await base::openService(executor, "machines");
+    auto opened = co_await base::openService(executor, "vms");
     if (opened.ok()) {
       base::rpc::Client transport(executor, opened.handles.service.take(),
-                                  rpc::Machines::kInterfaceId);
-      rpc::Machines::Client machines(transport);
+                                  rpc::VmManager::kInterfaceId);
+      rpc::VmManager::Client manager(transport);
       transport.start();
-      auto request = machines.guestsRequest();
+      auto request = manager.guestsRequest();
       request.setProcesses(processes);
       auto answer = co_await request.send();
       if (answer.ok() && (answer.results().getGuests().size() > 0)) {
@@ -353,7 +353,7 @@ std::optional<bool> guestPaused() {
 int testLinuxGrowth() {
   auto seen = guestSeen(false);
   if (!seen || !seen->total) {
-    base::logError("Linux: Machines.guests gave no memory figures for the guest.");
+    base::logError("Linux: VmManager.guests gave no memory figures for the guest.");
     return 1;
   }
   if (seen->most <= seen->bytes) {
@@ -1761,7 +1761,7 @@ int testLinuxDocker() {
 
 int testGuests() { return runGuestTest({}, 60); }
 
-// Whether the guest is saved, in at most 180 seconds: its monitor has ended and left its state. A
+// Whether the guest is saved, in at most 180 seconds: its worker has ended and left its state. A
 // debug build under nested virtualization can take more than a minute to fall idle.
 bool linuxSaved() {
   for (int waited = 0; waited < 1800; ++waited) {
@@ -1857,7 +1857,7 @@ int testLinux() {
   }
   // A disk of its own, which Linux gives a file system and on which no environment is installed,
   // unless a guest runs already.
-  constexpr char kDisk[] = "/User/State/Linux/Disk.img"; // machines.h's kLinuxDisk
+  constexpr char kDisk[] = "/User/State/Linux/Disk.img"; // vmmanager.h's kLinuxDisk
   if ((guestPages() < 0) && unlink(kDisk) && (errno != ENOENT)) {
     base::logError("Linux: its disk could not be removed: %s.", strerror(errno));
     return 1;
@@ -1913,7 +1913,7 @@ int testLinux() {
       std::find(seen->processes.begin(), seen->processes.end(), "agent") == seen->processes.end() ||
       std::find(seen->processes.begin(), seen->processes.end(), "kthreadd") !=
           seen->processes.end()) {
-    base::logError("Linux: Machines.guests listed %zu of the guest's processes, without the agent "
+    base::logError("Linux: VmManager.guests listed %zu of the guest's processes, without the agent "
                    "or with the kernel's threads.",
                    seen ? seen->processes.size() : size_t{0});
     ++failures;
@@ -1971,7 +1971,7 @@ int testLinuxPauses() {
   for (;;) {
     auto paused = guestPaused();
     if (!paused) {
-      base::logError("Linux: Machines.guests did not list the guest.");
+      base::logError("Linux: VmManager.guests did not list the guest.");
       return 1;
     }
     if (*paused) {
@@ -1987,7 +1987,7 @@ int testLinuxPauses() {
                 static_cast<long long>(guestPages() * 4096 >> 20));
   auto seen = guestSeen(false);
   if (!seen || (seen->total == 0)) {
-    base::logError("Linux: Machines.guests gave a paused guest no memory figures from Linux.");
+    base::logError("Linux: VmManager.guests gave a paused guest no memory figures from Linux.");
     return 1;
   }
   // What it grew to, it unplugged as it paused.

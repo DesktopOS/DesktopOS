@@ -1,5 +1,5 @@
 {
   "program": "Stats",
   "services": ["stats"],
-  "uses": ["network", "machines", "devices:gpu", "devices:sensors"]
+  "uses": ["network", "vms", "devices:gpu", "devices:sensors"]
 }

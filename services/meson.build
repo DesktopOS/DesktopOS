@@ -292,7 +292,7 @@ program_schemas += {
   'Power': [
     'power',
     'lock',
-    'machines',
+    'vms',
     'acpi',
     'gpio',
     'window',
@@ -508,59 +508,59 @@ program_libraries += {'Media': ['applications', 'settings']}
 service_programs += ['Media']
 package_manifests += files('media/media.json')
 
-# Linux in a virtual machine: the Machines service, the monitor it starts for the guest, and the
-# `linux` command; see machines.md. The monitor runs guests of its own architecture, and has no
+# Linux in a virtual machine: VmManager, the VmWorker it starts for the guest, and the
+# `linux` command; see vms.md. VmWorker runs guests of its own architecture, and has no
 # manifest: the service names exactly what it may do at each start.
-capnp_schemas += {'machines': 'services/machines/machines.capnp'}
+capnp_schemas += {'vms': 'services/vms/vms.capnp'}
 program_sources += {
-  'Machines': files(
-    'machines/machines.cpp',
-    'machines/volume.cpp',
-    'machines/docker.cpp',
-    'machines/servers.cpp',
+  'VmManager': files(
+    'vms/vmmanager.cpp',
+    'vms/volume.cpp',
+    'vms/docker.cpp',
+    'vms/servers.cpp',
   ),
 }
 program_schemas += {
-  'Machines': ['machines', 'filesystem', 'vfs', 'policy', 'open', 'loader', 'service_registry', 'logger'],
+  'VmManager': ['vms', 'filesystem', 'vfs', 'policy', 'open', 'loader', 'service_registry', 'logger'],
 }
-program_libraries += {'Machines': ['filesystem', 'settings']}
-service_programs += ['Machines']
-package_manifests += files('machines/machines.json')
-program_sources += {'linux': files('machines/linux.cpp')}
-program_schemas += {'linux': ['machines', 'service_registry', 'logger']}
+program_libraries += {'VmManager': ['filesystem', 'settings']}
+service_programs += ['VmManager']
+package_manifests += files('vms/vmmanager.json')
+program_sources += {'linux': files('vms/linux.cpp')}
+program_schemas += {'linux': ['vms', 'service_registry', 'logger']}
 tool_programs += ['linux']
-package_manifests += files('machines/linux.json')
-monitor_sources = files(
-  'machines/monitor/balloon.cpp',
-  'machines/monitor/devices.cpp',
-  'machines/monitor/disk.cpp',
-  'machines/monitor/files.cpp',
-  'machines/monitor/hotplug.cpp',
-  'machines/monitor/machine.cpp',
-  'machines/monitor/main.cpp',
-  'machines/monitor/memory.cpp',
-  'machines/monitor/saving.cpp',
-  'machines/monitor/sockets.cpp',
-  'machines/monitor/virtio.cpp',
-  'machines/monitor/watcher.cpp',
-  'machines/monitor/window.cpp',
+package_manifests += files('vms/linux.json')
+worker_sources = files(
+  'vms/worker/balloon.cpp',
+  'vms/worker/devices.cpp',
+  'vms/worker/disk.cpp',
+  'vms/worker/files.cpp',
+  'vms/worker/hotplug.cpp',
+  'vms/worker/machine.cpp',
+  'vms/worker/main.cpp',
+  'vms/worker/memory.cpp',
+  'vms/worker/saving.cpp',
+  'vms/worker/sockets.cpp',
+  'vms/worker/virtio.cpp',
+  'vms/worker/watcher.cpp',
+  'vms/worker/window.cpp',
 )
 if host_machine.cpu_family() == 'x86_64'
-  monitor_sources += files(
-    'machines/monitor/decode.cpp',
-    'machines/monitor/ioapic.cpp',
-    'machines/monitor/x86_64.cpp',
+  worker_sources += files(
+    'vms/worker/decode.cpp',
+    'vms/worker/ioapic.cpp',
+    'vms/worker/x86_64.cpp',
   )
 else
-  monitor_sources += files(
-    'machines/monitor/aarch64.cpp',
-    'machines/monitor/distributor.cpp',
-    'machines/monitor/fdt.cpp',
+  worker_sources += files(
+    'vms/worker/aarch64.cpp',
+    'vms/worker/distributor.cpp',
+    'vms/worker/fdt.cpp',
   )
 endif
-program_sources += {'Monitor': monitor_sources}
-program_schemas += {'Monitor': ['machines', 'filesystem', 'vfs', 'logger']}
-tool_programs += ['Monitor']
+program_sources += {'VmWorker': worker_sources}
+program_schemas += {'VmWorker': ['vms', 'filesystem', 'vfs', 'logger']}
+tool_programs += ['VmWorker']
 
 meters_item_test = executable(
   'meters-item-test',

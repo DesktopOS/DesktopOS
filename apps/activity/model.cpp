@@ -153,13 +153,13 @@ void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t e
   for (const auto &guest : next.guests) {
     std::unordered_map<uint32_t, uint64_t> earlier;
     for (const auto &before : previous.guests) {
-      if (before.monitor == guest.monitor) {
+      if (before.worker == guest.worker) {
         for (const auto &process : before.processes) {
           earlier[process.id] = process.processorMicroseconds;
         }
       }
     }
-    auto &uses = guestProcesses_[guest.monitor];
+    auto &uses = guestProcesses_[guest.worker];
     auto processors = std::max<uint32_t>(guest.processors, 1);
     for (const auto &process : guest.processes) {
       GuestProcessUse use{process, std::nullopt};
@@ -174,7 +174,7 @@ void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t e
 
 const stats::Guest *Model::guestOf(uint64_t process) const {
   for (const auto &guest : latest_.guests) {
-    if (guest.monitor == process) {
+    if (guest.worker == process) {
       return &guest;
     }
   }

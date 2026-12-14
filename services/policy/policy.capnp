@@ -145,9 +145,9 @@ interface Policy {
   # shown.
   bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
 
-  # What is approved for Linux, which the Machines service gives it as it starts: the folders, in
+  # What is approved for Linux, which VmManager gives it as it starts: the folders, in
   # the order they were approved, and whether it may reach the local network and the internet.
-  # kAccessDenied without `policy:machines`. See services/policy.md#linux.
+  # kAccessDenied without `policy:vms`. See services/policy.md#linux.
   guestAccess @18 () -> (folders :List(KeptFolder), local :Bool, internet :Bool);
 
   # Whether Linux may use the folder `path`, to read and change: true if an approved folder holds
@@ -157,7 +157,7 @@ interface Policy {
   # where nothing kept answers it; an empty `path` asks about those alone, and `shared` is then
   # false.
   #
-  # kAccessDenied without `policy:machines`; kInvalid for a path a file view could not hold;
+  # kAccessDenied without `policy:vms`; kInvalid for a path a file view could not hold;
   # kNoCall when no sheet could be shown.
   shareFolder @19 (path :Text, network :Bool) -> (shared :Bool);
 }

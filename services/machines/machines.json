@@ -1,7 +1,0 @@
-{
-  "program": "Machines",
-  "services": ["machines", "filesystem.linux", "machines.docker"],
-  "uses": ["policy:machines", "network:local", "network:internet", "network:guests", "vfs:attach"],
-  "system": ["machines"],
-  "start": "boot"
-}

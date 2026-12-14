@@ -5,13 +5,13 @@ That program is its *monitor*. The kernel runs the guest's instructions on the p
 its memory, and keeps each of its processors' local interrupt controller and timer. Everything else
 a guest does returns to the monitor, which is where devices are: the kernel emulates none and
 decodes no instruction. The sections below hold for both architectures except where they name one;
-[aarch64](#aarch64) has what differs there. The [Machines service](../services/machines.md)'s monitor runs Linux this
+[aarch64](#aarch64) has what differs there. [VmManager](../services/vms.md)'s worker, VmWorker, runs Linux this
 way, and `GuestTest` ([apps/guesttest](../apps/guesttest/guesttest.cpp)), in the test media, tests
 the calls.
 
 The calls are in [guest.h](../common-include/base/system/guest.h), which says what each takes and
-refuses. `guestCreate` needs `SystemRights::kMachines`, which a system manifest grants with
-`"system": ["machines"]`.
+refuses. `guestCreate` needs `SystemRights::kVms`, which a system manifest grants with
+`"system": ["vms"]`.
 
 ## Where it runs
 
@@ -306,7 +306,7 @@ use it. On aarch64 they also clean and invalidate the caches of a page they may 
 the state a monitor reads and writes, including the stolen time record's address, moves a halted
 processor with an interrupt raised and its timer counting to a copy of its guest, and measures an
 exit to the monitor and back, and prints it. The suite's `linux` checks that Linux sees stolen time
-([services/machines.md](../services/machines.md#testing)). On a machine that cannot run
+([services/vms.md](../services/vms.md#testing)). On a machine that cannot run
 guests it checks only that `guestCreate` says so.
 
 ```bash

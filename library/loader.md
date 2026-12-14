@@ -401,7 +401,7 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 
 A launch's `background` is for a program the system runs with no window and no Terminal, such as
 a [tunnel provider](../services/network.md#providers) the Open service starts or the
-[monitor](../services/machines.md#the-monitor) the Machines service starts for a virtual machine.
+[VmWorker](../services/vms.md#the-worker) VmManager starts for a virtual machine.
 Nothing closes a window of its as the machine stops, and a service that launched it is still
 running then, so `Loader.endPrograms` asks it to terminate itself. Once that has been called, a
 background launch fails with `kNotReady`, so nothing starts such a program again then.
@@ -787,7 +787,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `network:tunnel` | Asked: providing a [tunnel](../services/network.md#tunnels), as a VPN client does, which sees everything routed to it |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
-| `machines.docker` | Asked: [Docker's engine](../services/machines.md#docker) in Linux, whose containers reach what Linux may, and which asks the person before Linux is given a folder a container binds |
+| `vms.docker` | Asked: [Docker's engine](../services/vms.md#docker) in Linux, whose containers reach what Linux may, and which asks the person before Linux is given a folder a container binds |
 
 `jit` is given as declared too: a hostile program has no need of it, since it runs native code
 already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is

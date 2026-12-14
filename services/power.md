@@ -16,7 +16,7 @@ through `watch` as `stageChanged`.
 | Stage | What happens |
 |---|---|
 | `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button. Clients may ignore it. |
-| `savingGuests` | `Machines.stopping` has each Linux guest saved for the next start to resume ([machines.md](machines.md#as-the-computer-stops)). The Machines service answers once each is, or after 60 s, and starts no guest until the machine stops or Power tells it the stop failed. |
+| `savingGuests` | `VmManager.stopping` has each Linux guest saved for the next start to resume ([vms.md](vms.md#as-the-computer-stops)). VmManager answers once each is, or after 60 s, and starts no guest until the machine stops or Power tells it the stop failed. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` asks apps running in the [background](../library/loader.md#background-programs) to terminate, waits for every app to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |
 | `preparingDevices` | `DeviceRegistry.prepareToStop` asks every bound device to get ready for the power going: an NVMe controller's shutdown notification, a SATA disk's cache flush and STANDBY IMMEDIATE, or a radio leaving its network and stopping. |
@@ -102,8 +102,8 @@ programs keep running up to the sleep and carry on after it.
 
 1. Power logs the reason, enters the `suspending` stage, has the [Lock
    service](lock.md#sleeping) cover the session, so nothing of it shows on waking until
-   Lock decides, has the Machines service pause its guests
-   ([machines.md](machines.md#host-sleep)), and has the Vfs flush every volume, so a
+   Lock decides, has VmManager pause its guests
+   ([vms.md](vms.md#host-sleep)), and has the Vfs flush every volume, so a
    battery that runs out while the machine sleeps loses nothing written.
 2. `DeviceRegistry.suspend` in [device.capnp](devicemanager/device.capnp) does
    the rest: the Device Manager asks `Acpi.sleepState` how the machine sleeps, sends

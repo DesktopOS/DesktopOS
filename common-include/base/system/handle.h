@@ -457,11 +457,11 @@ enum class SystemRights : uint64_t {
   kBootVariables = 1ull << 14,
 
   // Creating virtual machines. See guestCreate.
-  kMachines = 1ull << 15,
+  kVms = 1ull << 15,
 
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
       kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
-      kSetClock | kRaisePriority | kMarkEssential | kBootVariables | kMachines
+      kSetClock | kRaisePriority | kMarkEssential | kBootVariables | kVms
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

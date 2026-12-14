@@ -1,0 +1,7 @@
+{
+  "program": "VmManager",
+  "services": ["vms", "filesystem.linux", "vms.docker"],
+  "uses": ["policy:vms", "network:local", "network:internet", "network:guests", "vfs:attach"],
+  "system": ["vms"],
+  "start": "boot"
+}

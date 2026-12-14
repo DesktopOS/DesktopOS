@@ -73,7 +73,7 @@ SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, GuestHandl
   if (!caller.handles().lookup<System>(slotOf(system), rights)) {
     return SystemCallError::kBadFile;
   }
-  if (!hasRights(rights, SystemRights::kMachines)) {
+  if (!hasRights(rights, SystemRights::kVms)) {
     return SystemCallError::kAccessDenied;
   }
 

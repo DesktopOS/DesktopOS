@@ -47,7 +47,7 @@ template <typename Item> std::string shortName(const Item &item) {
       {"network:local", "Local network"},
       {"wireless", "Wi-Fi"},
       {"devices:hid", "Input devices"},
-      {"machines.docker", "Docker"}};
+      {"vms.docker", "Docker"}};
   for (const auto &[name, shown] : kShort) {
     if (item.name == name) {
       return shown;

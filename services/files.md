@@ -83,8 +83,8 @@ A share another machine serves has no blocks to name, and changes without the vo
 changing it, so a format says so of itself ([format.h](../user-include/filesystem/format.h)),
 and its volume is served by the same library with these differences. SmbFs's
 [ShareFormat](smbfs/format.h) is one, for a share another machine serves ([smb.md](smb.md)), and
-the Machines service's [HomeFormat](machines/volume.h) another, for the Linux guest's home
-directory ([machines.md](machines.md#linux-files-on-the-host)).
+VmManager's [HomeFormat](vms/volume.h) another, for the Linux guest's home
+directory ([vms.md](vms.md#linux-files-on-the-host)).
 
 - **It moves its files' bytes itself** (`Format::movesBytes`). Every fill asks
   `Format::fetch`, as a compressed file's does, and writeback hands what it collected to
@@ -211,8 +211,8 @@ programs name `AF_UNIX` sockets, and `/dev` where an installed application names
 ### Attached sources
 
 A file system service can serve sources the namespace never finds on a partition, such as
-the shares SmbFs connects ([smb.md](smb.md)) and the Linux guest's home directory the Machines
-service serves ([machines.md](machines.md#linux-files-on-the-host)). It mounts one with `Vfs.attach`, naming
+the shares SmbFs connects ([smb.md](smb.md)) and the Linux guest's home directory VmManager
+serves ([vms.md](vms.md#linux-files-on-the-host)). It mounts one with `Vfs.attach`, naming
 itself, the source and a qualifier, and the namespace asks it for the source's label and
 identity (`FileSystem.probe`) and mounts it under `/Volumes` as it would a volume of that
 label (see [storage.md](storage.md#mount-point-names)), qualified by the service's
@@ -224,7 +224,7 @@ connection to the namespace closing, as when the service ends.
 
 Only a connection given `vfs:attach` may attach or detach, and only the sources attached:
 a volume on a partition is the namespace's alone. No bundle may declare the scope
-([loader.md](../library/loader.md#declared-use)); SmbFs and the Machines service do.
+([loader.md](../library/loader.md#declared-use)); SmbFs and VmManager do.
 
 ### The namespace table
 

@@ -660,8 +660,8 @@ started from a terminal with full access reaches everything, as it would on anot
   connection to a listener in another sandbox fails with `ECONNREFUSED`, as if nothing listened,
   and accepting checks again by finding the connecting socket. A listener whose program has
   `network:guests`, which only the system's manifests grant, takes connections from other sandboxes
-  as a computer on the local network would: from programs that have `network:local`. The Machines
-  service's monitor has it, for [Linux's servers](machines.md#servers-in-linux). Datagrams stay
+  as a computer on the local network would: from programs that have `network:local`. VmWorker
+  has it, for [Linux's servers](vms.md#servers-in-linux). Datagrams stay
   within a sandbox whatever the scopes. A datagram to or from a socket in
   another sandbox is dropped, as is one whose sender has gone, since where it came from can no
   longer be told; the service delivers datagrams to this machine as they are sent, so a sender

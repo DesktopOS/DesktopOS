@@ -390,7 +390,7 @@ namespace desktop::base {
 // Creates a guest with no processors and no memory. `memory` receives a VMAR that is its whole
 // physical address space, from zero: the monitor maps pagesets into it with vmarMap, at any time.
 //
-// Requires SystemRights::kMachines. kNoCall if the machine cannot run guests, because its processor
+// Requires SystemRights::kVms. kNoCall if the machine cannot run guests, because its processor
 // lacks what the kernel needs or the firmware has turned it off.
 //
 // `payer` pays for the guest and for the tables its memory needs, and its handle needs kCharge, as
