@@ -625,9 +625,8 @@ Vmx::~Vmx() {
 }
 
 void Vmx::take() {
-  // This thread's, which an exit puts back.
+  // This thread's, which an exit puts back. The swapgs base is the processor's, which run reads.
   hostFsBase_ = readMsr(kIA32FsBase);
-  hostList_[kKernelGsBaseEntry].value = readMsr(kKernelGsBase);
 
   for (;;) {
     auto at = loadedOn_.load();
@@ -891,6 +890,10 @@ GuestExit Vmx::run(uint64_t timeStampOffset) {
   vmwrite(kGuestRflags, registers.rflags);
   vmwrite(kTimeStampOffset, timeStampOffset);
   prepareEntry();
+
+  // Ring three's gs base, which the exit puts back, is this processor's own control block
+  // (init.cpp). Read anywhere else, it could be the block of a processor the thread has since left.
+  hostList_[kKernelGsBaseEntry].value = readMsr(kKernelGsBase);
 
   if (timeStampAux_) {
     writeMsr(kTimeStampAux, timeStampAux_);

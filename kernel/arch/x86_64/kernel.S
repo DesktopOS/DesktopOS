@@ -138,13 +138,17 @@
     # Only frames returning to ring three are asked. A kernel thread never leaves through one, and
     # the current thread pointer is null this early in boot, which is the same test.
     #
-    # The interrupt flag is off here: every interrupt path restores its level and clears it before
-    # reaching this, and the exceptions arrive through interrupt gates. terminateCurrentThread ends
-    # in a halt waiting for the scheduler, so it has to be entered with interrupts on. It does not
-    # return, so nothing below it runs.
+    # Interrupts go off first. The interrupt paths have turned them off already, but the page fault
+    # handler and the ring three exceptions return with them on. An interrupt between the swapgs
+    # below and iretq would arrive from ring zero, so its stub would not swap: it would run on ring
+    # three's gs base, or switch this thread out and resume it on another processor past its swapgs.
+    #
+    # terminateCurrentThread ends in a halt waiting for the scheduler, so it has to be entered with
+    # interrupts on. It does not return, so nothing below it runs.
     #
     # A thread suspended or held stops here too, for the same reason, and checks both again once it
     # may go on: it may have been asked to terminate while it waited. See kernel/exceptions.md.
+    cli
     test byte ptr [rsp+TrCs], 3
     jz 2f
 3:

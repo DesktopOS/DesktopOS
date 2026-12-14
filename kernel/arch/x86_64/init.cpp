@@ -264,6 +264,7 @@ static void initializeProcessor() {
   // Set up the GS segment to point to the PCB, before anything takes a lock, since a lock reads and
   // writes the protection level there. The boot processor has kept its level in the stand-in block
   // until now (startup.S); an application processor has taken no lock yet, and starts at kNormal.
+  // Ring three's gs base, which the entry stubs swap with it, is the same block.
   constexpr uint32_t kIA32GsBase = 0xc0000101;
   constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
   if (StartApData->pcb->number == 0) {
