@@ -935,6 +935,7 @@ foreach name, schema : capnp_schemas
       name + '-schema',
       input: files(schema),
       output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
+      depend_files: capnp_version_header,
       command: [
         capnp_tool,
         'compile',

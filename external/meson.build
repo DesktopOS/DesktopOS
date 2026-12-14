@@ -1682,6 +1682,11 @@ capnp_sources = capnp_source_groups['capnp']
 
 capnp_include = ['-I' + capnp_src]
 
+# The version the generated code names, which it refuses to compile against any other. Moving the pin
+# rewrites this header, and the host compiler has to have moved with it (check-capnp.py), so every
+# schema depends on it to be compiled again by the new one.
+capnp_version_header = files(capnp_src / 'capnp' / 'common.h')
+
 # CAPNP_LITE is read by upstream's headers and by the code capnp compile generates, so it must reach
 # every translation unit using either, including consumers of generated code. It is therefore
 # distributed with capnp_include rather than set only on these targets.
