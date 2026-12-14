@@ -425,9 +425,13 @@ start_function _ZN7desktop6kernel15systemCallEntryEv
     jne 5f
 
     # sysretq faults in ring zero, with the user stack already loaded, if the address it is given is
-    # not canonical. A frame that fails the test leaves through iretq instead, which reports the
-    # fault to the thread that caused it. The test comes before the registers are reloaded so that
-    # rax is still scratch and the call's result is not lost on the way to the slow path.
+    # not canonical. iretq faults on one in ring zero too, but on the kernel's stack, so a frame that
+    # fails the test leaves through it and the kernel panics instead of running on a stack the
+    # program chose. None should fail it: a replaced frame's rip is checked (writeGeneralState), and
+    # no process can map the last page below the non-canonical hole, the one place a system call
+    # returns to a non-canonical address (kUserMappingLimit). The test comes before the registers
+    # are reloaded so that rax is still scratch and the call's result is not lost on the way to the
+    # slow path.
     mov rcx, qword ptr [rsp+TrRip]
     mov rax, rcx
     shl rax, 16

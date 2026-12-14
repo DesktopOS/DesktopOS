@@ -99,10 +99,11 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
     return SystemCallError::kNoMemory;
   }
 
-  // The whole lower half above the low 4 GB and 64 KB that are never mapped. The kernel's own
-  // loader narrows this for the one process it starts, since it places that image outside the
-  // arena; a user-mode loader places everything as reservations, so the arena needs no adjustment.
-  created->addressSpace().setArena(kUserArenaStart, kUserAddressLimit);
+  // The whole lower half but the low 4 GB and 64 KB and the top page, which are never mapped. The
+  // kernel's own loader narrows this for the one process it starts, since it places that image
+  // outside the arena; a user-mode loader places everything as reservations, so the arena needs no
+  // adjustment.
+  created->addressSpace().setArena(kUserArenaStart, kUserMappingLimit);
 
   // Reserve room for the handles before taking any. take() below empties the caller's slots with no
   // way back, so a failed growth after that would leave handles belonging to neither process. This

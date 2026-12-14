@@ -126,6 +126,11 @@ inline void *physicalAddressToVirtual(physaddr_t address) {
 // kernel. Every pointer from a system call is checked against it.
 constexpr uintptr_t kUserAddressLimit = 0x0000800000000000;
 
+// Where a process's memory ends: a page short of kUserAddressLimit, which no process can map. On
+// x86_64 a system call instruction at the end of that page would return to the first non-canonical
+// address, and sysretq and iretq both fault on one in ring zero. aarch64 has the same limit.
+constexpr uintptr_t kUserMappingLimit = kUserAddressLimit - kPageSize;
+
 // Whether a range passed to a system call lies entirely in user space. Every handler that takes a
 // pointer checks this first.
 //
@@ -171,9 +176,9 @@ void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
 void initializePool();
 
-// Initial user stack. Leave the highest user page unmapped as a guard and keep
-// the stack pointer below kUserAddressLimit (non-canonical on x86-64).
-constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
+// Initial user stack, at the top of what a process can map. The page above, which none can, is its
+// guard.
+constexpr uintptr_t kUserStackTop = kUserMappingLimit;
 constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 
 // The effect of a page table change on an address space's page counts.

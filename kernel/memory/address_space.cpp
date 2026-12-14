@@ -24,8 +24,8 @@
 
 namespace desktop::kernel {
 
-// The image half ends where user space does, so automatic placement's fallback is all of it.
-static_assert(kUserImageLimit == kUserAddressLimit);
+// The image half ends where a process's memory does, and automatic placement may fall back on it.
+static_assert(kUserImageLimit == kUserMappingLimit);
 
 static AddressSpace *SystemAddressSpace;
 
@@ -960,7 +960,7 @@ void AddressSpace::describe(uintptr_t address, char *buffer, size_t size) {
 physaddr_t AddressSpace::root() const { return userTables_.root; }
 
 void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
-  if ((start >= limit) || (limit > kUserAddressLimit)) {
+  if ((start >= limit) || (limit > kUserMappingLimit)) {
     throw InvalidParameterException();
   }
 

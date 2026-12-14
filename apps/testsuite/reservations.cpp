@@ -683,6 +683,32 @@ void lowAddresses(Checks &checks) {
                "the page below the arena could be read");
 }
 
+// The last page below the 128 TB boundary, which nothing may map: on x86_64 a system call at its
+// end would return to a non-canonical address, which faults in the kernel.
+void topPage(Checks &checks) {
+  uintptr_t start = kUserImageLimit;
+  VmarHandle vmar;
+  auto result = base::vmarReserve(kCurrentAddressSpace, kPageSize, 0, &start, &vmar);
+  checks.expect("Reserving the top page", result, SystemCallError::kOutOfBounds);
+  if (result == SystemCallError::kSuccess) {
+    base::handleClose(vmar);
+  }
+
+  auto fixed = mmap(reinterpret_cast<void *>(kUserImageLimit), kPageSize, PROT_READ | PROT_WRITE,
+                    kAnonymous | MAP_FIXED, -1, 0);
+  checks.check(fixed == MAP_FAILED, "MAP_FIXED placed memory in the top page");
+  if (fixed != MAP_FAILED) {
+    munmap(fixed, kPageSize);
+  }
+
+  // The page below it is still the program's.
+  start = kUserImageLimit - kPageSize;
+  result = base::vmarReserve(kCurrentAddressSpace, kPageSize, 0, &start, &vmar);
+  if (checks.expect("Reserving the page below the top page", result, SystemCallError::kSuccess)) {
+    base::handleClose(vmar);
+  }
+}
+
 // A reservation of the program's own, lent to the C library, as V8 lends its sandbox so that
 // PartitionAlloc, which commits and frees with POSIX calls, can manage memory inside it. Lent
 // through a handle without kExecute, which bounds what the library can do there.
@@ -756,6 +782,7 @@ int useLargeReservations() {
   align(checks);
   freeTables(checks);
   lowAddresses(checks);
+  topPage(checks);
   lent(checks);
   return checks.failures;
 }

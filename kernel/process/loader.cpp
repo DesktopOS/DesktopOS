@@ -47,8 +47,8 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
     }
 
     // Not below the arena either, since nothing is mapped there in any process.
-    if ((phdr->p_vaddr < kUserArenaStart) || (phdr->p_vaddr >= kUserAddressLimit) ||
-        (phdr->p_memsz > kUserAddressLimit - phdr->p_vaddr)) {
+    if ((phdr->p_vaddr < kUserArenaStart) || (phdr->p_vaddr >= kUserMappingLimit) ||
+        (phdr->p_memsz > kUserMappingLimit - phdr->p_vaddr)) {
       DbgPrintf("Process segment %hu does not fit in user space above the arena's start", i);
       throw InvalidFormatException();
     }
@@ -84,7 +84,7 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
               phdr->p_flags);
   }
 
-  if (!elf.ehdr()->e_entry || (elf.ehdr()->e_entry >= kUserAddressLimit)) {
+  if (!elf.ehdr()->e_entry || (elf.ehdr()->e_entry >= kUserMappingLimit)) {
     throw InvalidFormatException();
   }
 
