@@ -119,7 +119,8 @@ struct FileOperations {
   int (*seek)(int descriptor, int64_t offset, int whence, int64_t *position);
 
   // pread() and pwrite(): a read or write at `offset` that leaves the position alone, even with
-  // O_APPEND. Only files and memory descriptors have offsets; the rest fail with ESPIPE.
+  // O_APPEND. Only files, memory descriptors and memory files have offsets; the rest fail with
+  // ESPIPE.
   int (*readAt)(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred);
   int (*writeAt)(int descriptor, const void *buffer, size_t count, int64_t offset,
                  long *transferred);
@@ -290,9 +291,10 @@ struct FileOperations {
 
   // A descriptor holding a kernel handle, which it takes whether or not this succeeds: the
   // DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read, written or
-  // seeked; fstat reports an empty regular file whose inode identifies the handle, shared by its
-  // duplicates. One holding an event end is watched on that end by poll() and epoll, as a GPU sync
-  // file is (<gpu/native.h>); any other has no readiness. Closing the last one closes the handle.
+  // seeked, unless it is a memory file (makeMemoryFile); fstat reports a regular file whose inode
+  // identifies the handle, shared by its duplicates, empty unless the handle is a pageset. One
+  // holding an event end is watched on that end by poll() and epoll, as a GPU sync file is
+  // (<gpu/native.h>); any other has no readiness. Closing the last one closes the handle.
   //
   // `rights` must be those the handle has: readHandle duplicates with them and reports them.
   int (*wrapHandle)(Handle handle, HandleRights rights, int *descriptor);
@@ -420,6 +422,15 @@ struct FileOperations {
   // `from`'s does, sharing its blocks. EXDEV for files on two volumes and EOPNOTSUPP where the file
   // system cannot, for which the caller copies instead. See services/files.md#clones.
   int (*clone)(int descriptor, int from);
+
+  // memfd_create(): a descriptor on a new, empty memory file, a handle descriptor (wrapHandle)
+  // whose pageset holds the bytes and which reads, writes, seeks and changes length as a regular
+  // file does. Without `sealable` it can take no seals. See services/files.md#memory-files.
+  int (*makeMemoryFile)(bool sealable, int *descriptor);
+
+  // fcntl(F_ADD_SEALS) when `adding` is nonzero, and F_GET_SEALS: a memory file's seals after
+  // adding them. EINVAL for any other descriptor; EPERM once F_SEAL_SEAL is set.
+  int (*seal)(int descriptor, int adding, int *seals);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

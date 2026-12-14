@@ -74,6 +74,28 @@ int madvise(void *__addr, size_t __size, int __advise);
 #endif /* !__MLIBC_ABI_ONLY */
 #endif /* !__MLIBC_LINUX_OPTION && defined(_DEFAULT_SOURCE) */
 
+/*
+ * memfd_create, which belongs to the same option, and is provided and declared the same way, with
+ * the flags it accepts. See services/files.md#memory-files. glibc declares it for _GNU_SOURCE
+ * alone; ports built with _DEFAULT_SOURCE and without it, as Python is, see it here too.
+ */
+#if !__MLIBC_LINUX_OPTION && (defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE))
+#define MFD_CLOEXEC 1U
+#define MFD_ALLOW_SEALING 2U
+
+#ifndef __MLIBC_ABI_ONLY
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int memfd_create(const char *__name, unsigned int __flags);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* !__MLIBC_ABI_ONLY */
+#endif /* !__MLIBC_LINUX_OPTION && (defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE)) */
+
 #if __MLIBC_LINUX_OPTION
 
 #if defined(_DEFAULT_SOURCE)

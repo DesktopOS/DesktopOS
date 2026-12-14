@@ -27,6 +27,7 @@ foreach build, options : library_builds
       'executor.cpp',
       'files.cpp',
       'log.cpp',
+      'memoryfiles.cpp',
       'names.cpp',
       'objects.cpp',
       'pathwatch.cpp',

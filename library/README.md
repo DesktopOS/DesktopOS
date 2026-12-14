@@ -186,6 +186,11 @@ rewritten where this system has no POSIX equivalent underneath
   taking the range back with `returnReservation`. The heap is asked first, so lending costs the
   calls on it nothing, and an address in a lent range costs a scan of a short table before the
   same system call the owner would make.
+- **Memory files.** `memfd_create` makes a descriptor the descriptor table serves from a
+  pageset, and `fcntl`'s `F_ADD_SEALS` and `F_GET_SEALS` seal it
+  ([memory files](../services/files.md#memory-files)). mlibc has both in its Linux option, which
+  is not built, so `memfd_create` is defined in [sysdeps.cpp](base/mlibc/sysdeps.cpp) and
+  declared in [vm-flags.h](base/mlibc/include/abi-bits/vm-flags.h), as `madvise` is.
 - **Modes and owners.** Every file belongs to the one user, so `stat` reports its user and
   group, and `chown` and its `f`, `l` and `at` forms succeed once the file is found for
   that user and group or -1, and fail with `EPERM` for any other, as for a user who is not

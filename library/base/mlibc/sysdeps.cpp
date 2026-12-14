@@ -1764,6 +1764,25 @@ int Sysdeps<Madvise>::operator()(void *pointer, size_t size, int advice) {
   }
 }
 
+// A memory file in the descriptor table; see services/files.md#memory-files. The name is checked as
+// Linux checks it and then unused: nothing here lists a process's descriptors. MFD_CLOEXEC changes
+// nothing, since no program image replaces another.
+int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
+  constexpr size_t kLongestName = 249;
+  if (!name) {
+    return EFAULT;
+  }
+  if ((strnlen(name, kLongestName + 1) > kLongestName) ||
+      (static_cast<unsigned int>(flags) & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING))) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->makeMemoryFile)
+             ? files->makeMemoryFile((flags & MFD_ALLOW_SEALING) != 0, fd)
+             : ENOSYS;
+}
+
 // Never discards: POSIX advice may not change what memory holds, so POSIX_MADV_DONTNEED is only a
 // hint here, as in glibc, unlike madvise's MADV_DONTNEED.
 int Sysdeps<PosixMadvise>::operator()(void *pointer, size_t size, int advice) {
@@ -2571,6 +2590,17 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
     *result = 0;
     return files->lock ? files->lock(fd, va_arg(args, struct flock *), request == F_SETLKW)
                        : ENOSYS;
+  // A memory file's seals; EINVAL for any other descriptor.
+  case F_ADD_SEALS:
+  case F_GET_SEALS: {
+    auto adding = (request == F_ADD_SEALS) ? va_arg(args, int) : 0;
+    int seals = 0;
+    if (auto error = files->seal ? files->seal(fd, adding, &seals) : EINVAL) {
+      return error;
+    }
+    *result = (request == F_GET_SEALS) ? seals : 0;
+    return 0;
+  }
   default:
     return EINVAL;
   }
@@ -3224,6 +3254,16 @@ extern "C" int madvise(void *address, size_t size, int advice) {
     return -1;
   }
   return 0;
+}
+
+// memfd_create belongs to the same option, and is provided the same way.
+extern "C" int memfd_create(const char *name, unsigned int flags) {
+  int descriptor = -1;
+  if (auto error = mlibc::sysdep<MemfdCreate>(name, static_cast<int>(flags), &descriptor)) {
+    errno = error;
+    return -1;
+  }
+  return descriptor;
 }
 
 // This system's own calls for saving and cloning files; see <sys/exchange.h>.

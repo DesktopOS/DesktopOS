@@ -181,6 +181,9 @@
 // is vmarMap of the file's pageset. See the VmMap sysdep.
 #define HAVE_MMAP 1
 
+// A memory file is a pageset in the descriptor table; see services/files.md#memory-files.
+#define HAVE_MEMFD_CREATE 1
+
 // Readiness, all three forms. poll() asks each file in the descriptor table whether it is ready;
 // select() is the Pselect sysdep, which converts the bitmaps and calls the same loop. These differ
 // from the header macros above: without HAVE_POLL, selectmodule.c omits select.poll. select.epoll

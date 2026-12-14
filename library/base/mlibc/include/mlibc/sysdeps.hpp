@@ -26,7 +26,8 @@
 // and local (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and
 // MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service, and the
 // four interface-name tags answer from its configuration too (ifaddrs.cpp). The three Epoll tags go
-// to the descriptor table's watch sets.
+// to the descriptor table's watch sets. Madvise and MemfdCreate are called by madvise() and
+// memfd_create(), which sysdeps.cpp defines itself, since mlibc's are in its Linux option.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -60,6 +61,7 @@ struct DesktopSysdepTags : LibcPanic,
                            VmUnmap,
                            VmProtect,
                            Madvise,
+                           MemfdCreate,
                            PosixMadvise,
                            Msync,
                            ClockGet,

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "counters.h"
 #include "localsockets.h"
+#include "memoryfiles.h"
 #include "pipes.h"
 #include "sockets.h"
 #include "terminals.h"
@@ -326,6 +327,10 @@ struct HandleDescription {
   HandleRights rights;
   // Reported as st_ino, so every descriptor over this one compares equal and no other does.
   uint64_t inode;
+
+  // For a memory file (memfd_create), whose bytes are the pageset `held`: what reads, writes,
+  // seeks and sizes it. Null for any other handle.
+  std::unique_ptr<MemoryFile> file;
 };
 
 // An open file description: what open() made, which every duplicate of it shares, as POSIX has
@@ -418,6 +423,8 @@ public:
   int terminalName(int descriptor, char *buffer, size_t size);
   int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
   int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
+  int makeMemoryFile(bool sealable, int *descriptor);
+  int seal(int descriptor, int adding, int *seals);
 
   int openAt(int directory, const char *path, int flags, uint16_t mode, int *descriptor);
   // A read that a terminal event ended returns EINTR with `signal` set to the signal it is owed as,
@@ -2104,6 +2111,37 @@ int Files::wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
   return place(handleFile(handle, rights), 0, descriptor);
 }
 
+// memfd_create(): a handle descriptor over a new pageset, which reads and writes as a file. See
+// services/files.md#memory-files.
+int Files::makeMemoryFile(bool sealable, int *descriptor) {
+  base::Pageset pages;
+  std::unique_ptr<MemoryFile> file;
+  if (auto error = MemoryFile::create(sealable, pages, file)) {
+    return error;
+  }
+
+  ObjectInfo about{};
+  if (base::objectInfo(pages.handle(), &about) != SystemCallError::kSuccess) {
+    return ENOMEM;
+  }
+  auto opened = handleFile(pages.release(), about.rights);
+  opened->handle->file = std::move(file);
+  return place(std::move(opened), 0, descriptor);
+}
+
+// fcntl(F_ADD_SEALS) and F_GET_SEALS: EINVAL for a descriptor that is not a memory file, as Linux
+// reports it for a file that cannot be sealed.
+int Files::seal(int descriptor, int adding, int *seals) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->handle || !entry->handle->file) {
+    return EINVAL;
+  }
+  return entry->handle->file->seal(adding, seals);
+}
+
 // A new handle to what a descriptor holds, with the rights it was given. EBADF for a descriptor
 // that holds none, and the kernel's refusal if the handle cannot be duplicated.
 int Files::readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
@@ -2201,6 +2239,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   }
   if (entry->counter) {
     return entry->counter->read(buffer, count, transferred);
+  }
+  if (entry->handle && entry->handle->file) {
+    return entry->handle->file->read(buffer, count, transferred);
   }
 
   // A stream's service holds the read until input arrives, which may be never; nothing is locked
@@ -2328,6 +2369,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
   if (entry->counter) {
     return entry->counter->write(buffer, count, transferred);
+  }
+  if (entry->handle && entry->handle->file) {
+    return entry->handle->file->write(buffer, count, transferred);
   }
 
   auto stream = entry->stream;
@@ -2489,6 +2533,11 @@ int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, lo
   if (entry->directory) {
     return EISDIR;
   }
+  if (entry->handle && entry->handle->file) {
+    return (offset < 0) ? EINVAL
+                        : entry->handle->file->readAt(buffer, count, static_cast<uint64_t>(offset),
+                                                      transferred);
+  }
   if (!entry->file && !entry->memory) {
     return ESPIPE;
   }
@@ -2525,6 +2574,11 @@ int Files::writeAt(int descriptor, const void *buffer, size_t count, int64_t off
   }
   if (entry->directory || entry->memory) {
     return EBADF;
+  }
+  if (entry->handle && entry->handle->file) {
+    return (offset < 0) ? EINVAL
+                        : entry->handle->file->writeAt(buffer, count, static_cast<uint64_t>(offset),
+                                                       transferred);
   }
   if (!entry->file) {
     return ESPIPE;
@@ -2636,6 +2690,9 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto entry = find(descriptor);
+  if (entry && entry->handle && entry->handle->file) {
+    return entry->handle->file->seek(offset, whence, position);
+  }
   if (entry && (entry->pipe || entry->terminal || entry->counter || entry->handle ||
                 entry->device || entry->socket || entry->local)) {
     return ESPIPE;
@@ -2803,11 +2860,15 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return 0;
     }
 
-    // A handle has no bytes to measure, only an identity, unless it is a pageset, whose size is
-    // what mmap can map.
+    // A handle has no bytes to measure, only an identity, unless it is a memory file, whose length
+    // is its own, or a pageset, whose size is what mmap can map.
     if (entry->handle) {
       into->kind = base::FileKind::kRegular;
       into->inode = entry->handle->inode;
+      if (entry->handle->file) {
+        into->size = entry->handle->file->length();
+        return 0;
+      }
       ObjectInfo about{};
       if ((base::objectInfo(entry->handle->held, &about) == SystemCallError::kSuccess) &&
           (about.type == ObjectType::kPageset)) {
@@ -2908,8 +2969,13 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
         (about.type != ObjectType::kPageset)) {
       return ENODEV;
     }
+    // A memory file sealed against writes lends its pages to read alone, so a shared mapping
+    // cannot write them.
     auto allowed = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
-                   PagesetRights::kWrite | PagesetRights::kExecute;
+                   PagesetRights::kExecute;
+    if (!entry->handle->file || !entry->handle->file->writeSealed()) {
+      allowed = allowed | PagesetRights::kWrite;
+    }
     auto rights = HandleRights(static_cast<uint64_t>(entry->handle->rights) &
                                static_cast<uint64_t>(HandleRights(allowed)));
     Handle duplicate;
@@ -3590,6 +3656,9 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
     if (entry && entry->device) {
       return EINVAL;
     }
+    if (entry && entry->handle && entry->handle->file) {
+      return entry->handle->file->resize(length);
+    }
     if (!entry || !entry->file) {
       return EBADF;
     }
@@ -3620,6 +3689,10 @@ int Files::allocate(int descriptor, uint64_t offset, uint64_t length) {
   }
   if (entry->pipe) {
     return ESPIPE;
+  }
+  if (entry->handle && entry->handle->file) {
+    auto end = offset + length;
+    return (end < offset) ? EFBIG : entry->handle->file->allocate(end);
   }
   if ((entry->stream >= 0) || !entry->file || !entry->file->transport || entry->file->symbolic) {
     return ENODEV;
@@ -4842,7 +4915,9 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
     into.kind = PassedDescriptor::Kind::kHandle;
     into.handle = duplicate;
     into.rights = entry->handle->rights;
-    return 0;
+
+    // A memory file's length, position and seals, which the receiver shares.
+    return entry->handle->file ? entry->handle->file->share(&into.position) : 0;
   }
   return EOPNOTSUPP;
 }
@@ -4936,7 +5011,16 @@ int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &open
       return EINVAL;
     }
     auto rights = passed.rights;
+    auto memory = passed.position.isValid();
+    base::Pageset state{PagesetHandle(static_cast<uint64_t>(passed.releasePosition()))};
     opened = handleFile(passed.release(), rights);
+
+    // A memory file's: the pageset holding its length, position and seals beside its own.
+    if (memory) {
+      auto &held = *opened->handle;
+      return MemoryFile::open(PagesetHandle(static_cast<uint64_t>(held.held)), rights,
+                              std::move(state), held.file);
+    }
     return 0;
   }
 
@@ -5124,7 +5208,7 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
       source = entry->counter->event();
     } else if (entry->socket) {
       source = entry->socket->data()->event();
-    } else if (entry->handle) {
+    } else if (entry->handle && !entry->handle->file) {
       // An event end is watched on itself, whoever sets its bits, as a sync file's is (see
       // library/gpu/README.md#sync-files). No other object a descriptor holds has readiness.
       ObjectInfo about{};
@@ -5133,13 +5217,13 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
         return ENOSYS;
       }
       source = base::EventRef(EventHandle(static_cast<uint64_t>(entry->handle->held)));
-    } else if (!entry->file && !entry->memory && !entry->device) {
+    } else if (!entry->file && !entry->memory && !entry->device && !entry->handle) {
       return ENOSYS;
     }
   }
 
-  // Regular files never wait, nor do devices or a stream with no event. End of file counts as
-  // readable, since the read reporting it completes immediately.
+  // Regular files and memory files never wait, nor do devices or a stream with no event. End of
+  // file counts as readable, since the read reporting it completes immediately.
   if (!source.valid()) {
     return 0;
   }
@@ -5361,6 +5445,12 @@ int wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
 }
 int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
   return files().readHandle(descriptor, duplicate, rights);
+}
+int makeMemoryFile(bool sealable, int *descriptor) {
+  return files().makeMemoryFile(sealable, descriptor);
+}
+int sealFile(int descriptor, int adding, int *seals) {
+  return files().seal(descriptor, adding, seals);
 }
 
 int makePipe(int descriptors[2]) { return files().makePipe(descriptors); }
@@ -5863,7 +5953,9 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .syncAll = syncFiles,
                                               .draft = draftFile,
                                               .exchange = exchangeFiles,
-                                              .clone = cloneFile};
+                                              .clone = cloneFile,
+                                              .makeMemoryFile = makeMemoryFile,
+                                              .seal = sealFile};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

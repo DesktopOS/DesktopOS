@@ -221,6 +221,7 @@ int useMessageTracing(SystemCallError (*openService)(const char *, base::Channel
 int testPoll();
 int testEpoll();
 int testEventfd();
+int testMemoryFiles();
 int testLocalSockets();
 int useStackBounds();
 int useStackRelease();
@@ -35732,6 +35733,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("eventfd", desktop::testEventfd)) {
+    return result;
+  }
+
+  if (auto result = runTest("memoryFiles", desktop::testMemoryFiles)) {
     return result;
   }
 

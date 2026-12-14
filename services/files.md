@@ -1086,8 +1086,8 @@ written through it, since what another description wrote is the file's too, or `
 on a directory's. Closing asks only for writing back, and only when the description wrote
 something or lent its pages for writing. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
 offset under the description's lock and leave its position alone, `pwrite` even
-with `O_APPEND`; only files and memory descriptors have offsets, and the rest
-fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
+with `O_APPEND`; only files, memory descriptors and [memory files](#memory-files) have
+offsets, and the rest fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
 copy-on-write. `msync` with `MS_SYNC` requests `File.flush` for the file behind each writable
 shared mapping in its range, as `fsync` would, which writes the whole file: the C library keeps a
 hidden duplicate of the descriptor each such mapping was made from, so it can, however the
@@ -1248,25 +1248,80 @@ flag on a terminal's open file description. Writes to a standard stream still wa
 
 A descriptor can hold a kernel handle (`FileOperations.wrapHandle`), the DesktopOS
 form of an object descriptor such as Linux's dma-buf or memfd. It cannot be read,
-written or seeked, and `readHandle` gives back a new handle to the object with the
-rights it was wrapped with; `wrapHandle` must be given the rights the handle has. The
-last close closes the handle. `fstat` reports a regular file whose inode it shares
-only with its duplicates, empty unless the handle is a pageset, whose size it reports.
+written or seeked, unless it is a [memory file](#memory-files), and `readHandle` gives back a
+new handle to the object with the rights it was wrapped with; `wrapHandle` must be given the
+rights the handle has. The last close closes the handle. `fstat` reports a regular file whose
+inode it shares only with its duplicates, empty unless the handle is a pageset, whose size it
+reports, or a memory file's, whose length it reports.
 A [local socket](local-sockets.md#what-can-be-passed) passes one as its handle, and
 `posix_spawn` gives one to a child.
 
 One holding an event end is watched on that end, so `poll` and epoll report the
 [readiness](#readiness-and-poll) bits whoever holds the other end sets on it, and its
 peer's closing as hang-up. That is what a GPU [sync file](../library/gpu/README.md#sync-files)
-is. No other object a descriptor holds has readiness, so `poll` reports `POLLERR` for it.
+is. A memory file is always ready, as a regular file is. No other object a descriptor holds
+has readiness, so `poll` reports `POLLERR` for it.
 
 `mmap` of a descriptor holding a pageset maps the pageset from its start, with what
 the handle allows: a `MAP_SHARED` mapping writes the pages only if the handle has
 `kWrite`, and is refused otherwise, as a read-only file's is. So shared memory travels
 between processes as a descriptor, as a memfd does on Linux, and a holder given a
-read-only handle cannot write it. Any other handle is `ENODEV` to `mmap`. libgpu uses
+read-only handle cannot write it. A [memory file](#memory-files) is one such descriptor made by
+`memfd_create`. Any other handle is `ENODEV` to `mmap`. libgpu uses
 handle descriptors to export GPU resources; see [libgpu](../library/gpu/README.md).
 See `Files::pages` in [files.cpp](../library/base-cpp/files.cpp).
+
+### Memory files
+
+`memfd_create` makes a handle descriptor over a new anonymous pageset that reads, writes,
+seeks and changes length as a regular file does, as a memfd does on Linux. It starts empty.
+`ftruncate`, `posix_fallocate` and a write past the end grow it, and a write at an offset
+past the end leaves zeroes between. Its pages are produced when first touched and charged to
+the process that made it, wherever they are mapped, so a long file costs only what is
+touched, and unlike a file in [/tmp](#temporary-files) nothing counts its length. `mmap`
+and `readHandle` reach its pageset as for any handle descriptor. `MFD_CLOEXEC` changes
+nothing, since no program image replaces another, and any flag but it and
+`MFD_ALLOW_SEALING`, `MFD_HUGETLB` among them, is `EINVAL`. A name longer than 249 bytes is
+`EINVAL`, as on Linux; the name is otherwise unused.
+
+A pageset never shrinks, so the length is kept beside it. A write grows the pageset and
+claims its pages (`pagesetAlloc`) to reach its bytes, copies them in with `pagesetWrite`,
+and only then publishes the longer length, so a reader never finds zeroes where a write
+went. A read copies out of a read-only mapping of the pageset, mapped again larger once the
+file has grown past it. Shrinking zeroes the rest of the new last page and discards every
+page past it with `pagesetDiscard`, as [TmpFs](#temporary-files) does, so they read as
+zeroes if the file grows over them again. A mapping made while the file was longer still
+reaches past the end: it reads zeroes there where Linux raises `SIGBUS`, and what it stores
+there reappears if the file grows over it. `mmap` of more pages than the file has ever
+reached fails with `ERANGE`, where Linux maps them and raises `SIGBUS` on access.
+
+The length, the position and the seals belong to the open file description, which
+duplicates share. Passed over a [local socket](local-sockets.md#what-can-be-passed) or to a
+child by `posix_spawn`, the descriptor travels as its pageset and a page holding those
+three, which the first pass moves them into, so every process holding it shares them, as
+Linux's processes share one open file description. Each process reads and changes them
+atomically in the page, with no message. Nothing orders a change of length in one process
+against one in another, as Linux's inode lock does: a write growing the file while another
+process shrinks it can leave the file long enough for the write, with zeroes where its bytes
+went. See [memoryfiles.cpp](../library/base-cpp/memoryfiles.cpp).
+
+`fcntl` adds seals with `F_ADD_SEALS` and reports them with `F_GET_SEALS` on a memory file
+made with `MFD_ALLOW_SEALING`; one made without it starts with `F_SEAL_SEAL`, and any other
+descriptor is `EINVAL`. `F_SEAL_SHRINK` and `F_SEAL_GROW` refuse a change of length with
+`EPERM`. `F_SEAL_WRITE` and `F_SEAL_FUTURE_WRITE` act alike: they refuse `write` and `pwrite`
+with `EPERM`, and `mmap` is then lent the pages without write rights, so a new shared mapping
+cannot write them, though a private one can. Unlike Linux, `F_SEAL_WRITE` does not refuse
+with `EBUSY` while a writable shared mapping exists, and that mapping can still store. Seals
+are kept by the C library of each process holding the file, not the kernel: every holder's
+handle to the pageset keeps the rights it was given, and every holder can write the page the
+seals are in. So they keep cooperating programs from changing what they agreed not to, and do
+not protect a receiver from a sender that means to change the bytes after sealing them; a
+receiver that must not see them change copies them.
+
+The suite's `memoryFiles` ([memoryfiles.cpp](../apps/testsuite/memoryfiles.cpp)) checks
+reading, writing, seeking and changing the length, holes and cut-off bytes reading as
+zeroes, a shared mapping, a 1 GB file mapped whole, each seal, and a file passed over a
+local socket sharing its length, position and seals.
 
 ### Event counters
 
@@ -1477,7 +1532,8 @@ A descriptor that can be not ready reports its readiness on one end of an
 Whatever owns the state sets the bits, and the watched end's holder never changes
 them, except a pipe's, a pseudoterminal's or a socket's, whose state both sides own.
 `FileOperations.readinessSource` returns a new handle to a descriptor's watched end, or
-no handle for a descriptor that is always ready (regular files, memory descriptors and devices). The two sources that
+no handle for a descriptor that is always ready (regular files, memory descriptors, memory files
+and devices). The two sources that
 are not event ends are an epoll descriptor's port (see [watch sets](#watch-sets)) and a
 local socket's channel, whose own signals say whether a read or a write would wait (see
 [local sockets](local-sockets.md#connections)). `readinessOf` and `readinessSignals` in

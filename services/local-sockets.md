@@ -114,7 +114,7 @@ Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
 | A connected local socket | A duplicate of its channel end |
 | A listening local socket | A duplicate of the channel its connections arrive on |
 | An unconnected local socket | Nothing: the receiver gets a new unconnected socket of the same type |
-| A handle descriptor ([`wrapHandle`](files.md#handle-descriptors)) | A duplicate of its handle, with its rights |
+| A handle descriptor ([`wrapHandle`](files.md#handle-descriptors)) | A duplicate of its handle, with its rights, and for a [memory file](files.md#memory-files) the page holding its length, position and seals |
 | A regular file | A new `File` channel on it (`File.clone` in [filesystem.capnp](filesystem.capnp)) and the page holding its position, with its access mode and `O_APPEND` |
 | A device ([`/dev`](files.md#devices)) | A new `Stream` channel to it (`Stream.clone` in [terminal.capnp](terminal/terminal.capnp)), with its access mode and what `fstat` reports of it |
 

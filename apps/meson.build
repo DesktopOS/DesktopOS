@@ -310,6 +310,7 @@ program_sources += {
     'testsuite/events.cpp',
     'testsuite/epoll.cpp',
     'testsuite/eventfd.cpp',
+    'testsuite/memoryfiles.cpp',
     'testsuite/localsockets.cpp',
     'testsuite/calls.cpp',
     'testsuite/usermemory.cpp',
