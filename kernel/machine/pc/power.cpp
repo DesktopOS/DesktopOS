@@ -162,9 +162,15 @@ SystemCallError machineSuspendToIdle(const uint32_t *wakeLines, size_t count,
 
 void machineReset() {
   machineWatchdogStop();
+  machinePanicReset();
 
+  // Nothing here can restart this machine.
+  haltForever();
+}
+
+void machinePanicReset() {
   // Three methods, weakest first, each falling through if the machine ignored it. A successful
-  // reset never returns.
+  // reset never returns, and the last leaves the processor shut down if it does not reset.
   writePort8(kResetControlPort, kHardReset);
   waitBriefly();
 
@@ -174,8 +180,5 @@ void machineReset() {
   static constexpr DescriptorTableRegister kEmptyTable = {0, 0};
   asm volatile("lidt %0" ::"m"(kEmptyTable));
   asm volatile("int3");
-
-  // Nothing here can restart this machine.
-  haltForever();
 }
 } // namespace desktop::kernel

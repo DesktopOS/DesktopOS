@@ -62,7 +62,8 @@ alignas(16) uint8_t Stack[16 * 1024];
     }
   }
 
-  haltForever();
+  // The panic's own stack is left behind, so it ends here.
+  finishPanic();
 }
 } // namespace
 

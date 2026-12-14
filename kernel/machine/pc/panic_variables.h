@@ -11,7 +11,7 @@
 // The end of the log, which a panic's report ends, kept in firmware variables for the next boot.
 // See panic_variables.cpp and kernel/watchdog.md#the-panics-text.
 namespace desktop::kernel::panicvariables {
-// Writes the end of the log into firmware variables, then halts. Called by a panic once the other
-// processors have stopped; returns only when the firmware cannot be called.
+// Writes the end of the log into firmware variables, then ends the panic (finishPanic). Called by a
+// panic once the other processors have stopped; returns only when the firmware cannot be called.
 void save();
 } // namespace desktop::kernel::panicvariables

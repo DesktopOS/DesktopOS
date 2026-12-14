@@ -29,11 +29,16 @@ void machineReset();
 
 // Records that the machine panicked, with what kind of panic it was and the processor it is about,
 // somewhere a reset leaves alone, for the next boot to report, and on the PC writes the end of the
-// log to firmware variables and halts. Called by panic once it has stopped the other processors, so
-// nothing else touches what it writes. Nothing on a machine with no such place. See
-// kernel/watchdog.md#the-panic-record.
+// log to firmware variables and then ends the panic (finishPanic in <kernel/processor.h>) without
+// returning. Called by panic once it has stopped the other processors, so nothing else touches what
+// it writes. Nothing on a machine with no such place. See kernel/watchdog.md#the-panic-record.
 enum class PanicKind : uint8_t;
 void machineRecordPanic(PanicKind kind, unsigned processor);
+
+// Resets the machine as machineReset does, at the end of a panic: without stopping the hardware
+// watchdog, whose lock a processor the panic stopped may hold. Returns if nothing here can reset
+// this machine.
+void machinePanicReset();
 
 // The machine's hardware watchdog, which resets the machine unless petted. See kernel/watchdog.md.
 //

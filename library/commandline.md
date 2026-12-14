@@ -20,6 +20,7 @@ the log and trace settings to child environments.
 | `hwp=0` | none | Leave Intel's hardware-controlled performance off, so the kernel chooses each processor's frequency from its `_PSS`, which also leaves thread placement off for want of the processors' capacities; see [kernel/performance.md](../kernel/performance.md#hardware-controlled-performance) |
 | `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |
+| `panicrestart=0` | none | A panic halts the machine once its report is saved, where it would otherwise restart it; see [kernel/watchdog.md](../kernel/watchdog.md#restarting-after-a-panic) |
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
 | `user=desktopfs:<uuid>` | none | The volume mounted at `/User`, in place of the one volume marked as a user volume or the lock screen's question when several are; if it is encrypted, the lock screen starts at it. `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |

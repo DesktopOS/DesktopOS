@@ -99,9 +99,10 @@ enum class PanicKind : uint8_t {
   kMachineCheck = 4,
 };
 
-// Stops the machine, reporting `message` and, where there is one, the frame of the code that was
-// interrupted. `processor` is the one the panic is about, such as a processor a lockup found stuck,
-// or -1 for the one panicking.
+// Stops the other processors, reports `message` and, where there is one, the frame of the code that
+// was interrupted, records the panic for the next boot and restarts the machine (finishPanic).
+// `processor` is the one the panic is about, such as a processor a lockup found stuck, or -1 for
+// the one panicking.
 void panic(const char *message, TrapFrame *frame = nullptr, PanicKind kind = PanicKind::kOther,
            int processor = -1) NoReturn;
 uint_fast32_t processorCount();
@@ -153,6 +154,12 @@ void deliverDeferredDispatch();
 // panic() and the idle thread respectively.
 void haltForever() NoReturn;
 void idleForever() NoReturn;
+
+// Ends a panic whose report is recorded: restarts the machine, or halts this processor where the
+// command line has panicrestart=0 or the machine cannot restart itself. Called last by panic(), and
+// on the PC by the writer of the panic's firmware variables, which runs on a stack of its own (see
+// kernel/watchdog.md#restarting-after-a-panic).
+void finishPanic() NoReturn;
 
 // Stops every other processor. Called once, from panic(), and must not wait for them, since they
 // may be the cause of the panic.

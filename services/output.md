@@ -83,7 +83,8 @@ trap. A run of one address, as recursion leaves, is printed once with its count,
 recursion that filled the stack still shows the callers that began it. Each is where
 a call returns, so give `llvm-symbolizer` the address minus one to name the call. A
 panic on any other stack prints none. A blocked CPU-stop request or unwinder can
-prevent these later diagnostics from completing.
+prevent these later diagnostics from completing. The panic then saves its report and
+restarts the machine ([restarting after a panic](../kernel/watchdog.md#restarting-after-a-panic)).
 
 A thread that runs past the end of its kernel stack writes into the unmapped guard
 page below it. On x86-64 the page fault cannot push its frame onto that stack, so the

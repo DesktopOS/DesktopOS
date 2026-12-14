@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <cstdio>
 #include <iterator>
+#include <kernel/commandline.h>
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -147,6 +148,13 @@ void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor)
   machineRecordPanic(kind,
                      (processor < 0) ? currentPcb()->number : static_cast<unsigned>(processor));
 
+  finishPanic();
+}
+
+void finishPanic() {
+  if (commandLineNumber("panicrestart", 1)) {
+    machinePanicReset();
+  }
   haltForever();
 }
 } // namespace desktop::kernel

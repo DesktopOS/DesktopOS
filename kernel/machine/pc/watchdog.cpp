@@ -101,6 +101,12 @@ constexpr uint16_t kTcoNoReboot = 1u << 0;
 constexpr uint64_t kTcoMinimumTicks = 4;
 constexpr uint64_t kTcoMaximumTicks = 0x3ff;
 
+// A TCO timer can take its settings and never count, as the XPS 13 DX13260's does, which leaves the
+// machine with no watchdog. A pet this long after the last reload that finds the count still within
+// a tick of where the reload put it has found it standing, and two such pets in a row stop it.
+constexpr uint64_t kTcoStandingMicroseconds = 2'000'000;
+constexpr unsigned kTcoStandingPets = 2;
+
 // The FCH's timer, in its ACPI MMIO block (chipset::fchAcpiMmio). Linux's sp5100_tco is the
 // reference for the sequence.
 constexpr size_t kFchWatchdogOffset = 0xb00;
@@ -146,6 +152,10 @@ volatile uint32_t *FchTimer = nullptr;
 // and a suspend can come from different processors.
 bool Armed = false;
 unsigned Seconds = 0;
+
+// When a TCO timer was last reloaded, and how many pets in a row have found it standing since.
+uint64_t ReloadedAt = 0;
+unsigned StandingPets = 0;
 Spinlock WatchdogLock("watchdog", Irql::kHigh);
 
 void *mapRegisters(physaddr_t address, size_t size) {
@@ -250,6 +260,24 @@ void runTco(uint64_t ticks) {
   writePort16(TcoBase + kTcoTimer, static_cast<uint16_t>(ticks));
   writePort16(TcoBase + kTcoReload, 1);
   writePort16(TcoBase + kTco1Control, static_cast<uint16_t>(tcoControl() & ~kTcoHalt));
+  ReloadedAt = getMonotonicTicks();
+  StandingPets = 0;
+}
+
+// Reloads the timer, first counting whether it has stood still since the last reload.
+void petTco() {
+  auto now = getMonotonicTicks();
+  auto count = readPort16(TcoBase + kTcoReload) & kTcoMaximumTicks;
+  auto ticks = readPort16(TcoBase + kTcoTimer) & kTcoMaximumTicks;
+  if ((now - ReloadedAt >= kTcoStandingMicroseconds) && (count + 1 >= ticks)) {
+    ++StandingPets;
+  } else {
+    StandingPets = 0;
+  }
+
+  writePort16(TcoBase + kTco1Status, kTcoTimeout);
+  writePort16(TcoBase + kTcoReload, 1);
+  ReloadedAt = now;
 }
 
 // Two expiries make a reset, so each is half the time.
@@ -316,8 +344,7 @@ void pet() {
   switch (Found) {
   case Chip::kIch9:
   case Chip::kPch:
-    writePort16(TcoBase + kTco1Status, kTcoTimeout);
-    writePort16(TcoBase + kTcoReload, 1);
+    petTco();
     break;
   case Chip::kFch:
     FchTimer[kFchControl] = FchTimer[kFchControl] | kFchTrigger;
@@ -384,10 +411,20 @@ const char *machineWatchdogStart(unsigned seconds, bool &fired) {
 
 void machineWatchdogPet() {
   auto previous = WatchdogLock.acquire();
+  auto standing = false;
   if (Armed) {
     pet();
+    if (StandingPets >= kTcoStandingPets) {
+      stop();
+      Armed = false;
+      standing = true;
+    }
   }
   WatchdogLock.release(previous);
+
+  if (standing) {
+    printf("Watchdog: %s does not count, so if the machine hangs it stays hung.\n", nameOf(Found));
+  }
 }
 
 void machineWatchdogStop() {

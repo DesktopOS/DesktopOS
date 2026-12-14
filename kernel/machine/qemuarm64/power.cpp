@@ -26,6 +26,8 @@ void machinePowerOff() { boot::psciCall(kPsciSystemOff, 0, 0, 0); }
 
 void machineReset() { boot::psciCall(kPsciSystemReset, 0, 0, 0); }
 
+void machinePanicReset() { machineReset(); }
+
 // The virt board has no watchdog the kernel drives.
 const char *machineWatchdogStart(unsigned, bool &fired) {
   fired = false;

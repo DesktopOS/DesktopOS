@@ -2,12 +2,13 @@
 
 Two watchdogs keep a stuck machine from staying stuck. The lockup watchdog, in
 the kernel, notices a processor that has stopped scheduling and panics, saying
-which and where. The machine's hardware watchdog resets a machine that has
-stopped altogether, including one that panicked. On a PC whose memory survives
-that reset, the [kept log](boot.md#the-kept-log) carries the last boot's text
-across it, so after it `logview -p` shows the panic or the last lines before the
-hang. Where memory does not survive, a panic's [text](#the-panics-text) still
-does, through firmware variables.
+which and where, and a panic [restarts the machine](#restarting-after-a-panic)
+once its report is kept. The machine's hardware watchdog resets a machine that
+has stopped altogether, including one whose panic could not finish. On a PC
+whose memory survives the reset, the [kept log](boot.md#the-kept-log) carries
+the last boot's text across it, so after it `logview -p` shows the panic or the
+last lines before the hang. Where memory does not survive, a panic's
+[text](#the-panics-text) still does, through firmware variables.
 
 [`kernel/lockup.cpp`](kernel/lockup.cpp) is the lockup watchdog and
 [`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) the PC's hardware one.
@@ -121,23 +122,42 @@ the panic then gives each other processor's frame and process, as a lockup's
 does, which says what the threads shown running were doing. `tools/panic.py`
 names the code in all of it ([layout.md](layout.md#debugging)).
 
+## Restarting after a panic
+
+A panic ends by restarting the machine, once it has written the
+[panic record](#the-panic-record) and [its text](#the-panics-text): on the PC
+through the reset port `0xcf9`, then the keyboard controller, then a triple
+fault, as `machineReset` in [power.cpp](machine/pc/power.cpp) does, and on the
+virt board through PSCI's `SYSTEM_RESET`. It takes no lock to do it, since a
+processor the panic stopped may hold one, so it leaves the hardware watchdog
+running, which the reset stops. The next boot says that the last one panicked
+and `logview -p` shows why.
+
+`panicrestart=0` on the command line has the panic halt instead, with its
+report on the screen where the display shows it, as for a debugger to look at
+the machine. The hardware watchdog then resets it, where there is one.
+
+A panic draws its report into the framebuffer firmware handed the loader
+([console.cpp](kernel/console.cpp)), so it is on the screen until the restart
+only while the display shows that framebuffer. A display driver that scans out
+buffers of its own, as the [AMD GPU driver](../drivers/amdgpu/README.md#the-display-engine)
+and the Intel one do once they present, leaves the report where nothing shows
+it, and the screen keeps the last frame the display was given. Before panics
+restarted the machine, that hid every panic on the XPS 13 DX13260, whose
+hardware watchdog does not count: the machine froze for good, with nothing on
+the screen (2026-12-14).
+
 ## The hardware watchdog
 
 The watchdog thread also pets the machine's hardware watchdog, which resets the
 machine if it goes sixty seconds without. So it resets a machine whose watchdog
-thread cannot run, whatever the reason, and one that panicked, whose report the
-kept log keeps for the next boot where memory survives the reset.
+thread cannot run, whatever the reason, and one whose panic did not finish,
+such as in firmware that never returned.
 
-A panic draws its report into the framebuffer firmware handed the loader
-([console.cpp](kernel/console.cpp)), so it is on the screen until the reset only
-while the display shows that framebuffer. A display driver that scans out
-buffers of its own, as the [AMD GPU driver](../drivers/amdgpu/README.md#the-display-engine)
-does once it presents and on any pipe other than the panel's, leaves the report
-where nothing shows it, and the screen keeps the last frame the display was
-given. On the EliteBook 745 G6, whose memory does not survive a reset either, a
-panic and a machine that stopped without one then look the same: a frozen
-picture, a reset a minute later, and a `Last reset:` that names the watchdog.
-The [panic record](#the-panic-record) tells them apart, and
+On the EliteBook 745 G6, whose memory does not survive a reset, a hang and a
+panic that did not finish look the same: a frozen picture, a reset a minute
+later, and a `Last reset:` that names the watchdog. The
+[panic record](#the-panic-record) tells them apart, and
 [the panic's text](#the-panics-text) says why it panicked.
 
 `watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
@@ -153,7 +173,7 @@ carries the timer, read before user space starts:
 | Chipset | Found by | Timer |
 |---|---|---|
 | Intel ICH9, which is QEMU's q35 | the LPC bridge at 00:1f.0, `8086:2918` | The TCO timer, 0x60 into the ACPI I/O block. Two expiries make a reset, so each is half the timeout, in 0.6-second ticks. Its `NO_REBOOT` bit, in the chipset configuration window (RCBA), must be clear; QEMU's firmware leaves that window off, and the kernel turns it on at `0xfed1c000`, where firmware puts it on every other ICH machine |
-| Intel since Cannon Lake, which is the XPS 13's | the SMBus function at 00:1f.4, one of the IDs [watchdog.cpp](machine/pc/watchdog.cpp) lists, which are Linux's `i2c-i801`'s for this kind of timer | The same TCO timer, at the ports that function's configuration space gives. `NO_REBOOT` is in the timer's own control register, and a strap or firmware can hold it set, which leaves the machine without one. See [the first expiry](#the-first-expiry) |
+| Intel since Cannon Lake, which is the XPS 13's | the SMBus function at 00:1f.4, one of the IDs [watchdog.cpp](machine/pc/watchdog.cpp) lists, which are Linux's `i2c-i801`'s for this kind of timer | The same TCO timer, at the ports that function's configuration space gives. `NO_REBOOT` is in the timer's own control register, and a strap or firmware can hold it set, which leaves the machine without one. See [the first expiry](#the-first-expiry) and [a timer that does not count](#a-timer-that-does-not-count) |
 | AMD FCH since Zen, which is the EliteBook's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
 
 The boot log says which it found, and whether that timer's reset ended the last
@@ -164,9 +184,21 @@ resetting the machine.
 
 The drivers follow Linux's `iTCO_wdt` and `sp5100_tco`. On the EliteBook 745 G6
 the FCH timer starts (2026-11-02), and it reset the machine when it froze on
-2026-11-18. No machine has run the timer of Intel's later chipsets with this
-kernel yet: QEMU has only the ICH9's. On the XPS 13 DX13260, Linux finds that
-timer at port `0x400`.
+2026-11-18. On the XPS 13 DX13260 the kernel finds the timer of Intel's later
+chipsets at port `0x400`, as Linux does, but it never counts (see below).
+
+### A timer that does not count
+
+A TCO timer can take its settings and leave its halt bit clear, and still never
+count down. The XPS 13 DX13260's does: read every few seconds for 150 seconds
+after a panic, its count stayed where the last reload put it, and its first
+expiry never came (2026-12-14). So each pet of a TCO timer first reads the
+count, and two pets in a row that find it within a tick of the reload, at least
+two seconds after it, stop the timer and say
+`Watchdog: the PCH TCO timer does not count, so if the machine hangs it stays hung.`
+That comes about twenty seconds after the line that said the timer was started.
+A panic still [restarts the machine](#restarting-after-a-panic); only a hang
+that keeps the panic from finishing, or from coming at all, stays.
 
 ### The first expiry
 
@@ -183,7 +215,7 @@ each expiry is the whole timeout away: the reset comes after one timeout or two,
 and never before the lockup watchdog has had its time. The boot log says
 `Watchdog: firmware takes the timer's first expiry, and if it does nothing then, the restart comes after twice the time.`
 Otherwise each expiry is half the timeout, as on the ICH9. Which of the three the
-XPS 13's firmware does is not known.
+XPS 13's firmware does is not known, since its timer never expires.
 
 ### Stopping it
 
@@ -271,9 +303,9 @@ also writes the end of the log, which its report ends, into firmware variables
   or `Panic text: the last boot's panic wrote 16384 bytes to firmware variables, and memory kept the whole log.`
 - **Cost.** Nothing until a panic, beyond the 17 KB of
   stack and buffer. A panic writes at most 16 KB to the variable store, which
-  the next boot deletes. It writes them last, after the record, so a firmware
-  that never returns from `SetVariable` leaves the machine to the hardware
-  watchdog as before.
+  the next boot deletes. It writes them last, after the record and before it
+  restarts the machine, so a firmware that never returns from `SetVariable`
+  leaves the machine to the hardware watchdog.
 
 On the EliteBook 745 G6 this is how the hangs in Chromium were found to be a
 kernel stack overflow (2026-11-25): the variables held a double fault with the
@@ -322,9 +354,11 @@ line has `debughang=1`, as these runs' does, at dispatch level or with every
 interrupt masked, by a deferred call queued to the
 highest-numbered processor other than the caller's. Before it hangs, that
 processor hands any promise of the timer queue's next look to the caller's, so
-the run tests the checks rather than the gap above. The first boot must panic,
-then QEMU must report its watchdog resetting the machine, with `watchdog=45`; a
-reset before the panic fails the run. The harness then boots again with the
+the run tests the checks rather than the gap above. The first boot must panic
+and then restart the machine itself, with no report from QEMU of its watchdog.
+A hard lockup's run boots with `panicrestart=0` instead, so its panic halts and
+QEMU must report its watchdog resetting the machine, with `watchdog=45`. A
+reset before the panic fails either. The harness then boots again with the
 suite's `previous log` test, which requires the lockup's panic in what the first
 boot kept, and for a soft lockup the warning before it. A silent processor's
 warning is not required, since a processor that turns busy past the twenty
@@ -362,6 +396,7 @@ race; it says nothing about the watchdog.
 
 On a real machine, booted with `debughang=1`, `logview --hang soft`, `hard` or
 `stack` does the same as these runs' first boots, so the whole path can be
-checked there: the panic, the hardware watchdog's reset, and the panic's text
-in `logview -p` on the next boot. Without the option the kernel refuses, which
-the suite's `hang refused` test checks.
+checked there: the panic, the restart, and the panic's text in `logview -p` on
+the next boot. With `panicrestart=0` as well, the hardware watchdog's reset
+replaces the restart. Without `debughang=1` the kernel refuses, which the
+suite's `hang refused` test checks.

@@ -141,6 +141,10 @@ GUEST_STOP_SECONDS = 30.0
 LOCKUP_WATCHDOG_SECONDS = 45
 LOCKUP_RESET_SECONDS = 75.0
 
+# How long after the panic the harness waits for the kernel to restart the machine itself, once it has written the
+# panic's text to firmware variables, which under TCG takes a few seconds.
+LOCKUP_RESTART_SECONDS = 30.0
+
 # The line the suite prints before it hangs a processor for --lockup, from which the harness watches QMP for a reset
 # that comes before the kernel reports the lockup.
 LOCKUP_MARKER = "LOCKUP requested"
@@ -1628,7 +1632,7 @@ def watch(
     environment: dict[str, str] | None = None,
     stop_reason: str = "",
     again: Callable[[], None] | None = None,
-    expect_panic: bool = False,
+    expect_panic: str = "",
     again_console: tuple[str, ...] = (),
     again_cold: bool = False,
     inject: str = "",
@@ -1645,9 +1649,9 @@ def watch(
     boot is in a new QEMU instead, whose memory starts empty, as a machine whose memory a reset does not keep: only the
     disks and the firmware's variables carry across.
 
-    With `expect_panic`, the first boot passes by panicking and then being reset by QEMU's watchdog, which QMP reports,
-    rather than by the suite passing. `inject`, if any, is what QEMU's monitor is told when the suite says it is ready
-    for the panic.
+    With `expect_panic`, the first boot passes by panicking and then being reset, rather than by the suite passing: by
+    the kernel itself for "kernel", and by QEMU's watchdog, which QMP reports, for "watchdog". `inject`, if any, is what
+    QEMU's monitor is told when the suite says it is ready for the panic.
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
@@ -1684,6 +1688,10 @@ def watch(
     # How long the guest has to stop itself once that is expected.
     stop_seconds = GUEST_STOP_SECONDS
 
+    # When QMP first reported a reset while a panic was expected and none had been read: the kernel's own restart
+    # follows its report at once, so the report may still be on its way through the console.
+    reset_seen_at = None
+
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
 
@@ -1699,11 +1707,18 @@ def watch(
                 if guest_stopped(qmp, stop_reason):
                     sys.stdout.flush()
                     if expect_panic:
-                        if not any(held.get("event") == "WATCHDOG" for held in qmp.events):
+                        watchdog = any(held.get("event") == "WATCHDOG" for held in qmp.events)
+                        if expect_panic == "watchdog" and not watchdog:
                             print("\nThe machine reset, but not through its watchdog.", file=sys.stderr)
                             break
-                        print("\nThe system panicked and its watchdog reset it.", file=sys.stderr)
-                        expect_panic = False
+                        if expect_panic == "kernel" and watchdog:
+                            print("\nThe watchdog reset the machine before the kernel restarted it.", file=sys.stderr)
+                            break
+                        if expect_panic == "watchdog":
+                            print("\nThe system panicked and its watchdog reset it.", file=sys.stderr)
+                        else:
+                            print("\nThe system panicked and restarted itself.", file=sys.stderr)
+                        expect_panic = ""
                         stop_seconds = GUEST_STOP_SECONDS
                     else:
                         print("\nThe system came up and stopped itself.", file=sys.stderr)
@@ -1771,10 +1786,18 @@ def watch(
                 print("\nNothing said the system came up within " + str(int(timeout)) + " seconds.", file=sys.stderr)
                 break
 
-            # A machine its watchdog reset before the kernel said what was stuck has nothing more to say.
+            # A machine its watchdog reset before the kernel said what was stuck has nothing more to say. A reset the
+            # kernel is expected to make itself is given the time it takes the rest of the report to be read.
             if expect_panic and qmp is not None and stopping_at is None:
                 collect_events(qmp)
-                if any(held.get("event") in ("WATCHDOG", "SHUTDOWN", "RESET") for held in qmp.events):
+                events = {held.get("event") for held in qmp.events}
+                if events & {"SHUTDOWN", "RESET"} and expect_panic == "kernel" and "WATCHDOG" not in events:
+                    if reset_seen_at is None:
+                        reset_seen_at = time.monotonic()
+                    reset_early = time.monotonic() >= reset_seen_at + FAILURE_DRAIN_SECONDS
+                else:
+                    reset_early = bool(events & {"WATCHDOG", "SHUTDOWN", "RESET"})
+                if reset_early:
                     sys.stdout.flush()
                     print("\nThe machine reset before the kernel panicked.", file=sys.stderr)
                     break
@@ -1866,12 +1889,12 @@ def watch(
 
             failures = {found.group(0) for found in FAILURE.finditer(current)}
             if expect_panic and failures == {"KERNEL PANIC:"}:
-                # The panic this run asked for. What remains is the watchdog's reset, which only QMP can report.
+                # The panic this run asked for. What remains is the reset, which only QMP can report.
                 if stopping_at is None:
                     if qmp is None:
                         qmp = Qmp(qmp_path, deadline)
                     stopping_at = time.monotonic()
-                    stop_seconds = LOCKUP_RESET_SECONDS
+                    stop_seconds = LOCKUP_RESET_SECONDS if expect_panic == "watchdog" else LOCKUP_RESTART_SECONDS
                 continue
 
             if failures:
@@ -2040,8 +2063,8 @@ def main() -> int:
         choices=("soft", "hard", "stack", "check"),
         help="boot the PC test build to hang one of its processors, at dispatch level (soft) or with every interrupt"
         " masked (hard), to overflow a kernel stack (stack), or to take a machine check exception (check): the kernel"
-        " must panic, and its hardware watchdog then reset the machine, which boots again to find the panic in the last"
-        " boot's log. See kernel/watchdog.md.",
+        " must panic and restart the machine, or for hard halt and leave the restart to the hardware watchdog, and the"
+        " machine boots again to find the panic in the last boot's log. See kernel/watchdog.md.",
     )
     parser.add_argument(
         "--command-line",
@@ -2278,8 +2301,9 @@ def main() -> int:
                 line = (line + f" audiodevices={len(controllers)}").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
         # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
-        # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach.
-        if any(argument.startswith("virtio-net-") for argument in command):
+        # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach. A lockup run runs no test
+        # that uses them, and needs the room on the command line.
+        if not arguments.lockup and any(argument.startswith("virtio-net-") for argument in command):
             line = (
                 line
                 + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}"
@@ -2311,6 +2335,8 @@ def main() -> int:
         line = (
             f"{line} tests=lockup lockuptest={arguments.lockup} watchdog={LOCKUP_WATCHDOG_SECONDS} debughang=1"
         ).strip()
+        if lockup_reset(arguments.lockup) == "watchdog":
+            line += " panicrestart=0"
 
     if arguments.memory:
         set_memory(command, arguments.memory)
@@ -2349,7 +2375,7 @@ def main() -> int:
     # that boot checks the first one's last line came across in the kept log. The virt board keeps no log across a
     # reset, and its command line cannot change between boots. See kernel/boot.md#the-kept-log.
     #
-    # A --lockup run's second boot does the same with the panic the first boot's watchdog reset it after, and for a soft
+    # A --lockup run's second boot does the same with the panic the first boot restarted after, and for a soft
     # lockup the warning before it, which the stuck processor always gives; a silent one's can come after its panic.
     # The hard lockup and the stack overflow boot again in a new QEMU, whose memory starts empty as the laptop's comes
     # back unreadable, so the panic's text reaches it only through the firmware variables the panic wrote; the soft
@@ -2397,7 +2423,7 @@ def main() -> int:
         # The fixtures the first boot's suites reach are left out: the second boot's read none of them, and with them
         # the line passes what the machine keeps.
         kept = re.sub(
-            r"\b(?:tests|power|lockuptest|watchdog|debughang|net\w*|bt\w*|usbnettest|wirelesstest|audio\w*)=\S*",
+            r"\b(?:tests|power|lockuptest|watchdog|debughang|panicrestart|net\w*|bt\w*|usbnettest|wirelesstest|audio\w*)=\S*",
             "",
             line,
         ).split()
@@ -2748,6 +2774,15 @@ def interactive_utm(
         stop(process)
 
 
+def lockup_reset(lockup: str | None) -> str:
+    """What resets the machine after a --lockup run's panic: the hardware watchdog for a hard lockup, whose run boots
+    with panicrestart=0 so that the panic halts and the watchdog is tested, and the kernel itself for the others. See
+    kernel/watchdog.md#testing."""
+    if not lockup:
+        return ""
+    return "watchdog" if lockup == "hard" else "kernel"
+
+
 def run_qemu(
     command: list[str], directory: str, arguments, environment=None, again=None, again_console=(), again_cold=False
 ) -> int:
@@ -2793,7 +2828,7 @@ def run_qemu(
                 environment,
                 stop_reason,
                 again,
-                bool(arguments.lockup),
+                lockup_reset(arguments.lockup),
                 again_console,
                 again_cold,
                 MACHINE_CHECK if arguments.lockup == "check" else "",
