@@ -25,11 +25,27 @@ namespace desktop::filesystem::desktopfs {
 //
 // Whether a run is held is the caller's to give a meaning: DesktopFormat lets go of a file's runs
 // that match what its last commit published, and reads them back from that tree when needed.
+//
+// The list counts the pointers that are not holes, held or not (count()): set() and resize() keep
+// the count as they change pointers, which they only do in runs that are held, and hold() and
+// drop() leave it alone, since a run let go of reads back as it was. A list filled by hold() is
+// given its count with setCount().
 class Pointers {
 public:
   // How many pointers the list covers, held or not.
   uint64_t size() const { return size_; }
   bool empty() const { return !size_; }
+
+  // How many of them are not holes, held or not.
+  uint64_t count() const { return count_; }
+  void setCount(uint64_t count) { count_ = count; }
+
+  // How many of those held are not holes: count() for a list every run of which is held.
+  uint64_t heldCount() const {
+    uint64_t total = 0;
+    each([&total](uint64_t, const Pointer &) { ++total; });
+    return total;
+  }
 
   // The pointer at `index`, a hole past the end or where no run is held. A copy, const so that an
   // assignment to it does not compile: set() changes one.
@@ -50,6 +66,11 @@ public:
   // Sets the pointer at `index`, making the list long enough to cover it. A hole where no run is
   // held changes nothing else.
   void set(uint64_t index, const Pointer &pointer) {
+    auto was = (*this)[index].block != 0;
+    auto is = pointer.block != 0;
+    count_ += is;
+    count_ -= was;
+
     if (index >= size_) {
       size_ = index + 1;
     }
@@ -77,6 +98,7 @@ public:
   // Makes the list `size` long, dropping what is past a shorter end.
   void resize(uint64_t size) {
     if (size < size_) {
+      each(size, size_, [this](uint64_t, const Pointer &) { --count_; });
       runs_.erase(runs_.lower_bound((size + kFanout - 1) >> kFanoutShift), runs_.end());
       if (auto at = static_cast<size_t>(size & (kFanout - 1)); at) {
         auto last = runs_.find(runOf(size));
@@ -91,6 +113,7 @@ public:
   void clear() {
     runs_.clear();
     size_ = 0;
+    count_ = 0;
   }
 
   // The first index at or after `from` whose pointer is not a hole, or size() if there is none.
@@ -212,6 +235,7 @@ public:
 
 private:
   uint64_t size_ = 0;
+  uint64_t count_ = 0;
   std::map<uint64_t, std::vector<Pointer>> runs_;
 };
 

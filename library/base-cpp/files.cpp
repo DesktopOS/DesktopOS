@@ -170,9 +170,9 @@ struct FileDescription {
   // description can change it (see refresh). Byte-range locks are asked for through it too.
   std::unique_ptr<base::rpc::Client> transport;
 
-  // Where the file system publishes the length and modification time, mapped read-only: how a
-  // description learns of another's change without asking. Null when it gave no page, for a file
-  // whose length cannot change or from a file system that does not publish.
+  // Where the file system publishes the length, modification time and allocated size, mapped
+  // read-only: how a description learns of another's change without asking. Null when it gave no
+  // page, for a file whose length cannot change or from a file system that does not publish.
   base::Pageset statePages;
   base::Vmar stateMapping;
   const filesystem::FileState *state = nullptr;
@@ -233,6 +233,10 @@ struct FileDescription {
   uint64_t inode = 0;
   bool readOnly = false;
   uint16_t mode = 0;
+
+  // Bytes of the volume the file takes, which st_blocks reports; kept current from the published
+  // state, as the length is.
+  uint64_t allocated = 0;
 
   // Set when the file's owner may not read it, so the file system mapped nothing: the fields above
   // came from File.info, which stat() reports, and opening it fails with EACCES.
@@ -1058,6 +1062,7 @@ int mapFile(base::Channel channel, FileDescription &into) {
       return EACCES;
     }
     into.size = described.results().getSize();
+    into.allocated = described.results().getAllocated();
     into.modified = described.results().getModified();
     into.readOnly = described.results().getReadOnly();
     into.inode = described.results().getInode();
@@ -1088,6 +1093,7 @@ int mapFile(base::Channel channel, FileDescription &into) {
 
   into.window = placed.results().getOffset();
   into.size = placed.results().getSize();
+  into.allocated = placed.results().getAllocated();
   into.modified = placed.results().getModified();
   into.readOnly = placed.results().getReadOnly();
   into.inode = placed.results().getInode();
@@ -2836,6 +2842,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     if (entry->memory) {
       into->kind = base::FileKind::kRegular;
       into->size = entry->memory->bytes.size();
+      into->allocated = into->size;
       return 0;
     }
 
@@ -2867,12 +2874,14 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       into->inode = entry->handle->inode;
       if (entry->handle->file) {
         into->size = entry->handle->file->length();
+        into->allocated = into->size;
         return 0;
       }
       ObjectInfo about{};
       if ((base::objectInfo(entry->handle->held, &about) == SystemCallError::kSuccess) &&
           (about.type == ObjectType::kPageset)) {
         into->size = about.pageset.size;
+        into->allocated = into->size;
       }
       return 0;
     }
@@ -2892,6 +2901,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       std::lock_guard held(file.lock);
       refresh(file);
       into->size = file.size;
+      into->allocated = file.allocated;
       into->kind = base::FileKind::kRegular;
       into->device = file.device;
       into->modified = file.modified;
@@ -2942,6 +2952,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
                : measured.socket         ? base::FileKind::kSocket
                                          : base::FileKind::kRegular;
   into->size = directory ? 0 : measured.size;
+  into->allocated = directory ? 0 : measured.allocated;
   into->device = measured.device;
   into->modified = measured.modified;
   into->readOnly = measured.readOnly;
@@ -3310,7 +3321,9 @@ void Files::refresh(FileDescription &file, uint64_t wanted) {
     uint64_t size = 0;
     uint64_t modified = 0;
     uint64_t pending = 0;
-    file.state->read(size, modified, pending);
+    uint64_t allocated = 0;
+    file.state->read(size, modified, pending, allocated);
+    file.allocated = allocated;
 
     // A write holding a range may have stored and reported it without the file system having
     // looked yet, so a caller wanting more than is shown asks, which has it look. Anything up to
@@ -3333,6 +3346,7 @@ void Files::refresh(FileDescription &file, uint64_t wanted) {
     return;
   }
 
+  file.allocated = described.results().getAllocated();
   if (!remap(file, described.results().getSize())) {
     file.modified = described.results().getModified();
   }

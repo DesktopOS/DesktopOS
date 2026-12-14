@@ -50,6 +50,7 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
     listed[index].setModified(entry.modified);
     listed[index].setReadOnly(readOnly || !entry.writable());
     listed[index].setInode(entry.inode);
+    listed[index].setAllocated(entry.allocated);
   }
 
   results.setNext(cursor + count);

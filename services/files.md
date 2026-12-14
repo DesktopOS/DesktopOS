@@ -682,6 +682,28 @@ stays, and checks the boot disk's FAT volume answers `kNoCall` and changes nothi
 `desktopfs-crashpoints` punches among its random steps
 ([crash points](../fuzzing.md#desktopfs-crash-points)).
 
+## Allocated size
+
+Each entry reports two sizes: its length (`size`) and how much of the volume its data takes
+(`allocated`), which `DirectoryEntry`, `File.info` and `File.map` carry and the published
+`FileState` keeps current for open descriptions. `stat` reports the second as `st_blocks`, in
+512-byte units, so `du` and `ls -s` count it and `ls -l` the length. A file with holes takes less
+than its length, such as a virtual machine's disk, a terabyte long and mostly holes.
+
+- **desktopfs** reports the blocks the file holds, its holes not counted, which its header
+  records ([allocated blocks](storage.md#allocated-blocks)). A write into a hole counts once it
+  is written back. A compressed file reports the blocks its compressed bytes take.
+- **FAT** reports its length in whole clusters. It has no holes.
+- **tmpfs** reports its length in whole pages, as its limit counts it, holes included.
+- **SMB shares** report the server's allocation size from the last listing.
+- **Linux's home directory** reports the length, since the agent does not give an allocated size.
+- **The boot archive** reports the length, and made files in `/etc` and `/dev` their length in
+  whole pages.
+
+Directories, and the namespace's own links and mount points, report zero. The Files preview of a
+file shows what it takes on disk beside its length where the first is less and reads differently
+([previews](../library/ui/files.md#previews)).
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the

@@ -46,6 +46,9 @@ struct Entry {
   // file 1 differ), so they are interleaved into one numbering, offset from zero since zero means
   // unknown.
   uint64_t inode = 0;
+
+  // The archive holds a file's bytes as they are, so they take its length.
+  uint64_t allocated = 0;
 };
 
 // The combined numbering for the two index spaces above.

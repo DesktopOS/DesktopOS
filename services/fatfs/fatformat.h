@@ -148,8 +148,14 @@ private:
                                 uint32_t first, uint64_t size, uint64_t modified);
 
   // What allocate() and truncate() report, with the inode the file is known by afterwards.
-  static Entry entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,
-                       uint64_t modified);
+  Entry entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,
+                uint64_t modified) const;
+
+  // The bytes the clusters holding `size` bytes of a file take. FAT has no holes.
+  uint64_t clustersOf(uint64_t size) const {
+    uint64_t perCluster = geometry_.bytesPerCluster();
+    return (size + perCluster - 1) / perCluster * perCluster;
+  }
 
   // Reads, modifies and writes back the run of records at `first`, a block at a time, passing each
   // record to `edit`.

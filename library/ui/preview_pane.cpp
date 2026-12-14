@@ -517,9 +517,17 @@ Element PreviewPane::card() {
   // What a file is, where the helper knew without having anything of it to show, as a document
   // carrying no picture of itself.
   auto known = !pending_ && preview_.status == Preview::Status::Unknown && !preview_.format.empty();
+  // A file with holes also gives what it takes on disk, where that reads differently.
+  auto size = formatSize(item_->size, locale_);
+  if (item_->allocated < item_->size) {
+    auto taken = formatSize(item_->allocated, locale_);
+    if (taken != size) {
+      size += " (" + taken + " on disk)";
+    }
+  }
   line("kind", item_->folder ? std::string("Folder")
-               : known       ? preview_.format + ", " + formatSize(item_->size, locale_)
-                             : formatSize(item_->size, locale_));
+               : known       ? preview_.format + ", " + size
+                             : size);
   if (item_->modified) {
     line("modified", "Modified " + formatTime(item_->modified, locale_));
   }

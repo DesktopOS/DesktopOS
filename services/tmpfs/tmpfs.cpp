@@ -159,7 +159,11 @@ struct Node {
   filesystem::PublishedState state;
   filesystem::ShownLength shown;
   unsigned opened = 0;
-  void publish() { state.publish(shown, size, modified); }
+  void publish() { state.publish(shown, size, modified, allocated()); }
+
+  // What it takes: a file or link its length in whole pages, as the limit counts it, so a hole
+  // takes as much as data.
+  uint64_t allocated() const { return directory() ? 0 : roundUp(size, kPageSize); }
 
   // Shows the ranges writers have reported stored in their pages since this was last looked at
   // (ShownLength::settle), and tells watchers if that shows more. Called wherever the length is
@@ -546,6 +550,7 @@ public:
       listed[index].setModified(entry.modified);
       listed[index].setReadOnly(locked() || !entry.writable());
       listed[index].setInode(entry.inode);
+      listed[index].setAllocated(entry.allocated());
     }
 
     context.results().setNext(cursor + count);
@@ -1065,6 +1070,7 @@ public:
   base::rpc::Handled info(InfoContext context) override {
     file_->settle();
     context.results().setSize(file_->shown.of(file_->size));
+    context.results().setAllocated(file_->allocated());
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);
@@ -1092,11 +1098,13 @@ public:
     context.handles.pages = file_->pages.duplicate(rights);
     file_->settle();
     auto shown = file_->shown.of(file_->size);
-    if (!readOnly() && file_->state.make(file_->shown, file_->size, file_->modified)) {
+    if (!readOnly() &&
+        file_->state.make(file_->shown, file_->size, file_->modified, file_->allocated())) {
       context.handles.state = file_->state.share();
     }
     context.results().setOffset(0);
     context.results().setSize(shown);
+    context.results().setAllocated(file_->allocated());
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);

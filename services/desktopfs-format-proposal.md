@@ -108,7 +108,8 @@ Headers grow from 64 to 128 bytes, so a table block holds 32 rather than 64:
 | 56–63 | **Changed**: the generation of the commit that last changed anything in it |
 | 64–71 | **Grafted**: the generation of the commit that last gave it another file's tree, by an exchange or a clone |
 | 72–103 | Root pointer |
-| 104–127 | Reserved |
+| 104–111 | **Occupied**: one more than the data blocks it holds, or zero for no count ([storage.md](storage.md#allocated-blocks)) |
+| 112–127 | Reserved |
 
 - **Born** makes the number and the birth together a file's identity for as long as the volume
   lasts. Today's numbers are reused, so an inode names a file only while that file exists

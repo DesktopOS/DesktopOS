@@ -90,6 +90,7 @@ bool Tree::build(const BootArchive &archive, std::string_view root) {
             .size = entry.size,
             .index = files_.size() - 1,
             .inode = inodeOf(files_.size() - 1, false),
+            .allocated = entry.size,
         });
         any = true;
         break;

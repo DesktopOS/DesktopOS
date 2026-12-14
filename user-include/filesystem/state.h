@@ -16,8 +16,8 @@
 
 namespace desktop::filesystem {
 
-// A file's length and modification time, which its file system publishes in a page of their own
-// that every description of the file maps read-only (File.map's `state` in
+// A file's length, modification time and allocated size, which its file system publishes in a page
+// of their own that every description of the file maps read-only (File.map's `state` in
 // services/filesystem.capnp). A description reads them there rather than asking with File.info, so
 // a read notices at once that another description shortened the file, and fstat sends no message.
 // See services/files.md#libc-descriptors-and-concurrency.
@@ -36,19 +36,24 @@ struct FileState {
   std::atomic<uint64_t> modified{0};
   std::atomic<uint64_t> pending{0};
 
+  // Bytes of the volume the file takes (DirectoryEntry.allocated).
+  std::atomic<uint64_t> allocated{0};
+
   // The writer's side. One writer: the file system serves each file from one thread.
-  void publish(uint64_t newSize, uint64_t newModified, uint64_t newPending) {
+  void publish(uint64_t newSize, uint64_t newModified, uint64_t newPending, uint64_t newAllocated) {
     auto at = sequence.load(std::memory_order_relaxed);
     sequence.store(at + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
     size.store(newSize, std::memory_order_relaxed);
     modified.store(newModified, std::memory_order_relaxed);
     pending.store(newPending, std::memory_order_relaxed);
+    allocated.store(newAllocated, std::memory_order_relaxed);
     sequence.store(at + 2, std::memory_order_release);
   }
 
-  // The reader's side: a size, time and pending count published together.
-  void read(uint64_t &readSize, uint64_t &readModified, uint64_t &readPending) const {
+  // The reader's side: a size, time, pending count and allocated size published together.
+  void read(uint64_t &readSize, uint64_t &readModified, uint64_t &readPending,
+            uint64_t &readAllocated) const {
     for (;;) {
       auto before = sequence.load(std::memory_order_acquire);
       if (before & 1) {
@@ -57,6 +62,7 @@ struct FileState {
       readSize = size.load(std::memory_order_relaxed);
       readModified = modified.load(std::memory_order_relaxed);
       readPending = pending.load(std::memory_order_relaxed);
+      readAllocated = allocated.load(std::memory_order_relaxed);
       std::atomic_thread_fence(std::memory_order_acquire);
       if (sequence.load(std::memory_order_relaxed) == before) {
         return;
@@ -200,9 +206,9 @@ static_assert(std::atomic<uint64_t>::is_always_lock_free,
 // it by far.
 class PublishedState {
 public:
-  // Makes the page, publishing what `shown` shows of `size` and `modified`, unless it is made
-  // already. False if it could not be, which leaves descriptions asking with File.info.
-  bool make(ShownLength &shown, uint64_t size, uint64_t modified) {
+  // Makes the page, publishing what `shown` shows of `size`, `modified` and `allocated`, unless it
+  // is made already. False if it could not be, which leaves descriptions asking with File.info.
+  bool make(ShownLength &shown, uint64_t size, uint64_t modified, uint64_t allocated) {
     if (state_) {
       return true;
     }
@@ -220,7 +226,7 @@ public:
       return false;
     }
 
-    state_->publish(shown.of(size), modified, shown.held());
+    state_->publish(shown.of(size), modified, shown.held(), allocated);
     return true;
   }
 
@@ -240,11 +246,11 @@ public:
     pages_ = base::Pageset();
   }
 
-  // Called wherever the length, the modification time or the ranges held change, with what `shown`
-  // shows of the file's length `size`. Nothing until the page is made.
-  void publish(ShownLength &shown, uint64_t size, uint64_t modified) {
+  // Called wherever the length, the modification time, the allocated size or the ranges held
+  // change, with what `shown` shows of the file's length `size`. Nothing until the page is made.
+  void publish(ShownLength &shown, uint64_t size, uint64_t modified, uint64_t allocated) {
     if (state_) {
-      state_->publish(shown.of(size), modified, shown.held());
+      state_->publish(shown.of(size), modified, shown.held(), allocated);
     }
   }
 

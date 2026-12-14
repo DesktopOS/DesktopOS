@@ -217,6 +217,7 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
         .inode = record.cluster,
         .size = record.size,
         .kind = record.directory ? Kind::kDirectory : Kind::kFile,
+        .allocated = record.directory ? 0 : clustersOf(record.size),
         .mode = modeOf(record.directory, record.readOnly),
         .modified = record.modified,
     });
@@ -323,11 +324,12 @@ base::Async<bool> FatFormat::writeRecord(Reader &reader, const Place &place, con
 }
 
 Entry FatFormat::entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,
-                         uint64_t modified) {
+                         uint64_t modified) const {
   return Entry{.name = place.name,
                .inode = found.orphan ? place.inode : first,
                .size = size,
                .kind = Kind::kFile,
+               .allocated = clustersOf(size),
                .mode = modeOf(false, found.entry.readOnly),
                .modified = modified};
 }
@@ -1274,6 +1276,7 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
                   .inode = found.entry.cluster,
                   .size = found.entry.size,
                   .kind = found.entry.directory ? Kind::kDirectory : Kind::kFile,
+                  .allocated = found.entry.directory ? 0 : clustersOf(found.entry.size),
                   .mode = modeOf(found.entry.directory, found.entry.readOnly),
                   .modified = found.entry.modified};
   co_return true;

@@ -488,6 +488,8 @@ void DesktopFormat::unloadConverted() {
       return false;
     }
 
+    object.header.occupied = object.blocks.count();
+    object.header.counted = true;
     object.blocks.clear();
     object.tree = {};
     object.trimmed = kUntrimmed;

@@ -1018,12 +1018,22 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
       co_return false;
     }
 
+    // The blocks it holds, which the list keeps count of from here: as the header recorded them,
+    // or counted now for a header with no count.
+    auto occupied = header.occupied;
+    if (!header.counted && !co_await countBlocks(reader, tree, built, occupied)) {
+      co_return false;
+    }
+
     if (object.loaded) {
       co_return true;
     }
     const auto &now = object.header;
     if ((now.root.block == header.root.block) && (now.root.birth == header.root.birth) &&
         (now.levels == header.levels) && (now.size == header.size)) {
+      built.setCount(occupied);
+      object.header.occupied = occupied;
+      object.header.counted = true;
       object.blocks = std::move(built);
       object.tree = std::move(tree);
       object.trimmed = kUntrimmed;
@@ -1031,6 +1041,35 @@ base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
       co_return true;
     }
   }
+}
+
+base::Async<bool> DesktopFormat::countBlocks(Reader &reader, const Tree &tree,
+                                             const desktopfs::Pointers &data, uint64_t &into) {
+  // readTree holds every run or none.
+  if (tree.levels.empty() || data.held()) {
+    into = data.heldCount();
+    co_return true;
+  }
+
+  // A lowest node at a time, none of them held.
+  uint64_t total = 0;
+  const auto &nodes = tree.levels.front();
+  uint8_t node[desktopfs::kBlockSize];
+  for (auto run = nodes.next(0); run < nodes.size(); run = nodes.next(run + 1)) {
+    auto first = run << desktopfs::kFanoutShift;
+    if (first >= tree.count) {
+      break;
+    }
+    if (!co_await readBlock(reader, nodes[run], node)) {
+      co_return false;
+    }
+    auto slots = std::min<uint64_t>(desktopfs::kFanout, tree.count - first);
+    for (uint32_t slot = 0; slot < slots; ++slot) {
+      total += desktopfs::readPointer(node, slot).block ? 1 : 0;
+    }
+  }
+  into = total;
+  co_return true;
 }
 
 bool DesktopFormat::unheld(const Object &object, uint64_t run, desktopfs::Pointer *node) {
@@ -2179,6 +2218,7 @@ base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const st
       .inode = object,
       .size = found->header.size,
       .kind = kindOf(found->header.type),
+      .allocated = occupiedOf(*found) * desktopfs::kBlockSize,
       .mode = found->header.mode(),
       .compressed = found->header.compressed(),
       .modified = found->header.modified / desktopfs::kNanoseconds,
@@ -5449,6 +5489,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       // would walk.
       auto count = object->header.blocks();
       object->blocks.resize(count);
+
+      // The header records how many blocks the list it publishes holds.
+      object->header.occupied = object->blocks.count();
+      object->header.counted = true;
+      publication.header.occupied = object->header.occupied;
+      publication.header.counted = true;
 
       publication.changed.assign(object->changed.begin(), object->changed.end());
       std::sort(publication.changed.begin(), publication.changed.end());

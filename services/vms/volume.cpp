@@ -224,6 +224,9 @@ filesystem::Entry HomeFormat::entryOf(agent::Reader &reader) {
   if (entry.directory()) {
     entry.size = 0;
   }
+
+  // The agent's entry has no allocated size, so a file is taken to fill its length.
+  entry.allocated = entry.size;
   entry.mode = static_cast<uint16_t>(mode & filesystem::kModeBits);
   entry.modified = (modified > 0) ? static_cast<uint64_t>(modified) : 0;
   return entry;

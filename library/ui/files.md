@@ -319,8 +319,9 @@ in a read-only [editor](editor.md), in the fixed-width face, its long lines wrap
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
 Anything else, a folder, or a file that is neither, shows a large page or folder, its name, its
-size or "Folder", and its modified time, and a picture that could not be shown says why: too large,
-unreadable, or no longer there. With nothing selected it says so. Each file but a folder is decoded,
+size or "Folder", and its modified time. A file with holes gives what it takes on disk after its
+size, `1 TB (3.2 GB on disk)` ([allocated size](../../services/files.md#allocated-size)). A
+picture that could not be shown says why: too large, unreadable, or no longer there. With nothing selected it says so. Each file but a folder is decoded,
 and its contents, not its name, decide what it is; until its answer comes, the window shows nothing,
 at the size it had.
 

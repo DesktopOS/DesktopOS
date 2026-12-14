@@ -2928,6 +2928,7 @@ public:
       listed[index].setReadOnly(from.getReadOnly() || !filesystem::view::writable(*view_, child) ||
                                 !filesystem::view::covered(*view_, child));
       listed[index].setInode(from.getInode());
+      listed[index].setAllocated(from.getAllocated());
     }
     context.results().setNext(answer.results().getNext());
     context.results().setMore(answer.results().getMore());

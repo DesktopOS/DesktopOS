@@ -57,6 +57,9 @@ struct Entry {
   uint64_t size = 0;
   Kind kind = Kind::kFile;
 
+  // Bytes of the volume its data takes (DirectoryEntry.allocated in services/filesystem.capnp).
+  uint64_t allocated = 0;
+
   // Permission bits (kModeBits): as the format stores them, or for one that stores fewer, what it
   // allows. See services/files.md#permissions.
   uint16_t mode = 0;
@@ -892,6 +895,14 @@ public:
                                   uint64_t length) {
     (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
     co_return true;
+  }
+
+  // Bytes of the volume a file takes now (Entry::allocated), for a format that places() its
+  // writes, whose blocks writeback installs: the library asks once it has written a file back.
+  // Nothing for a file the format has not loaded.
+  virtual std::optional<uint64_t> allocated(Inode file) const {
+    (void)file;
+    return std::nullopt;
   }
 
   // Records the volume's current state under a name, `when` in seconds since the epoch.

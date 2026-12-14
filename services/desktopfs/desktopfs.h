@@ -286,6 +286,13 @@ struct ObjectHeader {
 
   Pointer root;
 
+  // How many data blocks it holds, its holes not counted, if `counted`: a header written by the
+  // host writer or a build that does not count them has none, and the count is taken when the
+  // object's block list is next loaded. Kept on the volume as one more than the count, so the
+  // zeroes such a build writes there read as no count. See services/storage.md#allocated-blocks.
+  uint64_t occupied = 0;
+  bool counted = false;
+
   bool compressed() const { return (flags & kFlagCompressed) != 0; }
 
   uint16_t mode() const { return permissions & kModeMask; }

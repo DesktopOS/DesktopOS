@@ -349,6 +349,8 @@ base::Async<SystemCallError> DesktopFormat::receive(Reader &reader, Incoming &fr
           !object.changed.empty()) {
         return false;
       }
+      object.header.occupied = object.blocks.count();
+      object.header.counted = true;
       object.blocks.clear();
       object.tree = {};
       object.trimmed = kUntrimmed;

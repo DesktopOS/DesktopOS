@@ -2205,7 +2205,7 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_size = static_cast<off_t>(information.size);
   statbuf->st_nlink = 1;
   statbuf->st_blksize = 0x1000;
-  statbuf->st_blocks = static_cast<blkcnt_t>((information.size + 511) / 512);
+  statbuf->st_blocks = static_cast<blkcnt_t>((information.allocated + 511) / 512);
   return 0;
 }
 

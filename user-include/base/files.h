@@ -46,6 +46,10 @@ struct FileInformation {
   uint64_t size = 0;
   FileKind kind = FileKind::kRegular;
 
+  // Bytes of the volume its data takes, which st_blocks reports: less than `size` for a file with
+  // holes. See services/files.md#allocated-size.
+  uint64_t allocated = 0;
+
   // The mount this belongs to. Device zero is reserved for things outside the mounted namespace,
   // such as a process's terminal streams.
   uint64_t device = 0;

@@ -61,7 +61,8 @@ bool same(const Pointers &list, const std::vector<Pointer> &plain) {
       wanted.push_back(index);
     }
   }
-  return (visited == wanted) && (stepped == wanted);
+  return (visited == wanted) && (stepped == wanted) && (list.count() == wanted.size()) &&
+         (list.heldCount() == wanted.size());
 }
 
 } // namespace
@@ -165,6 +166,20 @@ int main() {
   });
   expect((held == std::vector<uint64_t>{1}) && !nodes.held() && !nodes[kFanout].block,
          "a run dropped reads as holes");
+
+  // The count covers runs not held: holding and dropping one leave it, and a block set over a block
+  // or a hole over a hole changes nothing.
+  Pointers counted;
+  counted.resize(2 * kFanout);
+  counted.setCount(40);
+  counted.hold(1, node);
+  counted.set(kFanout, block(4000));
+  counted.set(kFanout + 1, {});
+  counted.set(5, {});
+  expect(counted.count() == 39, "a hole over a block takes one from the count");
+  counted.set(6, block(4001));
+  counted.drop(1);
+  expect(counted.count() == 40, "a block over a hole adds one, and dropping a run none");
 
   return failures ? 1 : 0;
 }

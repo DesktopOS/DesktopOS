@@ -60,7 +60,8 @@ checkpoint. Those structures are therefore in no object table, so no snapshot ke
 them.
 
 An object's header holds its type, tree depth, flags, mode, length, modification and
-creation times in nanoseconds since the epoch, and its root pointer. It
+creation times in nanoseconds since the epoch, its root pointer, and how many data blocks it
+holds ([allocated blocks](#allocated-blocks)). It
 also names its *parent*, the directory holding its one name, which a move rewrites in
 the same step as the two directories; the root names itself. Four generations record
 the commit that first published the object, the last that changed its
@@ -519,6 +520,26 @@ Removing, shortening, punching or cloning a file reads back every run of what it
 or shares, and holds them until the next commit at most. Freeing a file written whole
 therefore holds about 1% of its length for a while: 10 GB for a terabyte. Giving the
 blocks back from each node as it is read would avoid that; it is not built.
+
+### Allocated blocks
+
+An object's header records how many data blocks it holds, its holes not counted, which is
+what [st_blocks](files.md#allocated-size) reports. It is kept at bytes 104–111 as one more
+than the count, and zero there means no count. The host writer records one for everything it
+writes. A build that does not count writes zeros there, so a header it rewrote reads as having
+no count, never as a count gone stale.
+
+A loaded block list keeps the count (`Pointers::count`) as pointers change. A run let go of
+keeps its blocks in the count, so the count covers runs not held. Changes happen only in runs
+that are held, which is how shortening and punching know what they free. Each commit records
+the count of the list it publishes in the object's header. Loading an object whose header has
+no count counts it: from the pointers when loading read them all, or else by reading each node
+above the data, one read for each 512 KB of the file's length that holds anything. A file not
+loaded since its header lost its count is reported as holding a block for each its length covers.
+
+A block placed for writeback joins the count once writeback has written it (`wrote`), after
+which the volume asks the format for the count again (`Format::allocated`). Until then a write
+into a hole is not counted, and a block set aside for a write is not either.
 
 ### The intent log
 

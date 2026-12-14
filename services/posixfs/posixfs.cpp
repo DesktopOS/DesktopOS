@@ -98,6 +98,9 @@ constexpr uint64_t kFirstInode = uint64_t{1} << 62;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
+// What a made file's text takes: the pages that hold it in memory.
+uint64_t pagesOf(uint64_t size) { return roundUp(size, kPageSize); }
+
 // Seconds since the epoch, or zero, which means unknown, if the clock cannot say.
 uint64_t now() {
   uint64_t nanoseconds = 0;
@@ -408,6 +411,7 @@ public:
 
   base::rpc::Handled info(InfoContext context) override {
     context.results().setSize(size_);
+    context.results().setAllocated(pagesOf(size_));
     context.results().setModified(modified_);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
@@ -421,6 +425,7 @@ public:
                                              PagesetRights::kRead);
     context.results().setOffset(0);
     context.results().setSize(size_);
+    context.results().setAllocated(pagesOf(size_));
     context.results().setModified(modified_);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
@@ -626,6 +631,7 @@ public:
       uint64_t modified = 0;
       bool readOnly = true;
       uint64_t inode = 0;
+      uint64_t allocated = 0;
     };
 
     std::vector<Listed> entries;
@@ -636,7 +642,8 @@ public:
         size = (co_await volume_.text(name)).size();
       }
       entries.push_back({name.name, size, name.kind, name.mode(), name.modified,
-                         !name.device() || source_.readOnly || restricted_, name.inode});
+                         !name.device() || source_.readOnly || restricted_, name.inode,
+                         pagesOf(size)});
     }
 
     if (auto fixed = co_await volume_.fixed(source_)) {
@@ -654,7 +661,8 @@ public:
             continue;
           }
           entries.push_back({entry.getName().cStr(), entry.getSize(), entry.getKind(),
-                             entry.getMode(), entry.getModified(), true, entry.getInode()});
+                             entry.getMode(), entry.getModified(), true, entry.getInode(),
+                             entry.getAllocated()});
         }
 
         if (!answer.results().getMore()) {
@@ -682,6 +690,7 @@ public:
       out.setModified(entry.modified);
       out.setReadOnly(entry.readOnly);
       out.setInode(entry.inode);
+      out.setAllocated(entry.allocated);
     }
 
     context.results().setNext(total);

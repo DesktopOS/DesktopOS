@@ -86,7 +86,7 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
         links.push_back(result.entries.size());
       }
       result.entries.push_back({entry.getName().cStr(), entry.getKind() == ::Kind::DIRECTORY,
-                                entry.getSize(), entry.getModified()});
+                                entry.getSize(), entry.getModified(), entry.getAllocated()});
     }
     cursor = answer.results().getNext();
     if (!answer.results().getMore()) {

@@ -163,6 +163,13 @@ public:
                            Inode &displaced) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                           uint64_t length) override;
+  std::optional<uint64_t> allocated(Inode file) const override {
+    auto known = objects_.find(file);
+    if ((known == objects_.end()) || (known->second->header.type == desktopfs::kTypeNone)) {
+      return std::nullopt;
+    }
+    return occupiedOf(*known->second) * desktopfs::kBlockSize;
+  }
   base::Async<bool> commit(Reader &reader) override;
   base::Async<bool> sync(Reader &reader, Inode file) override;
   base::Async<uint64_t> version(Reader &reader, Inode file) override;
@@ -479,6 +486,20 @@ private:
 
   // The object with a given number, loaded on first request. Null if the volume does not have it.
   base::Async<Object *> objectAt(Reader &reader, Inode number);
+
+  // How many data blocks a tree covering `tree.count` holds, its holes not counted, from what
+  // readTree read: the runs of `data`, or where it held none, each lowest node, read and not held.
+  base::Async<bool> countBlocks(Reader &reader, const Tree &tree, const desktopfs::Pointers &data,
+                                uint64_t &into);
+
+  // How many data blocks an object holds: its block list's count once loaded, or what its header
+  // recorded. A header that recorded none, of an object not loaded since, is taken to have a block
+  // for each its length covers.
+  static uint64_t occupiedOf(const Object &object) {
+    return object.loaded           ? object.blocks.count()
+           : object.header.counted ? object.header.occupied
+                                   : object.header.blocks();
+  }
 
   // Loads an object's block list, which changing it requires. A file whose tree has more than
   // kHeldRuns nodes above its data has its tree read and none of its runs, which ensure() reads as

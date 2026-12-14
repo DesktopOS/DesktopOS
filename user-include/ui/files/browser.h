@@ -26,6 +26,9 @@ struct Entry {
   uint64_t size = 0;     // bytes; nothing for a folder
   uint64_t modified = 0; // Unix seconds, or zero when the volume does not record it
 
+  // Bytes of the volume it takes, less than `size` for a file with holes.
+  uint64_t allocated = 0;
+
   // Hidden by the Unix convention: its name begins with a dot. No volume here records a hidden
   // attribute.
   bool hidden() const { return name.starts_with('.'); }

@@ -173,6 +173,21 @@ struct Mounted {
 
   bool read(Inode file, uint64_t size, Bytes &into) { return readAt(file, 0, size, into); }
 
+  // How many of a file's blocks are not holes, as extent() places them.
+  uint64_t held(Inode file, uint64_t size) {
+    uint64_t count = 0;
+    for (uint64_t offset = 0; offset < size;) {
+      auto where = finish(executor, format.extent(reader, file, offset));
+      if (!where.length) {
+        break;
+      }
+      auto blocks = std::max<uint64_t>(1, std::min(where.length, size - offset) / kBlock);
+      count += where.block ? blocks : 0;
+      offset += blocks * kBlock;
+    }
+    return count;
+  }
+
   // `size` bytes of a file from `from`, a multiple of a block.
   bool readAt(Inode file, uint64_t from, uint64_t size, Bytes &into) {
     into.assign(size, 0);
@@ -229,6 +244,13 @@ struct Mounted {
         return false;
       }
       into.contents[named] = std::move(bytes);
+
+      // What the entry says the file takes is the blocks it holds.
+      if (entry.allocated != held(entry.inode, entry.size) * kBlock) {
+        why = named + " was listed as taking " + std::to_string(entry.allocated) + " bytes, not " +
+              std::to_string(held(entry.inode, entry.size) * kBlock);
+        return false;
+      }
     }
     return true;
   }

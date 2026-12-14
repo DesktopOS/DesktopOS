@@ -533,6 +533,11 @@ class Builder:
         return data
 
 
+def blocks_of(size: int) -> int:
+    """How many blocks `size` bytes cover."""
+    return (size + BLOCK_SIZE - 1) // BLOCK_SIZE
+
+
 def compress_chunks(data: bytes) -> list[bytes | None]:
     """Each chunk of a file as a compressed chunk stores it: the LZ4 block's length, then the block, padded to whole
     blocks. None for a chunk that would not save a block, which is stored as it is and costs no decompression to read.
@@ -627,7 +632,9 @@ def build(
 
     headers: dict[int, bytes] = {}
 
-    def entry_header(entry: Entry, levels: int, root: Pointer, size: int, compressed: bool = False) -> bytes:
+    def entry_header(
+        entry: Entry, levels: int, root: Pointer, size: int, occupied: int, compressed: bool = False
+    ) -> bytes:
         return Header(
             kind=entry.kind,
             levels=levels,
@@ -642,6 +649,7 @@ def build(
             changed=GENERATION,
             root=root,
             key=builder.key if root[0] else 0,
+            occupied=occupied,
         ).pack()
 
     def structure(levels: int, root: Pointer, size: int) -> bytes:
@@ -653,7 +661,8 @@ def build(
         if entry.kind != TYPE_DIRECTORY:
             if isinstance(entry.data, Sparse):
                 levels, pointer = builder.store_sparse(entry.data)
-                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
+                held = sum(1 for index in entry.data.blocks if index < blocks_of(entry.data.size))
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), held)
                 continue
 
             if compress and (entry.kind == TYPE_FILE) and entry.data and entry.chunks is None:
@@ -661,17 +670,25 @@ def build(
 
             if compress and entry.chunks and any(chunk is not None for chunk in entry.chunks):
                 levels, pointer = builder.store_chunks(entry.data, entry.chunks)
-                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), True)
+                held = sum(
+                    len(stored) // BLOCK_SIZE
+                    if stored is not None
+                    else blocks_of(len(entry.data[index * CHUNK_SIZE : (index + 1) * CHUNK_SIZE]))
+                    for index, stored in enumerate(entry.chunks)
+                )
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), held, True)
             else:
                 # A link's target is metadata, and mirrored; a file's data is not.
                 levels, pointer = builder.store(entry.data, entry.kind == TYPE_SYMLINK)
-                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
+                headers[entry.object] = entry_header(
+                    entry, levels, pointer, len(entry.data), blocks_of(len(entry.data))
+                )
 
     for entry in objects:
         if entry.kind == TYPE_DIRECTORY:
             data = directory_bytes(entry, sorted(entry.children))
             levels, pointer = builder.store(data)
-            headers[entry.object] = entry_header(entry, levels, pointer, len(data))
+            headers[entry.object] = entry_header(entry, levels, pointer, len(data), blocks_of(len(data)))
 
     # The free map, whose contents come from the previous pass and whose size never depends on them.
     map_data = builder.free_map()

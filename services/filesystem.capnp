@@ -52,6 +52,10 @@ struct DirectoryEntry {
   # Object identity reported as st_ino. Must be nonzero and unique within the volume.
   # Path traversal also carries a mount device number to distinguish volumes.
   inode @5 :UInt64;
+
+  # Bytes of the volume the entry's data takes, which st_blocks reports: less than `size` for a
+  # file with holes. See services/files.md#allocated-size.
+  allocated @7 :UInt64;
 }
 
 # Sources are mounted, and what a mount produces is a directory.
@@ -468,21 +472,23 @@ enum ChangeKind {
 # File metadata and shared pageset access. Readers map the pageset and fault data
 # in through the pager; there is no separate read RPC. See services/files.md.
 interface File {
-  # `readOnly` says whether this channel can write the file, `mode` what the file's mode is now.
-  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64, mode :UInt16);
+  # `readOnly` says whether this channel can write the file, `mode` what the file's mode is now, and
+  # `allocated` what DirectoryEntry's does.
+  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64, mode :UInt16,
+                 allocated :UInt64);
 
   # Returns the shared cached pageset and the file's byte window within it. offset can be
   # nonzero for archive files; padding after size in the final page is zero.
   # Metadata accompanies the mapping to avoid another query during open/stat.
-  # `state` is a read-only page where the file system publishes the file's length and modification
-  # time as they change (FileState in user-include/filesystem/state.h), so a description reads them
-  # without asking; absent for a file whose length cannot change, and from a file system that does
-  # not publish, where a description asks with info.
+  # `state` is a read-only page where the file system publishes the file's length, modification
+  # time and allocated size as they change (FileState in user-include/filesystem/state.h), so a
+  # description reads them without asking; absent for a file whose length cannot change, and from a
+  # file system that does not publish, where a description asks with info.
   # The handle permits writing only when the mount and file do. Supplied pages initially
   # map read-only; first writes request backing from the pager before becoming writable.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
                 modified :UInt64, readOnly :Bool, inode :UInt64, mode :UInt16,
-                state :UInt32 $Rpc.handle(pageset));
+                state :UInt32 $Rpc.handle(pageset), allocated :UInt64);
 
   # Writes the file's dirty pages back now. With `durable`, as fsync asks, also makes the file
   # durable: its contents, length and time are on the device once this replies, which costs no

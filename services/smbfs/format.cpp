@@ -258,6 +258,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     auto isDirectory = found.attributes.directory();
     entry.kind = isDirectory ? filesystem::Kind::kDirectory : filesystem::Kind::kFile;
     entry.size = isDirectory ? 0 : found.attributes.size;
+    entry.allocated = isDirectory ? 0 : found.attributes.allocation;
     entry.mode = modeOf(isDirectory, found.attributes.attributes);
     entry.modified = smb::unixSeconds(found.attributes.written);
     entries_[entry.inode] = entry;

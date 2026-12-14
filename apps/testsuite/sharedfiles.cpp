@@ -390,7 +390,8 @@ void reportsInPage(Checks &checks, const std::string &path) {
   uint64_t size = 0;
   uint64_t modified = 0;
   uint64_t pending = 0;
-  state->read(size, modified, pending);
+  uint64_t taken = 0;
+  state->read(size, modified, pending, taken);
   checks.check(!size && (pending == 1), "a held range was not published as pending");
   auto asked = reader.infoRequest().send().wait();
   checks.check(asked.ok() && !asked.results().getSize(),
@@ -401,7 +402,7 @@ void reportsInPage(Checks &checks, const std::string &path) {
   asked = reader.infoRequest().send().wait();
   checks.check(asked.ok() && (asked.results().getSize() == 5),
                "a range reported stored in the page was not shown to a channel asking");
-  state->read(size, modified, pending);
+  state->read(size, modified, pending, taken);
   checks.check((size == 5) && !pending, "a range reported stored was still published as pending");
 }
 
@@ -485,6 +486,100 @@ void punchesHoles(Checks &checks, const std::string &path, bool holes) {
   checks.check(pread(file, got.data(), kSize, 0) == static_cast<ssize_t>(kSize) && got == wanted,
                "the refilled hole read back wrong");
   close(file);
+}
+
+// What the file's entry says it takes, as its directory lists it, or -1 if it is not listed.
+int64_t listedAllocated(const std::string &path) {
+  desktop::base::Channel rootChannel;
+  uint64_t device = 0;
+  if (desktop::vfs::openRoot(rootChannel, device) != desktop::SystemCallError::kSuccess) {
+    return -1;
+  }
+  desktop::base::rpc::Client rootTransport(std::move(rootChannel),
+                                           desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client root(rootTransport);
+  auto slash = path.rfind('/');
+  auto opened = desktop::vfs::openPath(root, path.substr(0, slash), device);
+  if (!opened.ok() || !opened.directory.valid()) {
+    return -1;
+  }
+  desktop::base::rpc::Client transport(std::move(opened.directory),
+                                       desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client directory(transport);
+  auto name = path.substr(slash + 1);
+  for (uint32_t cursor = 0;;) {
+    auto request = directory.listRequest();
+    request.setCursor(cursor);
+    auto answer = request.send().wait();
+    if (!answer.ok()) {
+      return -1;
+    }
+    for (auto entry : answer.results().getEntries()) {
+      if (name == entry.getName().cStr()) {
+        return static_cast<int64_t>(entry.getAllocated());
+      }
+    }
+    if (!answer.results().getMore()) {
+      return -1;
+    }
+    cursor = answer.results().getNext();
+  }
+}
+
+// st_blocks counts what a file takes: at least its bytes, and on a volume that counts holes, none
+// of a length grown past them, what shortening it gave back, and a block written into a hole once
+// it is written back. fstat, stat and the directory's listing agree. See
+// services/files.md#allocated-size.
+void countsBlocks(Checks &checks, const std::string &path, bool countsHoles) {
+  constexpr off_t kWritten = 64 * 1024;
+  constexpr off_t kGrown = off_t{1} << 30;
+  constexpr off_t kBlock = 4096;
+  auto taken = [&](int descriptor, const char *what) -> off_t {
+    struct stat opened{};
+    struct stat named{};
+    if (!checks.check(!fstat(descriptor, &opened) && !stat(path.c_str(), &named), what)) {
+      return -1;
+    }
+    auto bytes = static_cast<off_t>(opened.st_blocks) * 512;
+    checks.check(named.st_blocks == opened.st_blocks, "stat and fstat counted blocks apart");
+    checks.check(listedAllocated(path) == static_cast<int64_t>(bytes),
+                 "the listing and fstat counted blocks apart");
+    return bytes;
+  };
+
+  auto file = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  if (!checks.check(file >= 0, "creating the file to count failed")) {
+    return;
+  }
+  std::vector<char> bytes(kWritten, 'b');
+  checks.check((pwrite(file, bytes.data(), kWritten, 0) == kWritten) && !fsync(file),
+               "writing the file to count failed");
+  checks.check(taken(file, "measuring the written file failed") >= kWritten,
+               "a written file took less than its length");
+  if (!countsHoles) {
+    close(file);
+    return;
+  }
+
+  checks.check(!ftruncate(file, kGrown) && !fsync(file), "growing the file to count failed");
+  checks.check(taken(file, "measuring the grown file failed") < 2 * kWritten,
+               "growing a file counted the holes past its data");
+
+  checks.check(!ftruncate(file, kWritten / 2) && !fsync(file), "shortening the file failed");
+  checks.check(taken(file, "measuring the shortened file failed") <= kWritten / 2,
+               "shortening a file did not give its blocks back");
+
+  checks.check(!ftruncate(file, kGrown) &&
+                   (pwrite(file, bytes.data(), kBlock, kGrown / 2) == kBlock) && !fsync(file),
+               "writing into the hole failed");
+  checks.check(taken(file, "measuring the filled hole failed") == kWritten / 2 + kBlock,
+               "a block written into a hole was not counted");
+  close(file);
+
+  struct stat named{};
+  checks.check(!stat(path.c_str(), &named) &&
+                   (static_cast<off_t>(named.st_blocks) * 512 == kWritten / 2 + kBlock),
+               "the count changed once the file was closed");
 }
 
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
@@ -889,7 +984,7 @@ void writesWhileShortened(Checks &checks, const std::string &path) {
 }
 } // namespace
 
-int sharesFiles(const std::string &root, bool holes) {
+int sharesFiles(const std::string &root, bool holes, bool countsHoles) {
   Checks checks{root};
   auto path = root + "/shared-files.txt";
 
@@ -902,6 +997,7 @@ int sharesFiles(const std::string &root, bool holes) {
   reportsGrowth(checks, path);
   reportsInPage(checks, path);
   punchesHoles(checks, path, holes);
+  countsBlocks(checks, path, countsHoles);
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);

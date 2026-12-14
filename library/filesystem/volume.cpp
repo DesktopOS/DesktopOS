@@ -153,6 +153,9 @@ struct Volume::State {
     uint64_t size = 0;
     base::Pageset pages;
 
+    // Bytes of the volume it takes (Entry::allocated), as its entry last said.
+    uint64_t allocated = 0;
+
     // The modification time from the directory entry it was opened from. Kept because a file has no
     // record of its own; the entry holds it.
     uint64_t modified = 0;
@@ -168,9 +171,10 @@ struct Volume::State {
     // back before setting a time and clears this, so only stores after it move the time.
     bool dated = false;
 
-    // The length and modification time, published to the file's descriptions while one has the
-    // file open. Every change to either publishes: see record() and reading a directory. What is
-    // published of the length is what `shown` shows of it, which writes still storing hold back.
+    // The length, modification time and allocated size, published to the file's descriptions while
+    // one has the file open. Every change to one publishes: see record() and reading a directory.
+    // What is published of the length is what `shown` shows of it, which writes still storing hold
+    // back.
     filesystem::PublishedState state;
     filesystem::ShownLength shown;
 
@@ -642,6 +646,10 @@ struct Volume::State {
   // would cost a directory read per write. The copies must not disagree: a stale parent entry would
   // be handed to the next caller opening the file, describing it as it was before the write.
   void record(File &file, const Entry &updated);
+
+  // Takes what a file takes on the volume from the format after writing it back
+  // (Format::allocated) into the same copies, where it changed.
+  void recount(File &file);
 
   // Records a change to a name in the given directory and wakes watchers. Nothing is recorded if
   // the directory is not held, since nothing can be watching an unopened directory.
@@ -1475,6 +1483,7 @@ public:
     volume_.settle(file);
 
     context.results().setSize(file.shown.of(file.size));
+    context.results().setAllocated(file.allocated);
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
@@ -1513,12 +1522,13 @@ public:
     // A read-only file's length cannot change, so there is nothing to publish.
     volume_.settle(file);
     auto shown = file.shown.of(file.size);
-    if (!readOnly(file) && file.state.make(file.shown, file.size, file.modified)) {
+    if (!readOnly(file) && file.state.make(file.shown, file.size, file.modified, file.allocated)) {
       context.handles.state = file.state.share();
     }
 
     context.results().setOffset(0);
     context.results().setSize(shown);
+    context.results().setAllocated(file.allocated);
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
@@ -1925,6 +1935,7 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   file->index = files.size();
   file->inode = entry.inode;
   file->size = size;
+  file->allocated = entry.allocated;
   file->modified = entry.modified;
   file->readOnly = entry.readOnly;
   file->mode = entry.mode;
@@ -1949,10 +1960,11 @@ void Volume::State::record(File &file, const Entry &updated) {
   }
   file.inode = updated.inode;
   file.size = updated.size;
+  file.allocated = updated.allocated;
   file.modified = updated.modified;
   file.mode = updated.mode;
   file.dated = true;
-  file.state.publish(file.shown, file.size, file.modified);
+  file.state.publish(file.shown, file.size, file.modified, file.allocated);
 
   // No directory names an orphan, and the one it was named in may by now hold another file under
   // the same name.
@@ -1969,12 +1981,38 @@ void Volume::State::record(File &file, const Entry &updated) {
       if (entry.name == file.name) {
         entry.inode = updated.inode;
         entry.size = updated.size;
+        entry.allocated = updated.allocated;
         entry.modified = updated.modified;
         entry.mode = updated.mode;
         break;
       }
     }
 
+    break;
+  }
+}
+
+void Volume::State::recount(File &file) {
+  auto taken = format->allocated(file.inode);
+  if (!taken || (*taken == file.allocated)) {
+    return;
+  }
+  file.allocated = *taken;
+  file.state.publish(file.shown, file.size, file.modified, file.allocated);
+  if (file.orphaned) {
+    return;
+  }
+
+  for (auto &directory : directories) {
+    if (directory->inode != file.parent) {
+      continue;
+    }
+    for (auto &entry : directory->entries) {
+      if (entry.name == file.name) {
+        entry.allocated = *taken;
+        break;
+      }
+    }
     break;
   }
 }
@@ -2300,10 +2338,11 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
       placeFile(index, file.parent, file.name, entry.inode);
     }
     file.size = entry.size;
+    file.allocated = entry.allocated;
     file.modified = entry.modified;
     file.readOnly = entry.readOnly;
     file.mode = entry.mode;
-    file.state.publish(file.shown, file.size, file.modified);
+    file.state.publish(file.shown, file.size, file.modified, file.allocated);
   }
 
   co_return true;
@@ -2463,10 +2502,11 @@ base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::
         placeFile(index, file.parent, file.name, added->inode);
       }
       file.size = added->size;
+      file.allocated = added->allocated;
       file.modified = added->modified;
       file.readOnly = added->readOnly;
       file.mode = added->mode;
-      file.state.publish(file.shown, file.size, file.modified);
+      file.state.publish(file.shown, file.size, file.modified, file.allocated);
     }
   }
 
@@ -2705,6 +2745,7 @@ size_t Volume::State::openOrphan(const Entry &entry) {
   file->index = files.size();
   file->inode = entry.inode;
   file->size = entry.size;
+  file->allocated = entry.allocated;
   file->modified = entry.modified;
   file->mode = entry.mode;
   file->orphaned = true;
@@ -3374,14 +3415,14 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
   holding = holder && file.shown.hold(offset, end, holder, file.size,
                                       reports ? reports->word() : nullptr, generation);
   if (holding) {
-    file.state.publish(file.shown, file.size, file.modified);
+    file.state.publish(file.shown, file.size, file.modified, file.allocated);
   } else {
     generation = 0;
   }
   auto unhold = [&] {
     if (holding) {
       (void)file.shown.confirm(offset, end, holder);
-      file.state.publish(file.shown, file.size, file.modified);
+      file.state.publish(file.shown, file.size, file.modified, file.allocated);
       holding = false;
       generation = 0;
     }
@@ -3475,7 +3516,7 @@ void Volume::State::settle(File &file) {
 }
 
 void Volume::State::showHeld(File &file, uint64_t before) {
-  file.state.publish(file.shown, file.size, file.modified);
+  file.state.publish(file.shown, file.size, file.modified, file.allocated);
   if ((file.shown.of(file.size) > before) && !file.stale) {
     changed(file.parent, file.name, ::ChangeKind::CHANGED);
   }
@@ -3732,6 +3773,9 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
     (void)co_await date(file);
   }
   file.dated = false;
+  if (wrote) {
+    recount(file);
+  }
 
   // Reported now rather than when the write was granted, which is before the data is written. The
   // collected data is in the cache every reader maps, so a woken watcher reads it.

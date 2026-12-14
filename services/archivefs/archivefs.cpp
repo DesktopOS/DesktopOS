@@ -145,6 +145,7 @@ public:
     // unknown. It has an inode, since the tree built from it numbers what it found, and it is
     // always read-only.
     context.results().setSize(file_.size);
+    context.results().setAllocated(file_.size);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
     context.results().setMode(archive::kArchiveMode);
@@ -259,6 +260,7 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
 
   context.results().setOffset(static_cast<uint64_t>(at));
   context.results().setSize(file_.size);
+  context.results().setAllocated(file_.size);
   context.results().setReadOnly(true);
   context.results().setInode(file_.inode);
   context.results().setMode(archive::kArchiveMode);

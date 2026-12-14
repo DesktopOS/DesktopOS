@@ -164,7 +164,9 @@ constexpr size_t kHeaderContents = 48;
 constexpr size_t kHeaderChanged = 56;
 constexpr size_t kHeaderGrafted = 64;
 constexpr size_t kHeaderRoot = 72;
-static_assert(kHeaderRoot + kPointerSize <= kObjectHeaderSize);
+constexpr size_t kHeaderOccupied = 104;
+static_assert(kHeaderRoot + kPointerSize <= kHeaderOccupied);
+static_assert(kHeaderOccupied + 8 <= kObjectHeaderSize);
 
 // A pointer: the block with the flags in its top sixteen bits, the birth with the key generation in
 // its top sixteen, then the check, low half first.
@@ -535,6 +537,9 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
   into.changed = read64(at + kHeaderChanged);
   into.grafted = read64(at + kHeaderGrafted);
   into.root = pointerAt(at + kHeaderRoot);
+  auto occupied = read64(at + kHeaderOccupied);
+  into.counted = occupied != 0;
+  into.occupied = occupied ? occupied - 1 : 0;
 
   if ((into.type != kTypeFile) && (into.type != kTypeDirectory) && (into.type != kTypeSymlink)) {
     return false;
@@ -640,6 +645,7 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
   write64(at + kHeaderChanged, from.changed);
   write64(at + kHeaderGrafted, from.grafted);
   putPointer(at + kHeaderRoot, from.root);
+  write64(at + kHeaderOccupied, from.counted ? from.occupied + 1 : 0);
 }
 
 void writeCheckpoint(uint8_t *block, const Checkpoint &from) {

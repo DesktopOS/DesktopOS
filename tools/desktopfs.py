@@ -143,8 +143,8 @@ CHUNK_SIZE = CHUNK_BLOCKS * BLOCK_SIZE
 CHUNK_LENGTH = struct.Struct("<I")
 
 # type, levels, flags, mode, two reserved bytes, size, modified, created, born, parent, contents, changed, grafted, the
-# root pointer, and twenty-four reserved bytes.
-OBJECT_HEADER = struct.Struct("<BBHHHQQQQQQQQ32s24s")
+# root pointer, one more than the data blocks the object holds or zero for no count, and sixteen reserved bytes.
+OBJECT_HEADER = struct.Struct("<BBHHHQQQQQQQQ32sQ16s")
 OBJECT_HEADER_SIZE = 128
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
@@ -172,6 +172,10 @@ class Header(NamedTuple):
     # The key generation the root pointer's block is under, zero in the clear.
     key: int = 0
 
+    # How many data blocks the object holds, its holes not counted, or None for no count, which the system takes when
+    # it next loads the object's block list.
+    occupied: int | None = None
+
     def pack(self) -> bytes:
         return OBJECT_HEADER.pack(
             self.kind,
@@ -188,7 +192,8 @@ class Header(NamedTuple):
             self.changed,
             self.grafted,
             pack_pointer(*self.root, key=self.key),
-            bytes(24),
+            0 if self.occupied is None else self.occupied + 1,
+            bytes(16),
         )
 
     @property
@@ -200,6 +205,7 @@ def unpack_header(data: bytes, at: int = 0) -> Header:
     fields = OBJECT_HEADER.unpack_from(data, at)
     (kind, levels, flags, mode, _, size, modified, created, born, parent, contents, changed, grafted) = fields[:13]
     block, check, birth, root_flags, key = unpack_pointer(fields[13])
+    occupied = fields[14] - 1 if fields[14] else None
     return Header(
         kind,
         levels,
@@ -215,6 +221,7 @@ def unpack_header(data: bytes, at: int = 0) -> Header:
         grafted,
         (block, check, birth, root_flags),
         key,
+        occupied,
     )
 
 
