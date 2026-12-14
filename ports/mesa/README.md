@@ -174,12 +174,6 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   of ANV skips one; ANGLE lists such a format for some of Chromium's shared images. The port skips
   it there too, so the image is not compressed, as a build without assertions decides; Chromium's
   GPU process runs on the XPS 13 with compression offered since (2026-12-02).
-- Each of ANV's state pools keeps its table in a 1 GB anonymous file, mapped again at each size
-  the table grows to so that entries read through an older mapping stay valid. Without
-  `memfd_create`, Mesa would make the file in `/tmp`, whose
-  [limit](../../services/files.md#temporary-files) counts a file's whole length, so a device's
-  tables would pass it. The port reserves the whole range in memory instead, whose pages are
-  allocated on demand, and the table never moves.
 - P010, the format 10-bit video decodes into, can be sampled through a YCbCr conversion, as NV12
   can, which Chromium's GPU process needs for a frame [Intel's media
   driver](../media-driver/README.md) decoded. Upstream offers P010 only to Vulkan Video. Its planes
