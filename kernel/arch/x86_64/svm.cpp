@@ -65,6 +65,7 @@ constexpr uint16_t kAllRegisters = 0xffff;
 // What the boot processor has, which the others are taken to have too.
 bool HasNextInstruction;
 bool HasTimeStampAux;
+bool HasPauseFilter;
 
 // What a guest may reach without an exit: no port, and of the model-specific registers those that
 // VMLOAD and VMSAVE switch. The same for every guest. A set bit is an exit.
@@ -139,8 +140,10 @@ bool Svm::initializeProcessor() {
   if (number == 0) {
     constexpr uint32_t kNextInstruction = 1u << 3;
     constexpr uint32_t kRdtscp = 1u << 27;
+    constexpr uint32_t kPauseFilter = (1u << 10) | (1u << 12);
     HasNextInstruction = cpuid(0x8000000a).edx & kNextInstruction;
     HasTimeStampAux = cpuid(0x80000001).edx & kRdtscp;
+    HasPauseFilter = (cpuid(0x8000000a).edx & kPauseFilter) == kPauseFilter;
     createPermissions();
     reportPrintf("Guests: SVM, %u address space identifiers", asids);
   }
@@ -181,6 +184,12 @@ Svm::Svm(const UserTables &memory) : memory_(memory) {
                                     intercept(kSkinit) | intercept(kWbinvd) | intercept(kMonitor) |
                                     intercept(kMwait) | intercept(kMwaitConditional) |
                                     intercept(kXsetbv) | intercept(kRdpru);
+  if (HasPauseFilter) {
+    // As KVM has them: some tens of microseconds of spinning.
+    vmcb_->interceptInstructions[0] |= intercept(kPause);
+    vmcb_->pauseCount = 3000;
+    vmcb_->pauseThreshold = 128;
+  }
   vmcb_->portPermissions = PortPermissions;
   vmcb_->registerPermissions = RegisterPermissions;
   vmcb_->nestedControl = 1;
@@ -347,6 +356,14 @@ GuestExit Svm::classify() {
 
   case kHlt:
     exit.kind = GuestExit::Kind::kHalt;
+    return exit;
+
+  case kVmmcall:
+    exit.kind = GuestExit::Kind::kCall;
+    return exit;
+
+  case kPause:
+    exit.kind = GuestExit::Kind::kSpin;
     return exit;
 
   case kXsetbv:
@@ -600,8 +617,10 @@ uint64_t Svm::nextInstruction() const {
   case kMsr:
   case kInvd:
   case kWbinvd:
+  case kPause:
     length = 2;
     break;
+  case kVmmcall:
   case kXsetbv:
     length = 3;
     break;

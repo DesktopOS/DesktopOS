@@ -68,6 +68,7 @@ SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory) {
 #include <stdint.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 // The guests' code, which runs where kCode says. It names its data by absolute address, the same in
 // every guest: what each counts and finds is in Results.
@@ -325,6 +326,80 @@ guestSleep:
     cli
     hlt
 
+# KVM's hypercall, which testParavirtual makes vmcall on Intel's processors.
+.global guestCall
+guestCall:
+    vmmcall
+    ret
+
+# A call there is none of; an interrupt by vector 0x40 to processors 0 and 1, one by 0x41 to 1 and 3,
+# which there is none of, and one that is no interrupt. Then takes its own and halts.
+.global guestCalls
+guestCalls:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    mov eax, 99
+    call guestCall
+    mov qword ptr [0xa050], rax
+    mov eax, 10
+    mov ebx, 3
+    xor ecx, ecx
+    xor edx, edx
+    mov esi, 0x40
+    call guestCall
+    mov qword ptr [0xa058], rax
+    mov eax, 10
+    mov ebx, 5
+    mov edx, 1
+    mov esi, 0x41
+    call guestCall
+    mov qword ptr [0xa060], rax
+    mov eax, 10
+    mov esi, 0x40040
+    call guestCall
+    mov qword ptr [0xa068], rax
+    sti
+    nop
+    cli
+    hlt
+
+# Reads 2 MB on for as long as it runs, saying what it read.
+.global guestWatch
+guestWatch:
+    mov rax, qword ptr [0x200000]
+    mov qword ptr [0xa050], rax
+    inc qword ptr [0xa040]
+    jmp guestWatch
+
+# Counts interrupts by vector 0x42, and those of them it ends by clearing the byte at 0xb040. Reads
+# the device before it ends one if the number at 0xa058 is not zero.
+.global guestEnd
+guestEnd:
+    push rax
+    push rcx
+    push rdx
+    inc dword ptr [0xa010]
+    cmp qword ptr [0xa058], 0
+    je .Lend
+    mov eax, dword ptr [0x10000000]
+.Lend:
+    btr dword ptr [0xb040], 0
+    jnc .Lwrite
+    inc qword ptr [0xa050]
+    jmp .Lended
+.Lwrite:
+    mov ecx, 0x80b
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+.Lended:
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
 .code16
 .global guestReal
 guestReal:
@@ -342,7 +417,7 @@ guestCodeEnd:
 extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRead[],
     guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
     guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[],
-    guestSleep[];
+    guestSleep[], guestCall[], guestCalls[], guestWatch[], guestEnd[];
 
 namespace {
 using namespace desktop;
@@ -357,6 +432,8 @@ constexpr uint64_t kSegments = 0x4000;
 constexpr uint64_t kInterrupts = 0x5000;
 constexpr uint64_t kStack = 0x9000;
 constexpr uint64_t kResults = 0xa000;
+constexpr uint64_t kStolenTime = 0xb000;
+constexpr uint64_t kEndOfInterrupt = 0xb040;
 constexpr uint64_t kCode = 0x10000;
 constexpr uint64_t kDevice = 0x10000000;
 constexpr uint64_t kExtra = 0x200000;
@@ -383,10 +460,13 @@ struct Results {
   volatile uint64_t count;
   uint32_t replies;
   uint16_t real;
+  uint16_t unused2;
+  volatile uint64_t answers[4];
 };
 static_assert(offsetof(Results, vector) == 0x28);
 static_assert(offsetof(Results, count) == 0x40);
 static_assert(offsetof(Results, real) == 0x4c);
+static_assert(offsetof(Results, answers) == 0x50);
 
 uint64_t at(const uint8_t *code) { return kCode + static_cast<uint64_t>(code - guestCode); }
 
@@ -465,6 +545,7 @@ struct Machine {
     gate(13, guestProtection);
     gate(0x40, guestTimer);
     gate(0x41, guestReply);
+    gate(0x42, guestEnd);
     memcpy(bytes + kCode, guestCode, static_cast<size_t>(guestCodeEnd - guestCode));
   }
 
@@ -859,19 +940,27 @@ void testState() {
         !memcmp(&read.xmm, &vector.xmm, sizeof(read.xmm)) &&
             !memcmp(&read.ymmHigh, &vector.ymmHigh, sizeof(read.ymmHigh)));
 
-  // A stolen time record, which reads back, and one off a 64-byte boundary, which is refused. The
-  // record is the test's own: the kernel writes it but the guest here does not read it.
-  alignas(64) static uint64_t record[8];
-  VcpuStolenTimeState stolen = {reinterpret_cast<uint64_t>(&record[1])};
-  expect("a stolen time record off a boundary", processor.write(VcpuStateKind::kStolenTime, stolen),
-         SystemCallError::kInvalid);
-  stolen.address = reinterpret_cast<uint64_t>(record);
-  expect("writing the stolen time state", processor.write(VcpuStateKind::kStolenTime, stolen));
-  VcpuStolenTimeState readStolen = {};
-  expect("reading the stolen time state", processor.read(VcpuStateKind::kStolenTime, readStolen));
-  check("the stolen time state did not read back", readStolen.address == stolen.address);
-  stolen.address = 0;
-  expect("turning stolen time off", processor.write(VcpuStateKind::kStolenTime, stolen));
+  // What is shared with the guest reads back, and is refused off its boundaries. The memory is the
+  // test's own: the kernel writes it but the guest here does not read it.
+  alignas(64) static uint64_t record[16];
+  const VcpuParavirtualState shared = {reinterpret_cast<uint64_t>(record),
+                                       reinterpret_cast<uint64_t>(&record[8]), kVcpuCalls, 0};
+  auto refuse = [&](const char *what, auto change) {
+    auto wrong = shared;
+    change(wrong);
+    expect(what, processor.write(VcpuStateKind::kParavirtual, wrong), SystemCallError::kInvalid);
+  };
+  refuse("a stolen time record off a boundary", [](auto &state) { state.stolenTime += 8; });
+  refuse("an end of interrupt byte off a boundary", [](auto &state) { ++state.endOfInterrupt; });
+  refuse("a record in the kernel's memory", [](auto &state) { state.stolenTime = ~uint64_t{63}; });
+  refuse("a byte in the kernel's memory", [](auto &state) { state.endOfInterrupt = ~uint64_t{3}; });
+  refuse("a flag there is none of", [](auto &state) { state.flags |= 1u << 7; });
+  refuse("a reserved field", [](auto &state) { state.reserved = 1; });
+  expect("writing the paravirtual state", processor.write(VcpuStateKind::kParavirtual, shared));
+  VcpuParavirtualState readShared = {};
+  expect("reading the paravirtual state", processor.read(VcpuStateKind::kParavirtual, readShared));
+  check("the paravirtual state did not read back", !memcmp(&readShared, &shared, sizeof(shared)));
+  expect("turning it off", processor.write(VcpuStateKind::kParavirtual, VcpuParavirtualState{}));
 
   // Long mode without the paging it needs.
   changed = system;
@@ -986,6 +1075,159 @@ void testMove() {
   }
 }
 
+// Shares what VcpuParavirtualState has with a processor: its records in the guest's memory, and
+// KVM's calls, by the instruction this processor has.
+void share(Machine &machine, Processor &processor) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  __cpuid(1, a, b, c, d);
+  if (c & (1u << 5)) {
+    machine.in<uint8_t>(at(guestCall) + 2) = 0xc1;
+  }
+  VcpuParavirtualState shared = {};
+  shared.stolenTime = reinterpret_cast<uint64_t>(machine.bytes + kStolenTime);
+  shared.endOfInterrupt = reinterpret_cast<uint64_t>(machine.bytes + kEndOfInterrupt);
+  shared.flags = kVcpuCalls;
+  expect("writing the paravirtual state", processor.write(VcpuStateKind::kParavirtual, shared));
+}
+
+// What the calls answer, and which processors they interrupt.
+void testCalls() {
+  Machine machine;
+  Processor processor(machine, 0, guestCalls);
+  Processor second(machine, 1, guestSpin);
+  if (failures) {
+    return;
+  }
+  share(machine, processor);
+
+  // The second has its interrupt controller on by then, and keeps what it is sent.
+  auto &results = machine.results();
+  std::thread other([&] {
+    waitFor("the second processor did not start", [&] { return results.count != 0; });
+    expect("vcpuKick", base::vcpuKick(second.vcpu));
+  });
+  auto started = second.runTo("a kick while running", VcpuExitReason::kKicked);
+  other.join();
+  if (!started || !processor.runTo("the calls", VcpuExitReason::kHalted)) {
+    return;
+  }
+  check("an unknown call was not refused", static_cast<int64_t>(results.answers[0]) == -1000);
+  check("an interrupt did not reach two processors", results.answers[1] == 2);
+  check("an interrupt did not reach one processor", results.answers[2] == 1);
+  check("a wrong interrupt was not refused", static_cast<int64_t>(results.answers[3]) == -22);
+  check("the interrupt was not taken once", results.timers == 1);
+  VcpuInterruptState interrupts = {};
+  expect("reading the interrupt state", second.read(VcpuStateKind::kInterrupts, interrupts));
+  check("the second processor was sent others", interrupts.request[2] == 3);
+}
+
+// With more threads than processors, the guest loses its processor, and its record says so. Its
+// translations are dropped before it runs again if it is asked then.
+void testPreemption() {
+  Machine machine;
+  Processor processor(machine, 0, guestWatch);
+  if (failures) {
+    return;
+  }
+  // An hour, which no wait here is as long as.
+  constexpr uint64_t kStolen = 3'600'000'000'000;
+  auto &results = machine.results();
+  auto *record = &machine.in<std::atomic<uint64_t>>(kStolenTime);
+  auto *lost = &machine.in<std::atomic<uint8_t>>(kStolenTime + 16);
+  *record = kStolen;
+  expect("mapping a page", machine.map(kExtra, 0x1000, MemoryPermissions::kReadWrite));
+  share(machine, processor);
+
+  std::atomic<bool> done = false;
+  std::vector<std::thread> busy;
+  for (unsigned i = 0; i < std::thread::hardware_concurrency() * 2; ++i) {
+    busy.emplace_back([&] {
+      while (!done) {
+      }
+    });
+  }
+  std::thread other([&] {
+    waitFor("the guest did not read the page", [&] { return results.answers[0] == kZeroPage; });
+    // The guest's tables have another page there from here on.
+    constexpr uint64_t kPageTable = 0xd000;
+    constexpr uint64_t kOther = 0xe000;
+    machine.in<uint64_t>(kOther) = 0x77;
+    machine.in<uint64_t>(kPageTable) = kOther | 3;
+    machine.in<std::atomic<uint64_t>>(kTables + 0x2008) = kPageTable | 3;
+    waitFor("the guest's processor was not said to be lost", [&] {
+      uint8_t expected = 1;
+      return lost->compare_exchange_strong(expected, 3);
+    });
+    waitFor("the guest's translations were not dropped",
+            [&] { return results.answers[0] == 0x77; });
+    waitFor("the guest was not said to run again", [&] { return !(*lost & 2); });
+    waitFor("no time was stolen from the guest", [&] { return *record > kStolen; });
+    expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  });
+  processor.runTo("a kick while running", VcpuExitReason::kKicked);
+  other.join();
+  done = true;
+  for (auto &thread : busy) {
+    thread.join();
+  }
+  check("the guest's stolen time did not go on from what it was", *record < kStolen * 2);
+}
+
+// Interrupts the guest ends in memory, where it is told it may.
+void testEnd() {
+  Machine machine;
+  Processor processor(machine, 0, guestSpin);
+  if (failures) {
+    return;
+  }
+  share(machine, processor);
+
+  // The offer is taken back as the guest leaves, so the guest does not take it once another
+  // interrupt waits for the end of this one.
+  auto &results = machine.results();
+  results.answers[1] = 1;
+  std::thread other([&] {
+    waitFor("the guest did not start", [&] { return results.count != 0; });
+    expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x42, 0));
+  });
+  auto serving =
+      processor.runTo("a read while serving an interrupt", VcpuExitReason::kMemoryAccess);
+  other.join();
+  if (!serving) {
+    return;
+  }
+  check("the offer was left", !machine.in<uint32_t>(kEndOfInterrupt));
+  expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x42, 0));
+  processor.finish(processor.exit.registers.rip + kDeviceInstruction);
+  if (!processor.runTo("another such read", VcpuExitReason::kMemoryAccess)) {
+    return;
+  }
+  check("the guest ended an interrupt another waited for in memory", !results.answers[0]);
+  results.answers[1] = 0;
+  results.timers = 0;
+  processor.finish(processor.exit.registers.rip + kDeviceInstruction);
+
+  other = std::thread([&] {
+    for (uint32_t sent = 1; sent <= 100; ++sent) {
+      expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x42, 0));
+      if (!waitFor("an interrupt was not taken", [&] { return results.timers >= sent; })) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(10ms);
+    expect("vcpuKick", base::vcpuKick(processor.vcpu));
+  });
+  processor.runTo("a kick while running", VcpuExitReason::kKicked);
+  other.join();
+  check("the guest took another number of interrupts", results.timers == 100);
+  check("the guest ended no interrupt in memory", results.answers[0] != 0);
+  VcpuInterruptState interrupts = {};
+  expect("reading the interrupt state", processor.read(VcpuStateKind::kInterrupts, interrupts));
+  check("an interrupt was not ended",
+        std::all_of(std::begin(interrupts.service), std::end(interrupts.service),
+                    [](uint32_t bits) { return !bits; }));
+}
+
 // How long a return to the monitor and back takes, which the console is told.
 void measure() {
   Machine machine;
@@ -1076,6 +1318,9 @@ int main(int argc, char **argv) {
   testMemory();
   testState();
   testMove();
+  testCalls();
+  testPreemption();
+  testEnd();
   measure();
 
   // A process ends with a guest running, which nothing but its thread's end would stop.

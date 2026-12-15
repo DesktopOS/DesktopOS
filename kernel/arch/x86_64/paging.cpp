@@ -346,6 +346,34 @@ Pte *findUserPte(physaddr_t root, const void *address) {
   return &table[tableIndex(address, 1)];
 }
 
+uint8_t *monitorByte(uint64_t address) {
+  if (address >= kUserAddressLimit) {
+    return nullptr;
+  }
+
+  // Each entry is read once, since another processor can change it at any time.
+  auto *at = reinterpret_cast<void *>(address);
+  auto table = currentProcess()->addressSpace().tables().root;
+  for (int level = 4;; --level) {
+    auto *entries = reinterpret_cast<Pte *>(physicalAddressToVirtual(table));
+    Pte entry;
+    __atomic_load(&entries[tableIndex(at, level)], &entry, __ATOMIC_ACQUIRE);
+    if (!entry.present()) {
+      return nullptr;
+    }
+
+    auto physical = entry.physicalAddress();
+    if (level > 1) {
+      table = physical;
+      continue;
+    }
+    if (!entry.user() || !entry.writable() || !isPhysicalMemory(physical)) {
+      return nullptr;
+    }
+    return static_cast<uint8_t *>(physicalAddressToVirtual(physical + pageOffset(address)));
+  }
+}
+
 // A leaf mapping `physical` into `tables`: in the host's format, or for a guest's memory on Intel's
 // processors in that of their extended page tables, whose intermediate entries the host's are too.
 static Pte userLeaf(const UserTables &tables, physaddr_t physical, MemoryPermissions permissions,

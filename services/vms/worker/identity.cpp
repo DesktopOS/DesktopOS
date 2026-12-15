@@ -14,7 +14,17 @@ namespace desktop::vms::worker {
 namespace {
 constexpr uint32_t kHypervisorLeaf = 0x40000000;
 constexpr uint32_t kKvmFeaturesLeaf = 0x40000001;
-constexpr uint32_t kKvmStealTime = 1u << 5;
+
+// What the guest has of KVM's interface (VcpuParavirtualState): that port 0x80 is no use as a
+// delay, the steal time record, ending an interrupt by a byte in memory, dropping the translations
+// of a processor that has lost the host's as it next runs, and a call that interrupts several
+// processors.
+//
+// Left out are KVM's clock, since Linux uses the time stamp counter; page faults Linux is told it
+// may wait for; and the calls that wake a processor halted for a lock, or give way to one that has
+// lost the host's, which make no difference where the kernel has one that spins give way
+// (kernel/guests.md#the-paravirtual-interface).
+constexpr uint32_t kKvmFeatures = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 9) | (1u << 11);
 constexpr uint32_t kExtended = 0x80000000;
 constexpr uint32_t kMostBasicLeaf = 0xd;
 constexpr uint32_t kMostExtendedLeaf = 0x80000008;
@@ -188,7 +198,7 @@ Identity::Leaf Identity::answer(uint32_t leaf, uint32_t subleaf, const Asker &as
     return signature;
   }
   if (leaf == kKvmFeaturesLeaf) {
-    return {kKvmStealTime, 0, 0, 0};
+    return {kKvmFeatures, 0, 0, 0};
   }
 
   // The processors' places: each a core with one thread, in one package.

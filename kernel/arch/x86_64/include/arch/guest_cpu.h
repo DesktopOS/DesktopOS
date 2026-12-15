@@ -27,6 +27,13 @@ void initializeGuests();
 void suspendGuests();
 void resumeGuests();
 
+// The kernel's mapping of a byte of the running process's memory, or null if the process could not
+// store there without a fault. For a monitor's thread with interrupts off, and good until they are
+// on: whoever takes the page away first changes its entry, and then interrupts every processor that
+// has the address space loaded and waits for it, before anything else uses the frame. Walked
+// without a lock, which a thread waiting so may hold.
+uint8_t *monitorByte(uint64_t address);
+
 // Why a guest processor stopped, for guest.cpp. The extension's class has already dealt with the
 // rest: interrupts and machine checks that are the host's, a window opening, the guest's first use
 // of its debug registers, exceptions it gives back to the guest, and instructions that only fault
@@ -44,6 +51,11 @@ struct GuestExit {
     kModelRegister,
     kIdentity,
     kHalt,
+    // A vmmcall or vmcall, whichever the processor has.
+    kCall,
+    // The guest has run pause over and over, close together: it spins, waiting for another of its
+    // processors. Only from a processor that counts them itself.
+    kSpin,
     kXsetbv,
     // The guest's exception could not be delivered, nor the double fault that followed. The class
     // has reset the processor.

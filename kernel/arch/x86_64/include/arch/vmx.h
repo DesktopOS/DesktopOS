@@ -91,6 +91,8 @@ public:
     kEntryInterruption = 0x4016,
     kEntryExceptionCode = 0x4018,
     kSecondaryControls = 0x401e,
+    kPauseGap = 0x4020,
+    kPauseWindow = 0x4022,
     kInstructionError = 0x4400,
     kExitReason = 0x4402,
     kExitInterruption = 0x4404,
@@ -195,6 +197,10 @@ public:
   // is taken once the caller turns them back on. `timeStampOffset` is what the guest's time stamp
   // counter reads above this processor's.
   GuestExit run(uint64_t timeStampOffset);
+
+  // Has the next entry find none of the guest's translations cached. Without virtual processor
+  // identifiers none does.
+  void forgetTranslations() { tagGeneration_ = 0; }
 
   VcpuGeneralState &registers() { return switch_.registers; }
   FpuState &vectors() { return *switch_.vectors; }

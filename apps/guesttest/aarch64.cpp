@@ -893,16 +893,20 @@ void testState() {
   // A stolen time record, which reads back, and one off a 64-byte boundary, which is refused. The
   // record is the test's own: the kernel writes it but the guest here does not read it.
   alignas(64) static uint64_t record[8];
-  VcpuStolenTimeState stolen = {reinterpret_cast<uint64_t>(&record[1])};
-  expect("a stolen time record off a boundary", processor.write(VcpuStateKind::kStolenTime, stolen),
+  VcpuParavirtualState shared = {reinterpret_cast<uint64_t>(&record[1]), 0, 0, 0};
+  expect("a stolen time record off a boundary",
+         processor.write(VcpuStateKind::kParavirtual, shared), SystemCallError::kInvalid);
+  shared.stolenTime = reinterpret_cast<uint64_t>(record);
+  shared.flags = 1;
+  expect("a flag there is none of", processor.write(VcpuStateKind::kParavirtual, shared),
          SystemCallError::kInvalid);
-  stolen.address = reinterpret_cast<uint64_t>(record);
-  expect("writing the stolen time state", processor.write(VcpuStateKind::kStolenTime, stolen));
-  VcpuStolenTimeState readStolen = {};
-  expect("reading the stolen time state", processor.read(VcpuStateKind::kStolenTime, readStolen));
-  check("the stolen time state did not read back", readStolen.address == stolen.address);
-  stolen.address = 0;
-  expect("turning stolen time off", processor.write(VcpuStateKind::kStolenTime, stolen));
+  shared.flags = 0;
+  expect("writing the paravirtual state", processor.write(VcpuStateKind::kParavirtual, shared));
+  VcpuParavirtualState readShared = {};
+  expect("reading the paravirtual state", processor.read(VcpuStateKind::kParavirtual, readShared));
+  check("the paravirtual state did not read back", readShared.stolenTime == shared.stolenTime);
+  shared.stolenTime = 0;
+  expect("turning stolen time off", processor.write(VcpuStateKind::kParavirtual, shared));
 
   processor.exit.changes = kVcpuException;
   processor.exit.exception = 64;

@@ -409,7 +409,9 @@ private:
   // page faults against it would order this against every object.
   //
   // Also what keeps the page tables below the root in place: a release frees the tables it
-  // empties (freeUserTables), so any walk of them, findUserPte included, holds this lock.
+  // empties (freeUserTables), so any walk of them, findUserPte included, holds this lock. The one
+  // that does not is x86_64's monitorByte, with interrupts off on a processor that has the tables
+  // loaded, which a release waits for.
   Spinlock regionLock_{"address space regions"};
 
   UserTables userTables_;

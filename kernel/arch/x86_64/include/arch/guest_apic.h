@@ -142,6 +142,23 @@ public:
     service_[vector / 32] |= 1u << (vector % 32);
   }
 
+  // Ends the highest interrupt being serviced, as a write of kEndOfInterrupt does.
+  void end() {
+    if (auto vector = highest(service_); vector >= 0) {
+      service_[vector / 32] &= ~(1u << (vector % 32));
+    }
+  }
+
+  // Whether one interrupt is being serviced and none is raised: ending it then changes nothing that
+  // has to be looked at before the next exit.
+  bool endCanWait() const {
+    unsigned serviced = 0;
+    for (auto bits : service_) {
+      serviced += std::popcount(bits);
+    }
+    return (serviced == 1) && (highest(request_) < 0);
+  }
+
   // The task priority's class, which is all of it cr8 holds.
   uint8_t taskClass() const { return taskPriority_ >> 4; }
   void setTaskClass(uint8_t level) {
@@ -327,9 +344,7 @@ public:
       if (low) {
         return Write::kRefused;
       }
-      if (auto vector = highest(service_); vector >= 0) {
-        service_[vector / 32] &= ~(1u << (vector % 32));
-      }
+      end();
       return Write::kDone;
 
     case kSpurious:

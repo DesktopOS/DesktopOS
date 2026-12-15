@@ -386,8 +386,9 @@ int testLinuxGrowth() {
 
 // Time the host takes from Linux's processors is stolen time to Linux: with twice as many threads
 // spinning as the host has processors, a command that keeps one of Linux's busy for two seconds
-// leaves the steal column of /proc/stat above zero.
-int testLinuxStolenTime() {
+// adds to the steal column of /proc/stat. `total` is what the column held at the last look, which
+// it is not below, and is given what it holds after.
+int testLinuxStolenTime(unsigned long long &total) {
   std::atomic<bool> spinning = true;
   std::vector<std::thread> spinners;
   auto processors = std::max<long>(sysconf(_SC_NPROCESSORS_ONLN), 1);
@@ -398,25 +399,29 @@ int testLinuxStolenTime() {
     });
   }
   std::string output;
-  auto status = runLinux(
-      {"sh", "-c", "timeout 2 sh -c 'while :; do :; done'; head -n 1 /proc/stat"}, output, 60);
+  auto status = runLinux({"sh", "-c",
+                          "head -n 1 /proc/stat; timeout 2 sh -c 'while :; do :; done'; "
+                          "head -n 1 /proc/stat"},
+                         output, 60);
   spinning = false;
   for (auto &spinner : spinners) {
     spinner.join();
   }
 
-  // cpu user nice system idle iowait irq softirq steal ...
-  unsigned long long values[8] = {};
-  auto read =
-      sscanf(output.c_str(), "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &values[0], &values[1],
-             &values[2], &values[3], &values[4], &values[5], &values[6], &values[7]);
-  if ((status != 0) || (read != 8) || !values[7]) {
-    base::logError("Linux: a busy command on a busy host exited with %d and printed \"%s\", with "
-                   "no stolen time.",
-                   status, output.c_str());
+  // Hundredths of a second, a line each: cpu user nice system idle iowait irq softirq steal ...
+  unsigned long long before = 0, after = 0;
+  auto read = sscanf(output.c_str(),
+                     "cpu %*u %*u %*u %*u %*u %*u %*u %llu %*[^\n] "
+                     "cpu %*u %*u %*u %*u %*u %*u %*u %llu",
+                     &before, &after);
+  if ((status != 0) || (read != 2) || (before < total) || (after <= before)) {
+    base::logError("Linux: a busy command on a busy host exited with %d and printed \"%s\", and "
+                   "stolen time had reached %llu before it.",
+                   status, output.c_str(), total);
     return 1;
   }
-  base::logInfo("Linux: %llu ms stolen.", values[7] * 10);
+  base::logInfo("Linux: %llu ms stolen.", (after - before) * 10);
+  total = after;
   return 0;
 }
 
@@ -1775,9 +1780,10 @@ bool linuxSaved() {
 
 // Linux is saved once it has gone unused for as long as system.linux says, holding no memory then,
 // and the next command resumes it with what it had in memory, a program in it still holding the
-// files it opened in a shared folder and the one it maps. Without that state, the next resumes the
-// state Linux was saved in as it first started.
-int testLinuxSaves() {
+// files it opened in a shared folder and the one it maps, and its stolen time, `stolen` by now,
+// going on from what it was. Without that state, the next resumes the state Linux was saved in as
+// it first started.
+int testLinuxSaves(unsigned long long stolen) {
   settings::Diagnostic error;
   auto store = settings::domain::open({}, "system.linux", error);
   if (!store || !store->set("pauseAfter", settings::Value(5.0), error) ||
@@ -1814,6 +1820,8 @@ int testLinuxSaves() {
     auto started = std::chrono::steady_clock::now();
     failures += expectLinux({"cat", "/tmp/saved"}, 0, "kept\n", 60);
     base::logInfo("Linux: resumed what it saved in %lld ms.", milliseconds(started));
+
+    failures += testLinuxStolenTime(stolen);
     failures += expectLinux({"sh", "-c",
                              "echo >/tmp/go; while [ ! -e /tmp/read ]; do sleep 0.1; done; "
                              "cat /tmp/read; tail -c 4 " +
@@ -1903,7 +1911,8 @@ int testLinux() {
   failures += testLinuxEnvironments();
   failures += testLinuxMemory();
   failures += testLinuxGrowth();
-  failures += testLinuxStolenTime();
+  unsigned long long stolen = 0;
+  failures += testLinuxStolenTime(stolen);
   failures += testLinuxTerminated();
   failures += testLinuxDocker();
 
@@ -1918,7 +1927,7 @@ int testLinux() {
                    seen ? seen->processes.size() : size_t{0});
     ++failures;
   }
-  failures += testLinuxSaves();
+  failures += testLinuxSaves(stolen);
 
   // Left running for the computer's stop to save.
   failures += expectLinux({"sh", "-c", "echo kept across a restart > /tmp/restarted"}, 0, "", 30);

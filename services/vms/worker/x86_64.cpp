@@ -69,10 +69,12 @@ constexpr uint32_t kKeptRegisters[] = {
 // Fast string operations on, and branch trace and precise event sampling not there.
 constexpr uint64_t kMiscEnableDefault = 0x1801;
 
-// KVM's steal time register, which a processor writes the address of its record to, with the low
-// bit set to turn it on.
+// KVM's registers for what it shares with a processor, its steal time record and its end of
+// interrupt byte (VcpuParavirtualState). Each is written with the address, and the low bit set to
+// turn it on.
 constexpr uint32_t kStealTime = 0x4b564d03;
-constexpr uint64_t kStealTimeOn = 1;
+constexpr uint32_t kEndOfInterrupt = 0x4b564d04;
+constexpr uint64_t kShared = 1;
 
 // Memory type ranges that are on, with none but the default, write-back. Without them Linux maps
 // what is not RAM, such as the system image, uncached.
@@ -136,8 +138,9 @@ struct Machine::Processor {
   VcpuHandle vcpu;
   VcpuExit exit = {};
   Registers numbered = {};
-  // What Linux last wrote to KVM's steal time register.
+  // What Linux last wrote to kStealTime and kEndOfInterrupt.
   uint64_t stealTime = 0;
+  uint64_t endOfInterrupt = 0;
 
   Processor() {
     auto &r = exit.registers;
@@ -408,7 +411,8 @@ void Machine::run(uint32_t number, uint8_t vector) {
       ((error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system,
                                      sizeof(system))) != SystemCallError::kSuccess) ||
       ((error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kGeneral, &general,
-                                     sizeof(general))) != SystemCallError::kSuccess)) {
+                                     sizeof(general))) != SystemCallError::kSuccess) ||
+      !share(processor)) {
     base::logError("Could not start Linux's processor %u (%d).", number, static_cast<int>(error));
     stop(1);
   }
@@ -419,6 +423,7 @@ void Machine::restart(SavedProcessor state) {
   Processor processor;
   processor.number = state.number;
   processor.stealTime = state.stolenTime;
+  processor.endOfInterrupt = state.endOfInterrupt;
   auto error = base::vcpuCreate(configuration_.guest, state.number, &processor.vcpu);
   auto write = [&](VcpuStateKind kind, const auto &value) {
     if (error == SystemCallError::kSuccess) {
@@ -431,12 +436,7 @@ void Machine::restart(SavedProcessor state) {
   write(VcpuStateKind::kGeneral, state.general);
   write(VcpuStateKind::kVector, state.vector);
   write(VcpuStateKind::kInterrupts, state.interrupts);
-  if (state.stolenTime & kStealTimeOn) {
-    VcpuStolenTimeState stolen = {
-        reinterpret_cast<uint64_t>(memory_.at(state.stolenTime & ~uint64_t{63}, 64))};
-    write(VcpuStateKind::kStolenTime, stolen);
-  }
-  if (error != SystemCallError::kSuccess) {
+  if ((error != SystemCallError::kSuccess) || !share(processor)) {
     base::logError("Could not make Linux's processor %u as it was saved (%d).", state.number,
                    static_cast<int>(error));
     stop(1);
@@ -444,9 +444,25 @@ void Machine::restart(SavedProcessor state) {
   serve(processor);
 }
 
-uint64_t Machine::stolenTime(uint32_t number) {
-  auto *processor = live_[number].load();
-  return processor ? processor->stealTime : 0;
+void Machine::saveShared(uint32_t number, SavedProcessor &state) {
+  if (auto *processor = live_[number].load()) {
+    state.stolenTime = processor->stealTime;
+    state.endOfInterrupt = processor->endOfInterrupt;
+  }
+}
+
+bool Machine::share(const Processor &processor) {
+  VcpuParavirtualState state = {.flags = kVcpuCalls};
+  auto locate = [this](uint64_t value, uint64_t size, uint64_t &address) {
+    if (value & kShared) {
+      address = reinterpret_cast<uint64_t>(memory_.at(value & ~kShared, size));
+    }
+    return !(value & kShared) || address;
+  };
+  return locate(processor.stealTime, 64, state.stolenTime) &&
+         locate(processor.endOfInterrupt, 4, state.endOfInterrupt) &&
+         (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kParavirtual, &state,
+                               sizeof(state)) == SystemCallError::kSuccess);
 }
 
 uint64_t Machine::hostFeatures(const Configuration &configuration) {
@@ -558,8 +574,9 @@ void Machine::modelRegister(Processor &processor) {
   auto &exit = processor.exit;
   auto &r = exit.registers;
   auto number = static_cast<uint32_t>(r.rcx);
-  if (number == kStealTime) {
-    stealTime(processor);
+  if ((number == kStealTime) || (number == kEndOfInterrupt)) {
+    sharedRegister(processor,
+                   (number == kStealTime) ? processor.stealTime : processor.endOfInterrupt);
     return;
   }
   if (std::find(std::begin(kKeptRegisters), std::end(kKeptRegisters), number) ==
@@ -583,32 +600,27 @@ void Machine::modelRegister(Processor &processor) {
   processor.finish(exit.nextInstruction);
 }
 
-void Machine::stealTime(Processor &processor) {
+void Machine::sharedRegister(Processor &processor, uint64_t &kept) {
   auto &exit = processor.exit;
   auto &r = exit.registers;
   if (exit.reason == VcpuExitReason::kReadRegister) {
-    r.rax = processor.stealTime & 0xffffffff;
-    r.rdx = processor.stealTime >> 32;
+    r.rax = kept & 0xffffffff;
+    r.rdx = kept >> 32;
     processor.finish(exit.nextInstruction);
     return;
   }
 
-  // The kernel writes the record from here on, through the worker's own mapping of it. One that
-  // is not in memory is refused as KVM refuses it.
-  auto value = (r.rdx << 32) | (r.rax & 0xffffffff);
-  VcpuStolenTimeState state = {};
-  if (value & kStealTimeOn) {
-    state.address = reinterpret_cast<uint64_t>(memory_.at(value & ~uint64_t{63}, 64));
-  }
-  if (((value & kStealTimeOn) && !state.address) ||
-      (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kStolenTime, &state, sizeof(state)) !=
-       SystemCallError::kSuccess)) {
+  // The kernel uses the address from here on, through the worker's own mapping of it. One that is
+  // not in memory or not aligned is refused as KVM refuses it.
+  auto before = kept;
+  kept = (r.rdx << 32) | (r.rax & 0xffffffff);
+  if (!share(processor)) {
+    kept = before;
     exit.exception = 13;
     exit.exceptionCode = 0;
     exit.changes = kVcpuException | kVcpuExceptionCode;
     return;
   }
-  processor.stealTime = value;
   processor.finish(exit.nextInstruction);
 }
 

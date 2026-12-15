@@ -30,8 +30,8 @@ enum class VcpuStateKind : uint32_t {
   kSystem = 1,
   // VcpuVectorState.
   kVector = 2,
-  // VcpuStolenTimeState.
-  kStolenTime = 3,
+  // VcpuParavirtualState.
+  kParavirtual = 3,
   // VcpuInterruptState.
   kInterrupts = 4,
 };
@@ -59,8 +59,7 @@ enum class VcpuExitReason : uint32_t {
   kPortAccess = 2,
 
   // The guest ran cpuid, with the leaf in eax and the subleaf in ecx. The monitor puts the answer
-  // in
-  // rax, rbx, rcx and rdx.
+  // in rax, rbx, rcx and rdx.
   kProcessorIdentity = 3,
 
   // The guest read or wrote a model-specific register the kernel does not keep, named by ecx. The
@@ -329,21 +328,39 @@ using VcpuVectorState = ThreadVectorState;
 // on, or wfi, and has had none since.
 inline constexpr uint32_t kVcpuHalted = 1u << 0;
 
-// Where the kernel tells the guest how long the processor's thread has waited for a host processor
-// while it had the guest to run: its stolen time, in nanoseconds since this was written. Before
-// each entry to the guest in which it has grown, the kernel writes it into the record that the
-// architecture's paravirtual interface defines, in the monitor's own memory, which it shares with
-// the guest:
-//
-// - x86_64: KVM's steal time record, 64 bytes, with the time at 0 and a version at 8, which the
-//   kernel makes odd while it writes the time.
-// - aarch64: Arm's stolen time record (DEN0057A), 64 bytes, with the time at 8, written whole.
-//
-// `address` is the record's, aligned to 64 bytes, or zero for none. A read gives it back. A write
-// that the kernel cannot store to later stops the writes without error.
-struct VcpuStolenTimeState {
-  uint64_t address;
+// What the kernel shares with a guest that knows it is one, in the form the architecture's
+// paravirtual interface defines: KVM's on x86_64, and Arm's paravirtualized time (DEN0057A) on
+// aarch64. Each address is in the monitor's own memory, which it shares with the guest, and zero
+// for none, as every field is when the processor is made. A read gives them back. Where the kernel
+// can no longer store to one, it stops using it without error.
+struct VcpuParavirtualState {
+  // The stolen time record, 64 bytes aligned to 64, where the kernel says how long the processor's
+  // thread has waited for a host processor while it had the guest to run. Before each entry to the
+  // guest in which that has grown, the kernel adds it, in nanoseconds, to the time the record held
+  // when this was set.
+  //
+  // - x86_64: KVM's steal time record, with the time at 0 and a version at 8, which is odd while
+  //   the kernel writes the time. While the thread has lost its host processor with the guest to
+  //   run, bit 0 of the byte at 16 is set. Another of the guest's processors that sets bit 1 then,
+  //   with an atomic exchange, need not interrupt this one to have it drop its translations: it
+  //   drops them before it next runs.
+  // - aarch64: Arm's stolen time record, with the time at 8, written whole.
+  uint64_t stolenTime;
+
+  // x86_64: a byte, aligned to 4, that the kernel makes 1 as the guest runs with one interrupt in
+  // service and none waiting. The guest then ends the interrupt by clearing bit 0 in place of
+  // writing its controller's end of interrupt register. It is 0 whenever vcpuRun has returned.
+  uint64_t endOfInterrupt;
+
+  // x86_64: kVcpuCalls.
+  uint32_t flags;
+  uint32_t reserved;
 };
+
+// The kernel answers KVM's hypercalls, which the guest makes with vmmcall on AMD's processors and
+// vmcall on Intel's. There is only KVM_HC_SEND_IPI, which interrupts several of the guest's
+// processors at once. Without this the instructions are undefined.
+inline constexpr uint32_t kVcpuCalls = 1u << 0;
 
 // What the kernel and the monitor tell each other around a vcpuRun. The kernel writes all of it on
 // return, with `changes` zero.

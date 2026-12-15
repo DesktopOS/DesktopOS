@@ -109,8 +109,9 @@ model-specific registers, so using it needs no instruction decoded. The kernel k
 go through the monitor.
 
 - `vcpuInterrupt` raises an interrupt from any thread, as a device's message does.
-- A guest's ordinary interrupts to its own processors are delivered by the kernel. Any other command,
-  such as the pair that starts a processor, returns to the monitor as `kInterruptCommand`.
+- A guest's ordinary interrupts to its own processors are delivered by the kernel, as a command for
+  one, or [a call for several](#the-paravirtual-interface). Any other command, such as the pair that
+  starts a processor, returns to the monitor as `kInterruptCommand`.
 - A guest cannot move its controller, turn it off through its base register, or take it out of x2APIC
   mode. There is no memory-mapped one at `0xfee00000`.
 
@@ -141,17 +142,56 @@ thread's wait has a timeout, with the slack any thread's has ([time.md](time.md)
 runs at 100 µs or longer, whatever period the guest asks for, and one that falls behind skips the
 expiries it missed.
 
-## Stolen time
+## The paravirtual interface
 
-A guest's processor can be told how long its thread has waited for a host processor while it had
-the guest to run, which Linux leaves out of the time it gives its tasks. The scheduler counts each
-thread's waits, from when it is queued to run until it runs (`Thread::delayMicroseconds`). The
-monitor names a record in its own memory, which it shares with the guest, with `vcpuWriteState`'s
-`kStolenTime`, and before each entry in which the wait has grown, the kernel writes the time since
-then, in nanoseconds, in the form the architecture's paravirtual interface defines: KVM's steal time
-record on x86_64, and Arm's stolen time record on aarch64 (`VcpuStolenTimeState` in
-[guest.h](../common-include/base/system/guest.h)). A wait in a halt, with nothing to run, is not
+A guest that knows it is one can be told what a processor of its own could not say, and asked for
+less. The monitor says what the kernel shares with each processor through `vcpuWriteState`'s
+`kParavirtual` (`VcpuParavirtualState` in [guest.h](../common-include/base/system/guest.h)), in the
+form the architecture defines: KVM's on x86_64, and on aarch64 Arm's stolen time, which is all there
+is there. The records are in the monitor's memory, which it shares with the guest.
+
+**Stolen time** is how long the processor's thread has waited for a host processor while it had the
+guest to run, which Linux leaves out of the time it gives its tasks. The scheduler counts each
+thread's waits, from when it is queued to run until it runs (`Thread::delayMicroseconds`). Before
+each entry in which the wait has grown, the kernel writes the time. It starts from what the record
+holds, so a saved guest's goes on from where it was. A wait in a halt, with nothing to run, is not
 counted.
+
+**A processor that has lost the host's** is marked in KVM's record, as the scheduler switches away
+from its thread (`unloadGuest`) between two of the guest's instructions. Another of the guest's
+processors that changes page tables then asks in the record for the translations to be dropped, in
+place of an interrupt and a wait for a processor that is not running. They are, before it next runs.
+One that loses the host's processor in the middle of an instruction the kernel or the monitor
+completes is not marked, since an address translated for it may still be used.
+
+**The end of an interrupt** is a byte the kernel sets as it enters the guest with one interrupt in
+service and none waiting. The guest clears it in place of writing its interrupt controller's
+register, which would leave the guest. The kernel takes the byte back at each exit.
+
+The scheduler's mark and this byte are written with interrupts off, through the kernel's mapping of
+the page (`monitorByte` in [paging.cpp](arch/x86_64/paging.cpp)). Where the page is not there, the
+processor is not marked, and the guest ends its interrupt by the register.
+
+**One call interrupts several processors** (`KVM_HC_SEND_IPI`, with `kVcpuCalls`), where the
+interrupt controller takes a command, and so an exit, for each. Any other call is refused as KVM
+refuses one it does not know.
+
+**A processor that spins** gives way to whatever thread waits for the host's processor, if any does.
+Often that is another of the guest's processors, which has what this one waits for: Linux wakes a
+task on another processor with a lock held, and the host may run that processor at once in place of
+the one with the lock. The processor counts `pause` instructions that come close together, and
+leaves the guest after too many (pause filtering on AMD's processors, pause-loop exiting on Intel's,
+which is for the guest's kernel alone). QEMU's emulator does neither. The guest is not asked about
+this.
+
+What KVM has and this does not:
+
+- Its clock, since Linux uses the time stamp counter ([Time](#time)).
+- Waking a processor halted for a lock (`KVM_HC_KICK_CPU`), and giving way to one that has lost the
+  host's (`KVM_HC_SCHED_YIELD`). Under QEMU, with four guest processors on one of the host's and
+  spinning made to give way, neither changed how fast Linux woke tasks, took a contended lock or
+  changed page tables. The first also makes Linux release every lock with a slower instruction.
+- Page faults that the guest is told of, so that it can run something else meanwhile.
 
 ## The switch
 
@@ -305,11 +345,15 @@ The suite's `guests` starts `GuestTest`, which runs guests that `TestService` cr
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
 use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
-the state a monitor reads and writes, including the stolen time record's address, moves a halted
-processor with an interrupt raised and its timer counting to a copy of its guest, and measures an
-exit to the monitor and back, and prints it. The suite's `linux` checks that Linux sees stolen time
-([services/vms.md](../services/vms.md#testing)). On a machine that cannot run
-guests it checks only that `guestCreate` says so.
+the state a monitor reads and writes, moves a halted processor with an interrupt raised and its
+timer counting to a copy of its guest, and measures an exit to the monitor and back, and prints it.
+On x86_64 it also checks what a guest is [told and asked](#the-paravirtual-interface): that a
+processor is marked as it loses the host's, that its stolen time goes on from what it was, that it
+ends interrupts in memory only where it may, and what the call answers and interrupts. QEMU drops a
+guest's translations at every entry, so that the kernel does when asked shows only on a real
+machine. The suite's `linux` checks that Linux sees stolen time
+([services/vms.md](../services/vms.md#testing)). On a machine that cannot run guests it checks only
+that `guestCreate` says so.
 
 ```bash
 tools/run.py test aarch64 --headless --tests guests

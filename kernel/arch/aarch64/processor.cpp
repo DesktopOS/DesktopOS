@@ -428,7 +428,7 @@ void setKernelStack(void *top) {}
 void setIoPortPermissions(Process *process) {}
 
 // Nothing to do: each run saves a guest's state as it stops.
-void unloadGuest() {}
+void unloadGuest(Thread *) {}
 
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr),

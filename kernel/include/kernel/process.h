@@ -29,6 +29,7 @@ namespace desktop::kernel {
 class HandleTable;
 class Process;
 class Thread;
+class Vcpu;
 struct WaitBlock;
 
 typedef boost::intrusive_ptr<Process> ProcessRef;
@@ -439,7 +440,8 @@ public:
   }
 
   // Microseconds this thread has waited for a processor: from each time it was queued to run until
-  // it ran. A guest's processor reports it as stolen time (kernel/guests.md#stolen-time).
+  // it ran. A guest's processor reports it as stolen time
+  // (kernel/guests.md#the-paravirtual-interface).
   uint64_t delayMicroseconds() const { return delay_.load(std::memory_order_relaxed); }
 
   // The scheduler's, under its lock: the thread was queued to run, and was chosen to.
@@ -580,6 +582,11 @@ public:
   // processor afterwards, so a thread that reads this with interrupts off and then runs the guest
   // is brought back out.
   bool wantedAtReturn() const { return terminate_.load() || stop_.load(); }
+
+  // The guest processor the thread is running, which the scheduler tells as it switches away from
+  // the thread (unloadGuest), or null outside Vcpu::runGuest. Set only by the thread itself.
+  Vcpu *vcpu() const { return vcpu_; }
+  void setVcpu(Vcpu *vcpu) { vcpu_ = vcpu; }
 
   // The thread state calls (see common-include/base/system/thread.h). A thread's state is read
   // while it is stopped: suspended, held in an exception, or not yet started, and also while it is
@@ -742,6 +749,8 @@ private:
   // Written only by this thread, so an increment needs no locked read-modify-write; atomic because
   // threadList reads it from others.
   std::atomic_uint_fast64_t systemCalls_ = 0;
+
+  Vcpu *vcpu_ = nullptr;
 
   // Number of open memory reserve regions. Written only by this thread; read by it and by
   // interrupts or DPCs that run on top of it and allocate.

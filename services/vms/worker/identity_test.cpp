@@ -138,6 +138,14 @@ void features() {
             (identity.answer(0xd, 0, {.states = 7}).ebx == 832));
   check("a leaf past the last is zero", identity.answer(0x1f, 0, {}) == Leaf{});
   check("so is a hypervisor's after KVM's", identity.answer(0x40000002, 0, {}) == Leaf{});
+
+  auto shared = identity.answer(0x40000001, 0, {}).eax;
+  constexpr uint32_t kClocks = (1u << 0) | (1u << 3) | (1u << 24);
+  constexpr uint32_t kFlush = 1u << 9;
+  constexpr uint32_t kStealTime = 1u << 5;
+  check("KVM's clock is left out", !(shared & kClocks));
+  check("a flush that a steal time record puts off has one",
+        (shared & kFlush) && (shared & kStealTime));
 }
 
 void saving() {

@@ -875,8 +875,9 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
     return SystemCallError::kSuccess;
   }
 
-  case VcpuStateKind::kStolenTime:
-    return readStolenTime(state);
+  case VcpuStateKind::kParavirtual:
+    *static_cast<VcpuParavirtualState *>(state) = {stolenTime(), 0, 0, 0};
+    return SystemCallError::kSuccess;
 
   case VcpuStateKind::kInterrupts:
     readInterrupts(*static_cast<VcpuInterruptState *>(state));
@@ -1024,8 +1025,16 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
     memcpy(&hyp_.fpu, state, sizeof(FpuState));
     return SystemCallError::kSuccess;
 
-  case VcpuStateKind::kStolenTime:
-    return writeStolenTime(state);
+  case VcpuStateKind::kParavirtual: {
+    // Stolen time is all there is here.
+    const auto &paravirtual = *static_cast<const VcpuParavirtualState *>(state);
+    if (!validStolenTime(paravirtual.stolenTime) || paravirtual.endOfInterrupt ||
+        paravirtual.flags || paravirtual.reserved) {
+      return SystemCallError::kInvalid;
+    }
+    setStolenTime(paravirtual.stolenTime);
+    return SystemCallError::kSuccess;
+  }
 
   case VcpuStateKind::kInterrupts:
     return writeInterrupts(*static_cast<const VcpuInterruptState *>(state))

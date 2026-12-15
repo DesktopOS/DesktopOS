@@ -398,9 +398,9 @@ void Machine::restart(SavedProcessor state) {
   write(VcpuStateKind::kVector, state.vector);
   write(VcpuStateKind::kInterrupts, state.interrupts);
   if (state.stolenTime) {
-    VcpuStolenTimeState stolen = {
-        reinterpret_cast<uint64_t>(memory_.at(kStolenTimeStart + uint64_t{state.number} * 64, 64))};
-    write(VcpuStateKind::kStolenTime, stolen);
+    VcpuParavirtualState shared = {.stolenTime = reinterpret_cast<uint64_t>(memory_.at(
+                                       kStolenTimeStart + uint64_t{state.number} * 64, 64))};
+    write(VcpuStateKind::kParavirtual, shared);
   }
   if (error != SystemCallError::kSuccess) {
     base::logError("Could not make Linux's processor %u as it was saved (%d).", state.number,
@@ -410,12 +410,12 @@ void Machine::restart(SavedProcessor state) {
   serve(processor);
 }
 
-uint64_t Machine::stolenTime(uint32_t number) {
-  VcpuStolenTimeState stolen = {};
+void Machine::saveShared(uint32_t number, SavedProcessor &state) {
+  VcpuParavirtualState shared = {};
   auto vcpu = VcpuHandle(processors_[number].load());
-  return (base::vcpuReadState(vcpu, VcpuStateKind::kStolenTime, &stolen, sizeof(stolen)) ==
-          SystemCallError::kSuccess) &&
-         stolen.address;
+  state.stolenTime = (base::vcpuReadState(vcpu, VcpuStateKind::kParavirtual, &shared,
+                                          sizeof(shared)) == SystemCallError::kSuccess) &&
+                     shared.stolenTime;
 }
 
 uint64_t Machine::hostFeatures(const Configuration &) { return 0; }
@@ -525,9 +525,11 @@ bool Machine::call(Processor &processor) {
   case kStolenTime & ~kWide: {
     // The kernel writes the record from here on, through the worker's own mapping of it.
     auto address = kStolenTimeStart + uint64_t{processor.number} * 64;
-    VcpuStolenTimeState state = {reinterpret_cast<uint64_t>(memory_.at(address, 64))};
-    if (state.address && (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kStolenTime, &state,
-                                               sizeof(state)) == SystemCallError::kSuccess)) {
+    VcpuParavirtualState state = {.stolenTime =
+                                      reinterpret_cast<uint64_t>(memory_.at(address, 64))};
+    if (state.stolenTime &&
+        (base::vcpuWriteState(processor.vcpu, VcpuStateKind::kParavirtual, &state, sizeof(state)) ==
+         SystemCallError::kSuccess)) {
       result = static_cast<int64_t>(address);
     }
     break;

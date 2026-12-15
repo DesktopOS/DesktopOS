@@ -176,7 +176,7 @@ bool Machine::save(const char *path, uint64_t component) {
         base::logError("Could not read the state of Linux's processor %u.", number);
         return false;
       }
-      state.stolenTime = stolenTime(number);
+      saveShared(number, state);
       states.push_back(state);
     }
     saved.put(static_cast<uint32_t>(states.size()));

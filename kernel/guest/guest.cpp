@@ -82,28 +82,40 @@ void Vcpu::notify() {
   }
 }
 
-SystemCallError Vcpu::readStolenTime(void *state) const {
-  static_cast<VcpuStolenTimeState *>(state)->address = stolenAddress_;
-  return SystemCallError::kSuccess;
+bool Vcpu::validStolenTime(uint64_t address) {
+  return !(address & 63) && isUserRange(reinterpret_cast<void *>(address), 64);
 }
 
-SystemCallError Vcpu::writeStolenTime(const void *state) {
-  auto address = static_cast<const VcpuStolenTimeState *>(state)->address;
-  if ((address & 63) || !isUserRange(reinterpret_cast<void *>(address), 64)) {
-    return SystemCallError::kInvalid;
+void Vcpu::setStolenTime(uint64_t address) {
+  if (address != stolenAddress_) {
+    stolenAddress_ = address;
+    stolenBased_ = false;
   }
-  stolenAddress_ = address;
-  stolenBased_ = false;
-  return SystemCallError::kSuccess;
 }
 
 void Vcpu::updateStolenTime() {
   if (!stolenAddress_) {
     return;
   }
+
   auto delay = currentThread()->delayMicroseconds();
+  auto &space = currentProcess()->addressSpace();
+  auto *record = reinterpret_cast<uint64_t *>(stolenAddress_);
   if (!stolenBased_) {
-    stolenBase_ = stolenWritten_ = delay;
+    // From what the record holds, so that a saved guest's time goes on as it starts again, and does
+    // not go backward.
+    uint64_t held[2];
+    if (!space.copyOut(held, record, sizeof(held))) {
+      stolenAddress_ = 0;
+      return;
+    }
+#if defined(__x86_64__)
+    stolenBase_ = held[0] - delay * 1000;
+    stolenVersion_ = (static_cast<uint32_t>(held[1]) + 1) & ~1u;
+#else
+    stolenBase_ = held[1] - delay * 1000;
+#endif
+    stolenWritten_ = delay;
     stolenBased_ = true;
     return;
   }
@@ -112,9 +124,7 @@ void Vcpu::updateStolenTime() {
   }
 
   // Each a single aligned store, which the guest cannot see half done.
-  auto &space = currentProcess()->addressSpace();
-  auto *record = reinterpret_cast<uint64_t *>(stolenAddress_);
-  auto nanoseconds = (delay - stolenBase_) * 1000;
+  auto nanoseconds = delay * 1000 + stolenBase_;
 #if defined(__x86_64__)
   auto stored = space.store(&record[1], ++stolenVersion_) && space.store(&record[0], nanoseconds) &&
                 space.store(&record[1], ++stolenVersion_);

@@ -176,7 +176,7 @@ private:
 
 void Writer::instruction() {
   auto low = static_cast<uint8_t>(random_());
-  switch (random_() % 22) {
+  switch (random_() % 24) {
   case 0:
   case 1:
   case 2:
@@ -257,6 +257,17 @@ void Writer::instruction() {
     bytes({0x66, 0xb8, static_cast<uint8_t>(low & 0x18), 0, 0x8e,
            static_cast<uint8_t>(0xc0 | (low & 0x38)), 0xeb, static_cast<uint8_t>(random_())});
     break;
+  case 21:
+  case 22: {
+    // KVM's calls, mostly the one there is, by either processor's instruction.
+    set(0xb8, (random_() % 8) ? 10 : value(random_));
+    set(0xbb, value(random_));
+    set(0xb9, (random_() % 2) ? random_() % 4 : value(random_));
+    set(0xba, (random_() % 2) ? 0 : value(random_));
+    set(0xbe, (random_() % 4) ? low : value(random_));
+    bytes({0x0f, 0x01, static_cast<uint8_t>((random_() % 2) ? 0xd9 : 0xc1)});
+    break;
+  }
   default:
     for (auto count = 1 + random_() % 8; count; --count) {
       bytes({static_cast<uint8_t>(random_())});
@@ -465,6 +476,19 @@ void Guest::processor(uint32_t number) {
   };
   start();
 
+  // Records anywhere past the code, and the calls on or off.
+  auto share = [&] {
+    auto record = [&](uint64_t alignment) {
+      constexpr uint64_t kFrom = kCode + kCodeSize;
+      return (random() % 4)
+                 ? mapped_ + kFrom + (random() % (kMemory - kFrom)) / alignment * alignment
+                 : 0;
+    };
+    write(VcpuStateKind::kParavirtual,
+          VcpuParavirtualState{record(64), record(4), static_cast<uint32_t>(random() % 2), 0});
+  };
+  share();
+
   VcpuExit exit = {};
   for (uint64_t step = 0; step < steps_; ++step) {
     auto changes = exit.changes;
@@ -499,6 +523,9 @@ void Guest::processor(uint32_t number) {
         perturb(state, random);
         write(VcpuStateKind::kSystem, state);
       }
+    }
+    if (random() % 32 == 0) {
+      share();
     }
     if (random() % 32 == 0) {
       VcpuVectorState state;

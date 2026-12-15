@@ -123,6 +123,7 @@ constexpr uint32_t kRdtscp = 1u << 3;
 constexpr uint32_t kVirtualProcessorIds = 1u << 5;
 constexpr uint32_t kWbinvdExiting = 1u << 6;
 constexpr uint32_t kUnrestricted = 1u << 7;
+constexpr uint32_t kPauseLoopExiting = 1u << 10;
 constexpr uint32_t kInvpcid = 1u << 12;
 
 // Exit controls.
@@ -185,6 +186,7 @@ enum ExitReason : uint32_t {
   kExitRegisterLoading = 34,
   kExitMwait = 36,
   kExitMonitor = 39,
+  kExitPause = 40,
   kExitMachineCheck = 41,
   kExitPageViolation = 48,
   kExitPageMisconfiguration = 49,
@@ -431,7 +433,7 @@ const char *settle() {
   HasVirtualProcessorIds =
       (maySecondary & kVirtualProcessorIds) && (pages & kInvvpid) && (pages & kInvvpidAll);
   SecondaryControls = (static_cast<uint32_t>(secondary) | kExtendedPages | kUnrestricted |
-                       (maySecondary & (kRdtscp | kWbinvdExiting | kInvpcid)) |
+                       (maySecondary & (kRdtscp | kWbinvdExiting | kInvpcid | kPauseLoopExiting)) |
                        (HasVirtualProcessorIds ? kVirtualProcessorIds : 0));
 
   auto cr0Fixed0 = readMsr(kVmxCr0Fixed0);
@@ -698,6 +700,12 @@ void Vmx::writeControls() {
   primary_ = PrimaryControls | kDebugExiting;
   vmwrite(kPrimaryControls, primary_);
   vmwrite(kSecondaryControls, SecondaryControls);
+  if (SecondaryControls & kPauseLoopExiting) {
+    // In cycles, as KVM has them: pauses no further apart than the first are one loop, which exits
+    // once it has run for the second, some microseconds.
+    vmwrite(kPauseGap, 128);
+    vmwrite(kPauseWindow, 4096);
+  }
   vmwrite(kExitControls, ExitControls);
   vmwrite(kEntryControls, EntryControls);
   vmwrite(kExceptionBitmap, (1u << GuestEvent::kDebug) | (1u << GuestEvent::kAlignmentCheck) |
@@ -993,6 +1001,10 @@ GuestExit Vmx::classify() {
     exit.kind = GuestExit::Kind::kHalt;
     return exit;
 
+  case kExitPause:
+    exit.kind = GuestExit::Kind::kSpin;
+    return exit;
+
   case kExitInvd:
   case kExitWbinvd:
     // The processor keeps its caches coherent with everything a guest can reach.
@@ -1071,8 +1083,11 @@ GuestExit Vmx::classify() {
     exit.kind = GuestExit::Kind::kXsetbv;
     return exit;
 
-  case kExitGetsec:
   case kExitVmcall:
+    exit.kind = GuestExit::Kind::kCall;
+    return exit;
+
+  case kExitGetsec:
   case kExitMwait:
   case kExitMonitor:
   case kExitInvept:

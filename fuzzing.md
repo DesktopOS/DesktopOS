@@ -316,17 +316,20 @@ a monitor makes.
 
 Each guest has two processors, 256 KB of memory, and 16 KB of code drawn mostly from instructions
 that leave the guest or change what it is. On x86_64 those are model-specific registers, ports,
-control and debug registers, descriptor tables, the flags, halts, and SVM's own. A processor starts
-in 64-bit, protected or real mode, one time in four with a few registers changed at random. Every
-interrupt gate points somewhere in the code. On aarch64 they are system registers, the GIC's and
-the timers' among them, cache, TLB and translation maintenance, loads and stores of every kind at
-memory, the redistributors and devices, calls, `wfi` and `eret`. A processor starts at EL1 or EL0,
-mostly with its translation on, one time in four with a few system registers changed at random.
+control and debug registers, descriptor tables, the flags, halts, KVM's hypercall, and SVM's own. A
+processor starts in 64-bit, protected or real mode, one time in four with a few registers changed at
+random. Every interrupt gate points somewhere in the code. On aarch64 they are system registers, the
+GIC's and the timers' among them, cache, TLB and translation maintenance, loads and stores of every
+kind at memory, the redistributors and devices, calls, `wfi` and `eret`. A processor starts at EL1
+or EL0, mostly with its translation on, one time in four with a few system registers changed at
+random.
 
 The monitor answers each exit at random: a value in a register, the next instruction or any other,
 an exception that may not exist, new system registers made by changing the old, or a fresh start.
-Another thread meanwhile interrupts and kicks both processors, reads their registers, and unmaps and
-remaps pages of their memory.
+On x86_64 it also moves the records the kernel shares with a guest
+([guests.md](kernel/guests.md#the-paravirtual-interface)) about the guest's memory. Another thread
+meanwhile interrupts and kicks both processors, reads their registers, and unmaps and remaps pages
+of their memory.
 
 A run fails if a call returns an error its contract does not allow for what was asked, if an exit
 makes no sense, if the guests do not end, or if the kernel panics. The two processors and the other

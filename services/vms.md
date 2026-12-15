@@ -288,10 +288,12 @@ The guest is a PC with nothing of a PC's but its processors:
   the kernel does not switch for a guest, with each of the guest's processors a core with one thread
   in one package. The caches are the host's, the last level shared by all of them. The host is asked
   once, as the guest starts. Linux also gets KVM's signature, which keeps it in x2APIC mode, and the
-  time stamp counter's rate. Of KVM's features it has only steal time: a processor that writes the
-  address of its record to KVM's register has the kernel write its
-  [stolen time](../kernel/guests.md#stolen-time) there.
-  Memory type ranges are on, all write-back.
+  time stamp counter's rate. Memory type ranges are on, all write-back.
+- **KVM's interface**, in the part [the kernel has](../kernel/guests.md#the-paravirtual-interface):
+  stolen time, dropping the translations of a processor that is not running without a wait for it,
+  ending an interrupt by a byte in memory, and one call that interrupts several processors. Linux
+  writes where it has each processor's records to KVM's registers, and the worker hands the kernel
+  its own addresses of them.
 - **Model-specific registers:** those the kernel keeps, and a few Linux sets that change nothing
   here. Any other raises a general protection fault, as on a processor without it.
 - **Ports** read as zero, which tells Linux there is no PIC or PIT, except the first serial port's
@@ -321,8 +323,8 @@ does through `reboot=t`.
 - **PSCI 1.0**, called with `hvc`: `CPU_ON` starts a processor's thread where Linux asks, and
   `CPU_OFF` ends it. `SYSTEM_OFF` and `SYSTEM_RESET` stop the guest.
 - **The SMC Calling Convention 1.1**, for Arm's paravirtualized time alone: Linux asks each
-  processor's [stolen time](../kernel/guests.md#stolen-time) record's address, which is in a page
-  below its kernel that the devicetree reserves. Other calls are not supported.
+  processor's [stolen time](../kernel/guests.md#the-paravirtual-interface) record's address, which
+  is in a page below its kernel that the devicetree reserves. Other calls are not supported.
 
 Linux starts at its image, loaded 2 MB into memory, with the devicetree after it and its address in
 `x0`, at EL1 with its translation off, as the arm64 boot protocol asks.
@@ -654,51 +656,51 @@ The suite's `linux` runs `linux` with pipes and on a terminal, and checks exit c
 missing command and the terminal's size, that commands run as the user in its home on the disk, that
 16 MB written to the disk and removed comes back to the user volume, that a shared folder is at its
 path with only the names leading to it above, where Linux reads, writes, renames, links and dates
-files as the host then sees and a 3 MB file it copies is the same, that one shared to read refuses
-a change, that inotify in Linux reports a file the host adds, rewrites to the same length and
-removes, and a directory it adds and removes, that Linux then reads the file rewritten, sees a name
-it found missing once the host adds it, and is told of its own change once, that reading a 3 MB
-file the host made leaves Linux's cache as it was, that Linux's copy of it is the same, that the
-host reads what Linux writes into it at once, and Linux what the host adds to it, that a command
-starts in a shared folder run in through `/Home`, in its home in a git work tree declined from below
-its root, and in a folder approved while the guest runs, that the home directory is at
-`/Volumes/Linux`, where the host reads a file, a link and a 300 KB file Linux made, Linux reads as
-the user's a file and a 200 KB one the host writes, and sees the host's rename and removals, and a
-directory the host watches tells it of a file Linux adds, that memory a command filled comes back
-once it ends, that Linux grows to fill one buffer 256 MB larger than the memory it has, that a busy
-command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and Linux hangs
-up on its command, that a server in Linux is reached at its port on the host's loopback, both ways
-and with each end ending its sending in turn, and by a program in another sandbox with
-`network:local`, and that `VmManager.guests` lists the agent but not Linux's kernel threads. At
-`/dev/docker`, `linux` checks that the engine answers, loads an image made in `system` of its
-BusyBox and musl, and runs a container from it that serves a shared folder at the port it publishes
-on the host's loopback, and one that looks a name up and writes to a shared folder, that a container
-binding a declined folder is refused with a message naming it, and that `exec` carries input and
-output on its upgraded connection, with each end's end of sending. Where the run attaches a network,
-Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
-and 4 MB from the run's HTTP server, posts 2.5 MB that come back the same, asks the run's DNS
-server over UDP, looks up `localhost` through the host, and is refused a name and an address on the
-internet. Every command but those checking [environments](#environments) runs in `system`. The suite
-removes Linux's disk before it starts the guest, so no environment is installed: `linux` checks that
-Debian 13 is not installed without a terminal or `--install`, nor without the internet. Where the
-run attaches a network, the suite serves a registry at the computer's own address over HTTP, with an
-image of two layers made in `system`: its userland and a layer that removes a file and adds one.
-`linux` checks that `--install` installs it and that a command in it runs as the user, with the
-variable its configuration names, without the files the image does not have, and with the shared
-folders, and that an image whose layer does not match its digest is not installed. Late in the run,
-`linuxPauses` waits for the idle guest to pause, and checks that it unplugged some of what it grew
-by and that a command resumes it with the time of day. Before its Docker checks, with `saveAfter`
-set to 15 seconds, `linux` waits for the guest to be saved, checks that a command resumes it with
-what it wrote to `/tmp`, that a program it left running reads the files it held open in a shared
-folder, one mapped, and that the saved guest is removed, waits for it to be saved again, and
+files as the host then sees and a 3 MB file it copies is the same, that one shared to read refuses a
+change, that inotify in Linux reports a file the host adds, rewrites to the same length and removes,
+and a directory it adds and removes, that Linux then reads the file rewritten, sees a name it found
+missing once the host adds it, and is told of its own change once, that reading a 3 MB file the host
+made leaves Linux's cache as it was, that Linux's copy of it is the same, that the host reads what
+Linux writes into it at once, and Linux what the host adds to it, that a command starts in a shared
+folder run in through `/Home`, in its home in a git work tree declined from below its root, and in a
+folder approved while the guest runs, that the home directory is at `/Volumes/Linux`, where the host
+reads a file, a link and a 300 KB file Linux made, Linux reads as the user's a file and a 200 KB one
+the host writes, and sees the host's rename and removals, and a directory the host watches tells it
+of a file Linux adds, that memory a command filled comes back once it ends, that Linux grows to fill
+one buffer 256 MB larger than the memory it has, that a busy command on a busy host has stolen time,
+that `linux` with no input ends on SIGTERM and Linux hangs up on its command, that a server in Linux
+is reached at its port on the host's loopback, both ways and with each end ending its sending in
+turn, and by a program in another sandbox with `network:local`, and that `VmManager.guests` lists
+the agent but not Linux's kernel threads. At `/dev/docker`, `linux` checks that the engine answers,
+loads an image made in `system` of its BusyBox and musl, and runs a container from it that serves a
+shared folder at the port it publishes on the host's loopback, and one that looks a name up and
+writes to a shared folder, that a container binding a declined folder is refused with a message
+naming it, and that `exec` carries input and output on its upgraded connection, with each end's end
+of sending. Where the run attaches a network, Linux may reach the local network and not the
+internet, and `linux` checks that it fetches a page and 4 MB from the run's HTTP server, posts 2.5
+MB that come back the same, asks the run's DNS server over UDP, looks up `localhost` through the
+host, and is refused a name and an address on the internet. Every command but those checking
+[environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
+guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
+terminal or `--install`, nor without the internet. Where the run attaches a network, the suite
+serves a registry at the computer's own address over HTTP, with an image of two layers made in
+`system`: its userland and a layer that removes a file and adds one. `linux` checks that `--install`
+installs it and that a command in it runs as the user, with the variable its configuration names,
+without the files the image does not have, and with the shared folders, and that an image whose
+layer does not match its digest is not installed. Late in the run, `linuxPauses` waits for the idle
+guest to pause, and checks that it unplugged some of what it grew by and that a command resumes it
+with the time of day. Before its Docker checks, with `saveAfter` set to 15 seconds, `linux` waits
+for the guest to be saved, checks that a command resumes it with what it wrote to `/tmp`, that its
+stolen time has not gone backward, that a program it left running reads the files it held open in a
+shared folder, one mapped, and that the saved guest is removed, waits for it to be saved again, and
 removes it to check that a command then resumes Linux as it first started, in which the Docker
 checks run. It ends leaving the guest running. On x86_64, a run with `--power restart` boots again
 after the restart, and `linuxRestarted` checks that a command then resumes the guest the computer
-saved as it stopped with what it wrote to `/tmp`. These skip themselves when the Linux component
-is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than
-one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test
-machine's 2 GB give Linux no room to grow, so the growth check skips itself unless the run has
-`--memory 4G` or more. Install the component in the test media first:
+saved as it stopped with what it wrote to `/tmp`. These skip themselves when the Linux component is
+not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than one
+processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2
+GB give Linux no room to grow, so the growth check skips itself unless the run has `--memory 4G` or
+more. Install the component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)

@@ -50,6 +50,20 @@ enum ModelRegister : uint32_t {
 constexpr uint64_t kApicBaseValue = 0xfee00000 | (1u << 11) | (1u << 10);
 constexpr uint64_t kApicBootProcessor = 1u << 8;
 
+// The one of KVM's hypercalls the kernel answers (VcpuParavirtualState's kVcpuCalls), and what it
+// answers where it cannot and to others, as KVM does.
+constexpr uint64_t kSendInterrupts = 10;
+constexpr int64_t kCallNotPermitted = -1;
+constexpr int64_t kCallInvalid = -22;
+constexpr int64_t kCallUnknown = -1000;
+
+// The byte of KVM's steal time record that says the processor has lost the host's, and its bits:
+// the kernel's, and the one another of the guest's processors sets to have this one's translations
+// dropped.
+constexpr uint64_t kPreemptedByte = 16;
+constexpr uint8_t kPreempted = 1u << 0;
+constexpr uint8_t kFlushTranslations = 1u << 1;
+
 // A guest processor on x86_64: its registers, its interrupt controller, and the loop that runs it,
 // with `Cpu` the extension's class (Svm or Vmx). See kernel/guests.md.
 template <typename Cpu> class Processor : public Vcpu {
@@ -67,6 +81,8 @@ public:
     notify();
   }
 
+  void switchedAway() override;
+
 private:
   // How an access to a model-specific register went.
   enum class Access {
@@ -80,8 +96,22 @@ private:
   // Makes the changes the monitor asked for, or returns false for ones it cannot have.
   bool applyChanges(const VcpuExit &exit);
 
+  // Runs the guest until the monitor is to look at it, with `exit` saying why.
+  void runUntilExit(VcpuExit &exit);
+
   // Waits, halted, for an interrupt the guest would take. False if it must return first.
   bool waitForInterrupt();
+
+  // With interrupts off, just before the guest runs: takes back what switchedAway said, and drops
+  // the guest's translations if another of its processors asked for that meanwhile. False if the
+  // record's page is not there to say so in.
+  bool takeBackPreempted();
+
+  // With interrupts off, around a run. offerEnd lets the guest end the interrupt in service by
+  // clearing the byte it returns, or returns null where it may not, and takeEnd takes the offer
+  // back, or ends the interrupt if the guest did.
+  volatile uint8_t *offerEnd();
+  void takeEnd(volatile uint8_t *offer);
 
   // With interrupts off, just before the guest runs: delivers the interrupt it would take, asks for
   // an exit when it would take one it cannot yet, and has the timer interrupt this processor.
@@ -92,6 +122,7 @@ private:
   bool handleExit(const GuestExit &stop, VcpuExit &exit);
   bool handlePageFault(const GuestExit &stop, VcpuExit &exit);
   bool handleModelRegister(const GuestExit &stop, VcpuExit &exit);
+  void handleCall();
   void handleXsetbv();
 
   Access readModelRegister(uint32_t index, uint64_t &value);
@@ -99,6 +130,14 @@ private:
 
   // Sends the interrupt a command describes to the processors it names.
   void send(uint64_t command);
+
+  // Sends an interrupt to each processor in a 128-bit map, whose first bit is `first`'s, and says
+  // how many it reached, or kCallInvalid.
+  int64_t sendToMap(const uint64_t (&map)[2], uint64_t first, uint64_t command);
+
+  // The guest waits for another of its processors, which may be waiting for the host's that this
+  // one has: lets whatever waits for that run first. Between two instructions.
+  void giveWay();
 
   // What the guest's time stamp counter reads at `now`.
   uint64_t guestTime(uint64_t now) const { return now + timeStampOffset_; }
@@ -112,6 +151,18 @@ private:
 
   // Whether the guest executed hlt and has had no interrupt since.
   bool halted_ = false;
+
+  // The rest of VcpuParavirtualState.
+  uint64_t endOfInterrupt_ = 0;
+  uint32_t flags_ = 0;
+
+  // Whether the stolen time record may say that this processor lost the host's.
+  bool preempted_ = false;
+
+  // Whether a switch away from the thread now is one to say so for: the guest has something to run,
+  // and is between two instructions. In the middle of one, an address it has translated already may
+  // still be used, which a drop of its translations as it next runs comes too late for.
+  bool betweenInstructions_ = false;
 };
 
 template <typename Cpu> SystemCallError Processor<Cpu>::runGuest(VcpuExit &exit) {
@@ -121,11 +172,32 @@ template <typename Cpu> SystemCallError Processor<Cpu>::runGuest(VcpuExit &exit)
   }
 
   exit = {};
+  {
+    // Leaves as well if what resolves a fault throws.
+    struct Running {
+      Processor &processor;
+      explicit Running(Processor &processor) : processor(processor) {
+        currentThread()->setVcpu(&processor);
+      }
+      ~Running() {
+        processor.betweenInstructions_ = false;
+        currentThread()->setVcpu(nullptr);
+      }
+    } running(*this);
+    runUntilExit(exit);
+  }
+
+  exit.registers = cpu_.registers();
+  return SystemCallError::kSuccess;
+}
+
+template <typename Cpu> void Processor<Cpu>::runUntilExit(VcpuExit &exit) {
   for (;;) {
+    betweenInstructions_ = true;
     if (halted_ && !waitForInterrupt()) {
       clearKick();
       exit.reason = VcpuExitReason::kKicked;
-      break;
+      return;
     }
 
     updateStolenTime();
@@ -134,24 +206,87 @@ template <typename Cpu> SystemCallError Processor<Cpu>::runGuest(VcpuExit &exit)
       asm volatile("sti" ::: "memory");
       clearKick();
       exit.reason = VcpuExitReason::kKicked;
-      break;
+      return;
+    }
+    if (!takeBackPreempted()) {
+      leaveGuest();
+      asm volatile("sti" ::: "memory");
+      // Brings the page back, or finds it gone for good.
+      if (!currentProcess()->addressSpace().touch(reinterpret_cast<void *>(stolenTime()), 64,
+                                                  true)) {
+        setStolenTime(0);
+        preempted_ = false;
+        cpu_.forgetTranslations();
+      }
+      continue;
     }
 
     prepareInterrupts(cycles());
     prepareTimer();
+    auto *offer = offerEnd();
     auto stop = cpu_.run(monotonicCycleOffset() + timeStampOffset_);
+    takeEnd(offer);
+    betweenInstructions_ = stop.kind == GuestExit::Kind::kNone;
     leaveGuest();
     asm volatile("sti" ::: "memory");
 
     // On AMD's processors the guest changes its task priority without an exit.
     apic_.setTaskClass(cpu_.taskClass());
     if (handleExit(stop, exit)) {
-      break;
+      return;
     }
   }
+}
 
-  exit.registers = cpu_.registers();
-  return SystemCallError::kSuccess;
+template <typename Cpu> void Processor<Cpu>::switchedAway() {
+  if (!betweenInstructions_ || preempted_ || !stolenTime()) {
+    return;
+  }
+  if (auto *byte = monitorByte(stolenTime() + kPreemptedByte)) {
+    __atomic_fetch_or(byte, kPreempted, __ATOMIC_SEQ_CST);
+    preempted_ = true;
+  }
+}
+
+template <typename Cpu> bool Processor<Cpu>::takeBackPreempted() {
+  if (!preempted_) {
+    return true;
+  }
+  auto *byte = monitorByte(stolenTime() + kPreemptedByte);
+  if (!byte) {
+    return false;
+  }
+
+  // A processor that asks does so in one exchange with the kernel's bit still set, after it changed
+  // the guest's tables: either this sees the request, or that processor sees the bit clear and
+  // interrupts this one.
+  preempted_ = false;
+  if (__atomic_exchange_n(byte, 0, __ATOMIC_SEQ_CST) & kFlushTranslations) {
+    cpu_.forgetTranslations();
+  }
+  return true;
+}
+
+template <typename Cpu> volatile uint8_t *Processor<Cpu>::offerEnd() {
+  if (!endOfInterrupt_ || !apic_.endCanWait()) {
+    return nullptr;
+  }
+  volatile auto *byte = monitorByte(endOfInterrupt_);
+  if (byte) {
+    *byte = 1;
+  }
+  return byte;
+}
+
+template <typename Cpu> void Processor<Cpu>::takeEnd(volatile uint8_t *offer) {
+  if (!offer) {
+    return;
+  }
+  if (*offer & 1) {
+    *offer = 0;
+  } else {
+    apic_.end();
+  }
 }
 
 template <typename Cpu> bool Processor<Cpu>::applyChanges(const VcpuExit &exit) {
@@ -192,7 +327,9 @@ template <typename Cpu> bool Processor<Cpu>::waitForInterrupt() {
     if (auto expiry = apic_.expiry(); expiry != GuestApic::kNever) {
       timeout = static_cast<int64_t>((expiry - now) / TscCyclesInOneMicrosecond) + 1;
     }
+    betweenInstructions_ = false;
     halt(timeout, [this] { return apic_.deliverable() >= 0; });
+    betweenInstructions_ = true;
   }
 }
 
@@ -257,6 +394,15 @@ template <typename Cpu> bool Processor<Cpu>::handleExit(const GuestExit &stop, V
       return true;
     }
     halted_ = true;
+    return false;
+
+  case GuestExit::Kind::kCall:
+    handleCall();
+    return false;
+
+  case GuestExit::Kind::kSpin:
+    cpu_.skipInstruction();
+    giveWay();
     return false;
 
   case GuestExit::Kind::kXsetbv:
@@ -449,6 +595,61 @@ template <typename Cpu> void Processor<Cpu>::send(uint64_t command) {
   }
 }
 
+template <typename Cpu>
+int64_t Processor<Cpu>::sendToMap(const uint64_t (&map)[2], uint64_t first, uint64_t command) {
+  // The vector, its delivery mode, and the level and trigger mode, which do nothing here.
+  constexpr uint64_t kBits = 0xc7ff;
+  if (command & ~kBits) {
+    return kCallInvalid;
+  }
+
+  // An interrupt that is not an ordinary one, such as a non-maskable one, reaches none of them.
+  auto vector = static_cast<uint8_t>(command);
+  auto limit = guest().vcpuLimit();
+  if (((command >> 8) & 7) || (vector < GuestApic::kFirstVector) || (first >= limit)) {
+    return 0;
+  }
+
+  int64_t reached = 0;
+  for (unsigned word = 0; word < 2; ++word) {
+    for (auto bits = map[word]; bits; bits &= bits - 1) {
+      auto id = first + word * 64 + static_cast<unsigned>(__builtin_ctzll(bits));
+      if (id >= limit) {
+        break;
+      }
+      if (auto target = guest().vcpu(static_cast<uint32_t>(id))) {
+        target->interrupt(vector, 0);
+        ++reached;
+      }
+    }
+  }
+  return reached;
+}
+
+template <typename Cpu> void Processor<Cpu>::giveWay() {
+  betweenInstructions_ = true;
+  Thread::yield();
+}
+
+template <typename Cpu> void Processor<Cpu>::handleCall() {
+  if (!(flags_ & kVcpuCalls)) {
+    cpu_.raiseException(GuestEvent::kInvalidOpcode);
+    return;
+  }
+
+  // KVM's convention: the call in rax, its arguments in rbx, rcx, rdx and rsi, and the answer in
+  // rax.
+  auto &registers = cpu_.registers();
+  int64_t answer = kCallUnknown;
+  if (!cpu_.privileged()) {
+    answer = kCallNotPermitted;
+  } else if (registers.rax == kSendInterrupts) {
+    answer = sendToMap({registers.rbx, registers.rcx}, registers.rdx, registers.rsi);
+  }
+  registers.rax = static_cast<uint64_t>(answer);
+  cpu_.skipInstruction();
+}
+
 template <typename Cpu> void Processor<Cpu>::handleXsetbv() {
   // As the instruction does, which is intercepted before it checks: ring zero, and the one register
   // there is.
@@ -485,8 +686,9 @@ template <typename Cpu> SystemCallError Processor<Cpu>::readState(VcpuStateKind 
     readVectorState(cpu_.vectors(), *static_cast<VcpuVectorState *>(state));
     return SystemCallError::kSuccess;
 
-  case VcpuStateKind::kStolenTime:
-    return readStolenTime(state);
+  case VcpuStateKind::kParavirtual:
+    *static_cast<VcpuParavirtualState *>(state) = {stolenTime(), endOfInterrupt_, flags_, 0};
+    return SystemCallError::kSuccess;
 
   case VcpuStateKind::kInterrupts: {
     auto &interrupts = *static_cast<VcpuInterruptState *>(state);
@@ -524,8 +726,25 @@ SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state
                ? SystemCallError::kSuccess
                : SystemCallError::kInvalid;
 
-  case VcpuStateKind::kStolenTime:
-    return writeStolenTime(state);
+  case VcpuStateKind::kParavirtual: {
+    const auto &paravirtual = *static_cast<const VcpuParavirtualState *>(state);
+    if (!validStolenTime(paravirtual.stolenTime) || (paravirtual.endOfInterrupt & 3) ||
+        !isUserRange(reinterpret_cast<void *>(paravirtual.endOfInterrupt), 4) ||
+        (paravirtual.flags & ~kVcpuCalls) || paravirtual.reserved) {
+      return SystemCallError::kInvalid;
+    }
+
+    // The record left may hold a request that this processor drop its translations, and the one
+    // taken up, if a saved guest's, that it lost its processor.
+    if (paravirtual.stolenTime != stolenTime()) {
+      setStolenTime(paravirtual.stolenTime);
+      preempted_ = paravirtual.stolenTime != 0;
+      cpu_.forgetTranslations();
+    }
+    endOfInterrupt_ = paravirtual.endOfInterrupt;
+    flags_ = paravirtual.flags;
+    return SystemCallError::kSuccess;
+  }
 
   case VcpuStateKind::kInterrupts: {
     const auto &interrupts = *static_cast<const VcpuInterruptState *>(state);
@@ -587,7 +806,10 @@ void resumeGuests() {
   }
 }
 
-void unloadGuest() {
+void unloadGuest(Thread *outgoing) {
+  if (auto *vcpu = outgoing ? outgoing->vcpu() : nullptr) {
+    vcpu->switchedAway();
+  }
   if (guestExtension() == GuestExtension::kVmx) {
     Vmx::unloadProcessor();
   }

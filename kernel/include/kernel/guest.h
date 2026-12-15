@@ -94,6 +94,10 @@ public:
   // Makes runGuest return, or its next call if it is not running. From any thread.
   void kick();
 
+  // The scheduler is switching this processor's thread out of runGuest, and has its address space
+  // loaded still. With interrupts off. Called on x86_64 alone (unloadGuest).
+  virtual void switchedAway() {}
+
   // The processor's state, which one thread at a time reads, writes or runs.
   class Claim : private boost::noncopyable {
   public:
@@ -149,10 +153,11 @@ protected:
   // Whether the runner must return to the monitor: it was kicked, or its thread is to stop or end.
   bool wanted() const;
 
-  // The stolen time state (VcpuStolenTimeState), which readState and writeState pass on here, and
-  // what the runner calls before each entry to write the time where the guest reads it.
-  SystemCallError readStolenTime(void *state) const;
-  SystemCallError writeStolenTime(const void *state);
+  // The stolen time record's address in the monitor (VcpuParavirtualState::stolenTime), zero for
+  // none, and what the runner calls before each entry to write the time where the guest reads it.
+  static bool validStolenTime(uint64_t address);
+  void setStolenTime(uint64_t address);
+  uint64_t stolenTime() const { return stolenAddress_; }
   void updateStolenTime();
 
   // Answers a kick. Once, so that a later run is not ended by it too.
@@ -181,10 +186,10 @@ private:
   // Where the guest runs, while it does.
   std::atomic<int> processor_{0};
 
-  // The stolen time record's address in the monitor, zero for none. The runner's delay
-  // (Thread::delayMicroseconds) is counted from `stolenBase_`, taken at its first entry after the
-  // address is set, and `stolenWritten_` is what was last written; x86_64's record also has a
-  // version. All under the claim.
+  // The time in the stolen time record is `stolenBase_` more than the runner's delay
+  // (Thread::delayMicroseconds), in nanoseconds. That is settled at its first entry after the
+  // address is set, from what the record holds, and `stolenWritten_` is the delay last written;
+  // x86_64's record also has a version. All under the claim.
   uint64_t stolenAddress_ = 0;
   bool stolenBased_ = false;
   uint64_t stolenBase_ = 0;

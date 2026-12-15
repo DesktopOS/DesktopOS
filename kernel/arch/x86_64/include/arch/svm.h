@@ -37,7 +37,12 @@ struct Vmcb {
 
   // Bit n is exit code 0x60 + n, then 0x80 + n.
   uint32_t interceptInstructions[2];
-  uint8_t reserved0[0x40 - 0x14];
+  uint8_t reserved0[0x3c - 0x14];
+
+  // An intercepted pause exits only once `pauseCount` have come, each within `pauseThreshold`
+  // cycles of the one before.
+  uint16_t pauseThreshold;
+  uint16_t pauseCount;
 
   physaddr_t portPermissions;
   physaddr_t registerPermissions;
@@ -107,6 +112,7 @@ struct Vmcb {
 };
 
 static_assert(offsetof(Vmcb, interceptInstructions) == 0x0c);
+static_assert(offsetof(Vmcb, pauseThreshold) == 0x3c);
 static_assert(offsetof(Vmcb, portPermissions) == 0x40);
 static_assert(offsetof(Vmcb, asid) == 0x58);
 static_assert(offsetof(Vmcb, exitCode) == 0x70);
@@ -157,6 +163,7 @@ public:
     kRdpmc = 0x6f,
     kCpuid = 0x72,
     kInvd = 0x76,
+    kPause = 0x77,
     kHlt = 0x78,
     kInvlpga = 0x7a,
     kPort = 0x7b,
@@ -206,6 +213,9 @@ public:
   // is taken once the caller turns them back on. `timeStampOffset` is what the guest's time stamp
   // counter reads above this processor's.
   GuestExit run(uint64_t timeStampOffset);
+
+  // Has the next entry find none of the guest's translations cached.
+  void forgetTranslations() { asidGeneration_ = 0; }
 
   VcpuGeneralState &registers() { return switch_.registers; }
   FpuState &vectors() { return *switch_.vectors; }

@@ -156,9 +156,10 @@ private:
   struct SavedProcessor {
     uint32_t number = 0;
     uint32_t unused = 0;
-    // x86_64: what Linux last wrote to KVM's steal time register. aarch64: whether its stolen
-    // time record is in use.
+    // x86_64: what Linux last wrote to KVM's steal time and end of interrupt registers. aarch64:
+    // whether its stolen time record is in use, and nothing.
     uint64_t stolenTime = 0;
+    uint64_t endOfInterrupt = 0;
     VcpuGeneralState general = {};
     VcpuSystemState system = {};
     VcpuVectorState vector = {};
@@ -177,8 +178,8 @@ private:
   // x86_64 what the processors say they are.
   void saveController(Saved &saved);
   bool loadController(Loaded &loaded);
-  // What SavedProcessor::stolenTime holds for a processor.
-  uint64_t stolenTime(uint32_t number);
+  // Fills in SavedProcessor's stolenTime and endOfInterrupt.
+  void saveShared(uint32_t number, SavedProcessor &state);
   // The thread of a processor of a saved guest, which makes it as it was and runs it.
   void restart(SavedProcessor state);
   // Runs a processor until it stops for good.
@@ -233,7 +234,10 @@ private:
   void run(uint32_t number, uint8_t vector);
   void identify(Processor &processor);
   void modelRegister(Processor &processor);
-  void stealTime(Processor &processor);
+  // An access to one of KVM's registers for what the kernel shares with the processor, whose value
+  // is kept in `kept`; and giving the kernel both. False where one names what is not memory.
+  void sharedRegister(Processor &processor, uint64_t &kept);
+  bool share(const Processor &processor);
   void port(Processor &processor);
   void command(Processor &processor);
   size_t fetch(Processor &processor, uint8_t *code);

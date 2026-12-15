@@ -329,11 +329,13 @@ void setKernelStack(void *top);
 // No-op on aarch64, which has no I/O space.
 void setIoPortPermissions(Process *process);
 
-// Lets go of the guest state the processor holds for the thread switched away from, so another
-// processor can take it. Called on every switch.
+// Lets go of the guest state the processor holds for the thread switched away from, which is null
+// for a processor's first, so another processor can take it, and has the guest told that its
+// processor stopped (Vcpu::switchedAway). Called on every switch, with that thread's address space
+// still loaded.
 //
-// No-op on aarch64, and on processors without VMX.
-void unloadGuest();
+// No-op on aarch64.
+void unloadGuest(Thread *outgoing);
 
 // Ends the running thread. Used by fault handlers to unwind a thread that cannot continue, and by
 // the trap return when a thread has been asked to terminate.

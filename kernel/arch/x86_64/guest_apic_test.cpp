@@ -83,6 +83,28 @@ void priorities() {
   check("there is no register 0x2f", !apic.read(0x2f, 0, value));
 }
 
+// When the guest may end an interrupt in memory, where the controller hears of it later.
+void laterEnds() {
+  GuestApic apic(0, kCycles);
+  turnOn(apic);
+  check("there is nothing to end", !apic.endCanWait());
+  apic.raise(0x50);
+  check("one raised is not in service", !apic.endCanWait());
+  apic.accept(0x50);
+  check("the end of the only one can wait", apic.endCanWait());
+  apic.raise(0x40);
+  check("not with another raised", !apic.endCanWait());
+  apic.raise(0x61);
+  apic.accept(0x61);
+  apic.end();
+  check("an end is of the highest", read(apic, 0x12) == 1u << 16);
+  apic.end();
+  apic.accept(0x40);
+  apic.raise(0x71);
+  apic.accept(0x71);
+  check("nor with two in service", !apic.endCanWait());
+}
+
 void commands() {
   GuestApic apic(0x12, kCycles);
   turnOn(apic);
@@ -276,6 +298,7 @@ void anything(uint64_t seed) {
 int main() {
   using namespace desktop::kernel;
   priorities();
+  laterEnds();
   commands();
   oneShot();
   periodic();
