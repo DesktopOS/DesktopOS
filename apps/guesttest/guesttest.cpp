@@ -294,7 +294,7 @@ guestIdentity:
 guestFault:
     ud2
 
-# Halts until it has taken two interrupts by vector 0x40, its timer's one of 20 ms among them, then
+# Halts until it has taken two interrupts by vector 0x40, its timer's one of 200 ms among them, then
 # reads the device.
 .global guestSleep
 guestSleep:
@@ -309,7 +309,7 @@ guestSleep:
     mov eax, 0x40
     wrmsr
     mov ecx, 0x838
-    mov eax, 20000000
+    mov eax, 200000000
     wrmsr
 .Lsleep:
     cli
@@ -934,7 +934,7 @@ void testMove() {
     return;
   }
   check("the raised interrupt is not in the state", interrupts.request[2] & 1);
-  check("the timer is not in the state", (interrupts.initialCount == 20000000) &&
+  check("the timer is not in the state", (interrupts.initialCount == 200000000) &&
                                              (interrupts.timerExpiry != ~uint64_t{0}) &&
                                              (interrupts.timerExpiry > system.timeStampCounter));
   check("the timer's entry is not in the state", interrupts.lvt[0] == 0x40);
