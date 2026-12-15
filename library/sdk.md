@@ -32,6 +32,8 @@ of the program loop), so the two describe one build. It is the same for both mod
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
 | `share/mkicons.py` | The icon compiler, for a bundle's own icon set; see [Bundle icons](#bundle-icons) |
+| `share/license_notices.py` | What collects the license notices of sources that carry theirs in each file, for a bundle's `Licenses`; see [licenses.md](../licenses.md) |
+| `share/mesa/xe_virtio_desktop.c` | Mesa's side of the [xe native context](../drivers/gpu.md#the-intel-native-context), for the Mesa that [Linux's programs](../services/vms.md#the-gpu) load, which includes it with the SDK's `<gpu/xe_native.h>` |
 | `share/skia/fonts.cpp`, `share/skia/include/skia/fonts.h` | The system's font manager, for a program that builds its own Skia, as Chromium does, to compile against that Skia with `share/skia/include` ahead of the SDK's headers; see [the Skia port](../ports/skia/README.md#text) |
 
 The SDK is a sysroot for clang's DesktopOS target ([toolchain](../toolchain/README.md#the-target)):

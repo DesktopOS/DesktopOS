@@ -86,7 +86,7 @@ private:
 struct StateHeader {
   static constexpr char kMagic[8] = {'D', 'E', 'S', 'K', 'G', 'U', 'E', 'S'};
   // Changed whenever what a worker writes changes.
-  static constexpr uint32_t kVersion = 4;
+  static constexpr uint32_t kVersion = 5;
   // The architecture's ELF machine number.
 #if defined(__x86_64__)
   static constexpr uint32_t kArchitecture = 62;
@@ -108,6 +108,9 @@ struct StateHeader {
 
   // The computer it was saved on, as Machine::hostFeatures says it.
   uint64_t features;
+
+  // The GPU Linux was given (HostGpu::identity), zero for none.
+  uint64_t gpu;
 
   // Linux's disk as it was saved: its file's inode, length and time of its last change, all zero
   // for none.

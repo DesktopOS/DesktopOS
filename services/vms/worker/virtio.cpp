@@ -57,6 +57,10 @@ constexpr uint32_t kInterruptConfiguration = 2;
 // A descriptor's flags.
 constexpr uint16_t kNext = 1;
 constexpr uint16_t kWrite = 2;
+constexpr uint16_t kTable = 4;
+
+// The most descriptors in a table of a chain's own: Linux allocates one whole, and no larger.
+constexpr uint32_t kMostNested = 1u << 18;
 
 // The driver's ring's flag asking for no interrupts.
 constexpr uint16_t kNoInterrupt = 1;
@@ -152,7 +156,7 @@ bool Queue::take(const Memory &memory, Chain &chain) {
     return false;
   }
   auto *ring = reinterpret_cast<uint16_t *>(memory.at(driver, 4 + 2 * size));
-  auto *table = reinterpret_cast<Descriptor *>(memory.at(descriptors, 16 * size));
+  auto *table = memory.at(descriptors, sizeof(Descriptor) * size);
   if (!ring || !table || (driver & 1) || (descriptors & 15)) {
     return fail("its rings are not in memory");
   }
@@ -169,30 +173,41 @@ bool Queue::take(const Memory &memory, Chain &chain) {
   chain.head = head;
   chain.readable.clear();
   chain.writable.clear();
-  auto index = head;
-  for (unsigned count = 0;; ++count) {
-    if ((index >= size) || (count >= size)) {
-      return fail("a chain leaves the table or loops");
+  const auto *why = follow(memory, table, size, head, chain, false);
+  return why ? fail(why) : true;
+}
+
+const char *Queue::follow(const Memory &memory, const uint8_t *table, uint32_t count,
+                          uint32_t index, Chain &chain, bool nested) {
+  for (uint32_t followed = 0;; ++followed) {
+    if ((index >= count) || (followed >= count)) {
+      return "a chain leaves the table or loops";
     }
     Descriptor descriptor;
-    memcpy(&descriptor, &table[index], sizeof(descriptor));
+    memcpy(&descriptor, table + index * sizeof(descriptor), sizeof(descriptor));
     auto *data = memory.at(descriptor.address, descriptor.length);
     if (!data) {
-      return fail("a buffer is not in memory");
+      return "a buffer is not in memory";
+    }
+    if (descriptor.flags & kTable) {
+      auto entries = descriptor.length / static_cast<uint32_t>(sizeof(descriptor));
+      if (nested || (descriptor.flags & kNext) || (entries > kMostNested)) {
+        return "a table is in another, or is too long";
+      }
+      return follow(memory, data, entries, 0, chain, true);
     }
     if (descriptor.flags & kWrite) {
       chain.writable.push_back({data, descriptor.length});
     } else if (!chain.writable.empty()) {
-      return fail("a buffer to read follows one to write");
+      return "a buffer to read follows one to write";
     } else {
       chain.readable.push_back({data, descriptor.length});
     }
     if (!(descriptor.flags & kNext)) {
-      break;
+      return nullptr;
     }
     index = descriptor.next;
   }
-  return true;
 }
 
 void Queue::give(const Memory &memory, uint16_t head, uint32_t written) {

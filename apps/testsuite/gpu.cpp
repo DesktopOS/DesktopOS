@@ -78,6 +78,8 @@ int testGpuDevices(bool accelerated) {
     base::logError("GPU devices: the device registry could not describe gpu and display devices.");
     return 1;
   }
+  // TestGpu's is for virtual machines alone.
+  std::erase_if(gpus, [](const Described &gpu) { return gpu.driver == "driver.testgpu"; });
   int failures = 0;
   for (const auto &gpu : gpus) {
     auto paired = false;

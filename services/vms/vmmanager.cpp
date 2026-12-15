@@ -988,9 +988,10 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   } catch (const std::exception &) {
     co_return SystemCallError::kNoMemory;
   }
-  // The log, the channels, what Linux keeps, the folders shared with it, the network it may reach
-  // and listeners for its servers: no other files and no other services. Without the user volume
-  // there is nothing to keep, and the guest starts without its disk.
+  // The log, the channels, what Linux keeps, the folders shared with it, the network it may reach,
+  // listeners for its servers, and the GPU, whose driver is told the worker's contexts are a
+  // virtual machine's (drivers/gpu.md): no other files and no other services. Without the user
+  // volume there is nothing to keep, and the guest starts without its disk.
   auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
                ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   if (!state) {
@@ -1010,7 +1011,8 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
   auto restriction = launch.initRestriction();
-  std::vector<const char *> given = {"logger", "vfs", "network:guests"};
+  std::vector<const char *> given = {"logger", "vfs", "network:guests", "devices:gpu",
+                                     "devices:gpu-guest"};
   if (worker.local) {
     given.push_back("network:local");
   }

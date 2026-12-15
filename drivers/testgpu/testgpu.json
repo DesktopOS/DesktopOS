@@ -1,0 +1,7 @@
+{
+  "program": "TestGpu",
+  "services": ["driver.testgpu"],
+  "devices": ["software:testgpu"],
+  "class": "gpu",
+  "dma": 0
+}

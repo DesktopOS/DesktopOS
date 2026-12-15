@@ -1785,6 +1785,76 @@ bool linuxSaved() {
   return false;
 }
 
+// Whether the machine has drivers/testgpu's GPU, which Linux's programs then reach.
+bool linuxHasGpu() {
+  return base::commandLineOption("software").value_or("").find("testgpu") != std::string::npos;
+}
+
+// What linux/gputest.c prints for a program that uses the GPU.
+int testLinuxGpu() {
+  if (!linuxHasGpu()) {
+    base::logInfo("Linux: the GPU skipped. This machine has no test GPU.");
+    return 0;
+  }
+  std::error_code error;
+  std::filesystem::copy_file("/User/Fixtures/gputest", kShared + "/gputest",
+                             std::filesystem::copy_options::overwrite_existing, error);
+  if (error) {
+    base::logError("Linux: its GPU test could not be copied: %s.", error.message().c_str());
+    return 1;
+  }
+  auto started = std::chrono::steady_clock::now();
+  auto failures = expectLinux(
+      {"sh", "-c", "cp " + kShared + "/gputest /tmp && chmod 755 /tmp/gputest && /tmp/gputest"}, 0,
+      "ok\n", 120);
+  base::logInfo("Linux: its programs used the GPU for %lld ms.",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - started)
+                                           .count()));
+  return failures;
+}
+
+// Leaves a program running that holds a context on the GPU.
+int holdLinuxGpu() {
+  return expectLinux(
+      {"sh", "-c",
+       "cp " + kShared +
+           "/gputest /tmp && chmod 755 /tmp/gputest && rm -f /tmp/gpugo /tmp/gpuheld && mkfifo "
+           "/tmp/gpugo && "
+           "(setsid /tmp/gputest hold 0<>/tmp/gpugo >/tmp/gpuheld 2>&1 &) && while [ ! -s "
+           "/tmp/gpuheld ]; do sleep 0.1; done; cat /tmp/gpuheld"},
+      0, "held\n", 30);
+}
+
+// Has that program use its context again, which is then as `expected` says.
+int expectLinuxGpu(const char *expected) {
+  auto printed = std::string("held\n") + expected + "\n";
+  return expectLinux({"sh", "-c",
+                      "echo >/tmp/gpugo; while [ $(wc -l </tmp/gpuheld) -lt 2 ]; do sleep 0.1; "
+                      "done; cat /tmp/gpuheld"},
+                     0, printed.c_str(), 60);
+}
+
+// A guest whose programs hold contexts on the GPU pauses and is not saved, and they go on drawing
+// once it resumes. With system.linux as testLinuxSaves has it.
+int testLinuxHoldsGpu() {
+  auto failures = holdLinuxGpu();
+  for (int waited = 0; !guestPaused().value_or(false); ++waited) {
+    if (waited == 120) {
+      base::logError("Linux: the guest did not pause while a program held the GPU.");
+      return failures + 1;
+    }
+    sleep(1);
+  }
+  // Longer than saveAfter.
+  sleep(20);
+  if ((guestPages() < 0) || (access(kGuestState, F_OK) == 0)) {
+    base::logError("Linux: the guest was saved while a program held the GPU.");
+    ++failures;
+  }
+  return failures + expectLinuxGpu("works");
+}
+
 // Linux is saved once it has gone unused for as long as system.linux says, holding no memory then,
 // and the next command resumes it with what it had in memory, a program in it still holding the
 // files it opened in a shared folder and the one it maps, and its stolen time, `stolen` by now,
@@ -1837,6 +1907,9 @@ int testLinuxSaves(unsigned long long stolen) {
     if (access(kGuestState, F_OK) == 0) {
       base::logError("Linux: the guest kept its saved state after it resumed.");
       ++failures;
+    }
+    if (linuxHasGpu()) {
+      failures += testLinuxHoldsGpu();
     }
     if (!linuxSaved()) {
       base::logError("Linux: the guest was not saved a second time.");
@@ -1916,6 +1989,7 @@ int testLinux() {
   failures += testLinuxNetwork();
   failures += testLinuxServers();
   failures += testLinuxEnvironments();
+  failures += testLinuxGpu();
   failures += testLinuxMemory();
   failures += testLinuxGrowth();
   unsigned long long stolen = 0;
@@ -1938,6 +2012,9 @@ int testLinux() {
 
   // Left running for the computer's stop to save.
   failures += expectLinux({"sh", "-c", "echo kept across a restart > /tmp/restarted"}, 0, "", 30);
+  if (linuxHasGpu()) {
+    failures += holdLinuxGpu();
+  }
   if (!writeFile(kRestarted, "")) {
     base::logError("Linux: %s could not be written (%s).", kRestarted, strerror(errno));
     ++failures;
@@ -1965,6 +2042,9 @@ int testLinuxRestarted() {
   }
   auto started = std::chrono::steady_clock::now();
   auto failures = expectLinux({"cat", "/tmp/restarted"}, 0, "kept across a restart\n", 120);
+  if (linuxHasGpu()) {
+    failures += expectLinuxGpu("lost");
+  }
   base::logInfo("Linux: resumed what it saved as the computer stopped in %lld ms.",
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now() - started)

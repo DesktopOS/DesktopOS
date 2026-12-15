@@ -1375,6 +1375,11 @@ sdk_command = [
   # The font manager's source, for a program that builds its own Skia; see ports/skia/README.md.
   '--share=skia/fonts.cpp=' + src_root / 'ports' / 'skia' / 'fonts.cpp',
   '--share=skia/include/skia/fonts.h=' + src_root / 'user-include' / 'skia' / 'fonts.h',
+  # The client of the xe native context, for the Mesa that Linux in a virtual machine loads; see
+  # ports/mesa/README.md#anv.
+  '--share=mesa/xe_virtio_desktop.c=' + src_root / 'ports' / 'mesa' / 'xe_virtio_desktop.c',
+  # What collects the notices of sources that keep their licenses in each file, as Mesa's do.
+  '--share=license_notices.py=' + src_root / 'tools' / 'license_notices.py',
   # Rust: cargo and rustc from the toolchain, the cargo driver, and the libc crate the toolchain's
   # standard library was built with. See toolchain/README.md#rust.
   '--tool=cargo=' + toolchain_bin / 'cargo',
@@ -1586,8 +1591,10 @@ sdk_export = custom_target(
     'tools/desktop-cc.py',
     'tools/desktop-cargo.py',
     'tools/desktop-go.py',
+    'tools/license_notices.py',
     'tools/link-and-split.py',
     'tools/mkicons.py',
+    'ports/mesa/xe_virtio_desktop.c',
     'ports/skia/fonts.cpp',
     'user-include/skia/fonts.h',
     toolchain_bin / '..' / 'rust.json',
@@ -3002,6 +3009,36 @@ data_command = [
 # which cargo builds, with LibcTest, the libc crate's check, GoFixture, which desktop-go builds with
 # cgo, and GoFixtureNoCgo, without, and XSysTest, the check of the SDK's golang.org/x/sys.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
+# A program for Linux in a virtual machine that uses the GPU, with no C library. It speaks the AMD
+# protocol, which drivers/testgpu serves.
+linux_gpu_test = custom_target(
+  'gputest',
+  input: 'apps/testsuite/linux/gputest.c',
+  output: 'gputest',
+  depfile: 'gputest.d',
+  command: [
+    meson.get_compiler('c').cmd_array()[0],
+    '--target=' + arch + '-linux-gnu',
+    '-std=gnu23',
+    '-O2',
+    '-ffreestanding',
+    '-fno-stack-protector',
+    '-nostdlib',
+    '-static',
+    '-fuse-ld=lld',
+    '-Wl,--strip-all',
+    first_party_warning_flags,
+    '-Wno-gnu-variable-sized-type-not-at-end',
+    '-I' + src_root / 'apps' / 'testsuite' / 'linux' / 'include',
+    amdgpu_protocol_flags,
+    '-MD',
+    '-MF',
+    '@DEPFILE@',
+    '-o',
+    '@OUTPUT@',
+    '@INPUT@',
+  ],
+)
 # The media extension fixture's manifest, declaring what it reads and decodes.
 media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
 avif_test_images = files(
@@ -3103,11 +3140,15 @@ test_data_command = [
   '--executable',
   '/Apps/XSysTest/XSysTest',
   x_sys_test[0],
+  '--entry',
+  '/Fixtures/gputest',
+  linux_gpu_test[0],
 ]
 foreach name, clip : media_test_clips
   test_data_command += ['--entry', '/Media/' + name, clip]
 endforeach
 test_data_inputs = [
+  linux_gpu_test[0],
   rust_fixtures[0],
   libc_test[0],
   go_fixtures[0],

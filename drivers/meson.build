@@ -687,3 +687,13 @@ program_libraries += {'IommuTest': ['pci']}
 program_schemas += {'IommuTest': ['device', 'iommutest', 'service_registry', 'logger']}
 test_service_programs += ['IommuTest']
 test_package_manifests += files('iommutest/iommutest.json')
+
+# A GPU with no hardware, for Linux in a virtual machine to reach on a test machine: the native GPU
+# service and the AMD driver's description of a device, over memory. Installed only in the test
+# media, where tools/run.py names software:testgpu on the boot command line. See
+# services/vms.md#testing.
+program_sources += {'TestGpu': files('testgpu/testgpu.cpp', 'amdgpu/info.cpp') + gpuservice_sources}
+program_schemas += {'TestGpu': ['device', 'gpu', 'service_registry', 'logger']}
+program_extra_flags += {'TestGpu': amdgpu_protocol_flags}
+test_service_programs += ['TestGpu']
+test_package_manifests += files('testgpu/testgpu.json')

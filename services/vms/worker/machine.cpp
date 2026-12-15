@@ -10,6 +10,7 @@
 #include "../agent.h"
 #include "devices.h"
 #include "disk.h"
+#include "gpu.h"
 #include "hotplug.h"
 #include <algorithm>
 #include <base/log.h>
@@ -64,6 +65,17 @@ bool Machine::start(SavedGuest *saved) {
     pluggable = 0;
   }
 
+  // The aperture Linux maps the GPU's buffers into, at the next gigabyte past that.
+  if (configuration_.gpu) {
+    gpuIdentity_ = configuration_.gpu->identity();
+    auto apertureAddress = (pluggableAddress + pluggable + kGigabyte - 1) & ~(kGigabyte - 1);
+    aperture_ = std::make_unique<Aperture>(configuration_.memory, apertureAddress);
+    if (!aperture_->start()) {
+      base::logWarning("Linux has no GPU: its buffers could not be mapped.");
+      aperture_.reset();
+    }
+  }
+
   early_ = base::logEnabled(base::LogLevel::kDebug);
   makeInterruptController();
   devices_.push_back(std::make_unique<virtio::Console>(memory_, line(0)));
@@ -101,6 +113,12 @@ bool Machine::start(SavedGuest *saved) {
         memory_, line(static_cast<unsigned>(devices_.size())), pluggableAddress, pluggable);
     hotplug_ = hotplug.get();
     devices_.push_back(std::move(hotplug));
+  }
+  if (aperture_) {
+    auto gpu = std::make_unique<virtio::Gpu>(memory_, line(static_cast<unsigned>(devices_.size())),
+                                             lock_, std::move(configuration_.gpu), *aperture_);
+    gpu_ = gpu.get();
+    devices_.push_back(std::move(gpu));
   }
   sockets_->user = configuration_.user;
   sockets_->network = configuration_.network;
@@ -179,6 +197,12 @@ void Machine::write(uint64_t address, unsigned size, uint64_t value) {
 }
 
 bool Machine::windowFault(uint64_t address, SystemCallError error) {
+  if (aperture_ && aperture_->contains(address)) {
+    if (!aperture_->fault(address, error)) {
+      waitForRoom("Linux is waiting for memory to map the GPU's buffers.");
+    }
+    return true;
+  }
   if (!window_ || !window_->contains(address)) {
     return false;
   }
@@ -186,7 +210,7 @@ bool Machine::windowFault(uint64_t address, SystemCallError error) {
   case Window::Fault::kAgain:
     return true;
   case Window::Fault::kFull:
-    waitForRoom();
+    waitForRoom("Linux is waiting for room on the volume of a file it writes.");
     return true;
   case Window::Fault::kNotMapped:
     break;
@@ -194,14 +218,14 @@ bool Machine::windowFault(uint64_t address, SystemCallError error) {
   return false;
 }
 
-void Machine::waitForRoom() {
+void Machine::waitForRoom(const char *why) {
   timespec now = {};
   clock_gettime(CLOCK_MONOTONIC, &now);
   auto seconds = static_cast<uint64_t>(now.tv_sec);
   auto logged = roomLogged_.load();
   if (((seconds - logged >= 60) || !logged) &&
       roomLogged_.compare_exchange_strong(logged, seconds)) {
-    base::logWarning("Linux is waiting for room on the volume of a file it writes.");
+    base::logWarning("%s", why);
   }
   std::unique_lock guard(pauseLock_);
   pauseChanged_.wait_for(guard, std::chrono::seconds(1), [&] { return pausing_.load(); });
@@ -289,7 +313,12 @@ bool Machine::askSave() {
 
 bool Machine::saveable() {
   std::lock_guard guard(lock_);
-  return sockets_->saveable();
+  return sockets_->saveable() && !(gpu_ && gpu_->inUse());
+}
+
+bool Machine::drew() {
+  std::lock_guard guard(lock_);
+  return gpu_ && gpu_->worked();
 }
 
 std::vector<uint32_t> Machine::ports() {

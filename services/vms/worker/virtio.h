@@ -24,6 +24,10 @@ namespace desktop::vms::worker::virtio {
 
 inline constexpr uint64_t kVersion1 = uint64_t{1} << 32;
 
+// A chain may be one descriptor naming a table of its own. Every queue takes them; a device whose
+// requests are long offers them.
+inline constexpr uint64_t kIndirect = uint64_t{1} << 28;
+
 // How long Device::settle waits.
 inline constexpr auto kSettleWait = std::chrono::seconds(5);
 
@@ -95,6 +99,11 @@ public:
 
 private:
   bool fail(const char *why);
+
+  // Adds the buffers of a chain of descriptors, from the one at `index` of the `count` in `table`,
+  // and says why it could not, or null.
+  static const char *follow(const Memory &memory, const uint8_t *table, uint32_t count,
+                            uint32_t index, Chain &chain, bool nested);
 
   uint16_t nextAvailable_ = 0;
   uint16_t nextUsed_ = 0;

@@ -146,6 +146,9 @@ architecture's part):
   system image, as long as the memory up to 1 GB ([window.cpp](vms/worker/window.cpp)).
 - **The region** Linux [grows](#memory) into, at the next gigabyte boundary after the window: the
   rest of the memory the guest may have, in whole 128 MB sections. Its pages are the memory's.
+- **The aperture** Linux maps [the GPU](#the-gpu)'s buffers into, at the next gigabyte boundary
+  after the region: 64 GB of addresses, with nothing at them until a buffer is mapped
+  ([aperture.cpp](vms/worker/aperture.cpp)).
 - **Devices:** virtio-mmio devices from `0xd0000000` ([virtio.cpp](vms/worker/virtio.cpp),
   [devices.cpp](vms/worker/devices.cpp)): a console, whose output goes to the log, vsock
   ([sockets.cpp](vms/worker/sockets.cpp)), the system image as persistent memory, entropy,
@@ -153,7 +156,8 @@ architecture's part):
   ([disk.cpp](vms/worker/disk.cpp), [below](#the-disk)), when there is one, the shared
   folders ([files.cpp](vms/worker/files.cpp), [below](#shared-folders)), and the region's
   memory device ([hotplug.cpp](vms/worker/hotplug.cpp), [below](#memory)), when there is
-  one.
+  one, and [the GPU](#the-gpu) ([gpu.cpp](vms/worker/gpu.cpp)), when the computer has one Linux can
+  use.
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the worker
 ends, and logs a restart as an error.
@@ -163,8 +167,8 @@ ends, and logs a restart as an error.
 Every 10 s, the worker looks at how much processor time it has used, which includes the guest's.
 A guest that has run no command or [container](#docker), had no connection to
 [its servers](#servers-in-linux) or Docker and been sent nothing on a
-[files session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor
-since the last look, is paused, and after longer [saved](#saved-guests)
+[files session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor and
+not [the GPU](#the-gpu) since the last look, is paused, and after longer [saved](#saved-guests)
 ([main.cpp](vms/worker/main.cpp)). How long is the `system.linux` settings domain's
 ([settings.json](vms/settings.json)): `pauseAfter`, 30 seconds by default, and `saveAfter`, 5
 minutes, each 0 for never, on the Linux page of Settings. The service reads them and gives them to
@@ -199,9 +203,9 @@ interrupt state ([kernel/guests.md](../kernel/guests.md#objects)), and the pages
 memory that hold anything but zeroes, which `pagesetPresence`
 ([memory.md](../kernel/memory/memory.md#volatile-memory-and-pressure)) finds without touching the
 rest. It is written beside its name and renamed into place. A worker resumes a file only if the
-same worker program saved it, from the same Linux component, with the same memory and processors, and
-on x86_64 only on a computer whose processors have the same features; otherwise it boots Linux, and
-logs that it did. There are two:
+same worker program saved it, from the same Linux component, with the same memory and processors and
+[a GPU](#the-gpu) that describes itself the same, and on x86_64 only on a computer whose processors
+have the same features; otherwise it boots Linux, and logs that it did. There are two:
 
 - **`Image.state`** is Linux as it first starts. A guest booted is saved as its agent first says it
   is ready, before it mounts the disk or the shared folders or makes the user, and then goes on.
@@ -215,8 +219,8 @@ Linux has not written to the disk, drops Linux's caches and answers. The worker 
 to report what that freed, asks the service (`VmHost.stop`), pauses the guest, writes the file
 and ends. A saved guest holds no memory. A guest is not saved, and is tried again `saveAfter` later,
 while a program in it keeps a connection open, through Linux's [network](#the-network) or to
-[its servers](#servers-in-linux), or when the agent does not answer within 30 s; the guest pauses
-meanwhile.
+[its servers](#servers-in-linux), or has a context on [the GPU](#the-gpu), or when the agent does not
+answer within 30 s; the guest pauses meanwhile.
 
 Resuming, the worker reads the file into the guest's memory and starts each processor as it was.
 The guest's time goes on from where it was saved, as after a pause. Linux's vsock connections are
@@ -253,7 +257,8 @@ booted Linux, and the next 19 s after the command that resumed it.
 As the computer is about to stop or restart, once [Power](power.md#the-sequence) has asked the
 windows to close and before it ends programs, it asks the service (`VmManager.stopping`, which needs
 `vms:power`). The service has each worker save its guest (`VmGuest.save`) as an idle
-guest is saved, but whatever it holds: Linux's connections end, the service agrees to the worker's
+guest is saved, but whatever it holds: Linux's connections end, its programs lose the GPU, the
+service agrees to the worker's
 `VmHost.stop` whatever it has given, and a guest whose agent does not answer within 30 s is
 saved without it. A worker that has not started its guest ends at once. The service answers once
 each worker has ended, or after 60 s. Until the computer stops, no guest starts and a command
@@ -607,6 +612,59 @@ counts as a command for [idle guests](#idle-guests): the guest does not pause wh
 paused guest resumes for it, and a saved guest's servers are listened for by the service and
 [resumed](#saved-guests) for it.
 
+### The GPU
+
+Programs in Linux draw and decode video on the computer's GPU with Mesa's and Intel's own drivers,
+as programs on the host do. The worker gives Linux a virtio GPU with no outputs
+([gpu.cpp](vms/worker/gpu.cpp)) whose contexts are virtio *native contexts*: each context a program
+makes is one the host's driver makes for the worker, and the commands the program's driver writes go
+to the host's driver as they are, which checks them as it checks any program's
+([drivers/gpu.md](../drivers/gpu.md)). Linux has the device where the host's driver speaks such a
+protocol, AMD's ([amdgpu](../drivers/amdgpu/README.md)) or Intel's xe
+([intelgpu](../drivers/intelgpu/README.md)). Where it does not, as on aarch64 and in QEMU, Linux has
+no GPU, and programs draw on the processor with their environment's Mesa.
+
+The worker has `devices:gpu` and `devices:gpu-guest`, which tells the driver that its contexts are
+the programs of a virtual machine: it may have more of them, each named and
+[blamed](../drivers/gpu.md#virtual-machines) for itself.
+
+- **Requests.** Linux's virtio-gpu driver sends what programs ask for in one queue. Each context has
+  a thread in the worker that carries out its requests in order, so a program waiting for room on the
+  GPU keeps no other from it. A request that signals a fence is answered once the host's driver has
+  finished the work it names, which the worker reads from the context's
+  [progress page](../user-include/gpu/progress.h).
+- **Buffers** are the host's memory, charged to the worker, and are not part of the guest's. One a
+  program maps is shown in the aperture at the address Linux chose, with the cache mode the host's
+  driver gave it. A program's buffers reach another's as the host's do, by the driver's `share`, as
+  when a compositor in Linux shows a window.
+- **Losing the GPU.** When the host's driver ends, or ends a context whose work hung, what the
+  program asks of that context fails as it does after a GPU reset, and a program that handles one,
+  by Vulkan's `VK_ERROR_DEVICE_LOST` or OpenGL's robustness, makes another. What it still has mapped
+  of the context's buffers becomes memory of the worker's own.
+- **Saving.** A guest whose programs have contexts pauses and is not
+  [saved](#saved-guests) for idleness. One saved as the computer stops loses them: its programs find
+  that the GPU was reset.
+
+The drivers are part of the Linux component, in `/usr/lib/desktop/gpu`, built from the release of
+Mesa and of Intel's media driver that the host's are
+([linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md),
+[linux-media-driver](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-media-driver/README.md)).
+An environment's own Mesa may lack the driver for a native context, and none has the one for Intel's,
+whose protocol is DesktopOS's. The agent mounts them in each environment that has GNU's C library for x86-64, and starts its commands with the
+variables that name them to the libraries that load drivers:
+
+| Library | Variable | AMD | Intel |
+| --- | --- | --- | --- |
+| Vulkan's loader | `VK_ADD_DRIVER_FILES` | RADV | ANV |
+| libglvnd, for EGL | `__EGL_VENDOR_LIBRARY_FILENAMES` | radeonsi | Zink, over ANV |
+| libgbm | `GBM_BACKENDS_PATH` | the same | the same |
+| libva | `LIBVA_DRIVERS_PATH`, `LIBVA_DRIVER_NAME` | `radeonsi` | `iHD` |
+
+The image's own `system` environment has musl, which cannot load them, and
+[Docker's](#docker) containers are not given them. An environment installs the libraries that load
+the drivers as it would for any: in Debian 13, `sudo apt install libvulkan1` for Vulkan,
+`libegl1` for OpenGL, which on Intel's GPU needs `libvulkan1` too, and `libva2` for video.
+
 ### What runs in a guest
 
 Asked for processes, `VmGuest.status` asks the agent for Linux's, all but its kernel's
@@ -685,7 +743,8 @@ loads an image made in `system` of its BusyBox and musl, and runs a container fr
 shared folder at the port it publishes on the host's loopback, and one that looks a name up and
 writes to a shared folder, that a container binding a declined folder is refused with a message
 naming it, and that `exec` carries input and output on its upgraded connection, with each end's end
-of sending. Where the run attaches a network, Linux may reach the local network and not the
+of sending. `linux` also runs a program that [uses the GPU](#testing-the-gpu). Where the run attaches
+a network, Linux may reach the local network and not the
 internet, and `linux` checks that it fetches a page and 4 MB from the run's HTTP server, posts 2.5
 MB that come back the same, asks the run's DNS server over UDP, looks up `localhost` through the
 host, is refused a name and an address on the internet, and is told a connection to a port nothing
@@ -726,6 +785,32 @@ after building. On an M4 Mac mini with QEMU 11.1.4 (2026-12-11), the worker's `L
 line said 700 ms on aarch64, under HVF with four processors, and 833 ms on x86_64 under QEMU's
 emulation. In a Terminal on a production build, once each (`tools/drive.py run`, the same computer
 and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line smp=1`.
+
+### Testing the GPU
+
+No GPU QEMU has speaks a native context, so `tools/run.py test` gives the machine a GPU with no
+hardware, [TestGpu](../drivers/testgpu/testgpu.cpp) (`software=testgpu`,
+[drivers/README.md](../drivers/README.md#enumeration-and-matching)). It describes an AMD GPU and
+serves AMD's protocol through the same [service library](../drivers/gpuservice/README.md) as the AMD
+driver, with system memory for buffers, and carries out only the commands that write data to memory,
+on the processor. It serves virtual machines alone, so no program on the host finds it.
+
+[gputest](../apps/testsuite/linux/gputest.c), a Linux program with no libraries that the build makes
+for the suite, uses it through Linux's virtio-gpu driver as Mesa does. `linux` runs it to make
+contexts, buffers and mappings, wait for submissions by syncobj, share a buffer between programs and
+lose a context to work that faults. While one holds a context, the guest must pause, not be saved,
+and draw again once it resumes, and with `--power restart` on x86_64, the context is lost in the
+guest `linuxRestarted` resumes.
+
+Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws: check a change to
+those on the laptops. In a Terminal, with Debian 13 installed:
+
+```sh
+linux sudo apt install vulkan-tools vainfo ffmpeg
+linux vulkaninfo --summary
+linux vkcube --wsi display
+linux vainfo --display drm
+```
 
 ## Limitations
 

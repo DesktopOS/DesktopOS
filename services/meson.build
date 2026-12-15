@@ -531,10 +531,12 @@ program_schemas += {'linux': ['vms', 'service_registry', 'logger']}
 tool_programs += ['linux']
 package_manifests += files('vms/linux.json')
 worker_sources = files(
+  'vms/worker/aperture.cpp',
   'vms/worker/balloon.cpp',
   'vms/worker/devices.cpp',
   'vms/worker/disk.cpp',
   'vms/worker/files.cpp',
+  'vms/worker/gpu.cpp',
   'vms/worker/hotplug.cpp',
   'vms/worker/machine.cpp',
   'vms/worker/main.cpp',
@@ -560,7 +562,9 @@ else
   )
 endif
 program_sources += {'VmWorker': worker_sources}
-program_schemas += {'VmWorker': ['vms', 'filesystem', 'vfs', 'logger']}
+program_schemas += {
+  'VmWorker': ['vms', 'device', 'filesystem', 'gpu', 'service_registry', 'vfs', 'logger'],
+}
 tool_programs += ['VmWorker']
 
 # What a guest's processors say they are, for hosts of every kind.

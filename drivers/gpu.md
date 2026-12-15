@@ -37,8 +37,8 @@ driver recognizes the channel by its far end, which `objectInfo` names (`Channel
 so it cannot be handed a channel to something else. Every driver shares and adopts its
 resources this way.
 
-The suite checks that every `gpu` device has a display's driver and firmware name, and,
-with `--graphics vulkan`, that there is one and that its resources are not presented.
+The suite checks that every `gpu` device but
+[TestGpu's](../services/vms.md#testing-the-gpu) has a display's driver and firmware name, and, with `--graphics vulkan`, that there is one and that its resources are not presented.
 [vkpresent](../apps/vulkan/vkpresent.cpp) and [graphitepresent](../apps/vulkan/graphitepresent.cpp)
 adopt what they drew through the accelerator and present it, on any of them;
 [testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp) checks the AMD driver's presenting

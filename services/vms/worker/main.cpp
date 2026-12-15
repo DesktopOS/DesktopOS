@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../agent.h"
 #include "../vmmanager.h"
+#include "gpu.h"
 #include "machine.h"
 #include <algorithm>
 #include <base/executor.h>
@@ -40,7 +41,8 @@ namespace {
 
 // With no session, connection to a server in it or running container, the guest is paused and later
 // saved, after the delays VmHost.rules gives, as long as it has used less than kBusy of a
-// processor over each kCheck, the interval this is looked at. See services/vms.md#idle-guests.
+// processor, and not the GPU, over each kCheck, the interval this is looked at. See
+// services/vms.md#idle-guests.
 constexpr auto kCheck = std::chrono::seconds(10);
 constexpr auto kBusy = std::chrono::milliseconds(200);
 
@@ -141,6 +143,7 @@ public:
     configuration.network = (results.getLocal() ? agent::kReachLocal : 0) |
                             (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
+    configuration.gpu = HostGpu::open();
     processors_ = configuration.processors;
     component_ = results.getComponent();
 
@@ -322,12 +325,12 @@ public:
 private:
   // Saves the guest as kGuestState and ends the worker, or says why not and returns false. Once
   // the guest has been unused for `quiet` nanoseconds, it is not saved while Linux has connections
-  // open, or unless the agent has readied Linux and the service grants that no session comes. As
-  // the computer stops, it is saved whatever it holds, and without the agent if the agent does not
-  // answer. See services/vms.md#saved-guests.
+  // open or programs with contexts on the GPU, or unless the agent has readied Linux and the
+  // service grants that no session comes. As the computer stops, it is saved whatever it holds, and
+  // without the agent if the agent does not answer. See services/vms.md#saved-guests.
   base::Async<bool> saveGuest(uint64_t quiet) {
     if (!stopping_ && !machine_->saveable()) {
-      base::logInfo("Linux was not saved: it has connections open.");
+      base::logInfo("Linux was not saved: it has connections open, or programs that use the GPU.");
       co_return false;
     }
     saving_ = true;
@@ -396,7 +399,8 @@ private:
       timer.setAfter(kCheck);
       co_await base::Awaitable(executor_, timer.handle());
       auto spent = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
-      auto busy = spent - used >= inNanoseconds(kBusy);
+      auto drew = machine_->drew();
+      auto busy = drew || (spent - used >= inNanoseconds(kBusy));
       used = spent;
       auto &sockets = machine_->sockets();
       if (asleep_ || stopping_ || saving_ || sockets.sessions() || busy) {

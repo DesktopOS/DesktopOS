@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #pragma once
+#include "aperture.h"
 #include "balloon.h"
 #include "files.h"
 #include "hotplug.h"
@@ -32,9 +33,11 @@
 #endif
 
 namespace desktop::vms::worker {
+class HostGpu;
 namespace virtio {
 class Disk;
-}
+class Gpu;
+} // namespace virtio
 
 // What VmManager gives a worker to start: see VmHost.start.
 struct Configuration {
@@ -55,6 +58,9 @@ struct Configuration {
   int disk = -1;
   uint64_t diskSize = 0;
   ChannelHandle holes = ChannelHandle();
+
+  // The computer's GPU, null where it has none Linux's programs can use (virtio::Gpu).
+  std::shared_ptr<HostGpu> gpu;
 
   // The folders shared with Linux, which this process's view holds (virtio::Files).
   std::vector<virtio::SharedFolder> folders;
@@ -82,8 +88,8 @@ public:
   // Saved guests (services/vms.md#saved-guests). openSaved opens the guest saved at `path`
   // and checks it was saved with `component`, the worker's and the Linux component's files as
   // VmHost.start names them, with the memory and processors `configuration` gives, on a computer
-  // whose processors have this one's features, and with `disk`, from the disk it has, unchanged
-  // since; and says whether it was.
+  // whose processors have this one's features and whose GPU is this one's, and with `disk`, from
+  // the disk it has, unchanged since; and says whether it was.
   static bool openSaved(const char *path, const Configuration &configuration, uint64_t component,
                         bool disk, SavedGuest &saved);
 
@@ -95,8 +101,11 @@ public:
   // disk, and says whether it could ask: not before the agent is ready. `saving` is called on a
   // processor's thread once Linux is ready.
   bool askSave();
-  // Whether Linux has only connections a saved guest can do without (Sockets::saveable).
+  // Whether Linux has only connections a saved guest can do without (Sockets::saveable), and no
+  // program using the GPU.
   bool saveable();
+  // Whether Linux gave the GPU work since this was last asked, or it has some of Linux's left.
+  bool drew();
   // The ports Linux's servers listen on.
   std::vector<uint32_t> ports();
   std::function<void()> saving;
@@ -199,12 +208,13 @@ private:
   void startFirst();
 
   void device(Processor &processor);
-  // Takes an access the guest could not make at `address` in the window Linux maps files into,
-  // and says whether it did: then the instruction is to run again.
+  // Takes an access the guest could not make at `address` in the window Linux maps files into or
+  // the aperture it maps the GPU's buffers into, and says whether it did: then the instruction is
+  // to run again.
   bool windowFault(uint64_t address, SystemCallError error);
-  // Waits a second, or until the guest is to pause, for room on the volume of a file Linux stores
-  // to.
-  void waitForRoom();
+  // Waits a second, or until the guest is to pause, for room for what Linux stores, and logs
+  // `why`, at most once a minute.
+  void waitForRoom(const char *why);
   // A device's register, which the devices and the interrupt controller have; under lock_.
   uint64_t read(uint64_t address, unsigned size);
   void write(uint64_t address, unsigned size, uint64_t value);
@@ -269,7 +279,10 @@ private:
   virtio::Files *files_ = nullptr;
   virtio::HotplugMemory *hotplug_ = nullptr;
   virtio::Disk *disk_ = nullptr;
+  virtio::Gpu *gpu_ = nullptr;
   std::unique_ptr<Window> window_;
+  std::unique_ptr<Aperture> aperture_;
+  uint64_t gpuIdentity_ = 0;
   std::atomic<uint64_t> roomLogged_ = 0;
 
   // Each processor's handle, once its thread has made it, and its thread's own record of it,

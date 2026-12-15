@@ -2299,6 +2299,9 @@ def main() -> int:
             line = (line + " audiotest=required").strip()
             if len(controllers) > 1:
                 line = (line + f" audiodevices={len(controllers)}").strip()
+        # Devices with no hardware, whose drivers are in the test media: a GPU for Linux in a virtual machine
+        # (drivers/testgpu), and with the network a radio.
+        software = [] if arguments.lockup else ["testgpu"]
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
         # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
         # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach. A lockup run runs no test
@@ -2312,7 +2315,8 @@ def main() -> int:
                 + f" {start_ssh_server()} {start_smb_server()}"
             ).strip()
             command = add_wireless_uplink(command)
-            line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
+            software.append("wirelesssim")
+            line = (line + f" wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
             # The USB adapter is plugged in over QMP, which only a headless run has.
             if arguments.headless:
                 command = add_usb_network(command)
@@ -2322,6 +2326,8 @@ def main() -> int:
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
                 line = (line + f" btmouse={bluetooth[1]} btkeyboard={bluetooth[2]} btphone={bluetooth[3]}").strip()
+        if software:
+            line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
         if drives := scratch_drives(command, [make_format_disk(directory), make_whole_disk(directory)]):
             command = command[: command.index("-m")] + drives + command[command.index("-m") :]

@@ -117,8 +117,9 @@ start a driver's program. Suspends and resumes are spans of their own, `suspend`
 A device no hardware describes is named on the boot command line:
 `software=wirelesssim` makes the manager offer `software:wirelesssim`, with no
 registers, interrupt or ports, to whichever driver's manifest claims that identifier.
-Names are comma-separated. It is how a driver that simulates hardware, such as the
-[simulated radio](wireless.md#testing-under-qemu), is bound in a test run.
+Names are comma-separated. It is how a driver that simulates hardware is bound in a test
+run: the [simulated radio](wireless.md#testing-under-qemu) and the
+[GPU for virtual machines](../services/vms.md#testing-the-gpu).
 
 Firmware enumeration remains in the kernel. PCI and USB bus drivers publish their
 own children through device-manager channels. A manifest's `bus` permission grants

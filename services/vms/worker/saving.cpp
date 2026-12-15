@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #include "disk.h"
+#include "gpu.h"
 #include "machine.h"
 #include <algorithm>
 #include <base/log.h>
@@ -103,6 +104,7 @@ bool Machine::openSaved(const char *path, const Configuration &configuration, ui
               (header.most == configuration.most) &&
               (header.processors == configuration.processors) &&
               (header.features == hostFeatures(configuration)) &&
+              (header.gpu == (configuration.gpu ? configuration.gpu->identity() : 0)) &&
               (!disk || ((header.diskInode == expected.diskInode) &&
                          (header.diskSize == expected.diskSize) &&
                          (header.diskModified == expected.diskModified))) &&
@@ -193,6 +195,7 @@ bool Machine::save(const char *path, uint64_t component) {
   header.most = configuration_.most;
   header.processors = configuration_.processors;
   header.features = hostFeatures(configuration_);
+  header.gpu = gpuIdentity_;
   header.recordSize = saved.record().size();
   header.runsAt = pageAligned(sizeof(header) + header.recordSize);
 
