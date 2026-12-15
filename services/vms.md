@@ -665,7 +665,10 @@ drivers:
 The image's own `system` environment has musl, which cannot load them, and
 [Docker's](#docker) containers are not given them. An environment installs the libraries that load
 the drivers as it would for any: in Debian 13, `sudo apt install libvulkan1` for Vulkan,
-`libegl1` for OpenGL, which on Intel's GPU needs `libvulkan1` too, and `libva2` for video.
+`libegl1` for OpenGL, which on Intel's GPU needs `libvulkan1` too, and `libva2` for video. The
+drivers load the window system's libraries (libxcb's, libxshmfence, libwayland-client) from the
+environment. Those come with the packages apt recommends with `libvulkan1`: without one, the loader
+leaves the driver out, and programs find no GPU or a software renderer.
 
 ### What runs in a guest
 
@@ -806,10 +809,30 @@ lose a context to work that faults. While one holds a context, the guest must pa
 and draw again once it resumes, and with `--power restart` on x86_64, the context is lost in the
 guest `linuxRestarted` resumes.
 
-Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws. They start on TestGpu, with
-Debian 13 and `vulkan-tools`, `vainfo` and `mesa-utils-bin` installed in it, as far as `vulkaninfo`,
-`vainfo --display drm` and `eglinfo -B` go, which checks that each finds its driver and the GPU's
-protocol is understood. That they draw is checked on the laptops.
+Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws. The commands below run to
+the end on TestGpu, with nothing drawn, in Debian 13 with
+`sudo apt install weston vulkan-tools vainfo ffmpeg g++ libvulkan-dev`. That checks that each
+library finds its driver and that the GPU's protocol is understood. On the laptops they check that
+the drivers draw, and how fast:
+
+```sh
+# A cube, in a Wayland compositor with no screen.
+export XDG_RUNTIME_DIR=/tmp/xdg WAYLAND_DISPLAY=w; mkdir -p -m 700 $XDG_RUNTIME_DIR
+weston --backend=headless --renderer=gl --idle-time=0 --socket=w & sleep 2
+vkcube --wsi wayland --c 1000
+
+# A video, decoded and converted to RGB.
+ffmpeg -benchmark -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 \
+  -hwaccel_output_format vaapi -i FILE -vf scale_vaapi=format=bgra -f null -
+
+# What drawing costs.
+curl -O https://raw.githubusercontent.com/desktopos/DesktopOS/master/apps/vulkan/vkspeed.cpp
+g++ -std=c++20 -O2 -o vkspeed vkspeed.cpp -ldl && ./vkspeed
+```
+
+The host's programs to compare with are `videocheck FILE`, whose time on the GPU is for the same
+work, and [`vkspeed`](../apps/vulkan/vkspeed.cpp), built from the same file. Run each with the
+computer plugged in and nothing else drawing, since a GPU's clocks follow its load.
 
 ## Limitations
 

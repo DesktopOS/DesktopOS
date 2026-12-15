@@ -736,6 +736,14 @@ program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'incl
 tool_programs += ['vkinfo']
 package_manifests += files('vulkan/vkinfo.json')
 
+# Measures what drawing on the GPU costs, for comparing Linux's programs with the host's: the same
+# file is built in Linux (services/vms.md, Testing the GPU).
+program_sources += {'vkspeed': files('vulkan/vkspeed.cpp')}
+program_schemas += {'vkspeed': ['service_registry', 'terminal', 'logger']}
+program_extra_flags += {'vkspeed': ['-I' + src_root / 'external' / 'mesa' / 'include']}
+tool_programs += ['vkspeed']
+package_manifests += files('vulkan/vkspeed.json')
+
 # Reports the VA-API driver and what it decodes and encodes, and sets up decoding with each profile
 # it decodes. It runs, and says so, on a machine without a GPU a VA driver serves.
 program_sources += {'vainfo': files('video/vainfo.cpp')}
