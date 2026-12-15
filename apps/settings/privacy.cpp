@@ -76,11 +76,21 @@ void PrivacyPage::addFolder(const std::string &program, bool write) {
                  .title = "Choose a Folder for " + nameOf(program) + (write ? " to Change" : ""),
                  .write = write,
                  .application = program,
-                 .chosen = [this, program](ui::files::SystemFileDialog::Chosen chosen) {
-                   status_ = "Added " + chosen.path + " for " + nameOf(program) +
-                             ". Applies the next time it starts.";
-                   perform({});
-                 }});
+                 .chosen =
+                     [this, program](ui::files::SystemFileDialog::Chosen chosen) {
+                       status_ = "Added " + chosen.path + " for " + nameOf(program) +
+                                 ". Applies the next time it starts.";
+                       perform({});
+                     },
+                 .failed =
+                     [this, program](SystemCallError status) {
+                       // The Open service's answer for a program that is not there.
+                       status_ = "Could not add a folder: " +
+                                 (status == SystemCallError::kInvalid
+                                      ? nameOf(program) + " is not installed."
+                                      : describe(status));
+                       host_->invalidate();
+                     }});
 }
 
 Form::Page PrivacyPage::page() {

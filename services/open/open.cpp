@@ -28,6 +28,8 @@
 #include <capnp/serialize.h>
 #include <cctype>
 #include <chrono>
+#include <climits>
+#include <cstdlib>
 #include <dirent.h>
 #include <drawing/icons.h>
 #include <fcntl.h>
@@ -198,6 +200,24 @@ const BootMount *bootMountOf(const std::vector<BootMount> &mounts, const std::st
     }
   }
   return nullptr;
+}
+
+// Why a folder at `path` may not be chosen, if it may not: as checkChoosingFolder says, or, with
+// `write`, as one on a boot partition.
+ui::files::FileDialog::Check checkFolder(const GuardedMounts &mounts, const std::string &path,
+                                         bool write) {
+  if (const auto *boot = write ? bootMountOf(mounts.boots, path) : nullptr) {
+    ui::files::FileDialog::Check check;
+    check.refused = path + " is on " + boot->label + ", a boot partition no program may change.";
+    return check;
+  }
+  return checkChoosingFolder(mounts.snapshots, path);
+}
+
+// Where the folder at `path` is with every link followed, or `path` itself if it cannot be told.
+std::string resolvedFolder(const std::string &path) {
+  char resolved[PATH_MAX];
+  return ::realpath(path.c_str(), resolved) ? std::string(resolved) : path;
 }
 
 // An application's name as a person knows it: a system program's own, or the last part of an
@@ -1138,9 +1158,13 @@ public:
     return {};
   }
 
-  // Whether `application` names an application of its own, as the Loader names one to its
-  // services: a system program by its name, or an installed bundle's program by its path.
-  bool isApplication(const std::string &application) {
+  // Whether a folder may be chosen for `application`, named as the Loader names an application to
+  // its services: a system program by its name, or an installed bundle's program by its path. Linux
+  // is named as a bundle's program and has no manifest.
+  bool takesFolders(const std::string &application) {
+    if (filesystem::sameName(application, applications::kLinux)) {
+      return true;
+    }
     if (!application.starts_with('/')) {
       return !application.empty() && (application.find('/') == std::string::npos) &&
              systemProgram(application);
@@ -1770,7 +1794,7 @@ public:
         context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
-      if (!folder || !broker_.isApplication(other)) {
+      if (!folder || !broker_.takesFolders(other)) {
         context.fail(SystemCallError::kInvalid);
         co_return;
       }
@@ -1783,8 +1807,7 @@ public:
     // it in the dialog, as a folder there is to change. A folder is refused for what it holds of a
     // snapshot of the user volume too. Without the mount table nothing is given, since a file on a
     // boot partition given as chosen could be written. See services/open.md#the-powerbox.
-    std::vector<BootMount> boots;
-    std::vector<std::string> snapshots;
+    GuardedMounts mounts;
     auto whole = false;
     if (save || folder) {
       auto listed = co_await broker_.guardedMounts();
@@ -1794,9 +1817,8 @@ public:
         context.fail(SystemCallError::kUnexpected);
         co_return;
       }
-      boots = std::move(listed->boots);
-      snapshots = std::move(listed->snapshots);
-      whole = save && !boots.empty() && co_await broker_.seesWhole(session_);
+      mounts = std::move(*listed);
+      whole = save && !mounts.boots.empty() && co_await broker_.seesWhole(session_);
     }
 
     request.mode = save     ? ui::files::FileDialog::Mode::Save
@@ -1806,7 +1828,7 @@ public:
     request.path = context.params().getPath().cStr();
     request.name = context.params().getName().cStr();
     if (save) {
-      request.check = [boots, whole](const std::string &path) {
+      request.check = [boots = mounts.boots, whole](const std::string &path) {
         const auto *boot = bootMountOf(boots, path);
         if (!boot) {
           return checkSaving(path);
@@ -1819,15 +1841,12 @@ public:
         return check;
       };
     }
+    // VmManager knows Linux's folders by where they are, so one chosen for it is checked and kept
+    // with its links followed.
+    auto forLinux = filesystem::sameName(other, applications::kLinux);
     if (folder) {
-      request.check = [boots, snapshots, write](const std::string &path) {
-        if (const auto *boot = write ? bootMountOf(boots, path) : nullptr) {
-          ui::files::FileDialog::Check check;
-          check.refused =
-              path + " is on " + boot->label + ", a boot partition no program may change.";
-          return check;
-        }
-        return checkChoosingFolder(snapshots, path);
+      request.check = [mounts, write, forLinux](const std::string &path) {
+        return checkFolder(mounts, forLinux ? resolvedFolder(path) : path, write);
       };
       request.note = folderNote(owner, ownerKept, write);
     }
@@ -1866,13 +1885,14 @@ public:
         co_return;
       }
       if (folder) {
-        if (auto check = checkChoosingFolder(now->snapshots, *chosen); !check.refused.empty()) {
-          base::logWarning("%s was not given %s. %s", owner.c_str(), chosen->c_str(),
+        auto path = forLinux ? resolvedFolder(*chosen) : *chosen;
+        if (auto check = checkFolder(*now, path, write); !check.refused.empty()) {
+          base::logWarning("%s was not given %s. %s", owner.c_str(), path.c_str(),
                            check.refused.c_str());
           context.fail(SystemCallError::kAccessDenied);
           co_return;
         }
-        co_await chooseFolder(context, *chosen, write, other);
+        co_await chooseFolder(context, path, write, other);
         co_return;
       }
       if (const auto *found = bootMountOf(now->boots, *chosen)) {

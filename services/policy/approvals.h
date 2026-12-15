@@ -80,6 +80,11 @@ public:
   void answer(const std::string &application, const std::vector<Item> &approved,
               const std::vector<Item> &declined);
 
+  // Approves the folder `path` for `application`, which a person chose for it in a file dialog, in
+  // place of an earlier answer about that folder: to change if `write` says so or it was already
+  // approved to change.
+  void approveFolder(const std::string &application, const std::string &path, bool write);
+
   // Declines an item approved for `application`, as the Privacy page revokes it. False if it was
   // not approved.
   bool revoke(std::string_view application, const Item &item);

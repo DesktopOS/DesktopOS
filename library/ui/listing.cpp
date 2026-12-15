@@ -346,6 +346,10 @@ base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
   }
   if (status != SystemCallError::kCanceled) {
     base::logWarning("A file dialog could not be shown: %ld.", static_cast<long>(status));
+    if (asking->request.failed) {
+      asking->request.failed(status);
+      co_return true;
+    }
   }
   if (asking->request.canceled) {
     asking->request.canceled();

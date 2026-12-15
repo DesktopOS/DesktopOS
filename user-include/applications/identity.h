@@ -23,6 +23,11 @@ inline constexpr std::string_view kBundleManifest = "Manifest.json";
 inline constexpr std::string_view kSystemPrograms[] = {"/Desktop/Apps", "/Desktop/Tools",
                                                        "/Desktop/Services"};
 
+// The Linux component, named as an installed bundle's program would be, which the person's answers
+// about Linux are kept for. It has no manifest and is not opened as a program. See
+// services/policy.md#linux.
+inline constexpr char kLinux[] = "/User/Apps/Linux/Linux";
+
 // Whether `application`, as the Loader names a program to its services (Provider.connect), has
 // the shape of an application's identity: a program in the system, which it names by its catalog
 // name, or one inside a bundle in /User/Apps. A program anywhere else is whatever was last written

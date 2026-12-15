@@ -428,7 +428,8 @@ reached, or what failed.
 
 A folder of the host's that is shared with Linux is at the same path in Linux, and the image has
 the host's `/Home` link to `/User/Home`. The person allows each folder once, on a sheet the
-[Policy service](policy.md#linux) shows and keeps the answer to.
+[Policy service](policy.md#linux) shows and keeps the answer to, or chooses it for Linux on the
+[Privacy page](../apps/settings/README.md#privacy), to read or to change.
 
 `VmManager.run` is given the folder `linux` runs in, which the service resolves. Unless the running
 guest has it already, the service asks `Policy.shareFolder` for the root of the git work tree it is

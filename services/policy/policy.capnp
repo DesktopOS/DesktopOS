@@ -82,7 +82,8 @@ interface Policy {
   # Loader names it to its services, which it then sees whenever it is opened
   # (services/open.md#chosen-folders): to read, and to change where `write` says. A folder already
   # kept for it is kept once, writable if either says so. `kept` is false for a program nothing is
-  # kept for, one outside the system and the installed bundles.
+  # kept for, one outside the system and the installed bundles. One for Linux, applications::kLinux,
+  # is kept as a folder approved on its sheet is, which `guestAccess` gives and `folders` does not.
   #
   # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold; kOutOfBounds
   # when the application keeps as many folders as it may already (policy::Folders::kPerApplication).
@@ -150,12 +151,12 @@ interface Policy {
   # kAccessDenied without `policy:vms`. See services/policy.md#linux.
   guestAccess @18 () -> (folders :List(KeptFolder), local :Bool, internet :Bool);
 
-  # Whether Linux may use the folder `path`, to read and change: true if an approved folder holds
-  # it, false if it was declined, and otherwise what the person answers on the folder sheet, shown
-  # on the trusted path and kept. Escape and the sheet closing are false and keep nothing. With
-  # `network`, the sheet also asks whether Linux may reach the local network and the internet,
-  # where nothing kept answers it; an empty `path` asks about those alone, and `shared` is then
-  # false.
+  # Whether Linux may use the folder `path`: true if an approved folder holds it, even one it may
+  # only read, false if it was declined, and otherwise what the person answers on the folder sheet,
+  # shown on the trusted path and kept, which lets Linux read and change it. Escape and the sheet
+  # closing are false and keep nothing. With `network`, the sheet also asks whether Linux may reach
+  # the local network and the internet, where nothing kept answers it; an empty `path` asks about
+  # those alone, and `shared` is then false.
   #
   # kAccessDenied without `policy:vms`; kInvalid for a path a file view could not hold;
   # kNoCall when no sheet could be shown.

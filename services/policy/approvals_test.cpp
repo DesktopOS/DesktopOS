@@ -86,6 +86,25 @@ void testAnswers() {
         "forgetting asks everything again");
 }
 
+// A folder chosen in a file dialog is approved whatever was answered about it, and one approved to
+// change stays so when it is chosen to read.
+void testChosenFolders() {
+  Approvals approvals;
+  const Item network{Kind::kUse, "network:local", false};
+  approvals.answer(kDoom, {network}, {{Kind::kFolder, "/Home/Maps", true}});
+  approvals.approveFolder(kDoom, "/Home/Maps", false);
+  const auto *review = approvals.find(kDoom);
+  check((review->approved == std::vector<Item>{network, {Kind::kFolder, "/Home/Maps", false}}) &&
+            review->declined.empty(),
+        "a folder declined is approved once chosen, to read");
+  approvals.approveFolder(kDoom, "/Home/maps", true);
+  check(review->approved == std::vector<Item>{network, {Kind::kFolder, "/Home/maps", true}},
+        "and to change once chosen for that, held once whatever its capitals");
+  approvals.approveFolder(kDoom, "/Home/maps", false);
+  check(review->approved == std::vector<Item>{network, {Kind::kFolder, "/Home/maps", true}},
+        "and still to change once chosen to read");
+}
+
 // What is saved loads as it was; a malformed item, or one a person is no longer asked about, is
 // left out and the rest kept.
 void testSaving() {
@@ -147,6 +166,7 @@ void testStamps() {
 int main() {
   testItems();
   testAnswers();
+  testChosenFolders();
   testSaving();
   testStamps();
   if (failures) {

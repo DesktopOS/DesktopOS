@@ -64,9 +64,8 @@ constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
 constexpr const char *kVmsScope = "vms";
 
-// The application Linux's answers are kept for: the Linux component, named as an installed
-// bundle's program would be. See services/policy.md#linux.
-constexpr const char *kLinux = "/User/Apps/Linux/Linux";
+// The application Linux's answers are kept for. See services/policy.md#linux.
+using applications::kLinux;
 
 // What Linux may be given of the network, each a use as a bundle's manifest writes it.
 constexpr const char *kLinuxNetwork[] = {"network:internet", "network:local"};
@@ -337,7 +336,8 @@ public:
   }
 
   // Keeps `path` for `application` to see whenever it is opened, setting `kept` unless it is a
-  // program nothing is kept for.
+  // program nothing is kept for. One for Linux is kept as an answer to its folder sheet is, where
+  // guestAccess finds it.
   SystemCallError keepFolder(const std::string &application, const std::string &path, bool write,
                              bool &kept) {
     kept = false;
@@ -346,6 +346,12 @@ public:
     }
     if (!applications::keptFor(application)) {
       return SystemCallError::kSuccess;
+    }
+    if (filesystem::sameName(application, kLinux)) {
+      auto approvals = load();
+      approvals.approveFolder(kLinux, filesystem::view::normal(path), write);
+      kept = keepAnswers(approvals);
+      return kept ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
     }
     auto folders = loadFolders();
     if (!folders.add(application, path, write)) {

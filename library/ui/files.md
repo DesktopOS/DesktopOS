@@ -235,9 +235,9 @@ its window (`window::Window::makeDialog`) and hands it to the Open service, whic
 `FileDialog` in it from its own process, listing folders as it sees them. The program sees nothing
 of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path, and
 goes on the application's [recent documents](../../services/open.md#recent-documents), which
-`Open.recent` gives it again in a later run. Waiting counts as the host's
-work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog holds the
-Browser's toolbar and table, a File name field, a Files of type list, a status line, and Open or Save
+`Open.recent` gives it again in a later run. A request's `failed` hears why a dialog could not be
+shown. Waiting counts as the host's work, and `cancel`, which the owner calls when stopping, closes
+the dialog. The dialog holds the Browser's toolbar and table, a File name field, a Files of type list, a status line, and Open or Save
 beside Cancel. It opens 600 by 420 units (`FileDialog::kWidth` and `kHeight`), or at the size a
 person last gave a file dialog by its frame, with its columns as wide as they were last dragged,
 whichever program showed it ([the powerbox](../../services/open.md#the-powerbox)). It starts in the

@@ -497,23 +497,28 @@ the dialog refuses the same of each: the snapshot, and the `State` in it and any
 It refuses the snapshot's `Home` as well, since a view keeps the dot entries out of `/User/Home`
 alone; a folder in it may be chosen (`view::withheldIn`). The service knows the snapshots by the
 mount table, which it reads before it shows the dialog and again once a folder is chosen, when a
-refusal fails the call with `kAccessDenied`. Only the dialog applies this: what is mounted is not
-known where a manifest is checked, so a manifest can name a snapshot's path, which the person is
-asked about as any folder it names.
+refusal fails the call with `kAccessDenied`, as it does for a folder to change on a boot partition.
+Only the dialog applies this: what is mounted is not known where a manifest is checked, so a
+manifest can name a snapshot's path, which the person is asked about as any folder it names.
 
 The Privacy page's Add Folder chooses a folder for an application rather than for itself: Settings
 names the application in `choose`'s `application`, which needs `open:folders`, which only Settings
 declares and no bundle may. The dialog is drawn in a dialog of Settings' window as any is, and the
 folder is kept for the application named, which sees it from its next start; Settings sees nothing.
+The application may be Linux, which has no manifest and which the Policy service keeps the folder for
+[with its other answers](policy.md#linux). A folder chosen for Linux is checked and kept with its
+links followed, as VmManager names the folder a command runs in, so `/Home/Maps` is kept as
+`/User/Home/Maps`. `choose` fails with `kInvalid` for a name that is neither Linux nor an installed
+application, and the page says that the folder could not be added.
 So a ported program that never shows the system's dialog can be given a folder, and that still
 happens only in a file dialog, where choosing is the consent.
 
 `useOpening` checks that an installed bundle sees a folder kept for it, that the Privacy page lists
 it, and that it does not see it once revoked, by writing what a choice keeps; choosing needs a
 person, so the dialog was checked by hand on aarch64 with `tools/drive.py`: choosing on 2026-11-16,
-and refusing `/User`, `/Volumes` and a snapshot of the user volume, its `State` and its `Home` on
-2026-12-08. The host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks which folders the
-rules name.
+refusing `/User`, `/Volumes` and a snapshot of the user volume, its `State` and its `Home` on
+2026-12-08, and choosing for Linux, to read and to change, on 2026-12-15. The host test
+([manifest_test.cpp](loader/manifest_test.cpp)) checks which folders the rules name.
 
 ## Related files
 

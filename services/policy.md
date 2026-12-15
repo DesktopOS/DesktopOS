@@ -137,8 +137,9 @@ for an application only, as files are; the same folder chosen again is kept once
 either choice said so, and an application keeps at most `Folders::kPerApplication` (64). The Open
 service reads an application's with `folders` each time it opens it. They are in
 `/User/State/Policy/Folders.json`, which only the service writes, and are read for every
-use, so the test suite chooses one by writing it. [folders.h](policy/folders.h) holds the rules,
-which the `policy folders` host test checks.
+use, so the test suite chooses one by writing it. One chosen for Linux is kept among
+[its answers](#linux) instead. [folders.h](policy/folders.h) holds the rules, which the
+`policy folders` host test checks.
 
 ## Kept entries
 
@@ -224,8 +225,12 @@ the sheet closing keep nothing, so the next command asks again. When no sheet ca
 `guestAccess` gives what is approved, which VmManager gives Linux as the guest starts.
 
 The Privacy page lists Linux with its answers. Revoking one takes it away from the guest's next
-start, and Ask Again forgets every answer, so the next command asks again. The suite cannot answer
-the sheet, so `linux` writes the answers and checks what VmManager does with them.
+start, and Ask Again forgets every answer, so the next command asks again. A folder chosen for Linux
+there ([chosen folders](open.md#chosen-folders)) is kept by `keepFolder` as an approved folder item
+(`Approvals::approveFolder`), to read or to change, in place of an earlier answer about that folder;
+one already approved to change stays so. A command run in a folder Linux may only read does not ask
+to change it. The suite cannot answer the sheet or choose a folder, so `linux` writes the answers
+and checks what VmManager does with them.
 
 ## Bluetooth pairing
 

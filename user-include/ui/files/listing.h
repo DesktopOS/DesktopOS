@@ -137,13 +137,18 @@ public:
     // or make, where the person agreed to replace one that exists, and for Folder as `write` asks.
     std::function<void(Chosen)> chosen;
 
-    // Hears the dialog closed without a choice, or failing to show. Optional.
+    // Hears the dialog closed without a choice, or failing to show without a `failed` to hear it.
+    // Optional.
     std::function<void()> canceled;
 
     // Hears that the file chosen was not given after all, as a file on a boot partition the person
     // did not allow the program to change (services/open.md#the-powerbox), in place of
     // `canceled`. Optional.
     std::function<void()> refused;
+
+    // Hears why the dialog could not be shown, or what was chosen not given, in place of
+    // `canceled`. Optional.
+    std::function<void(SystemCallError)> failed;
   };
 
   SystemFileDialog(base::Executor &executor, WindowHost &host);

@@ -188,6 +188,18 @@ void Approvals::answer(const std::string &application, const std::vector<Item> &
   }
 }
 
+void Approvals::approveFolder(const std::string &application, const std::string &path, bool write) {
+  auto &review = reviews_[application];
+  auto held = [&](const Item &item) {
+    return (item.kind == Item::Kind::kFolder) && filesystem::view::same(item.name, path);
+  };
+  write = write || std::ranges::any_of(review.approved,
+                                       [&](const Item &item) { return held(item) && item.write; });
+  std::erase_if(review.approved, held);
+  std::erase_if(review.declined, held);
+  review.approved.push_back({Item::Kind::kFolder, path, write});
+}
+
 bool Approvals::revoke(std::string_view application, const Item &item) {
   auto found = reviews_.find(application);
   if (found == reviews_.end()) {

@@ -63,6 +63,7 @@ interface Open {
   # The dialog refuses a folder that holds applications' data. `application`, which only a caller
   # given `open:folders` may name, as the Privacy page's Add Folder does, chooses the folder for
   # that application rather than the caller, kept for its next opening; the caller sees nothing.
+  # applications::kLinux names Linux, which sees the folder from the guest's next start.
   #
   # `title` is its caption, "Open", "Save As" or "Choose Folder" when empty. It starts in the folder
   # `path` names, or the folder of the file it names with that file selected; `name` is the name a
