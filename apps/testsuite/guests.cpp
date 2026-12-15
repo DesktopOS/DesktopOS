@@ -1032,9 +1032,16 @@ int testLinuxNetwork() {
                           "127.0.0.1\n", 30);
   failures +=
       expectLinux({"sh", "-c", "nslookup -type=a host.test | grep -o REFUSED"}, 0, "REFUSED\n", 30);
-  failures += expectLinux(
-      {"sh", "-c", "wget -q -T 10 -O /dev/null http://192.0.2.1/ 2>/dev/null || echo refused"}, 0,
-      "refused\n", 30);
+  // A program's connect fails as the host's does, rather than succeeding before the host has tried:
+  // at a port nothing listens on, and at an address Linux may not reach.
+  failures += expectLinux({"sh", "-c",
+                           "wget -q -T 10 -O /dev/null http://10.0.2.2:1/ 2>&1 | "
+                           "grep -o 'connect to remote host.*'"},
+                          0, "connect to remote host (10.0.2.2): Connection refused\n", 30);
+  failures += expectLinux({"sh", "-c",
+                           "wget -q -T 10 -O /dev/null http://192.0.2.1/ 2>&1 | "
+                           "grep -o 'connect to remote host.*'"},
+                          0, "connect to remote host (192.0.2.1): Host is unreachable\n", 30);
   return failures;
 }
 

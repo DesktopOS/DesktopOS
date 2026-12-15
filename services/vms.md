@@ -572,8 +572,16 @@ the socket lookup gives the agent each TCP connection and UDP datagram for an ad
 the agent connects to the host's port 1025 and says where it was for ([the
 protocol](vms/agent.md#connections)). The worker makes it with a socket of its own and relays
 the bytes or datagrams both ways, so Linux reaches what the host reaches, as the host's rules allow
-it. A program's `connect` succeeds once the agent accepts it; one the host cannot make is reset
-straight after. An exchange of datagrams ends after 30 seconds with nothing passing either way.
+it. An exchange of datagrams ends after 30 seconds with nothing passing either way.
+
+A program's `connect` succeeds once the host's has, and otherwise fails as it did, so a program that
+tries each of a name's addresses in turn, or IPv6 and IPv4 at once, goes on to one the host can
+reach. An nftables rule queues the packet that opens each connection, a program's or a container's,
+to the agent, which lets it go on once the worker answers that the connection is made. Otherwise it
+has Linux reject the packet: with a reset, `ECONNREFUSED` to the program, or with an ICMP error for
+no route (`ENETUNREACH`), an unreachable host (`EHOSTUNREACH`) or one Linux may not reach
+(`EHOSTUNREACH` over IPv4 and `EACCES` over IPv6). Where the host's connection timed out, the packet
+is dropped, and the program's times out in its turn.
 
 Linux's `/etc/resolv.conf` names `127.0.0.53`, where the agent answers DNS questions over UDP and
 TCP by asking the worker, which looks the names up as the host does
@@ -680,7 +688,8 @@ naming it, and that `exec` carries input and output on its upgraded connection, 
 of sending. Where the run attaches a network, Linux may reach the local network and not the
 internet, and `linux` checks that it fetches a page and 4 MB from the run's HTTP server, posts 2.5
 MB that come back the same, asks the run's DNS server over UDP, looks up `localhost` through the
-host, and is refused a name and an address on the internet. Every command but those checking
+host, is refused a name and an address on the internet, and is told a connection to a port nothing
+listens on was refused. Every command but those checking
 [environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
 guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
 terminal or `--install`, nor without the internet. Where the run attaches a network, the suite
@@ -728,8 +737,10 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   a second after it listens.
 - **A connection to a server that has stopped listening** is taken and then closed, rather than
   refused.
-- **A connection the host cannot make is reset** once Linux has accepted it, rather than refused or
-  timed out: a program sees `ECONNRESET` where it would see `ECONNREFUSED` or `EHOSTUNREACH`.
+- **Removing the `desktop` table from nftables**, as `nft flush ruleset` in Linux does, has every
+  `connect` succeed at once until Linux next starts, and a connection the host cannot make is then
+  reset.
+- **A datagram the host cannot send is dropped**, with no error to the program that sent it.
 - **Names are A, AAAA and PTR only**, and answers last 10 seconds, whatever the records say.
 - **A rename on the host reaches Linux as a removal and an addition**: inotify reports `IN_DELETE`
   and `IN_CREATE` rather than a move, and a program in Linux in a directory renamed finds it

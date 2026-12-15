@@ -29,7 +29,8 @@ The guest's address is 3 and the host's 2.
   ends first, the agent sends the command's process group `SIGHUP`.
 - **Relays.** Once told Network, for each connection a program in Linux makes elsewhere, and each
   exchange of UDP datagrams between two endpoints, the agent connects to the host's port 1025 and
-  sends Connect. The worker makes it with a socket of its own and answers Connected. A TCP
+  sends Connect. The worker makes it with a socket of its own and answers Connected, until when the
+  agent holds the program's TCP connection ([the network](../vms.md#the-network)). A TCP
   connection then carries the bytes each way unchanged, and ends as a stream does: the host's end
   of the stream is a shutdown for sending, and the agent's a shutdown or close. A UDP exchange
   carries Datagram messages each way and ends when the agent closes it. A connection the host could
@@ -56,7 +57,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 12, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 13, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
