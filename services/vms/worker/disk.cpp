@@ -50,6 +50,9 @@ constexpr uint32_t kMostClearRanges = 32;
 // What passes through the thread's buffer at once.
 constexpr size_t kPiece = size_t{1} << 20;
 
+// What Linux may have written that the host has not been asked to write out.
+constexpr uint64_t kMostUnwritten = uint64_t{64} << 20;
+
 // What a request starts with, and each range of a discard or a range to zero.
 struct Header {
   uint32_t type;
@@ -212,6 +215,7 @@ uint32_t Disk::carry(Chain &chain) {
   case kOut:
     return answer(store(chain, offset, chain.readableSize() - sizeof(header)), 0);
   case kFlushRequest:
+    unwritten_ = 0;
     return answer((fsync(file_) == 0) ? kOk : kFailed, 0);
   case kIdentify: {
     char serial[20] = {};
@@ -262,7 +266,23 @@ uint8_t Disk::store(const Chain &chain, uint64_t offset, size_t length) {
     }
     done += static_cast<size_t>(put);
   }
+
+  unwritten_ += length;
+  if (unwritten_ >= kMostUnwritten) {
+    writeOut();
+  }
   return kOk;
+}
+
+void Disk::writeOut() {
+  unwritten_ = 0;
+  if (holes_) {
+    rpc::File::Client file(*holes_);
+    auto request = file.flushRequest();
+    request.setDurable(false);
+    // A failure is the next flush's to report, which tries again.
+    (void)request.send().wait();
+  }
 }
 
 uint8_t Disk::clear(const Chain &chain, bool zero) {

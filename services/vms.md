@@ -370,7 +370,8 @@ The worker gives it to Linux as a virtio block device of 4 KB blocks
 processor never waits on the host's files: reads and writes at the same offsets in the file, a flush
 as `fsync`, and a discard, or a range Linux asks to be zeroes, as a hole punched in the file
 ([File.punchHole](files.md#holes)). Where the file system cannot punch holes, the disk offers no
-discards and writes zeroes.
+discards and writes zeroes. After every 64 MB Linux writes, the device has the host write them to the
+volume before it takes more, so Linux's writes do not fill the computer's memory.
 
 The image holds the disk's file system as `mke2fs` made it, ext4 the disk's length, and the agent
 writes it to a disk that has none. The agent mounts the disk at `/var/lib/desktop` with discards on,

@@ -62,6 +62,8 @@ private:
   // Makes [offset, offset + length) read as zeroes, punching a hole where it can, or with `zero`
   // writing zeroes where it cannot. False if a write failed.
   bool punch(uint64_t offset, uint64_t length, bool zero);
+  // Has the host write out what Linux has written, and waits for it, where the file has a channel.
+  void writeOut();
 
   std::mutex &lock_;
   int file_;
@@ -80,5 +82,10 @@ private:
 
   // The thread's buffer, through which every byte passes between the chain and the file.
   std::vector<uint8_t> buffer_;
+
+  // The thread's count of bytes written since the host was last asked to write them out. Linux
+  // writes as fast as the host's memory takes them, and a page not yet written out cannot be
+  // reclaimed.
+  uint64_t unwritten_ = 0;
 };
 } // namespace desktop::vms::worker::virtio
