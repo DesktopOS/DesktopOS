@@ -4548,7 +4548,7 @@ void previewing() {
   browser.go("/Pictures");
   browser.listed(listing.back().second, {files::Listing::Status::Listed,
                                          {{"photo.png", false, 1536, 1760000000},
-                                          {"notes.txt", false, 12, 0},
+                                          {"notes.txt", false, 12, 0, 4096},
                                           {"Album", true, 0, 0}}});
 
   ui::Lifetime owner;
@@ -4646,7 +4646,7 @@ void previewing() {
   browser.go("/Pictures");
   browser.listed(listing.back().second, {files::Listing::Status::Listed,
                                          {{"photo.png", false, 1536, 1760000000},
-                                          {"notes.txt", false, 40, 1},
+                                          {"notes.txt", false, 40, 1, 4096},
                                           {"Album", true, 0, 0}}});
   browser.select("notes.txt");
   window.follow(browser.selection());
@@ -4669,7 +4669,7 @@ void previewing() {
   browser.go("/Pictures");
   browser.listed(listing.back().second, {files::Listing::Status::Listed,
                                          {{"photo.png", false, 1536, 1760000000},
-                                          {"notes.txt", false, 4530, 2},
+                                          {"notes.txt", false, 4530, 2, 8192},
                                           {"Album", true, 0, 0}}});
   browser.select("notes.txt");
   window.follow(browser.selection());
