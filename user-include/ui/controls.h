@@ -499,9 +499,9 @@ struct TableColumn {
   // Fixed, or a fill sharing by weight what the fixed columns leave.
   Length width = fill();
   bool alignEnd = false;
-  // Its cells in the tabular face, for numbers that line up from row to row, such as sizes and
-  // dates.
-  bool tabular = false;
+  // Its cells are numbers, such as sizes and dates: drawn in the tabular face so they line up from
+  // row to row, and sorted largest or latest first by the first press on its header.
+  bool numeric = false;
 };
 
 // Whether a row of an outline shows a disclosure triangle, and which way it points: at its first

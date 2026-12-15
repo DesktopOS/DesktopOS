@@ -252,8 +252,8 @@ Inside a one-unit rule, the header is 20 units tall and the rows 18, with the fi
 picture 16 units square, 4 in. A column is fixed or shares by weight what the fixed ones leave of
 the width, less the 15-unit scroll bar's room, which is always kept so columns do not move when the
 bar appears; a column whose cells line up at their end, as sizes do, has its title there too. A
-`tabular` column draws its cells with tabular figures, so numbers written alike line up from row
-to row, as the file browser's sizes and dates do. A cell's text is cut off at its column's edge,
+`numeric` column, such as the file browser's sizes and dates, draws its cells with tabular figures,
+so numbers written alike line up from row to row. A cell's text is cut off at its column's edge,
 and pointing at a cell cut off so shows its text whole in place ([tooltips](#tooltips)). The
 rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
 does, and the wheel scrolls them.
@@ -269,8 +269,9 @@ next row whose first cell begins with what was typed, ignoring case: letters typ
 of each other add up to one name, the same letter again moves on to the next row beginning with it,
 and a navigation key starts again. A header raises under the pointer (through `Control::moved`,
 which hears the pointer move within a control) and sinks while a press holds it; the release sorts
-by its column if the pointer is still on it, and pressing the column the table is sorted by turns
-the order around. The sorted column's header shows an arrow pointing up for ascending and down for
+by its column if the pointer is still on it: ascending, or descending for a `numeric` column, so
+the largest or latest comes first. Pressing the column the table is sorted by turns the order
+around. The sorted column's header shows an arrow pointing up for ascending and down for
 descending. The table only shows and changes the sort; the application sorts the rows and keeps
 the selection on the same item when their order changes. `selectionChanged` and `sorted` run after
 the bindings are written.

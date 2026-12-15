@@ -229,7 +229,7 @@ public:
     const auto &column = table_.columns[*c];
     auto r = geometry.row(*index);
     Rect cell{geometry.columns[*c].x, r.y, geometry.columns[*c].width, r.height};
-    auto style = column.tabular ? LabelStyle::Tabular : LabelStyle::Normal;
+    auto style = column.numeric ? LabelStyle::Tabular : LabelStyle::Normal;
     auto width = tree.measureStyled(style, row.cells[*c]);
     auto start = textLeft(geometry, *index, *c, row);
     if (column.alignEnd) {
@@ -405,10 +405,11 @@ public:
       return true;
     }
     // Pressing the column it is sorted by turns the order around; another sorts by that column,
-    // starting from the top.
-    const auto &key = table_.columns[*header].key;
+    // ascending, or descending if its cells are numbers.
+    const auto &column = table_.columns[*header];
     auto sort = table_.sort.get();
-    sort = sort.column == key ? TableSort{key, !sort.descending} : TableSort{key, false};
+    sort = sort.column == column.key ? TableSort{column.key, !sort.descending}
+                                     : TableSort{column.key, column.numeric};
     table_.sort.set(sort);
     auto sorted = table_.sorted;
     sorted.invoke();
@@ -1139,7 +1140,7 @@ private:
         }
         x = textLeft(geometry, index, c, row);
         const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
-        auto style = column.tabular ? LabelStyle::Tabular : LabelStyle::Normal;
+        auto style = column.numeric ? LabelStyle::Tabular : LabelStyle::Normal;
         float width = p.width(text, style);
         if (column.alignEnd) {
           x = cell.x + cell.width - kInset - width;

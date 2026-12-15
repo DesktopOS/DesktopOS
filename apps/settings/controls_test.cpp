@@ -3322,7 +3322,7 @@ void tables() {
   std::function<void()> chosen;
   auto view = [&] {
     ui::Table table;
-    table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(80), true}};
+    table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(80), true, true}};
     table.count = names.size();
     table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {names[index], "1 KB"}}; };
     table.selected = selected.bind();
@@ -3399,23 +3399,25 @@ void tables() {
   tree.text("b");
   check(selected.get() == 1, "typing ignores case");
 
-  // The header: a press and release on a column sorts by it, again turns it around, and a press
-  // dragged off its header does nothing.
+  // The header: a press and release on a column sorts by it, descending if it is numeric, again
+  // turns it around, and a press dragged off its header does nothing.
   auto header = [&](size_t column) {
     auto g = ui::TableGeometry::of(*tree.find("files"));
     return std::pair{g.columns[column].x + 10, g.header.y + 10};
   };
   auto [sizeX, headerY] = header(1);
-  check(click(tree, sizeX, headerY) && sort.get() == ui::TableSort{"size", false} && sorts == 1,
-        "pressing a header sorts by its column");
+  check(click(tree, sizeX, headerY) && sort.get() == ui::TableSort{"size", true} && sorts == 1,
+        "pressing a numeric column's header sorts by it, largest first");
   click(tree, sizeX, headerY);
-  check(sort.get() == ui::TableSort{"size", true} && sorts == 2,
+  check(sort.get() == ui::TableSort{"size", false} && sorts == 2,
         "pressing the sorted column's header turns the order around");
   auto [nameX, nameY] = header(0);
+  check(click(tree, nameX, nameY) && sort.get() == ui::TableSort{"name", false} && sorts == 3,
+        "pressing another column's header sorts by it, ascending");
   tree.press(nameX, nameY);
   tree.hover(sizeX, headerY);
   tree.release(sizeX, headerY);
-  check(sort.get() == ui::TableSort{"size", true} && sorts == 2,
+  check(sort.get() == ui::TableSort{"name", false} && sorts == 3,
         "a header press released over another header does nothing");
   tree.unhover();
   check(tree.hover(nameX, nameY) && tree.hover(sizeX, headerY) && !tree.hover(sizeX + 2, headerY),
@@ -3466,7 +3468,7 @@ void tables() {
   check(widths.get().at("name") == geometry.columns[0].width && resized == 1 &&
             geometry.columns[0].width + geometry.columns[1].width <=
                 300 - 2 - ui::ScrollBar::kWidth &&
-            sort.get() == ui::TableSort{"size", true} && sorts == 2,
+            sort.get() == ui::TableSort{"name", false} && sorts == 3,
         "the widths binding keeps the width, which leaves the other columns room");
   widths.set({{"size", 100}});
   tree.update(view());
