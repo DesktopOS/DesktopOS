@@ -97,12 +97,12 @@ Google's leaves out: the two are one decision, made on 2026-11-07.
 
 ### One VMID on both hubs
 
-A context keeps the VMID it has on the GFXHUB and is enabled with the same VMID and
-page tables on the MMHUB, which the video engine reaches memory through. amdgpu instead grabs a
-VMID per hub at each submission (`amdgpu_vmid_grab`); here contexts already own their VMID for
-life, the limit of fourteen clients stays what it is, and no VMID changes hands while work is in
-flight. The cost is an MMHUB flush beside every GFXHUB flush of a context, including for contexts
-that never decode.
+A context is given one VMID for both hubs, enabled with the same page tables on the GFXHUB and on
+the MMHUB, which the video engine reaches memory through. amdgpu instead grabs a VMID per hub at
+each submission (`amdgpu_vmid_grab`). With one, a context's VMID changes hands only while nothing
+of it is in flight on any ring ([the AMD native context](gpu.md#the-amd-native-context)). The
+cost is an MMHUB flush beside every GFXHUB flush of a context, including for contexts that never
+decode.
 
 ### Which rings clients get
 

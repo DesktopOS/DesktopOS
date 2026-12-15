@@ -11,6 +11,8 @@
 #include "client.h"
 
 #include <base/executor.h>
+#include <chrono>
+#include <cstddef>
 #include <functional>
 #include <gpu.rpc.h>
 #include <memory>
@@ -46,9 +48,9 @@ public:
   // the caller is one of the display's clients if `display`.
   base::rpc::Handled capabilities(CapabilitiesContext context, bool display);
   // Refused if the client's program is barred (kAccessDenied), or, for a client not the display's,
-  // if it holds the backend's contextsPerClient already or the backend keeps what is left for the
-  // display's clients (kNotReady, as when the backend has no room for another). The context's
-  // system memory is charged to the client's payer.
+  // if it holds kContextsPerClient already, or kContextsPerGuest for a virtual machine's
+  // (kNotReady, as when the backend has no room for another). The context's system memory is
+  // charged to the client's payer.
   base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);
@@ -61,6 +63,18 @@ public:
     powerSample_ = std::move(sample);
   }
 
+  // How many contexts one client that is not the display's may hold, and how many a virtual
+  // machine may, whose programs each have their own.
+  static constexpr size_t kContextsPerClient = 16;
+  static constexpr size_t kContextsPerGuest = 64;
+
+  // How many times within kHangWindow one program's work may hang the GPU before it is barred, so a
+  // client that hangs it again at once cannot keep it busy recovering; and how many times all of a
+  // virtual machine's may, whose programs name themselves.
+  static constexpr size_t kHangsPerProgram = 3;
+  static constexpr size_t kHangsPerGuest = 5;
+  static constexpr auto kHangWindow = std::chrono::seconds(60);
+
   // How many contexts clients hold.
   size_t contextCount() const { return contexts_.size(); }
 
@@ -68,9 +82,10 @@ public:
   // backend finds the contexts a fault or a failed ring loses.
   void visit(const std::function<void(BackendContext &, const Client &)> &visit);
 
-  // Stops serving `application`: its contexts are lost, and it is refused new ones until the driver
-  // starts again.
-  void bar(const std::string &application, const char *why);
+  // Counts a hang of the GPU against `client`, whose work it was. Past kHangsPerProgram its program
+  // is barred, and past kHangsPerGuest a virtual machine is: the contexts are lost, and new ones
+  // refused until the driver starts again, or for a virtual machine until it is started again.
+  void blame(const Client &client);
 
   // The GPU cannot be brought back: every context is lost and no more are made (kNoCall), so
   // clients move on, as to the CPU.
@@ -95,6 +110,20 @@ private:
   // null.
   ResourceService *serving(uint64_t channel);
 
+  // Whom a hang is counted against and a bar applies to, as a name no two share: an application,
+  // whichever of its sessions it is, or a program of one virtual machine, or with `whole` all of
+  // the virtual machine.
+  static std::string culprit(const Client &client, bool whole);
+  bool barred(const Client &client) const {
+    return barred_.contains(culprit(client, false)) || barred_.contains(culprit(client, true));
+  }
+
+  struct Hang {
+    std::chrono::steady_clock::time_point at;
+    std::string program;
+    std::string guest;
+  };
+
   struct Entry {
     std::unique_ptr<ContextService> service;
     std::unique_ptr<rpc::GpuContext::Server> server;
@@ -108,6 +137,7 @@ private:
   std::function<std::string()> powerReport_;
   std::function<void(::Gpu::PowerSampleResults::Builder)> powerSample_;
   uint32_t nextId_ = 1;
+  std::vector<Hang> hangs_;
   std::set<std::string> barred_;
 };
 } // namespace desktop::gpuservice

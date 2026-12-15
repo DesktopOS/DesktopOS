@@ -14,6 +14,12 @@
 #include <string_view>
 
 namespace desktop::gpuservice {
+namespace {
+
+// The `devices` scope of a program that runs a virtual machine and passes its contexts on, which
+// only VmManager gives its workers.
+constexpr std::string_view kGuestScope = "gpu-guest";
+} // namespace
 
 base::rpc::Handled Front::capabilities(CapabilitiesContext context) {
   auto *server = co_await gate_.server();
@@ -70,6 +76,7 @@ void Connections::connect(ConnectContext &context) {
                 .payer = payerOf(context)};
   for (auto scope : context.params().getScopes()) {
     client.display = client.display || (std::string_view(scope.cStr()) == "display");
+    client.guest = client.guest || (std::string_view(scope.cStr()) == kGuestScope);
   }
   Caller caller;
   caller.front = std::make_unique<Front>(gate_, false, std::move(client));

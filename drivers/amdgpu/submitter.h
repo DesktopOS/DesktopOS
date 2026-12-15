@@ -41,9 +41,9 @@ public:
   Submitter(CommandRing &ring, MemoryHub &hub, uint32_t engine)
       : ring_(ring), hub_(hub), engine_(engine), retiredPointer_(ring.writePointer()) {}
 
-  // kUnavailable: the context's VMID does not translate through the ring's hub, or the ring's
-  // engine could not be woken. kUnflushed: the hub did not acknowledge the processor's flush of
-  // the VMID (see flushFromProcessor).
+  // kUnavailable: the context has no VMID (Context::takeVmid), or it does not translate through the
+  // ring's hub, or the ring's engine could not be woken. kUnflushed: the hub did not acknowledge
+  // the processor's flush of the VMID (see flushFromProcessor).
   enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull, kUnavailable, kUnflushed };
 
   // What a refusal means, for the log.

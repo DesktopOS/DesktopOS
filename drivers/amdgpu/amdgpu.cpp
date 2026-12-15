@@ -290,10 +290,8 @@ constexpr auto kHangTimeout = std::chrono::seconds(2);
 // How long a hung graphics ring or compute queue has its oldest submission's waves killed, again
 // and again, before the GPU is reset instead (amdgpu_ring_soft_recovery's deadline).
 constexpr auto kWaveKillTime = std::chrono::milliseconds(10);
-// How many resets within kResetWindow one program's work may need before the driver stops serving
-// it, so a client that hangs the GPU again at once cannot keep the screen going dark; and how many
-// the device makes, whoever needed them, before it stops serving every client.
-constexpr size_t kResetLimit = 3;
+// How many resets the device makes within kResetWindow, whoever needed them, before it stops
+// serving every client.
 constexpr size_t kDeviceResetLimit = 8;
 constexpr auto kResetWindow = std::chrono::seconds(60);
 // How long a reset waits for the SMU to answer DeviceDriverReset.
@@ -307,7 +305,7 @@ constexpr Context::Limits kDriverLimits{.vramReserve = 0,
 // memory (GpuResource.present refuses system memory), so no other context may take it. Two outputs
 // at 3840x2160, four bytes a pixel and three surfaces each (Mesa's display WSI keeps three), need
 // about 200 MB, and twice that while a context a reset lost still has buffers on the screen
-// (AmdBackend::kVmidsKeptForDisplay); the rest is room for what the compositor draws in between.
+// (VmidPool::kKeptForDisplay); the rest is room for what the compositor draws in between.
 // At most a quarter of the heap, so a small carve-out still leaves most of it to everyone.
 constexpr uint64_t kDisplayReserve = 512ull << 20;
 
@@ -938,8 +936,7 @@ private:
   // with every context lost and no more made, if the chip is not one amdgpu resets, the display
   // cannot be lit again afterwards, the engines did not come back, or this is more than
   // kDeviceResetLimit resets in kResetWindow. `culprit`, the client whose work the ring was stuck
-  // on, is blamed: after more than kResetLimit resets in kResetWindow blamed on its program, the
-  // program is no longer served. See Resetting the GPU in the README.
+  // on, is blamed (Server::blame). See Resetting the GPU in the README.
   base::Async<bool> reset(std::string why, std::optional<Client> culprit) {
     if (resetting_ || suspended_) {
       co_return false;
@@ -966,15 +963,10 @@ private:
     }
     resetting_ = true;
     auto started = std::chrono::steady_clock::now();
-    std::erase_if(resets_,
-                  [started](const Reset &past) { return started - past.at > kResetWindow; });
-    auto blamed = (culprit && !culprit->application.empty()) ? culprit->application : std::string();
-    resets_.push_back({started, blamed});
+    std::erase_if(resets_, [started](auto past) { return started - past > kResetWindow; });
+    resets_.push_back(started);
     auto tooMany = resets_.size() > kDeviceResetLimit;
-    auto blamedResets = static_cast<size_t>(
-        std::count_if(resets_.begin(), resets_.end(),
-                      [&blamed](const Reset &past) { return past.application == blamed; }));
-    auto barring = !blamed.empty() && (blamedResets > kResetLimit);
+    auto blamed = culprit ? culprit->owner() : std::string();
     ++resetCount_;
     base::logError("Resetting %s (reset %llu since boot): %s%s%s.", name_.c_str(),
                    static_cast<unsigned long long>(resetCount_), why.c_str(),
@@ -1058,8 +1050,8 @@ private:
       stopServing("it needed more than eight resets in a minute");
       co_return false;
     }
-    if (barring && server_) {
-      server_->bar(blamed, "its work needed more than three resets in a minute");
+    if (culprit && server_) {
+      server_->blame(*culprit);
     }
     releaseClients();
     co_return true;
@@ -3502,8 +3494,8 @@ private:
       return false;
     }
     const char *reason = nullptr;
-    context_ =
-        Context::create(*gfxHub_, &*hub_, *heap_, gfxVmids_, kDriverLimits, access_, {}, reason);
+    context_ = Context::create(*gfxHub_, &*hub_, *heap_, gfxVmids_, Context::Vmid::kKept,
+                               kDriverLimits, access_, {}, reason);
     if (!context_) {
       base::logError("Not starting the VMID 1 queue: no context, since %s.", reason);
       return false;
@@ -4565,16 +4557,12 @@ private:
   // Whether the engines were last started again with the power kept, by a reset or
   // amdgpucycle=1, which keeps power saving off until a suspend to RAM (startPowerSaving).
   bool keptPower_ = false;
-  // A reset asked for or under way, which a suspend waits for; when the last few were and whose
-  // program each was blamed on, empty if none, for the limits; and how many there have been.
+  // A reset asked for or under way, which a suspend waits for; when the last few were, for
+  // kDeviceResetLimit; and how many there have been.
   bool resetAsked_ = false;
   bool resetting_ = false;
   base::Waiters resetDone_{executor_};
-  struct Reset {
-    std::chrono::steady_clock::time_point at;
-    std::string application;
-  };
-  std::vector<Reset> resets_;
+  std::vector<std::chrono::steady_clock::time_point> resets_;
   uint64_t resetCount_ = 0;
   // How many hung rings killing a context's waves let go on, without a reset.
   uint64_t wavesKilled_ = 0;

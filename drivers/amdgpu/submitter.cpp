@@ -25,7 +25,8 @@ const char *Submitter::describe(Refused refused) {
   case Refused::kFull:
     return "the ring has no room";
   case Refused::kUnavailable:
-    return "the context does not reach the ring's hub, or the ring's engine could not be woken";
+    return "the context has no VMID or does not reach the ring's hub, or the ring's engine could "
+           "not be woken";
   case Refused::kUnflushed:
     return "the hub did not acknowledge the processor's flush of the context's VMID";
   }
@@ -59,7 +60,7 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
       return {.refused = Refused::kUnmapped};
     }
   }
-  if (!context.on(hub_)) {
+  if (!context.vmid() || !context.on(hub_)) {
     return {.refused = Refused::kUnavailable};
   }
   if (!hasRoom(buffers.size())) {

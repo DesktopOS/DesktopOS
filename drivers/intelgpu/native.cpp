@@ -311,7 +311,7 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   if (error != SystemCallError::kSuccess) {
     co_return Presented{.error = error};
   }
-  const auto &application = xe.client_.application;
+  const auto &application = xe.owner_;
   if ((shownApplication_ != application) || (shownModifier_ != request.modifier)) {
     shownApplication_ = application;
     shownModifier_ = request.modifier;
@@ -328,8 +328,22 @@ void XeBackend::retire(gpuservice::Server &server) {
   });
 }
 
+std::optional<gpuservice::Client> XeBackend::clientOf(gpuservice::Server &server,
+                                                      const Queue &queue) {
+  std::optional<gpuservice::Client> found;
+  server.visit([&](gpuservice::BackendContext &context, const gpuservice::Client &client) {
+    const auto &queues = static_cast<XeContext &>(context).queues_;
+    if (!found && std::any_of(queues.begin(), queues.end(), [&queue](const auto &entry) {
+          return entry.second.queue.get() == &queue;
+        })) {
+      found = client;
+    }
+  });
+  return found;
+}
+
 XeContext::XeContext(XeBackend &backend, gpuservice::Client client)
-    : backend_(backend), gpu_(backend.gpu()), client_(std::move(client)) {
+    : backend_(backend), gpu_(backend.gpu()), client_(std::move(client)), owner_(client_.owner()) {
   progress_.onLost([this] {
     if (auto *shared = this->shared()) {
       __atomic_fetch_add(&shared->async_error, 1u, __ATOMIC_RELEASE);
@@ -597,12 +611,11 @@ int XeContext::gemCreate(const uint8_t *command) {
   }
   auto limit = backend_.memoryLimit();
   if ((size > limit) || (used_ > limit - size)) {
-    base::logWarning("No %llu KB GPU buffer for %s: it holds %llu of the %llu MB of system memory "
-                     "it may.",
-                     static_cast<unsigned long long>(size >> 10),
-                     client_.application.empty() ? "a client" : client_.application.c_str(),
-                     static_cast<unsigned long long>(used_ >> 20),
-                     static_cast<unsigned long long>(limit >> 20));
+    base::logWarning(
+        "No %llu KB GPU buffer for %s: it holds %llu of the %llu MB of system memory "
+        "it may.",
+        static_cast<unsigned long long>(size >> 10), owner_.empty() ? "a client" : owner_.c_str(),
+        static_cast<unsigned long long>(used_ >> 20), static_cast<unsigned long long>(limit >> 20));
     response.ret = -ENOMEM;
     return 0;
   }
@@ -622,7 +635,7 @@ int XeContext::gemCreate(const uint8_t *command) {
   return 0;
 }
 
-gpuservice::BackendObject *XeContext::claim(uint64_t blobId, uint64_t size) {
+gpuservice::BackendObject *XeContext::claim(uint64_t blobId, uint64_t size, uint32_t resourceId) {
   if (blobId >> 32) {
     return nullptr;
   }
@@ -633,14 +646,15 @@ gpuservice::BackendObject *XeContext::claim(uint64_t blobId, uint64_t size) {
   auto object = std::make_unique<Object>();
   object->memory = std::move(found->second);
   unclaimed_.erase(found);
-  object->resourceId = nextResourceId_++;
+  object->resourceId = resourceId;
   auto *claimed = object.get();
   objects_[claimed->resourceId] = std::move(object);
   return claimed;
 }
 
 gpuservice::BackendObject *XeContext::attach(const gpuservice::BackendContext &,
-                                             const gpuservice::BackendObject &foreign) {
+                                             const gpuservice::BackendObject &foreign,
+                                             uint32_t resourceId) {
   // Every context of the service is one of this backend's.
   const auto &object = static_cast<const Object &>(foreign);
   // A buffer private to a VM is never shared.
@@ -649,7 +663,7 @@ gpuservice::BackendObject *XeContext::attach(const gpuservice::BackendContext &,
   }
   auto attached = std::make_unique<Object>();
   attached->memory = object.memory;
-  attached->resourceId = nextResourceId_++;
+  attached->resourceId = resourceId;
   auto *result = attached.get();
   objects_[result->resourceId] = std::move(attached);
   return result;
@@ -924,7 +938,7 @@ int XeContext::execQueueCreate(const gpuservice::VdrmRequest &header, const uint
     }
     entry.queue = gpu_.submission(found->first)
                       .createQueue(*found->second, vm->second.vm.get(),
-                                   gucPriority(request.priority), client_.application);
+                                   gucPriority(request.priority), owner_);
     if (!entry.queue) {
       response.ret = -ENOMEM;
       return 0;
@@ -1034,8 +1048,7 @@ void XeContext::ban(QueueEntry &entry) {
     __atomic_fetch_or(&shared->banned_timelines, uint64_t{1} << entry.timeline, __ATOMIC_RELEASE);
   }
   base::logWarning("GPU: %s's queue on timeline %u was reset; its context is lost.",
-                   client_.application.empty() ? "a client" : client_.application.c_str(),
-                   entry.timeline);
+                   owner_.empty() ? "a client" : owner_.c_str(), entry.timeline);
   lose();
 }
 

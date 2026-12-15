@@ -104,7 +104,12 @@ struct GpuRingWork {
 interface GpuContext {
   # Values are the virtio-gpu blob memory and usage flag fields. Unsupported combinations fail
   # before a resource is created. Host-only blobs have no guest backing entries.
-  createBlob @0 (memory :UInt32, flags :UInt32, blobId :UInt64, size :UInt64)
+  #
+  # `commandId` is how the context's command streams will name the resource, for a caller whose
+  # client numbers them itself, as a virtual machine's kernel does, and zero for the driver to
+  # choose. kExists if a resource of the context has that name already, and kNoCall where only the
+  # driver can choose.
+  createBlob @0 (memory :UInt32, flags :UInt32, blobId :UInt64, size :UInt64, commandId :UInt32)
                 -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 
   # Answers once the command is queued to the device, before the host processes it, so a later
@@ -125,8 +130,9 @@ interface GpuContext {
   # consumed. The memory lasts until every context holding it has let it go, whatever becomes of
   # the context that made it, and counts against that context's memory only. The new channel cannot
   # map the memory. kNotFound if `resource` does not lead to one of this driver's buffers, and
-  # kNoCall where the driver cannot share resources.
-  attach @3 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"))
+  # kNoCall where the driver cannot share resources. `commandId` is as createBlob's.
+  attach @3 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"),
+             commandId :UInt32)
       -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 }
 

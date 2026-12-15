@@ -32,16 +32,41 @@ namespace desktop::amdgpu {
 
 using gpuservice::Payer;
 
-// A hub's process VMIDs, 1 to 15. VMID 0 is the driver's own.
+class Context;
+
+// The process VMIDs, 1 to 15, by which the hubs and rings tell address spaces apart, and which
+// context holds each. VMID 0 is the driver's own.
+//
+// A context takes one as it submits work (Context::takeVmid) and holds it until another needs it
+// while none of the first's work is in flight, the one unused longest going first, as amdgpu's
+// amdgpu_vmid_grab hands them out, so any number of contexts share them. A context made for the
+// display's clients or the driver takes one when it is made and keeps it.
 class VmidPool {
 public:
-  std::optional<uint32_t> take();
-  void give(uint32_t vmid);
-  // How many take() could still hand out.
-  uint32_t available() const;
+  // How many VMIDs the contexts that share leave for those that keep theirs: the compositor holds
+  // one, and two while the context a reset lost still has buffers on the screen.
+  static constexpr uint32_t kKeptForDisplay = 2;
+
+  // A VMID for `context`, which has none: a free one, or one taken from a context that shares and
+  // has no work in flight. Nullopt if there is neither, until work finishes.
+  std::optional<uint32_t> take(Context &context);
+  void give(uint32_t vmid) { holders_[vmid] = {}; }
+  // `vmid` is being used now.
+  void used(uint32_t vmid) { holders_[vmid].used = ++uses_; }
+
+  // Holds one sharing context at a time to its VMID, as amdgpu reserves one for one address space
+  // at a time. False if another is.
+  bool reserve(const Context &context);
+  void unreserve(const Context &context);
 
 private:
-  uint32_t used_ = 1;
+  struct Holder {
+    Context *context = nullptr;
+    uint64_t used = 0;
+  };
+  std::array<Holder, 16> holders_{};
+  uint64_t uses_ = 0;
+  const Context *reserved_ = nullptr;
 };
 
 // Memory a context allocated, in one of amdgpu's two heaps: VRAM, from the carve-out, or GTT,
@@ -95,7 +120,7 @@ private:
   base::Vmar mapping_;
 };
 
-// One client's GPU address space: its page tables, the VMID it runs in, the buffers it has
+// One client's GPU address space: its page tables, the VMID its work runs in, the buffers it has
 // allocated, within its limits, and those of other contexts it has adopted; and, as a Progress, its
 // timelines and the progress page where the driver reports its submissions' completion. See
 // drivers/gpu.md, The AMD native context.
@@ -115,23 +140,38 @@ public:
     uint64_t gtt = 0;
   };
 
-  // A context with a VMID from `vmids`, its root table from `heap` and a zeroed progress page,
-  // enabled on `hub` over the whole 48-bit range, and with the same VMID and tables on `videoHub`
-  // if given, the MMHUB the video engine reaches memory through. Its system memory is charged to
-  // `payer`, which holds kCharge, or to the driver if it is null (see pagesetCharge). Null, with
-  // `reason` set, if any is exhausted or a hub does not acknowledge its flush.
+  // Whether a context keeps one VMID from when it is made, or shares the others' (VmidPool).
+  enum class Vmid { kKept, kShared };
+
+  // A context with its root table from `heap` and a zeroed progress page, whose VMID comes from
+  // `vmids` as `vmid` says, enabled on `hub` over the whole 48-bit range, and with the same VMID
+  // and tables on `videoHub` if given, the MMHUB the video engine reaches memory through. Its
+  // system memory is charged to `payer`, which holds kCharge, or to the driver if it is null (see
+  // pagesetCharge). Null, with `reason` set, if any is exhausted or a hub does not acknowledge its
+  // flush.
   static std::unique_ptr<Context> create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
-                                         VmidPool &vmids, const Limits &limits,
+                                         VmidPool &vmids, Vmid vmid, const Limits &limits,
                                          base::DeviceRef device, Payer payer, const char *&reason);
 
-  // Unmaps and frees everything, disables the VMID on its hubs and returns it to the pool.
+  // Unmaps and frees everything, and if it holds a VMID, disables it on its hubs and returns it to
+  // the pool.
   ~Context();
 
   Context(const Context &) = delete;
   Context &operator=(const Context &) = delete;
 
+  // The VMID its work runs in, or zero while it has none. Work in flight holds it there.
   uint32_t vmid() const { return vmid_; }
-  // The application that made the context, as its client named it, or empty for the driver's own.
+  bool keepsVmid() const { return keepsVmid_; }
+
+  // Makes sure the context has a VMID, for a submission made before anything is waited for. False
+  // if every one is taken by work in flight, until some finishes.
+  bool takeVmid();
+
+  // Whether none of its work is in flight.
+  bool idle() const { return finished(issued()); }
+
+  // Whose work the context's is (gpuservice::Client::owner), or empty for the driver's own.
   const std::string &owner() const { return owner_; }
   void setOwner(std::string owner) { owner_ = std::move(owner); }
   MemoryHub &hub() const { return hub_; }
@@ -212,6 +252,7 @@ public:
   std::string describe(uint64_t address) const;
 
   // Invalidates the VMID's translations on each of its hubs. False if one does not acknowledge.
+  // Without a VMID there is nothing to do, since taking one has every ring flush it first.
   bool flush();
 
   // Whether `size` bytes from `address` lie in one mapping, as amdgpu_cs_find_mapping requires of
@@ -223,6 +264,8 @@ public:
   bool read(uint64_t address, std::span<uint32_t> into) const;
 
 private:
+  friend class VmidPool;
+
   void changed();
 
   struct Mapping {
@@ -266,6 +309,7 @@ private:
   base::DeviceRef device_;
   Payer payer_;
   uint32_t vmid_ = 0;
+  bool keepsVmid_ = false;
   std::string owner_;
   PageTables tables_;
   std::list<Held> buffers_;

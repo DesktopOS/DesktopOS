@@ -41,13 +41,10 @@ constexpr unsigned kMediaVersion = 3002;
 // How many unexpected engine interrupts are logged.
 constexpr unsigned kLoggedEngineInterrupts = 16;
 
-// How many times within kHangWindow one program's work may hang, whether the GuC reset its context
-// or the driver took it off its engine, before the driver stops serving it, so a client that hangs
-// the GPU again at once cannot keep it busy recovering; and how many GT resets the GPU may need in
-// it before the driver stops serving every client. The AMD driver's limits.
-constexpr size_t kHangLimit = 3;
+// How many GT resets the GPU may need within kResetWindow before the driver stops serving every
+// client: the AMD driver's limit.
 constexpr size_t kResetLimit = 8;
-constexpr auto kHangWindow = std::chrono::seconds(60);
+constexpr auto kResetWindow = std::chrono::seconds(60);
 // How long GDRST's full reset may take (do_gt_reset).
 constexpr auto kGtResetTimeout = std::chrono::milliseconds(5);
 // The command-line option that keeps clients from compressing.
@@ -222,7 +219,7 @@ base::Async<bool> Gpu::start() {
       [this](::Gpu::PowerSampleResults::Builder results) { powerSample(results); });
   server_->onPowerReport([this] { return powerReport(); });
   for (unsigned index = 0; index < 2; ++index) {
-    submissions_[index]->onHang = [this](const std::string &application) { hung(application); };
+    submissions_[index]->onHang = [this](const Queue &queue) { hung(queue); };
     submissions_[index]->onResetNeeded = [this, index](std::string why) {
       requestReset(index, std::move(why));
     };
@@ -398,7 +395,7 @@ base::Async<bool> Gpu::checkNative() {
     create.blob_id = blob;
     create.cpu_caching = DRM_XE_GEM_CPU_CACHING_WB;
     if ((co_await send(gem, sizeof(desktop_xe_gem_create_response), 0)) && !result()) {
-      objects[blob - 1] = context.claim(blob, 4096);
+      objects[blob - 1] = context.claim(blob, 4096, blob);
     }
   }
   if (!engines || !vm || !objects[0] || !objects[1]) {
@@ -728,15 +725,10 @@ base::Async<bool> Gpu::loadGuc(Gt &gt, Guc &guc) {
   co_return done;
 }
 
-void Gpu::hung(const std::string &application) {
-  auto now = base::MonotonicClock::now();
-  std::erase_if(hangs_, [now](const Hang &past) { return now - past.at > kHangWindow; });
-  hangs_.push_back({now, application, false});
-  auto hangs = static_cast<size_t>(
-      std::count_if(hangs_.begin(), hangs_.end(),
-                    [&application](const Hang &past) { return past.application == application; }));
-  if (!application.empty() && server_ && (hangs == kHangLimit + 1)) {
-    server_->bar(application, "its work hung more than three times in a minute");
+void Gpu::hung(const Queue &queue) {
+  auto client = server_ ? backend_->clientOf(*server_, queue) : std::nullopt;
+  if (client) {
+    server_->blame(*client);
   }
 }
 
@@ -751,14 +743,12 @@ void Gpu::requestReset(unsigned index, std::string why) {
 // xe_gt_reset: the GT's clients held, its queues stopped, those with unfinished jobs lost, the GT
 // reset and brought back, and the clients let go, whose lost queues lose their contexts. The
 // display goes on, since a GT reset leaves it alone. Not serving any more where the GT did not come
-// back, or after more than kResetLimit GT resets in kHangWindow.
+// back, or after more than kResetLimit GT resets in kResetWindow.
 base::Task Gpu::recover(unsigned index, std::string why) {
   auto &gt = index ? media_ : primary_;
   auto started = base::MonotonicClock::now();
-  std::erase_if(hangs_, [started](const Hang &past) { return started - past.at > kHangWindow; });
-  hangs_.push_back({started, std::string(), true});
-  auto resets = static_cast<size_t>(
-      std::count_if(hangs_.begin(), hangs_.end(), [](const Hang &past) { return past.reset; }));
+  std::erase_if(resets_, [started](auto past) { return started - past > kResetWindow; });
+  resets_.push_back(started);
   ++resetCount_;
   base::logError("%s: resetting the GT (GT reset %llu since boot): %s.", gt.name(),
                  static_cast<unsigned long long>(resetCount_), why.c_str());
@@ -779,7 +769,7 @@ base::Task Gpu::recover(unsigned index, std::string why) {
   } else {
     stopServing("its GT did not come back after a reset");
   }
-  if (resets > kResetLimit) {
+  if (resets_.size() > kResetLimit) {
     stopServing("it needed more than eight GT resets in a minute");
   }
   backend_->retire(*server_);

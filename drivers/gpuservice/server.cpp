@@ -15,6 +15,8 @@
 #include <exception>
 #include <gpu.capnp.h>
 #include <gpu/progress.h>
+#include <optional>
+#include <set>
 
 namespace desktop::gpuservice {
 namespace {
@@ -90,6 +92,14 @@ private:
     std::unique_ptr<ResourceService> service;
   };
 
+  // The resource ID a new resource has: `asked`, or the next free one if it is zero. Empty if a
+  // resource has the one asked for.
+  std::optional<uint32_t> pickId(uint32_t asked);
+
+  // Serves `object`, or the response memory if it is null, on a new channel, whose other end is
+  // returned.
+  base::Channel serve(BackendObject *object, uint64_t blobId, uint64_t size, uint32_t flags);
+
   Server &server_;
   uint32_t id_;
   uint32_t timelines_;
@@ -99,6 +109,9 @@ private:
   std::unique_ptr<BackendContext> native_;
   base::AsyncMutex lock_{server_.device_.executor};
   std::vector<Entry> resources_;
+  // The resource IDs in use, and where to look for the next free one.
+  std::set<uint32_t> ids_;
+  uint32_t nextResourceId_ = 1;
   bool closing_ = false;
 };
 
@@ -143,6 +156,9 @@ public:
              return (served.channel == channel) && !served.server->finished();
            });
   }
+
+  // Whether it has been released, and nothing uses this service any more.
+  bool reclaimable() const { return closed_ && finished(); }
 
   // Stops serving every channel, as when the context closes.
   void stop() {
@@ -288,8 +304,11 @@ public:
       return;
     }
     closed_ = true;
-    if (object_ && owner_.native()) {
-      owner_.native()->release(object_->resourceId);
+    if (object_) {
+      owner_.ids_.erase(object_->resourceId);
+      if (owner_.native()) {
+        owner_.native()->release(object_->resourceId);
+      }
     }
     object_ = nullptr;
   }
@@ -326,11 +345,32 @@ ContextService::ContextService(Server &server, uint32_t id, uint32_t timelines, 
 
 ContextService::~ContextService() = default;
 
+std::optional<uint32_t> ContextService::pickId(uint32_t asked) {
+  if (asked) {
+    return ids_.contains(asked) ? std::nullopt : std::optional(asked);
+  }
+  while (!nextResourceId_ || ids_.contains(nextResourceId_)) {
+    ++nextResourceId_;
+  }
+  return nextResourceId_++;
+}
+
+base::Channel ContextService::serve(BackendObject *object, uint64_t blobId, uint64_t size,
+                                    uint32_t flags) {
+  std::erase_if(resources_, [](const Entry &entry) { return entry.service->reclaimable(); });
+  auto pair = base::Channel::create();
+  auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
+  service->serve(std::move(pair.first), presents_);
+  resources_.push_back({std::move(service)});
+  return std::move(pair.second);
+}
+
 base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
   auto memory = context.params().getMemory();
   auto flags = context.params().getFlags();
   auto blobId = context.params().getBlobId();
   auto size = context.params().getSize();
+  auto commandId = context.params().getCommandId();
   if (closing_ || !native_) {
     context.fail(SystemCallError::kCanceled);
     co_return;
@@ -353,16 +393,20 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-  } else if (!(object = native_->claim(blobId, size))) {
-    context.fail(SystemCallError::kNotFound);
-    co_return;
+  } else {
+    auto id = pickId(commandId);
+    if (!id) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+    object = native_->claim(blobId, size, *id);
+    if (!object) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    ids_.insert(*id);
   }
-
-  auto pair = base::Channel::create();
-  auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
-  service->serve(std::move(pair.first), presents_);
-  resources_.push_back({std::move(service)});
-  context.handles.resource = std::move(pair.second);
+  context.handles.resource = serve(object, blobId, size, flags);
   context.reply();
 }
 
@@ -370,6 +414,7 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
 // had made it, so its command ID names it here.
 base::rpc::Handled ContextService::attach(AttachContext context) {
   auto given = context.paramHandles.resource.take();
+  auto commandId = context.params().getCommandId();
   uint64_t peer = 0;
   try {
     peer = given.valid() ? given.peerId() : 0;
@@ -395,17 +440,18 @@ base::rpc::Handled ContextService::attach(AttachContext context) {
     context.fail(SystemCallError::kNotFound);
     co_return;
   }
-  auto *object = native_->attach(*owner, *foreign);
+  auto id = pickId(commandId);
+  if (!id) {
+    context.fail(SystemCallError::kExists);
+    co_return;
+  }
+  auto *object = native_->attach(*owner, *foreign, *id);
   if (!object) {
     context.fail(SystemCallError::kNotFound);
     co_return;
   }
-
-  auto pair = base::Channel::create();
-  auto service = std::make_unique<ResourceService>(*this, object, 0, object->size(), 0);
-  service->serve(std::move(pair.first), presents_);
-  resources_.push_back({std::move(service)});
-  context.handles.resource = std::move(pair.second);
+  ids_.insert(*id);
+  context.handles.resource = serve(object, 0, object->size(), 0);
   context.reply();
 }
 
@@ -525,8 +571,11 @@ base::rpc::Handled Server::createContext(CreateContextContext context, bool pres
     return entry.server->finished() && entry.server->idle() && entry.service->reclaimable();
   });
 
+  if (client.guest) {
+    client.program = name.cStr();
+  }
   const char *who = client.application.empty() ? "a client" : client.application.c_str();
-  if (barred_.contains(client.application)) {
+  if (barred(client)) {
     base::logWarning("No GPU context for %s (%s): the GPU is not served to it any more.", who,
                      name.cStr());
     context.fail(SystemCallError::kAccessDenied);
@@ -537,14 +586,9 @@ base::rpc::Handled Server::createContext(CreateContextContext context, bool pres
         std::count_if(contexts_.begin(), contexts_.end(), [&client](const Entry &entry) {
           return entry.service->native() && (entry.service->client().session == client.session);
         }));
-    if (held >= backend_.contextsPerClient()) {
-      base::logWarning("No GPU context for %s (%s): it holds %zu, the most a client may.", who,
+    if (held >= (client.guest ? kContextsPerGuest : kContextsPerClient)) {
+      base::logWarning("No GPU context for %s (%s): it holds %zu, the most it may.", who,
                        name.cStr(), held);
-      context.fail(SystemCallError::kNotReady);
-      co_return;
-    }
-    if (const auto *why = backend_.reserved()) {
-      base::logWarning("No GPU context for %s (%s): %s.", who, name.cStr(), why);
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
@@ -656,12 +700,50 @@ void Server::fail() {
   release();
 }
 
-void Server::bar(const std::string &application, const char *why) {
-  base::logError("Not serving %s the GPU any more: %s.", application.c_str(), why);
-  barred_.insert(application);
+std::string Server::culprit(const Client &client, bool whole) {
+  if (!client.guest) {
+    return client.application;
+  }
+  auto guest = std::to_string(client.session) + "/";
+  return whole ? guest : guest + client.program;
+}
+
+void Server::blame(const Client &client) {
+  // A client the driver cannot name is the display's accelerator or the driver itself.
+  if (client.application.empty()) {
+    return;
+  }
+  auto now = std::chrono::steady_clock::now();
+  std::erase_if(hangs_, [now](const Hang &past) { return now - past.at > kHangWindow; });
+  auto program = culprit(client, false);
+  auto guest = culprit(client, true);
+  hangs_.push_back({now, program, guest});
+  auto of = [this](const std::string &who, std::string Hang::*field) {
+    return static_cast<size_t>(
+        std::count_if(hangs_.begin(), hangs_.end(),
+                      [&who, field](const Hang &past) { return past.*field == who; }));
+  };
+
+  std::string barring;
+  if (client.guest && (of(guest, &Hang::guest) > kHangsPerGuest)) {
+    barring = guest;
+    base::logError("Not serving %s's virtual machine the GPU any more: its programs hung it more "
+                   "than %zu times in a minute.",
+                   client.application.c_str(), kHangsPerGuest);
+  } else if (of(program, &Hang::program) > kHangsPerProgram) {
+    barring = program;
+    base::logError("Not serving %s the GPU any more: its work hung it more than %zu times in a "
+                   "minute.",
+                   client.owner().c_str(), kHangsPerProgram);
+  } else {
+    return;
+  }
+  if (!barred_.insert(barring).second) {
+    return;
+  }
   for (auto &entry : contexts_) {
     auto *native = entry.service->native();
-    if (native && (entry.service->client().application == application)) {
+    if (native && barred(entry.service->client())) {
       native->lose();
     }
   }

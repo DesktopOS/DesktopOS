@@ -10,15 +10,12 @@
 
 #include <algorithm>
 #include <base/process.h>
-#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 
 namespace desktop::amdgpu {
 namespace {
-
-constexpr uint32_t kProcessVmids = 16;
 
 uint64_t alignUp(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
@@ -28,21 +25,45 @@ uint64_t alignUp(uint64_t value, uint64_t alignment) {
 uint64_t lastGeneration = 0;
 } // namespace
 
-std::optional<uint32_t> VmidPool::take() {
-  for (uint32_t vmid = 1; vmid < kProcessVmids; ++vmid) {
-    if (!(used_ & (1u << vmid))) {
-      used_ |= 1u << vmid;
-      return vmid;
+std::optional<uint32_t> VmidPool::take(Context &context) {
+  uint32_t chosen = 0;
+  uint32_t available = 0;
+  for (uint32_t vmid = 1; vmid < holders_.size(); ++vmid) {
+    if (!holders_[vmid].context) {
+      chosen = chosen ? chosen : vmid;
+      ++available;
     }
   }
-  return std::nullopt;
+  if (available <= (context.keepsVmid() ? 0 : kKeptForDisplay)) {
+    chosen = 0;
+    for (uint32_t vmid = 1; vmid < holders_.size(); ++vmid) {
+      const auto &[holder, used] = holders_[vmid];
+      if (holder && !holder->keepsVmid() && (holder != reserved_) && holder->idle() &&
+          (!chosen || (used < holders_[chosen].used))) {
+        chosen = vmid;
+      }
+    }
+    if (!chosen) {
+      return std::nullopt;
+    }
+    holders_[chosen].context->vmid_ = 0;
+  }
+  holders_[chosen] = {&context, ++uses_};
+  return chosen;
 }
 
-void VmidPool::give(uint32_t vmid) { used_ &= ~(1u << vmid); }
+bool VmidPool::reserve(const Context &context) {
+  if (reserved_ && (reserved_ != &context)) {
+    return false;
+  }
+  reserved_ = &context;
+  return true;
+}
 
-uint32_t VmidPool::available() const {
-  auto all = (1u << kProcessVmids) - 1;
-  return static_cast<uint32_t>(std::popcount(all & ~used_));
+void VmidPool::unreserve(const Context &context) {
+  if (reserved_ == &context) {
+    reserved_ = nullptr;
+  }
 }
 
 Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
@@ -55,7 +76,7 @@ Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limi
 void Context::changed() { generation_ = ++lastGeneration; }
 
 std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
-                                         VmidPool &vmids, const Limits &limits,
+                                         VmidPool &vmids, Vmid vmid, const Limits &limits,
                                          base::DeviceRef device, Payer payer, const char *&reason) {
   std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device, std::move(payer)));
   context->videoHub_ = videoHub;
@@ -67,16 +88,13 @@ std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, Ca
     return nullptr;
   }
 
-  auto vmid = vmids.take();
-  if (!vmid) {
+  context->keepsVmid_ = vmid == Vmid::kKept;
+  if (!context->keepsVmid_) {
+    return context;
+  }
+  if (!context->takeVmid()) {
     reason = "every VMID is in use";
     return nullptr;
-  }
-
-  context->vmid_ = *vmid;
-  hub.enableContext(context->vmid_, context->tables_.root());
-  if (videoHub) {
-    videoHub->enableContext(context->vmid_, context->tables_.root());
   }
   if (!context->flush()) {
     reason = "a hub did not acknowledge the VMID's flush";
@@ -110,7 +128,27 @@ Buffer::~Buffer() {
   }
 }
 
+bool Context::takeVmid() {
+  if (vmid_) {
+    vmids_.used(vmid_);
+    return true;
+  }
+  auto vmid = vmids_.take(*this);
+  if (!vmid) {
+    return false;
+  }
+  vmid_ = *vmid;
+  hub_.enableContext(vmid_, tables_.root());
+  if (videoHub_) {
+    videoHub_->enableContext(vmid_, tables_.root());
+  }
+  // Any ring may have run another context's work in the VMID since it last ran this one's.
+  changed();
+  return true;
+}
+
 Context::~Context() {
+  vmids_.unreserve(*this);
   if (vmid_) {
     hub_.disableContext(vmid_);
     (void)hub_.flush(vmid_);
@@ -352,6 +390,9 @@ void Context::unmap(uint64_t address, uint64_t size) {
 }
 
 bool Context::flush() {
+  if (!vmid_) {
+    return true;
+  }
   auto acknowledged = hub_.flush(vmid_);
   return (!videoHub_ || videoHub_->flush(vmid_)) && acknowledged;
 }

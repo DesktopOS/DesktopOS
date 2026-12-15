@@ -1696,6 +1696,11 @@ public:
       co_return;
     }
 
+    if (context.params().getCommandId()) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
     auto memory = context.params().getMemory();
     auto flags = context.params().getFlags();
     auto size = context.params().getSize();

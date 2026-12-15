@@ -71,9 +71,10 @@ struct Device : gpuservice::Device {
 // amdgpu kernel interface fails reports the error in its answer.
 class NativeContext : public gpuservice::VdrmContext {
 public:
-  // A context within the device's limits, which may take the frame buffer memory kept for the
-  // display's clients if `display`, charging its system memory to `payer`. Null, with `reason` set,
-  // if the device has no VMID or memory for another context.
+  // A context within the device's limits, charging its system memory to `payer`. One of the
+  // display's clients', if `display`, may take the frame buffer memory kept for them, and keeps a
+  // VMID of its own. Null, with `reason` set, if the device has no memory for another context, or
+  // no VMID it could keep.
   static std::unique_ptr<NativeContext> create(Device &device, bool display, Payer payer,
                                                const char *&reason);
   ~NativeContext() override;
@@ -85,7 +86,7 @@ public:
   const Context &vm() const { return *context_; }
   const gpuservice::Progress &progress() const override { return *context_; }
 
-  // Where the context runs, for the log: "in VMID 3".
+  // Where the context runs, for the log: "in VMID 3", or "sharing the VMIDs".
   std::string describe() const override;
 
   // The response memory, `size` bytes the client maps, laid out as amdvgpu_shmem followed by the
@@ -104,6 +105,9 @@ public:
   struct Object : gpuservice::BackendObject {
     uint64_t size() const override { return buffer->size(); }
     uint32_t blobId = 0;
+    // What its mappings are made as (Context::map's owner), which no other object of the context
+    // ever has, while a resource ID may be another's once this is released.
+    uint32_t mapper = 0;
     Buffer *buffer = nullptr;
     // Attached from another context, which allocated it. The client cannot map it.
     bool attached = false;
@@ -121,16 +125,16 @@ public:
     base::Pageset view;
   };
 
-  // Gives the buffer GEM_NEW made under `blobId` a resource ID. Null if there is none, or it is
-  // smaller than `size`.
-  Object *claim(uint64_t blobId, uint64_t size) override;
+  // Makes the buffer GEM_NEW made under `blobId` the resource `resourceId`. Null if there is none,
+  // or it is smaller than `size`.
+  Object *claim(uint64_t blobId, uint64_t size, uint32_t resourceId) override;
 
-  // Gives `foreign`, a buffer of `owner`'s, a resource ID in this context too, so commands here can
-  // map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another process's address
-  // space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory lasts until both
-  // contexts have released it, and counts against the owner's limits.
-  Object *attach(const gpuservice::BackendContext &owner,
-                 const gpuservice::BackendObject &foreign) override;
+  // Makes `foreign`, a buffer of `owner`'s, the resource `resourceId` of this context too, so
+  // commands here can map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another
+  // process's address space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory
+  // lasts until both contexts have released it, and counts against the owner's limits.
+  Object *attach(const gpuservice::BackendContext &owner, const gpuservice::BackendObject &foreign,
+                 uint32_t resourceId) override;
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory
   // write-combining through a physical view, and system memory through its own pages, write-back
@@ -163,6 +167,9 @@ protected:
 
 private:
   explicit NativeContext(Device &device) : device_(device) {}
+
+  // Whose work the context's is, for the log.
+  const char *who() const;
 
   // The response memory's shared header, or null if there is none.
   amdvgpu_shmem *shared() const { return reinterpret_cast<amdvgpu_shmem *>(sharedHeader()); }
@@ -220,7 +227,7 @@ private:
   // GEM_NEW's buffers by blob ID until claimed, then by resource ID.
   std::map<uint32_t, std::unique_ptr<Object>> unclaimed_;
   std::map<uint32_t, std::unique_ptr<Object>> objects_;
-  uint32_t nextResourceId_ = 1;
+  uint32_t nextMapper_ = 1;
   // Objects released but not yet freed.
   size_t freeing_ = 0;
 

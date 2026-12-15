@@ -232,8 +232,8 @@ What changes from the preview's model ([files.md](ui/files.md#decoding-pictures-
   there are any, decode in software: a picture shown only because its folder is open must not
   reach the video engine, a bad message to which resets the whole GPU
   ([video.md](../drivers/video.md#gaps-this-exposes)).
-- **GPU contexts are scarce.** Each VA-API display is a GPU context holding one of the fourteen
-  VMIDs for its life. A helper opens one when its film first plays, so a helper started ahead by
+- **GPU contexts cost memory.** Each VA-API display is a GPU context with page tables and buffers
+  of its own for its life. A helper opens one when its film first plays, so a helper started ahead by
   the Viewer opens none, and holds it until the helper ends, as the preview moves on, rather than
   closing it while the film is paused.
 - **Reset blame.** The AMD driver stops serving a program it blames for more than three resets in

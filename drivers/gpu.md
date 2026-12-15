@@ -68,6 +68,28 @@ resource cannot be mapped by the CPU. The AMD and Intel drivers attach their buf
 answers `kNoCall`: another connection can present its resources, but only the context that
 made one names it in commands.
 
+A context's caller may choose a resource's command ID when it creates or attaches it, as long as
+no other resource of the context has that ID, since a virtual machine's kernel numbers its
+resources and its programs name them by those numbers ([virtual machines](#virtual-machines)).
+VirtioGpu, which numbers its resources for the host, answers `kNoCall` to one that does.
+
+## Virtual machines
+
+The programs in a [virtual machine](../services/vms.md) reach the GPU through the process that
+runs it, VmWorker, which makes a context for each of theirs and passes their commands on as
+they are. To the driver it is one client, whose connection carries the scope `devices:gpu-guest`.
+Only VmManager holds that scope, to give it to its workers. The service treats the client
+differently in two ways ([gpuservice/server.h](gpuservice/server.h)):
+
+- It may hold 64 contexts where another program's session may hold 16.
+- Each context is named for the program in the virtual machine that made it, as Linux's
+  virtio-gpu driver names it, and that program is blamed for its own hangs. Programs name
+  themselves, so the virtual machine as a whole is also counted, and after more than five hangs in
+  a minute it is not served again until it is started again. That is below the eight after which
+  the driver serves no client.
+
+Its memory is charged to the worker, which the virtual machine's own memory is charged to.
+
 ## Client isolation
 
 What a client holding a `gpu` device can reach was reviewed by reading both drivers on 2026-10-26,
@@ -75,8 +97,8 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
 
 - **Memory.** In the AMD driver's own logic no client reaches memory it was not given. Clients
   submit only to the graphics and compute engines and, where it passed its check, the video
-  engine; each context runs in its own VMID, which the driver writes into the ring and the client
-  cannot choose; mappings must lie inside the client's
+  engine; each submission runs in a VMID that holds its context's page tables, which the driver
+  writes into the ring and the client cannot choose; mappings must lie inside the client's
   own buffers, and it controls only their access and memory-type bits; new memory is zeroed; sharing
   goes only through channels a client holds. This rests on the command processor's firmware keeping
   privileged registers from user command buffers, as Linux's amdgpu also assumes, and for the video
@@ -94,8 +116,8 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   three in a minute is not served the GPU again until the driver starts again, its contexts lost
   and new ones refused, and after more than eight in a minute, whoever they were blamed on, no
   client is (see [Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). A program's session in
-  the Loader may hold four contexts, and the last two of the device's fourteen VMIDs are kept for
-  programs that may open the display: the compositor holds one, and two while a context a reset
+  the Loader may hold 16 contexts. They share the device's VMIDs, less two kept for programs that
+  may open the display: the compositor holds one, and two while a context a reset
   lost still has buffers on the screen. Frame buffer memory is shared, with a share kept for the
   display's clients, and system memory is charged to the program that opened the connection each
   context was made through, within a limit per context
@@ -129,9 +151,12 @@ ioctls would have brought file descriptors and GEM handles into the system for o
 protocol is not frozen: the capset carries a wire-format version, and Mesa and virglrenderer are
 pinned together in this tree.
 
-Each context owns a GPUVM page table and one of VMIDs 1 to 15 from creation to destruction, which
-a later context may reuse; with none free, a new context is refused with `kNotReady`. The VMID
-and table are the same on both of the GPU's memory hubs, the GFXHUB for the graphics and compute
+Each context owns a GPUVM page table for as long as it lives. A VMID, one of 1 to 15, is assigned to
+it when it submits work and stays its own until another context needs one and none is free: then
+the context unused longest that has no work in flight gives its VMID up, as amdgpu's
+`amdgpu_vmid_grab` takes them back. If every context holding one has work in flight, the
+submission waits. The contexts of programs that may open the display keep theirs from creation, so
+the compositor never waits for one. The VMID and table are the same on both of the GPU's memory hubs, the GFXHUB for the graphics and compute
 engines and the MMHUB for the video engine, rather than a VMID per hub as amdgpu grabs them
 ([drivers/video.md](video.md#one-vmid-on-both-hubs)). `GEM_NEW` makes a buffer in one of two
 heaps:

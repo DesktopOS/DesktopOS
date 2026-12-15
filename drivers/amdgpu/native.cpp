@@ -148,8 +148,9 @@ std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool displa
   if (display) {
     limits.vramReserve = 0;
   }
-  native->context_ = Context::create(device.hub, device.videoHub, device.heap, device.vmids, limits,
-                                     device.access, std::move(payer), reason);
+  native->context_ = Context::create(device.hub, device.videoHub, device.heap, device.vmids,
+                                     display ? Context::Vmid::kKept : Context::Vmid::kShared,
+                                     limits, device.access, std::move(payer), reason);
   if (!native->context_) {
     return nullptr;
   }
@@ -161,7 +162,13 @@ std::unique_ptr<NativeContext> NativeContext::create(Device &device, bool displa
 NativeContext::~NativeContext() = default;
 
 std::string NativeContext::describe() const {
-  return "in VMID " + std::to_string(context_->vmid());
+  return context_->keepsVmid() ? "in VMID " + std::to_string(context_->vmid())
+                               : "sharing the VMIDs";
+}
+
+const char *NativeContext::who() const {
+  const auto &owner = context_->owner();
+  return owner.empty() ? "a client" : owner.c_str();
 }
 
 const base::Pageset *NativeContext::createResponses(uint64_t size) {
@@ -207,10 +214,8 @@ void NativeContext::logRefusal(uint64_t size, uint32_t domains) const {
                joint, used);
     }
   }
-  const auto &owner = context_->owner();
   base::logWarning("No %llu KB GPU buffer for %s: %s%s.",
-                   static_cast<unsigned long long>(size >> 10),
-                   owner.empty() ? "a client" : owner.c_str(), vram, gtt);
+                   static_cast<unsigned long long>(size >> 10), who(), vram, gtt);
 }
 
 void NativeContext::updateHeaps() {
@@ -383,7 +388,7 @@ int NativeContext::gemNew(const uint8_t *command) {
   return 0;
 }
 
-NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size) {
+NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size, uint32_t resourceId) {
   if (blobId >> 32) {
     return nullptr;
   }
@@ -393,14 +398,16 @@ NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size) {
   }
   auto object = std::move(found->second);
   unclaimed_.erase(found);
-  object->resourceId = nextResourceId_++;
+  object->resourceId = resourceId;
+  object->mapper = nextMapper_++;
   auto *claimed = object.get();
   objects_[claimed->resourceId] = std::move(object);
   return claimed;
 }
 
 NativeContext::Object *NativeContext::attach(const gpuservice::BackendContext &backendOwner,
-                                             const gpuservice::BackendObject &backendForeign) {
+                                             const gpuservice::BackendObject &backendForeign,
+                                             uint32_t resourceId) {
   // Every context of the service is one of this driver's.
   const auto &owner = static_cast<const NativeContext &>(backendOwner);
   const auto &foreign = static_cast<const Object &>(backendForeign);
@@ -409,7 +416,8 @@ NativeContext::Object *NativeContext::attach(const gpuservice::BackendContext &b
     return nullptr;
   }
   auto object = std::make_unique<Object>();
-  object->resourceId = nextResourceId_++;
+  object->resourceId = resourceId;
+  object->mapper = nextMapper_++;
   object->buffer = context_->adopt(std::move(buffer));
   object->attached = true;
   object->allocSize = foreign.allocSize;
@@ -478,9 +486,9 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
   if ((address < kVaReservedBottom) || ((address >= kVaHoleStart) && (address < kVaHoleEnd)) ||
       __builtin_add_overflow(address & kVaMask, size, &end) || (end > kVaSize - kVaReservedTop) ||
       (request.flags & ~kKnownVaFlags)) {
-    base::logWarning("GPU context in VMID %u: a mapping operation on resource %u (%llu bytes) at "
+    base::logWarning("GPU context for %s: a mapping operation on resource %u (%llu bytes) at "
                      "%llx was refused: the range is reserved or the flags %llx are unknown.",
-                     context_->vmid(), request.res_id, static_cast<unsigned long long>(size),
+                     who(), request.res_id, static_cast<unsigned long long>(size),
                      static_cast<unsigned long long>(address),
                      static_cast<unsigned long long>(request.flags));
     answer.ret = -EINVAL;
@@ -494,10 +502,9 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
   auto *object = this->object(request.res_id);
   if ((request.flags2 & AMDGPU_CCMD_BO_VA_OP_SPARSE_BO) || !object ||
       ((request.op != AMDGPU_VA_OP_MAP) && (request.op != AMDGPU_VA_OP_UNMAP))) {
-    base::logWarning("GPU context in VMID %u: mapping operation %u on resource %u at %llx was "
+    base::logWarning("GPU context for %s: mapping operation %u on resource %u at %llx was "
                      "refused: %s.",
-                     context_->vmid(), request.op, request.res_id,
-                     static_cast<unsigned long long>(address),
+                     who(), request.op, request.res_id, static_cast<unsigned long long>(address),
                      !object ? "the resource is unknown" : "sparse binding is not offered");
     answer.ret = -EINVAL;
     reportAsyncError();
@@ -506,16 +513,16 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
 
   auto mapping = request.op == AMDGPU_VA_OP_MAP;
   bool done = mapping ? context_->map(address, *object->buffer, request.offset, size,
-                                      pageFlags(request.flags, *object), object->resourceId)
-                      : context_->unmap(address, *object->buffer, object->resourceId);
+                                      pageFlags(request.flags, *object), object->mapper)
+                      : context_->unmap(address, *object->buffer, object->mapper);
   remember(mapping ? (done ? Change::kMapped : Change::kMapRefused)
                    : (done ? Change::kUnmapped : Change::kUnmapRefused),
            object->resourceId, address, size);
   if (!done) {
     // The client learns of it only by asking whether its context was reset, so a buffer it goes on
     // to use faults with no other sign of why.
-    base::logWarning("GPU context in VMID %u: %s resource %u (%llu bytes) at %llx failed: %s.",
-                     context_->vmid(), mapping ? "mapping" : "unmapping", object->resourceId,
+    base::logWarning("GPU context for %s: %s resource %u (%llu bytes) at %llx failed: %s.", who(),
+                     mapping ? "mapping" : "unmapping", object->resourceId,
                      static_cast<unsigned long long>(size),
                      static_cast<unsigned long long>(address),
                      mapping ? context_->refusal(address, *object->buffer, request.offset, size)
@@ -532,8 +539,8 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
   auto &answer = this->answer<amdgpu_ccmd_rsp>();
   // Each refusal is logged with its reason, since the client learns only that the command failed.
   auto fail = [&](int error, const char *why) {
-    base::logWarning("GPU context in VMID %u: a submission on timeline %u was refused: %s.",
-                     context_->vmid(), timeline, why);
+    base::logWarning("GPU context for %s: a submission on timeline %u was refused: %s.", who(),
+                     timeline, why);
     answer.ret = error;
     reportAsyncError();
     return error;
@@ -645,7 +652,8 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
   }
 
   // Work on another ring this depends on is waited for here, before the ring is given anything,
-  // so the ring never stalls on it.
+  // so the ring never stalls on it. So is a VMID, if other contexts' work holds every one, taken
+  // last so that none is held while waiting for anything else.
   auto &ring = *device_.rings[timeline];
   for (;;) {
     if (lost_) {
@@ -654,7 +662,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     bool waiting = std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &entry) {
       return !reached(context_->page().completed[entry.first], entry.second);
     });
-    if (!waiting && ring.hasRoom(buffers.size())) {
+    if (!waiting && ring.hasRoom(buffers.size()) && context_->takeVmid()) {
       break;
     }
     co_await device_.retired;
@@ -759,12 +767,17 @@ int NativeContext::createContext(const uint8_t *command) {
 }
 
 int NativeContext::reserveVmid(const uint8_t *command) {
-  // The client's context holds a VMID for its whole life already.
+  // Once it has one: it takes a VMID with its first submission after this, and keeps it.
   const auto &request = as<amdgpu_ccmd_reserve_vmid_req>(command);
   auto &answer = this->answer<amdgpu_ccmd_rsp>();
   if (request.flags & ~uint64_t{AMDGPU_CCMD_RESERVE_VMID_UNRESERVE}) {
     answer.ret = -EINVAL;
     return -EINVAL;
+  }
+  if (request.flags & AMDGPU_CCMD_RESERVE_VMID_UNRESERVE) {
+    device_.vmids.unreserve(*context_);
+  } else if (!device_.vmids.reserve(*context_)) {
+    answer.ret = -EINVAL;
   }
   return 0;
 }
@@ -828,7 +841,7 @@ void NativeContext::free(Object &object) {
   if (object.view.valid()) {
     object.view.revoke();
   }
-  context_->release(object.buffer, object.resourceId);
+  context_->release(object.buffer, object.mapper);
   object.buffer = nullptr;
 }
 
@@ -842,7 +855,7 @@ void NativeContext::release(uint32_t resourceId) {
 
   // amdgpu_gem_object_close: the mappings go now, their entries once the submissions so far have
   // completed, and the memory then too.
-  auto ranges = context_->unmapAll(*object->buffer, object->resourceId);
+  auto ranges = context_->unmapAll(*object->buffer, object->mapper);
   for (auto range : ranges) {
     remember(Change::kReleased, object->resourceId, range.address, range.size);
   }

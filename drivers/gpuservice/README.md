@@ -13,15 +13,18 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
 
 - **Connections** ([connections.h](connections.h)). `Connections` serves the `gpu` class of
   `DeviceProvider.connect`, naming each caller as the Device Manager does (its session, its
-  program, whether it may open the display, and the process its memory is charged to), and
+  program, whether it may open the display or runs a
+  [virtual machine](../gpu.md#virtual-machines), and the process its memory is charged to), and
   makes the `Gpu` service a display's accelerator answers with. Every caller waits at the
   `Gate` until bring-up decides whether there is a GPU, and is answered `kNoCall` if not.
 - **Contexts and resources** ([server.cpp](server.cpp)). `Server` makes a context for each
-  `createContext`, within the backend's limit per client, and serves its blobs, channels,
-  `share`, `adopt`, `attach`, `map` and `present` on the backend's objects. It runs a
+  `createContext`, within a limit per client, and serves its blobs, channels,
+  `share`, `adopt`, `attach`, `map` and `present` on the backend's objects, numbering them
+  where the client does not. It runs a
   context's calls one at a time, waits while the device is held (suspended or being reset),
   checks submissions' dependencies against the progress page, and encodes completion tokens.
-  It bars a program from the GPU and fails every context when the driver says so, and lets
+  It counts the hangs the driver blames on each client and stops serving a program, or a virtual
+  machine, that causes too many, fails every context when the driver says so, and lets
   the backend visit the open contexts to lose those a fault or a failed ring touched.
 - **Timelines** ([progress.h](progress.h)). `Progress` is a context's progress page and the
   sequences issued and finished on each timeline, including those a restarted ring
@@ -42,8 +45,7 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
 ## What a backend gives
 
 A driver derives from `Backend` ([backend.h](backend.h)): the protocol and capset, the
-aperture, the timelines a context may have, the present modifiers, how many contexts a client
-may hold and when what is left is kept for the display's clients, a `BackendContext` for each
+aperture, the timelines a context may have, the present modifiers, a `BackendContext` for each
 client, and presenting a buffer. A `BackendContext` runs the client's commands, usually by
 deriving from `VdrmContext` and supplying each command's size and handler, claims and attaches
 buffers (`BackendObject`), gives the client's view of their memory and releases them, and
@@ -57,7 +59,8 @@ The driver wires it up in four places:
 2. Once bring-up has started the engines, a `Server` over the device and the backend, opened
    at the gate (`Gate::open`); `Gate::open(nullptr)` if bring-up fails.
 3. `Server::retired` when a ring retires work, `hold` and `release` around a suspend or reset,
-   `bar` and `fail` when it gives up on a program or on the device, and `visit` to find
+   `blame` when a client's work hangs the GPU, `fail` when it gives up on the device, and `visit`
+   to find
    contexts a fault or a failed ring loses.
 4. `onPowerReport` and `onPowerSample` for the power calls, which only the driver can answer,
    with a `RingUse` for each ring.

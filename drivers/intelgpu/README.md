@@ -509,7 +509,8 @@ A job that does not finish loses its queue, and with it the context it ran in, t
   than eight GT resets in a minute, stops the driver serving clients, which move on as to the CPU.
 
 A program whose work hangs more than three times in a minute, counting the GuC's resets and the
-job timeout, is no longer served; the AMD driver has the same limits. A GT reset blames no program,
+job timeout, is no longer served, and a virtual machine's programs are blamed one by one
+([virtual machines](../gpu.md#virtual-machines)), as with the AMD driver. A GT reset blames no program,
 since a client's hang that leads to one was counted already.
 
 [gpuhang](../../apps/gpu/gpuhang.cpp) hangs the GPU as a client can: `loop` runs a batch on rcs0

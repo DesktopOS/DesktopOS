@@ -55,7 +55,8 @@ class BackendObject {
 public:
   virtual ~BackendObject() = default;
 
-  // How the context's commands name it, which GpuResource.info reports as its commandId.
+  // How the context's commands name it, which GpuResource.info reports as its commandId. The
+  // service chooses it, or the client, and no two of a context's objects share one at once.
   uint32_t resourceId = 0;
 
   // Its size in bytes.
@@ -88,20 +89,23 @@ public:
   virtual base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes,
                                                        uint32_t timeline) = 0;
 
-  // Gives the buffer a command made under `blobId` a resource ID. Null if there is none, or it is
-  // smaller than `size`.
-  virtual BackendObject *claim(uint64_t blobId, uint64_t size) = 0;
+  // Makes the buffer a command made under `blobId` the resource `resourceId`. Null if there is
+  // none, or it is smaller than `size`.
+  virtual BackendObject *claim(uint64_t blobId, uint64_t size, uint32_t resourceId) = 0;
 
-  // Gives `foreign`, a buffer of `owner`'s, a resource ID in this context too, so commands here can
-  // name it. `owner` is another context of the same backend. The memory lasts until both contexts
-  // have released it, and counts against the owner's limits. Null if the owner no longer holds it.
-  virtual BackendObject *attach(const BackendContext &owner, const BackendObject &foreign) = 0;
+  // Makes `foreign`, a buffer of `owner`'s, the resource `resourceId` of this context too, so
+  // commands here can name it. `owner` is another context of the same backend. The memory lasts
+  // until both contexts have released it, and counts against the owner's limits. Null if the owner
+  // no longer holds it.
+  virtual BackendObject *attach(const BackendContext &owner, const BackendObject &foreign,
+                                uint32_t resourceId) = 0;
 
   // The client's view of `object`'s memory, which it maps with `cache`. Null if there is no memory
   // for the view.
   virtual const base::Pageset *view(BackendObject &object, MemoryCache &cache) = 0;
 
-  // Frees the resource once the GPU is done with it, revoking the client's view.
+  // Frees the resource once the GPU is done with it, revoking the client's view. Another may have
+  // its ID at once.
   virtual void release(uint32_t resourceId) = 0;
 
   // Waits for every submission so far to complete, then frees every resource. Nothing may be
@@ -153,16 +157,8 @@ public:
   // display.
   virtual std::vector<uint64_t> presentModifiers() const = 0;
 
-  // How many contexts one client that is not the display's may hold.
-  virtual size_t contextsPerClient() const = 0;
-
-  // Why a client that is not the display's may not have another context now, though it holds
-  // fewer than contextsPerClient, or null: what is left is kept for the display's clients.
-  virtual const char *reserved() const = 0;
-
-  // A context for `client`, its system memory charged to the client's payer, which may take what
-  // reserved() keeps if the client is the display's. Null, with `reason` set, if the device has no
-  // room for another.
+  // A context for `client`, its system memory charged to the client's payer. Null, with `reason`
+  // set, if the device has no room for another.
   virtual std::unique_ptr<BackendContext> createContext(const Client &client,
                                                         const char *&reason) = 0;
 

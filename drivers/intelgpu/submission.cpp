@@ -702,7 +702,7 @@ void Submission::check(Queue &queue, base::MonotonicClock::time_point now) {
   settle();
   changed_.notify();
   if (onHang) {
-    onHang(queue.owner_);
+    onHang(queue);
   }
   executor_.spawn(ban(queue.gucId_, queue.serial_));
 }
@@ -950,7 +950,7 @@ bool Submission::handleMessage(std::span<const uint32_t> message) {
       bool hung = !q->lost_;
       q->lost_ = true;
       if (hung && !q->kernel_ && onHang) {
-        onHang(q->owner_);
+        onHang(*q);
       }
     }
     break;

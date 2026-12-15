@@ -29,12 +29,6 @@ class AmdBackend final : public gpuservice::Backend {
 public:
   explicit AmdBackend(Device &device) : device_(device) {}
 
-  // How many contexts one client that is not the display's may hold, and how many VMIDs are kept
-  // for the display's clients: the compositor holds one, and two while the context a reset lost
-  // still has buffers on the screen.
-  static constexpr size_t kContextsPerClient = 4;
-  static constexpr uint32_t kVmidsKeptForDisplay = 2;
-
   ::GpuProtocol protocol() const override { return ::GpuProtocol::AMDGPU_NATIVE; }
   // virglrenderer's DRM capset has only version 0.
   uint32_t capsetVersion() const override { return 0; }
@@ -46,9 +40,6 @@ public:
   // The layouts TiledFormat names, the compressed one first unless displaydcc=0.
   std::vector<uint64_t> presentModifiers() const override;
 
-  size_t contextsPerClient() const override { return kContextsPerClient; }
-  // Only kVmidsKeptForDisplay VMIDs are left.
-  const char *reserved() const override;
   std::unique_ptr<gpuservice::BackendContext> createContext(const Client &client,
                                                             const char *&reason) override;
 

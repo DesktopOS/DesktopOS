@@ -99,9 +99,8 @@ private:
   base::Async<bool> loadFull(Gt &gt, Guc &guc);
   base::Async<bool> loadGuc(Gt &gt, Guc &guc);
   bool setUp(Gt &gt);
-  // A client's work hung on a GT: counted against its program, which is no longer served after
-  // more than kHangLimit hangs in kHangWindow.
-  void hung(const std::string &application);
+  // A client's work hung on a GT, on `queue`: counted against its program (Server::blame).
+  void hung(const Queue &queue);
   // Starts GT `index`'s reset unless one is under way or the GPU is no longer served.
   void requestReset(unsigned index, std::string why);
   base::Task recover(unsigned index, std::string why);
@@ -158,12 +157,8 @@ private:
   // The hangs of the last kHangWindow: when, the program whose work hung (empty for a GT reset no
   // program is blamed for) and whether it was a GT reset; each GT's reset under way; how many GTs
   // are being reset, which holds the clients; and how many GT resets there have been.
-  struct Hang {
-    base::MonotonicClock::time_point at;
-    std::string application;
-    bool reset = false;
-  };
-  std::vector<Hang> hangs_;
+  // When the last few GT resets were, for kResetLimit.
+  std::vector<base::MonotonicClock::time_point> resets_;
   std::array<bool, 2> resetting_{};
   unsigned holding_ = 0;
   uint64_t resetCount_ = 0;

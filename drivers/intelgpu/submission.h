@@ -183,9 +183,9 @@ public:
   // A message from the GuC; true where it was one about submission.
   bool handleMessage(std::span<const uint32_t> message);
 
-  // Called when a client's work hung, with its program, whether the GuC reset its context or the
-  // driver took it off the engine.
-  std::function<void(const std::string &application)> onHang;
+  // Called when a client's work hung, with the queue it was on, whether the GuC reset its context
+  // or the driver took it off the engine.
+  std::function<void(const Queue &queue)> onHang;
   // Called when the GT needs a reset (xe_gt_reset_async), with why. No program is blamed for it: a
   // client's hang that leads to one was reported to onHang already.
   std::function<void(std::string why)> onResetNeeded;

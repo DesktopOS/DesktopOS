@@ -57,17 +57,11 @@ std::vector<uint64_t> AmdBackend::presentModifiers() const {
   return {tiled.modifier};
 }
 
-const char *AmdBackend::reserved() const {
-  return (device_.vmids.available() <= kVmidsKeptForDisplay)
-             ? "the VMIDs left are kept for the display's clients"
-             : nullptr;
-}
-
 std::unique_ptr<gpuservice::BackendContext> AmdBackend::createContext(const Client &client,
                                                                       const char *&reason) {
   auto native = NativeContext::create(device_, client.display, client.payer, reason);
   if (native) {
-    native->vm().setOwner(client.application);
+    native->vm().setOwner(client.owner());
   }
   return native;
 }
@@ -156,9 +150,11 @@ void AmdBackend::fault(gpuservice::Server &server, uint32_t vmid, uint64_t addre
   server.visit([&](gpuservice::BackendContext &context, const Client &) {
     auto &native = static_cast<NativeContext &>(context);
     if (native.vm().vmid() == vmid) {
-      base::logError("GPU context in VMID %u faulted at GPU %llx on the %s (status %08x); it is "
-                     "lost.",
-                     vmid, static_cast<unsigned long long>(address),
+      const auto &owner = native.vm().owner();
+      base::logError("GPU context for %s, in VMID %u, faulted at GPU %llx on the %s (status %08x); "
+                     "it is lost.",
+                     owner.empty() ? "a client" : owner.c_str(), vmid,
+                     static_cast<unsigned long long>(address),
                      (hub == kMmhubNumber) ? "MMHUB" : "GFXHUB", status);
       native.fault(address, status, hub);
     }

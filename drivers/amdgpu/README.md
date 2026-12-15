@@ -236,8 +236,13 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     ([native.cpp](native.cpp); the protocol's headers are Mesa's and libdrm's, included
     through [protocol.h](protocol.h)). A caller that arrives during bring-up waits for it;
     if bring-up stops early, every call answers `kNoCall`. Each `GpuContext` is a context
-    with its own VMID from 2 up, VMID 1 staying with the check's queue, so at most 14
-    clients at once. The context is enabled with the same VMID and page tables on both
+    with its own page tables. Contexts share VMIDs 2 to 15, VMID 1 staying with the check's
+    queue: one takes a VMID as it submits work, from the context that has gone longest
+    without submitting and has nothing in flight if none is free, and every ring flushes the
+    VMID before it next runs work there (`VmidPool` in [context.h](context.h)). A context of a
+    program that may open the display keeps one from the start, and two are left free for
+    those. `RESERVE_VMID` has a context keep the VMID it next takes, one context at a time.
+    The context is enabled with the same VMID and page tables on both
     hubs: the GFXHUB, which the graphics and compute engines reach memory through, and the
     MMHUB, which the video engine does. Its commands run in order, one submission at a
     time:
@@ -1357,16 +1362,17 @@ submission's, or, for a rejected packet, the oldest on that ring; the Device Man
 program with each connection. After the fourth reset within a minute blamed on one program, so a
 client that hangs the GPU again each time does not keep the screen going dark, the driver stops
 serving that program: its contexts are lost and it is refused new ones (`kAccessDenied`) until the
-driver starts again. The driver stops serving every client when a reset does not bring the engines
+driver starts again. A virtual machine's programs are blamed one by one, and the virtual machine
+after the sixth ([virtual machines](../gpu.md#virtual-machines)). The driver stops serving every client when a reset does not bring the engines
 back (their checks fail as they would on waking), when it cannot reset (another chip, or a panel
 it could not attach so cannot light again), and after the ninth reset within a minute, whoever
 they were blamed on. Every context is then lost and none is made (`kNoCall`), so clients turn to
 the CPU.
 
-Clients are limited too, so that none can take every context ([client
-isolation](../gpu.md#client-isolation)): a program's session may hold four, and the last two free
-VMIDs go only to programs that may open the display, as the compositor may. Either refusal is
-`kNotReady`, as when no VMID is left, and is logged with the program's name, as each context is.
+Clients are limited too ([client isolation](../gpu.md#client-isolation)): a program's session may
+hold 16 contexts. One more is refused with `kNotReady`, as is a context of a program that may open
+the display when no VMID is left for it to keep, and logged with the program's name, as each
+context is.
 
 `amdgpufault=1` checks the reset at bind: the check's queue faults and stops the first MEC, and
 the driver resets the GPU and serves clients once the first compute queue, on the same pipe,
