@@ -333,13 +333,19 @@ void Screen::setLink(std::string_view uri) {
 
 void Screen::collectLinks() {
   std::vector<bool> used(links_.size(), false);
-  for (const auto &cell : cells_) {
-    used[cell.link] = true;
-  }
-  for (const auto &line : history_) {
-    for (const auto &cell : line.cells) {
+  auto use = [&used](const std::vector<Cell> &cells, const std::deque<Line> &history) {
+    for (const auto &cell : cells) {
       used[cell.link] = true;
     }
+    for (const auto &line : history) {
+      for (const auto &cell : line.cells) {
+        used[cell.link] = true;
+      }
+    }
+  };
+  use(cells_, history_);
+  if (primary_) {
+    use(primary_->cells, primary_->history);
   }
   used[0] = used[link_] = true;
   for (size_t index = 1; index < links_.size(); ++index) {
@@ -792,12 +798,16 @@ void Screen::scrollView(int64_t rows) {
   repaint();
 }
 
-void Screen::wheel(int32_t vertical) {
+int64_t Screen::wheelRows(int32_t vertical) {
   // Window scroll events use 120ths of a detent. Preserve partial rows from smooth scrolling,
   // with wheelRows_ text rows per detent and positive input moving towards older output.
   auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * wheelRows_;
   wheelRemainder_ = accumulated % 120;
-  scrollView(accumulated / 120);
+  return accumulated / 120;
+}
+
+void Screen::wheel(int32_t vertical) {
+  scrollView(wheelRows(vertical));
   // The text scrolled under a drag's pointer is selected as if the pointer had moved over it.
   if (dragging_) {
     selectToPointer();
@@ -1032,7 +1042,7 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   unsplit(row, from);
   unsplit(row, to - 1);
   for (auto column = from; column < to; ++column) {
-    cellAt(column, row) = {' ', foreground_, background_, 0, bold_};
+    cellAt(column, row) = blankCell();
   }
   // Erased to its end, the row's text no longer runs on to the next.
   if (to == columns_) {
@@ -1047,7 +1057,7 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 
   for (; row < last; ++row) {
     for (uint32_t column = 0; column < columns_; ++column) {
-      cellAt(column, row) = {' ', foreground_, background_, 0, bold_};
+      cellAt(column, row) = blankCell();
     }
     wrapped_[row] = false;
     dirty(row);
@@ -1107,11 +1117,18 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   // Selected cells are drawn in the appearance's selection colors rather than their own.
   auto [selectedFrom, selectedTo] = selectedColumns(row);
   auto selected = [&](uint32_t column) { return column >= selectedFrom && column < selectedTo; };
+  auto paper = [&](const Cell &cell) {
+    return cell.reverse ? pixelFor(cell.foreground, scheme_.foreground)
+                        : pixelFor(cell.background, scheme_.background);
+  };
+  auto ink = [&](const Cell &cell) {
+    return cell.reverse ? pixelFor(cell.background, scheme_.background)
+                        : pixelFor(cell.foreground, scheme_.foreground);
+  };
   auto backgroundAt = [&](uint32_t column) {
-    return selected(column) ? colors_.selection
-           : matchedColumns_[column]
-               ? colors_.selectionRow
-               : pixelFor(viewCellAt(column, row).background, scheme_.background);
+    return selected(column)          ? colors_.selection
+           : matchedColumns_[column] ? colors_.selectionRow
+                                     : paper(viewCellAt(column, row));
   };
 
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
@@ -1129,7 +1146,8 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
 
   for (uint32_t column = first; column < last; ++column) {
     const auto cell = shownCell(column, row, badge);
-    if ((cell.character == ' ' && !cell.marks) || cell.tail) {
+    auto lined = cell.underline || cell.struck;
+    if ((cell.character == ' ' && !cell.marks && !lined) || cell.tail) {
       continue;
     }
 
@@ -1140,22 +1158,39 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, span * cellWidth(), cellHeight()));
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
-    auto color =
-        drawing::opaque(selected(column)          ? colors_.selectionText
-                        : matchedColumns_[column] ? colors_.text
-                                                  : pixelFor(cell.foreground, scheme_.foreground));
-    // A link is underlined, faintly until the pointer is over it.
-    if (cell.link) {
+    auto color = drawing::opaque(selected(column)          ? colors_.selectionText
+                                 : matchedColumns_[column] ? colors_.text
+                                                           : ink(cell));
+    auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+    auto thickness = std::max(1.0f, std::round(scale));
+    // A link is underlined, faintly until the pointer is over it or where the program underlines
+    // it itself.
+    if (cell.link || cell.underline) {
       SkPaint underline;
       underline.setColor(color);
-      if (cell.link != hovered_) {
+      if (!cell.underline && cell.link != hovered_) {
         underline.setAlphaf(0.5f);
       }
-      auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
-      auto thickness = std::max(1.0f, std::round(scale));
       canvas.drawRect(
           SkRect::MakeXYWH(left, top + cellHeight() - thickness, span * cellWidth(), thickness),
           underline);
+    }
+    if (cell.struck) {
+      // Through the middle of a lower-case letter, about a third of the ascent up.
+      SkPaint strike;
+      strike.setColor(color);
+      auto middle = top + cell_.baseline - std::round(cell_.baseline / 3.0f);
+      canvas.drawRect(SkRect::MakeXYWH(left, middle, span * cellWidth(), thickness), strike);
+    }
+
+    // Italic text is the upright face slanted, since the installed monospace families have no
+    // italic of their own. The slant turns about the middle of the letters, so they lean as far out
+    // of the cell on the left as on the right.
+    if (cell.italic) {
+      constexpr float kSlant = 0.2f;
+      auto baseline = top + cell_.baseline;
+      canvas.translate(kSlant * (baseline - cell_.baseline / 2.0f), 0);
+      canvas.skew(-kSlant, 0);
     }
 
     if (!cell.marks) {
@@ -1258,8 +1293,26 @@ void Screen::unsplit(uint32_t row, uint32_t column) {
   }
   for (auto at = first; at < first + 2 && at < columns_; ++at) {
     auto &cell = cellAt(at, row);
-    cell = {' ', cell.foreground, cell.background, 0, cell.bold};
+    cell = {.foreground = cell.foreground, .background = cell.background, .reverse = cell.reverse};
   }
+}
+
+void Screen::divide(uint32_t row, uint32_t column) {
+  if (column < columns_ && cellAt(column, row).tail) {
+    unsplit(row, column);
+  }
+}
+
+Screen::Cell Screen::penCell(char32_t character) const {
+  return {.character = character,
+          .foreground = pen_.foreground,
+          .background = pen_.background,
+          .link = link_,
+          .bold = pen_.bold,
+          .italic = pen_.italic,
+          .underline = pen_.underline,
+          .struck = pen_.struck,
+          .reverse = pen_.reverse};
 }
 
 void Screen::draw(char32_t character, int columns) {
@@ -1267,9 +1320,11 @@ void Screen::draw(char32_t character, int columns) {
   if (columns == 2) {
     unsplit(y_, x_ + 1);
   }
-  cellAt(x_, y_) = {character, foreground_, background_, 0, bold_, columns == 2, false, link_};
+  cellAt(x_, y_) = penCell(character);
   if (columns == 2) {
-    cellAt(x_ + 1, y_) = {' ', foreground_, background_, 0, bold_, false, true, link_};
+    cellAt(x_, y_).wide = true;
+    cellAt(x_ + 1, y_) = penCell(U' ');
+    cellAt(x_ + 1, y_).tail = true;
   }
   dirty(y_);
 }
@@ -1303,10 +1358,65 @@ void Screen::join(char32_t mark) {
   dirty(y_);
 }
 
+void Screen::moved() {
+  if (!needle_.empty()) {
+    findFrom_ = std::min(findFrom_, retired_);
+  }
+  if (selecting()) {
+    selectionTouched_ = true;
+  }
+}
+
+void Screen::shift(uint32_t first, uint32_t last, int64_t rows) {
+  auto height = static_cast<int64_t>(last) - first;
+  auto distance = std::clamp(rows, -height, height);
+  if (!distance) {
+    return;
+  }
+  auto up = distance > 0;
+  auto count = static_cast<uint32_t>(up ? distance : -distance);
+  auto kept = static_cast<uint32_t>(height) - count;
+  auto from = first + (up ? count : 0), to = first + (up ? 0 : count);
+  __builtin_memmove(&cells_[static_cast<size_t>(to) * columns_],
+                    &cells_[static_cast<size_t>(from) * columns_],
+                    static_cast<size_t>(kept) * columns_ * sizeof(Cell));
+  std::vector<bool> carried(wrapped_.begin() + from, wrapped_.begin() + from + kept);
+  std::copy(carried.begin(), carried.end(), wrapped_.begin() + to);
+  blankRows(up ? last - count : first, count);
+
+  // What a row at either edge ran on to is no longer after it.
+  if (first) {
+    wrapped_[first - 1] = false;
+  }
+  wrapped_[last - 1] = false;
+  for (auto row = first; row < last; ++row) {
+    dirty(row);
+  }
+}
+
 void Screen::scroll() {
+  auto whole = !marginTop_ && marginBottom_ == rows_;
+  if (marginTop_ || (primary_ && !whole)) {
+    scrollBy(1);
+    return;
+  }
+  if (!whole) {
+    // Text over rows a program keeps in place at the bottom goes into history as it would without
+    // them. Lines are numbered from the top of the screen, so those rows' numbers change.
+    remember(0);
+    shift(0, marginBottom_, 1);
+    moved();
+    repaint();
+    return;
+  }
+
   auto browsing = viewOffset_ != 0;
   auto previousOffset = viewOffset_;
-  remember(0);
+  if (primary_) {
+    moved();
+  } else {
+    remember(0);
+  }
   __builtin_memmove(cells_.data(), cells_.data() + columns_,
                     static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
   wrapped_.erase(wrapped_.begin());
@@ -1330,13 +1440,17 @@ void Screen::scroll() {
   blankRows(rows_ - 1, 1);
 }
 
+void Screen::down() {
+  if (y_ + 1 == marginBottom_) {
+    scroll();
+  } else if (y_ + 1 < rows_) {
+    ++y_;
+  }
+}
+
 void Screen::newline() {
   x_ = 0;
-
-  if (++y_ >= rows_) {
-    y_ = rows_ - 1;
-    scroll();
-  }
+  down();
 }
 
 void Screen::put(char32_t character) {
@@ -1354,11 +1468,7 @@ void Screen::put(char32_t character) {
     return;
 
   case '\t':
-    // To the next stop, drawn as spaces rather than skipped over: what is behind the cursor is
-    // whatever was there before, and a tab that moved without drawing would leave it.
-    do {
-      put(' ');
-    } while (x_ % kTabWidth);
+    moveByTabs(1);
     return;
 
   case '\b':
@@ -1397,19 +1507,27 @@ void Screen::put(char32_t character) {
     newline();
   }
 
-  // A wide character never straddles the edge: one that would starts the next line, as xterm does.
+  // A wide character never straddles the edge: one that would starts the next line, as xterm does,
+  // or takes the last two columns when lines do not wrap.
   if (columns == 2 && x_ + 1 >= columns_) {
-    wrapped_[y_] = true;
-    newline();
+    if (wrap_) {
+      wrapped_[y_] = true;
+      newline();
+    } else {
+      x_ = columns_ - 2;
+    }
   }
 
+  if (insert_) {
+    insertCells(static_cast<unsigned>(columns));
+  }
   draw(character, columns);
 
   if (x_ + columns < columns_) {
     x_ += columns;
   } else {
     x_ = columns_ - 1;
-    pending_ = true;
+    pending_ = wrap_;
   }
 }
 
@@ -1417,12 +1535,13 @@ void Screen::moveBy(int columns, int rows) {
   lift();
   pending_ = false;
 
-  auto column = static_cast<long>(x_) + columns;
-  auto row = static_cast<long>(y_) + rows;
-  x_ = (column < 0) ? 0 : static_cast<uint32_t>(column);
-  y_ = (row < 0) ? 0 : static_cast<uint32_t>(row);
-  x_ = (x_ >= columns_) ? columns_ - 1 : x_;
-  y_ = (y_ >= rows_) ? rows_ - 1 : y_;
+  // A margin stops vertical motion toward it, but not motion that began past it.
+  auto top = y_ >= marginTop_ ? marginTop_ : 0;
+  auto bottom = y_ < marginBottom_ ? marginBottom_ : rows_;
+  x_ = static_cast<uint32_t>(
+      std::clamp(static_cast<int64_t>(x_) + columns, int64_t(0), int64_t(columns_) - 1));
+  y_ = static_cast<uint32_t>(
+      std::clamp(static_cast<int64_t>(y_) + rows, int64_t(top), int64_t(bottom) - 1));
 }
 
 void Screen::moveTo(unsigned row, unsigned column) {
@@ -1436,6 +1555,120 @@ void Screen::moveToColumn(unsigned column) {
   lift();
   pending_ = false;
   x_ = (column >= columns_) ? columns_ - 1 : column;
+}
+
+void Screen::moveToRow(unsigned row) {
+  lift();
+  pending_ = false;
+  y_ = (row >= rows_) ? rows_ - 1 : row;
+}
+
+void Screen::moveByTabs(int stops) {
+  lift();
+  pending_ = false;
+  // Back from within a stop's columns is to that stop.
+  auto stop = static_cast<int64_t>(stops < 0 ? (x_ + kTabWidth - 1) / kTabWidth : x_ / kTabWidth);
+  x_ = static_cast<uint32_t>(
+      std::clamp((stop + stops) * kTabWidth, int64_t(0), int64_t(columns_) - 1));
+}
+
+void Screen::saveCursor() { saved_ = {x_, y_, pen_}; }
+
+void Screen::restoreCursor() {
+  moveTo(saved_.y, saved_.x);
+  pen_ = saved_.pen;
+}
+
+void Screen::eraseCells(unsigned count) {
+  lift();
+  pending_ = false;
+  blank(y_, x_, x_ + std::min<uint32_t>(count, columns_ - x_));
+}
+
+void Screen::insertCells(unsigned count) {
+  lift();
+  pending_ = false;
+  auto inserted = std::min<uint32_t>(count, columns_ - x_);
+  divide(y_, x_);
+  auto *row = &cellAt(0, y_);
+  __builtin_memmove(row + x_ + inserted, row + x_,
+                    static_cast<size_t>(columns_ - x_ - inserted) * sizeof(Cell));
+  // A wide character pushed half off the edge is gone.
+  if (row[columns_ - 1].wide) {
+    row[columns_ - 1] = blankCell();
+  }
+  std::fill_n(row + x_, inserted, blankCell());
+  wrapped_[y_] = false;
+  dirty(y_);
+}
+
+void Screen::deleteCells(unsigned count) {
+  lift();
+  pending_ = false;
+  auto deleted = std::min<uint32_t>(count, columns_ - x_);
+  divide(y_, x_);
+  divide(y_, x_ + deleted);
+  auto *row = &cellAt(0, y_);
+  __builtin_memmove(row + x_, row + x_ + deleted,
+                    static_cast<size_t>(columns_ - x_ - deleted) * sizeof(Cell));
+  std::fill_n(row + columns_ - deleted, deleted, blankCell());
+  wrapped_[y_] = false;
+  dirty(y_);
+}
+
+void Screen::setMargins(unsigned first, unsigned last) {
+  last = std::min(last, rows_);
+  if (first + 1 >= last) {
+    return;
+  }
+  marginTop_ = first;
+  marginBottom_ = last;
+  moveTo(0, 0);
+}
+
+void Screen::index() {
+  lift();
+  pending_ = false;
+  down();
+}
+
+void Screen::reverseIndex() {
+  lift();
+  pending_ = false;
+  if (y_ == marginTop_) {
+    scrollBy(-1);
+  } else if (y_) {
+    --y_;
+  }
+}
+
+void Screen::scrollBy(int rows) {
+  lift();
+  // Commands marked on rows that move would no longer be where they were marked.
+  dropCommands({retired_ + marginTop_, 0}, {retired_ + marginBottom_, 0});
+  shift(marginTop_, marginBottom_, rows);
+}
+
+void Screen::insertLines(unsigned count) {
+  if (y_ < marginTop_ || y_ >= marginBottom_) {
+    return;
+  }
+  lift();
+  pending_ = false;
+  x_ = 0;
+  dropCommands({retired_ + y_, 0}, {retired_ + marginBottom_, 0});
+  shift(y_, marginBottom_, -static_cast<int64_t>(count));
+}
+
+void Screen::deleteLines(unsigned count) {
+  if (y_ < marginTop_ || y_ >= marginBottom_) {
+    return;
+  }
+  lift();
+  pending_ = false;
+  x_ = 0;
+  dropCommands({retired_ + y_, 0}, {retired_ + marginBottom_, 0});
+  shift(y_, marginBottom_, count);
 }
 
 void Screen::eraseLine(desktop::terminal::Erase what) {
@@ -1481,15 +1714,135 @@ void Screen::eraseDisplay(desktop::terminal::Erase what) {
   }
 }
 
-void Screen::setForeground(desktop::terminal::Color color) { foreground_ = inkFor(color); }
+void Screen::setForeground(desktop::terminal::Color color) { pen_.foreground = inkFor(color); }
 
-void Screen::setBackground(desktop::terminal::Color color) { background_ = inkFor(color); }
+void Screen::setBackground(desktop::terminal::Color color) { pen_.background = inkFor(color); }
 
-void Screen::resetForeground() { foreground_ = kDefaultInk; }
+void Screen::resetForeground() { pen_.foreground = kDefaultInk; }
 
-void Screen::resetBackground() { background_ = kDefaultInk; }
+void Screen::resetBackground() { pen_.background = kDefaultInk; }
 
-void Screen::setBold(bool bold) { bold_ = bold; }
+void Screen::setStyle(Style style, bool enabled) {
+  switch (style) {
+  case Style::kBold:
+    pen_.bold = enabled;
+    return;
+  case Style::kItalic:
+    pen_.italic = enabled;
+    return;
+  case Style::kUnderline:
+    pen_.underline = enabled;
+    return;
+  case Style::kReverse:
+    pen_.reverse = enabled;
+    return;
+  case Style::kStruck:
+    pen_.struck = enabled;
+    return;
+  }
+}
+
+void Screen::setMode(Mode mode, bool enabled) {
+  switch (mode) {
+  case Mode::kInsert:
+    insert_ = enabled;
+    return;
+  case Mode::kApplicationCursor:
+    applicationCursor_ = enabled;
+    return;
+  case Mode::kWrap:
+    wrap_ = enabled;
+    pending_ = pending_ && enabled;
+    return;
+  case Mode::kCursorVisible:
+    // Shown again when output is next presented; see show().
+    cursorVisible_ = enabled;
+    if (!enabled) {
+      lift();
+    }
+    return;
+  case Mode::kBracketedPaste:
+    bracketedPaste_ = enabled;
+    return;
+  case Mode::kAlternateScreen:
+    if (enabled && !primary_) {
+      enterAlternate();
+    } else if (!enabled && primary_) {
+      leaveAlternate();
+    }
+    return;
+  }
+}
+
+void Screen::reset() {
+  setMode(Mode::kAlternateScreen, false);
+  insert_ = applicationCursor_ = bracketedPaste_ = false;
+  wrap_ = cursorVisible_ = true;
+  marginTop_ = 0;
+  marginBottom_ = rows_;
+  pen_ = {};
+  link_ = 0;
+  eraseDisplay(Erase::kAll);
+  moveTo(0, 0);
+  saved_ = {};
+}
+
+void Screen::leaveText() {
+  lift();
+  cancelPointer();
+  clearSelection();
+  anchored_ = false;
+  hovered_ = 0;
+  removeOverlay(linkTarget_);
+  jumped_.reset();
+  matches_.clear();
+  currentMatch_.reset();
+  viewOffset_ = 0;
+  pending_ = false;
+}
+
+void Screen::enterAlternate() {
+  leaveText();
+  primary_ = Primary{std::move(cells_),
+                     std::move(wrapped_),
+                     std::move(history_),
+                     std::move(commands_),
+                     columns_,
+                     rows_,
+                     x_,
+                     y_,
+                     saved_};
+  history_.clear();
+  commands_.clear();
+  saved_ = {};
+  cells_.assign(static_cast<size_t>(columns_) * rows_, blankCell());
+  wrapped_.assign(rows_, false);
+  marginTop_ = 0;
+  marginBottom_ = rows_;
+  findFrom_ = needle_.empty() ? kNoLine : oldestLine();
+  repaint();
+}
+
+void Screen::leaveAlternate() {
+  leaveText();
+  auto columns = columns_, rows = rows_;
+  auto primary = std::move(*primary_);
+  primary_.reset();
+  cells_ = std::move(primary.cells);
+  wrapped_ = std::move(primary.wrapped);
+  history_ = std::move(primary.history);
+  commands_ = std::move(primary.commands);
+  columns_ = primary.columns;
+  rows_ = primary.rows;
+  x_ = primary.x;
+  y_ = primary.y;
+  saved_ = primary.saved;
+  // The window, or how much is kept, may have changed while the program had its own screen.
+  refit(columns, rows);
+  setScrollback(scrollback_);
+  findFrom_ = needle_.empty() ? kNoLine : oldestLine();
+  repaint();
+}
 
 void Screen::lift() {
   if (!cursorShown_) {
@@ -1501,7 +1854,7 @@ void Screen::lift() {
 }
 
 void Screen::place() {
-  if (viewOffset_) {
+  if (viewOffset_ || !cursorVisible_) {
     lift();
     return;
   }
@@ -1794,6 +2147,62 @@ desktop::base::Async<bool> Screen::show(bool cursor) {
   co_return co_await flush();
 }
 
+void Screen::refit(uint32_t columns, uint32_t rows) {
+  // The previous contents are kept from the top down, except that the cursor's row is always kept.
+  // A screen that shrank past the prompt to keep scrolled-back output would leave nowhere to type.
+  //
+  // Lines are not reflowed: a narrower screen truncates long lines rather than folding them. Rows
+  // record whether they wrapped (wrapped_), which copying uses and reflow could. See
+  // services/terminal.md.
+  auto carried = std::min(rows, rows_);
+  auto across = std::min(columns, columns_);
+
+  // The old row that becomes the new top: the top itself, unless the cursor would not fit in what
+  // is carried, in which case exactly enough rows move into history to keep it.
+  //
+  // Carrying nothing is excluded regardless of the arithmetic. That is the first call, from
+  // attach(), with no old screen and the cursor at the top of a blank one; dropping a row to fit it
+  // would put the prompt on the last row of every fresh boot.
+  uint32_t first = 0;
+  if (carried && (y_ >= carried)) {
+    first = y_ - carried + 1;
+  }
+
+  // A program's own screen has no history; it draws itself again when told of the new size.
+  for (uint32_t row = 0; !primary_ && row < first; ++row) {
+    remember(row);
+  }
+
+  std::vector<Cell> kept(static_cast<size_t>(columns) * rows, blankCell());
+  std::vector<bool> keptWrapped(rows, false);
+  for (uint32_t row = 0; row < carried; ++row) {
+    for (uint32_t column = 0; column < across; ++column) {
+      kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
+    }
+    keptWrapped[row] = wrapped_[first + row];
+  }
+  cells_ = std::move(kept);
+  wrapped_ = std::move(keptWrapped);
+  columns_ = columns;
+  rows_ = rows;
+  marginTop_ = 0;
+  marginBottom_ = rows_;
+
+  // Commands below the rows kept are gone with them.
+  std::erase_if(commands_,
+                [&](const Command &command) { return command.prompt.line >= endLine(); });
+  if (jumped_ && *jumped_ >= endLine()) {
+    jumped_.reset();
+  }
+
+  auto settle = [&](uint32_t &x, uint32_t &y) {
+    x = std::min(x, columns_ - 1);
+    y = std::min(y - std::min(y, first), rows_ - 1);
+  };
+  settle(x_, y_);
+  settle(saved_.x, saved_.y);
+}
+
 bool Screen::resize() {
   const auto configuration = window_->configuration();
   if (!window_->valid() || !configuration.pixelWidth() || !configuration.pixelHeight()) {
@@ -1850,74 +2259,26 @@ bool Screen::resize() {
     return false;
   }
 
-  // The previous contents are kept from the top down, except that the cursor's row is always kept.
-  // A screen that shrank past the prompt to keep scrolled-back output would leave nowhere to type.
-  //
-  // Lines are not reflowed: a narrower screen truncates long lines rather than folding them. Rows
-  // record whether they wrapped (wrapped_), which copying uses and reflow could. See
-  // services/terminal.md.
-  auto carried = (rows < rows_) ? rows : rows_;
-  auto across = (columns < columns_) ? columns : columns_;
-
-  // The old row that becomes the new top: the top itself, unless the cursor would not fit in what
-  // is carried, in which case exactly enough rows move into history to keep it.
-  //
-  // Carrying nothing is excluded regardless of the arithmetic. That is the first call, from
-  // attach(), with no old screen and the cursor at the top of a blank one; dropping a row to fit it
-  // would put the prompt on the last row of every fresh boot.
-  uint32_t first = 0;
-  if (carried && (y_ >= carried)) {
-    first = y_ - carried + 1;
-  }
-
-  for (uint32_t row = 0; row < first; ++row) {
-    remember(row);
-  }
-
-  std::vector<Cell> kept(static_cast<size_t>(columns) * rows,
-                         Cell{' ', foreground_, background_, 0, bold_});
-  std::vector<bool> keptWrapped(rows, false);
-  for (uint32_t row = 0; row < carried; ++row) {
-    for (uint32_t column = 0; column < across; ++column) {
-      kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
-    }
-    keptWrapped[row] = wrapped_[first + row];
-  }
-
   surface_.reset();
   image_.resize(static_cast<size_t>(width) * height);
   surface_ = drawing::wrapRaster({image_.data(), width, height, width * 4});
   if (!surface_) {
     return false;
   }
+  refit(columns, rows);
   pixels_ = reinterpret_cast<uint8_t *>(image_.data());
   imageGeneration_ = configuration.generation;
   width_ = width;
   textWidth_ = textWidth;
   height_ = height;
   stride_ = width * sizeof(uint32_t);
-  columns_ = columns;
-  rows_ = rows;
-  cells_ = std::move(kept);
-  wrapped_ = std::move(keptWrapped);
   painted_.assign(static_cast<size_t>(columns_) * rows_, Painted{});
   dirtyRows_.assign(rows_, false);
   committed_.clear();
   ++layouts_;
 
-  // Commands below the rows kept are gone with them.
-  std::erase_if(commands_,
-                [&](const Command &command) { return command.prompt.line >= endLine(); });
-  if (jumped_ && *jumped_ >= endLine()) {
-    jumped_.reset();
-  }
-
-  y_ -= first;
-  x_ = (x_ >= columns_) ? columns_ - 1 : x_;
-  y_ = (y_ >= rows_) ? rows_ - 1 : y_;
-
-  // The cursor's position may no longer exist, and a pending line break referred to a line that no
-  // longer has that width.
+  // Not in the new image, and a pending line break referred to a line that no longer has that
+  // width.
   cursorShown_ = false;
   pending_ = false;
 

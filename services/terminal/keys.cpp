@@ -98,10 +98,22 @@ std::string Keys::modified(const char *sequence) const {
   if (plain == "\33[3~" && !shifted() && alt() != control()) {
     return "\33[3;" + std::to_string(1 + modifiers) + "~";
   }
-  if (!modifiers || (plain.size() != 3) || !plain.starts_with("\33[")) {
+  if ((plain.size() != 3) || !plain.starts_with("\33[")) {
     return std::string(plain);
   }
+  if (!modifiers) {
+    return applicationCursor_ ? std::string("\33O") + plain.back() : std::string(plain);
+  }
   return "\33[1;" + std::to_string(1 + modifiers) + plain.back();
+}
+
+std::string Keys::arrows(bool up, uint32_t count) const {
+  std::string bytes;
+  for (uint32_t index = 0; index < count; ++index) {
+    bytes += applicationCursor_ ? "\33O" : "\33[";
+    bytes += up ? 'A' : 'B';
+  }
+  return bytes;
 }
 
 std::string Keys::paste(std::string_view text, bool bracketed, size_t lineLimit) {

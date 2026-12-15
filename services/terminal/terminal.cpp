@@ -27,6 +27,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <device.capnp.h>
@@ -173,8 +174,19 @@ public:
         keys_.resetKeys();
         continue;
       }
+      keys_.setApplicationCursor(screen_.applicationCursor());
       if (event.kind == desktop::window::Input::kScroll) {
-        screen_.wheel(event.scrollVertical);
+        if (screen_.alternate()) {
+          // A program's own screen has no scrollback, so the wheel moves in the program.
+          auto rows = screen_.wheelRows(event.scrollVertical);
+          auto bytes = keys_.arrows(rows > 0, static_cast<uint32_t>(std::abs(rows)));
+          if (!ended_ && !bytes.empty() && !terminal_.mode().canonical &&
+              bytes.size() <= terminal_.room()) {
+            (void)terminal_.type(bytes.data(), bytes.size());
+          }
+        } else {
+          screen_.wheel(event.scrollVertical);
+        }
         continue;
       }
       // Waited for here, so keys typed after a paste reach the program after it. Cut copies, since

@@ -22,6 +22,26 @@ enum class Erase { kToEnd, kToStart, kAll };
 // and what is typed next is the command, the command's output began, and the command finished.
 enum class CommandMark { kPrompt, kInput, kOutput, kFinished };
 
+// How text is drawn, besides its colors. Reverse exchanges the two colors when the text is drawn.
+enum class Style { kBold, kItalic, kUnderline, kReverse, kStruck };
+
+// What a program turns on and off for as long as it draws. See services/terminal.md#modes.
+enum class Mode {
+  // Characters written move what follows them along instead of replacing it.
+  kInsert,
+  // The arrows, Home and End send the sequences xterm's application mode does; see Keys.
+  kApplicationCursor,
+  // A character past the last column starts the next line, rather than replacing the last.
+  kWrap,
+  kCursorVisible,
+  // Pasted text is marked so the program can tell it from typing. The screen keeps this for the
+  // Terminal's paste; see services/terminal.md#copy-and-paste.
+  kBracketedPaste,
+  // The program draws on a screen of its own, without scrollback, and the one before comes back as
+  // it was when this is reset.
+  kAlternateScreen,
+};
+
 // The absolute path a `file://host/path` URL names, decoding `%XX`, and in `host` the host if
 // asked. Nothing for another scheme, or a URL that does not decode to an absolute path without
 // NULs.
@@ -47,8 +67,8 @@ struct Color {
 
 // Operations a sequence can request of a screen.
 //
-// The cursor and erase operations are those our termcap advertises. Colors also accept the standard
-// ANSI forms programs emit directly, including the RGB form COLORTERM advertises.
+// Those full-screen programs use of xterm's, which TERM names. Colors include the RGB form
+// COLORTERM advertises. See services/terminal.md#screen-operations.
 class Surface {
 public:
   virtual ~Surface() = default;
@@ -63,15 +83,51 @@ public:
   virtual void moveBy(int columns, int rows) = 0;
   virtual void moveTo(unsigned row, unsigned column) = 0;
   virtual void moveToColumn(unsigned column) = 0;
+  virtual void moveToRow(unsigned row) = 0;
+
+  // To the tab stop `stops` on, or back when negative, without drawing.
+  virtual void moveByTabs(int stops) = 0;
+
+  // Keeps the cursor's place and how text is drawn, and returns to them; to the top left and the
+  // defaults when none were kept. Each screen of kAlternateScreen keeps its own.
+  virtual void saveCursor() = 0;
+  virtual void restoreCursor() = 0;
 
   virtual void eraseLine(Erase what) = 0;
   virtual void eraseDisplay(Erase what) = 0;
+
+  // Blanks cells from the cursor on, or moves the rest of its line along to insert or delete them.
+  virtual void eraseCells(unsigned count) = 0;
+  virtual void insertCells(unsigned count) = 0;
+  virtual void deleteCells(unsigned count) = 0;
+
+  // Limits scrolling to rows [first, last), counting from zero, and moves the cursor to the top
+  // left. `last` may be past the screen's end; fewer than two rows change nothing.
+  virtual void setMargins(unsigned first, unsigned last) = 0;
+
+  // Moves the cursor a row down or up in its column, scrolling the rows between the margins when it
+  // is at that margin.
+  virtual void index() = 0;
+  virtual void reverseIndex() = 0;
+
+  // Scrolls the rows between the margins up, or down when negative, leaving the cursor.
+  virtual void scrollBy(int rows) = 0;
+
+  // Inserts or deletes rows at the cursor's, moving those below it as far as the bottom margin.
+  // Nothing with the cursor outside the margins.
+  virtual void insertLines(unsigned count) = 0;
+  virtual void deleteLines(unsigned count) = 0;
 
   virtual void setForeground(Color color) = 0;
   virtual void setBackground(Color color) = 0;
   virtual void resetForeground() = 0;
   virtual void resetBackground() = 0;
-  virtual void setBold(bool bold) = 0;
+  virtual void setStyle(Style style, bool enabled) = 0;
+
+  virtual void setMode(Mode mode, bool enabled) = 0;
+
+  // Returns to a blank screen with every mode, margin and color as it began.
+  virtual void reset() = 0;
 
   // A completed OSC 0 or 2 names the window. Empty clears it; the bytes are UTF-8 as received.
   virtual void setTitle(std::string_view title) = 0;
@@ -89,10 +145,6 @@ public:
   // A completed OSC 8 makes the text written after it a link to `uri` until one with an empty URI
   // ends it. See services/terminal.md#links.
   virtual void setLink(std::string_view uri) = 0;
-
-  // DEC private mode 2004, which asks for pasted text to be marked so the program can tell it from
-  // typing. The screen keeps it for the terminal's paste; see services/terminal.md#copy-and-paste.
-  virtual void setBracketedPaste(bool enabled) = 0;
 };
 
 // The parser between a byte stream and a screen.
@@ -108,12 +160,13 @@ public:
   void write(char byte);
 
 private:
-  // Text, the byte after an escape, control sequence parameters, and the payload of a control
+  // Text, the byte after an escape, the rest of an escape sequence with intermediate bytes, such as
+  // one choosing a character set, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
   // screen is worse than none. Only OSC 0, 2, 7, 8 and 133 are dispatched; other control strings
   // are dropped.
-  enum class State { kText, kEscape, kParameters, kString, kStringEscape };
+  enum class State { kText, kEscape, kIntermediate, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
   static constexpr size_t kMaximumParameters = 16;
@@ -126,8 +179,14 @@ private:
   unsigned parameter(size_t index, unsigned fallback) const;
   void text(char byte);
   void flushText();
+  void put(char32_t character);
+  void dispatchEscape(char final);
   void dispatch(char final);
+  void dispatchMode(unsigned mode, bool enabled);
+  void dispatchStyle();
   void dispatchString();
+  void saveCursor();
+  void restoreCursor();
 
   Surface &surface_;
   State state_ = State::kText;
@@ -137,6 +196,14 @@ private:
   bool understood_ = true;
   // The sequence began with `?`, a DEC private mode: only set and reset are dispatched.
   bool private_ = false;
+  // An escape sequence's first intermediate byte.
+  char intermediate_ = 0;
+  // Whether `_` to `~` are DEC's line drawing characters, and whether they were when the cursor was
+  // last saved, since a saved cursor keeps its character set.
+  bool lineDrawing_ = false;
+  bool savedLineDrawing_ = false;
+  // The character last drawn, which `ESC [ n b` repeats; zero once a control character follows it.
+  char32_t last_ = 0;
   size_t length_ = 0;
   bool osc_ = false;
   std::string string_;

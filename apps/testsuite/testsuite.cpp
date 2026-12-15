@@ -13320,6 +13320,7 @@ public:
   bool takeStop() { return take(desktop::kSignalStop); }
   ViewCommand viewCommand() const { return keys_.viewCommand(); }
   void resetKeys() { keys_.resetKeys(); }
+  void setApplicationCursor(bool enabled) { keys_.setApplicationCursor(enabled); }
 
 private:
   desktop::terminal::Keys keys_;
@@ -13577,6 +13578,17 @@ static int useTerminalModes() {
   accept(::Key::F5, ::KeyAction::PRESS, "");
   accept(::Key::F12, ::KeyAction::PRESS, "");
   reads("\33OP\33[15~\33[24~");
+
+  // Application cursor keys change the arrows, Home and End pressed alone.
+  input.setApplicationCursor(true);
+  accept(::Key::UP, ::KeyAction::PRESS, "");
+  accept(::Key::END, ::KeyAction::PRESS, "");
+  accept(::Key::PAGE_UP, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  reads("\33OA\33OF\33[5~\33[1;5D");
+  input.setApplicationCursor(false);
   accept(::Key::KP7, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
   accept(::Key::KP0, ::KeyAction::PRESS, "");
@@ -13812,20 +13824,51 @@ public:
   void setBackground(desktop::terminal::Color color) override { background_ = color; }
   void resetForeground() override { foreground_ = kDefaultForeground; }
   void resetBackground() override { background_ = kDefaultBackground; }
-  void setBold(bool bold) override { bold_ = bold; }
+  void setStyle(desktop::terminal::Style style, bool enabled) override {
+    if (style == desktop::terminal::Style::kBold) {
+      bold_ = enabled;
+    }
+    enabled ? (void)styles.insert(style) : (void)styles.erase(style);
+  }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
   void setDirectory(std::string_view path) override { directories.emplace_back(path); }
   void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status) override {
     marks.emplace_back(mark, status);
   }
   void setLink(std::string_view uri) override { links.emplace_back(uri); }
-  void setBracketedPaste(bool enabled) override { bracketedPaste = enabled; }
+  void setMode(desktop::terminal::Mode mode, bool enabled) override {
+    enabled ? (void)modes.insert(mode) : (void)modes.erase(mode);
+    called("mode", static_cast<long>(mode), enabled);
+  }
+
+  // What these do to cells is the Terminal's Screen's to test (apps/testsuite/window.cpp); here it
+  // is only that the parser asks for them, in `calls`.
+  void moveToRow(unsigned row) override { y_ = clamp(static_cast<long>(row), rows_); }
+  void moveByTabs(int stops) override { called("tabs", stops); }
+  void saveCursor() override { called("save"); }
+  void restoreCursor() override { called("restore"); }
+  void eraseCells(unsigned count) override { called("eraseCells", count); }
+  void insertCells(unsigned count) override { called("insertCells", count); }
+  void deleteCells(unsigned count) override { called("deleteCells", count); }
+  void setMargins(unsigned first, unsigned last) override { called("margins", first, last); }
+  void index() override { called("index"); }
+  void reverseIndex() override { called("reverseIndex"); }
+  void scrollBy(int rows) override { called("scroll", rows); }
+  void insertLines(unsigned count) override { called("insertLines", count); }
+  void deleteLines(unsigned count) override { called("deleteLines", count); }
+  void reset() override { called("reset"); }
+
+  // What has been asked for since the last take, as "insertLines 2", one after another.
+  std::string take() { return std::exchange(calls, {}); }
+
+  std::string calls;
+  std::set<desktop::terminal::Mode> modes;
+  std::set<desktop::terminal::Style> styles;
 
   std::vector<std::string> titles;
   std::vector<std::string> directories;
   std::vector<std::pair<desktop::terminal::CommandMark, std::optional<int>>> marks;
   std::vector<std::string> links;
-  bool bracketedPaste = false;
 
   std::u32string row(unsigned row) const {
     return std::u32string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
@@ -13846,6 +13889,11 @@ public:
 private:
   static constexpr desktop::terminal::Color kDefaultForeground{0xc8, 0xc8, 0xc8};
   static constexpr desktop::terminal::Color kDefaultBackground{0x00, 0x00, 0x00};
+
+  template <typename... Arguments> void called(const char *what, Arguments... arguments) {
+    calls += (calls.empty() ? "" : ", ") + std::string(what);
+    ((calls += " " + std::to_string(arguments)), ...);
+  }
 
   static unsigned clamp(long value, unsigned bound) {
     if (value < 0) {
@@ -14176,13 +14224,69 @@ static int useTerminalEscapes() {
   TextSurface modes(8, 2);
   desktop::terminal::Escape modal(modes);
   auto modeWrite = [&](std::string_view text) { modal.write(text.data(), text.size()); };
-  modeWrite("\33[?25;2004hA");
-  auto set = modes.bracketedPaste;
+  auto pasting = [&] { return modes.modes.contains(desktop::terminal::Mode::kBracketedPaste); };
+  modeWrite("\33[?12;2004hA");
+  auto set = pasting();
   modeWrite("\33[2004l\33[?2004K");
-  auto kept = modes.bracketedPaste && modes.row(0)[0] == U'A';
-  modeWrite("\33[?1049;2004lB");
-  if (!set || !kept || modes.bracketedPaste || modes.row(0).substr(0, 2) != U"AB") {
+  auto kept = pasting() && modes.row(0)[0] == U'A';
+  modeWrite("\33[?1000;2004lB");
+  if (!set || !kept || pasting() || modes.row(0).substr(0, 2) != U"AB") {
     debugf("  DEC private modes did not set and reset bracketed paste alone.\n");
+    ++failures;
+  }
+
+  // What full-screen programs ask for, as terminfo describes an xterm and as Vim's own description
+  // of one does. Counts default to one, and places count from one in the sequences.
+  using Mode = desktop::terminal::Mode;
+  using Style = desktop::terminal::Style;
+  auto asks = [&](const char *what, std::string_view text, std::string_view expected) {
+    (void)modes.take();
+    modeWrite(text);
+    if (auto seen = modes.take(); seen != expected) {
+      debugf("  %s asked for \"%s\" rather than \"%.*s\".\n", what, seen.c_str(),
+             static_cast<int>(expected.size()), expected.data());
+      ++failures;
+    }
+  };
+  auto name = [](Mode mode, bool enabled) {
+    return "mode " + std::to_string(static_cast<long>(mode)) + (enabled ? " 1" : " 0");
+  };
+  asks("editing within a line", "\33[@\33[2P\33[3X", "insertCells 1, deleteCells 2, eraseCells 3");
+  asks("editing lines", "\33[L\33[2M", "insertLines 1, deleteLines 2");
+  asks("margins", "\33[2;5r\33[r", "margins 1 5, margins 0 9999");
+  asks("scrolling", "\33[2S\33[T\33D\33M\33[1;2;3;4;5T",
+       "scroll 2, scroll -1, index, reverseIndex");
+  asks("tabs", "\33[2I\33[Z", "tabs 2, tabs -1");
+  asks("the saved cursor", "\0337\0338\33[s\33[u", "save, restore, save, restore");
+  asks("the alternate screen, with the cursor kept on the first", "\33[?1049h\33[?1049l",
+       "save, " + name(Mode::kAlternateScreen, true) + ", " + name(Mode::kAlternateScreen, false) +
+           ", restore");
+  asks("modes", "\33[?1;25h\33[?7;47l\33[4h\33[5h",
+       name(Mode::kApplicationCursor, true) + ", " + name(Mode::kCursorVisible, true) + ", " +
+           name(Mode::kWrap, false) + ", " + name(Mode::kAlternateScreen, false) + ", " +
+           name(Mode::kInsert, true));
+  asks("a reset", "\33c", "reset");
+  asks("sequences with other markers", "\33[>4;2m\33[>c\33[2 q\33[!p\33#8\33[4:3m", "");
+
+  modeWrite("\33[0m\33[3;4;7;9m");
+  auto styled =
+      modes.styles == std::set{Style::kItalic, Style::kUnderline, Style::kReverse, Style::kStruck};
+  modeWrite("\33[23;27m");
+  auto partly = modes.styles == std::set{Style::kUnderline, Style::kStruck};
+  modeWrite("\33[m");
+  if (!styled || !partly || !modes.styles.empty()) {
+    debugf("  SGR styles were not set, cleared one by one and reset.\n");
+    ++failures;
+  }
+
+  // A character set is chosen without drawing the sequence's bytes, a saved cursor keeps it, and a
+  // character repeats as it was drawn.
+  TextSurface drawn(8, 2);
+  desktop::terminal::Escape drawing(drawn);
+  std::string_view border = "\33(0lq\33[2bk\0337\33(Bq\0338x\33)0\33(Bx";
+  drawing.write(border.data(), border.size());
+  if (drawn.row(0) != U"┌───┐q│x" || drawn.row(1) != U"        ") {
+    debugf("  DEC line drawing or a repeated character was not drawn as terminfo describes.\n");
     ++failures;
   }
 

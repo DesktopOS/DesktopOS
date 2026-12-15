@@ -2400,13 +2400,13 @@ base::Task terminalScrollbackTests(Harness &test) {
   auto row = [](terminal::Screen &target, uint32_t index) {
     target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
     target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
-    target.setBold(index % 2 == 0);
+    target.setStyle(terminal::Style::kBold, index % 2 == 0);
     for (uint32_t column = 0; column < target.columns(); ++column) {
       target.put(column ? U'A' + index % 26 : U'┌');
     }
     target.resetForeground();
     target.resetBackground();
-    target.setBold(false);
+    target.setStyle(terminal::Style::kBold, false);
   };
   auto expected = [&](uint32_t first) {
     reference.eraseDisplay(terminal::Erase::kAll);
@@ -2804,6 +2804,156 @@ base::Task terminalSelectionTests(Harness &test) {
   write("\33[H\33[2J");
   test.check(screen.findStatus() == "No matches", "erased text is no longer found");
   screen.endFind();
+  test.executor.stop();
+}
+
+// What full-screen programs do to the Terminal's cells, read back as the text a copy of the whole
+// screen takes. See services/terminal.md#screen-operations.
+base::Task terminalEditingTests(Harness &test) {
+  test.service.reconfigure(120, 80, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach editing test window");
+  auto font = ui::Appearance{}.monospace;
+  font.size = 12;
+  terminal::Screen screen;
+  test.check(screen.attach(test.window, font), "allocate the editing test grid");
+  // The text below is written for at least this much.
+  if (!screen.valid() || screen.rows() < 5 || screen.columns() < 12) {
+    test.check(false, "the editing test grid is large enough");
+    test.executor.stop();
+    co_return;
+  }
+  terminal::Escape escape(screen);
+  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+
+  // Every row's text, without the rows past the last that has any.
+  auto contents = [&] {
+    auto pointer = [&](window::Input kind, uint32_t column, uint32_t row, uint8_t action) {
+      window::Event event;
+      event.kind = kind;
+      event.x = static_cast<int32_t>(column * screen.cellWidth());
+      event.y = static_cast<int32_t>(row * screen.cellHeight() + screen.cellHeight() / 2);
+      event.button = 1;
+      event.buttonAction = action;
+      screen.pointer(event, 0, false);
+    };
+    pointer(window::Input::kButton, 0, 0, 1);
+    pointer(window::Input::kMotion, screen.columns(), screen.rows() - 1, 0);
+    pointer(window::Input::kButton, screen.columns(), screen.rows() - 1, 0);
+    auto text = screen.selection();
+    screen.clearSelection();
+    return text.erase(text.find_last_not_of('\n') + 1);
+  };
+  auto holds = [&](std::string_view sequence, std::string_view expected, const char *what) {
+    write(sequence);
+    auto text = contents();
+    if (text != expected) {
+      base::logError("The Terminal held \"%s\".", text.c_str());
+    }
+    test.check(text == expected, what);
+  };
+
+  auto history = screen.scrollbackRows();
+  holds("\33[H\33[2Jone\r\ntwo\r\nthree\r\nfour\r\nfive\33[2;4r\33[4;1H\n",
+        "one\nthree\nfour\n\nfive", "a line break at the bottom margin scrolls what is between");
+  holds("\33[2;1H\33[L", "one\n\nthree\nfour\nfive", "inserting a line moves those below it down");
+  holds("\33[2M", "one\nfour\n\n\nfive", "deleting lines moves those below them up");
+  holds("\33[2;1H\33M", "one\n\nfour\n\nfive", "going up at the top margin scrolls down");
+  holds("\33[S", "one\nfour\n\n\nfive", "scrolling leaves what is outside the margins");
+  holds("\33[5;1H\33[L\33[M", "one\nfour\n\n\nfive",
+        "lines are not inserted or deleted outside the margins");
+  holds("\33[2;2H\33[9AX\33[5;3H\33[9AY\33[H\33[9BZ", "one\nfXYr\n\nZ\nfive",
+        "moving up or down stops at a margin, from past the other one too");
+  test.check(screen.scrollbackRows() == history,
+             "rows scrolled out from between margins are not remembered");
+  holds("\33[1;4r\33[4;1H\nlast", "fXYr\n\nZ\nlast\nfive", "rows kept at the bottom stay there");
+  test.check(screen.scrollbackRows() == history + 1,
+             "a row that leaves the top of the screen is remembered");
+  write("\33[r");
+
+  holds("\33[H\33[2Jabcdef\33[3G\33[2@", "ab  cdef", "inserting cells moves the rest along");
+  holds("\33[P", "ab cdef", "deleting a cell moves the rest back");
+  holds("\33[2X", "ab  def", "erasing cells moves nothing");
+  holds("\33[H\33[2J\xe6\x97\xa5"
+        "a\33[G\33[@",
+        " \xe6\x97\xa5"
+        "a",
+        "a wide character moves whole");
+  holds("\33[H\33[2Jx\xe6\x97\xa5"
+        "a\33[3G\33[P",
+        "x a", "deleting half a wide character blanks the rest of it");
+  holds("\33[H\33[2Jac\33[2G\33[4hb\33[4l", "abc", "insert mode moves what follows along");
+  holds("\33[H\33[2Jabcdefghij\r\tX\33[ZY", "abcdefghYj", "a tab moves without erasing");
+  std::string across(screen.columns(), 'x');
+  holds("\33[H\33[2J\33[?7l" + across + "yz\33[?7h", across.substr(1) + "z",
+        "without wrapping, the last column is written over");
+
+  // Styles, each against the same text drawn plainly, and reverse against the exchanged colors.
+  auto drawn = [&](std::string_view text) -> base::Async<std::vector<uint32_t>> {
+    write("\33[0m\33[H\33[2J");
+    write(text);
+    write("\33[0m");
+    co_await screen.show(false);
+    co_return test.pixels;
+  };
+  auto plain = co_await drawn("Style");
+  for (auto style : {"\33[3mStyle", "\33[4mStyle", "\33[7mStyle", "\33[9mStyle"}) {
+    test.check(co_await drawn(style) != plain, "a style changes how text is drawn");
+  }
+  test.check(co_await drawn("\33[3;4;7;9m\33[23;24;27;29mStyle") == plain,
+             "a style cleared leaves text as it was");
+  test.check(co_await drawn("\33[7mStyle") ==
+                 co_await drawn("\33[38;2;0;0;0;48;2;200;200;200mStyle"),
+             "reverse text exchanges its colors, the defaults included");
+
+  // A program's own screen begins blank, scrolls without history, and gives back what was there.
+  write("\33[H\33[2Jbefore\r\nprompt");
+  test.check(co_await screen.show(true), "present the screen a program leaves");
+  auto left = test.pixels;
+  history = screen.scrollbackRows();
+  holds("\33[?1049h", "", "a program's own screen begins blank");
+  test.check(screen.alternate() && screen.scrollbackRows() == 0,
+             "a program's own screen has no scrollback");
+  for (uint32_t row = 0; row < screen.rows() + 3; ++row) {
+    write("filler\r\n");
+  }
+  screen.find("before");
+  test.check(screen.findStatus() == "No matches", "what was left is not found on it");
+  screen.endFind();
+  test.check(screen.scrollbackRows() == 0, "what scrolls off a program's own screen is gone");
+  holds("\33[?1049l", "before\nprompt", "leaving a program's own screen gives back the one before");
+  test.check(!screen.alternate() && screen.scrollbackRows() == history &&
+                 co_await screen.show(true) && test.pixels == left,
+             "with its history, its cursor and every pixel");
+  holds("\33[?1049h\33[Hx\33[?1049l!", "before\nprompt!", "and goes on where it was");
+
+  // The window may change size meanwhile, down to fewer rows than the cursor is at.
+  write("\33[H\33[2J");
+  for (uint32_t row = 0; row + 1 < screen.rows(); ++row) {
+    write("row\r\n");
+  }
+  write("last");
+  auto larger = font;
+  larger.size *= 2;
+  write("\33[?1049h");
+  test.check(screen.restyle(larger), "lay out a program's own screen again");
+  write("\33[?1049l");
+  test.check(contents().ends_with("last"), "a smaller screen given back keeps its cursor's row");
+  test.check(screen.restyle(font), "lay out the first screen again");
+
+  // A hidden cursor is not shown, whoever asks, until the program shows it.
+  write("\33[H\33[2Jx");
+  test.check(co_await screen.show(false), "present without the cursor");
+  auto hidden = test.pixels;
+  write("\33[?25l");
+  test.check(co_await screen.show(true) && test.pixels == hidden, "a hidden cursor is not shown");
+  write("\33[?25h");
+  test.check(co_await screen.show(true) && test.pixels != hidden, "a cursor shown again is");
+
+  // A reset undoes all of it.
+  holds("\33[?1049h\33[?25l\33[2;3r\33[4h\33[7m\33cabc\33[Gd", "dbc",
+        "a reset gives back the first screen, blank, without modes");
+  test.check(!screen.alternate(), "a reset leaves a program's own screen");
   test.executor.stop();
 }
 
@@ -3299,6 +3449,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(terminalSelectionTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(terminalEditingTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

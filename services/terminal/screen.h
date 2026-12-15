@@ -62,14 +62,21 @@ private:
 
     // The combining marks drawn with the character: an index into marks_, zero for none.
     uint16_t marks = 0;
-    bool bold = false;
-
-    // A wide character, drawn across this cell and the next, which is its tail and draws nothing.
-    bool wide = false;
-    bool tail = false;
 
     // The link it is part of: an index into links_, zero for none.
     uint16_t link = 0;
+
+    bool bold : 1 = false;
+    bool italic : 1 = false;
+    bool underline : 1 = false;
+    bool struck : 1 = false;
+
+    // Drawn with its two colors exchanged.
+    bool reverse : 1 = false;
+
+    // A wide character, drawn across this cell and the next, which is its tail and draws nothing.
+    bool wide : 1 = false;
+    bool tail : 1 = false;
 
     bool operator==(const Cell &) const = default;
   };
@@ -111,13 +118,28 @@ public:
   void moveBy(int columns, int rows) override;
   void moveTo(unsigned row, unsigned column) override;
   void moveToColumn(unsigned column) override;
+  void moveToRow(unsigned row) override;
+  void moveByTabs(int stops) override;
+  void saveCursor() override;
+  void restoreCursor() override;
   void eraseLine(desktop::terminal::Erase what) override;
   void eraseDisplay(desktop::terminal::Erase what) override;
+  void eraseCells(unsigned count) override;
+  void insertCells(unsigned count) override;
+  void deleteCells(unsigned count) override;
+  void setMargins(unsigned first, unsigned last) override;
+  void index() override;
+  void reverseIndex() override;
+  void scrollBy(int rows) override;
+  void insertLines(unsigned count) override;
+  void deleteLines(unsigned count) override;
   void setForeground(desktop::terminal::Color color) override;
   void setBackground(desktop::terminal::Color color) override;
   void resetForeground() override;
   void resetBackground() override;
-  void setBold(bool bold) override;
+  void setStyle(Style style, bool enabled) override;
+  void setMode(Mode mode, bool enabled) override;
+  void reset() override;
   void setTitle(std::string_view title) override;
   void setDirectory(std::string_view path) override { directory_ = path; }
 
@@ -172,10 +194,15 @@ public:
   bool overPanel(float x, float y) const;
   float panelX() const;
   float panelY() const;
-  void setBracketedPaste(bool enabled) override { bracketedPaste_ = enabled; }
 
-  // Whether the program has asked for pasted text to be marked; see Input::paste.
+  // Whether the program has asked for pasted text to be marked; see Keys::paste.
   bool bracketedPaste() const { return bracketedPaste_; }
+
+  // Whether the arrows, Home and End send their application sequences; see Keys::accept.
+  bool applicationCursor() const { return applicationCursor_; }
+
+  // Whether the program draws on a screen of its own. It has no scrollback to view.
+  bool alternate() const { return primary_.has_value(); }
 
   // Sends pending titles and paints changed rows and the scrollbar into the private image,
   // copies what an acquired frame lacks into it and commits the damage. Changes made during the
@@ -204,6 +231,10 @@ public:
   // the live grid, and the cursor is hidden while viewing history.
   void scrollView(int64_t rows);
   void wheel(int32_t vertical);
+
+  // The rows a wheel movement comes to, positive toward older output, keeping what is left over
+  // of one for the next.
+  int64_t wheelRows(int32_t vertical);
   uint32_t scrollbackRows() const { return static_cast<uint32_t>(history_.size()); }
   uint32_t viewOffset() const { return viewOffset_; }
 
@@ -392,6 +423,27 @@ private:
   // buffer last showed and now damaged. The whole image without an age or enough history.
   void copy(const window::Frame &into, const std::vector<window::Rectangle> &damage);
 
+  // How text is drawn: the colors and style of what is written, and the cells an erase leaves,
+  // which take only the background, as xterm's do.
+  struct Pen {
+    uint32_t foreground = kDefaultInk;
+    uint32_t background = kDefaultInk;
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool struck = false;
+    bool reverse = false;
+  };
+  Cell blankCell() const { return {.background = pen_.background}; }
+  Cell penCell(char32_t character) const;
+
+  // A cursor kept to return to: its place and the pen.
+  struct SavedCursor {
+    uint32_t x = 0;
+    uint32_t y = 0;
+    Pen pen;
+  };
+
   // Blanks cells [from, to) of one row; every erase is built from this.
   void blank(uint32_t row, uint32_t from, uint32_t to);
 
@@ -408,8 +460,33 @@ private:
   // either half leaves no half behind. Cells not part of one are left alone.
   void unsplit(uint32_t row, uint32_t column);
 
+  // Blanks the wide character whose halves lie either side of the boundary before `column`, which
+  // is about to be moved apart.
+  void divide(uint32_t row, uint32_t column);
+
+  // To the next row, scrolling the rows between the margins when the cursor is on their last.
+  void down();
   void newline();
+
+  // Scrolls the rows between the margins up one. A row leaving the top of the screen is
+  // remembered, unless the program has a screen of its own.
   void scroll();
+
+  // Moves the cells of rows [first, last) up by `rows`, or down when negative, blanking those left
+  // behind. What moves out of the range is gone.
+  void shift(uint32_t first, uint32_t last, int64_t rows);
+
+  // Notes that the text of every live row may have moved, for the selection and the search.
+  void moved();
+
+  // Ends what refers to the text on screen, as another screen's takes its place.
+  void leaveText();
+  void enterAlternate();
+  void leaveAlternate();
+
+  // Lays the cells out in a grid of another size, keeping them from the top down except that the
+  // cursor's row is always kept; rows above it move into history to make room.
+  void refit(uint32_t columns, uint32_t rows);
 
   // mark() takes a viewport row; dirty() maps a live-grid row into the viewport. Live rows below a
   // historical view need no paint.
@@ -531,6 +608,30 @@ private:
   unsigned clicks_ = 0;
 
   bool bracketedPaste_ = false;
+  bool applicationCursor_ = false;
+  bool cursorVisible_ = true;
+  bool wrap_ = true;
+  bool insert_ = false;
+
+  // The rows that scroll, [marginTop_, marginBottom_): all of them unless a program limits them.
+  uint32_t marginTop_ = 0;
+  uint32_t marginBottom_ = 0;
+
+  // The screen a program left for one of its own, as it was: what its cells, history and commands
+  // were, the size it had and where its cursor was. Its lines keep their numbers, since nothing on
+  // the other screen is retired. See services/terminal.md#the-alternate-screen.
+  struct Primary {
+    std::vector<Cell> cells;
+    std::vector<bool> wrapped;
+    std::deque<Line> history;
+    std::deque<Command> commands;
+    uint32_t columns = 0;
+    uint32_t rows = 0;
+    uint32_t x = 0;
+    uint32_t y = 0;
+    SavedCursor saved;
+  };
+  std::optional<Primary> primary_;
 
   // Link URIs cells name by index, interned so equal ones are equal cells, and the indices given up
   // to be used again. Index zero is none. `link_` is what is being written; `hovered_` what the
@@ -574,9 +675,8 @@ private:
   uint32_t rows_ = 0;
   uint32_t x_ = 0;
   uint32_t y_ = 0;
-  uint32_t foreground_ = kDefaultInk;
-  uint32_t background_ = kDefaultInk;
-  bool bold_ = false;
+  Pen pen_;
+  SavedCursor saved_;
 
   // Rows whose pixels changed since the last commit, one flag each: painted, or moved by scrolling.
   // A single span from first to last would cover most of the screen whenever a full-screen editor

@@ -248,13 +248,15 @@ four flags set and a minimum of one. Changing canonical mode preserves queued in
 lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
 set it exits; zsh sets its own before each prompt.
 
-A key sends the same bytes in every mode. What a key types is the text its event carries, from
+A key sends the same bytes in every mode of the line discipline. What a key types is the text its event carries, from
 the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a tab. Enter sends
 a carriage return and Backspace DEL (`0x7f`). Control with a key typing one ASCII character
 produces its control byte; Alt prefixes Escape. Navigation keys and F1 to F12 produce terminal
 escape sequences, the function keys xterm's. An arrow, Home or End held with Shift, Alt or Control
 carries the modifiers as xterm's does, `ESC [ 1 ; m` and the key's letter, where `m` is one more
-than Shift (1), Alt (2) and Control (4) added together: Alt-Left is `ESC [ 1 ; 3 D`. The keypad's Enter is Enter. The keyboard schema
+than Shift (1), Alt (2) and Control (4) added together: Alt-Left is `ESC [ 1 ; 3 D`. Pressed alone,
+those six keys send `ESC [` and their letter, or `ESC O` and it while a program has asked for
+[application cursor keys](#modes). The keypad's Enter is Enter. The keyboard schema
 carries named keys rather than device scan codes.
 
 The line discipline then works on those bytes, from the Terminal or any other master. Canonical
@@ -334,20 +336,36 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 
 | Sequence | Operation |
 |---|---|
-| `ESC [ n A`, `B`, `C`, `D` | Move up, down, right or left |
-| `ESC [ n G` | Move to column n |
+| `ESC [ n A`, `B`, `C`, `D` | Move up, down, right or left. Vertical motion stops at a [margin](#margins) |
+| `ESC [ n E`, `F` | Move down or up, to the first column |
+| `ESC [ n G`, `d` | Move to column n, or to row n |
 | `ESC [ n ; m H` or `f` | Move to row n, column m |
-| `ESC [ K` | Erase line, with the requested mode |
-| `ESC [ J` | Erase display, with the requested mode |
+| `ESC [ n I`, `Z` | Move n tab stops on or back, without drawing, as a tab moves one |
+| `ESC 7`, `ESC 8`, or `ESC [ s`, `u` | Save the cursor's place, colors, style and character set, and return to them |
+| `ESC [ K`, `J` | Erase line or display, with the requested mode |
+| `ESC [ n X` | Erase n cells |
+| `ESC [ n @`, `P` | Insert or delete n cells, moving the rest of the line |
+| `ESC [ n L`, `M` | Insert or delete n rows at the cursor's, moving those below as far as the bottom margin |
+| `ESC [ n S`, `T` | Scroll up or down n rows, leaving the cursor |
+| `ESC D`, `E`, `M` | Move down, down to the first column, or up, scrolling at a margin |
+| `ESC [ n ; m r` | Set the [margins](#margins) |
+| `ESC [ n b` | Repeat the character before n times |
 | `ESC [ m` | Set graphic attributes |
+| `ESC [ ? n h`, `l`, and `ESC [ 4 h`, `l` | Set or reset a [mode](#modes) |
+| `ESC ( 0`, `ESC ( B` | Draw `_` to `~` as DEC's line drawing characters, or as themselves |
+| `ESC c` | Reset: the screen blank, its modes, margins, colors and character set as they began |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
-| `ESC [ ? 2004 h`, `ESC [ ? 2004 l` | Mark pastes, or stop; see [Copy and paste](#copy-and-paste) |
 
-Other DEC private modes (`ESC [ ? n h` and `l`), such as cursor visibility and the alternate
-screen, are consumed and ignored, as is any other sequence with the `?` marker.
+An erase leaves blanks in the background color and no style. A newline also moves to the first
+column, whatever the mode of the pseudoterminal, so a program that expects one to keep its column,
+as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. Nothing
+answers a question, such as `ESC [ 6 n` for the cursor's place or `ESC [ c` for the kind of
+terminal.
 
-SGR supports reset, foreground/background defaults, basic and bright ANSI colors,
-256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
+SGR supports reset, bold (`1`), italic (`3`), underline (`4`), reverse (`7`) and strikethrough
+(`9`), each of which its number from `22` to `29` ends, foreground/background defaults, basic and
+bright ANSI colors, 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`,
+`48;2;r;g;b`).
 See [escape.cpp](terminal/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
 The sixteen basic and bright colors and the two defaults are the color scheme's: a cell
@@ -358,6 +376,8 @@ Bold (`1`) selects the same family's installed bold weight. Normal intensity (`2
 and reset (`0` or empty SGR) restore the configured monospace weight. Colors reset
 independently with `39` and `49`. Each cell retains its weight through scrollback,
 resizing and appearance changes; switching weight does not change grid dimensions.
+Italic text is the upright face slanted, since the monospace families installed have no italic the
+Terminal uses. Reverse exchanges the two colors, the defaults included, when a cell is drawn.
 The grid uses the maximum advance and line metrics of both faces. If the bold file
 cannot be opened or sized, bold cells use the configured face. A monospace font
 configured as bold uses that face for both SGR weights.
@@ -376,6 +396,44 @@ CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector
 and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot
 hide later output.
+
+### Margins
+
+`ESC [ n ; m r` limits scrolling to rows n to m and moves the cursor to the top left; without
+numbers it limits nothing. A line break at the bottom margin then moves only the rows between the
+margins, and the rest stay as they are. A row that leaves the top of the screen goes into scrollback
+even with a bottom margin set, except on an [alternate screen](#the-alternate-screen); one that
+leaves the top margin below the screen's top does not. Resizing the window, and changing to or from
+an alternate screen, remove the margins.
+
+### Modes
+
+Others are consumed and ignored, mouse reporting among them.
+
+| Mode | Effect when set |
+|---|---|
+| `4`, without `?` | A character written moves those after it along |
+| `?1` | The arrows, Home and End send [application sequences](#modes-and-reads) |
+| `?7` | A character past the last column starts the next line, as it does to begin with; otherwise it replaces the last |
+| `?25` | The cursor is shown, as it is to begin with |
+| `?47`, `?1047`, `?1049` | The program draws on an [alternate screen](#the-alternate-screen); `?1049` also saves the cursor before and restores it after, and `?1048` does only that |
+| `?2004` | Mark pastes; see [Copy and paste](#copy-and-paste) |
+
+A program that ends without resetting its modes leaves them set; `reset` sets them as they began.
+
+### The alternate screen
+
+Full-screen programs such as Vim draw on a screen of their own, which begins blank, and leave it when
+they end, which gives back the one before: its text, scrollback, marked commands and cursor. It is
+fitted to the window if that changed size meanwhile, as any [resize](#resizing-and-presentation)
+fits it.
+
+An alternate screen has no scrollback: what scrolls off it is gone, and the scrollbar and the view
+keys have nothing to move through. The wheel instead sends Up or Down, as many as the rows it would
+have scrolled, if the program reads its keys raw. Finding and selecting text work within it, and
+end when the screen changes.
+
+### What is advertised
 
 The terminal is advertised as `xterm-256color` for capability lookup, but implements
 only this subset. `COLORTERM=truecolor` advertises RGB support. zsh's local termcap
@@ -406,7 +464,7 @@ shared [native UI geometry and painting](../library/ui/README.md) and appearance
 colors; terminal cells retain their own colors.
 
 The mouse wheel scrolls `wheelRows` rows per detent, accumulating fractional rows from
-smooth scrolling. Shift+Page Up and Shift+Page Down move by a screenful with one
+smooth scrolling; on an [alternate screen](#the-alternate-screen) it moves within the program. Shift+Page Up and Shift+Page Down move by a screenful with one
 row of overlap; Shift+Home selects the oldest retained row and Shift+End returns
 to the live screen. These shortcuts are consumed locally in both canonical and raw
 modes. Unmodified navigation keys retain their input behavior.

@@ -7,16 +7,17 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include <cstdint>
 #include <keyboard.capnp.h>
 #include <string>
 #include <string_view>
 
 namespace desktop::terminal {
 
-// Key events turned into the bytes a terminal sends, the same in every mode: what a key types, as
-// the compositor's keymap gives it, and what a terminal sends for the rest -- Control and Alt
-// combinations, Enter, Backspace, navigation and function keys. What happens to the bytes then is
-// the line discipline's (library/base-cpp/discipline.h).
+// Key events turned into the bytes a terminal sends, the same in every mode but that of the cursor
+// keys: what a key types, as the compositor's keymap gives it, and what a terminal sends for the
+// rest -- Control and Alt combinations, Enter, Backspace, navigation and function keys. What
+// happens to the bytes then is the line discipline's (library/base-cpp/discipline.h).
 //
 // The keys that move the view through the scrollback are the Terminal's own and send nothing; its
 // commands' keys, such as Control+Shift+N, are taken before keys reach this
@@ -36,6 +37,14 @@ public:
   // (window::Event::text). Empty for a modifier, a release, a view shortcut or a key that sends
   // nothing.
   std::string accept(::Key key, ::KeyAction action, std::string_view text);
+
+  // Whether the program asked for application cursor keys (Mode::kApplicationCursor): the arrows,
+  // Home and End pressed alone then send ESC O and their letter, as terminfo describes an xterm's.
+  void setApplicationCursor(bool enabled) { applicationCursor_ = enabled; }
+
+  // What an arrow pressed alone `count` times sends, as the wheel does on a screen of a program's
+  // own, which has nothing else for it to scroll. See services/terminal.md#the-alternate-screen.
+  std::string arrows(bool up, uint32_t count) const;
 
   // Pasted UTF-8 text as the bytes typing it would send. Its line breaks (CR, LF or CRLF) become
   // Enter's carriage return and its tabs Tab; other control characters, Escape among them, are
@@ -68,6 +77,7 @@ private:
   bool rightControl_ = false;
   bool leftAlt_ = false;
   bool rightAlt_ = false;
+  bool applicationCursor_ = false;
   ViewCommand viewCommand_ = ViewCommand::kNone;
 };
 
