@@ -64,9 +64,13 @@ bool endOverLimitProcess();
 // Starts the thread that monitors free memory. Called once, alongside the reaper.
 void createReclaimer();
 
-// Counts faults that could only be satisfied after reclaiming from the file cache. Without this, a
-// fault that reclaims and continues is indistinguishable from one that never lacked memory.
-void countFaultReclaim();
+// For a thread whose allocation has just failed: frees lazily freed pages, then pages of the file
+// cache, enough for its allocation and the ones right behind it. Returns whether it freed any, when
+// trying again is worth it. Call without holding locks, as reclaimPages.
+bool reclaimForAllocation();
+
+// How many times reclaimForAllocation freed something. Without this, a fault that reclaims and
+// continues is indistinguishable from one that never lacked memory.
 uint64_t faultReclaimCount();
 
 // Current memory pressure level, computed by the sweep and by any fault that had to reclaim, from
@@ -167,7 +171,12 @@ enum class KernelUse : uint8_t {
 //
 // The pages committed are counted against `use`, which the matching decommitPages or freePool must
 // name too.
+//
+// Each throws OutOfMemoryException when it cannot have its pages, but for tryAllocatePool, which
+// returns null and throws nothing on the way: the kernel heap uses it, and throwing allocates the
+// exception from the heap.
 void *allocatePool(size_t size, MemoryPermissions permissions, KernelUse use);
+void *tryAllocatePool(size_t size, MemoryPermissions permissions, KernelUse use);
 void commitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use);
 void decommitPages(void *address, size_t size, KernelUse use);
 void freePool(void *address, KernelUse use);
@@ -356,6 +365,10 @@ constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};
 
 physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 physaddr_t allocatePage(bool zeroed);
+
+// The same, returning zero rather than throwing when there is no memory, for the kernel heap:
+// throwing allocates the exception from the heap.
+physaddr_t tryAllocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 
 // A block of 2^order pages, aligned to its size, whose pages are each freed on their own by
 // freePage. Zero, rather than throwing, when no block that large is free (or only the reserve is

@@ -38,9 +38,11 @@ runs at its interval at least once before it waits again, so allocations that ke
 crossing the mark wake it no more often than the interval.
 
 The fault path in [address_space.cpp](address_space.cpp) differs: after allocation
-failure it frees lazily freed pages and reclaims once, then ends a process once, and
-retries when those steps make progress. It does not compress. Both run after releasing
-the region lock because they can acquire locks in other address spaces.
+failure it frees lazily freed pages and reclaims, and retries, for as long as that frees
+any (`reclaimForAllocation`), then ends a process once. It does not compress. Both run
+after releasing the region lock because they can acquire locks in other address spaces.
+`pagesetWrite` and `pagerCollectPages`, which write to files and write them out, reclaim
+and retry the same way, but fail with `kNoMemory` rather than end a process.
 
 `Process::largest()` selects a running user process by what ending it would free: its
 private, page-table and [charged pageset](#pageset-charges) pages, plus the storage
@@ -317,6 +319,13 @@ Regions are opened by paths that free more than they allocate: `Object::close` a
 the delete, `Process::teardown`, `Thread::terminateSelf`, the reaper's loop,
 `killLargestProcess` and `reclaimPages`. They nest, and belong to the thread rather
 than the processor.
+
+Throwing allocates too: an exception comes from the kernel heap, which may need a slab for
+it. So the heap takes its pages by functions that return null rather than throw
+(`tryAllocatePool`, `tryAllocatePages`), since one that threw would be called again for its
+own exception without end, and `allocatePages` throws from inside a region. When the heap
+has nothing even so, libc++abi takes the exception from a pool of 512 bytes, and the kernel
+ends when that is full.
 
 The threshold is approximate by up to one magazine per processor, since pages already
 in a magazine are handed out without checking it. Refilling a magazine never uses the

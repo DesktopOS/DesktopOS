@@ -148,10 +148,8 @@ bool acquireSlabAllocation(Slab *slab) {
 }
 
 Slab *createSlab(size_t classIndex) {
-  void *mapping;
-  try {
-    mapping = allocatePool(kSlabSize, MemoryPermissions::kReadWrite, KernelUse::kHeap);
-  } catch (OutOfMemoryException &) {
+  auto mapping = tryAllocatePool(kSlabSize, MemoryPermissions::kReadWrite, KernelUse::kHeap);
+  if (!mapping) {
     return nullptr;
   }
 
@@ -394,17 +392,14 @@ void *allocateDirect(size_t size, size_t alignment) {
   }
 
   auto total = size + sizeof(AllocationHeader) + kRedzoneSize + alignment - 1;
-  void *mapping;
-  try {
-    mapping = allocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
-  } catch (OutOfMemoryException &) {
+  auto mapping = tryAllocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
+  if (!mapping) {
     drainHeapMagazines();
-    try {
-      mapping = allocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
-    } catch (OutOfMemoryException &) {
-      errno = ENOMEM;
-      return nullptr;
-    }
+    mapping = tryAllocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
+  }
+  if (!mapping) {
+    errno = ENOMEM;
+    return nullptr;
   }
 
   auto address = reinterpret_cast<uintptr_t>(mapping) + sizeof(AllocationHeader);

@@ -409,7 +409,7 @@ Pte *getPte(void *address, int level) {
 // it: bits 11:2 (attribute index, access permissions, shareability, access flag) are ignored for
 // tables, and the table execute-never bits are at 59 and 60 rather than 53 and 54. So everything
 // written is either the address, the two table bits, or ignored. Access is restricted at the leaf.
-void reservePte(void *address) {
+bool reservePte(void *address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
   auto kernel = isKernelAddress(address);
   auto table = rootTable(address);
@@ -422,7 +422,10 @@ void reservePte(void *address) {
     // entries already written into it.
     auto seen = *entry;
     if (!seen.present()) {
-      auto page = allocatePage(true);
+      auto page = tryAllocatePages(0, true);
+      if (!page) {
+        return false;
+      }
       auto next = Pte(Pte::Type::kPhysical, page, MemoryPermissions::kReadWriteExecute);
       if (!entry->install(seen, kernel ? next.global(true) : next.user(true))) {
         freePage(page);
@@ -442,6 +445,7 @@ void reservePte(void *address) {
   auto pte = &table[indexAt(addr, 1)];
   assert(pte->invalid());
   pte->update(Pte(Pte::Type::kReserved));
+  return true;
 }
 
 void freePte(void *address) {

@@ -407,7 +407,7 @@ static bool cachePage(MemoryRegion &region, physaddr_t address) {
   return true;
 }
 
-physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
+physaddr_t tryAllocatePages(unsigned order, bool zeroed, physaddr_t limit) {
   if (order > kMaxOrder) {
     panic("A physical allocation larger than the allocator's largest block was requested");
   }
@@ -417,13 +417,22 @@ physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
                      ? takeBlock(order, limit, reserve)
                      : takeCachedPage(reserve);
 
-  if (!address) {
-    throw OutOfMemoryException();
+  // Outside every lock: the block belongs to the caller now, so nothing else waits on zeroing it.
+  if (address && zeroed) {
+    memset(physicalAddressToVirtual(address), 0, bytesInOrder(order));
   }
 
-  // Outside every lock: the block belongs to the caller now, so nothing else waits on zeroing it.
-  if (zeroed) {
-    memset(physicalAddressToVirtual(address), 0, bytesInOrder(order));
+  return address;
+}
+
+physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
+  auto address = tryAllocatePages(order, zeroed, limit);
+  if (!address) {
+    // The exception is allocated too, and may need a slab. From the reserve, since without one it
+    // comes from a pool of libc++abi's that holds a few at once, and the kernel ends when that is
+    // full.
+    MemoryReserve::Region reserve;
+    throw OutOfMemoryException();
   }
 
   return address;

@@ -401,7 +401,9 @@ Pte *findUserPte(physaddr_t root, const void *address);
 void freePte(void *address);
 Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
-void reservePte(void *address);
+// False when there is no memory for a table, which leaves the entry as it was. It throws nothing,
+// since the kernel heap's own pages come through here.
+[[nodiscard]] bool reservePte(void *address);
 
 // 1 GB below the pool, for the firmware framebuffer, with aslr=0.
 constexpr uintptr_t kFixedEarlyDeviceBase = 0xfffffe0000000000;

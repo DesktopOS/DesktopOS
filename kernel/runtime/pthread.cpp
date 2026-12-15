@@ -22,6 +22,7 @@
  *   Contended waits yield to the scheduler rather than spin. A one-microsecond timer wait
  *   lets a lock holder run on a uniprocessor boot.
  */
+#include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <pthread.h>
@@ -32,9 +33,9 @@ namespace {
 void yield() { desktop::kernel::sleep(1); }
 
 unsigned long currentThreadId() {
-  // Thread::current() is null before the process manager starts, and static initializers that take
-  // locks run then. Zero is a safe owner ID there, since that period is single-threaded.
-  auto thread = desktop::kernel::Thread::current();
+  // Null before the process manager starts, and static initializers that take locks run then. Zero
+  // is a safe owner ID there, since that period is single-threaded.
+  auto thread = desktop::kernel::currentThread();
   return thread ? thread->getId() : 0;
 }
 

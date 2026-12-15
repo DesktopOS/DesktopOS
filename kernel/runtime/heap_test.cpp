@@ -8,6 +8,7 @@
  **********************************************************/
 #include <kernel/debug.h>
 #include <kernel/heap.h>
+#include <kernel/memory.h>
 
 #include <assert.h>
 #include <errno.h>
@@ -18,6 +19,49 @@
 namespace desktop::kernel {
 
 #ifdef DBG
+namespace {
+
+// Takes every page there is, then every small allocation the heap still has. malloc then has to
+// return null rather than throw, since an exception is allocated from the heap too and throwing it
+// would come back here without end. One thrown for want of memory has to arrive all the same.
+void testExhausted() {
+  physaddr_t pages = 0;
+  for (unsigned order = kMaxAllocationOrder + 1; order--;) {
+    while (auto block = tryAllocatePages(order, false)) {
+      *static_cast<physaddr_t *>(physicalAddressToVirtual(block)) = pages;
+      pages = block;
+    }
+  }
+
+  void *allocations = nullptr;
+  for (size_t size = 16; size <= 1024; size += 16) {
+    while (auto pointer = malloc(size)) {
+      *static_cast<void **>(pointer) = allocations;
+      allocations = pointer;
+    }
+  }
+
+  auto caught = false;
+  try {
+    (void)allocatePage(false);
+  } catch (const OutOfMemoryException &) {
+    caught = true;
+  }
+  assert(caught);
+
+  while (allocations) {
+    auto next = *static_cast<void **>(allocations);
+    free(allocations);
+    allocations = next;
+  }
+  while (pages) {
+    auto next = *static_cast<physaddr_t *>(physicalAddressToVirtual(pages));
+    freePage(pages);
+    pages = next;
+  }
+}
+} // namespace
+
 void heapSelfTest() {
   constexpr size_t kSizes[] = {0,   1,    16,   17,   48,    95,    256,
                                513, 1024, 3072, 8192, 16384, 16385, 65536};
@@ -73,6 +117,8 @@ void heapSelfTest() {
   void *unchanged = reinterpret_cast<void *>(1);
   assert(aligning(&unchanged, 3, 64) == EINVAL);
   assert(unchanged == reinterpret_cast<void *>(1));
+
+  testExhausted();
   DbgPrintf("Kernel heap self test passed");
 }
 #endif

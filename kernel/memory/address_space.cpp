@@ -545,33 +545,17 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     return {false, SystemCallError::kNoMemory};
   }
 
-  // Pages freed per shortage: enough to cover this fault's run and the ones right behind it, so a
-  // burst sweeps once rather than once per page.
-  constexpr size_t kFaultReclaim = 64;
-
-  // One sweep and one kill, each tried once. A fault still short after reclaiming everything and
-  // ending the largest process needs memory that does not exist, and retrying would only spin.
-  auto swept = false;
+  // Reclaims for as long as that frees anything, since another thread may take what a sweep freed,
+  // then ends one process. A fault still short after both needs memory that does not exist, and
+  // retrying would only spin.
+  //
+  // Called from inside the handlers below: both take address space locks, so they must not run
+  // under regionLock_, which has been released by the time a handler runs.
   auto killed = false;
-
-  // Frees lazily freed pages, then reclaims from the file cache for the rest, and returns whether
-  // anything was freed. Called from inside the handlers below: both take address space locks, so
-  // they must not run under regionLock_, which has been released by the time a handler runs.
-  auto sweep = [&swept, &killed]() {
-    if (!swept) {
-      swept = true;
-      auto freed = dropLazyPages(kFaultReclaim);
-      if (freed < kFaultReclaim) {
-        freed += reclaimPages(kFaultReclaim - freed);
-      }
-      if (freed) {
-        countFaultReclaim();
-        return true;
-      }
+  auto sweep = [&killed]() {
+    if (reclaimForAllocation()) {
+      return true;
     }
-
-    // Nothing left to reclaim, so end a process. Only once: if still short after that, the memory
-    // does not exist.
     if (killed) {
       return false;
     }

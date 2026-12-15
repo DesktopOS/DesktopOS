@@ -469,15 +469,16 @@ public:
   // so no mapping needs changing.
   void revokeWrites(size_t offset, size_t size);
 
-  // Copies the dirty pages of a range into `into`, and returns a bitmap of the pages copied. Clean
-  // pages are skipped.
+  // Copies the dirty pages of a range into `into`, and sets `dirty` to a bitmap of the pages
+  // copied. Clean pages are skipped. Throws when a page of `into` cannot be had: `dirty` then names
+  // what was copied before it, and the other pages are as dirty as they were.
   //
   // This is the kernel's half of writeback, the reverse of supply; the kernel does not know where
   // the data goes.
   //
   // Each page is marked clean, then write-protected, then copied. A write before the protection is
   // caught by the copy; a write after it faults, asks the pager again and dirties the page again.
-  uint64_t collect(size_t offset, Pageset &into, size_t intoOffset, size_t size);
+  void collect(size_t offset, Pageset &into, size_t intoOffset, size_t size, uint64_t &dirty);
 
   // Grows the pageset, for a file that grew. Shrinking is refused, since mappings keep their spans
   // and would start faulting on pages that no longer exist. Costs at most a slot table node per

@@ -83,6 +83,10 @@ SystemCall SystemCallError pagerRevokeWrites(PagerHandle pager, PagesetHandle ta
 // a bitmask of copied pages. A request covers at most 64 pages.
 // Source pages remain readable but become clean and unbacked; their next write
 // faults to obtain a new pager grant.
+//
+// A call that fails once it has begun, as with kNoMemory when a page of `into`
+// cannot be had, sets `dirty` too: it names the pages copied before the failure,
+// which are clean now, and the rest are dirty still, under the grants they had.
 SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source,
                                              size_t sourceOffset, PagesetHandle into, size_t size,
                                              uint64_t *dirty);

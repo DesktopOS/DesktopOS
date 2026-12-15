@@ -263,13 +263,26 @@ void wakeReclaimIfShort() {
   }
 }
 
-void countFaultReclaim() {
+bool reclaimForAllocation() {
+  // Enough to cover a fault's run and the ones right behind it, so a burst sweeps once rather than
+  // once per page.
+  constexpr size_t kEnough = 64;
+
+  auto freed = dropLazyPages(kEnough);
+  if (freed < kEnough) {
+    freed += reclaimPages(kEnough - freed);
+  }
+  if (!freed) {
+    return false;
+  }
+
   FaultReclaims.fetch_add(1, std::memory_order_relaxed);
 
-  // A fault that had to reclaim is the earliest and clearest sign of a shortage, and arrives with
-  // no lock held. The sweep runs at low priority, so leaving it to the sweep could report the
-  // shortage after a burst is over.
+  // A thread that had to reclaim is the earliest and clearest sign of a shortage, and holds no
+  // lock. The sweep runs at low priority, so leaving it to the sweep could report the shortage
+  // after a burst is over.
   evaluatePressure();
+  return true;
 }
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }

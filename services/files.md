@@ -1013,7 +1013,10 @@ dirties the page again. The pager can then issue block writes without mapping it
 own paged file.
 The filesystem retains grants for clean pages in a collected run: those pages can
 still be written without another pager request, even after their dirty neighbors
-have been flushed. Writeback collects only the runs the filesystem has recorded, so
+have been flushed. A collection that fails part way, as when no page can be had for a
+copy, still returns the bitmask of what it copied, and leaves the rest dirty, so no page
+becomes clean without reaching the filesystem. Writeback collects only the runs the
+filesystem has recorded, so
 when a length change drops a run, `pagerRevokeWrites` first withdraws the grants of
 its clean pages. Their next write asks again, as a collected page's does; dirty
 pages keep their grants until the writeback that follows collects them.

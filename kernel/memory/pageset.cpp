@@ -54,6 +54,25 @@ Spinlock ReclaimLock{"pageset reclaim list"};
 boost::intrusive::list<Pageset, boost::intrusive::base_hook<CompressHook>> Compressible;
 size_t CompressibleCount = 0;
 Spinlock CompressLock{"pageset compression"};
+
+// A pageset's fault, for a system call that must not fail while there is memory to take back: a
+// thread's own fault reclaims and tries again the same way. Call without holding locks.
+PagesetFault faultReclaiming(Pageset &pageset, size_t offset, bool write, bool allowPager) {
+  for (;;) {
+    try {
+      return pageset.fault(offset, write, allowPager);
+    } catch (const OutOfMemoryException &) {
+      if (!reclaimForAllocation()) {
+        throw;
+      }
+    } catch (const std::bad_alloc &) {
+      // The same shortage through the kernel heap, which grows from the same pages.
+      if (!reclaimForAllocation()) {
+        throw;
+      }
+    }
+  }
+}
 } // namespace
 
 // Where a pageset joins the list decides what a sweep takes first.
@@ -832,7 +851,7 @@ SystemCallError Pageset::write(size_t offset, const void *source, size_t length)
   // page finds the request covering it by its offset.
   auto index = offset / kPageSize;
   for (;;) {
-    auto answer = fault(index * kPageSize, true);
+    auto answer = faultReclaiming(*this, index * kPageSize, true, true);
     if (answer.kind == PagesetFault::Kind::kReady) {
       auto *at = addPtr(physicalAddressToVirtual(answer.physical), offset % kPageSize);
       if (source_ == Source::kFixed) {
@@ -1750,7 +1769,9 @@ void Pageset::revokeWrites(size_t offset, size_t size) {
   }
 }
 
-uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t size) {
+void Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t size,
+                      uint64_t &dirty) {
+  dirty = 0;
   if (!pager_) {
     throw InvalidOperationException();
   }
@@ -1768,14 +1789,34 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
     throw OutOfBoundsException();
   }
 
-  uint64_t dirty = 0;
+  auto isDirty = [](physaddr_t slot) { return present(slot) && ((slot & kDirty) != 0); };
+
+  // The target's page, produced if this is the first touch or it was compressed, which allocates.
+  auto target = [&](size_t i) {
+    auto page = faultReclaiming(into, intoOffset + i * kPageSize, false, false);
+    if (page.kind != PagesetFault::Kind::kReady) {
+      throw NotFoundException();
+    }
+    return page.physical;
+  };
+
   for (size_t i = 0; i < count; ++i) {
     physaddr_t frame = 0;
+    {
+      Spinlock::Region lock(pagesLock_);
+      if (!isDirty(slots_.get(first + i))) {
+        continue;
+      }
+    }
+
+    // Before the page is marked clean, since a page that is clean and was not copied is lost: the
+    // pager is never told of it again, and reclaim may drop it.
+    auto copy = target(i);
 
     {
       Spinlock::Region lock(pagesLock_);
       auto slot = slots_.get(first + i);
-      if (!present(slot) || !(slot & kDirty)) {
+      if (!isDirty(slot)) {
         continue;
       }
 
@@ -1789,18 +1830,34 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
 
     writeProtect((first + i) * kPageSize, frame);
 
-    // Through the direct map, so filling the target cannot fault on it. The target produces its
-    // page if this is the first touch.
-    auto page = into.fault(intoOffset + i * kPageSize, false, false);
-    if (page.kind != PagesetFault::Kind::kReady) {
-      throw NotFoundException();
-    }
+    // Through the direct map, so filling the target cannot fault on it, and under its lock once its
+    // page is seen to be still there, since the target may be compressed meanwhile.
+    for (auto index = intoOffset / kPageSize + i;;) {
+      {
+        Spinlock::Region lock(into.pagesLock_);
+        auto slot = into.slots_.get(index);
+        if ((into.source_ == Source::kFixed) || (present(slot) && (frameOf(slot) == copy))) {
+          memcpy(physicalAddressToVirtual(copy), physicalAddressToVirtual(frame), kPageSize);
+          break;
+        }
+      }
 
-    memcpy(physicalAddressToVirtual(page.physical), physicalAddressToVirtual(frame), kPageSize);
+      try {
+        copy = target(i);
+      } catch (...) {
+        // Dirty again, as it was.
+        {
+          Spinlock::Region lock(pagesLock_);
+          auto slot = slots_.get(first + i);
+          if (present(slot) && (frameOf(slot) == frame)) {
+            writeSlot(first + i, slot | kBacked | kDirty);
+          }
+        }
+        throw;
+      }
+    }
     dirty |= uint64_t{1} << i;
   }
-
-  return dirty;
 }
 
 void Pageset::presence(size_t offset, size_t size, uint64_t *bits) {

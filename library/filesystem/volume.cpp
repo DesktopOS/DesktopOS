@@ -3696,12 +3696,14 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
       // What the kernel actually returns is a subset of what was granted: pages collected by an
       // earlier flush are clean, and reclaimed pages are gone. The result has a bit per page
       // returned.
+      //
+      // One that fails part way names what it returned before that, which is clean now and has to
+      // be written all the same. The rest keeps its grants.
       uint64_t dirty = 0;
-      if (base::pagerCollectPages(pager.handle(), file.pages.handle(), at, scratch.pages().handle(),
-                                  want, &dirty) != SystemCallError::kSuccess) {
-        ok = false;
-        break;
-      }
+      auto collectedAll =
+          base::pagerCollectPages(pager.handle(), file.pages.handle(), at, scratch.pages().handle(),
+                                  want, &dirty) == SystemCallError::kSuccess;
+      ok = collectedAll;
 
       // A grant covers every present page in the run, but only the pages the process has touched
       // are dirty. Collection revokes the dirty pages' grants; clean pages remain backed and can
@@ -3716,13 +3718,16 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
         while ((page < pages) && !(dirty & (uint64_t{1} << page))) {
           ++page;
         }
-        if (keepsGrants) {
+        if (keepsGrants || !collectedAll) {
           file.granted.push_back(File::Granted{at + first * kPageSize, (page - first) * kPageSize});
         }
       }
 
       if (!dirty) {
         done += want;
+        if (!ok) {
+          break;
+        }
         continue;
       }
 
@@ -3747,6 +3752,9 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
       }
 
       done += want;
+      if (!ok) {
+        break;
+      }
     }
 
     if (!ok) {

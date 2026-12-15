@@ -1143,7 +1143,7 @@ void protectPages(void *start, size_t size, MemoryPermissions permissions) {
 // The pool reserves blocks outside its lock, so two processors reserving blocks under one missing
 // table both make it. Only one table is installed: a second store would cut off the first, and the
 // entries already written into it, leaving that processor's pages unmapped where it expects them.
-void reservePte(void *address) {
+bool reservePte(void *address) {
   for (int i = 4; i >= 2; --i) {
     auto pte = getPte(address, i);
     auto seen = *pte;
@@ -1151,7 +1151,10 @@ void reservePte(void *address) {
       continue;
     }
 
-    auto table = allocatePage(true);
+    auto table = tryAllocatePages(0, true);
+    if (!table) {
+      return false;
+    }
     if (!pte->install(seen,
                       Pte(Pte::Type::kPhysical, table, MemoryPermissions::kReadWriteExecute))) {
       freePage(table);
@@ -1163,6 +1166,7 @@ void reservePte(void *address) {
   auto pte = getPte(address, 1);
   assert(pte->invalid());
   pte->update(Pte(Pte::Type::kReserved));
+  return true;
 }
 
 void switchPageTables(physaddr_t address) {

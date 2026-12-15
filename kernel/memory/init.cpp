@@ -334,7 +334,9 @@ void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermiss
   physical = pageAlign(physical);
 
   for (size_t i = 0; i < pages; ++i) {
-    reservePte(addPtr(address, i * kPageSize));
+    if (!reservePte(addPtr(address, i * kPageSize))) {
+      throw OutOfMemoryException();
+    }
     mapPage(addPtr(address, i * kPageSize), physical + i * kPageSize, permissions, cache);
   }
 }

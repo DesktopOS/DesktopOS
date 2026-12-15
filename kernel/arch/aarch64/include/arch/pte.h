@@ -476,7 +476,9 @@ physaddr_t kernelPageDirectory();
 void freePte(void *address);
 Pte *getPte(void *address, int level);
 void invalidateLocalTlb();
-void reservePte(void *address);
+// False when there is no memory for a table, which leaves the entry as it was. It throws nothing,
+// since the kernel heap's own pages come through here.
+[[nodiscard]] bool reservePte(void *address);
 
 // The Device gigabyte, the physical address space below RAM, is the early devices region here:
 // start.S maps it at kLinkMappingBase, and with aslr=0 it stays there.

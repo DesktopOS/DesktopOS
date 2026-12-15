@@ -376,7 +376,8 @@ void initializePool() {
   PoolInitialized = true;
 }
 
-void *reserveMapping(size_t size) {
+// reserveMapping, returning null rather than throwing.
+static void *tryReserveMapping(size_t size) {
   // initializePool must have run: the free lists need initialization, and allocating before it
   // would hand out an address the allocator does not know it owns.
   assert(PoolInitialized);
@@ -388,7 +389,7 @@ void *reserveMapping(size_t size) {
   auto index = (order > kPoolMaxOrder) ? kNoPoolBlock : takeBlock(order);
   if (index == kNoPoolBlock) {
     DbgPrintf("Out of address space (%zu pages requested)", pages);
-    throw OutOfMemoryException();
+    return nullptr;
   }
 
   auto address = addPtr(poolBase(), index * kPageSize);
@@ -396,54 +397,33 @@ void *reserveMapping(size_t size) {
   // Reserve entries for every page of the block, not just those requested. The block is what gets
   // freed, and freeReservation is only given an address; it works out the rest from the recorded
   // order.
-  size_t highest = 0;
-  try {
-    for (; highest < (size_t{1} << order); ++highest) {
-      reservePte(addPtr(address, highest * kPageSize));
-    }
-  } catch (OutOfMemoryException &e) {
-    for (size_t i = 0; i < highest; ++i) {
-      freePte(addPtr(address, i * kPageSize));
-    }
+  for (size_t i = 0; i < (size_t{1} << order); ++i) {
+    if (!reservePte(addPtr(address, i * kPageSize))) {
+      while (i--) {
+        freePte(addPtr(address, i * kPageSize));
+      }
 
-    releaseBlock(index, order);
-    DbgPrintf("Cannot reserve page mapping (%zu pages requested)", pages);
-    throw;
+      releaseBlock(index, order);
+      return nullptr;
+    }
   }
 
   return address;
 }
 
-void *allocatePool(size_t size, MemoryPermissions permissions, KernelUse use) {
-  assert((permissions == MemoryPermissions::kRead) ||
-         (permissions == MemoryPermissions::kReadWrite));
-
-  void *start = reserveMapping(size);
-
-  try {
-    commitPages(start, size, permissions, use);
-  } catch (OutOfMemoryException &e) {
-    freeReservation(start);
-    throw;
-  }
-
-  return start;
-}
-
-void commitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use) {
+// commitPages, returning false rather than throwing.
+static bool tryCommitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use) {
   auto pages = pagesInSpan(start, size);
   checkCommittable(pageIndex(start), pages);
   start = pageAlign(start);
 
-  size_t highest = 0;
-  try {
-    for (; highest < pages; ++highest) {
-      mapPage(addPtr(start, highest * kPageSize), allocatePage(false), permissions);
+  for (size_t i = 0; i < pages; ++i) {
+    auto page = tryAllocatePages(0, false);
+    if (!page) {
+      unmapPageRange(start, i, true);
+      return false;
     }
-  } catch (OutOfMemoryException &e) {
-    unmapPageRange(start, highest, true);
-    DbgPrintf("Out of physical memory (%zu pages requested)", pages);
-    throw;
+    mapPage(addPtr(start, i * kPageSize), page, permissions);
   }
 
   // Counted here because this is how the kernel's own address space gets memory: the heap and
@@ -452,6 +432,49 @@ void commitPages(void *start, size_t size, MemoryPermissions permissions, Kernel
   // The matching subtractions are wherever those pages are released, which includes freePool's path
   // through releaseReservation as well as decommitPages.
   kernelPagesFor(use).fetch_add(pages, std::memory_order_relaxed);
+  return true;
+}
+
+void *tryAllocatePool(size_t size, MemoryPermissions permissions, KernelUse use) {
+  assert((permissions == MemoryPermissions::kRead) ||
+         (permissions == MemoryPermissions::kReadWrite));
+
+  auto start = tryReserveMapping(size);
+  if (start && !tryCommitPages(start, size, permissions, use)) {
+    freeReservation(start);
+    return nullptr;
+  }
+
+  return start;
+}
+
+// Throws for the functions below, with the reserve for the exception as in allocatePages.
+[[noreturn]] static void outOfMemory(size_t size) {
+  DbgPrintf("Out of memory for the kernel (%zu KB requested)", size / 1024);
+  MemoryReserve::Region reserve;
+  throw OutOfMemoryException();
+}
+
+void *reserveMapping(size_t size) {
+  auto start = tryReserveMapping(size);
+  if (!start) {
+    outOfMemory(size);
+  }
+  return start;
+}
+
+void *allocatePool(size_t size, MemoryPermissions permissions, KernelUse use) {
+  auto start = tryAllocatePool(size, permissions, use);
+  if (!start) {
+    outOfMemory(size);
+  }
+  return start;
+}
+
+void commitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use) {
+  if (!tryCommitPages(start, size, permissions, use)) {
+    outOfMemory(size);
+  }
 }
 
 // Rounds the same way commitPages does, so an unaligned start does not leave a committed page

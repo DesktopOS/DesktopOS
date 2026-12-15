@@ -315,9 +315,16 @@ SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_
     return SystemCallError::kAccessDenied;
   }
 
-  auto answer = collected->collect(sourceOffset, *buffer, 0, size);
+  uint64_t answer = 0;
+  auto error = SystemCallError::kSuccess;
+  try {
+    collected->collect(sourceOffset, *buffer, 0, size, answer);
+  } catch (const std::exception &e) {
+    // The pages copied already are clean now, so the pager has to hear of them all the same.
+    error = errorOf(e);
+  }
   space.copyIn(dirty, &answer, sizeof(answer));
-  return SystemCallError::kSuccess;
+  return error;
 }
 
 SystemCallError pagerDetachPageset(PagerHandle pager, PagesetHandle target) {

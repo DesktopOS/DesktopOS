@@ -235,8 +235,9 @@ void pagerSelfTest() {
 
   auto collected = Pageset::createAnonymous(kWritten * kPagerPageSize);
   collected->allocate(0, kWritten * kPagerPageSize);
-  expect(written->collect(0, *collected, 0, kWritten * kPagerPageSize) == 1,
-         "Collecting did not report exactly the page that was written");
+  uint64_t dirty = 0;
+  written->collect(0, *collected, 0, kWritten * kPagerPageSize, dirty);
+  expect(dirty == 1, "Collecting did not report exactly the page that was written");
 
   auto copy = collected->fault(0, false);
   expect((copy.kind == PagesetFault::Kind::kReady) &&
@@ -280,6 +281,28 @@ void pagerSelfTest() {
   if (revoked.request) {
     revoked.request->finish();
   }
+
+  // A collection that cannot copy a page says what it copied before it, and leaves that page dirty:
+  // one marked clean without a copy would never reach the pager.
+  auto halfway = Pageset::createPaged(pager->state(), kKey + 8, 2 * kPagerPageSize);
+  auto halfwayContents = Pageset::createAnonymous(2 * kPagerPageSize);
+  halfwayContents->allocate(0, 2 * kPagerPageSize);
+  halfway->supply(0, *halfwayContents, 0, 2 * kPagerPageSize);
+  halfway->allowWrites(0, 2 * kPagerPageSize);
+  halfway->fault(0, true, true);
+  halfway->fault(kPagerPageSize, true, true);
+  auto small = Pageset::createAnonymous(2 * kPagerPageSize);
+  small->allocate(0, kPagerPageSize);
+  auto refused = false;
+  try {
+    halfway->collect(0, *small, 0, 2 * kPagerPageSize, dirty);
+  } catch (const NotFoundException &) {
+    refused = true;
+  }
+  expect(refused && (dirty == 1), "A collection that failed did not say what it had copied");
+  small->allocate(kPagerPageSize, kPagerPageSize);
+  halfway->collect(0, *small, 0, 2 * kPagerPageSize, dirty);
+  expect(dirty == 2, "A page that was not copied was taken for clean");
 
   // Overlapping requests. One answered for part of its run stays outstanding for the rest, and a
   // page it was answered for can lose its grant again (revoked here, as a volume does when a file
