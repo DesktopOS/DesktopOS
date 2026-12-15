@@ -164,6 +164,8 @@ initial_programs = {'test': 'TestSuite', 'production': 'Shell'}
 shell_environment = [
   'PATH=/Desktop/Tools:/Desktop/Apps',
   'HOME=/Home',
+  # What programs that run a command or a shell for the person run, such as Vim and fzf.
+  'SHELL=/Desktop/Tools/zsh',
   # In memory, so temporary files never reach a disk; see services/files.md#temporary-files.
   'TMPDIR=/tmp',
   # xterm-256color rather than a name unique to this terminal. TERM names share one namespace with
@@ -901,6 +903,7 @@ subdir('drivers')
 subdir('apps')
 subdir('ports/jq')
 subdir('ports/rsync')
+subdir('ports/vim')
 
 program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include
 
@@ -2542,6 +2545,11 @@ endforeach
 # intends. Scripts written for sh run with `sh script` or `sh -c`; see ports/zsh/README.md#sh.
 desktop_command += ['--symlink', '/Tools/sh', 'zsh']
 
+# The names Vim is started under, each of which chooses how it starts; see ports/vim/README.md.
+foreach name : ['vi', 'view', 'ex', 'vimdiff']
+  desktop_command += ['--symlink', '/Tools/' + name, 'vim']
+endforeach
+
 # python3, the name scripts' `#!/usr/bin/env python3` lines and other programs look for, as upstream
 # installs it beside python. See ports/python/README.md.
 desktop_command += ['--symlink', '/Tools/python3', 'python']
@@ -2582,6 +2590,10 @@ desktop_command += ['--entry', '/Data/Zsh/zshrc', zsh_system_zshrc]
 desktop_inputs += zsh_system_zshrc
 desktop_command += ['--tree', '/Data/Zsh/Functions', zsh_functions_directory]
 desktop_inputs += zsh_functions
+
+# Vim's syntax highlighting, manual and other files of its own; see ports/vim/README.md.
+desktop_command += ['--tree', '/Data/Vim', vim_runtime_directory]
+desktop_inputs += vim_runtime
 
 # The time zone database, a TZif file per zone; see ports/tz/README.md.
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
@@ -2697,6 +2709,7 @@ license_files = {
   'python/license.rst': 'external/cpython/Doc/license.rst',
   'skia': 'external/skia/LICENSE',
   'sqlite': 'external/sqlite/LICENSE.md',
+  'vim': 'external/vim/LICENSE',
   'vulkan-loader': 'external/vulkan-loader/LICENSE.txt',
   'vulkanmemoryallocator': 'external/vulkanmemoryallocator/LICENSE.txt',
   'wuffs': 'external/wuffs/LICENSE',

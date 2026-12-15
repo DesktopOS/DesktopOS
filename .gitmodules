@@ -205,3 +205,6 @@
 [submodule "external/venus-protocol"]
 	path = external/venus-protocol
 	url = https://gitlab.freedesktop.org/virgl/venus-protocol.git
+[submodule "external/vim"]
+	path = external/vim
+	url = https://github.com/vim/vim.git

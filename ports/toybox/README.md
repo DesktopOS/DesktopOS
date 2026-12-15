@@ -13,7 +13,7 @@ selects the installed command.
 ## Supported behavior
 
 The port includes text processing, checksums, file inspection and mutation, archives
-and compression, simple editors and pagers, and network clients and servers. Consult the
+and compression, a hex editor and a pager, and network clients and servers. Consult the
 miniconfig for the complete list rather than maintaining a second list here, and
 [Excluded commands](#excluded-commands) for what is left out.
 
@@ -98,6 +98,7 @@ interfaces that have no counterpart here.
 | Excluded commands | Reason |
 |---|---|
 | `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `df` | First-party programs of the same names in `apps/stats` report from the [Stats service](../../services/stats.md) |
+| `vi` | [Vim](../vim/README.md) is the editor |
 | `iotop`, `pgrep`, `pkill`, `pidof`, `pmap`, `pwdx`, `lsof`, `vmstat`, `netstat` | Read Linux's `/proc`, which does not exist; the Stats service reports processes and the system |
 | `killall`, `killall5` | Find processes by name in Linux's `/proc`, which does not exist; `kill` is built, and reaches any program the Loader started but an essential one ([ending a chosen program](../../library/loader.md#ending-a-chosen-program)) |
 | `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)) |

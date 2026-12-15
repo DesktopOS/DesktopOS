@@ -37,6 +37,12 @@ public:
     // background and black through brightWhite. A color missing or malformed keeps the default's.
     static Scheme from(const settings::Value &entry);
 
+    // Whether the background is nearer black than white.
+    bool isDark() const {
+      return (((background >> 16) & 0xff) * 299 + ((background >> 8) & 0xff) * 587 +
+              (background & 0xff) * 114) < (128 * 1000);
+    }
+
     bool operator==(const Scheme &) const = default;
   };
 

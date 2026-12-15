@@ -57,7 +57,6 @@ class CommandsTest(unittest.TestCase):
             "readlink",
             "ln",
             "more",
-            "vi",
             "hexedit",
             "mktemp",
             "shuf",
@@ -71,8 +70,8 @@ class CommandsTest(unittest.TestCase):
             "kill",
         }
         self.assertLessEqual(expected, commands)
-        # Each has a first-party program of the same name, or cannot work here.
-        self.assertTrue({"ps", "mount", "killall", "sh", "less"}.isdisjoint(commands))
+        # Each has another program of the same name, or cannot work here.
+        self.assertTrue({"ps", "mount", "killall", "sh", "less", "vi"}.isdisjoint(commands))
 
 
 if __name__ == "__main__":

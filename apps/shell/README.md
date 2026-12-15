@@ -36,7 +36,7 @@ while its tooltip is targeted, and is an element of the bar. Closing application
 available for another launch.
 
 What the shell opens starts with the initial environment, the one the shell itself starts with, not
-the shell's own. Production sets PATH, HOME, TMPDIR, TERM, COLORTERM, LC_CTYPE, SSH_AUTH_SOCK and PWD, and leaves
+the shell's own. Production sets PATH, HOME, SHELL, TMPDIR, TERM, COLORTERM, LC_CTYPE, SSH_AUTH_SOCK and PWD, and leaves
 LANG unset so programs follow the [region settings](../../library/locale.md#the-c-library). Shell does not
 run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 

@@ -65,7 +65,7 @@ from this repository, so any interface can change from one commit to the next.
 | Media | A media engine for pictures, audio and video, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
 | Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity, Setup and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
-| Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite and lldb-server, plus the libraries the rest of the system builds on, such as Mesa, Skia and ICU | [ports/](ports) |
+| Ports | zsh, toybox, Vim, Python, OpenSSH, rsync, curl, jq, SQLite and lldb-server, plus the libraries the rest of the system builds on, such as Mesa, Skia and ICU | [ports/](ports) |
 
 ### More software
 

@@ -8774,7 +8774,8 @@ public:
     bool interrupt = false;
 
     // Typed only once the reader has left canonical mode, for a program that reads a key at a time
-    // and is sent keys a line editor would drop, such as Escape.
+    // and is sent keys a line editor would drop, such as Escape. One that waits for a key in poll()
+    // never says it is reading, so a pause will do.
     bool raw = false;
   };
 
@@ -8818,7 +8819,8 @@ public:
       quiet = (consumed && !reading) ? quiet + kTurn : 0;
       if (next_ < steps_.size()) {
         const auto &step = steps_[next_];
-        if (!step.interrupt && consumed && reading && (!step.raw || !terminal_->mode().canonical)) {
+        auto waiting = reading || (step.raw && (quiet >= 300'000));
+        if (!step.interrupt && consumed && waiting && (!step.raw || !terminal_->mode().canonical)) {
           auto mode = terminal_->mode();
           editing_ += (!mode.canonical && !mode.echo) ? 1 : 0;
           ++lines_;
@@ -12780,6 +12782,90 @@ static int useNonblockingStream() {
   return failures;
 }
 
+// Vim (ports/vim/README.md): a script checks what the port replaces, which is how commands run, the
+// diff and the hash that says whether an undo file is the text's, and that the runtime files are
+// found; then a typed edit on a terminal.
+static int useVim() {
+  int failures = 0;
+  const auto directory = onTestData("/vim");
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+  std::filesystem::create_directories(directory, ignored);
+  auto write = [](const std::string &path, std::string_view text) {
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+  };
+  auto read = [](const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+
+  const auto script = directory + "/check.vim";
+  const auto edited = directory + "/edited.py";
+  const auto errors = directory + "/errors";
+  write(errors, "the script did not finish");
+  write(edited, "pear\napple\n");
+  write(script, R"vim(
+set nocompatible undofile undodir=. shell=/Desktop/Tools/zsh
+%!sort
+call assert_equal(['apple', 'pear'], getline(1, '$'), 'a filter')
+$read !print -r -- $((6 * 7))
+call assert_equal('42', getline('$'), 'reading a command')
+" Vim has the shell expand a pattern with a backtick or a $ in it.
+for &shell in ['sh', &shell]
+  call assert_equal(['edited.py'], glob('`echo edited.py`', 0, 1), 'wildcards with ' .. &shell)
+  call assert_equal(['check.vim'], glob('ch[a-e]ck*$NOTHING', 0, 1), 'wildcards with ' .. &shell)
+endfor
+call assert_equal("UPPER\n", system('tr a-z A-Z', "upper\n"), 'system() with input')
+call assert_equal(['$HOME it''s'], systemlist(['echo', '$HOME it''s']), 'system() of a list')
+call system('exit 3')
+call assert_equal(3, v:shell_error, 'the exit code of a command')
+call system(['not-there'])
+call assert_notequal(0, v:shell_error, 'a command that is not there')
+
+call assert_equal("@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n",
+      \ diff(['one', 'two', 'three'], ['one', '2', 'three'], #{context: 3}), 'the diff')
+
+write
+bwipeout
+edit edited.py
+silent undo
+silent undo
+call assert_equal(['pear', 'apple'], getline(1, '$'), 'an undo file')
+
+filetype plugin indent on
+syntax on
+edit! new.py
+call setline(1, 'def name():')
+call assert_equal('pythonStatement', synIDattr(synID(1, 1, 0), 'name'), 'syntax highlighting')
+help windows
+call assert_equal('windows.txt', expand('%:t'), 'the manual')
+
+call writefile(v:errors, 'errors')
+qall!
+)vim");
+  long code = -1;
+  auto shown = runToybox(
+      {"zsh", "-c",
+       "cd " + directory + " && HOME=$PWD exec vim -es -u NONE -i NONE -S check.vim edited.py"},
+      code, failures);
+  if (auto found = read(errors); code || !found.empty()) {
+    desktop::base::logError("Vim's script exited %ld: %s%s", code, found.c_str(), shown.c_str());
+    ++failures;
+  }
+
+  const auto typed = directory + "/typed.txt";
+  write(typed, "old\n");
+  shown = runOnTerminal({"vi", "-i", "NONE", typed}, "iNEW \33ZZ", code, failures);
+  if (code || read(typed) != "NEW old\n" || shown.find("\33[?1049h") == std::string::npos) {
+    desktop::base::logError("vi did not save a typed edit (exit %ld): %.*s", code,
+                            static_cast<int>(shown.size()), shown.data());
+    ++failures;
+  }
+
+  std::filesystem::remove_all(directory, ignored);
+  return failures;
+}
+
 // The toybox port. Each command is chosen as the only test of some part of the system, not for the
 // command itself; see ports/toybox/README.md.
 static int useToybox() {
@@ -13151,23 +13237,6 @@ static int useToybox() {
     if (dynamicCode || (shown.find("got alpha\ngot beta\n") == std::string::npos)) {
       desktop::base::logError("toybox xargs did not run echo once per argument (exit %ld): %.*s",
                               dynamicCode, static_cast<int>(shown.size()), shown.data());
-      ++failures;
-    }
-  }
-
-  auto viPath = dynamicRoot + "/vi.txt";
-  if (writeFixture(viPath, "old\n")) {
-    auto shown = runOnTerminal({"toybox", "vi", viPath}, "iNEW \33ZZ", dynamicCode, failures);
-    char changed[32] = {};
-    auto descriptor = open(viPath.c_str(), O_RDONLY);
-    auto changedSize = descriptor < 0 ? -1 : read(descriptor, changed, sizeof(changed));
-    if (descriptor >= 0) {
-      close(descriptor);
-    }
-    if (dynamicCode || (changedSize != 8) || memcmp(changed, "NEW old\n", 8)) {
-      desktop::base::logError("toybox vi did not save its scripted edit (exit %ld, size %ld): %.*s",
-                              dynamicCode, static_cast<long>(changedSize),
-                              static_cast<int>(shown.size()), shown.data());
       ++failures;
     }
   }
@@ -36230,6 +36299,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useToybox", useToybox)) {
+    return result;
+  }
+
+  if (auto result = runTest("useVim", useVim)) {
     return result;
   }
 

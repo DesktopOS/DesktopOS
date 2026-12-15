@@ -746,9 +746,10 @@ private:
   }
 
   // Holds output until it pauses, so a screen a program draws in several writes is presented once,
-  // complete. vi clears the screen in a write of its own before redrawing it, and top prints a line
-  // per write; presenting each write showed a blank or half-drawn screen with the cursor wherever
-  // that write ended. Output that keeps arriving is presented every kOutputHeld without the cursor.
+  // complete. An editor may clear the screen in a write of its own before redrawing it, and top
+  // prints a line per write; presenting each write would show a blank or half-drawn screen with the
+  // cursor wherever that write ended. Output that keeps arriving is presented every kOutputHeld
+  // without the cursor.
   //
   // Reading output only notes the time. The pacer compares against it when its deadline passes, so
   // a burst costs one timer setting rather than one each.
@@ -1287,7 +1288,7 @@ int settingsWindow(bool smoke) {
 //
 // Runs the program named, or the one its settings name (zsh unless changed), in a new window, under
 // the sandbox profile named or the one its settings name (full access unless changed). Opened with
-// a file and no program, it runs the editor its settings name (vi unless changed) on the file. The
+// a file and no program, it runs the editor its settings name (Vim unless changed) on the file. The
 // terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
 // program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
@@ -1340,7 +1341,7 @@ int main(int argc, char *argv[], char *envp[]) {
       }
     }
   }
-  std::string configured = editing.empty() ? "/Desktop/Tools/zsh" : "/Desktop/Tools/vi";
+  std::string configured = editing.empty() ? "/Desktop/Tools/zsh" : "/Desktop/Tools/vim";
   if (const auto *named =
           settings ? settings->get(editing.empty() ? "program" : "editor") : nullptr;
       named && named->isString()) {
@@ -1426,8 +1427,20 @@ int main(int argc, char *argv[], char *envp[]) {
   desktop::base::Process child;
   int result = 0;
   bool stopping = false;
-  executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments), envp,
-                          profile, hold, child, result, stopping));
+  // Whether the background is light or dark, which programs such as Vim choose their colors by. It
+  // is said as rxvt does, with the text and then the background as palette entries, here white on
+  // black or black on white.
+  std::string colors = screen.scheme().isDark() ? "COLORFGBG=15;0" : "COLORFGBG=0;15";
+  std::vector<char *> environment;
+  for (auto entry = envp; entry && *entry; ++entry) {
+    if (!std::string_view(*entry).starts_with("COLORFGBG=")) {
+      environment.push_back(*entry);
+    }
+  }
+  environment.push_back(colors.data());
+  environment.push_back(nullptr);
+  executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments),
+                          environment.data(), profile, hold, child, result, stopping));
 
   executor.spawn(watchWindow(executor, window, screen, session, stopping));
 

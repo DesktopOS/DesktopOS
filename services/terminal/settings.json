@@ -17,13 +17,13 @@
       "title": "Editor",
       "description": "The program that opens text files in a Terminal: a name or path.",
       "minLength": 1,
-      "default": "/Desktop/Tools/vi"
+      "default": "/Desktop/Tools/vim"
     },
     "lineArgument": {
       "type": "string",
       "title": "Editor's line argument",
       "description": "The argument that opens the editor at a line, with {line} and {column} filled in. Most editors take +{line}.",
-      "default": ""
+      "default": "+{line}"
     },
     "profile": {
       "type": "string",

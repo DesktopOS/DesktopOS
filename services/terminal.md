@@ -26,8 +26,8 @@ kept in `/User/State/Terminal/Settings.json`.
 | Key | Effect |
 |---|---|
 | `program` | What runs when the Terminal is given no program, zsh by default. Read at start. |
-| `editor` | What runs on a file the Terminal is [opened with](#opening-files), vi by default. Read at start. |
-| `lineArgument` | What the editor is given before the file to start at a line, with `{line}` and `{column}` filled in: `+{line}` for most editors. Empty by default, since vi cannot be told one. Read at start. |
+| `editor` | What runs on a file the Terminal is [opened with](#opening-files), [Vim](../ports/vim/README.md) by default. Read at start. |
+| `lineArgument` | What the editor is given before the file to start at a line, with `{line}` and `{column}` filled in: `+{line}` by default, as most editors take. Empty for one that cannot be told. Read at start. |
 | `profile` | The [sandbox profile](../library/loader.md#sandbox-profiles) the program runs under, Full access by default; `Terminal --profile <name>` names another for one window. A profile that cannot be read runs nothing. Read at start. |
 | `scheme` | The color scheme in `schemes` the window draws in, `Lamplight` by default. |
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
@@ -436,8 +436,9 @@ end when the screen changes.
 ### What is advertised
 
 The terminal is advertised as `xterm-256color` for capability lookup, but implements
-only this subset. `COLORTERM=truecolor` advertises RGB support. zsh's local termcap
-table must stay consistent with the parser.
+only this subset. `COLORTERM=truecolor` advertises RGB support. `COLORFGBG` says whether the
+[color scheme](#settings)'s background is dark, `15;0`, or light, `0;15`, when the program starts.
+zsh's local termcap table and [Vim's](../ports/vim/capabilities.h) must stay consistent with the parser.
 
 A glyph in the final column defers wrapping until the next glyph. This lets programs
 fill the bottom row without immediately scrolling. The cursor is an inverted cell,
@@ -558,7 +559,7 @@ Terminal reads the ring whenever the master end says output is buffered.
 Output is presented once it pauses (`kOutputQuiet` in [terminal.cpp](terminal/terminal.cpp)),
 or as soon as a reader of the slave end waits with no input to read, since a program waiting
 for input has finished drawing; the reader raises `kTerminalReading` on the master end as it
-begins to wait. Programs draw a screen in several writes: toybox vi clears the screen in a write
+begins to wait. Programs draw a screen in several writes: an editor may clear the screen in a write
 of its own before redrawing it, so presenting each write would show a blank screen and then
 a redrawn one. Output that keeps arriving is presented at intervals (`kOutputHeld`) with
 the cursor hidden. The cursor is shown where output left it once output pauses or a read
