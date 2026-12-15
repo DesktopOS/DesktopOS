@@ -346,7 +346,8 @@ On x86_64 under QEMU it needs `smp=1`, for the reason `guests` does
 The rest of this section is x86_64's. QEMU's emulation of SVM has bugs a guest can set off, which
 end QEMU, hang it, or damage the host it emulates. Under QEMU the random guests are therefore kept
 from breakpoints, from running their page tables, from turning PAE off, from a task segment that
-cannot be used, and from the upper half of rcx. `kEmulated` in `random.cpp` says what each does.
+cannot be used, from the upper half of rcx, and from x87's longest stores. `kEmulated` in
+`random.cpp` says what each does.
 Bytes drawn at random can still come to one, so a failure under QEMU may be QEMU's. `-d int` shows
 an interrupt the kernel did not ask for, and QEMU's own end leaves a crash report on the build
 machine. A real processor runs everything.

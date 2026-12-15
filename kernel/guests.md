@@ -339,6 +339,12 @@ host's model-specific registers, its interrupt controller's among them, since QE
 place for whether the guest may (`cpu_svm_check_intercept_param`). A processor ignores that half.
 `guests` checks so on a real machine.
 
+Nor does it hold any program in. In 11.1.4 an x87 instruction that stores ten bytes or more (`fstp`
+of an 80-bit value, `fnstenv`, `fnsave`) with its first part across the end of a page writes the
+rest to the physical page that follows (`access_ptr`), whoever has that, in place of the page mapped
+next. From a guest or a program of the host's, that can be the kernel's memory. A store to an
+aligned address does not cross.
+
 x86_64's interrupt controller touches no hardware, and is tested on the build machine as well: its
 priorities and timer, and then registers written at random
 ([guest_apic_test.cpp](arch/x86_64/guest_apic_test.cpp)).

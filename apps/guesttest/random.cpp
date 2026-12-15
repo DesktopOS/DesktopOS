@@ -51,6 +51,9 @@ constexpr uint32_t kProcessors = 2;
 //   any other.
 // - Nothing in the upper half of rcx. QEMU looks in the wrong place for whether the guest may use a
 //   model-specific register (cpu_svm_check_intercept_param), and lets it use the host's.
+// - No x87 instruction that stores more than eight bytes (fnstenv, fnsave and fstp's ten). Where
+//   the first part of one crosses into another page, QEMU writes the rest to the host's memory that
+//   follows the first page, whoever's that is (access_ptr).
 //
 // Code drawn byte by byte can still come to any of them, but seldom.
 const bool kEmulated = isEmulated();
@@ -115,6 +118,9 @@ public:
     while (at_ < kCodeSize - 64) {
       instruction();
     }
+    if (kEmulated) {
+      removeLongStores();
+    }
     // Back to the start from the end.
     bytes({0xe9});
     number(static_cast<uint32_t>(-static_cast<int32_t>(at_ + 4)), 4);
@@ -133,6 +139,18 @@ private:
   void set(uint8_t opcode, uint64_t value) {
     bytes({opcode});
     number(value, 4);
+  }
+
+  // Every byte that could begin one of x87's long stores, since a jump can land in the middle of an
+  // instruction. After 0f 01 it is the end of another's opcode.
+  void removeLongStores() {
+    for (size_t i = 0; i < at_; ++i) {
+      auto begins = (code_[i] == 0xd9) || (code_[i] == 0xdb) || (code_[i] == 0xdd);
+      auto ends = (i >= 2) && (code_[i - 2] == 0x0f) && (code_[i - 1] == 0x01);
+      if (begins && !ends) {
+        code_[i] = 0x90;
+      }
+    }
   }
 
   // An address that is mostly memory, and else a device, a page table or nothing at all.
