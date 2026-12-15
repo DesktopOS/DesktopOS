@@ -257,8 +257,10 @@ a tab in the focused stack. An application's windows go back where its last ones
 | Super+Left, Right, Up or Down | Focus the stack on that side |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
-| Super+F | Float the focused window, or put it back in the layout |
+| Super+. | Float the focused window, or put it back in the layout |
+| Ctrl+Left, Ctrl+Right | Show the workspace before or after |
 | Super+1 to Super+9 | Show that workspace |
+| Super+X, C, V, A, Z or F | Cut, copy, paste, select all, undo or find |
 | Super+Q | Close the focused window |
 
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try

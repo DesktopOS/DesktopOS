@@ -198,6 +198,12 @@ enum InputKind {
   screenshotScreen @34;
   screenshotWindow @35;
   screenshotSelection @36;
+
+  # A key that types was pressed or repeated with Super while this window had focus, with or without
+  # Shift, and the compositor has no use for it: one of the window's own chords, as Super+F finds.
+  # `key`, `keyAction`, `text` and `shift` say which. Its release, and Super's own press and
+  # release, are not sent. Ordered with other input. See services/windows.md, Input.
+  chord @37;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -244,8 +250,8 @@ struct InputEvent {
   x @1 :Int32;
   y @2 :Int32;
 
-  # For `key`. Uses drivers/keyboard.capnp's enums, since a key is the same whether a driver reports
-  # it or a window receives it.
+  # For `key` and `chord`. Uses drivers/keyboard.capnp's enums, since a key is the same whether a
+  # driver reports it or a window receives it.
   key @3 :Keys.Key;
   keyAction @4 :Keys.KeyAction;
 
@@ -279,9 +285,10 @@ struct InputEvent {
   # closure has already reached its own input queue.
   dismissedPopup @12 :Bool;
 
-  # For `key`: the UTF-8 the key types under the compositor's keyboard layout, Shift and Caps Lock,
-  # whatever Control and Alt are doing; empty for a release, a modifier and a key whose meaning is not
-  # text. Clients read this rather than map keys themselves. See services/windows.md#keyboard-text.
+  # For `key` and `chord`: the UTF-8 the key types under the compositor's keyboard layout, Shift and
+  # Caps Lock, whatever Control and Alt are doing; empty for a release, a modifier and a key whose
+  # meaning is not text. Clients read this rather than map keys themselves. See
+  # services/windows.md#keyboard-text.
   text @13 :Text;
 
   # When the input that made this event reached the machine, in microseconds on the monotonic clock:
@@ -305,6 +312,10 @@ struct InputEvent {
   # nothing that took it: the place a window of this program opened with Compositor.createWindow's
   # `placement`, or moved with Window.place, goes. Zero for none.
   placement @20 :UInt32;
+
+  # For `chord`, whether Shift is held. A window may not have seen it go down, since the compositor
+  # keeps the keys pressed while Super is held.
+  shift @21 :Bool;
 }
 
 # The kind of window, which determines its placement and decoration.

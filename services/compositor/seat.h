@@ -95,6 +95,10 @@ enum class Input {
   kScreenshotScreen,
   kScreenshotWindow,
   kScreenshotSelection,
+
+  // A key pressed or repeated with Super that the compositor has no use for, in `code`, `action`,
+  // `text` and `shift`, ordered with other input.
+  kChord,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -123,8 +127,10 @@ struct Event {
   bool captured = false;
   bool dismissedPopup = false;
 
-  // For kKey, the text it types; see window.capnp's InputEvent.
+  // For kKey and kChord, the text it types, and for kChord whether Shift is held; see
+  // window.capnp's InputEvent.
   std::string text;
+  bool shift = false;
 
   // For kDragEnter and kDragMotion, the actions the drop may take now, as window/drag.h's bits; for
   // kDrop and kDragEnded, the one it took, or none. kDragEnter carries what the drag holds, by

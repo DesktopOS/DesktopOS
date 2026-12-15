@@ -162,6 +162,11 @@ enum class Input {
   kScreenshotScreen,
   kScreenshotWindow,
   kScreenshotSelection,
+
+  // A key that types was pressed or repeated with Super, with or without Shift, and the compositor
+  // has no use for it: one of this window's own chords, in `key`, `keyAction`, `text` and `shift`.
+  // Its release is not sent. See services/windows.md, Input.
+  kChord,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says
@@ -202,8 +207,10 @@ struct Event {
   // A left-button press in this window's content, or a kMenu from its caption icon, dismissed its
   // popups, one of which had focus. Never set for a press on a popup.
   bool dismissedPopup = false;
-  // kKey: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
+  // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
   std::string text;
+  // kChord: whether Shift is held, which the window may not have seen go down.
+  bool shift = false;
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero
   // for an event the compositor made; see window.capnp's InputEvent.
   uint64_t time = 0;

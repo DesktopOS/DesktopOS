@@ -115,6 +115,8 @@ const char *nameOf(Input kind) {
     return "screenshotWindow";
   case Input::kScreenshotSelection:
     return "screenshotSelection";
+  case Input::kChord:
+    return "chord";
   }
 
   return "?";

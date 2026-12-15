@@ -29,6 +29,7 @@ constexpr uint16_t kControl = 55;
 constexpr uint16_t kAlt = 57;
 constexpr uint16_t kTwo = 29;
 constexpr uint16_t kLeft = 62;
+constexpr uint16_t kRight = 63;
 constexpr uint16_t kPageDown = 69;
 constexpr uint16_t kEnter = 42;
 constexpr uint16_t kEscape = 59;
@@ -70,6 +71,7 @@ Shortcuts make() {
   shortcuts.bind(kPageDown, Modifier::kNone, Command::kNextTab);
   shortcuts.bind(kLeft, Modifier::kShift, Command::kMoveLeft);
   shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
+  shortcuts.bindWithoutSuper(kRight, Modifier::kControl, Command::kNextWorkspace);
   shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
   shortcuts.bind(kLeft, Modifier::kAlt, Command::kWorkspaceToLeft);
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
@@ -135,12 +137,45 @@ int main() {
     command("a bound key under Super", shortcuts, kPageDown, kPress, Command::kNextTab);
     command("and again as it repeats", shortcuts, kPageDown, kRepeat, Command::kNextTab);
     command("but not as it comes up", shortcuts, kPageDown, kRelease, Command::kNone);
-    command("an unbound key gives nothing", shortcuts, kB, kPress, Command::kNone);
-    command("a key bound with Shift needs it", shortcuts, kLeft, kPress, Command::kNone);
+    command("an unbound key is the window's chord", shortcuts, kB, kPress, Command::kChord);
+    command("again as it repeats", shortcuts, kB, kRepeat, Command::kChord);
+    command("but not as it comes up", shortcuts, kB, kRelease, Command::kNone);
+    command("a key bound with Shift needs it", shortcuts, kLeft, kPress, Command::kChord);
     shortcuts.take(kLeft, kRelease);
     command("Shift under Super is kept", shortcuts, kRightShift, kPress, Command::kNone);
     command("and then the key gives its command", shortcuts, kLeft, kPress, Command::kMoveLeft);
-    command("one bound without Shift does not", shortcuts, kPageDown, kPress, Command::kNone);
+    command("one bound without Shift does not", shortcuts, kPageDown, kPress, Command::kChord);
+    shortcuts.take(kPageDown, kRelease);
+    command("Control under Super is no chord", shortcuts, kControl, kPress, Command::kNone);
+    command("nor is a key with both", shortcuts, kB, kPress, Command::kNone);
+  }
+  {
+    // A key bound without Super is kept from windows, and Control, which they saw, is not.
+    auto shortcuts = make();
+    expect("the key alone reaches windows", shortcuts, kRight, kPress, true);
+    shortcuts.take(kRight, kRelease);
+    expect("Control reaches windows", shortcuts, kControl, kPress, true);
+    command("Control with it gives its command", shortcuts, kRight, kPress,
+            Command::kNextWorkspace);
+    command("and again as it repeats", shortcuts, kRight, kRepeat, Command::kNextWorkspace);
+    expect("Control's release reaches windows", shortcuts, kControl, kRelease, true);
+    command("its repeats without Control do nothing", shortcuts, kRight, kRepeat, Command::kNone);
+    command("and its release stays", shortcuts, kRight, kRelease, Command::kNone);
+    shortcuts.take(kControl, kPress);
+    shortcuts.take(kShift, kPress);
+    expect("with Shift too it reaches windows", shortcuts, kRight, kPress, true);
+    expect("and so does its release", shortcuts, kRight, kRelease, true);
+    shortcuts.take(kShift, kRelease);
+    expect("another key with Control reaches windows", shortcuts, kB, kPress, true);
+    shortcuts.take(kB, kRelease);
+    for (auto [keyboard, pointer] : {std::pair{true, false}, {false, true}}) {
+      if (!shortcuts.take(kRight, kPress, keyboard, pointer).pass ||
+          !shortcuts.take(kRight, kRelease, keyboard, pointer).pass) {
+        printf("a window that captured the %s should have the keys bound without Super\n",
+               keyboard ? "keyboard" : "pointer");
+        ++failures;
+      }
+    }
   }
   {
     auto shortcuts = make();

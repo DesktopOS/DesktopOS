@@ -1026,7 +1026,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+Left, Right, Up or Down | Focus the stack across that side of the focused one, or past its output's edge, on the output beside |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way, or past its output's edge, to the output beside |
 | Super+Enter | Toggle the focused window in or out of fullscreen |
-| Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
+| Super+. | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
@@ -1122,15 +1122,15 @@ leaves some of the caption beside the buttons to drag it back by. The part past 
 drawn nowhere, even where another output is beside it, and the pointer finds the window only on
 its own output.
 
-A window floats when Super+F is pressed on it or its float button is clicked, over the
+A window floats when Super+. is pressed on it or its float button is clicked, over the
 middle of the stack it leaves, or when its caption or tab is dropped in the middle of a
 stack, with its caption centered under the pointer. It floats at the size its client asked for
-with `Window.setSize`, or at half the width and height of the area below the panel. Super+F or
+with `Window.setSize`, or at half the width and height of the area below the panel. Super+. or
 the float button on a floating window puts it back as a tab of the stack under its middle.
 The float button is the leftmost caption button, and a dialog has none. Each tab's acts on its own
-window, as Super+F does on the focused one, and it is latched while its window floats.
+window, as Super+. does on the focused one, and it is latched while its window floats.
 
-Whichever way a person floats a window or puts one back in the tree, by Super+F, the float
+Whichever way a person floats a window or puts one back in the tree, by Super+., the float
 button or by dropping it, is remembered for its application in the workspace holding the window:
 the application's next window there opens floating, in the middle at half the size until its
 client sizes it, or tiled. This holds whether or not the application has other windows open, and
@@ -1144,7 +1144,7 @@ every application's settings window ask to, as [`FormWindow`](../user-include/ui
 does. It floats in the middle at half the size until its client
 sizes it, whatever is remembered or chosen for its application, and is kept apart from
 the application as a dialog is: closing it remembers nothing for the application, and
-neither Super+F, the float button nor dropping it records a choice for the application's windows. A person
+neither Super+., the float button nor dropping it records a choice for the application's windows. A person
 can still put it in the tree. Only a tiled window can ask; the panel or an overlay
 asking is refused.
 
@@ -1215,7 +1215,7 @@ open, it is modal to its parent: a press of any button anywhere on the parent, f
 included, focuses the dialog instead and reaches neither the parent's client nor its
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
 takes them in turn, the newest over each. Motion and scrolling still reach the parent.
-A dialog always floats: Super+F leaves it be, and dropping it on a stack's
+A dialog always floats: Super+. leaves it be, and dropping it on a stack's
 caption only moves it. Nor can it be fullscreen, so its caption has only Close; a modeless one can
 ask to be (below). An overlay has no dialogs. A dialog outlives a parent that closes first, and is
 then drawn and focused as an ordinary floating window, though it still cannot be tiled.
@@ -1313,11 +1313,16 @@ window is carried along (below).
 |---|---|
 | Super+1 to Super+9 | Show that workspace on its output, counting from the first whatever output each is on |
 | Super+Shift+1 to Super+Shift+9 | Send the focused window to that workspace |
-| Super+Ctrl+Left or Right | Show the current output's workspace before or after the one it shows |
+| Ctrl+Left or Right, with or without Super | Show the current output's workspace before or after the one it shows |
 | Super+Ctrl+Shift+Left or Right | Take the focused window to that workspace, and show it |
 | Super+Ctrl+D | Make a workspace after the last, on the current output, and show it |
 | Super+Ctrl+Delete | Delete the workspace shown on the current output |
 | Super+Alt+Left, Right, Up or Down | Move the workspace the current output shows to the output beside on that side |
+
+Ctrl+Left and Ctrl+Right are the only shortcuts without Super, so no window sees them, a program in
+the Terminal included, unless the focused window has captured the [pointer](#relative-pointer-capture)
+or the [keyboard](#keyboard-capture), as a game steered with them has. With Shift or Alt as well they
+are the window's.
 
 The number after the last workspace's makes a new one, so Super+Shift with it sends a window
 to a fresh workspace; numbers past that do nothing. Previous and next stop at the current
@@ -1544,7 +1549,8 @@ or to the newest remaining window on the current output if the stack went with i
 when that output shows none (`Seat::place`, tested on the build machine). Rearranging the layout
 does not change it. Pointer focus follows hit testing and grabs.
 The Windows keys (Super) belong to the compositor: they, and every key pressed while
-one is held, are kept from windows along with those keys' repeats and releases
+one is held, are kept from windows along with those keys' repeats and releases, as are
+[Ctrl+Left and Ctrl+Right](#workspaces)
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
 held when Super goes down was seen by its window and is released to it. A window
 with [keyboard capture](#keyboard-capture) receives them instead.
@@ -1552,7 +1558,16 @@ Super+C/X/V/A send `copy`, `cut`, `paste` and `selectAll` requests to the focuse
 same input queue, and Super+, sends `settings`, which asks for the application's settings window.
 Presses and repeats of Super+C/X/V issue requests; Super+A and Super+, answer only their press,
 and no release issues one. These bindings
-match only without Shift or Control. Requests follow the current keyboard focus,
+match only without Shift or Control.
+
+Any other key that types, pressed with Super alone or with Shift, goes to the focused window as a
+`chord` event when the compositor has no shortcut for it, with the key, the
+[text](#keyboard-text) it types, whether Shift was held and whether it is a repeat. No release
+follows. These are the application's: a text control undoes on Super+Z and the Editor, the Terminal
+and Chromium find on Super+F ([commands](../library/ui/commands.md#keys)). A panel or popup with the
+focus gets them as it does requests.
+
+Requests and chords follow the current keyboard focus,
 including popup focus, and queue overflow discards them like key events. Clients
 implement the requested operation; the compositor does not edit application state.
 
@@ -1913,7 +1928,8 @@ opening a modal dialog, client disconnect, a compositor close request, or idle s
 blanking. The cursor resumes at its frozen desktop position. **Super+Escape** releases
 capture inside the compositor, without waiting for the client. That window cannot
 recapture until a fresh left press in its content or a focus change; ordinary Escape
-continues to reach the application. Other compositor shortcuts remain available.
+continues to reach the application. Other compositor shortcuts remain available, except
+Ctrl+Left and Ctrl+Right, which are the window's while it has the pointer.
 
 For QEMU games, use `tools/run.py production aarch64 --relative-pointer` (or `x86_64`).
 This replaces the virtio/USB tablet with a relative mouse; hardware-mode x86_64
@@ -1935,7 +1951,7 @@ pressed while that Super is held, except **Super+Escape** (with or without Shift
 which ends both captures inside the compositor. The window then cannot capture the
 keyboard again until a fresh left press in its content or a focus change. Brightness,
 volume and mute keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
-`cut` and `paste` requests. A key's repeats and release go where its press went, so a
+`cut` and `paste` requests, and Super with any other key as keys too, not as a `chord`. A key's repeats and release go where its press went, so a
 Super key pressed during capture is released to the window even after capture ends,
 and one pressed before capture began stays with the compositor.
 

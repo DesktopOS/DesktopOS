@@ -1377,6 +1377,8 @@ Input kindOf(::InputKind kind) {
     return Input::kScreenshotWindow;
   case ::InputKind::SCREENSHOT_SELECTION:
     return Input::kScreenshotSelection;
+  case ::InputKind::CHORD:
+    return Input::kChord;
   }
 
   return Input::kMotion;
@@ -1419,6 +1421,7 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.captured = event.getCaptured();
     carried.dismissedPopup = event.getDismissedPopup();
     carried.text = event.getText().cStr();
+    carried.shift = event.getShift();
     carried.time = event.getTime();
     carried.dragActions = event.getDragActions();
     carried.dragAction = event.getDragAction();

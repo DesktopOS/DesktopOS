@@ -763,7 +763,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::V), Modifier::kShift, Command::kClipboard);
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
-  shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
+  shortcuts.bind(code(::Key::PERIOD), Modifier::kNone, Command::kFloat);
   shortcuts.bind(code(::Key::J), Modifier::kNone, Command::kHints);
   shortcuts.bind(code(::Key::L), Modifier::kNone, Command::kLock);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
@@ -775,6 +775,9 @@ desktop::compositor::Shortcuts makeShortcuts() {
     shortcuts.bind(digit, Modifier::kNone, Command::kShowWorkspace, position);
     shortcuts.bind(digit, Modifier::kShift, Command::kSendToWorkspace, position);
   }
+  // First, so the guide to the keys names these rather than the same keys with Super.
+  shortcuts.bindWithoutSuper(code(::Key::LEFT), Modifier::kControl, Command::kPreviousWorkspace);
+  shortcuts.bindWithoutSuper(code(::Key::RIGHT), Modifier::kControl, Command::kNextWorkspace);
   shortcuts.bind(code(::Key::LEFT), Modifier::kControl, Command::kPreviousWorkspace);
   shortcuts.bind(code(::Key::RIGHT), Modifier::kControl, Command::kNextWorkspace);
   shortcuts.bind(code(::Key::LEFT), Modifier::kShift | Modifier::kControl,
@@ -846,6 +849,8 @@ std::string keyName(uint16_t code) {
   switch (key) {
   case ::Key::COMMA:
     return ",";
+  case ::Key::PERIOD:
+    return ".";
   case ::Key::SPACE:
     return "Space";
   case ::Key::ENTER:
@@ -1578,6 +1583,10 @@ public:
           desktop::compositor::ScrollPhase scrollPhase = desktop::compositor::ScrollPhase::kWheel,
           desktop::compositor::PointerSource source = desktop::compositor::PointerSource::kMouse);
   void key(uint16_t code, uint8_t action);
+
+  // A key pressed or repeated with Super that the compositor has no use for, to the window with the
+  // focus, as its own chord. Only keys that type make one.
+  void giveChord(uint16_t code, uint8_t action, std::string_view text);
 
   // When the device input being handled reached the machine, or zero between reports: what the
   // events it delivers to windows carry. See window.capnp's InputEvent.
@@ -5232,16 +5241,35 @@ void Screen::key(uint16_t code, uint8_t action) {
 
   // A locked session has no shortcuts: every key goes to the lock screen, if one is open.
   auto captured = seat_.keyboardOwner() != 0 && seat_.keyboardOwner() == seat_.focus();
-  auto shortcut = shortcuts_.take(code, action, captured);
+  auto pointing = seat_.relativeOwner() != 0 && seat_.relativeOwner() == seat_.focus();
+  auto shortcut = shortcuts_.take(code, action, captured, pointing);
   followGuide();
   if (!shortcut.pass && !locked_) {
-    command(shortcut.command, shortcut.argument);
+    if (shortcut.command == desktop::compositor::Command::kChord) {
+      giveChord(code, action, text);
+    } else {
+      command(shortcut.command, shortcut.argument);
+    }
     return;
   }
 
   std::vector<Delivery> deliveries;
   seat_.key(code, action, text, deliveries);
   deliver(deliveries);
+}
+
+void Screen::giveChord(uint16_t code, uint8_t action, std::string_view text) {
+  auto *window = windowFor(seat_.focus());
+  if (!window || text.empty()) {
+    return;
+  }
+  desktop::compositor::Event event;
+  event.kind = desktop::compositor::Input::kChord;
+  event.code = code;
+  event.action = action;
+  event.text = text;
+  event.shift = leftShift_ || rightShift_;
+  window->post(event);
 }
 
 void Screen::command(desktop::compositor::Command command, uint32_t argument) {
@@ -5281,6 +5309,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     return;
   }
   case Command::kNone:
+  case Command::kChord: // Carried out by giveChord.
     return;
   case Command::kLock:
     lockSession();
@@ -6695,17 +6724,19 @@ void Screen::desktopKeys(::Compositor::DesktopKeysResults::Builder results) cons
     if (found == bindings.end()) {
       continue;
     }
-    std::string written = "Super";
+    std::string written;
+    if (found->super) {
+      written += "Super+";
+    }
     if (found->modifiers & Modifier::kControl) {
-      written += "+Ctrl";
+      written += "Ctrl+";
     }
     if (found->modifiers & Modifier::kAlt) {
-      written += "+Alt";
+      written += "Alt+";
     }
     if (found->modifiers & Modifier::kShift) {
-      written += "+Shift";
+      written += "Shift+";
     }
-    written += '+';
     written += described.keys ? described.keys : keyName(found->code);
     keys.emplace_back(std::move(written), described.title);
   }

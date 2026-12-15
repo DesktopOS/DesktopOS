@@ -154,6 +154,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::SCREENSHOT_WINDOW;
     case desktop::compositor::Input::kScreenshotSelection:
       return ::InputKind::SCREENSHOT_SELECTION;
+    case desktop::compositor::Input::kChord:
+      return ::InputKind::CHORD;
     }
 
     return ::InputKind::MOTION;
@@ -2359,10 +2361,12 @@ private:
 
       // Converts the seat's numeric codes back to the device classes' enums; the kind says which
       // one `code` holds.
-      if (event.kind == desktop::compositor::Input::kKey) {
+      if (event.kind == desktop::compositor::Input::kKey ||
+          event.kind == desktop::compositor::Input::kChord) {
         built.setKey(static_cast<::Key>(event.code));
         built.setKeyAction(static_cast<::KeyAction>(event.action));
         built.setText(event.text);
+        built.setShift(event.shift);
       } else if (event.kind == desktop::compositor::Input::kCommand) {
         built.setCommand(event.command);
       } else if (event.kind == desktop::compositor::Input::kButton) {
