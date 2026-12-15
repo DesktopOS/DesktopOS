@@ -117,8 +117,8 @@ public:
     });
   }
 
-  // The selection for the clipboard, and for Super+O the selection or the word around the caret, as
-  // a path and a line number are.
+  // The selection for the clipboard, and for Super+Shift+O the selection or the word around the
+  // caret, as a path and a line number are.
   std::optional<TextTarget> target(Tree &, Node &node) const override {
     auto document = document_.lock();
     if (!document) {
@@ -158,13 +158,25 @@ public:
       return true;
     });
   }
-  // A prompt already open keeps the keyboard.
-  bool search(Tree &tree, Node &node) const override {
+  // A prompt already open keeps the keyboard, though a search going on in it goes to its next
+  // match.
+  bool search(Tree &tree, Node &node, Tree::Search search) const override {
     if (!document_.lock()) {
       return false;
     }
-    run(tree, node, true,
-        [](Session &session) { return !session.prompt && session.keymap->find(session); });
+    run(tree, node, true, [search](Session &session) {
+      auto &keys = *session.keymap;
+      switch (search) {
+      case Tree::Search::Next:
+      case Tree::Search::Previous:
+        return keys.findAgain(session, search == Tree::Search::Previous);
+      case Tree::Search::Replace:
+        return !session.prompt && keys.replace(session);
+      case Tree::Search::Find:
+        break;
+      }
+      return !session.prompt && keys.find(session);
+    });
     return true;
   }
   bool edit(Tree &tree, Node &node, Tree::Edit edit,
@@ -593,7 +605,7 @@ private:
       session.select(state.pressed.first, std::max(state.pressed.last, range.last));
     }
   }
-  // The run of characters that are not white space around the caret, what Super+O sends with
+  // The run of characters that are not white space around the caret, what Super+Shift+O sends with
   // nothing selected, as a path:line is.
   static std::string around(Session &session) {
     auto caret = session.selection.caret;

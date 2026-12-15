@@ -246,11 +246,12 @@ public:
   // Super+Shift+Z ask while it has focus. Whether it changed anything.
   virtual bool undo(Tree &tree, Node &node, bool redo) const;
 
-  // Asks what to find in it, as Super+F asks while it has focus. Whether it can be searched.
-  virtual bool search(Tree &tree, Node &node) const;
+  // Finds in it, as Super+F, Super+G, Super+Shift+G and Super+Shift+F ask while it has focus.
+  // Whether it can be searched.
+  virtual bool search(Tree &tree, Node &node, Tree::Search search) const;
 
   // The text it edits, for the clipboard and plumbing, while it has focus: what is selected, what
-  // Super+O sends, and what tells an edit finishing later whether it has changed
+  // Super+Shift+O sends, and what tells an edit finishing later whether it has changed
   // (Tree::textTarget). None, unless overridden: it edits no text.
   virtual std::optional<TextTarget> target(Tree &tree, Node &node) const;
 

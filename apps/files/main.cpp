@@ -182,7 +182,7 @@ private:
       stop();
     };
     options.idle = [this] { stopIfIdle(); };
-    // A relative path sent from the address bar with Super+O is in the folder shown.
+    // A relative path sent from the address bar with Super+Shift+O is in the folder shown.
     options.plumbFolder = [this] { return browser_.folder(); };
     options.plumbed = [this](SystemCallError status) {
       if (status == SystemCallError::kNotFound) {
@@ -219,7 +219,7 @@ private:
                         .title = "Connect to Server\u2026",
                         .separated = true,
                         .keywords = {"smb", "share", "network", "server", "mount", "nas"},
-                        .chord = chord("Ctrl+K"),
+                        .chord = chord("Super+K"),
                         .enabled = !shares_.asking(),
                         .run = [this] { shares_.ask(); }});
     auto disconnecting = disconnectable();

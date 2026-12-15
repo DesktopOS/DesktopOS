@@ -256,6 +256,15 @@ public:
     openFind();
     queuePresent();
   }
+  // The next match toward older or newer output, or the bar, where there is nothing to find yet.
+  void findAgainFromMenu(bool older) {
+    if (!findBar_.shown() || findBar_.text().empty()) {
+      openFind();
+    } else {
+      findStep(older);
+    }
+    queuePresent();
+  }
   void selectOutputFromMenu() {
     if (screen_.selectOutput()) {
       queuePresent();
@@ -505,8 +514,8 @@ private:
     }
   }
 
-  // Sends text to the Open service to be opened, as Super+O and a followed link ask: a path is
-  // taken from the directory the program last named, and must be one the program sees. See
+  // Sends text to the Open service to be opened, as Super+Shift+O and a followed link ask: a path
+  // is taken from the directory the program last named, and must be one the program sees. See
   // services/terminal.md#opening-files.
   desktop::base::Async<bool> plumb(std::string text) {
     if (text.empty() || (text.size() > desktop::open::kMaximumPlumb)) {
@@ -1169,7 +1178,8 @@ private:
 
 // The Terminal's commands, which its menu holds and its keys run. See services/terminal.md#menu.
 std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
-                                             TerminalLauncher &terminals, Session &session) {
+                                             TerminalLauncher &terminals, Session &session,
+                                             std::function<void()> close) {
   using desktop::ui::Chord;
   auto chord = [](std::string_view text) { return Chord::parse(text).value_or(Chord()); };
   std::vector<desktop::ui::Command> commands;
@@ -1189,6 +1199,18 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .keywords = {"search", "scrollback"},
                       .chord = chord("Super+F"),
                       .run = [&session] { session.findFromMenu(); }});
+  commands.push_back({.id = "find-older",
+                      .title = "Find Older",
+                      .keywords = {"search", "next", "again"},
+                      .chord = chord("Super+G"),
+                      .repeats = true,
+                      .run = [&session] { session.findAgainFromMenu(true); }});
+  commands.push_back({.id = "find-newer",
+                      .title = "Find Newer",
+                      .keywords = {"search", "previous", "again"},
+                      .chord = chord("Super+Shift+G"),
+                      .repeats = true,
+                      .run = [&session] { session.findAgainFromMenu(false); }});
   commands.push_back({.id = "previous-prompt",
                       .title = "Previous Prompt",
                       .keywords = {"command", "history", "jump"},
@@ -1217,6 +1239,8 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .keywords = {"preferences", "colors", "scheme", "scrollback"},
                       .chord = Chord::request(','),
                       .run = [&settings] { settings.show(); }});
+  commands.push_back(
+      {.id = "close", .title = "Close", .chord = chord("Super+W"), .run = std::move(close)});
   return commands;
 }
 } // namespace
@@ -1399,8 +1423,9 @@ int main(int argc, char *argv[], char *envp[]) {
   // Super+M open; Settings is one, which Super+, runs too.
   SettingsLauncher settingsLauncher(executor, envp);
   TerminalLauncher terminalLauncher(executor, envp, profileName);
-  desktop::ui::Commands commands(
-      [&] { return commandsOf(settingsLauncher, terminalLauncher, session); });
+  desktop::ui::Commands commands([&] {
+    return commandsOf(settingsLauncher, terminalLauncher, session, [&] { executor.stop(); });
+  });
   desktop::ui::rebind(commands, settings.get(), "Terminal");
   session.setCommands(commands);
   desktop::ui::launcher::ApplicationMenu menu(executor, window, commands, appearance.current(),

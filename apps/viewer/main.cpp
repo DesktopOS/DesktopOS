@@ -939,13 +939,13 @@ private:
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     auto full = host.window().configuration().fullscreen;
     std::vector<ui::Command> commands;
-    commands.push_back({.id = "open", .title = "Open…", .chord = chord("Ctrl+O"), .run = [this] {
+    commands.push_back({.id = "open", .title = "Open…", .chord = chord("Super+O"), .run = [this] {
                           choose(ui::files::FileDialog::Mode::Open);
                         }});
     commands.push_back({.id = "open-folder",
                         .title = "Open Folder…",
                         .keywords = {"directory", "album"},
-                        .chord = chord("Ctrl+Shift+O"),
+                        .chord = chord("Super+Shift+O"),
                         .run = [this] { choose(ui::files::FileDialog::Mode::Folder); }});
     commands.push_back({.id = "previous",
                         .title = "Previous",
@@ -1086,7 +1086,7 @@ private:
                         .chord = ui::Chord::request(','),
                         .run = [this] { showSettings(); }});
     commands.push_back(
-        {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = [this] { stop(); }});
+        {.id = "close", .title = "Close", .chord = chord("Super+W"), .run = [this] { stop(); }});
     return commands;
   }
 

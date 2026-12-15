@@ -136,6 +136,12 @@ public:
   virtual bool text(Session &session, std::string_view text) = 0;
   // Super+F: asks at the status line what to find, as the keys' own search does. Whether it did.
   virtual bool find(Session &session) = 0;
+  // Super+G, and with `backward` Super+Shift+G: goes to the next or previous match of what was last
+  // found, or asks when nothing was. Whether it did.
+  virtual bool findAgain(Session &session, bool backward) = 0;
+  // Super+Shift+F: asks what to replace and with what, as the keys' own command does. Whether it
+  // did.
+  virtual bool replace(Session &session) = 0;
 
   // The mode the status line names, empty for the one that types.
   virtual std::string mode(const Session &) const;
@@ -214,8 +220,8 @@ public:
   // end, which steps over the newline.
   size_t next(size_t offset);
   size_t previous(size_t offset);
-  // Unicode words (UAX #29), as a field deletes by them: back over white space and a word, and on
-  // over a word and the white space after it, staying within the line except at its ends.
+  // Unicode words (UAX #29), as a field deletes by them: back over white space and the word before
+  // it, and on over white space and the word after it, staying within the line except at its ends.
   size_t wordLeft(size_t offset);
   size_t wordRight(size_t offset);
   // The start of the word before an offset and the end of the one after it, past white space and

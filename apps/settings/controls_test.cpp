@@ -154,6 +154,24 @@ void editing() {
   tree.key(ui::Key::End);
   tree.key(ui::Key::Backspace, false, false, true);
   check(value.get() == ", ", "Ctrl Backspace removes the previous word");
+  value.set("one two three");
+  tree.update(view());
+  tree.key(ui::Key::Home);
+  byWord(ui::Key::Right);
+  byWord(ui::Key::Delete);
+  check(value.get() == "one three", "Alt Delete removes to a word's end, past the space before it");
+  byWord(ui::Key::Backspace);
+  check(value.get() == " three", "Alt Backspace removes to a word's start");
+  tree.key(control("d"));
+  tree.key(ui::Key::Right);
+  tree.key(control("h"));
+  check(value.get() == "hree", "Control+D removes the next character and Control+H the one before");
+  tree.key(ui::Key::Right);
+  tree.key(ui::Key::Right, true);
+  tree.key(control("k"));
+  check(value.get() == "hee", "Control+K removes a selection");
+  check(tree.key(control("k")) && value.get() == "h" && !tree.key(control("k")),
+        "or else what follows the caret");
   value.set("one two_three, four");
   tree.update(view());
   check(!tree.key(control("z")), "external bound values discard stale edit history");

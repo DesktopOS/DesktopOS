@@ -86,9 +86,27 @@ struct KeyPress {
     return motionOf(capital ? static_cast<char>(text[0] + 32) : text[0]);
   }
 
-  // Whether it moves by a word: Left or Right with Alt, or with Control, which the compositor keeps
-  // unless Shift is held too (services/windows.md#workspaces).
-  bool byWord() const { return (key == Key::Left || key == Key::Right) && alt != control; }
+  // The key that deletes a character that it stands for as Control with a letter wherever text is
+  // edited: Backspace for H and Delete for D. None with Shift held, or for any other press.
+  std::optional<Key> deletion() const {
+    if (!control || alt || shift) {
+      return std::nullopt;
+    }
+    return letter('h')   ? std::optional(Key::Backspace)
+           : letter('d') ? std::optional(Key::Delete)
+                         : std::nullopt;
+  }
+
+  // Whether it deletes to the end of the line wherever text is edited: Control+K.
+  bool deletesLine() const { return control && !alt && !shift && letter('k'); }
+
+  // Whether it moves or deletes by a word: Left, Right, Backspace or Delete with Alt, or with
+  // Control, though the compositor keeps Control+Left and Control+Right unless Shift is held too
+  // (services/windows.md#workspaces).
+  bool byWord() const {
+    return (key == Key::Left || key == Key::Right || key == Key::Backspace || key == Key::Delete) &&
+           alt != control;
+  }
 };
 
 } // namespace desktop::ui

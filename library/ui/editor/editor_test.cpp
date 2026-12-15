@@ -48,7 +48,7 @@ std::string Fixture::selected() {
 
 // Keys written as vi's documentation writes them: characters type themselves, and <Esc>, <CR>,
 // <BS>, <C-x>, <M-x>, <S-Tab>, <Up> and their like are keys and chords. <lt> is a <. <D-z>,
-// <D-S-z> and <D-f> are the window's Super+Z, Super+Shift+Z and Super+F.
+// <D-S-z>, <D-f>, <D-S-f>, <D-g> and <D-S-g> are the window's keys with Super.
 void Fixture::keys(std::string_view written) {
   for (size_t at = 0; at < written.size();) {
     if (written[at] == '<') {
@@ -103,9 +103,17 @@ void Fixture::service() {
 }
 
 void Fixture::named(std::string_view name) {
-  if (name == "D-f") {
-    tree.search();
-    return;
+  static const std::pair<std::string_view, Tree::Search> kSearches[] = {
+      {"D-f", Tree::Search::Find},
+      {"D-S-f", Tree::Search::Replace},
+      {"D-g", Tree::Search::Next},
+      {"D-S-g", Tree::Search::Previous},
+  };
+  for (const auto &[written, search] : kSearches) {
+    if (name == written) {
+      tree.search(search);
+      return;
+    }
   }
   if (name == "D-z" || name == "D-S-z") {
     tree.undo(name == "D-S-z");
@@ -239,6 +247,20 @@ void typing() {
   check(words.caret() == 13, "Alt+Left goes to the start of the word before a selection");
   words.keys("<C-Del><C-Del><C-BS>");
   check(words.text() == "one ", "Control+Delete and Control+Backspace delete by words");
+  words.keys("two three<Home><A-Del>");
+  check(words.text() == " two three", "Alt+Delete deletes to a word's end");
+  words.keys("<A-Del><End><A-BS>");
+  check(words.text() == " ", "past the space before it, and Alt+Backspace to a word's start");
+
+  Fixture rest("one two\nthree");
+  rest.keys("<C-d><A-Right><C-h><C-k>");
+  check(rest.text() == "n\nthree", "Control+D, H and K delete on, back and the rest of the line");
+  rest.keys("<C-k>");
+  check(rest.text() == "nthree", "and at its end the line break");
+  rest.keys("<S-Right><S-Right><C-k>");
+  check(rest.text() == "nree", "with a selection Control+K deletes that");
+  rest.keys("<C-z>");
+  check(rest.text() == "nthree", "as a step of its own");
 
   Fixture across("one\n\n  two  \nthree");
   across.keys("<A-Right><A-Right>");
@@ -336,8 +358,8 @@ void finding() {
   f.keys("<Esc>");
   check(f.selection().first() == 11 && f.status().empty(), "Escape goes back to where it began");
 
-  f.keys("<C-h>beta<CR>BETA<CR>");
-  check(f.text() == "alpha BETA\nAlpha gamma\nBETA", "Control+H replaces every match");
+  f.keys("<D-S-f>beta<CR>BETA<CR>");
+  check(f.text() == "alpha BETA\nAlpha gamma\nBETA", "Super+Shift+F replaces every match");
   check(f.status() == "Replaced 2 occurrences", "and says how many");
   f.keys("<C-z>");
   check(f.text() == "alpha beta\nAlpha gamma\nbeta", "replacing is one undo step");
@@ -349,14 +371,14 @@ void finding() {
 }
 
 void requests() {
-  // Saving, opening, starting and closing are the window's commands, whose keys the standard keys
-  // leave to it, along with what the status line says.
+  // Saving, opening, starting and closing are the window's commands, on keys with Super. Control
+  // with the same letters does nothing, and leaves what the status line says.
   Fixture f("text");
   f.keys("<C-g>x<CR>");
   auto said = f.status();
   f.keys("<C-s><C-S-s><C-o><C-w>");
   check(f.requests.empty() && !said.empty() && f.status() == said,
-        "the standard keys leave Control+S, O and W to the window");
+        "the standard keys have no use for Control+S, O and W");
 }
 
 void clipboard() {
@@ -372,7 +394,7 @@ void clipboard() {
   f.keys("<C-End>");
   target = f.tree.textTarget();
   check(target && target->selected.empty() && target->plumbed == "three",
-        "with nothing selected, Super+O takes the word around the caret");
+        "with nothing selected, Super+Shift+O takes the word around the caret");
   f.keys("<S-Home>");
   target = f.tree.textTarget();
   f.keys("x");
@@ -393,7 +415,7 @@ void clipboard() {
   }
 }
 
-// Super+Z, Super+Shift+Z and Super+F, which do the same whichever the keys.
+// The keys with Super, which do the same whichever the keys.
 void shared() {
   for (auto keys : {Keys::Standard, Keys::Vi, Keys::Emacs}) {
     Options options;
@@ -408,6 +430,20 @@ void shared() {
     check(f.text() == "xone two", "and Super+Shift+Z does it again");
     f.keys("<D-z><D-f>two<CR>");
     check(f.text() == "one two" && f.selection().first() >= 4, "Super+F finds");
+    Fixture again("a two\nb two\nc two", options);
+    auto line = [&] { return again.place().first; };
+    again.keys("<D-g>two<CR>");
+    check(line() == 1, "Super+G asks when nothing was found yet");
+    again.keys("<D-g><D-g>");
+    check(line() == 3, "and then goes to the next match");
+    again.keys("<D-S-g>");
+    check(line() == 2, "and Super+Shift+G to the one before");
+    again.keys("<CR>");
+    Fixture replaced("one two\ntwo", options);
+    replaced.keys(keys == Keys::Vi      ? "<D-S-f>two/2/g<CR>"
+                  : keys == Keys::Emacs ? "<D-S-f>two<CR>2<CR>!"
+                                        : "<D-S-f>two<CR>2<CR>");
+    check(replaced.text() == "one 2\n2", "Super+Shift+F replaces, as the keys' own command does");
   }
 }
 

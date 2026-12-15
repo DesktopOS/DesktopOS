@@ -46,6 +46,10 @@ void moving() {
 }
 
 void killing() {
+  Fixture word("one two", emacs());
+  word.keys("<M-Del>");
+  check(word.text() == " two" && word.clipboard == "one", "M-<delete> kills a word, as M-d does");
+
   Fixture f("one two three\nfour five\nsix", emacs());
   f.keys("<C-k>");
   check(f.text() == "\nfour five\nsix" && f.clipboard == "one two three" &&

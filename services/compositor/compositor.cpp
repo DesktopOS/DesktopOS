@@ -745,9 +745,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::X), Modifier::kNone, Command::kCut);
   shortcuts.bind(code(::Key::V), Modifier::kNone, Command::kPaste);
   shortcuts.bind(code(::Key::A), Modifier::kNone, Command::kSelectAll);
-  shortcuts.bind(code(::Key::O), Modifier::kNone, Command::kPlumb);
+  shortcuts.bind(code(::Key::O), Modifier::kShift, Command::kPlumb);
   shortcuts.bind(code(::Key::Q), Modifier::kNone, Command::kClose);
-  shortcuts.bind(code(::Key::W), Modifier::kNone, Command::kClose);
   shortcuts.bind(code(::Key::PAGE_DOWN), Modifier::kNone, Command::kNextTab);
   shortcuts.bind(code(::Key::PAGE_UP), Modifier::kNone, Command::kPreviousTab);
   shortcuts.bind(code(::Key::LEFT), Modifier::kShift, Command::kMoveLeft);
@@ -775,11 +774,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
     shortcuts.bind(digit, Modifier::kNone, Command::kShowWorkspace, position);
     shortcuts.bind(digit, Modifier::kShift, Command::kSendToWorkspace, position);
   }
-  // First, so the guide to the keys names these rather than the same keys with Super.
   shortcuts.bindWithoutSuper(code(::Key::LEFT), Modifier::kControl, Command::kPreviousWorkspace);
   shortcuts.bindWithoutSuper(code(::Key::RIGHT), Modifier::kControl, Command::kNextWorkspace);
-  shortcuts.bind(code(::Key::LEFT), Modifier::kControl, Command::kPreviousWorkspace);
-  shortcuts.bind(code(::Key::RIGHT), Modifier::kControl, Command::kNextWorkspace);
   shortcuts.bind(code(::Key::LEFT), Modifier::kShift | Modifier::kControl,
                  Command::kCarryToPreviousWorkspace);
   shortcuts.bind(code(::Key::RIGHT), Modifier::kShift | Modifier::kControl,
@@ -5259,8 +5255,9 @@ void Screen::key(uint16_t code, uint8_t action) {
 }
 
 void Screen::giveChord(uint16_t code, uint8_t action, std::string_view text) {
+  // The panel has no use for one, and would take Super+W as asking it to close.
   auto *window = windowFor(seat_.focus());
-  if (!window || text.empty()) {
+  if (!window || text.empty() || isPanel(seat_.focus())) {
     return;
   }
   desktop::compositor::Event event;

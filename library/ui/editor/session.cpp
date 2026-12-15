@@ -24,7 +24,7 @@ size_t after(const std::vector<size_t> &list, size_t at) {
 }
 
 // Unicode's word segments of one line: a word, a run of white space or a mark. A gap is white
-// space alone. As the text field moves, Control+Left and Right do.
+// space alone. Moving and deleting by a word go by them, as a text field's do.
 struct Segments {
   drawing::Breaks breaks;
   explicit Segments(std::string_view text) : breaks(drawing::breaks(text)) {}
@@ -47,16 +47,6 @@ struct Segments {
       segment = around(segment.first - 1);
     }
     return segment.first;
-  }
-  size_t right(size_t at) const {
-    const auto end = breaks.words.back();
-    if (at < end) {
-      at = around(at).second;
-    }
-    while (at < end && gap(at)) {
-      at = around(at).second;
-    }
-    return at;
   }
   // Past any gap at `at`, then to the end of the word after it.
   size_t end(size_t at) const {
@@ -391,7 +381,7 @@ size_t Session::wordRight(size_t offset) {
   if (offset >= end) {
     return std::min(size(), offset + 1);
   }
-  return start + Segments(text(start, end)).right(offset - start);
+  return start + Segments(text(start, end)).end(offset - start);
 }
 size_t Session::previousWord(size_t offset) {
   auto index = lineOf(offset);
@@ -974,6 +964,9 @@ bool Session::promptKey(const KeyPress &press) {
     return false;
   }
   auto &line = *prompt;
+  if (auto deletion = press.deletion()) {
+    return promptKey({*deletion});
+  }
   // Text the prompt opened with goes at the first change, and stays once the caret moves.
   if (std::exchange(line.fresh, false) &&
       (press.key == Key::Backspace || press.key == Key::Delete)) {
@@ -1012,9 +1005,6 @@ bool Session::promptKey(const KeyPress &press) {
     if (auto motion = press.motion()) {
       return promptKey({*motion});
     }
-    if (press.letter('h')) {
-      return promptKey({Key::Backspace});
-    }
     if (press.letter('u')) {
       line.text.erase(0, line.caret);
       line.caret = 0;
@@ -1024,7 +1014,16 @@ bool Session::promptKey(const KeyPress &press) {
       line.text.erase(line.caret);
       return edited();
     }
-    if (press.letter('w') || press.key == Key::Backspace) {
+    if (press.letter('w')) {
+      return promptKey({.key = Key::Backspace, .alt = true});
+    }
+    if (press.key == Key::Character) {
+      return true;
+    }
+  }
+  if (press.byWord()) {
+    switch (press.key) {
+    case Key::Backspace: {
       auto start = line.caret;
       while (start > 0 && line.text[start - 1] == ' ') {
         --start;
@@ -1036,7 +1035,14 @@ bool Session::promptKey(const KeyPress &press) {
       line.caret = start;
       return edited();
     }
-    if (press.key == Key::Character) {
+    case Key::Delete:
+      line.text.erase(line.caret, Segments(line.text).end(line.caret) - line.caret);
+      return edited();
+    case Key::Left:
+      line.caret = Segments(line.text).left(line.caret);
+      return true;
+    default:
+      line.caret = Segments(line.text).end(line.caret);
       return true;
     }
   }
@@ -1062,10 +1068,10 @@ bool Session::promptKey(const KeyPress &press) {
     return true;
   }
   case Key::Left:
-    line.caret = press.byWord() ? Segments(line.text).left(line.caret) : character(false);
+    line.caret = character(false);
     return true;
   case Key::Right:
-    line.caret = press.byWord() ? Segments(line.text).end(line.caret) : character(true);
+    line.caret = character(true);
     return true;
   case Key::Home:
     line.caret = 0;

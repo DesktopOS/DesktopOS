@@ -131,7 +131,7 @@ enum InputKind {
   # settings. A standard request like copy and paste, ordered with other input.
   settings @18;
 
-  # Super+O was pressed while this window had focus: send what is selected in it to the Open
+  # Super+Shift+O was pressed while this window had focus: send what is selected in it to the Open
   # service to be opened (Open.plumb). A standard request like copy, ordered with other input. See
   # services/open.md#plumbing.
   plumb @19;

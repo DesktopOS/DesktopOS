@@ -103,7 +103,7 @@ enum class Input {
   // Super+, asked for this application's settings, a standard request like copy and paste.
   kSettings,
 
-  // Super+O asked for what is selected to be opened, with Open.plumb. See
+  // Super+Shift+O asked for what is selected to be opened, with Open.plumb. See
   // services/open.md#plumbing.
   kPlumb,
 

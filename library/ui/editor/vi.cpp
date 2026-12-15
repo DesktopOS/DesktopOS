@@ -391,10 +391,15 @@ public:
     if (s.prompt) {
       return s.promptKey(press);
     }
-    // Alt+Left and Alt+Right move by a word, as in every other text, rather than leaving insert
-    // mode as Alt with another key does.
+    // Alt+Left and Alt+Right move by a word, and Alt+Backspace deletes one as <C-w> does, as in
+    // every other text, rather than leaving insert mode as Alt with another key does.
     if (press.byWord() && press.alt) {
-      return feed(s, {{}, {.key = press.key, .shift = true, .repeat = press.repeat}});
+      if (press.key == Key::Left || press.key == Key::Right) {
+        return feed(s, {{}, {.key = press.key, .shift = true, .repeat = press.repeat}});
+      }
+      if (press.key == Key::Backspace && (mode_ == Mode::Insert || mode_ == Mode::Replace)) {
+        return feed(s, {{}, {.control = true, .repeat = press.repeat, .text = "w"}});
+      }
     }
     return feed(s, {{}, press});
   }
@@ -539,13 +544,41 @@ public:
 
   // As / does in normal mode, which an insertion or an unfinished command is left for.
   bool find(Session &s) override {
-    if (mode_ == Mode::Insert || mode_ == Mode::Replace || !pending_.empty()) {
-      key(s, {.key = Key::Escape});
-    }
+    abandon(s);
     return text(s, "/");
+  }
+  // As n and N do.
+  bool findAgain(Session &s, bool backward) override {
+    if (s.prompt) {
+      return false;
+    }
+    if (search_.empty()) {
+      return find(s);
+    }
+    abandon(s);
+    return text(s, backward ? "N" : "n");
+  }
+  // As :%s does, or :s over visual mode's lines, with the pattern left to type.
+  bool replace(Session &s) override {
+    abandon(s);
+    text(s, ":");
+    if (!s.prompt) {
+      return false;
+    }
+    s.prompt->text += s.prompt->text.empty() ? "%s/" : "s/";
+    s.prompt->caret = s.prompt->text.size();
+    s.prompt->fresh = false;
+    return true;
   }
 
 private:
+  // Leaves an insertion or an unfinished command, for a command to follow.
+  void abandon(Session &s) {
+    if (mode_ == Mode::Insert || mode_ == Mode::Replace || !pending_.empty()) {
+      key(s, {.key = Key::Escape});
+    }
+  }
+
   // The keys of a command, or of a change and the insert it led to, kept to do again.
   struct Change {
     std::vector<Input> keys;
@@ -2458,6 +2491,12 @@ private:
       return true;
     }
     const auto &press = input.key;
+    if (press.alt && press.byWord() && press.key == Key::Delete) {
+      if (auto at = s.selection.caret; at < s.size()) {
+        s.replace(at, s.wordRight(at), {});
+      }
+      return true;
+    }
     if (press.alt) {
       // Alt with a key leaves insert mode and gives normal mode the key, as a terminal's vi sees
       // it.

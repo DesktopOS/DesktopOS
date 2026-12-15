@@ -1031,9 +1031,9 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
-| Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
+| Super+Shift+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
-| Super+Q, Super+W | Ask the focused window to close, as its frame's close button does; nothing while the panel has focus, as it does when no window is open |
+| Super+Q | Ask the focused window to close, as its frame's close button does; nothing while the panel has focus, as it does when no window is open |
 | Super+Alt+1, 2 or 3 | Take a screenshot of the screen, of the focused window, or of a selection; see [Screenshots](#screenshots) |
 | Super+L | Lock the session; see [The locked session](#the-locked-session) |
 | Super, held alone | Show the guide to the keys while it is held; see [The guide to the keys](#the-guide-to-the-keys) |
@@ -1313,7 +1313,7 @@ window is carried along (below).
 |---|---|
 | Super+1 to Super+9 | Show that workspace on its output, counting from the first whatever output each is on |
 | Super+Shift+1 to Super+Shift+9 | Send the focused window to that workspace |
-| Ctrl+Left or Right, with or without Super | Show the current output's workspace before or after the one it shows |
+| Ctrl+Left or Right | Show the current output's workspace before or after the one it shows |
 | Super+Ctrl+Shift+Left or Right | Take the focused window to that workspace, and show it |
 | Super+Ctrl+D | Make a workspace after the last, on the current output, and show it |
 | Super+Ctrl+Delete | Delete the workspace shown on the current output |
@@ -1555,17 +1555,20 @@ one is held, are kept from windows along with those keys' repeats and releases, 
 held when Super goes down was seen by its window and is released to it. A window
 with [keyboard capture](#keyboard-capture) receives them instead.
 Super+C/X/V/A send `copy`, `cut`, `paste` and `selectAll` requests to the focused window on the
-same input queue, and Super+, sends `settings`, which asks for the application's settings window.
-Presses and repeats of Super+C/X/V issue requests; Super+A and Super+, answer only their press,
-and no release issues one. These bindings
-match only without Shift or Control.
+same input queue, Super+, sends `settings`, which asks for the application's settings window, and
+Super+Shift+O sends `plumb`, which asks it to open what is selected.
+Presses and repeats of Super+C/X/V issue requests; the others answer only their press,
+and no release issues one. These bindings match only with the modifiers named.
 
 Any other key that types, pressed with Super alone or with Shift, goes to the focused window as a
 `chord` event when the compositor has no shortcut for it, with the key, the
 [text](#keyboard-text) it types, whether Shift was held and whether it is a repeat. No release
 follows. These are the application's: a text control undoes on Super+Z and the Editor, the Terminal
-and Chromium find on Super+F ([commands](../library/ui/commands.md#keys)). A panel or popup with the
-focus gets them as it does requests.
+and Chromium find on Super+F ([commands](../library/ui/commands.md#keys)). Super+W closes a tab or
+document, and a window whose application has neither closes on it as on Super+Q, which the
+[window host](../library/ui/README.md#window-host) does for its windows; a program that reads its
+input itself does it or leaves Super+W alone. A popup with the focus gets chords as it does requests,
+and the panel gets none.
 
 Requests and chords follow the current keyboard focus,
 including popup focus, and queue overflow discards them like key events. Clients

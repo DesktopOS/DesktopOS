@@ -114,8 +114,8 @@ this order:
 
 | Command | Id | Keys | |
 |---|---|---|---|
-| Open… | `open` | Control+O | Show a file chosen in the system's dialog instead |
-| Open Folder… | `open-folder` | Control+Shift+O | Show what is in a folder chosen in the system's dialog instead |
+| Open… | `open` | Super+O | Show a file chosen in the system's dialog instead |
+| Open Folder… | `open-folder` | Super+Shift+O | Show what is in a folder chosen in the system's dialog instead |
 | Go › Previous, Next | `previous`, `next` | Left, Right | The file before or after the one shown |
 | Go › First, Last | `first`, `last` | Home, End | |
 | Go › Previous Page, Next Page | `previous-page`, `next-page` | Page Up, Page Down | Of a document |
@@ -130,7 +130,7 @@ this order:
 | Slide Show | `slideshow` | F5 | Checked while it runs |
 | Full Screen | `fullscreen` | F11 | Checked while full screen; Escape also leaves it |
 | Settings | `settings` | Super+, | |
-| Close | `close` | Control+W | |
+| Close | `close` | Super+W | |
 
 The keys reach the commands only where the control with the focus does not take them, as a
 slider takes Left and Right, the playlist Up and Down (so the volume keys reach the commands once

@@ -24,6 +24,9 @@ public:
       if (auto motion = press.motion(); motion && *motion != Key::Home && *motion != Key::End) {
         return key(s, {.key = *motion, .shift = shift, .repeat = press.repeat});
       }
+      if (auto deletion = press.deletion()) {
+        return key(s, {.key = *deletion, .repeat = press.repeat});
+      }
       return press.alt ? false : chord(s, press);
     }
     if (press.alt && !press.byWord()) {
@@ -91,7 +94,7 @@ public:
       return true;
     case Key::Backspace:
     case Key::Delete:
-      return erase(s, press.key == Key::Delete, control);
+      return erase(s, press.key == Key::Delete, press.byWord());
     case Key::Enter:
       return newLine(s);
     case Key::Tab:
@@ -114,7 +117,7 @@ public:
       }
       return false;
     case Key::F3:
-      return findNext(s, shift);
+      return findAgain(s, shift);
     default:
       return false;
     }
@@ -151,7 +154,7 @@ public:
     finish(s);
     auto started = s.selection;
     Prompt prompt;
-    prompt.label = "Find: ";
+    prompt.label = kFind;
     prompt.text =
         s.selection.empty() ||
                 s.text(s.selection.first(), s.selection.last()).find('\n') != std::string::npos
@@ -185,6 +188,60 @@ public:
     return true;
   }
 
+  // While the pattern is being typed, the matches of what there is of it.
+  bool findAgain(Session &s, bool backward) override {
+    if (s.prompt) {
+      if (s.prompt->label != kFind || s.prompt->text.empty()) {
+        return false;
+      }
+      last_pattern_ = s.prompt->text;
+    }
+    finish(s);
+    if (last_pattern_.empty()) {
+      return find(s);
+    }
+    auto typed = pattern(last_pattern_);
+    s.highlight = typed;
+    auto found = s.find(typed, backward ? s.selection.first() : s.selection.last(), backward);
+    if (!found) {
+      s.say("Not found: " + last_pattern_);
+      return true;
+    }
+    s.select(found->first, found->last);
+    return true;
+  }
+
+  // What to replace, then what with, then every match in the document.
+  bool replace(Session &s) override {
+    if (!s.editable()) {
+      return false;
+    }
+    finish(s);
+    Prompt prompt;
+    prompt.label = "Replace: ";
+    prompt.text = last_pattern_;
+    prompt.history = &history_;
+    prompt.entered = [this](Session &session, std::string sought) {
+      if (sought.empty()) {
+        return;
+      }
+      last_pattern_ = sought;
+      Prompt with;
+      with.label = "Replace " + sought + " with: ";
+      with.text = replacement_;
+      with.entered = [this, sought](Session &inner, std::string replacement) {
+        replacement_ = replacement;
+        auto count = inner.substitute(pattern(sought), replacement, 0, inner.lines() - 1, true);
+        inner.say(count ? "Replaced " + std::to_string(count) +
+                              (count == 1 ? " occurrence" : " occurrences")
+                        : "Not found: " + sought);
+      };
+      session.ask(std::move(with));
+    };
+    s.ask(std::move(prompt));
+    return true;
+  }
+
   std::string mode(const Session &s) const override { return s.overwrite ? "OVERWRITE" : ""; }
   Shape shape(const Session &s) const override {
     return s.overwrite ? Shape::Underline : Shape::Bar;
@@ -194,6 +251,8 @@ public:
 
 private:
   enum class Last { None, Typing, Deleting };
+  // The prompt that finds as its pattern is typed.
+  static constexpr const char *kFind = "Find: ";
 
   // Ends a run of typing or deleting, so the next is its own undo step.
   void finish(Session &s) {
@@ -226,9 +285,8 @@ private:
       finish(s);
       return s.redo();
     }
-    if (press.letter('h')) {
-      finish(s);
-      return replace(s);
+    if (press.deletesLine()) {
+      return deleteRest(s);
     }
     if (press.letter('g')) {
       finish(s);
@@ -301,6 +359,30 @@ private:
     if (!grouped) {
       s.close();
     }
+    return true;
+  }
+
+  // Deletes from the caret to the end of its line, or at the end the line break, or what is
+  // selected.
+  bool deleteRest(Session &s) {
+    if (!s.editable()) {
+      return false;
+    }
+    auto first = s.selection.first(), last = s.selection.last();
+    if (first == last) {
+      last = s.lineEnd(s.lineOf(first));
+      if (first == last && last < s.size()) {
+        ++last;
+      }
+    }
+    if (first == last) {
+      return false;
+    }
+    finish(s);
+    s.close();
+    s.replace(first, last, {});
+    s.moveTo(first);
+    s.close();
     return true;
   }
 
@@ -448,52 +530,6 @@ private:
     made.ignoreCase = !hasCapital(text);
     made.text = std::move(text);
     return made;
-  }
-
-  bool findNext(Session &s, bool backward) {
-    finish(s);
-    if (last_pattern_.empty()) {
-      return find(s);
-    }
-    auto typed = pattern(last_pattern_);
-    s.highlight = typed;
-    auto found = s.find(typed, backward ? s.selection.first() : s.selection.last(), backward);
-    if (!found) {
-      s.say("Not found: " + last_pattern_);
-      return true;
-    }
-    s.select(found->first, found->last);
-    return true;
-  }
-
-  // Control+H: what to replace, then what with, then every match in the document.
-  bool replace(Session &s) {
-    if (!s.editable()) {
-      return false;
-    }
-    Prompt prompt;
-    prompt.label = "Replace: ";
-    prompt.text = last_pattern_;
-    prompt.history = &history_;
-    prompt.entered = [this](Session &session, std::string sought) {
-      if (sought.empty()) {
-        return;
-      }
-      last_pattern_ = sought;
-      Prompt with;
-      with.label = "Replace " + sought + " with: ";
-      with.text = replacement_;
-      with.entered = [this, sought](Session &inner, std::string replacement) {
-        replacement_ = replacement;
-        auto count = inner.substitute(pattern(sought), replacement, 0, inner.lines() - 1, true);
-        inner.say(count ? "Replaced " + std::to_string(count) +
-                              (count == 1 ? " occurrence" : " occurrences")
-                        : "Not found: " + sought);
-      };
-      session.ask(std::move(with));
-    };
-    s.ask(std::move(prompt));
-    return true;
   }
 
   // Control+G: a line, or line:column.

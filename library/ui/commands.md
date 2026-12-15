@@ -62,10 +62,10 @@ declaring one chord keeps it.
 A window host offers each key to its controls first, and a key none of them took to its commands
 ([`Input::unclaimed`](../../user-include/ui/input.h)): a key press or repeat for which the tree
 reported no change, or a key pressed with Super, which the compositor sends as a standard request
-for Super+C, X, V, A, comma and O and as a `chord` for any other it has no use for
+for Super+C, X, V, A, comma and Super+Shift+O and as a `chord` for any other it has no use for
 ([services/windows.md](../../services/windows.md#input)), where the focused control had no use for
 it. So a text field keeps Control+Z and Super+Z, and Super+C while it has a selection, the editor
-keeps every key its keymap uses and Super+F, and Control+S that nothing in the window uses runs
+keeps every key its keymap uses and Super+F, and Super+S that nothing in the window uses runs
 Save. A control that has no use for
 a key must leave everything as it was for the key to reach the commands, which is why the editor
 clears its status line only for keys its keymap takes. A chord that is a command's is taken whether
@@ -79,7 +79,9 @@ such as the [Viewer](../../apps/viewer/README.md#commands), can run commands fro
 `,` and `.`, which a text field with the focus types instead.
 
 Super+, is the request for the application's settings, so an application's Settings command
-declares it. The menu's own request, Super+M, and the compositor's
+declares it. Super+W is for closing a tab or document, or the window where an application has
+neither: a window host closes the window on it when no command has it
+([window host](README.md#window-host)), so a Close command declares it to be listed with its keys. The menu's own request, Super+M, and the compositor's
 [other keys](../../services/windows.md#layout-and-decorations) never reach a window's commands.
 
 A program that draws itself, as the [Terminal](../../services/terminal.md#menu) does, has no tree
@@ -96,8 +98,8 @@ enabled command with that id ([`Input::unclaimedCommand`](../../user-include/ui/
 
 | Id | Asked for by |
 |---|---|
-| `back` | The pointer's back button, a mouse's rear side button, as it comes up; a touchpad's fingers lifting from a swipe toward what is on the left |
-| `forward` | The forward button as it comes up; a swipe the other way |
+| `back` | The pointer's back button, a mouse's rear side button, as it comes up; a touchpad's fingers lifting from a swipe toward what is on the left; Alt+Left, where no control takes it and it is no command's |
+| `forward` | The forward button as it comes up; a swipe the other way; Alt+Right, likewise |
 
 A swipe is a two-finger scroll, from its `began` to its `ended`
 ([services/windows.md](../../services/windows.md#scrolling)), that went at least three detents
@@ -124,7 +126,7 @@ and `Shift` in that order, then the key, joined by `+`: `Ctrl+Shift+S`, `Alt+Lef
 
 - no key, or two, and a modifier named twice or after the key;
 - Shift with a character other than a letter;
-- Super with a named key, with `Ctrl` or `Alt`, or with a character the compositor keeps: Q, W, M,
+- Super with a named key, with `Ctrl` or `Alt`, or with a character the compositor keeps: Q, M,
   J, L, `.`, 1 to 9 and what those digits type with Shift, and `Super+Shift+V`.
 
 A chord runs one command at most. When two commands declare the same chord, the first declared

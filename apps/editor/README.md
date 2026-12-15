@@ -41,13 +41,13 @@ this order:
 | Command | Id | Keys | |
 |---|---|---|---|
 | New | `new` | Super+N | Start an empty document |
-| Open… | `open` | Control+O | Open another file in this window |
+| Open… | `open` | Super+O | Open another file in this window |
 | Open Recent › 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
 | Open Recent › Clear Recent Documents | `clear-recent` | | |
-| Save | `save` | Control+S | |
-| Save As… | `save-as` | Control+Shift+S | |
+| Save | `save` | Super+S | |
+| Save As… | `save-as` | Super+Shift+S | |
 | Revert | `revert` | | Read the file again; disabled for a document never saved |
-| Close | `close` | Control+W | |
+| Close | `close` | Super+W | |
 | Wrap Long Lines | `wrap` | | Checked while on |
 | Line Numbers | `numbers` | | Checked while on |
 | Keys › Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use chosen |
@@ -55,9 +55,8 @@ this order:
 
 Open Recent is there only while there are recent documents.
 
-The keys of the file commands are the standard keys': with vi or Emacs keys they have none, since
-those keys have their own ways to save and open (`:w`, `C-x C-s`), which reach the same requests
-([editor.md](../../library/ui/editor.md#requests)).
+The commands have these keys whichever keys edit the text. vi's and Emacs's own ways to save and open
+(`:w`, `C-x C-s`) reach the same requests ([editor.md](../../library/ui/editor.md#requests)).
 
 ## Recent documents
 

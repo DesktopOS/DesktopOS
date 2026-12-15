@@ -99,7 +99,9 @@ char requestKey(window::Input kind) {
 // request or, for another key that types, as that key. None for any other event.
 std::optional<ChordPress> superChord(const window::Event &event) {
   if (auto letter = requestKey(event.kind)) {
-    return ChordPress{Chord::request(letter)};
+    auto chord = Chord::request(letter);
+    chord.shift = event.kind == window::Input::kPlumb;
+    return ChordPress{std::move(chord)};
   }
   if (event.kind != window::Input::kChord || event.text.empty() ||
       keyOf(static_cast<::Key>(event.key))) {
@@ -343,8 +345,8 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     unclaimed_ = superChord(event);
     return false;
   }
-  // Super+Z, Super+Shift+Z and Super+F are the focused control's where it has a use for them, and
-  // the window's commands' where not, as every other key with Super is.
+  // Super+Z, F and G, and the same with Shift, are the focused control's where it has a use for
+  // them, and the window's commands' where not, as every other key with Super is.
   if (event.kind == window::Input::kChord) {
     clicks_ = 0;
     auto pressed = superChord(event);
@@ -352,8 +354,14 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       return false;
     }
     const auto &chord = pressed->chord;
-    if ((chord.character == "z" && tree.undo(chord.shift)) ||
-        (chord.character == "f" && !chord.shift && !pressed->repeat && tree.search())) {
+    using Search = Tree::Search;
+    auto taken = chord.character == "z" ? tree.undo(chord.shift)
+                 : chord.character == "g"
+                     ? tree.search(chord.shift ? Search::Previous : Search::Next)
+                 : chord.character == "f" && !pressed->repeat
+                     ? tree.search(chord.shift ? Search::Replace : Search::Find)
+                     : false;
+    if (taken) {
       return true;
     }
     unclaimed_ = std::move(pressed);
@@ -473,6 +481,11 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       return true;
     }
     unclaimed_ = ChordPress{Chord::of(chord), repeat};
+    if (chord.alt && !chord.control && !chord.shift) {
+      unclaimedCommand_ = *named == Key::Left    ? "back"
+                          : *named == Key::Right ? "forward"
+                                                 : std::string_view();
+    }
     return false;
   }
   // What the key types, from the compositor's keymap (window::Event::text): typed text without

@@ -69,13 +69,13 @@ it runs any program, and ends when the editor does. Only the first file of the i
 The file is in the Terminal's view, as an opened program's given files are; the editor sees it
 under Full access, but under a profile whose view leaves it out it does not.
 
-Super+O sends the selection to the Open service to be [plumbed](open.md#plumbing), so a path a
+Super+Shift+O sends the selection to the Open service to be [plumbed](open.md#plumbing), so a path a
 compiler printed, `src/main.cpp:42`, opens in whatever opens C++ source, at that line where the
 application can start at one. A relative path is taken from the program's working directory, which
 the program names with OSC 7 (`ESC ] 7 ; file://host/path ST`, the path with `%XX` for any byte),
 as the system's zsh startup file does before each prompt; nothing else tells the Terminal one. The
 Terminal names its program as whose files the text names, so a file is opened if the program sees
-it, whether or not the Terminal does. With nothing selected, Super+O does nothing.
+it, whether or not the Terminal does. With nothing selected, Super+Shift+O does nothing.
 
 ## Menu
 
@@ -86,13 +86,14 @@ keys the Terminal takes before the program it runs sees them:
 | Command | Id | Keys |
 |---|---|---|
 | Copy, Paste | `copy`, `paste` | Super+C, Super+V; see [Copy and paste](#copy-and-paste) |
-| Find | `find` | Super+F; see [Finding text](#finding-text) |
+| Find, Find Older, Find Newer | `find`, `find-older`, `find-newer` | Super+F, Super+G, Super+Shift+G; see [Finding text](#finding-text) |
 | Previous Prompt, Next Prompt | `previous-prompt`, `next-prompt` | Control+Shift+Up, Control+Shift+Down |
 | Select Output | `select-output` | Control+Shift+O |
 | New Terminal Here | `new-terminal` | Control+Shift+N |
 | Settings | `settings` | Super+, |
+| Close | `close` | Super+W; ends the program too, as closing the window any other way does |
 
-The middle four are [shell integration's](#shell-integration). Copy and Paste run from their keys
+Those from Previous Prompt to New Terminal Here are [shell integration's](#shell-integration). Copy and Paste run from their keys
 are carried out in order with the keys typed around them, and Super+X copies as Super+C does; while
 the find bar has focus, Super+C, X, V, A and Z edit its text instead. Choices made in the menu are kept in
 `/User/State/Terminal/Menu.json`. The menu's requests and the commands' keys reach the Terminal's
@@ -144,7 +145,7 @@ URI ends it, as does the next prompt a shell [marks](#shell-integration). The pa
 underlined, faintly until the pointer is over it, when its URI is shown over the bottom left
 of the text. A link leaving the top of the screen keeps its URI in scrollback.
 
-Control+click [plumbs](open.md#plumbing) a link, as does Super+O with the selection all within one
+Control+click [plumbs](open.md#plumbing) a link, as does Super+Shift+O with the selection all within one
 link, or with nothing selected and the pointer over one: a `file://` URL naming this machine is
 sent as its path, decoded, and any other URI as it is. So a link goes through the same rules as a
 selected path or URL, and opens in what the person chose for it. A URI longer than plumbing takes is
@@ -163,7 +164,8 @@ Escape, or its close button, ends the search. A press in the text gives the keyb
 program with the bar left open; Super+F, or a press in the field, moves it back.
 
 Enter or **Older** moves to the next match toward older output, and Shift+Enter or **Newer** to the
-next toward newer, wrapping at either end. The count, such as `3 of 12`, runs from the newest. The
+next toward newer, wrapping at either end. Super+G and Super+Shift+G (**Find Older** and **Find
+Newer** in the menu) do the same wherever the keyboard is, and open the bar when it is closed. The count, such as `3 of 12`, runs from the newest. The
 match moved to is [selected](#copy-and-paste), so Super+C copies it and it stays selected when the
 search ends; the view scrolls it clear of the bar. Every other match in view is tinted
 the appearance's `selectionRow` color. Output keeps being searched, and the count kept current, while the bar is open.

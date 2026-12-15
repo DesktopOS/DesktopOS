@@ -1484,7 +1484,7 @@ private:
                         .run = [this] { showSettings(); }});
     commands.push_back({.id = "close",
                         .title = "Close",
-                        .chord = ui::Chord::parse("Ctrl+W").value_or(ui::Chord()),
+                        .chord = ui::Chord::parse("Super+W").value_or(ui::Chord()),
                         .run = [this] { stop(); }});
     return commands;
   }

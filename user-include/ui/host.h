@@ -87,9 +87,9 @@ public:
     // give: the review and key sheets and the file dialogs the Open service draws for programs.
     bool automation = true;
 
-    // The folder a relative path sent from this window's text fields with Super+O is taken from,
-    // Open.plumb's `folder`, or empty for none; and hears how the Open service answered, for the
-    // owner to say what happened. See services/open.md#plumbing.
+    // The folder a relative path sent from this window's text fields with Super+Shift+O is taken
+    // from, Open.plumb's `folder`, or empty for none; and hears how the Open service answered, for
+    // the owner to say what happened. See services/open.md#plumbing.
     std::function<std::string()> plumbFolder;
     std::function<void(SystemCallError)> plumbed;
   };

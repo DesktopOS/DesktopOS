@@ -129,8 +129,8 @@ public:
   // The URI of the link under a pointer position in logical units, or empty.
   std::string linkAt(float x, float y) const;
 
-  // What Super+O opens instead of the selected text: the link when the selection is all one link,
-  // and with nothing selected the link under the pointer, or empty. See
+  // What Super+Shift+O opens instead of the selected text: the link when the selection is all one
+  // link, and with nothing selected the link under the pointer, or empty. See
   // services/terminal.md#links.
   std::string linkToOpen();
 

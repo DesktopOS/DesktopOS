@@ -2002,6 +2002,20 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     (void)co_await asked(button(::Button::FORWARD, ::ButtonAction::PRESS));
     test.check(co_await asked(button(::Button::FORWARD, ::ButtonAction::RELEASE)) == "forward",
                "the forward button goes forward");
+    auto arrow = [&](::Key which, ::KeyAction action) {
+      compositor::Event event;
+      event.kind = compositor::Input::kKey;
+      event.code = static_cast<uint16_t>(which);
+      event.action = static_cast<uint8_t>(action);
+      return event;
+    };
+    (void)co_await asked(arrow(::Key::LEFT_ALT, ::KeyAction::PRESS));
+    test.check(co_await asked(arrow(::Key::LEFT, ::KeyAction::PRESS)) == "back" &&
+                   co_await asked(arrow(::Key::RIGHT, ::KeyAction::PRESS)) == "forward",
+               "Alt with an arrow no control takes goes back and forward");
+    (void)co_await asked(arrow(::Key::LEFT_ALT, ::KeyAction::RELEASE));
+    test.check((co_await asked(arrow(::Key::LEFT, ::KeyAction::PRESS))).empty(),
+               "and the arrow alone asks for nothing");
 
     auto swipe = [&](int32_t across, int32_t down) -> base::Async<std::string> {
       using compositor::ScrollPhase;
@@ -2721,8 +2735,8 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(!screen.selectOutput() && !screen.jumpPrompt(true),
              "erasing the screen forgets the commands on it");
 
-  // OSC 8 makes text a link: it is underlined, names its URI to the pointer, and Super+O takes
-  // the URI rather than the text.
+  // OSC 8 makes text a link: it is underlined, names its URI to the pointer, and Super+Shift+O
+  // takes the URI rather than the text.
   write("\33[H\33[2J");
   write("plain");
   test.check(co_await screen.show(false), "present plain text");

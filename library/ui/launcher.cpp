@@ -299,7 +299,8 @@ bool Panel::accept(const window::Event &event) {
     return false;
   }
   Key key;
-  // The motions Control makes with a letter are the arrow keys', and so the list's where those are.
+  // The motions Control makes with a letter are the arrow keys', and so the list's where those are,
+  // and Control+H is Backspace.
   auto physical = static_cast<::Key>(event.key);
   if (chord && chord->chord.control && !chord->chord.alt && !chord->chord.shift &&
       chord->chord.character.size() == 1) {
@@ -317,6 +318,9 @@ bool Panel::accept(const window::Event &event) {
       physical = ::Key::RIGHT;
       break;
     default:
+      if (chord->chord.character == "h") {
+        physical = ::Key::BACKSPACE;
+      }
       break;
     }
   }

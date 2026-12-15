@@ -225,16 +225,39 @@ public:
     if (query_) {
       return false;
     }
+    begin(s);
+    startSearch(s, true, false);
+    return true;
+  }
+  // As C-s and C-r do in a search, which it starts with what was last searched for, except that
+  // turning around leaves the match it is at rather than going to its other end.
+  bool findAgain(Session &s, bool backward) override {
+    if (!isearch_ && (s.prompt || !find(s))) {
+      return false;
+    }
+    isearch_->forward = !backward;
+    return searchKey(s, {}, backward ? "C-r" : "C-s");
+  }
+  // As M-% does, with no prefix or argument.
+  bool replace(Session &s) override {
+    if (query_) {
+      return false;
+    }
+    begin(s);
+    askReplace(s, false, true);
+    return true;
+  }
+
+private:
+  // Ends what the keys had under way, for a command to start.
+  void begin(Session &s) {
     end(s);
     quoting_ = zapping_ = false;
     prefix_.clear();
     clearArgument();
     killed_ = lastWasYank_ = false;
-    startSearch(s, true, false);
-    return true;
   }
 
-private:
   // ---- Arguments, prefixes and the mark ----
 
   // The numeric argument: C-u alone is 4 and each C-u more multiplies it by 4; digits after it, or
@@ -690,7 +713,7 @@ private:
       deactivate(s);
       return true;
     }
-    if (name == "M-d" || name == "C-<delete>") {
+    if (name == "M-d" || name == "C-<delete>" || name == "M-<delete>") {
       if (!s.editable()) {
         return true;
       }

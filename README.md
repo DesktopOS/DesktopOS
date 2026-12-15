@@ -261,6 +261,7 @@ a tab in the focused stack. An application's windows go back where its last ones
 | Ctrl+Left, Ctrl+Right | Show the workspace before or after |
 | Super+1 to Super+9 | Show that workspace |
 | Super+X, C, V, A, Z or F | Cut, copy, paste, select all, undo or find |
+| Super+W | Close the focused window's tab or document, or the window when it has neither |
 | Super+Q | Close the focused window |
 
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try

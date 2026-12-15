@@ -112,7 +112,7 @@ does nothing while the status line's prompt is open.
 
 The editor gives the window's clipboard its selection as its [text target](README.md#text-editing):
 Super+C copies it, Super+X cuts it, and Super+V pastes over it, with line endings made newlines.
-Super+O [plumbs](../../services/open.md#plumbing) the selection, or with none the run of characters
+Super+Shift+O [plumbs](../../services/open.md#plumbing) the selection, or with none the run of characters
 around the caret that are not white space, as a path and a line a compiler printed are.
 
 vi's unnamed register and Emacs's kill ring follow the clipboard: what they take is copied to it
@@ -140,17 +140,24 @@ to close once saved, as `:wq`.
 The editor claims every key but Control+Tab, which moves focus out of it, so Tab, Enter and Escape
 are its own (see [interaction](README.md#interaction)).
 
-Whichever the keys, Super+Z undoes, Super+Shift+Z redoes and Super+F finds, as the keys' own search
-does: the standard keys' Find, `/` in vi, from any mode, and Emacs's `C-s`. They do nothing while a
-prompt is open.
+Whichever the keys, Super+Z undoes, Super+Shift+Z redoes, and these find and replace as the keys' own
+commands do, from any mode of vi's:
+
+| Keys | Effect | Standard keys | vi | Emacs |
+|---|---|---|---|---|
+| Super+F | Ask what to find | | `/` | `C-s` |
+| Super+G, Super+Shift+G | Go to the next or previous match, or ask when nothing was searched for yet | F3, Shift+F3 | `n`, `N` | `C-s`, `C-r` in a search, starting it with the last one |
+| Super+Shift+F | Ask what to replace | | `:%s/`, or `:'<,'>s/` in visual mode | `M-%` |
+
+They do nothing while a prompt is open, except that Super+G goes on through the matches of a search
+still being typed, with the standard keys and Emacs's.
 
 ### Standard keys
 
 The system's keys, as a [field](README.md#text-editing)'s extended to many lines. Clipboard
 commands are Super+C, X and V, as everywhere. Saving, opening and the like are the window's
 [commands](commands.md), not the editor's keys: the [Editor](../../apps/editor/README.md#commands)
-gives them Control+S and the rest, which the editor leaves to it, as it does any chord its keys have
-no use for.
+gives them Super+S and the rest. A chord the editor's keys have no use for is left to the window.
 
 | Keys | Effect |
 |---|---|
@@ -158,7 +165,9 @@ no use for.
 | Alt+Left, Right | Go to the start of the word before, or the end of the word after, across lines; with Shift, or Control+Shift, select |
 | Control+Home, End | Go to the start or end of the text |
 | Control+Up, Down | Scroll a row without moving the caret |
-| Backspace, Delete; with Control | Delete a character or a word; in an indentation of spaces, Backspace goes back a whole indent |
+| Backspace, Delete; Control+H, D | Delete a character; in an indentation of spaces, Backspace goes back a whole indent |
+| Alt or Control with Backspace, Delete | Delete to the start of the word before, or the end of the word after, within the line |
+| Control+K | Delete to the end of the line, or at its end the line break; with a selection, delete that |
 | Enter | Start a line indented as this one is |
 | Tab, Shift+Tab | Type a tab, or spaces to the next stop when tabs are expanded; with lines selected, indent or outdent them |
 | Control+], Control+[ | Indent or outdent the selection's lines |
@@ -169,8 +178,8 @@ no use for.
 | Control+B, F, P, N | As Left, Right, Up and Down |
 | Super+A | Select everything |
 | Super+Z or Control+Z; Super+Shift+Z, Control+Shift+Z or Control+Y | Undo; redo |
-| Super+F, F3, Shift+F3 | Find, as the text is typed, then the next or previous match; a pattern without capitals ignores case |
-| Control+H | Replace every match, as one undo step |
+| Super+F; Super+G or F3; Super+Shift+G or Shift+F3 | Find, as the text is typed; the next match; the one before. A pattern without capitals ignores case |
+| Super+Shift+F | Replace every match, as one undo step |
 | Control+G | Go to a line, or line:column |
 | Insert | Overwrite characters as typed |
 | Escape | Clear the search's tint, then the selection |
@@ -186,7 +195,8 @@ of a command still being typed, and `recording @a` while a macro is recorded.
   character (`v`), line (`V`) and block (`<C-v>`), with `gv` to select again and `o` to swap ends.
   `<Esc>`, `<C-[>` and `<C-c>` leave a mode; Alt with a key leaves insert mode and gives the key to
   normal mode, as a terminal's vi sees it, except that Alt+Left and Alt+Right are `<S-Left>` and
-  `<S-Right>` in every mode.
+  `<S-Right>` in every mode, and in insert mode Alt+Backspace is `<C-w>` and Alt+Delete deletes to
+  the end of the word after.
 - **Counts and registers** before any command: `3dw`, `2d3w`, `"ayy`, `"Ap` appending to `a`, `"_`
   discarding. `"0` holds the last yank, `"1` to `"9` the deletions of lines and `"-` small ones, `"/`,
   `":` and `".` the last search, command and insertion, and `"+` and `"*` the clipboard, as the
@@ -237,7 +247,7 @@ Emacs's keys, with Alt as Meta. The status line shows a prefix or argument still
 | `C-u`, `C-u` digits, `M-`digit, `M--` | An argument: four for each `C-u`, or the number typed |
 | `C-SPC`, `C-x C-x`, `C-x h`, `C-u C-SPC`, `C-g` | Set the mark, swap it with point, mark everything, go back to the mark, quit |
 | Shift with a motion | Select, as `shift-select-mode` does |
-| `C-k`, `M-d`, `M-DEL`, `C-w`, `M-w` | Kill the line (through its newline when only white space is left), a word, a word back, the region; copy the region. Kills in a row join into one |
+| `C-k`, `M-d` or `M-<delete>`, `M-DEL`, `C-w`, `M-w` | Kill the line (through its newline when only white space is left), a word, a word back, the region; copy the region. Kills in a row join into one |
 | `C-y`, `M-y` | Yank, and replace the yank with the kill before it |
 | `C-d`, `DEL`, `M-\`, `M-SPC`, `M-^`, `C-x C-o`, `M-z` | Delete a character; delete white space around point, or leave one space; join to the line before; delete blank lines; kill through a character |
 | `RET`, `C-j`, `C-o`, `TAB`, `C-x TAB`, `C-q` | New line with indentation, open a line, insert a tab or indent the region, insert the next key itself |

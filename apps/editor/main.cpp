@@ -367,7 +367,7 @@ private:
       stop();
     };
     options.idle = [this] { stopIfIdle(); };
-    // A relative path sent with Super+O is in the file's folder.
+    // A relative path sent with Super+Shift+O is in the file's folder.
     options.plumbFolder = [this] { return folder(); };
     options.presented = [this] {
       if (smoke_) {
@@ -403,22 +403,18 @@ private:
     return root;
   }
 
-  // The window's commands: the file commands, which have keys with the standard keys, whose own
-  // keys vi and Emacs have instead, with the recent documents in a submenu; how the text is shown,
-  // and the keys in a submenu; and the settings. See apps/editor/README.md#commands.
+  // The window's commands: the file commands, with the recent documents in a submenu; how the text
+  // is shown, and the keys in a submenu; and the settings. See apps/editor/README.md#commands.
   std::vector<ui::Command> commands() {
     using Kind = ui::editor::Request::Kind;
-    bool standard = options_.keys == ui::editor::Keys::Standard;
-    auto chord = [standard](std::string_view text) {
-      return standard ? ui::Chord::parse(text).value_or(ui::Chord()) : ui::Chord();
-    };
+    auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     std::vector<ui::Command> commands;
     auto request = [this](Kind kind) { return [this, kind] { requested({kind}); }; };
     commands.push_back(
         {.id = "new", .title = "New", .chord = chord("Super+N"), .run = request(Kind::New)});
     commands.push_back({.id = "open",
                         .title = "Open\u2026",
-                        .chord = chord("Ctrl+O"),
+                        .chord = chord("Super+O"),
                         .run = request(Kind::Open)});
     // The recent documents, numbered as a File menu lists them, which the Open service gives this
     // program as it lists them. See apps/editor/README.md#recent-documents.
@@ -439,10 +435,10 @@ private:
                           .run = [this] { clearRecent(); }});
     }
     commands.push_back(
-        {.id = "save", .title = "Save", .chord = chord("Ctrl+S"), .run = request(Kind::Save)});
+        {.id = "save", .title = "Save", .chord = chord("Super+S"), .run = request(Kind::Save)});
     commands.push_back({.id = "save-as",
                         .title = "Save As\u2026",
-                        .chord = chord("Ctrl+Shift+S"),
+                        .chord = chord("Super+Shift+S"),
                         .run = request(Kind::SaveAs)});
     commands.push_back({.id = "revert",
                         .title = "Revert",
@@ -450,7 +446,7 @@ private:
                         .enabled = !path_.empty(),
                         .run = request(Kind::Revert)});
     commands.push_back(
-        {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = request(Kind::Close)});
+        {.id = "close", .title = "Close", .chord = chord("Super+W"), .run = request(Kind::Close)});
     commands.push_back({.id = "wrap",
                         .title = "Wrap Long Lines",
                         .separated = true,

@@ -103,7 +103,7 @@ this order:
 | Update Speed › Every Half Second … Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use chosen |
 | Meters on the Bar… | `meters` | | Opens Settings at `settings:system.meters`, which chooses the [meters on the bar](../../services/meters.md) |
 | Settings | `settings` | Super+, | |
-| Close | `close` | Control+W | |
+| Close | `close` | Super+W | |
 
 ## Settings
 

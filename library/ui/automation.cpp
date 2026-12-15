@@ -337,7 +337,7 @@ base::Task WindowHost::offerAutomation() {
 }
 
 // What a program's call did to the tree is carried out as input's is: an edit it asked for, an
-// overlay it opened or closed, text sent with Super+O, and the declaration rebuilt.
+// overlay it opened or closed, text sent with Super+Shift+O, and the declaration rebuilt.
 void WindowHost::automated() {
   if (!running_) {
     return;

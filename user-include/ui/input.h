@@ -42,8 +42,9 @@ public:
 
   // The id of the standard command the event accept last took asks for, for the window's commands
   // to run if it has one (library/ui/commands.md#standard-ids): "back" or "forward" when the
-  // pointer's side button of that name came up, or when a touchpad's fingers lifted from a swipe
-  // across, which nothing in the tree scrolls. Empty for any other event.
+  // pointer's side button of that name came up, when a touchpad's fingers lifted from a swipe
+  // across, which nothing in the tree scrolls, or for Alt+Left or Alt+Right, if no control took it
+  // and it is no command's own (unclaimed). Empty for any other event.
   std::string_view unclaimedCommand() const { return unclaimedCommand_; }
   // The owning input coroutine services clipboard work after each event. The answer reports
   // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
@@ -55,8 +56,9 @@ public:
   // the clipboard's history as `keep` says.
   void copy(std::string text, window::ClipboardKeep keep = window::ClipboardKeep::kHistory);
 
-  // What Super+O asked to be opened: the focused text field's selection, or all of it when nothing
-  // is selected, which the owner sends to Open.plumb. Taken once. See services/open.md#plumbing.
+  // What Super+Shift+O asked to be opened: the focused text field's selection, or all of it when
+  // nothing is selected, which the owner sends to Open.plumb. Taken once. See
+  // services/open.md#plumbing.
   bool plumbPending() const { return plumb_.has_value(); }
   std::string takePlumb() { return std::exchange(plumb_, std::nullopt).value_or(std::string()); }
 

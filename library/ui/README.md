@@ -356,7 +356,7 @@ the rest, and those the focused control has no use for, to the window's
 [commands](commands.md#keys).
 A control can claim a key (`Control::claims`), which then reaches it before Tab moves focus or Enter
 presses the default button, and not its containers: an [editor](editor.md) claims Tab, Enter and
-Escape, and a text field Alt+Left and Alt+Right. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
+Escape, and a text field Alt with Left, Right, Backspace and Delete. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
 
 Enter, on the key press, activates `Tree::entered`: the focused push button, icon or table, or a
 focused text field with an action, as an address bar has, or otherwise the window's default
@@ -774,20 +774,24 @@ Left/Right collapse a selection toward that edge, or move one character. A chara
 here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
 an accent and its letter, a flag or a family of joined emoji moves, deletes and masks as
 one. Home/End go to the ends. Alt+Left goes to the start of the word before and Alt+Right to the end
-of the word after, and Ctrl+Backspace/Delete delete by word, by Unicode's word boundaries (UAX #29),
-in which each punctuation mark is a unit of its own and white space between words is skipped.
-Shift extends from the selection anchor. Ctrl+Left/Right move by word too where they reach a window,
-which without Shift they do only while it has [captured](../../services/windows.md#workspaces) the
-pointer or keyboard.
+of the word after, and Alt+Backspace and Alt+Delete delete to there, by Unicode's word boundaries
+(UAX #29), in which each punctuation mark is a unit of its own and white space between words is
+skipped. Shift extends from the selection anchor. Ctrl does the same as Alt with these four keys
+(`KeyPress::byWord`), though Ctrl+Left/Right without Shift reach a window only while it has
+[captured](../../services/windows.md#workspaces) the pointer or keyboard.
 
-Control with a letter moves as it does on macOS and in Emacs, wherever text is edited
-(`motionOf`, [keys.h](../../user-include/ui/keys.h)):
+Control with a letter moves and deletes as it does on macOS and in Emacs, wherever text is edited
+([keys.h](../../user-include/ui/keys.h)):
 
 | Keys | The same as |
 |---|---|
 | Ctrl+A, Ctrl+E | Home, End: the start or end of the line |
 | Ctrl+B, Ctrl+F | Left, Right: a character back or forward |
 | Ctrl+P, Ctrl+N | Up, Down: a line up or down, or in a spin box a step |
+| Ctrl+H, Ctrl+D | Backspace, Delete: the character before or after |
+
+Ctrl+K deletes from the caret to the end of the line, or the selection when there is one. What it
+deletes does not go to the clipboard.
 
 A double click selects the word, run of white space or mark under the pointer. Super+A selects the whole value.
 Super+Z or Ctrl+Z undoes, and Super+Shift+Z, Ctrl+Shift+Z or Ctrl+Y redoes. Adjacent typing and repeated ordinary
@@ -832,10 +836,11 @@ selection, and are discarded after input reset or window focus loss. Cut and pas
 undo steps.
 Super+A selects everything in the focused control (`Tree::selectAll`): a field's text, or every
 row of a table that selects more than one. Super+Z and Super+Shift+Z undo and redo in it
-(`Tree::undo`), and Super+F asks what to find in it (`Tree::search`), which only an
+(`Tree::undo`). Super+F asks what to find in it, Super+G and Super+Shift+G go to the next and
+previous match, and Super+Shift+F asks what to replace (`Tree::search`), which only an
 [editor](editor.md#keys) answers. None is a clipboard edit, so `Input::accept` carries them out at
 once.
-Super+O asks for what the focused control's target names to be
+Super+Shift+O asks for what the focused control's target names to be
 [plumbed](../../services/open.md#plumbing): a field's selection, or all of its text when nothing is
 selected. `Input` keeps it until `takePlumb`, and a secret field gives nothing.
 
@@ -894,10 +899,14 @@ whatever role it needs, such as a tiled window, the desktop panel, or another wi
 popup or dialog, then calls `start`, which builds the first declaration so the owner can move
 focus into it.
 
+Closing the window, as its close button and Super+Q ask, ends the host as `Closed` unless
+`Options::intercept` takes the event. Super+W that neither a control nor a command took asks for the
+same.
+
 The host reads the window's input into the tree through an `Input`, first passing each event to
 a `TooltipPopup` when `Options::tooltips` is set, and shows the tree's overlay and declared
 popups in [popups](#popups) of its own. After an event that changed the tree, it calls the view function again and updates the tree. It
-services clipboard requests, sends what Super+O asked for to `Open.plumb` with
+services clipboard requests, sends what Super+Shift+O asked for to `Open.plumb` with
 `Options::plumbFolder` and tells `Options::plumbed` the answer, sets the cursor the tree asks for, after input and after each frame a rebuild without input presents, and repeats a held scroll arrow
 or channel on the scroll bar's schedule. It starts the drags controls ask for and answers drags over
 the window ([drag and drop](#drag-and-drop)), drawing a drag's icon in the window the compositor

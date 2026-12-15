@@ -157,14 +157,14 @@ std::vector<Command> commands(Browser &browser) {
   commands.push_back({.id = "back",
                       .title = "Back",
                       .keywords = {"previous", "history"},
-                      .chord = chord("Alt+Left"),
+                      .chord = chord("Super+["),
                       .enabled = browser.canBack(),
                       .repeats = true,
                       .run = [&browser] { browser.back(); }});
   commands.push_back({.id = "forward",
                       .title = "Forward",
                       .keywords = {"next", "history"},
-                      .chord = chord("Alt+Right"),
+                      .chord = chord("Super+]"),
                       .enabled = browser.canForward(),
                       .repeats = true,
                       .run = [&browser] { browser.forward(); }});

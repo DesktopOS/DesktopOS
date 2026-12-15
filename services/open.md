@@ -71,7 +71,7 @@ installs it as bundles with launch entries and with `opens`, to check what opene
 intents, files' types and the applications chosen for them, single instances, plumbing, URLs opened
 by their scheme, widening a running program's view, recent documents, chosen folders, and the
 refusals, the powerbox's and the sniffer's included.
-Choosing a file and pressing Super+O need a person, so the dialogs and the key are checked by
+Choosing a file and pressing Super+Shift+O need a person, so the dialogs and the key are checked by
 hand.
 
 ## Single instances
@@ -326,7 +326,7 @@ request, so what a file does to it reaches no other file.
 
 ## Plumbing
 
-Plumbing routes text the way handlers route files. Super+O sends what is selected in the focused
+Plumbing routes text the way handlers route files. Super+Shift+O sends what is selected in the focused
 window to `Open.plumb`: in a text field of a window the [window host](../library/ui/README.md#window-host)
 draws, the selection, or all of the field when nothing in it is selected, but never a secret
 field's; in the Terminal, [its selection](terminal.md#opening-files). The program must declare

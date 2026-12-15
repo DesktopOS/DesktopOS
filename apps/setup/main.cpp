@@ -324,7 +324,7 @@ private:
                         .run = [this] { worker_.refresh(); }});
     commands.push_back({.id = "close",
                         .title = "Close",
-                        .chord = ui::Chord::parse("Ctrl+W").value_or(ui::Chord()),
+                        .chord = ui::Chord::parse("Super+W").value_or(ui::Chord()),
                         .run = [this] {
                           if (busy()) {
                             refuseClose();

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Open Selection",
-  "description": "How Super+O turns selected text into a URL or file to open.",
+  "description": "How Super+Shift+O turns selected text into a URL or file to open.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

@@ -30,7 +30,7 @@ namespace desktop::ui {
 // else ("?" rather than Shift+/).
 //
 // With Super, alone or with Shift, only the characters the compositor has no use for reach a
-// window, and those it sends as standard requests: Super+C, X, V and A, Super+, and Super+O
+// window, and those it sends as standard requests: Super+C, X, V and A, Super+, and Super+Shift+O
 // (services/windows.md#input). An empty chord has no keys.
 struct Chord {
   Key key = Key::Character;
@@ -55,8 +55,7 @@ struct Chord {
     return chord;
   }
 
-  // The chord of a standard request, `letter` being the key Super is pressed with: 'c', 'x', 'v',
-  // 'a', ',' or 'o'.
+  // The chord of a standard request that Super makes with one key: 'c', 'x', 'v', 'a' or ','.
   static Chord request(char letter) {
     return {.key = Key::Character, .character = std::string(1, letter), .super = true};
   }
@@ -156,7 +155,7 @@ struct Chord {
     if (chord.super) {
       // The compositor's own: services/compositor/compositor.cpp, makeShortcuts. The digits are
       // there with Shift too, as a US keyboard types them.
-      static constexpr std::string_view kKept = "qwmjl.123456789!@#$%^&*(";
+      static constexpr std::string_view kKept = "qmjl.123456789!@#$%^&*(";
       if (chord.control || chord.alt || chord.key != Key::Character) {
         return refuse("Super goes only with a character, or with Shift and a letter");
       }

@@ -44,7 +44,7 @@ enum class Input {
   kCut,
   kPaste,
 
-  // Super+O: open what is selected, ordered with other input.
+  // Super+Shift+O: open what is selected, ordered with other input.
   kPlumb,
 
   // Keyboard capture began or ended; see Seat::setKeyboardCapture.

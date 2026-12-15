@@ -21,6 +21,12 @@ namespace desktop::ui {
 namespace {
 // The hosts made so far, which numbers each (WindowHost::serial_).
 std::atomic<uint64_t> hosts{0};
+
+// Whether a key nothing in a window took closes it, as its close button does: Super+W, which closes
+// a tab or a document first where the window has a command for that. Held down, it closes one.
+bool closes(const ChordPress &pressed) {
+  return !pressed.repeat && pressed.chord == Chord{.character = "w", .super = true};
+}
 } // namespace
 
 // Releases the work reserved when its coroutine was spawned. Reserving before spawning counts a
@@ -267,8 +273,8 @@ void WindowHost::plumbIfAsked() {
   }
 }
 
-// Sends a text field's text to the Open service to be opened, as Super+O asks. A program that does
-// not declare `open` is refused the service, which the Loader logs.
+// Sends a text field's text to the Open service to be opened, as Super+Shift+O asks. A program that
+// does not declare `open` is refused the service, which the Loader logs.
 base::Task WindowHost::plumb(std::string text) {
   Work held(*this);
   if (text.empty()) {
@@ -814,13 +820,23 @@ base::Task WindowHost::input() {
       }
       changed = input_.accept(tree_, event, trigger_) || changed;
       // What no control took may be a command's, which rebuilds the declaration as it runs.
-      if (const auto &unclaimed = input_.unclaimed(); unclaimed && options_.commands) {
-        options_.commands->press(*unclaimed);
+      bool taken = false;
+      if (const auto &unclaimed = input_.unclaimed(); unclaimed) {
+        bool closing = closes(*unclaimed);
+        taken = options_.commands && options_.commands->press(*unclaimed);
         if (!running_) {
           co_return;
         }
+        if (closing && !taken) {
+          window::Event close;
+          close.kind = window::Input::kClose;
+          if (!options_.intercept || !options_.intercept(close)) {
+            end(End::Closed, "");
+            co_return;
+          }
+        }
       }
-      if (auto id = input_.unclaimedCommand(); !id.empty() && options_.commands) {
+      if (auto id = input_.unclaimedCommand(); !id.empty() && !taken && options_.commands) {
         options_.commands->run(id);
         if (!running_) {
           co_return;
@@ -1409,6 +1425,10 @@ base::Task WindowHost::forward() {
         event.x += placed_.x;
         event.y += placed_.y;
         changed = input_.accept(owner.tree_, event);
+        if (const auto &unclaimed = input_.unclaimed(); unclaimed && closes(*unclaimed)) {
+          owner.overlayLost(false);
+          co_return;
+        }
       }
       owner.overlayInput(changed);
     }

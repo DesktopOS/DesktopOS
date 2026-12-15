@@ -28,19 +28,19 @@ Super+M, lists in this order and its keys run:
 
 | Command | Id | Keys | |
 |---|---|---|---|
-| Back, Forward, Up | `back`, `forward`, `up` | Alt+Left, Alt+Right, Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
+| Back, Forward, Up | `back`, `forward`, `up` | Super+[, Super+], Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Rename… | `rename` | F2 | Ask for another name for the one entry selected, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
 | Delete | `delete` | Delete | Ask to delete the selected entries, while the table has focus |
 | New Folder… | `new-folder` | Ctrl+Shift+N | Ask for the name of a folder to make beside the selection, or in the folder shown |
-| Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
+| Connect to Server… | `connect` | Super+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
 
-A mouse's side buttons and a two-finger swipe across a touchpad also go back and forward
-([standard ids](../../library/ui/commands.md#standard-ids)), as they do in the file dialogs the
+A mouse's side buttons, a two-finger swipe across a touchpad, and Alt+Left and Alt+Right outside the
+address bar also go back and forward ([standard ids](../../library/ui/commands.md#standard-ids)), as they do in the file dialogs the
 Open service shows.
 
 Super+A in the table selects every entry shown, and in the address bar selects its text. In the
@@ -99,7 +99,7 @@ when no application opens it. **Open With…** in the context menu lists the app
 selected, and **Always use it for this file type** keeps the one chosen as the person's choice
 for that type in `system.opening` (see
 [choosing an application](../../services/open.md#choosing-an-application)). **Open** on a folder
-shows it. Super+O in the address bar [plumbs](../../services/open.md#plumbing) its text, or what is
+shows it. Super+Shift+O in the address bar [plumbs](../../services/open.md#plumbing) its text, or what is
 selected in it, a relative path taken from the folder shown, and the status line says when nothing
 opens it.
 

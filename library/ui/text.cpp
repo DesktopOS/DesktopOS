@@ -78,18 +78,6 @@ struct Segments {
     return segment.first;
   }
 
-  // Past the word at `at`, then past any gap after it.
-  size_t right(size_t at) const {
-    const auto end = breaks.words.back();
-    if (at < end) {
-      at = around(at).second;
-    }
-    while (at < end && gap(at)) {
-      at = around(at).second;
-    }
-    return at;
-  }
-
   // Past any gap at `at`, then to the end of the word after it.
   size_t end(size_t at) const {
     const auto end = breaks.words.back();
@@ -104,7 +92,6 @@ std::pair<size_t, size_t> wordRange(std::string_view value, size_t at) {
   return value.empty() ? std::pair<size_t, size_t>{0, 0} : Segments(value).around(at);
 }
 size_t wordLeft(std::string_view value, size_t at) { return Segments(value).left(at); }
-size_t wordRight(std::string_view value, size_t at) { return Segments(value).right(at); }
 size_t wordEnd(std::string_view value, size_t at) { return Segments(value).end(at); }
 
 // The grapheme boundary before and after `at`: Left, Right, Backspace and Delete move by the
@@ -289,7 +276,8 @@ public:
     }
     return edit(tree, node, command(press), press.shift);
   }
-  // Moving by a word is the field's before it is a command's, as Back's on Alt+Left.
+  // Moving and deleting by a word are the field's before they are a command's, as Alt+Left is
+  // Back's.
   bool claims(const Tree &, const Node &, const KeyPress &press) const override {
     return press.byWord();
   }
@@ -402,8 +390,8 @@ public:
     return true;
   }
 
-  // Its selection for the clipboard, none in a secret field, and all of its value for Super+O when
-  // nothing is selected, as an address bar's.
+  // Its selection for the clipboard, none in a secret field, and all of its value for
+  // Super+Shift+O when nothing is selected, as an address bar's.
   std::optional<TextTarget> target(Tree &, Node &node) const override {
     auto &state = *stateOf<TextState>(node);
     sync(state);
@@ -564,10 +552,10 @@ public:
     reveal(tree, node);
     return true;
   }
-  // What a key does: a key of its own, by a word where `word`, or one of the chords: the motions
-  // Control makes with a letter (motionOf), Control+Z to undo, and Control+Y or Control+Shift+Z to
-  // redo.
-  enum class Command { None, Key, Undo, Redo };
+  // What a key does: a key of its own, by a word where `word`, or one of the chords: the keys
+  // Control with a letter stands for (KeyPress::motion and deletion), Control+K to delete what
+  // follows the caret, Control+Z to undo, and Control+Y or Control+Shift+Z to redo.
+  enum class Command { None, Key, DeleteRest, Undo, Redo };
   struct Commanded {
     Command command = Command::None;
     Key key = Key::Character;
@@ -588,6 +576,12 @@ public:
     }
     if (auto motion = press.motion()) {
       return {Command::Key, *motion};
+    }
+    if (auto deletion = press.deletion()) {
+      return {Command::Key, *deletion};
+    }
+    if (press.deletesLine()) {
+      return {Command::DeleteRest};
     }
     if (press.letter('z')) {
       return {press.shift ? Command::Redo : Command::Undo};
@@ -627,12 +621,17 @@ public:
       reveal(tree, node);
       return true;
     }
+    // With a selection, only what is selected.
+    if (commanded.command == Command::DeleteRest) {
+      return replace(tree, node, first, first == last ? editing.value.size() : last, {},
+                     TextEdit::None);
+    }
     if (key == Key::Backspace || key == Key::Delete) {
       if (first == last) {
         if (key == Key::Backspace) {
           first = word ? wordLeft(editing.value, first) : previousCharacter(editing.value, first);
         } else {
-          last = word ? wordRight(editing.value, last) : nextCharacter(editing.value, last);
+          last = word ? wordEnd(editing.value, last) : nextCharacter(editing.value, last);
         }
       }
       return replace(tree, node, first, last, {},

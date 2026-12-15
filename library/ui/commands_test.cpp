@@ -66,11 +66,12 @@ void chords() {
   check(Chord::parse("Ctrl+?").has_value(), "the character Shift types");
   check(parsed("Super+F").text() == "Super+F" &&
             parsed("Super+Shift+Z").text() == "Super+Shift+Z" &&
-            parsed("Super+[").text() == "Super+[",
+            parsed("Super+[").text() == "Super+[" && parsed("Super+W").text() == "Super+W" &&
+            parsed("Super+Shift+O").text() == "Super+Shift+O",
         "keys with Super the compositor has no use for");
-  check(!Chord::parse("Super+L", &why) && !Chord::parse("Super+.", &why) &&
-            !Chord::parse("Super+1", &why) && !Chord::parse("Super+!", &why) &&
-            !Chord::parse("Super+Shift+V", &why),
+  check(!Chord::parse("Super+L", &why) && !Chord::parse("Super+Q", &why) &&
+            !Chord::parse("Super+.", &why) && !Chord::parse("Super+1", &why) &&
+            !Chord::parse("Super+!", &why) && !Chord::parse("Super+Shift+V", &why),
         "keys with Super the compositor keeps");
   check(!Chord::parse("Super+F5", &why) && !Chord::parse("Super+Ctrl+K", &why) &&
             !Chord::parse("Super+Alt+K", &why) && !Chord::parse("Super+Shift+/", &why),

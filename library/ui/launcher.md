@@ -29,7 +29,7 @@ within each tier.
 | Up, Down, Ctrl+P, Ctrl+N | Move the selection, wrapping and passing over separators; focus stays in the field |
 | Enter | Choose the selected row; on a menu, open it |
 | Right with an empty field | Open the selected menu |
-| Left or Backspace with an empty field | Go up a level |
+| Left, Backspace or Ctrl+H with an empty field | Go up a level |
 | Escape with something typed | Clear the field, staying in the open menu |
 | Escape with an empty field | Close, from any level |
 | Ctrl+Shift+P, Shift+Delete | What the selected row's `Item::pin` and `Item::forget` do, staying open; the field's for a row without them |

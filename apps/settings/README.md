@@ -366,7 +366,7 @@ is beneath it. Use Default, enabled where the row or a type beneath it has a cho
 so the system chooses again. Each acts at once, as the Privacy page does, and the page reads the
 catalog, the registry and the choices again each time it is chosen and after each change.
 
-The [plumbing](../../services/open.md#plumbing) rules that Super+O follows are a domain of their
+The [plumbing](../../services/open.md#plumbing) rules that Super+Shift+O follows are a domain of their
 own, `system.plumbing`, which the list names Open Selection.
 
 ## Application settings windows

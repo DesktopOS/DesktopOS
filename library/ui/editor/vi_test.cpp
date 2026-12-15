@@ -82,6 +82,14 @@ void motions() {
   check(f.caret() == 4 && f.mode().empty(), "Alt+Right goes a word, as Shift+Right does");
   f.keys("i<M-Right><M-Left>");
   check(f.caret() == 4 && f.mode() == "-- INSERT --", "and stays in insert mode");
+
+  Fixture words("one two three four", vi());
+  words.keys("wi<M-Del>");
+  check(words.text() == "one  three four" && words.mode() == "-- INSERT --",
+        "Alt+Delete in insert mode deletes to the end of a word");
+  words.keys("<M-BS>");
+  check(words.text() == " three four" && words.mode() == "-- INSERT --",
+        "and Alt+Backspace to the start of one, as C-w does");
 }
 
 void operators() {

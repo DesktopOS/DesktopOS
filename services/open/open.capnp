@@ -107,7 +107,7 @@ interface Open {
   files @6 (files :List(IntentFile), application :Text)
       -> (process :UInt32 $Rpc.handle(process), application :Text, delivered :Bool);
 
-  # Routes text a person selected, as Super+O sends it: the first of the person's plumbing rules
+  # Routes text a person selected, as Super+Shift+O sends it: the first of the person's plumbing rules
   # whose pattern matches all of `text` makes a URL or a file from it, and the application chosen
   # for the URL's scheme or the file's type opens it (services/open.md#plumbing). A relative file is
   # taken from `folder`, an absolute path, when the caller gives one. `program`, when not zero, is
