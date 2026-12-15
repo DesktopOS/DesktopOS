@@ -19,7 +19,7 @@ namespace desktop::terminal {
 // the line discipline's (library/base-cpp/discipline.h).
 //
 // The keys that move the view through the scrollback are the Terminal's own and send nothing; its
-// commands' keys, such as Control+Shift+F, are taken before keys reach this
+// commands' keys, such as Control+Shift+N, are taken before keys reach this
 // (services/terminal.md#menu). Kept apart from display and RPC, so every key can be tested without
 // a device or another process.
 class Keys {

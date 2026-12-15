@@ -860,6 +860,22 @@ bool Tree::selectAll() {
   return focused && enabled(focused->element) && focused->element.control &&
          focused->element.control->selectAll(*this, *focused);
 }
+bool Tree::undo(bool redo) {
+  if (!overlay_.empty() || !active_) {
+    return false;
+  }
+  auto *focused = findMutable(focus_);
+  return focused && enabled(focused->element) && focused->element.control &&
+         focused->element.control->undo(*this, *focused, redo);
+}
+bool Tree::search() {
+  if (!overlay_.empty() || !active_) {
+    return false;
+  }
+  auto *focused = findMutable(focus_);
+  return focused && enabled(focused->element) && focused->element.control &&
+         focused->element.control->search(*this, *focused);
+}
 bool Tree::keyUp(Key key) {
   if (key != Key::Space || !pressedByKey_) {
     return false;

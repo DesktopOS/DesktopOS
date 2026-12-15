@@ -113,9 +113,25 @@ void editing() {
             ui::TextField::anchor(*tree.find("edit")) == 3,
         "an arrow collapses selection toward its direction");
   tree.key(ui::Key::Right, true, false, true);
-  check(tree.textTarget()->selected == " ", "Ctrl Shift moves the active end by a word");
+  check(tree.textTarget()->selected == " two_three",
+        "Ctrl Shift moves the active end to the next word's, which holds underscores");
+  auto byWord = [&](ui::Key key) {
+    ui::KeyPress press;
+    press.key = key;
+    press.alt = true;
+    return tree.key(press);
+  };
+  byWord(ui::Key::Left);
+  check(ui::TextField::caret(*tree.find("edit")) == 0 && tree.textTarget()->selected.empty(),
+        "Alt Left goes to the start of the word before a selection, which it ends");
+  check(byWord(ui::Key::Left), "and is the field's even where it goes nowhere");
+  byWord(ui::Key::Right);
+  check(ui::TextField::caret(*tree.find("edit")) == 3, "Alt Right goes to a word's end");
+  tree.key(control("f"));
+  check(ui::TextField::caret(*tree.find("edit")) == 4, "Control+F goes a character forward");
+  tree.key(control("b"));
+  check(ui::TextField::caret(*tree.find("edit")) == 3, "and Control+B back");
   tree.key(ui::Key::Right, true, false, true);
-  check(tree.textTarget()->selected == " two_three", "word navigation includes underscores");
   tree.text("X");
   tree.text("Y");
   check(value.get() == "oneXY, four", "typing replaces selection then inserts at the caret");
@@ -141,6 +157,12 @@ void editing() {
   value.set("one two_three, four");
   tree.update(view());
   check(!tree.key(control("z")), "external bound values discard stale edit history");
+  tree.key(ui::Key::End);
+  tree.text("!");
+  check(tree.undo() && value.get() == "one two_three, four" && tree.undo(true) &&
+            value.get() == "one two_three, four!" && tree.undo() && !tree.undo(),
+        "the window's undo and redo are the field's");
+  check(!tree.search(), "a field is not searched");
   tree.press(x(5), 12, false, 2);
   tree.release(x(5), 12);
   check(tree.textTarget()->selected == "two_three", "double click selects a word");
@@ -1142,9 +1164,8 @@ void colorPicker() {
   check(value.get() == released, "pointer motion after release does not edit a color");
   check(tree.key(ui::Key::Left) && value.get() != released, "arrows adjust saturation");
   auto hue = ui::ColorPicker::panel(tree).color.hue;
-  check(tree.key(ui::Key::Right, false, false, true) &&
-            ui::ColorPicker::panel(tree).color.hue != hue,
-        "Control arrows adjust hue");
+  check(tree.key(ui::Key::Up, false, false, true) && ui::ColorPicker::panel(tree).color.hue != hue,
+        "Control with Up and Down adjusts hue");
   tree.key(ui::Key::Tab);
   check(!ui::ColorPicker::panel(tree).shown && ui::names(tree.focus(), "color/hex"),
         "Tab dismisses the panel and reaches its hex field");

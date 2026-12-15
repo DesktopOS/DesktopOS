@@ -29,8 +29,8 @@ namespace desktop::ui {
 // case, since Shift is a modifier of its own for a letter and part of the character for anything
 // else ("?" rather than Shift+/).
 //
-// The compositor keeps the Super keys, so the only Super chords a window hears are the standard
-// requests it sends in their place: Super+C, X, V and A, Super+, and Super+O
+// With Super, alone or with Shift, only the characters the compositor has no use for reach a
+// window, and those it sends as standard requests: Super+C, X, V and A, Super+, and Super+O
 // (services/windows.md#input). An empty chord has no keys.
 struct Chord {
   Key key = Key::Character;
@@ -99,9 +99,9 @@ struct Chord {
 
   // Reads what text() writes, ignoring case and accepting "Control" for Ctrl and the other
   // spellings keyFor() knows. Refused, with the reason in `why`: no key or two, a modifier
-  // repeated, Shift with a character other than a letter, and Super with anything but the
-  // standard requests' keys. A character alone, or with Shift, runs its command only where no
-  // control types it.
+  // repeated, Shift with a character other than a letter, and Super with a named key, with Ctrl or
+  // Alt, or with a character the compositor keeps. A character alone, or with Shift, runs its
+  // command only where no control types it.
   static std::optional<Chord> parse(std::string_view text, std::string *why = nullptr) {
     auto refuse = [&](const char *reason) -> std::optional<Chord> {
       if (why) {
@@ -154,12 +154,15 @@ struct Chord {
       return refuse("it names no key");
     }
     if (chord.super) {
-      static constexpr std::string_view kRequests = "cxva,o";
-      if (chord.control || chord.alt || chord.shift || chord.key != Key::Character ||
-          kRequests.find(chord.character[0]) == std::string_view::npos) {
-        return refuse("the compositor keeps Super's keys but C, X, V, A, comma and O");
+      // The compositor's own: services/compositor/compositor.cpp, makeShortcuts. The digits are
+      // there with Shift too, as a US keyboard types them.
+      static constexpr std::string_view kKept = "qwmjl.123456789!@#$%^&*(";
+      if (chord.control || chord.alt || chord.key != Key::Character) {
+        return refuse("Super goes only with a character, or with Shift and a letter");
       }
-      return chord;
+      if (chord.shift ? chord.character == "v" : kKept.contains(chord.character[0])) {
+        return refuse("the compositor keeps that key with Super");
+      }
     }
     if (chord.key == Key::Character && chord.shift && !isLetter(chord.character[0])) {
       return refuse("Shift goes only with a letter or a named key; write what Shift types");

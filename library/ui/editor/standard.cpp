@@ -20,9 +20,13 @@ public:
     }
     bool shift = press.shift, control = press.control;
     if (press.key == Key::Character) {
+      // Control+B, F, P and N are the arrow keys. A and E are not quite Home and End; see chord.
+      if (auto motion = press.motion(); motion && *motion != Key::Home && *motion != Key::End) {
+        return key(s, {.key = *motion, .shift = shift, .repeat = press.repeat});
+      }
       return press.alt ? false : chord(s, press);
     }
-    if (press.alt) {
+    if (press.alt && !press.byWord()) {
       if (!control && (press.key == Key::Up || press.key == Key::Down)) {
         return moveLines(s, press.key == Key::Up ? -1 : 1);
       }
@@ -33,14 +37,15 @@ public:
     case Key::Right: {
       finish(s);
       bool right = press.key == Key::Right;
-      if (!shift && !s.selection.empty()) {
-        s.moveTo(right ? s.selection.last() : s.selection.first());
-        return true;
+      // Without Shift a selection ends at its edge, and a move by a word goes on from there.
+      bool ending = !shift && !s.selection.empty();
+      auto caret = !ending ? s.selection.caret : right ? s.selection.last() : s.selection.first();
+      if (press.byWord()) {
+        caret = right ? s.nextWord(caret) : s.previousWord(caret);
+      } else if (!ending) {
+        caret = right ? s.next(caret) : s.previous(caret);
       }
-      auto caret = s.selection.caret;
-      auto to = control ? (right ? s.wordRight(caret) : s.wordLeft(caret))
-                        : (right ? s.next(caret) : s.previous(caret));
-      s.moveTo(to, shift);
+      s.moveTo(caret, shift);
       return true;
     }
     case Key::Up:
@@ -140,6 +145,46 @@ public:
     return true;
   }
 
+  // Finds as the pattern is typed, from where the search started, and leaves the match selected on
+  // Enter; Escape goes back.
+  bool find(Session &s) override {
+    finish(s);
+    auto started = s.selection;
+    Prompt prompt;
+    prompt.label = "Find: ";
+    prompt.text =
+        s.selection.empty() ||
+                s.text(s.selection.first(), s.selection.last()).find('\n') != std::string::npos
+            ? last_pattern_
+            : s.text(s.selection.first(), s.selection.last());
+    prompt.history = &history_;
+    prompt.changed = [this, started](Session &session) {
+      auto typed = pattern(session.prompt->text);
+      session.highlight = typed;
+      if (typed.empty()) {
+        session.select(started.anchor, started.caret);
+        return;
+      }
+      if (auto found = session.find(typed, started.first(), false)) {
+        session.select(found->first, found->last);
+      } else {
+        session.say("Not found");
+      }
+    };
+    prompt.entered = [this](Session &session, std::string text) {
+      if (!text.empty()) {
+        last_pattern_ = text;
+      }
+      session.highlight = pattern(last_pattern_);
+    };
+    prompt.canceled = [started](Session &session) {
+      session.highlight = {};
+      session.select(started.anchor, started.caret);
+    };
+    s.ask(std::move(prompt));
+    return true;
+  }
+
   std::string mode(const Session &s) const override { return s.overwrite ? "OVERWRITE" : ""; }
   Shape shape(const Session &s) const override {
     return s.overwrite ? Shape::Underline : Shape::Bar;
@@ -180,10 +225,6 @@ private:
     if (press.letter('y')) {
       finish(s);
       return s.redo();
-    }
-    if (press.letter('f')) {
-      finish(s);
-      return find(s);
     }
     if (press.letter('h')) {
       finish(s);
@@ -409,44 +450,6 @@ private:
     return made;
   }
 
-  // Control+F: finds as the pattern is typed, from where the search started, and leaves the match
-  // selected on Enter; Escape goes back.
-  bool find(Session &s) {
-    auto started = s.selection;
-    Prompt prompt;
-    prompt.label = "Find: ";
-    prompt.text =
-        s.selection.empty() ||
-                s.text(s.selection.first(), s.selection.last()).find('\n') != std::string::npos
-            ? last_pattern_
-            : s.text(s.selection.first(), s.selection.last());
-    prompt.history = &history_;
-    prompt.changed = [this, started](Session &session) {
-      auto typed = pattern(session.prompt->text);
-      session.highlight = typed;
-      if (typed.empty()) {
-        session.select(started.anchor, started.caret);
-        return;
-      }
-      if (auto found = session.find(typed, started.first(), false)) {
-        session.select(found->first, found->last);
-      } else {
-        session.say("Not found");
-      }
-    };
-    prompt.entered = [this](Session &session, std::string text) {
-      if (!text.empty()) {
-        last_pattern_ = text;
-      }
-      session.highlight = pattern(last_pattern_);
-    };
-    prompt.canceled = [started](Session &session) {
-      session.highlight = {};
-      session.select(started.anchor, started.caret);
-    };
-    s.ask(std::move(prompt));
-    return true;
-  }
   bool findNext(Session &s, bool backward) {
     finish(s);
     if (last_pattern_.empty()) {

@@ -89,6 +89,15 @@ struct Segments {
     }
     return at;
   }
+
+  // Past any gap at `at`, then to the end of the word after it.
+  size_t end(size_t at) const {
+    const auto end = breaks.words.back();
+    while (at < end && gap(at)) {
+      at = around(at).second;
+    }
+    return at < end ? around(at).second : at;
+  }
 };
 
 std::pair<size_t, size_t> wordRange(std::string_view value, size_t at) {
@@ -96,6 +105,7 @@ std::pair<size_t, size_t> wordRange(std::string_view value, size_t at) {
 }
 size_t wordLeft(std::string_view value, size_t at) { return Segments(value).left(at); }
 size_t wordRight(std::string_view value, size_t at) { return Segments(value).right(at); }
+size_t wordEnd(std::string_view value, size_t at) { return Segments(value).end(at); }
 
 // The grapheme boundary before and after `at`: Left, Right, Backspace and Delete move by the
 // character a person sees, not by byte or code point.
@@ -277,7 +287,17 @@ public:
     if (tree.captured() == node.id) {
       tree.dropCapture();
     }
-    return edit(tree, node, command(press), press.shift, press.control);
+    return edit(tree, node, command(press), press.shift);
+  }
+  // Moving by a word is the field's before it is a command's, as Back's on Alt+Left.
+  bool claims(const Tree &, const Node &, const KeyPress &press) const override {
+    return press.byWord();
+  }
+  bool undo(Tree &tree, Node &node, bool redo) const override {
+    if (tree.captured() == node.id) {
+      tree.dropCapture();
+    }
+    return edit(tree, node, {redo ? Command::Redo : Command::Undo}, false);
   }
   bool selectAll(Tree &tree, Node &node) const override {
     if (tree.captured() == node.id) {
@@ -544,28 +564,30 @@ public:
     reveal(tree, node);
     return true;
   }
-  // What a key does: a key of its own, or one of the chords: Control+A and Control+E, which are
-  // Home and End as in Emacs, Control+Z to undo, and Control+Y or Control+Shift+Z to redo.
+  // What a key does: a key of its own, by a word where `word`, or one of the chords: the motions
+  // Control makes with a letter (motionOf), Control+Z to undo, and Control+Y or Control+Shift+Z to
+  // redo.
   enum class Command { None, Key, Undo, Redo };
   struct Commanded {
     Command command = Command::None;
     Key key = Key::Character;
+    bool word = false;
   };
   static Commanded command(const KeyPress &press) {
+    if (press.byWord()) {
+      return {Command::Key, press.key, true};
+    }
     if (press.alt) {
       return {};
     }
     if (press.key != Key::Character) {
-      return {Command::Key, press.key};
+      return {Command::Key, press.key, press.control};
     }
     if (!press.control) {
       return {};
     }
-    if (press.letter('a')) {
-      return {Command::Key, Key::Home};
-    }
-    if (press.letter('e')) {
-      return {Command::Key, Key::End};
+    if (auto motion = press.motion()) {
+      return {Command::Key, *motion};
     }
     if (press.letter('z')) {
       return {press.shift ? Command::Redo : Command::Undo};
@@ -575,12 +597,13 @@ public:
     }
     return {};
   }
-  static bool edit(const Tree &tree, Node &node, Commanded commanded, bool shift, bool control) {
+  static bool edit(const Tree &tree, Node &node, Commanded commanded, bool shift) {
     auto &state = *stateOf<TextState>(node);
     of(node).sync(state);
     auto &editing = state.editing;
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
     auto key = commanded.key;
+    auto word = commanded.word;
     if (commanded.command == Command::None) {
       editing.group = TextEdit::None;
       return false;
@@ -607,28 +630,31 @@ public:
     if (key == Key::Backspace || key == Key::Delete) {
       if (first == last) {
         if (key == Key::Backspace) {
-          first =
-              control ? wordLeft(editing.value, first) : previousCharacter(editing.value, first);
+          first = word ? wordLeft(editing.value, first) : previousCharacter(editing.value, first);
         } else {
-          last = control ? wordRight(editing.value, last) : nextCharacter(editing.value, last);
+          last = word ? wordRight(editing.value, last) : nextCharacter(editing.value, last);
         }
       }
       return replace(tree, node, first, last, {},
-                     control || state.caret != state.anchor ? TextEdit::None
-                     : key == Key::Backspace                ? TextEdit::Backspace
-                                                            : TextEdit::Delete);
+                     word || state.caret != state.anchor ? TextEdit::None
+                     : key == Key::Backspace             ? TextEdit::Backspace
+                                                         : TextEdit::Delete);
     }
+    // Without Shift a selection ends at its edge, and a move by a word goes on from there.
     size_t next = state.caret;
+    bool ending = !shift && first != last;
     switch (key) {
     case Key::Left:
-      next = !shift && first != last ? first
-             : control               ? wordLeft(editing.value, next)
-                                     : previousCharacter(editing.value, next);
+      next = ending ? first : next;
+      next = word     ? wordLeft(editing.value, next)
+             : ending ? next
+                      : previousCharacter(editing.value, next);
       break;
     case Key::Right:
-      next = !shift && first != last ? last
-             : control               ? wordRight(editing.value, next)
-                                     : nextCharacter(editing.value, next);
+      next = ending ? last : next;
+      next = word     ? wordEnd(editing.value, next)
+             : ending ? next
+                      : nextCharacter(editing.value, next);
       break;
     case Key::Home:
       next = 0;
@@ -724,15 +750,18 @@ public:
     return FieldControl::set(tree, node, value);
   }
 
-  // Up and Down step it and the page keys step it further; anything else edits it as a field.
+  // Up and Down step it, as Control+P and Control+N do, and the page keys step it further; anything
+  // else edits it as a field.
   // They do not go on to the region around it at either end of the range.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
-    if (!press.control && !press.alt) {
-      double by = press.key == Key::Up         ? spin_.step
-                  : press.key == Key::Down     ? -spin_.step
-                  : press.key == Key::PageUp   ? spin_.page
-                  : press.key == Key::PageDown ? -spin_.page
-                                               : 0;
+    auto motion = press.motion();
+    if (motion || (!press.control && !press.alt)) {
+      auto key = motion.value_or(press.key);
+      double by = key == Key::Up         ? spin_.step
+                  : key == Key::Down     ? -spin_.step
+                  : key == Key::PageUp   ? spin_.page
+                  : key == Key::PageDown ? -spin_.page
+                                         : 0;
       if (by != 0) {
         step(tree, node, by);
         return true;

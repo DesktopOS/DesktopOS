@@ -1148,6 +1148,11 @@ public:
   // Selects everything in the focused control (Control::selectAll), for the window's Super+A. An
   // open overlay keeps it from the control, as it does typing.
   bool selectAll();
+  // Undoes or redoes an edit in the focused control (Control::undo), for the window's Super+Z and
+  // Super+Shift+Z, and asks what to find in it (Control::search), for Super+F. An open overlay
+  // keeps both from it too.
+  bool undo(bool redo = false);
+  bool search();
 
   // An edit through the clipboard, which whatever reads the window's input carries out: Cut and
   // Copy write what is selected, and Paste replaces it with what the clipboard holds.
@@ -1544,7 +1549,7 @@ struct Export TabStrip {
 
 // An inline color panel, the tree's overlay while it is open. Space or a pointer press opens it;
 // Escape, Enter and Space close it, retaining edits. Arrows move saturation/brightness by .01;
-// Ctrl+Left/Right changes hue by one degree. Tab closes it and advances focus. Focus/input loss
+// Ctrl+Up/Down changes hue by one degree. Tab closes it and advances focus. Focus/input loss
 // dismiss it.
 struct Export ColorPicker {
   static const Id &opened(const Tree &tree);

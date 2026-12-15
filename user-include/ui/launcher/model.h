@@ -62,8 +62,8 @@ struct Item {
   // come and go, as copies do, keeps none.
   bool recorded = true;
 
-  // What Ctrl+P and Shift+Delete do while its row is selected, as the clipboard's history pins and
-  // forgets an entry; empty for nothing. The launcher stays open.
+  // What Ctrl+Shift+P and Shift+Delete do while its row is selected, as the clipboard's history
+  // pins and forgets an entry; empty for nothing. The launcher stays open.
   std::function<void()> pin;
   std::function<void()> forget;
 
@@ -295,7 +295,7 @@ enum class Key : uint8_t {
   kBackspace,
   kEscape,
   kBack,
-  // Ctrl+P and Shift+Delete, for the selected row's Item::pin and Item::forget.
+  // Ctrl+Shift+P and Shift+Delete, for the selected row's Item::pin and Item::forget.
   kPin,
   kForget
 };

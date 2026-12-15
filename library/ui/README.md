@@ -350,9 +350,13 @@ A key pressed with Control or Alt held reaches the focused control as a chord, a
 [`KeyPress`](../../user-include/ui/controls.h) naming a key that does not type or the text a key
 that does would type, since neither modifier changes it: Control+Z is `Key::Character` with "z".
 Each control decides what a chord means, as a text field takes Control+E, Control+Z and Control+Y.
+A key pressed with Super is no chord of a control's: `Input` turns the ones that edit into
+`Tree::selectAll`, `Tree::undo` and `Tree::search` and the [clipboard](#text-editing)'s, and gives
+the rest, and those the focused control has no use for, to the window's
+[commands](commands.md#keys).
 A control can claim a key (`Control::claims`), which then reaches it before Tab moves focus or Enter
 presses the default button, and not its containers: an [editor](editor.md) claims Tab, Enter and
-Escape. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
+Escape, and a text field Alt+Left and Alt+Right. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
 
 Enter, on the key press, activates `Tree::entered`: the focused push button, icon or table, or a
 focused text field with an action, as an address bar has, or otherwise the window's default
@@ -593,7 +597,7 @@ Pressing the swatch or Space on its keyboard focus opens a panel over the window
 controls. Drag the hue strip to choose a hue, and the spectrum to choose saturation
 horizontally and brightness vertically. Drags clamp at the edges and continue outside
 the panel and window until release. Arrows adjust saturation and brightness by .01;
-Ctrl+Left/Right moves hue by one degree. Hue and saturation remain selected at black
+Ctrl+Up/Down moves hue by one degree. Hue and saturation remain selected at black
 through matching declaration updates. A changed external binding resynchronizes the
 panel; replacing its binding, removing or disabling its swatch dismisses it.
 
@@ -769,11 +773,24 @@ picker's hex field, which runs the picker's `changed`, follow the same rule.
 Left/Right collapse a selection toward that edge, or move one character. A character
 here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
 an accent and its letter, a flag or a family of joined emoji moves, deletes and masks as
-one. Home/End, or Ctrl+A/E as in Emacs, go to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
-Ctrl+Backspace/Delete move or delete by word, by Unicode's word boundaries (UAX #29), in
-which each punctuation mark is a unit of its own and white space between words is skipped.
+one. Home/End go to the ends. Alt+Left goes to the start of the word before and Alt+Right to the end
+of the word after, and Ctrl+Backspace/Delete delete by word, by Unicode's word boundaries (UAX #29),
+in which each punctuation mark is a unit of its own and white space between words is skipped.
+Shift extends from the selection anchor. Ctrl+Left/Right move by word too where they reach a window,
+which without Shift they do only while it has [captured](../../services/windows.md#workspaces) the
+pointer or keyboard.
+
+Control with a letter moves as it does on macOS and in Emacs, wherever text is edited
+(`motionOf`, [keys.h](../../user-include/ui/keys.h)):
+
+| Keys | The same as |
+|---|---|
+| Ctrl+A, Ctrl+E | Home, End: the start or end of the line |
+| Ctrl+B, Ctrl+F | Left, Right: a character back or forward |
+| Ctrl+P, Ctrl+N | Up, Down: a line up or down, or in a spin box a step |
+
 A double click selects the word, run of white space or mark under the pointer. Super+A selects the whole value.
-Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Adjacent typing and repeated ordinary
+Super+Z or Ctrl+Z undoes, and Super+Shift+Z, Ctrl+Shift+Z or Ctrl+Y redoes. Adjacent typing and repeated ordinary
 deletions group into undo steps; selection replacement and bulk insertion are separate
 steps. History retains at most 100 steps and survives matching declaration updates,
 while a different binding, externally changed value or changed length limit clears it.
@@ -814,8 +831,10 @@ An empty paste preserves selection. Edit completions check the same control, val
 selection, and are discarded after input reset or window focus loss. Cut and paste are separate
 undo steps.
 Super+A selects everything in the focused control (`Tree::selectAll`): a field's text, or every
-row of a table that selects more than one. It is not a clipboard edit, so `Input::accept` carries
-it out at once.
+row of a table that selects more than one. Super+Z and Super+Shift+Z undo and redo in it
+(`Tree::undo`), and Super+F asks what to find in it (`Tree::search`), which only an
+[editor](editor.md#keys) answers. None is a clipboard edit, so `Input::accept` carries them out at
+once.
 Super+O asks for what the focused control's target names to be
 [plumbed](../../services/open.md#plumbing): a field's selection, or all of its text when nothing is
 selected. `Input` keeps it until `takePlumb`, and a secret field gives nothing.

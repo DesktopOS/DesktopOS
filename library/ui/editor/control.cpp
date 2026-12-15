@@ -143,6 +143,30 @@ public:
       return true;
     });
   }
+  // Super+Z and Super+Shift+Z undo and redo whichever the keys. What the keys had under way ends
+  // first, so it is undone too, and they then take the caret from where undoing left it.
+  bool undo(Tree &tree, Node &node, bool redo) const override {
+    return run(tree, node, true, [redo](Session &session) {
+      if (session.prompt) {
+        return false;
+      }
+      session.keymap->interrupted(session);
+      if (!(redo ? session.redo() : session.undo())) {
+        return false;
+      }
+      session.keymap->pointed(session, !session.selection.empty());
+      return true;
+    });
+  }
+  // A prompt already open keeps the keyboard.
+  bool search(Tree &tree, Node &node) const override {
+    if (!document_.lock()) {
+      return false;
+    }
+    run(tree, node, true,
+        [](Session &session) { return !session.prompt && session.keymap->find(session); });
+    return true;
+  }
   bool edit(Tree &tree, Node &node, Tree::Edit edit,
             std::optional<std::string> text) const override {
     return run(tree, node, false, [&](Session &session) {
@@ -403,8 +427,10 @@ public:
     auto all = Action{token, act(selectEverything)};
     openMenu(
         tree, node, x, y,
-        {menuItem("undo", "Undo", undo, editable && document->canUndo()),
-         menuItem("redo", "Redo", redo, editable && document->canRedo()), separator("history"),
+        {menuItem("undo", "Undo", undo, editable && document->canUndo(), MenuMark::None, "Super+Z"),
+         menuItem("redo", "Redo", redo, editable && document->canRedo(), MenuMark::None,
+                  "Super+Shift+Z"),
+         separator("history"),
          menuItem("cut", "Cut", request(Tree::Edit::Cut), selected && editable, MenuMark::None,
                   "Super+X"),
          menuItem("copy", "Copy", request(Tree::Edit::Copy), selected, MenuMark::None, "Super+C"),

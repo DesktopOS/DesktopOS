@@ -39,6 +39,8 @@ void moving() {
   check(f.caret() == 7, "C-u alone is four");
   f.keys("<M-2><C-b>");
   check(f.caret() == 5, "M- with a digit is a count too");
+  f.keys("<M-<><M-Right><M-Right><M-Left>");
+  check(f.caret() == 4, "M-<right> and M-<left> go by a word");
   f.keys("<M-g>g3<CR>");
   check(f.place().first == 3, "M-g g goes to a line");
 }
@@ -141,6 +143,9 @@ void files() {
   check(f.mode() == "C-x-", "a prefix shows while it waits");
   f.keys("<C-g>");
   check(f.mode().empty(), "C-g clears it");
+  f.keys("<C-x><D-f>ex");
+  check(f.requests.size() == 3 && f.status() == "I-search: ex" && f.mode().empty(),
+        "Super+F searches, whatever prefix waits");
 }
 
 void typing() {

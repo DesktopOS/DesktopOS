@@ -29,7 +29,8 @@ folder's path; typing a path there and pressing Enter goes to it, relative to th
 cannot be listed leaves the folder as it was and the status line says why. Back and Forward go
 through the folders shown, and Up shows the folder holding this one with this one selected.
 `commands` gives the window these and Refresh as [commands](commands.md), on Alt+Left, Alt+Right,
-Alt+Up and F5, each enabled while the browser can do it. Backspace when focus is not in a text field
+Alt+Up and F5, each enabled while the browser can do it. In a text field Alt+Left and Alt+Right move
+by a word instead. Backspace when focus is not in a text field
 goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
 
 The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see

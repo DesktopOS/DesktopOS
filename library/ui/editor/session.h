@@ -134,6 +134,8 @@ public:
   // A key, which it claims first (Control::claims): whether anything changed.
   virtual bool key(Session &session, const KeyPress &press) = 0;
   virtual bool text(Session &session, std::string_view text) = 0;
+  // Super+F: asks at the status line what to find, as the keys' own search does. Whether it did.
+  virtual bool find(Session &session) = 0;
 
   // The mode the status line names, empty for the one that types.
   virtual std::string mode(const Session &) const;
@@ -212,10 +214,14 @@ public:
   // end, which steps over the newline.
   size_t next(size_t offset);
   size_t previous(size_t offset);
-  // Unicode words (UAX #29), as a field moves by them: back over white space and a word, and on
-  // over a word and the white space after it.
+  // Unicode words (UAX #29), as a field deletes by them: back over white space and a word, and on
+  // over a word and the white space after it, staying within the line except at its ends.
   size_t wordLeft(size_t offset);
   size_t wordRight(size_t offset);
+  // The start of the word before an offset and the end of the one after it, past white space and
+  // the ends of lines, as motions by a word go.
+  size_t previousWord(size_t offset);
+  size_t nextWord(size_t offset);
   // The word, run of white space or mark at an offset.
   Match wordAt(size_t offset);
   // The first character of a line that is not white space, or its end.

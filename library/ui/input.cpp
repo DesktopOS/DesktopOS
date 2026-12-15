@@ -95,6 +95,21 @@ char requestKey(window::Input kind) {
   }
 }
 
+// The chord an event gives for a key pressed with Super, which the compositor sends as a standard
+// request or, for another key that types, as that key. None for any other event.
+std::optional<ChordPress> superChord(const window::Event &event) {
+  if (auto letter = requestKey(event.kind)) {
+    return ChordPress{Chord::request(letter)};
+  }
+  if (event.kind != window::Input::kChord || event.text.empty() ||
+      keyOf(static_cast<::Key>(event.key))) {
+    return std::nullopt;
+  }
+  auto chord = Chord::of({.shift = event.shift, .text = event.text});
+  chord.super = true;
+  return ChordPress{std::move(chord), event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT)};
+}
+
 // Follows a modifier key going down or up. Whether the key was one.
 bool followModifier(::Key physical, bool press, bool &leftShift, bool &rightShift,
                     bool &leftControl, bool &rightControl, bool &leftAlt, bool &rightAlt) {
@@ -129,8 +144,8 @@ std::optional<ChordPress> ChordReader::accept(const window::Event &event) {
     leftShift_ = rightShift_ = leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
     return std::nullopt;
   }
-  if (auto letter = requestKey(event.kind)) {
-    return ChordPress{Chord::request(letter)};
+  if (auto pressed = superChord(event)) {
+    return pressed;
   }
   if (event.kind != window::Input::kKey) {
     return std::nullopt;
@@ -313,19 +328,35 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     if (auto target = tree.textTarget(); target && !target->secret && !target->plumbed.empty()) {
       plumb_ = std::move(target->plumbed);
     } else {
-      unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+      unclaimed_ = superChord(event);
     }
     return false;
   }
   if (event.kind == window::Input::kSettings) {
-    unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+    unclaimed_ = superChord(event);
     return false;
   }
   if (event.kind == window::Input::kSelectAll) {
     if (tree.selectAll()) {
       return true;
     }
-    unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+    unclaimed_ = superChord(event);
+    return false;
+  }
+  // Super+Z, Super+Shift+Z and Super+F are the focused control's where it has a use for them, and
+  // the window's commands' where not, as every other key with Super is.
+  if (event.kind == window::Input::kChord) {
+    clicks_ = 0;
+    auto pressed = superChord(event);
+    if (!pressed) {
+      return false;
+    }
+    const auto &chord = pressed->chord;
+    if ((chord.character == "z" && tree.undo(chord.shift)) ||
+        (chord.character == "f" && !chord.shift && !pressed->repeat && tree.search())) {
+      return true;
+    }
+    unclaimed_ = std::move(pressed);
     return false;
   }
   if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
@@ -334,7 +365,7 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     if (clipboard_ || !target ||
         (event.kind != window::Input::kPaste && target->selected.empty())) {
       if (!clipboard_) {
-        unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+        unclaimed_ = superChord(event);
       }
       return false;
     }

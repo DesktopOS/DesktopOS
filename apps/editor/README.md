@@ -40,7 +40,7 @@ this order:
 
 | Command | Id | Keys | |
 |---|---|---|---|
-| New | `new` | Control+N | Start an empty document |
+| New | `new` | Super+N | Start an empty document |
 | Open… | `open` | Control+O | Open another file in this window |
 | Open Recent › 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
 | Open Recent › Clear Recent Documents | `clear-recent` | | |

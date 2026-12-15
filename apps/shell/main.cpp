@@ -1837,9 +1837,9 @@ private:
   }
 
   // The Clipboard menu: the pinned entries, then the rest newest first, and Clear History.
-  // Choosing an entry pastes it into the window the launcher opened over; Ctrl+P pins or unpins it
-  // and Shift+Delete forgets it. Kept out of search from elsewhere, so what was copied is shown
-  // only to someone who opens it, and of usage history, since its rows are copies.
+  // Choosing an entry pastes it into the window the launcher opened over; Ctrl+Shift+P pins or
+  // unpins it and Shift+Delete forgets it. Kept out of search from elsewhere, so what was copied is
+  // shown only to someone who opens it, and of usage history, since its rows are copies.
   launcher::Item clipboardMenu() {
     launcher::Item menu;
     menu.kind = launcher::Item::Kind::kMenu;

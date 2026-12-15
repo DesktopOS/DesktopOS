@@ -82,8 +82,9 @@ The status line, on the face color, shows at its left a message, or a prompt and
 at it with its own caret, or the mode, and at its right the caret's line and column (`Ln 3, Col 14`),
 counting characters. A prompt is in the fixed-width face, as the text it searches or commands is; the
 rest is in the UI font. A message stays until the next key. A prompt is a line
-of input the keys open, such as a search or vi's command line: it edits as a field does, with
-Control+A, E, B, F, K, U, W and H as in a shell, Up and Down bringing back what was entered before,
+of input the keys open, such as a search or vi's command line: it moves as a
+[field](README.md#text-editing) does, with Control+K, U, W and H deleting as in a shell, Up and Down,
+or Control+P and N, bringing back what was entered before,
 Enter to take it and Escape or Control+G to drop it. Text a prompt opens with is selected: typing or
 deleting replaces it.
 
@@ -139,6 +140,10 @@ to close once saved, as `:wq`.
 The editor claims every key but Control+Tab, which moves focus out of it, so Tab, Enter and Escape
 are its own (see [interaction](README.md#interaction)).
 
+Whichever the keys, Super+Z undoes, Super+Shift+Z redoes and Super+F finds, as the keys' own search
+does: the standard keys' Find, `/` in vi, from any mode, and Emacs's `C-s`. They do nothing while a
+prompt is open.
+
 ### Standard keys
 
 The system's keys, as a [field](README.md#text-editing)'s extended to many lines. Clipboard
@@ -150,7 +155,7 @@ no use for.
 | Keys | Effect |
 |---|---|
 | Arrows, Home, End, Page Up, Page Down | Move, by character, by row and by page; with Shift, select. Home goes to the first character that is not white space, and from there to the line's start |
-| Control+Left, Right | Move by word |
+| Alt+Left, Right | Go to the start of the word before, or the end of the word after, across lines; with Shift, or Control+Shift, select |
 | Control+Home, End | Go to the start or end of the text |
 | Control+Up, Down | Scroll a row without moving the caret |
 | Backspace, Delete; with Control | Delete a character or a word; in an indentation of spaces, Backspace goes back a whole indent |
@@ -161,8 +166,10 @@ no use for.
 | Control+Shift+D, Control+Shift+K | Duplicate the line or selection; delete the lines |
 | Control+L | Select the line |
 | Control+A, Control+E | Go to the start or end of the line; with Shift, select |
-| Super+A, Control+Z, Control+Y, Control+Shift+Z | Select everything, undo, redo |
-| Control+F, F3, Shift+F3 | Find, as the text is typed, then the next or previous match; a pattern without capitals ignores case |
+| Control+B, F, P, N | As Left, Right, Up and Down |
+| Super+A | Select everything |
+| Super+Z or Control+Z; Super+Shift+Z, Control+Shift+Z or Control+Y | Undo; redo |
+| Super+F, F3, Shift+F3 | Find, as the text is typed, then the next or previous match; a pattern without capitals ignores case |
 | Control+H | Replace every match, as one undo step |
 | Control+G | Go to a line, or line:column |
 | Insert | Overwrite characters as typed |
@@ -178,7 +185,8 @@ of a command still being typed, and `recording @a` while a macro is recorded.
 - **Modes**: normal, insert (`i a I A o O gi gI`, `<Insert>`), replace (`R`), and visual by
   character (`v`), line (`V`) and block (`<C-v>`), with `gv` to select again and `o` to swap ends.
   `<Esc>`, `<C-[>` and `<C-c>` leave a mode; Alt with a key leaves insert mode and gives the key to
-  normal mode, as a terminal's vi sees it.
+  normal mode, as a terminal's vi sees it, except that Alt+Left and Alt+Right are `<S-Left>` and
+  `<S-Right>` in every mode.
 - **Counts and registers** before any command: `3dw`, `2d3w`, `"ayy`, `"Ap` appending to `a`, `"_`
   discarding. `"0` holds the last yank, `"1` to `"9` the deletions of lines and `"-` small ones, `"/`,
   `":` and `".` the last search, command and insertion, and `"+` and `"*` the clipboard, as the
@@ -223,7 +231,7 @@ Emacs's keys, with Alt as Meta. The status line shows a prefix or argument still
 
 | Keys | Effect |
 |---|---|
-| `C-f C-b C-n C-p`, `M-f M-b`, `C-a C-e`, `M-m`, `M-{ M-}` | Move by character, row, word, line, to the indentation and by paragraph |
+| `C-f C-b C-n C-p`, `M-f M-b` or `M-<right> M-<left>`, `C-a C-e`, `M-m`, `M-{ M-}` | Move by character, row, word, line, to the indentation and by paragraph |
 | `M-< M->`, `C-v M-v`, `C-l` | Go to the start or end, leaving the mark; page; recenter, then top, then bottom |
 | `M-g g` | Go to a line, asked for or given as an argument |
 | `C-u`, `C-u` digits, `M-`digit, `M--` | An argument: four for each `C-u`, or the number typed |

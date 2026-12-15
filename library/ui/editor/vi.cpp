@@ -391,6 +391,11 @@ public:
     if (s.prompt) {
       return s.promptKey(press);
     }
+    // Alt+Left and Alt+Right move by a word, as in every other text, rather than leaving insert
+    // mode as Alt with another key does.
+    if (press.byWord() && press.alt) {
+      return feed(s, {{}, {.key = press.key, .shift = true, .repeat = press.repeat}});
+    }
     return feed(s, {{}, press});
   }
   bool text(Session &s, std::string_view text) override {
@@ -531,6 +536,14 @@ public:
     }
   }
   void interrupted(Session &) override {}
+
+  // As / does in normal mode, which an insertion or an unfinished command is left for.
+  bool find(Session &s) override {
+    if (mode_ == Mode::Insert || mode_ == Mode::Replace || !pending_.empty()) {
+      key(s, {.key = Key::Escape});
+    }
+    return text(s, "/");
+  }
 
 private:
   // The keys of a command, or of a change and the insert it led to, kept to do again.

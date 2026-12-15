@@ -135,8 +135,8 @@ public:
         continue;
       }
 
-      // The Terminal's commands' keys come before the find bar and the program; a standard request,
-      // as Super+C and Super+V send, goes to the find bar first while it has text to act on.
+      // The Terminal's commands' keys come before the find bar and the program; a key pressed with
+      // Super, as Super+C and Super+V, goes to the find bar first while that has a use for it.
       auto pressed = chords_.accept(event);
       bool request = pressed && event.kind != desktop::window::Input::kKey;
       if (pressed && !request && commands_ && commands_->press(*pressed)) {
@@ -444,6 +444,14 @@ private:
     if (event.kind == Input::kSelectAll || event.kind == Input::kPaste ||
         event.kind == Input::kCut || (event.kind == Input::kCopy && findBar_.hasSelection())) {
       findBar_.accept(event, false);
+      paintFindBar();
+      return true;
+    }
+    // Undoing in the field. Any other key with Super is the Terminal's commands'.
+    if (event.kind == Input::kChord) {
+      if (!findBar_.accept(event, false)) {
+        return false;
+      }
       paintFindBar();
       return true;
     }
@@ -1179,7 +1187,7 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .title = "Find",
                       .separated = true,
                       .keywords = {"search", "scrollback"},
-                      .chord = chord("Ctrl+Shift+F"),
+                      .chord = chord("Super+F"),
                       .run = [&session] { session.findFromMenu(); }});
   commands.push_back({.id = "previous-prompt",
                       .title = "Previous Prompt",

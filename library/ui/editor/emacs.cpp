@@ -220,6 +220,20 @@ public:
   }
   void interrupted(Session &s) override { end(s); }
 
+  // As C-s does, with no prefix or argument.
+  bool find(Session &s) override {
+    if (query_) {
+      return false;
+    }
+    end(s);
+    quoting_ = zapping_ = false;
+    prefix_.clear();
+    clearArgument();
+    killed_ = lastWasYank_ = false;
+    startSearch(s, true, false);
+    return true;
+  }
+
 private:
   // ---- Arguments, prefixes and the mark ----
 
@@ -504,11 +518,11 @@ private:
       goVertical(s, -count, shift);
       return true;
     }
-    if (name == "M-f" || name == "C-<right>") {
+    if (name == "M-f" || name == "M-<right>" || name == "M-S-<right>" || name == "C-<right>") {
       go(s, words(s, caret, count), shift);
       return true;
     }
-    if (name == "M-b" || name == "C-<left>") {
+    if (name == "M-b" || name == "M-<left>" || name == "M-S-<left>" || name == "C-<left>") {
       go(s, words(s, caret, -count), shift);
       return true;
     }

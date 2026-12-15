@@ -299,15 +299,37 @@ bool Panel::accept(const window::Event &event) {
     return false;
   }
   Key key;
-  // Ctrl+P and Shift+Delete act on the selected row where it takes them, and are the field's
+  // The motions Control makes with a letter are the arrow keys', and so the list's where those are.
+  auto physical = static_cast<::Key>(event.key);
+  if (chord && chord->chord.control && !chord->chord.alt && !chord->chord.shift &&
+      chord->chord.character.size() == 1) {
+    switch (motionOf(chord->chord.character[0]).value_or(ui::Key::Character)) {
+    case ui::Key::Up:
+      physical = ::Key::UP;
+      break;
+    case ui::Key::Down:
+      physical = ::Key::DOWN;
+      break;
+    case ui::Key::Left:
+      physical = ::Key::LEFT;
+      break;
+    case ui::Key::Right:
+      physical = ::Key::RIGHT;
+      break;
+    default:
+      break;
+    }
+  }
+  // Ctrl+Shift+P and Shift+Delete act on the selected row where it takes them, and are the field's
   // otherwise.
   if (chord &&
-      (chord->chord == Chord{.key = ui::Key::Character, .character = "p", .control = true})) {
+      (chord->chord ==
+       Chord{.key = ui::Key::Character, .character = "p", .control = true, .shift = true})) {
     key = Key::kPin;
   } else if (chord && (chord->chord == Chord{.key = ui::Key::Delete, .shift = true})) {
     key = Key::kForget;
   } else {
-    switch (static_cast<::Key>(event.key)) {
+    switch (physical) {
     case ::Key::UP:
       key = Key::kUp;
       break;

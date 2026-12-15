@@ -78,6 +78,10 @@ void motions() {
   check(f.caret() == 20, "l does not leave an empty line");
   f.keys("gg2w");
   check(f.caret() == 7, "a count repeats a motion");
+  f.keys("gg<M-Right>");
+  check(f.caret() == 4 && f.mode().empty(), "Alt+Right goes a word, as Shift+Right does");
+  f.keys("i<M-Right><M-Left>");
+  check(f.caret() == 4 && f.mode() == "-- INSERT --", "and stays in insert mode");
 }
 
 void operators() {

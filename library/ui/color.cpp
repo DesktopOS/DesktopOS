@@ -182,7 +182,7 @@ public:
     float help = shown.hue.y + shown.hue.height + 6;
     float line = 18 + tree.textGrowth();
     p.text("Arrows: saturation / brightness", shown.panel.x + 8, help, line, colors.text);
-    p.text("Ctrl+Left/Right: hue", shown.panel.x + 8, help + line, line, colors.text);
+    p.text("Ctrl+Up/Down: hue", shown.panel.x + 8, help + line, line, colors.text);
   }
 
   bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const override {
@@ -192,8 +192,8 @@ public:
     }
     auto before = state.color;
     auto &color = state.color;
-    if (press.control && (press.key == Key::Left || press.key == Key::Right)) {
-      color.hue = std::fmod(color.hue + (press.key == Key::Left ? -1.0f : 1.0f) / 360 + 1, 1.0f);
+    if (press.control && (press.key == Key::Up || press.key == Key::Down)) {
+      color.hue = std::fmod(color.hue + (press.key == Key::Down ? -1.0f : 1.0f) / 360 + 1, 1.0f);
     } else if (!press.control) {
       switch (press.key) {
       case Key::Left:

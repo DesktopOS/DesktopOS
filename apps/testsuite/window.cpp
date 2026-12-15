@@ -1551,6 +1551,35 @@ base::Task clipboardTests(Harness &test, bool hosted) {
              "paste replaces selection with the first line and normalized tabs");
   key(::Key::Z);
   test.check(value.get() == "alpha beta", "paste is an independent undo step");
+  // A key pressed with Super, which the field takes where it has a use for it and the window's
+  // commands hear otherwise.
+  auto chord = [&](::Key physical, std::string_view text, bool shift) -> base::Async<bool> {
+    compositor::Event pressed;
+    pressed.kind = compositor::Input::kChord;
+    pressed.code = static_cast<uint16_t>(physical);
+    pressed.action = static_cast<uint8_t>(::KeyAction::PRESS);
+    pressed.text = text;
+    pressed.shift = shift;
+    test.service.post(pressed);
+    std::vector<window::Event> events;
+    if (!co_await test.window.input(events) || events.size() != 1) {
+      test.check(false, "read a key pressed with Super");
+      co_return false;
+    }
+    const auto &delivered = events.front();
+    test.check(delivered.kind == window::Input::kChord &&
+                   delivered.key == static_cast<uint16_t>(physical) &&
+                   delivered.keyAction == static_cast<uint8_t>(::KeyAction::PRESS) &&
+                   delivered.text == text && delivered.shift == shift,
+               "a key pressed with Super survives Window protocol delivery");
+    co_return input.accept(tree, delivered);
+  };
+  test.check(co_await chord(::Key::Z, "Z", true) && value.get() == "new value" &&
+                 co_await chord(::Key::Z, "z", false) && value.get() == "alpha beta",
+             "Super Shift Z redoes and Super Z undoes");
+  test.check(!co_await chord(::Key::F, "f", false) && input.unclaimed() &&
+                 input.unclaimed()->chord.text() == "Super+F",
+             "a key with Super the field has no use for is the window's commands'");
   (void)co_await edit(window::Input::kPaste);
   tree.key(ui::Key::Left);
   test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",

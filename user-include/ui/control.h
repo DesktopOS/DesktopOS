@@ -242,6 +242,13 @@ public:
   // Selects everything it edits, as Super+A asks while it has focus. Whether it changed anything.
   virtual bool selectAll(Tree &tree, Node &node) const;
 
+  // Undoes its last edit, or with `redo` does again what was last undone, as Super+Z and
+  // Super+Shift+Z ask while it has focus. Whether it changed anything.
+  virtual bool undo(Tree &tree, Node &node, bool redo) const;
+
+  // Asks what to find in it, as Super+F asks while it has focus. Whether it can be searched.
+  virtual bool search(Tree &tree, Node &node) const;
+
   // The text it edits, for the clipboard and plumbing, while it has focus: what is selected, what
   // Super+O sends, and what tells an edit finishing later whether it has changed
   // (Tree::textTarget). None, unless overridden: it edits no text.

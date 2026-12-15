@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <string>
 
 // The keys a window's controls and commands are given: a key that does not type, by its name, or
@@ -37,6 +38,28 @@ enum class Key {
   Character
 };
 
+// The motion Control with a letter makes wherever text is edited, as the key that makes it: A and E
+// go to the start and end of the line, B and F a character back and forward, and P and N a line up
+// and down. None for any other letter. See library/ui/README.md#text-editing.
+constexpr std::optional<Key> motionOf(char letter) {
+  switch (letter) {
+  case 'a':
+    return Key::Home;
+  case 'e':
+    return Key::End;
+  case 'b':
+    return Key::Left;
+  case 'f':
+    return Key::Right;
+  case 'p':
+    return Key::Up;
+  case 'n':
+    return Key::Down;
+  default:
+    return std::nullopt;
+  }
+}
+
 // A key pressed with the modifiers held. Typing without Control or Alt reaches a tree as text
 // (Tree::text) instead, so Character arrives here only with one of them held: Control+Z, Alt+F.
 // Controls decide what a chord means, as a text field takes Control+Z to undo.
@@ -53,6 +76,19 @@ struct KeyPress {
     return key == Key::Character && text.size() == 1 &&
            (text[0] == letter || (text[0] >= 'A' && text[0] <= 'Z' && text[0] + 32 == letter));
   }
+
+  // The motion it makes as Control with a letter (motionOf), Shift selecting as it goes, or none.
+  std::optional<Key> motion() const {
+    if (key != Key::Character || !control || alt || text.size() != 1) {
+      return std::nullopt;
+    }
+    bool capital = text[0] >= 'A' && text[0] <= 'Z';
+    return motionOf(capital ? static_cast<char>(text[0] + 32) : text[0]);
+  }
+
+  // Whether it moves by a word: Left or Right with Alt, or with Control, which the compositor keeps
+  // unless Shift is held too (services/windows.md#workspaces).
+  bool byWord() const { return (key == Key::Left || key == Key::Right) && alt != control; }
 };
 
 } // namespace desktop::ui

@@ -61,10 +61,12 @@ declaring one chord keeps it.
 
 A window host offers each key to its controls first, and a key none of them took to its commands
 ([`Input::unclaimed`](../../user-include/ui/input.h)): a key press or repeat for which the tree
-reported no change, or a standard request the compositor sent for a Super key, Super+C, X, V, A,
-comma or O ([services/windows.md](../../services/windows.md#input)), with no text to act on. So a
-text field keeps Control+Z, and Super+C while it has a selection, the editor keeps every key its
-keymap uses, and Control+S that nothing in the window uses runs Save. A control that has no use for
+reported no change, or a key pressed with Super, which the compositor sends as a standard request
+for Super+C, X, V, A, comma and O and as a `chord` for any other it has no use for
+([services/windows.md](../../services/windows.md#input)), where the focused control had no use for
+it. So a text field keeps Control+Z and Super+Z, and Super+C while it has a selection, the editor
+keeps every key its keymap uses and Super+F, and Control+S that nothing in the window uses runs
+Save. A control that has no use for
 a key must leave everything as it was for the key to reach the commands, which is why the editor
 clears its status line only for keys its keymap takes. A chord that is a command's is taken whether
 or not the command runs: a disabled command's, and a repeat of one that does not repeat, go
@@ -77,15 +79,15 @@ such as the [Viewer](../../apps/viewer/README.md#commands), can run commands fro
 `,` and `.`, which a text field with the focus types instead.
 
 Super+, is the request for the application's settings, so an application's Settings command
-declares it. The menu's own request, Super+M, and the compositor's other Super keys never reach a
-window's commands.
+declares it. The menu's own request, Super+M, and the compositor's
+[other keys](../../services/windows.md#layout-and-decorations) never reach a window's commands.
 
 A program that draws itself, as the [Terminal](../../services/terminal.md#menu) does, has no tree
 to offer keys to first. A [`ChordReader`](../../user-include/ui/input.h) follows its window's
 events to give the chord each key press and request makes, and the program decides where its
 commands' keys come in: the Terminal's come before the program it runs, since the keys a command
-takes are the Terminal's own, while a standard request goes to its find bar first when that has
-text to act on.
+takes are the Terminal's own, while a key pressed with Super goes to its find bar first while that
+has a use for it.
 
 ### Standard ids
 
@@ -122,7 +124,8 @@ and `Shift` in that order, then the key, joined by `+`: `Ctrl+Shift+S`, `Alt+Lef
 
 - no key, or two, and a modifier named twice or after the key;
 - Shift with a character other than a letter;
-- Super with anything but C, X, V, A, comma and O, the keys whose requests reach a window.
+- Super with a named key, with `Ctrl` or `Alt`, or with a character the compositor keeps: Q, W, M,
+  J, L, `.`, 1 to 9 and what those digits type with Shift, and `Super+Shift+V`.
 
 A chord runs one command at most. When two commands declare the same chord, the first declared
 keeps it and the other has none.

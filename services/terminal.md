@@ -86,7 +86,7 @@ keys the Terminal takes before the program it runs sees them:
 | Command | Id | Keys |
 |---|---|---|
 | Copy, Paste | `copy`, `paste` | Super+C, Super+V; see [Copy and paste](#copy-and-paste) |
-| Find | `find` | Control+Shift+F; see [Finding text](#finding-text) |
+| Find | `find` | Super+F; see [Finding text](#finding-text) |
 | Previous Prompt, Next Prompt | `previous-prompt`, `next-prompt` | Control+Shift+Up, Control+Shift+Down |
 | Select Output | `select-output` | Control+Shift+O |
 | New Terminal Here | `new-terminal` | Control+Shift+N |
@@ -94,7 +94,7 @@ keys the Terminal takes before the program it runs sees them:
 
 The middle four are [shell integration's](#shell-integration). Copy and Paste run from their keys
 are carried out in order with the keys typed around them, and Super+X copies as Super+C does; while
-the find bar has focus, Super+C, X and V edit its text instead. Choices made in the menu are kept in
+the find bar has focus, Super+C, X, V, A and Z edit its text instead. Choices made in the menu are kept in
 `/User/State/Terminal/Menu.json`. The menu's requests and the commands' keys reach the Terminal's
 window and never the program it runs.
 
@@ -155,12 +155,12 @@ that still does not fit is drawn as plain text.
 
 ## Finding text
 
-**Control+Shift+F** (**Find** in the [menu](#menu)) opens a bar at the top right of the window, over
+**Super+F** (**Find** in the [menu](#menu)) opens a bar at the top right of the window, over
 the text, holding a field, a count of what was found and **Older** and **Newer** buttons. It searches
 all of the scrollback and the screen as you type. A search ignores case unless what is typed holds a
 capital; it matches across a row that wrapped, but not across a line break. The bar stays open until
 Escape, or its close button, ends the search. A press in the text gives the keyboard back to the
-program with the bar left open; Control+Shift+F, or a press in the field, moves it back.
+program with the bar left open; Super+F, or a press in the field, moves it back.
 
 Enter or **Older** moves to the next match toward older output, and Shift+Enter or **Newer** to the
 next toward newer, wrapping at either end. The count, such as `3 of 12`, runs from the newest. The
@@ -168,8 +168,8 @@ match moved to is [selected](#copy-and-paste), so Super+C copies it and it stays
 search ends; the view scrolls it clear of the bar. Every other match in view is tinted
 the appearance's `selectionRow` color. Output keeps being searched, and the count kept current, while the bar is open.
 
-Super+C copies the field's selection when it has one and the screen's selection otherwise; Super+V, X
-and A act on the field while it has the keyboard.
+Super+C copies the field's selection when it has one and the screen's selection otherwise; Super+V, X,
+A, Z and Shift+Z act on the field while it has the keyboard.
 
 ## Pseudoterminals
 

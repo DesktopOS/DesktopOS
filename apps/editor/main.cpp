@@ -415,7 +415,7 @@ private:
     std::vector<ui::Command> commands;
     auto request = [this](Kind kind) { return [this, kind] { requested({kind}); }; };
     commands.push_back(
-        {.id = "new", .title = "New", .chord = chord("Ctrl+N"), .run = request(Kind::New)});
+        {.id = "new", .title = "New", .chord = chord("Super+N"), .run = request(Kind::New)});
     commands.push_back({.id = "open",
                         .title = "Open\u2026",
                         .chord = chord("Ctrl+O"),

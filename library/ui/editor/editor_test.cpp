@@ -47,7 +47,8 @@ std::string Fixture::selected() {
 }
 
 // Keys written as vi's documentation writes them: characters type themselves, and <Esc>, <CR>,
-// <BS>, <C-x>, <M-x>, <S-Tab>, <Up> and their like are keys and chords. <lt> is a <.
+// <BS>, <C-x>, <M-x>, <S-Tab>, <Up> and their like are keys and chords. <lt> is a <. <D-z>,
+// <D-S-z> and <D-f> are the window's Super+Z, Super+Shift+Z and Super+F.
 void Fixture::keys(std::string_view written) {
   for (size_t at = 0; at < written.size();) {
     if (written[at] == '<') {
@@ -102,6 +103,14 @@ void Fixture::service() {
 }
 
 void Fixture::named(std::string_view name) {
+  if (name == "D-f") {
+    tree.search();
+    return;
+  }
+  if (name == "D-z" || name == "D-S-z") {
+    tree.undo(name == "D-S-z");
+    return;
+  }
   KeyPress press;
   for (;;) {
     if (name.starts_with("C-") && name.size() > 2) {
@@ -218,12 +227,38 @@ void typing() {
   check(home.caret() == 2 && home.selected().empty(), "Right collapses a selection to its end");
 
   Fixture words("one two_three, four");
-  words.keys("<C-Right>");
-  check(words.caret() == 4, "Control+Right goes past a word and the space after it");
-  words.keys("<C-Right><C-Right>");
-  check(words.caret() == 15, "a word holds underscores and punctuation is a word of its own");
-  words.keys("<C-BS>");
-  check(words.text() == "one two_threefour", "Control+Backspace deletes back to a word's start");
+  words.keys("<A-Right>");
+  check(words.caret() == 3, "Alt+Right goes to the end of a word");
+  words.keys("<A-Right>");
+  check(words.caret() == 13, "past the space before the next, which holds underscores");
+  words.keys("<A-Right>");
+  check(words.caret() == 14, "and punctuation is a word of its own");
+  words.keys("<C-S-Right>");
+  check(words.selected() == " four", "Control+Shift+Right selects to a word's end");
+  words.keys("<A-Left>");
+  check(words.caret() == 13, "Alt+Left goes to the start of the word before a selection");
+  words.keys("<C-Del><C-Del><C-BS>");
+  check(words.text() == "one ", "Control+Delete and Control+Backspace delete by words");
+
+  Fixture across("one\n\n  two  \nthree");
+  across.keys("<A-Right><A-Right>");
+  check(across.caret() == 10, "Alt+Right goes on to the next line with a word");
+  across.keys("<A-Right>");
+  check(across.caret() == across.text().size(), "past white space at the end of one");
+  across.keys("<A-Left><A-Left>");
+  check(across.caret() == 7, "Alt+Left goes back to the line before");
+  across.keys("<A-Left>");
+  check(across.caret() == 0, "past an indentation and an empty line");
+  across.keys("<A-Left>");
+  check(across.caret() == 0, "and stops at the start");
+
+  Fixture motions("one\ntwo\nthree");
+  motions.keys("<C-f><C-n>");
+  check(motions.caret() == 5, "Control+F goes a character forward and Control+N a line down");
+  motions.keys("<C-b><C-n><C-p><C-p>");
+  check(motions.caret() == 0, "Control+B goes back and Control+P up");
+  motions.keys("<C-S-f><C-S-n>");
+  check(motions.selected() == "one\nt", "and Shift selects as they move");
 
   Fixture goal("abcdef\nab\nabcdef");
   goal.keys("<Right><Right><Right><Right><Right><Down>");
@@ -278,7 +313,7 @@ void lines() {
 
 void finding() {
   Fixture f("alpha beta\nAlpha gamma\nbeta");
-  f.keys("<C-f>beta");
+  f.keys("<D-f>beta");
   check(f.selected() == "beta" && f.caret() == 10, "a search finds as the pattern is typed");
   f.keys("<CR><F3>");
   check(f.selection().first() == 23, "F3 finds the next match");
@@ -286,12 +321,18 @@ void finding() {
   check(f.selection().first() == 6, "and wraps past the end");
   f.keys("<S-F3>");
   check(f.selection().first() == 23, "Shift+F3 goes back");
-  f.keys("<Esc><C-Home><C-f>alpha<CR>");
+  f.keys("<Esc><C-Home><D-f>alpha<CR>");
   check(f.selection().first() == 0, "a pattern without capitals matches either case");
   f.keys("<F3>");
   check(f.selection().first() == 11, "so it finds Alpha too");
-  f.keys("<C-f>zzz");
+  f.keys("<D-f>zzz");
   check(f.status() == "Find: zzz", "the prompt shows what is typed");
+  f.keys("<D-z>");
+  check(f.status() == "Find: zzz" && f.text().starts_with("alpha"),
+        "an open prompt keeps Super+Z from the text");
+  f.keys("<A-Left>a<C-e><C-p>");
+  check(f.status() == "Find: alpha", "its keys move as a field's do, and Control+P goes back");
+  f.keys("<C-n>");
   f.keys("<Esc>");
   check(f.selection().first() == 11 && f.status().empty(), "Escape goes back to where it began");
 
@@ -313,14 +354,14 @@ void requests() {
   Fixture f("text");
   f.keys("<C-g>x<CR>");
   auto said = f.status();
-  f.keys("<C-s><C-S-s><C-o><C-n><C-w>");
+  f.keys("<C-s><C-S-s><C-o><C-w>");
   check(f.requests.empty() && !said.empty() && f.status() == said,
-        "the standard keys leave Control+S, O, N and W to the window");
+        "the standard keys leave Control+S, O and W to the window");
 }
 
 void clipboard() {
   Fixture f("one two\nthree");
-  f.keys("<C-Right><S-End>");
+  f.keys("<A-Right><Right><S-End>");
   auto target = f.tree.textTarget();
   check(target && target->selected == "two" && target->plumbed == "two",
         "the clipboard takes the selection");
@@ -349,6 +390,24 @@ void clipboard() {
     target = all.tree.textTarget();
     check(target && all.tree.edit(*target, Tree::Edit::Paste, "three") && all.text() == "three",
           "whichever the keys, a paste after Super+A replaces everything");
+  }
+}
+
+// Super+Z, Super+Shift+Z and Super+F, which do the same whichever the keys.
+void shared() {
+  for (auto keys : {Keys::Standard, Keys::Vi, Keys::Emacs}) {
+    Options options;
+    options.keys = keys;
+    Fixture f("one two", options);
+    if (keys == Keys::Vi) {
+      f.keys("i");
+    }
+    f.keys("x<D-z>");
+    check(f.text() == "one two", "Super+Z undoes what was just typed");
+    f.keys("<D-S-z>");
+    check(f.text() == "xone two", "and Super+Shift+Z does it again");
+    f.keys("<D-z><D-f>two<CR>");
+    check(f.text() == "one two" && f.selection().first() >= 4, "Super+F finds");
   }
 }
 
@@ -569,6 +628,7 @@ int main(int argc, char **argv) {
   finding();
   requests();
   clipboard();
+  shared();
   pointer();
   menu();
   wrapping();

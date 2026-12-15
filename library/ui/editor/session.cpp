@@ -58,6 +58,14 @@ struct Segments {
     }
     return at;
   }
+  // Past any gap at `at`, then to the end of the word after it.
+  size_t end(size_t at) const {
+    const auto end = breaks.words.back();
+    while (at < end && gap(at)) {
+      at = around(at).second;
+    }
+    return at < end ? around(at).second : at;
+  }
 };
 
 // Characters of a line that is not all printable ASCII: grapheme clusters, or for text that is not
@@ -384,6 +392,32 @@ size_t Session::wordRight(size_t offset) {
     return std::min(size(), offset + 1);
   }
   return start + Segments(text(start, end)).right(offset - start);
+}
+size_t Session::previousWord(size_t offset) {
+  auto index = lineOf(offset);
+  // Only white space before it on its line, so the word is on a line above.
+  while (index > 0 && offset <= firstNonBlank(index)) {
+    --index;
+    offset = lineEnd(index);
+  }
+  auto start = lineStart(index);
+  return start + Segments(text(start, lineEnd(index))).left(offset - start);
+}
+size_t Session::nextWord(size_t offset) {
+  for (auto index = lineOf(offset);; ++index) {
+    auto start = lineStart(index);
+    auto line = text(start, lineEnd(index));
+    Segments segments(line);
+    auto from = offset > start ? offset - start : 0;
+    auto to = segments.end(from);
+    // It ended on a word, unless all it passed was white space.
+    if (to > from && !segments.gap(segments.around(to - 1).first)) {
+      return start + to;
+    }
+    if (index + 1 >= lines()) {
+      return size();
+    }
+  }
 }
 Match Session::wordAt(size_t offset) {
   auto index = lineOf(offset);
@@ -975,21 +1009,8 @@ bool Session::promptKey(const KeyPress &press) {
       }
       return true;
     }
-    if (press.letter('a')) {
-      line.caret = 0;
-      return true;
-    }
-    if (press.letter('e')) {
-      line.caret = line.text.size();
-      return true;
-    }
-    if (press.letter('b')) {
-      line.caret = character(false);
-      return true;
-    }
-    if (press.letter('f')) {
-      line.caret = character(true);
-      return true;
+    if (auto motion = press.motion()) {
+      return promptKey({*motion});
     }
     if (press.letter('h')) {
       return promptKey({Key::Backspace});
@@ -1041,10 +1062,10 @@ bool Session::promptKey(const KeyPress &press) {
     return true;
   }
   case Key::Left:
-    line.caret = character(false);
+    line.caret = press.byWord() ? Segments(line.text).left(line.caret) : character(false);
     return true;
   case Key::Right:
-    line.caret = character(true);
+    line.caret = press.byWord() ? Segments(line.text).end(line.caret) : character(true);
     return true;
   case Key::Home:
     line.caret = 0;

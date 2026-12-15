@@ -96,8 +96,8 @@ long ago, or that it is pinned. The entry the clipboard holds is checked.
 
 Choosing an entry makes it what the clipboard holds and pastes it into the window the launcher
 opened over, as Super+V there would (`Compositor.useClipboardEntry`), so Super+Shift+V, Down, Enter
-pastes the copy before last. Ctrl+P pins the selected entry, or unpins it, and Shift+Delete forgets
-it, the launcher staying open; a secret and a copy that joins no history cannot be pinned, and pinning
+pastes the copy before last. Ctrl+Shift+P pins the selected entry, or unpins it, and Shift+Delete
+forgets it, the launcher staying open; a secret and a copy that joins no history cannot be pinned, and pinning
 past the pinned entries' bounds says so on the bar. Pinned entries are kept on the user volume until
 they are unpinned, so they are there after a restart. Clipboard settings turn the history off.
 
@@ -264,7 +264,7 @@ unmeasured. Their colors are the chosen scheme's `hud` in `system.appearance`
 ([style.md](../../library/ui/style.md#hud-surfaces)), which `ui::hudColors` turns into a palette.
 
 Super+Space reaches the Shell as a [panel event](../../services/windows.md#panel-events), and
-floating a window is Super+F.
+floating a window is Super+.
 
 ## Testing
 
