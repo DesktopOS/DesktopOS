@@ -207,10 +207,10 @@ struct Event {
   // A left-button press in this window's content, or a kMenu from its caption icon, dismissed its
   // popups, one of which had focus. Never set for a press on a popup.
   bool dismissedPopup = false;
-  // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
-  std::string text;
   // kChord: whether Shift is held, which the window may not have seen go down.
   bool shift = false;
+  // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
+  std::string text;
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero
   // for an event the compositor made; see window.capnp's InputEvent.
   uint64_t time = 0;
