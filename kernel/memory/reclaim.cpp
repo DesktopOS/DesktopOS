@@ -263,14 +263,12 @@ void wakeReclaimIfShort() {
   }
 }
 
-bool reclaimForAllocation() {
-  // Enough to cover a fault's run and the ones right behind it, so a burst sweeps once rather than
-  // once per page.
-  constexpr size_t kEnough = 64;
+std::atomic_bool RoomShort;
 
-  auto freed = dropLazyPages(kEnough);
-  if (freed < kEnough) {
-    freed += reclaimPages(kEnough - freed);
+static bool reclaimNow(size_t wanted) {
+  auto freed = dropLazyPages(wanted);
+  if (freed < wanted) {
+    freed += reclaimPages(wanted - freed);
   }
   if (!freed) {
     return false;
@@ -283,6 +281,22 @@ bool reclaimForAllocation() {
   // after a burst is over.
   evaluatePressure();
   return true;
+}
+
+bool reclaimForAllocation() {
+  // Enough to cover a fault's run and the ones right behind it, so a burst sweeps once rather than
+  // once per page.
+  return reclaimNow(64);
+}
+
+void reclaimForCall() {
+  // Cleared first, so that the allocator can set it again meanwhile. Set again when nothing could
+  // be had, for the next call to try.
+  RoomShort.store(false, std::memory_order_relaxed);
+  auto wanted = roomWanted();
+  if (wanted && !reclaimNow(wanted)) {
+    RoomShort.store(true, std::memory_order_relaxed);
+  }
 }
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }

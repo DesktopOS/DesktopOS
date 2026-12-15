@@ -28,6 +28,10 @@ bool PageMagazinesEnabled;
 // not repeat.
 constexpr uint64_t kReservedPages = 1024;
 
+// Free pages over the reserve a system call starts with where reclaiming can provide them: 2 MB,
+// more than most calls take, and some for what other processors take while one runs.
+constexpr uint64_t kRoomPages = 512;
+
 // One lock for all regions. Nothing holds two, these machines have one to three regions, and
 // contention is avoided by the per-processor magazines below, not by lock granularity.
 static Spinlock regionLock{"physical regions"};
@@ -249,6 +253,9 @@ static physaddr_t takeFromRegions(unsigned order, physaddr_t limit, bool reserve
 // while memory is plentiful, so each take, and each refusal, checks whether to wake it.
 static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
   auto address = takeFromRegions(order, limit, reserve);
+  if (roomWanted() && !RoomShort.load(std::memory_order_relaxed)) {
+    RoomShort.store(true, std::memory_order_relaxed);
+  }
   wakeReclaimIfShort();
   return address;
 }
@@ -503,6 +510,11 @@ uint64_t freePageCount() {
   }
 
   return free;
+}
+
+uint64_t roomWanted() {
+  auto free = freePageCount();
+  return (free < kReservedPages + kRoomPages) ? kReservedPages + kRoomPages - free : 0;
 }
 
 uint64_t totalPageCount() {

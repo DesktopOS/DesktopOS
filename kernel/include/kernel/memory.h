@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <atomic>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
@@ -69,8 +70,22 @@ void createReclaimer();
 // trying again is worth it. Call without holding locks, as reclaimPages.
 bool reclaimForAllocation();
 
-// How many times reclaimForAllocation freed something. Without this, a fault that reclaims and
-// continues is indistinguishable from one that never lacked memory.
+// Whether free memory has fallen so near the reserve that a system call might not find what it
+// allocates. Set by the physical allocator and cleared by makeRoom.
+extern std::atomic_bool RoomShort;
+
+// Reclaims as reclaimForAllocation does, before a system call runs rather than once it has failed:
+// most calls cannot try again part way, and few of their callers can do without what they asked
+// for. The dispatcher calls it, holding no locks.
+void reclaimForCall();
+inline void makeRoom() {
+  if (RoomShort.load(std::memory_order_relaxed)) {
+    reclaimForCall();
+  }
+}
+
+// How many times either freed something. Without this, a fault that reclaims and continues is
+// indistinguishable from one that never lacked memory.
 uint64_t faultReclaimCount();
 
 // Current memory pressure level, computed by the sweep and by any fault that had to reclaim, from

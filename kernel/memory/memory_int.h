@@ -141,6 +141,9 @@ extern size_t RegionCount;
 MemoryRegion *findRegion(physaddr_t address);
 PageInfo *getPageInfo(physaddr_t address);
 
+// Pages a system call about to run would have reclaimed first; see makeRoom.
+uint64_t roomWanted();
+
 // Publishes every page boot did not claim to the allocator and reports totals. Called once from
 // initializeMemory, before anything allocates.
 void publishFreePages();

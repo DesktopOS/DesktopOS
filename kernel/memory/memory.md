@@ -41,8 +41,14 @@ The fault path in [address_space.cpp](address_space.cpp) differs: after allocati
 failure it frees lazily freed pages and reclaims, and retries, for as long as that frees
 any (`reclaimForAllocation`), then ends a process once. It does not compress. Both run
 after releasing the region lock because they can acquire locks in other address spaces.
-`pagesetWrite` and `pagerCollectPages`, which write to files and write them out, reclaim
-and retry the same way, but fail with `kNoMemory` rather than end a process.
+
+A system call that runs out of memory fails with `kNoMemory`, since it cannot be tried
+again part way, and some callers have nothing to fall back on: a page the filesystem
+could not supply ends the program waiting for it. Faults leave free memory at the
+[reserve](#the-reserve), where every such call would fail, so the dispatcher reclaims
+before a call runs (`makeRoom`) while fewer than 2 MB of free pages lie over the
+reserve. `pagesetWrite` and `pagerCollectPages`, which take a page for each they write,
+also reclaim and retry as a fault does. None of them ends a process.
 
 `Process::largest()` selects a running user process by what ending it would free: its
 private, page-table and [charged pageset](#pageset-charges) pages, plus the storage

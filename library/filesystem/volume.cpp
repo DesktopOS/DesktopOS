@@ -2856,11 +2856,9 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   // separate pool from the format's reads, since filling asks the format where the bytes are, and
   // that read must not wait for a buffer this fill holds.
   auto scratch = co_await reader->claim();
-  auto ok = scratch && active && co_await readBytes(file, offset, length, scratch.data(), &scratch);
-
-  if (ok) {
-    ok = supplyPages(file, offset, scratch.pages(), 0, length);
-  }
+  auto read =
+      scratch && active && co_await readBytes(file, offset, length, scratch.data(), &scratch);
+  auto ok = read && supplyPages(file, offset, scratch.pages(), 0, length);
   if (ok && active) {
     noted(file, offset, length);
   }
@@ -2869,8 +2867,8 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     // Fail permanently and wake every waiting faulter. A page that could not be read will not read
     // next time (the volume failed), and reporting it is better than leaving a program blocked on a
     // request that will never be answered.
-    desktop::base::logError("Reading %llu bytes at %llu of a file failed.",
-                            static_cast<unsigned long long>(length),
+    desktop::base::logError("%s %llu bytes at %llu of a file failed.",
+                            read ? "Supplying" : "Reading", static_cast<unsigned long long>(length),
                             static_cast<unsigned long long>(offset));
     base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
                          active ? SystemCallError::kUnexpected : SystemCallError::kCanceled);

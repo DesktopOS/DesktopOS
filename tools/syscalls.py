@@ -416,6 +416,8 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             "  // way the rest of the kernel is written and throws rather than restating a mapping that\n",
             "  // belongs in a single place.\n",
             "  try {\n",
+            "    // While nothing is locked and the call has done nothing yet.\n",
+            "    makeRoom();\n",
             "    return kTable[number](arguments);\n",
             "  } catch (const std::exception &e) {\n",
             "    return errorOf(e);\n",
