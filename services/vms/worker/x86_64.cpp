@@ -78,51 +78,6 @@ constexpr uint64_t kStealTimeOn = 1;
 // what is not RAM, such as the system image, uncached.
 constexpr uint64_t kWriteBackDefault = 0x806;
 
-// Processor identity.
-constexpr uint32_t kHypervisorLeaf = 0x40000000;
-constexpr uint32_t kKvmFeaturesLeaf = 0x40000001;
-constexpr uint32_t kKvmStealTime = 1u << 5;
-constexpr uint32_t kMostBasicLeaf = 0xd;
-constexpr uint32_t kMostExtendedLeaf = 0x80000008;
-
-// What leaf 1 passes on from the host: in ecx SSE3, PCLMULQDQ, SSSE3, FMA, CMPXCHG16B, SSE4.1,
-// SSE4.2, MOVBE, POPCNT, AES, XSAVE, AVX, F16C and RDRAND; in edx FPU, VME, DE, PSE, TSC, MSR,
-// PAE, CX8, APIC, SEP, MTRR, PGE, CMOV, PAT, PSE36, CLFLUSH, MMX, FXSR, SSE and SSE2. Machine
-// checks, monitor/mwait, performance counters, PCIDs and virtualization are left out, since the
-// kernel switches none of them for a guest.
-constexpr uint32_t kLeaf1Ecx = (1u << 0) | (1u << 1) | (1u << 9) | (1u << 12) | (1u << 13) |
-                               (1u << 19) | (1u << 20) | (1u << 22) | (1u << 23) | (1u << 25) |
-                               (1u << 26) | (1u << 28) | (1u << 29) | (1u << 30);
-constexpr uint32_t kLeaf1Edx = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) |
-                               (1u << 5) | (1u << 6) | (1u << 8) | (1u << 9) | (1u << 11) |
-                               (1u << 12) | (1u << 13) | (1u << 15) | (1u << 16) | (1u << 17) |
-                               (1u << 19) | (1u << 23) | (1u << 24) | (1u << 25) | (1u << 26);
-constexpr uint32_t kX2Apic = 1u << 21;
-constexpr uint32_t kTscDeadline = 1u << 24;
-constexpr uint32_t kOsXsave = 1u << 27;
-constexpr uint32_t kHypervisor = 1u << 31;
-constexpr uint32_t kThreads = 1u << 28;
-
-// Leaf 7: FSGSBASE, BMI1, AVX2, SMEP, BMI2, ERMS, RDSEED, ADX, SMAP, CLFLUSHOPT, CLWB and SHA in
-// ebx; VAES, VPCLMULQDQ and RDPID in ecx; fast short rep movs in edx. Protection keys, AVX-512 and
-// what needs state beyond AVX's are left out.
-constexpr uint32_t kLeaf7Ebx = (1u << 0) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) |
-                               (1u << 9) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 23) |
-                               (1u << 24) | (1u << 29);
-constexpr uint32_t kLeaf7Ecx = (1u << 9) | (1u << 10) | (1u << 22);
-constexpr uint32_t kLeaf7Edx = 1u << 4;
-
-// Extended leaf 1: LAHF, LZCNT, SSE4A, misaligned SSE, PREFETCHW, XOP, FMA4 and TBM in ecx; in edx
-// SYSCALL, NX, MMXEXT, 1 GB pages, RDTSCP and long mode, with leaf 1's bits AMD repeats here.
-constexpr uint32_t kExtendedEcx = (1u << 0) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) |
-                                  (1u << 11) | (1u << 16) | (1u << 21);
-constexpr uint32_t kExtendedEdx = (kLeaf1Edx & 0x0183f3ff) | (1u << 11) | (1u << 20) | (1u << 22) |
-                                  (1u << 26) | (1u << 27) | (1u << 29);
-
-// The extended state the guest may enable, and the size of the area that holds it.
-constexpr uint64_t kGuestStates = 7;
-uint32_t stateSize(uint64_t states) { return (states & 4) ? 832 : 576; }
-
 constexpr uint64_t kPaging = uint64_t{1} << 31;
 constexpr uint64_t kLongModeActive = uint64_t{1} << 10;
 constexpr uint64_t kOsXsaveEnabled = uint64_t{1} << 18;
@@ -141,13 +96,11 @@ uint64_t mask(unsigned size) {
   return (size >= 8) ? ~uint64_t{0} : (uint64_t{1} << (size * 8)) - 1;
 }
 
-// The bits of an APIC ID that number processors in a package of `processors`.
-unsigned processorBits(uint32_t processors) {
-  unsigned bits = 0;
-  while ((1u << bits) < processors) {
-    ++bits;
-  }
-  return bits;
+// The host's answer to cpuid.
+Identity::Leaf hostIdentity(uint32_t leaf, uint32_t subleaf) {
+  Identity::Leaf answer;
+  __cpuid_count(leaf, subleaf, answer.eax, answer.ebx, answer.ecx, answer.edx);
+  return answer;
 }
 
 // The host's time stamp counter's rate, in kHz, as the kernel counts it.
@@ -200,7 +153,8 @@ struct Machine::Processor {
   }
 };
 
-Machine::Machine(const Configuration &configuration) : configuration_(configuration) {
+Machine::Machine(const Configuration &configuration)
+    : configuration_(configuration), identity_(hostIdentity, configuration.processors) {
   registers_[kMemoryTypeDefault] = kWriteBackDefault;
   registers_[kMiscEnable] = kMiscEnableDefault;
 }
@@ -371,16 +325,15 @@ bool Machine::build() {
   memcpy(table + 8, "DESKTOP LINUX       ", 20);
   put<uint16_t>(table + 34, static_cast<uint16_t>(processors + 2 + IoApic::kPins));
   put<uint32_t>(table + 36, 0xfee00000);
-  unsigned eax, ebx, ecx, edx;
-  __cpuid(1, eax, ebx, ecx, edx);
+  auto identity = identity_.answer(1, 0, {});
   auto *at = table + 44;
   for (uint32_t i = 0; i < processors; ++i, at += 20) {
     at[0] = 0;
     at[1] = static_cast<uint8_t>(i);
     at[2] = 0x14;
     at[3] = i ? 1 : 3;
-    put<uint32_t>(at + 4, eax);
-    put<uint32_t>(at + 8, edx & kLeaf1Edx);
+    put<uint32_t>(at + 4, identity.eax);
+    put<uint32_t>(at + 8, identity.edx);
   }
   at[0] = 1;
   memcpy(at + 2, "ISA   ", 6);
@@ -496,7 +449,12 @@ uint64_t Machine::stolenTime(uint32_t number) {
   return processor ? processor->stealTime : 0;
 }
 
+uint64_t Machine::hostFeatures(const Configuration &configuration) {
+  return Identity(hostIdentity, configuration.processors).features();
+}
+
 void Machine::saveController(Saved &saved) {
+  identity_.save(saved);
   ioApic_->save(saved);
   saved.put(static_cast<uint32_t>(registers_.size()));
   for (auto [number, value] : registers_) {
@@ -506,7 +464,7 @@ void Machine::saveController(Saved &saved) {
 
 bool Machine::loadController(Loaded &loaded) {
   uint32_t count = 0;
-  if (!ioApic_->load(loaded) || !loaded.get(count)) {
+  if (!identity_.load(loaded) || !ioApic_->load(loaded) || !loaded.get(count)) {
     return false;
   }
   registers_.clear();
@@ -578,113 +536,21 @@ void Machine::serve(Processor &processor) {
 void Machine::identify(Processor &processor) {
   auto &r = processor.exit.registers;
   auto leaf = static_cast<uint32_t>(r.rax);
-  auto subleaf = static_cast<uint32_t>(r.rcx);
-  unsigned out[4] = {};
-  auto host = [&](uint32_t which, uint32_t sub) {
-    __cpuid_count(which, sub, out[0], out[1], out[2], out[3]);
-  };
-  unsigned hostBasic = 0, hostExtended = 0, unused;
-  __cpuid(0, hostBasic, unused, unused, unused);
-  __cpuid(0x80000000, hostExtended, unused, unused, unused);
-  auto basic = std::min(hostBasic, kMostBasicLeaf);
-  auto extended = std::min(hostExtended, kMostExtendedLeaf);
-  auto processors = configuration_.processors;
-  auto bits = processorBits(processors);
 
   // Linux reads the extended state the guest enabled from leaves 1 and 13.
-  VcpuSystemState system = {};
+  Identity::Asker asker = {.number = processor.number};
   if ((leaf == 1) || (leaf == 0xd)) {
+    VcpuSystemState system = {};
     (void)base::vcpuReadState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+    asker.extendedStates = system.cr4 & kOsXsaveEnabled;
+    asker.states = system.xcr0;
   }
 
-  if ((leaf & 0xf0000000) == kHypervisorLeaf) {
-    // KVM's signature, so that Linux keeps the x2APIC mode the processors start in, which it does
-    // only under a hypervisor it knows, and of KVM's features only steal time.
-    if (leaf == kHypervisorLeaf) {
-      out[0] = kKvmFeaturesLeaf;
-      memcpy(&out[1], "KVMKVMKVM\0\0\0", 12);
-    } else if (leaf == kKvmFeaturesLeaf) {
-      out[0] = kKvmStealTime;
-    }
-  } else if (leaf < 0x80000000 ? (leaf <= basic) : (leaf <= extended)) {
-    switch (leaf) {
-    case 0:
-      host(0, 0);
-      out[0] = basic;
-      break;
-    case 1:
-      host(1, 0);
-      out[1] = (out[1] & 0xffff) | ((1u << bits) << 16) | (processor.number << 24);
-      out[2] = (out[2] & kLeaf1Ecx) | kX2Apic | kTscDeadline | kHypervisor |
-               ((system.cr4 & kOsXsaveEnabled) ? kOsXsave : 0);
-      out[3] = (out[3] & kLeaf1Edx) | ((processors > 1) ? kThreads : 0);
-      break;
-    case 6:
-      // Its APIC timer runs whatever the processor's power state.
-      out[0] = 1u << 2;
-      break;
-    case 7:
-      if (subleaf == 0) {
-        host(7, 0);
-        out[0] = 0;
-        out[1] &= kLeaf7Ebx;
-        out[2] &= kLeaf7Ecx;
-        out[3] &= kLeaf7Edx;
-      }
-      break;
-    case 0xd:
-      if (subleaf == 0) {
-        host(0xd, 0);
-        out[0] &= kGuestStates;
-        out[1] = stateSize(system.xcr0);
-        out[2] = stateSize(out[0]);
-        out[3] = 0;
-      } else if (subleaf == 1) {
-        host(0xd, 1);
-        // XSAVEOPT, XSAVEC and XGETBV with ecx 1, and not XSAVES.
-        out[0] &= 7;
-        out[1] = stateSize(system.xcr0);
-        out[2] = out[3] = 0;
-      } else if (subleaf == 2) {
-        host(0xd, 2);
-      }
-      break;
-    case 0x80000000:
-      host(leaf, 0);
-      out[0] = extended;
-      break;
-    case 0x80000001:
-      host(leaf, 0);
-      out[2] &= kExtendedEcx;
-      out[3] &= kExtendedEdx;
-      break;
-    case 0x80000002:
-    case 0x80000003:
-    case 0x80000004:
-    case 0x80000005:
-    case 0x80000006:
-      host(leaf, 0);
-      break;
-    case 0x80000007:
-      // The time stamp counter runs at one rate.
-      out[3] = 1u << 8;
-      break;
-    case 0x80000008:
-      host(leaf, 0);
-      out[0] &= 0xffff;
-      out[1] = 0;
-      out[2] = (bits << 12) | (processors - 1);
-      out[3] = 0;
-      break;
-    default:
-      break;
-    }
-  }
-
-  r.rax = out[0];
-  r.rbx = out[1];
-  r.rcx = out[2];
-  r.rdx = out[3];
+  auto answer = identity_.answer(leaf, static_cast<uint32_t>(r.rcx), asker);
+  r.rax = answer.eax;
+  r.rbx = answer.ebx;
+  r.rcx = answer.ecx;
+  r.rdx = answer.edx;
   processor.finish(processor.exit.nextInstruction);
 }
 

@@ -199,8 +199,9 @@ interrupt state ([kernel/guests.md](../kernel/guests.md#objects)), and the pages
 memory that hold anything but zeroes, which `pagesetPresence`
 ([memory.md](../kernel/memory/memory.md#volatile-memory-and-pressure)) finds without touching the
 rest. It is written beside its name and renamed into place. A worker resumes a file only if the
-same worker program saved it, from the same Linux component, with the same memory and processors;
-otherwise it boots Linux, and logs that it did. There are two:
+same worker program saved it, from the same Linux component, with the same memory and processors, and
+on x86_64 only on a computer whose processors have the same features; otherwise it boots Linux, and
+logs that it did. There are two:
 
 - **`Image.state`** is Linux as it first starts. A guest booted is saved as its agent first says it
   is ready, before it mounts the disk or the shared folders or makes the user, and then goes on.
@@ -283,10 +284,13 @@ The guest is a PC with nothing of a PC's but its processors:
 - **Devices** are on pins from 5, and the kernel's command line names them. Their registers are
   reached through instructions the worker decodes ([decode.cpp](vms/worker/decode.cpp)):
   moves to and from memory, and moves with zero extension.
-- **Processor identity:** the host's features less those the kernel does not switch for a guest,
-  KVM's signature, which keeps Linux in x2APIC mode, and the time stamp counter's rate. Of KVM's
-  features the guest has only steal time: a processor that writes the address of its record to
-  KVM's register has the kernel write its [stolen time](../kernel/guests.md#stolen-time) there.
+- **Processor identity** ([identity.cpp](vms/worker/identity.cpp)): the host's features less those
+  the kernel does not switch for a guest, with each of the guest's processors a core with one thread
+  in one package. The caches are the host's, the last level shared by all of them. The host is asked
+  once, as the guest starts. Linux also gets KVM's signature, which keeps it in x2APIC mode, and the
+  time stamp counter's rate. Of KVM's features it has only steal time: a processor that writes the
+  address of its record to KVM's register has the kernel write its
+  [stolen time](../kernel/guests.md#stolen-time) there.
   Memory type ranges are on, all write-back.
 - **Model-specific registers:** those the kernel keeps, and a few Linux sets that change nothing
   here. Any other raises a general protection fault, as on a processor without it.
@@ -751,7 +755,12 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 - **A command does not outlive the computer stopping**: its program is saved with the guest, but
   its connection to `linux` is gone as the guest resumes.
 - **A guest saved by another worker or Linux component is not resumed**, as after a system update,
-  losing what it had in memory and the programs it ran.
+  nor on x86_64 one saved on a computer with other processors, losing what it had in memory and the
+  programs it ran.
+- **Linux does nothing against side channels**: its kernel is built without the mitigations for
+  Spectre, Meltdown and the like, so a program in Linux may be able to read the memory of Linux's
+  kernel and of other programs in Linux. Nor does the host protect itself from the guest
+  ([The switch](../kernel/guests.md#the-switch)).
 - **A name the host adds while a guest is saved** is not reported to inotify in Linux, unless Linux
   had looked it up and found it missing.
 - **A file held across a save is opened again by its path**: one the host renamed meanwhile fails,
@@ -771,4 +780,3 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
   networks apart, is not enforced.
 - **Only images of the computer's architecture** run: Linux has no emulator for others.
 - **Nothing installs the component** but `ports.py install`.
-- **Untried on a real computer.**

@@ -548,6 +548,7 @@ worker_sources = files(
 if host_machine.cpu_family() == 'x86_64'
   worker_sources += files(
     'vms/worker/decode.cpp',
+    'vms/worker/identity.cpp',
     'vms/worker/ioapic.cpp',
     'vms/worker/x86_64.cpp',
   )
@@ -561,6 +562,15 @@ endif
 program_sources += {'VmWorker': worker_sources}
 program_schemas += {'VmWorker': ['vms', 'filesystem', 'vfs', 'logger']}
 tool_programs += ['VmWorker']
+
+# What a guest's processors say they are, for hosts of every kind.
+guest_identity_test = executable(
+  'guest-identity-test',
+  files('vms/worker/identity_test.cpp', 'vms/worker/identity.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('guest processor identity', guest_identity_test)
 
 meters_item_test = executable(
   'meters-item-test',

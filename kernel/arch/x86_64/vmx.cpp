@@ -123,6 +123,7 @@ constexpr uint32_t kRdtscp = 1u << 3;
 constexpr uint32_t kVirtualProcessorIds = 1u << 5;
 constexpr uint32_t kWbinvdExiting = 1u << 6;
 constexpr uint32_t kUnrestricted = 1u << 7;
+constexpr uint32_t kInvpcid = 1u << 12;
 
 // Exit controls.
 constexpr uint32_t kSaveDebug = 1u << 2;
@@ -430,7 +431,7 @@ const char *settle() {
   HasVirtualProcessorIds =
       (maySecondary & kVirtualProcessorIds) && (pages & kInvvpid) && (pages & kInvvpidAll);
   SecondaryControls = (static_cast<uint32_t>(secondary) | kExtendedPages | kUnrestricted |
-                       (maySecondary & (kRdtscp | kWbinvdExiting)) |
+                       (maySecondary & (kRdtscp | kWbinvdExiting | kInvpcid)) |
                        (HasVirtualProcessorIds ? kVirtualProcessorIds : 0));
 
   auto cr0Fixed0 = readMsr(kVmxCr0Fixed0);

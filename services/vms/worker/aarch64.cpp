@@ -418,6 +418,8 @@ uint64_t Machine::stolenTime(uint32_t number) {
          stolen.address;
 }
 
+uint64_t Machine::hostFeatures(const Configuration &) { return 0; }
+
 void Machine::saveController(Saved &saved) { distributor_->save(saved); }
 
 bool Machine::loadController(Loaded &loaded) { return distributor_->load(loaded); }

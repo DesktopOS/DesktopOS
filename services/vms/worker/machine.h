@@ -25,6 +25,7 @@
 #include <vector>
 #if defined(__x86_64__)
 #include "decode.h"
+#include "identity.h"
 #include "ioapic.h"
 #elif defined(__aarch64__)
 #include "distributor.h"
@@ -80,8 +81,9 @@ public:
 
   // Saved guests (services/vms.md#saved-guests). openSaved opens the guest saved at `path`
   // and checks it was saved with `component`, the worker's and the Linux component's files as
-  // VmHost.start names them, with the memory and processors `configuration` gives, and with
-  // `disk`, from the disk it has, unchanged since; and says whether it was.
+  // VmHost.start names them, with the memory and processors `configuration` gives, on a computer
+  // whose processors have this one's features, and with `disk`, from the disk it has, unchanged
+  // since; and says whether it was.
   static bool openSaved(const char *path, const Configuration &configuration, uint64_t component,
                         bool disk, SavedGuest &saved);
 
@@ -168,7 +170,11 @@ private:
   bool restore(SavedGuest &saved);
   bool readMemory(int file, const StateHeader &header);
   bool writeMemory(int file, StateHeader &header);
-  // The interrupt controller's state, and the architecture's other registers the worker keeps.
+  // A number two hosts share only if a guest started on one can go on on the other. Zero on
+  // aarch64, where it is not checked.
+  static uint64_t hostFeatures(const Configuration &configuration);
+  // The interrupt controller's state, the architecture's other registers the worker keeps, and on
+  // x86_64 what the processors say they are.
   void saveController(Saved &saved);
   bool loadController(Loaded &loaded);
   // What SavedProcessor::stolenTime holds for a processor.
@@ -281,6 +287,7 @@ private:
   uint64_t pausedAt_ = 0;
 
 #if defined(__x86_64__)
+  Identity identity_;
   std::unique_ptr<IoApic> ioApic_;
   std::map<uint32_t, uint64_t> registers_;
 #elif defined(__aarch64__)

@@ -102,6 +102,7 @@ bool Machine::openSaved(const char *path, const Configuration &configuration, ui
               (header.component == component) && (header.bytes == configuration.bytes) &&
               (header.most == configuration.most) &&
               (header.processors == configuration.processors) &&
+              (header.features == hostFeatures(configuration)) &&
               (!disk || ((header.diskInode == expected.diskInode) &&
                          (header.diskSize == expected.diskSize) &&
                          (header.diskModified == expected.diskModified))) &&
@@ -111,7 +112,9 @@ bool Machine::openSaved(const char *path, const Configuration &configuration, ui
     fits = readAll(file, saved.record.data(), saved.record.size(), sizeof(header));
   }
   if (!fits) {
-    base::logInfo("%s was saved by another worker, or from other files or memory.", path);
+    base::logInfo("%s was saved by another worker, on another computer, or from other files or "
+                  "memory.",
+                  path);
     close(file);
     return false;
   }
@@ -189,6 +192,7 @@ bool Machine::save(const char *path, uint64_t component) {
   header.bytes = configuration_.bytes;
   header.most = configuration_.most;
   header.processors = configuration_.processors;
+  header.features = hostFeatures(configuration_);
   header.recordSize = saved.record().size();
   header.runsAt = pageAligned(sizeof(header) + header.recordSize);
 

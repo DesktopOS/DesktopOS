@@ -203,10 +203,12 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
   I/O permission bitmap. The tables are loaded again after every exit, and the task register when
   the process holds ports (`reloadTaskRegister` in [descriptor.cpp](arch/x86_64/descriptor.cpp)).
 - The guest leaves to change its task priority through `cr8`, so an interrupt the priority held back
-  is delivered at the next entry.
+  is delivered at the next entry. VMX can keep the priority in memory instead and leave only when it
+  falls below a threshold, which the kernel does not use: Linux never touches `cr8`.
 - `cr0`'s cache disable and not-write-through bits read as the guest wrote them but stay clear
   while it runs: the host's memory types decide how its memory is cached. The guest may not set
   `cr4`'s VMX or SMX bit.
+- `invpcid` runs in the guest where the processor has it, as it always does on AMD's processors.
 - A memory access gives the monitor no instruction bytes (`instructionLength` is zero), and it reads
   the instruction itself.
 - A task switch through a task gate or to a TSS is refused: the run ends with `kInvalidState`, as for
@@ -216,8 +218,8 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
 - An exit the kernel does not expect, or a refusal it does not take, is reported in the log, at most
   16 times after boot, and ends the run with `kInvalidState`.
 
-None of this has run on an Intel processor yet. QEMU's emulator has no VMX, so `guests` and `linux`
-test it only on a real machine ([Testing](#testing)).
+QEMU's emulator has no VMX, so `guests` and `linux` test this only on a real machine
+([Testing](#testing)). `linux` runs on an Intel laptop, and `guests` has not been run on one.
 
 ## aarch64
 
