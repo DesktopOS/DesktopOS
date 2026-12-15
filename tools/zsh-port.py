@@ -1249,17 +1249,26 @@ def patched_zle_keymap(source: str) -> str:
         r'    bindkey(vmap, "\33[F", refthingy(t_endofline), NULL);' + "\n"
         r'    bindkey(amap, "\33[H", refthingy(t_vibeginningofline), NULL);' + "\n"
         r'    bindkey(amap, "\33[F", refthingy(t_viendofline), NULL);' + "\n"
-        "    /* A word left and right: Alt and an arrow, as on a Mac, or Control and one, as on a PC. */\n"
+        "    /* To the start of a word and the end of the next: Alt and an arrow, as on a Mac, or\n"
+        "     * Control and one, as on a PC. Delete with either deletes to the end of the next word,\n"
+        "     * and Alt and Backspace to the start of one, as M-DEL already does in emap. */\n"
         + "".join(
             f'    bindkey({keymap}, "\\33[1;{modifier}{key}", refthingy({widget}), NULL);\n'
             for keymap, left, right in (
-                ("emap", "t_backwardword", "t_forwardword"),
-                ("vmap", "t_backwardword", "t_forwardword"),
+                ("emap", "t_backwardword", "t_emacsforwardword"),
+                ("vmap", "t_backwardword", "t_emacsforwardword"),
                 ("amap", "t_vibackwardword", "t_viforwardword"),
             )
             for modifier in ("3", "5")
             for key, widget in (("D", left), ("C", right))
         )
+        + "".join(
+            f'    bindkey({keymap}, "\\33[3;{modifier}~", refthingy(t_killword), NULL);\n'
+            for keymap in ("emap", "vmap", "amap")
+            for modifier in ("3", "5")
+        )
+        + r'    bindkey(vmap, "\33\177", refthingy(t_backwardkillword), NULL);'
+        + "\n"
         + "\n"
     )
     return source.replace(marker, binding + marker, 1)

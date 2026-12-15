@@ -9004,9 +9004,11 @@ static int useZle() {
           // Home and End are CSI H and CSI F: the line is typed out of order, and only
           // reads as a command once both have moved the cursor.
           Step{"ho first\33[Hec\33[F-last\r"},
-          // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
+          // Alt-Left and Control-Right move to the start of a word and the end of the next, as a
+          // Mac's and a PC's do, and Alt with Delete and Backspace delete to there.
           Step{"echo one three\33[1;3Dtwo \r"},
-          Step{"echo xb\33[H\33[1;5Ca\r"},
+          Step{"ech axb\33[H\33[1;5Co\r"},
+          Step{"echo cut this short\33[1;3D\33[1;3D\33[3;3~\33\177kept\r"},
           // A widget's command substitution runs without the editor active, as in upstream's
           // forked child, so fc lists history there, as fzf's Ctrl-R does. The external command
           // in it ends while the editor has the terminal raw, which the shell does not take as
@@ -9150,6 +9152,10 @@ static int useZle() {
   }
   if (!hasOutputLine("one two three") || !hasOutputLine("axb")) {
     debugf("  Alt and Control with an arrow did not move ZLE's cursor by words.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("kept short")) {
+    debugf("  Alt with Delete and Backspace did not delete words in ZLE.\n");
     ++failures;
   }
   if (!hasOutputLine("compinit:on:_setopt") || !hasOutputLine("compinit-dumped")) {
@@ -13538,7 +13544,8 @@ static int useTerminalModes() {
   reads("\33[H\33[F\33[3~\33");
 
   // With modifiers, as xterm sends them: Alt-Left and Control-Right, which line editors take as a
-  // word left and right, and Shift-Up. A modifier makes no difference to Delete.
+  // word left and right, Control-Delete, which deletes one, and Shift-Up. Shift makes no difference
+  // to Delete.
   accept(::Key::LEFT_ALT, ::KeyAction::PRESS, "");
   accept(::Key::LEFT, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_ALT, ::KeyAction::RELEASE, "");
@@ -13548,8 +13555,9 @@ static int useTerminalModes() {
   accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
   accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
   accept(::Key::UP, ::KeyAction::PRESS, "");
+  accept(::Key::DELETE, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, "");
-  reads("\33[1;3D\33[1;5C\33[3~\33[1;2A");
+  reads("\33[1;3D\33[1;5C\33[3;5~\33[1;2A\33[3~");
 
   // Enter is the carriage return a keyboard sends, Backspace is delete, and Control clears the two
   // bits that make a letter printable.
@@ -13557,6 +13565,12 @@ static int useTerminalModes() {
   accept(::Key::BACKSPACE, ::KeyAction::PRESS, "");
   accept(::Key::TAB, ::KeyAction::PRESS, "");
   reads("\r\177\t");
+
+  // Alt puts Escape before them, which line editors take as deleting a word back.
+  accept(::Key::LEFT_ALT, ::KeyAction::PRESS, "");
+  accept(::Key::BACKSPACE, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_ALT, ::KeyAction::RELEASE, "");
+  reads("\33\177");
 
   // Function keys as xterm sends them; the keypad's characters, Shift or not, and its Enter.
   accept(::Key::F1, ::KeyAction::PRESS, "");

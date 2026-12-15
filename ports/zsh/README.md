@@ -115,7 +115,9 @@ has to run beside it.
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
 and Vi mode. The terminal's Delete sequence removes the character at the cursor, and Home and End
 move to the start and end of the line, in the default Emacs and Vi keymaps. Alt or Control with
-Left or Right moves a word back or forward. `zsh/zleparameter`, also linked in, gives its widgets
+Left or Right goes to the start of the word before or the end of the word after, and with Delete
+deletes to that end; Alt with Backspace deletes to that start. In Vi command mode Right goes to the
+start of the word after instead, as vi's `w` does. `zsh/zleparameter`, also linked in, gives its widgets
 and keymaps as `$widgets` and `$keymaps`, which `add-zle-hook-widget` and plugins that wrap
 widgets read.
 
