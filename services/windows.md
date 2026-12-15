@@ -990,11 +990,19 @@ into ever smaller tiles. Window management stays in the compositor process, sinc
 separate window manager would add a round trip to every frame of a drag; its rules are in
 the host-tested classes in the table above rather than in `compositor.cpp`.
 
-A new window becomes the last tab of the focused window's stack and is shown, so
-opening a window moves nothing else, unless its application goes back somewhere (see
-[Where windows go back to](#where-windows-go-back-to)). The first window makes a stack
-that fills the screen. A window opened while no stack has focus, as when an overlay
-does, joins the largest stack, the newest of equals. Moving a window out of its stack (below) halves
+A new window goes back where one of its application's windows was, if it can (see
+[Where windows go back to](#where-windows-go-back-to)). Otherwise it goes where the screen
+has room, and is shown. The first window makes a stack that fills the screen. With one stack
+on screen, the next goes beside it, in a stack taking the right half of the screen, or the
+bottom half of a screen taller than wide. Where a stack beside it has collapsed (below), the
+window goes there instead, and that stack takes back its share. With two or more stacks on
+screen, a new window becomes the last tab of the focused window's stack, so it moves nothing
+else. A window opened while no stack has focus, as when an overlay does, joins the largest
+stack, the newest of equals. A screen without room for two stacks across it takes every
+window as a tab, and so does a window opening without the focus (see
+[Activation](#activation)). `Layout::arrive` decides, tested on the build machine.
+
+Moving a window out of its stack (below) halves
 the stack, putting the window in the half on the chosen side. When a shown tab
 closes, the tab that took its place in the strip is shown, or the one before it if
 it was last. A stack whose last window closes is replaced by its sibling, restoring
@@ -1056,7 +1064,7 @@ A program can ask for a window to open fullscreen with `Compositor.createWindow`
 `presentation` (`window::Presentation::kFullscreen` in the window library). It opens in its
 normal place, as any other, and enters fullscreen as if Super+Enter had been pressed on it,
 so the same keys and actions take it out and put it back. The request gives way to what a
-person did: when the window goes back to where its application's last one closed (see
+person did: when the window goes back to where one of its application's windows closed (see
 [Where windows go back to](#where-windows-go-back-to)), it is fullscreen only if that one
 was. Only a tiled window can ask; the panel or an overlay asking is refused.
 
@@ -1080,7 +1088,7 @@ restores its placement. Moving or floating the window, selecting another tab,
 focusing an unrelated window, closing the fullscreen window or sending it to another
 workspace leaves fullscreen. Switching workspaces keeps each workspace's fullscreen
 state until it is shown again. Which window is fullscreen is not saved across compositor
-restarts, but whether each application's last window was is, as part of where it goes back to.
+restarts, but whether each application's windows were is, as part of where they go back to.
 Presentation uses the physical display extent, including at fractional density;
 clients receive the resulting content size through the ordinary configure event.
 
@@ -1324,8 +1332,9 @@ Touchpads also switch with a [three-finger horizontal swipe](#input-devices): le
 next workspace and right shows the previous one, stopping at the ends like the shortcuts.
 
 A window sent elsewhere goes with its dialogs, or with the window it is a dialog of. A tiled
-one becomes the last tab of the stack focused in that workspace, or of its largest stack, and
-a floating one floats where it was. It becomes the window that workspace focuses when shown.
+one goes where a new window there would with nothing remembered: beside the only stack shown,
+or as the last tab of the stack focused there, or of its largest stack. A floating one floats
+where it was. It becomes the window that workspace focuses when shown.
 Where it left, focus goes to the tab its stack now shows, or as if the workspace had just been
 shown. The panel's dialogs are not sent.
 
@@ -1345,8 +1354,8 @@ shown, as Super+Ctrl+Shift with an arrow carries it, and the drag goes on there,
 dropped anywhere in that workspace's arrangement. A window fullscreen there leaves fullscreen, as
 focusing another window makes it. Moving off the target or onto another starts the time again,
 and from the workspace shown, its own target is passed over while the others still carry the
-window on. Released over no target, the window stays where it was carried: a tiled one as the
-last tab of the stack focused there, a floating one where it floats. `Spring` times the hold,
+window on. Released over no target, the window stays where it was carried, which is where a
+window sent there goes. `Spring` times the hold,
 tested on the build machine.
 
 On 2026-10-28, under QEMU on aarch64 and composing on the CPU, a Terminal dropped on the shell's
@@ -1355,8 +1364,8 @@ beside the window already in it. The eased target, the drop confirmation and the
 [GPU composition](#gpu-desktop-effects) have not been seen.
 
 Deleting a workspace gives its windows to the one before it on its output, or after it for the
-first there, in the same way, and shows that one if the deleted one was shown; the window focused
-stays shown. The last workspace on an output cannot be deleted.
+first there: the tiled ones as tabs of the stack focused there, and the floating ones floating where
+they were. It shows that one if the deleted one was shown, and the window focused stays shown. The last workspace on an output cannot be deleted.
 
 New workspaces are named "Workspace" and the lowest number no other's name has, and can be
 renamed. Names are 1 to 64 bytes, need not be unique, and there are at most 32 workspaces.
@@ -1404,30 +1413,33 @@ overlays.
 Application names and paths use the filesystem's [case-insensitive matching](../user-include/filesystem/name.h)
 for placement memory, float choices and other windows already open. Non-ASCII bytes compare
 unchanged. Spelling is preserved in the saved file; case variants share one entry. When loading
-a file with case variants, the last entry supplies the placement or float choice, and the next
+a file with case variants, the last entry supplies the places or float choice, and the next
 save writes a single entry for that application.
 
-When a window closes, its workspace remembers where it was for its application: the stack it
-was a tab of, which is kept and collapses if it is left empty, or the area it floated at, and
-whether it was fullscreen. Only the last window of an application to close counts, and a
-stack no application goes back to is replaced by its sibling when it empties. When an
-application with no window open in the workspace shown opens one, it
-goes back there: into that stack, which takes back its space if it had collapsed, or floating
-at that area, where the first size its client asks for with `Window.setSize` is kept for later
-rather than applied. A window of an application with one already open there joins the focused
-stack, as does any window when nothing is remembered or the stack has gone. A
+When a window closes, its workspace remembers a place for it, for its application: the stack
+it was a tab of, which is kept and collapses if it is left empty, or the area it floated at,
+and whether it was fullscreen. An application has a place for each of up to four of its
+windows, the one closed last first, and two windows that were tabs of one stack have two places
+in it. A window opened in the workspace shown goes back to the first of its application's places
+there that none of the application's open windows went back to: into that stack, which takes
+back its space if it had collapsed, or floating at that area, where the first size its client
+asks for with `Window.setSize` is kept for later rather than applied. When that window closes,
+its place moves to wherever the window is then and becomes the first. A window that went back
+to no place adds one, and the oldest of five is forgotten. A stack no place names is replaced by
+its sibling when it empties. So windows left side by side open side by side again, and windows
+left as tabs of one stack open as tabs. A window with no place free, or whose stack has gone,
+goes where any new window goes (see [Layout and decorations](#layout-and-decorations)). A
 person's choice to float or tile the application's windows in that workspace (see
 [Floating windows](#floating-windows)) overrides both.
 
 Whether the window opens fullscreen follows the same memory, ahead of its client's
-[request](#layout-and-decorations): when the application has no window open in the workspace
-shown and something is remembered for it there, the window is fullscreen if the remembered one
-was and not otherwise, even when its stack has gone or a float choice places it elsewhere.
-Otherwise it is fullscreen only if its client asked.
+[request](#layout-and-decorations): when the window goes back to a place, it is fullscreen if
+the window that left the place was and not otherwise, even when its stack has gone or a float
+choice places it elsewhere. Otherwise it is fullscreen only if its client asked.
 
 Nothing is learned and nothing prompts: a workspace is always its current arrangement. It
 remembers at most 64 applications, forgetting the one remembered longest ago and
-the stack only it kept. Reset Arrangement in the shell's workspace menu, which is
+the stacks only it kept. Reset Arrangement in the shell's workspace menu, which is
 `Compositor.resetWorkspace`, forgets them all, with the workspace's float choices and its
 collapsed stacks, leaving its windows where they are. Collapsed stacks are not shown, so a drag cannot target one, and are
 not forgotten after a time. `Workspaces::open` and `forget` decide all of this, tested on the
@@ -1440,9 +1452,8 @@ identifier, name and tree of stacks, with their dividers, where each application
 it and whether fullscreen, and its float choices, with which is shown and the records of the sets
 of displays, in `/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
-changed, and only when it would differ. A window still open counts as closed where it is: of
-several of one application's, the one last focused in its workspace, or else the first in
-tree order, or else the floating one on top. The file is state the compositor keeps rather
+changed, and only when it would differ. Each window still open counts as closed where it is,
+the one last focused in its workspace closing last. The file is state the compositor keeps rather
 than a preference a schema describes, so it is not in the settings store; one small document
 read once and rewritten whole needs nothing more than this.
 

@@ -211,7 +211,7 @@ void Layout::resize(uint32_t width, uint32_t height) {
   }
 }
 
-Layout::Node *Layout::largest() {
+Layout::Node *Layout::largest(Node &under) {
   struct Choice {
     Node *node = nullptr;
     uint64_t share = 0;
@@ -241,8 +241,16 @@ Layout::Node *Layout::largest() {
   };
 
   Choice best;
-  consider(consider, *root_, kShare, !live(*root_), best);
+  consider(consider, under, kShare, !live(under), best);
   return best.node;
+}
+
+std::unique_ptr<Layout::Node> Layout::leafFor(uint32_t window) {
+  auto leaf = std::make_unique<Node>();
+  leaf->windows.push_back(window);
+  leaf->selected = window;
+  leaf->sequence = ++arrivals_;
+  return leaf;
 }
 
 void Layout::add(uint32_t window, uint32_t beside) {
@@ -251,21 +259,52 @@ void Layout::add(uint32_t window, uint32_t beside) {
   }
 
   if (root_ == nullptr) {
-    root_ = std::make_unique<Node>();
-    root_->windows.push_back(window);
-    root_->selected = window;
-    root_->sequence = ++arrivals_;
+    root_ = leafFor(window);
     return;
   }
 
   auto *stack = stackOf(beside);
   if (stack == nullptr) {
-    stack = largest();
+    stack = largest(*root_);
   }
 
   stack->windows.push_back(window);
   stack->selected = window;
   legalize(*root_, {0, 0, width_, height_});
+}
+
+void Layout::arrive(uint32_t window, uint32_t beside) {
+  if (window == 0 || holds(window) || root_ == nullptr) {
+    add(window, beside);
+    return;
+  }
+
+  std::vector<const Node *> leaves;
+  collect(*root_, leaves);
+  std::erase_if(leaves, [](const Node *leaf) { return leaf->windows.empty(); });
+  if (leaves.size() != 1) {
+    add(window, beside);
+    return;
+  }
+
+  // Every other stack is collapsed, so the whole of the far side of the split above this one is.
+  auto *only = const_cast<Node *>(leaves.front());
+  if (auto *parent = parentOf(only)) {
+    auto *across = largest(parent->first.get() == only ? *parent->second : *parent->first);
+    across->windows.push_back(window);
+    across->selected = window;
+    legalize(*root_, {0, 0, width_, height_});
+    return;
+  }
+
+  auto side = width_ >= height_ ? Side::kRight : Side::kBottom;
+  auto room = side == Side::kRight ? width_ >= 2 * Frame::kMinimumWidth
+                                   : height_ >= 2 * Frame::kMinimumHeight;
+  if (!room && width_ != 0) {
+    add(window, beside);
+    return;
+  }
+  cleave(*only, leafFor(window), side);
 }
 
 bool Layout::place(uint32_t window, uint32_t stack) {
@@ -383,37 +422,35 @@ bool Layout::split(uint32_t window, Side side) {
   }
 
   // What stays behind is the stack minus this window, showing what it would after a close.
-  auto staying = std::make_unique<Node>();
-  staying->windows = stack->windows;
-  staying->selected = stack->selected;
-  staying->sequence = stack->sequence;
-  staying->kept = stack->kept;
-  auto at = std::ranges::find(staying->windows, window) - staying->windows.begin();
-  staying->windows.erase(staying->windows.begin() + at);
-  if (staying->selected == window) {
-    staying->selected =
-        staying->windows[std::min(static_cast<size_t>(at), staying->windows.size() - 1)];
+  auto &windows = stack->windows;
+  auto at = static_cast<size_t>(std::ranges::find(windows, window) - windows.begin());
+  windows.erase(windows.begin() + static_cast<ptrdiff_t>(at));
+  if (stack->selected == window) {
+    stack->selected = windows[std::min(at, windows.size() - 1)];
   }
+  cleave(*stack, leafFor(window), side);
+  return true;
+}
 
-  auto moving = std::make_unique<Node>();
-  moving->windows.push_back(window);
-  moving->selected = window;
-  moving->sequence = ++arrivals_;
+void Layout::cleave(Node &leaf, std::unique_ptr<Node> added, Side side) {
+  auto staying = std::make_unique<Node>();
+  staying->windows = std::move(leaf.windows);
+  staying->selected = leaf.selected;
+  staying->sequence = leaf.sequence;
+  staying->kept = leaf.kept;
 
   // The leaf becomes the split, so the stacks around it keep their places.
   auto before = side == Side::kLeft || side == Side::kTop;
-  stack->windows.clear();
-  stack->selected = 0;
-  stack->sequence = 0;
-  stack->kept = false;
-  stack->split =
-      side == Side::kLeft || side == Side::kRight ? Split::kVertical : Split::kHorizontal;
-  stack->ratio = kRatioUnit / 2;
-  stack->first = before ? std::move(moving) : std::move(staying);
-  stack->second = before ? std::move(staying) : std::move(moving);
+  leaf.windows.clear();
+  leaf.selected = 0;
+  leaf.sequence = 0;
+  leaf.kept = false;
+  leaf.split = side == Side::kLeft || side == Side::kRight ? Split::kVertical : Split::kHorizontal;
+  leaf.ratio = kRatioUnit / 2;
+  leaf.first = before ? std::move(added) : std::move(staying);
+  leaf.second = before ? std::move(staying) : std::move(added);
 
   legalize(*root_, {0, 0, width_, height_});
-  return true;
 }
 
 void Layout::select(uint32_t window) {
@@ -668,6 +705,25 @@ uint32_t Layout::remove(uint32_t window) {
 
   prune(stack);
   return 0;
+}
+
+Layout::Node *Layout::parentOf(const Node *node) const {
+  if (root_ == nullptr) {
+    return nullptr;
+  }
+  auto search = [node](auto &&self, Node &from) -> Node * {
+    if (from.leaf()) {
+      return nullptr;
+    }
+    if (from.first.get() == node || from.second.get() == node) {
+      return &from;
+    }
+    if (auto *found = self(self, *from.first)) {
+      return found;
+    }
+    return self(self, *from.second);
+  };
+  return search(search, *root_);
 }
 
 void Layout::prune(const Node *leaf) {

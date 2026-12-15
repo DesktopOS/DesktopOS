@@ -49,10 +49,10 @@ struct Drop {
 //
 // Windows are tiled: the screen is a tree of splits with a stack of windows at each leaf, so stacks
 // cover it exactly without overlapping. A stack shows one of its windows, the selected one, and the
-// others wait behind it as tabs; every window in a stack has the stack's area. A new window joins a
-// stack rather than dividing the screen, and split() moves one out into a stack of its own. A stack
-// whose last window leaves returns its area to the node it was split from, restoring the previous
-// arrangement.
+// others wait behind it as tabs; every window in a stack has the stack's area. add() puts a window
+// in a stack, arrive() divides the screen when only one stack is on it, and split() moves a window
+// out into a stack of its own. A stack whose last window leaves returns its area to the node it was
+// split from, restoring the previous arrangement.
 //
 // A kept stack whose last window leaves collapses instead: it stays in the tree with no area, its
 // space given to its neighbors as if it had gone, until a window is placed in it again and it takes
@@ -90,6 +90,14 @@ public:
   // to the newest. With every stack collapsed, that is the one that was largest, which takes the
   // screen. Adding an existing window does nothing.
   void add(uint32_t window, uint32_t beside = 0);
+
+  // Adds a window where one opened or sent here goes. With exactly one stack on screen, the window
+  // goes beside it: into the collapsed stack across the split above it, which takes back its share,
+  // choosing among several there as add() chooses among collapsed stacks; or, with no split above
+  // it, into a new stack taking the right half of the screen, or the bottom half when the screen is
+  // taller than wide. Otherwise, as with no room for two stacks across the screen, it is added as
+  // add() adds it. Adding an existing window does nothing.
+  void arrive(uint32_t window, uint32_t beside = 0);
 
   // Adds a window as the last tab of a stack named by its identifier, and selects it. A collapsed
   // stack takes back its space. False, changing nothing, for an unknown stack, a window already
@@ -256,8 +264,18 @@ private:
   // The leaf with an identifier, or null.
   Node *find(uint32_t stack) const;
 
+  // The split directly above a node, or null for the root or a node not in the tree.
+  Node *parentOf(const Node *node) const;
+
   // Removes a leaf from the tree, giving its area to its sibling, the inverse of split().
   void prune(const Node *leaf);
+
+  // Makes a leaf a split of its stack, which keeps its identifier, and `added`, which takes the
+  // half on `side`.
+  void cleave(Node &leaf, std::unique_ptr<Node> added, Side side);
+
+  // A new stack holding one window.
+  std::unique_ptr<Node> leafFor(uint32_t window);
 
   static uint32_t extentOf(const Rectangle &area, Split split);
 
@@ -290,10 +308,11 @@ private:
   static bool contains(const Node &node, uint32_t window);
   static void collect(const Node &node, std::vector<const Node *> &leaves);
 
-  // The stack with the largest share of the screen, ties going to the newest. Shares rather than
-  // areas, so the choice does not depend on whether the screen has a size yet. Collapsed stacks
-  // have none unless every stack is collapsed, when the shares their dividers record decide.
-  Node *largest();
+  // The stack under a node with the largest share of it, ties going to the newest. Shares rather
+  // than areas, so the choice does not depend on whether the screen has a size yet. Collapsed
+  // stacks have none unless every stack under the node is collapsed, when the shares their
+  // dividers record decide.
+  static Node *largest(Node &under);
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

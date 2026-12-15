@@ -657,6 +657,77 @@ int main() {
     check("and a split makes one past them", fresh.stack(7) > 5, true);
   }
 
+  // A window arriving fills an empty screen, goes beside the only stack on screen, and with two or
+  // more joins the stack beside it as a tab.
+  {
+    using desktop::compositor::Layout;
+    using desktop::compositor::Side;
+    Layout layout;
+    layout.resize(1000, 800);
+    layout.arrive(1);
+    check("the first window fills the screen", layout.areaOf(1), {0, 0, 1000, 800});
+    layout.add(2, 1);
+    layout.select(1);
+    layout.arrive(3, 1);
+    check("the next goes on the right", layout.areaOf(3), {500, 0, 500, 800});
+    check("halving the only stack", layout.areaOf(1), {0, 0, 500, 800});
+    check("which keeps its tabs", layout.tabs(1), std::vector<uint32_t>{1, 2});
+    check("and the one it showed", layout.shown(1), true);
+    layout.arrive(4, 3);
+    check("with two on screen, the next is a tab beside", layout.tabs(3),
+          std::vector<uint32_t>{3, 4});
+    layout.arrive(5, 9);
+    check("or of the largest stack, beside none", layout.stacks().size() == 2, true);
+    layout.arrive(5, 1);
+    check("arriving twice does nothing", layout.tabs(5).size() == 3, true);
+    covers("arrivals", layout, 1000, 800);
+
+    Layout tall;
+    tall.resize(600, 900);
+    tall.arrive(1);
+    tall.arrive(2, 9);
+    check("on a screen taller than wide, the next goes below, beside none too", tall.areaOf(2),
+          {0, 450, 600, 450});
+
+    Layout narrow;
+    narrow.resize(2 * Frame::kMinimumWidth - 1, Frame::kMinimumHeight * 3 / 2);
+    narrow.arrive(1);
+    narrow.arrive(2, 1);
+    check("without room for two, the next is a tab", narrow.tabs(1), std::vector<uint32_t>{1, 2});
+  }
+
+  // A window arriving beside the only stack on screen takes a collapsed stack across the split
+  // above it, rather than dividing the screen again.
+  {
+    using desktop::compositor::Layout;
+    using desktop::compositor::Part;
+    using desktop::compositor::Side;
+    Layout layout;
+    layout.resize(1000, 800);
+    layout.arrive(1);
+    layout.arrive(2, 1);
+    layout.divide(2, Part::kLeft, 600, 0);
+    auto right = layout.stack(2);
+    layout.keep(right, true);
+    layout.remove(2);
+    layout.arrive(3, 1);
+    check("the collapsed stack takes it", layout.stack(3) == right, true);
+    check("at its old share", layout.areaOf(3), {600, 0, 400, 800});
+    check("and no stack is made", layout.stacks().size() == 2, true);
+
+    // Of several collapsed there, the one with the largest share.
+    layout.add(4, 3);
+    layout.split(4, Side::kBottom);
+    layout.divide(4, Part::kTop, 300, 300);
+    auto lower = layout.stack(4);
+    layout.keep(lower, true);
+    layout.remove(3);
+    layout.remove(4);
+    layout.arrive(5, 1);
+    check("the larger of two collapsed stacks takes it", layout.stack(5) == lower, true);
+    check("and the right of the screen", layout.areaOf(5), {600, 0, 400, 800});
+  }
+
   if (failures) {
     printf("%d placement(s) were wrong.\n", failures);
     return 1;

@@ -459,7 +459,7 @@ public:
   // placed with setGeometry, which only overlays may call.
   //
   // kFullscreen asks for a tiled window to open fullscreen. The person can take it out and put it
-  // back with Super+Enter, and where they left its application's last window outweighs the request.
+  // back with Super+Enter, and where they left its application's windows outweighs the request.
   // kFloating opens it floating in the middle, apart from what is remembered for its application's
   // other windows. False for a panel or overlay asking for either.
   //

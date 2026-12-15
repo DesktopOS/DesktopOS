@@ -139,7 +139,8 @@ int main() {
     check("fullscreen is not carried to the destination", !workspaces.at(1).fullScreen());
   }
 
-  // Sending a window moves it, a tiled one as a tab of the stack focused there.
+  // Sending a window moves it, a tiled one beside the only stack there or as a tab of the one
+  // focused.
   {
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
@@ -164,11 +165,21 @@ int main() {
     check("and floats where it was",
           workspaces.all()[1].floating.areaOf(3) == Rectangle{100, 100, 300, 200});
 
-    // The next tiled window joins the stack of the focus, which is floating, so the largest.
     workspaces.send(1, 1, successor);
-    check("a window sent beside a floating focus joins the largest stack",
-          workspaces.all()[1].layout.tabs(2) == std::vector<uint32_t>{2, 1});
+    check("a window sent where one stack is shown goes beside it",
+          workspaces.all()[1].layout.areaOf(1) == Rectangle{500, 0, 500, 800} &&
+              workspaces.all()[1].layout.areaOf(2) == Rectangle{0, 0, 500, 800});
     check("the stack it left went with it", successor == 0);
+
+    workspaces.at(0).layout.add(5);
+    workspaces.send(5, 1, successor);
+    check("with two shown, a window sent joins the stack focused there",
+          workspaces.all()[1].layout.tabs(1) == std::vector<uint32_t>{1, 5});
+    workspaces.at(1).focus = 3;
+    workspaces.at(0).layout.add(6);
+    workspaces.send(6, 1, successor);
+    check("and beside a floating focus, the largest stack, the newest of equals",
+          workspaces.all()[1].layout.tabs(1) == std::vector<uint32_t>{1, 5, 6});
 
     check("forgetting a window removes it", workspaces.forget(3) == 0 && !workspaces.holding(3));
   }
@@ -272,19 +283,19 @@ int main() {
   }
 
   // An application's window goes back to the stack its last one closed in, which collapsed
-  // meanwhile and takes back its space. With one of its windows open, the next joins the stack
-  // focused.
+  // meanwhile and takes back its space. With its places all taken by its windows open, the next
+  // goes where any new window goes.
   {
-    using desktop::compositor::Side;
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     check("an unknown application is tiled",
           workspaces.open(1, "Editor", 0, middle) == Workspaces::Opened::kTiled);
+    check("filling the screen", here.layout.areaOf(1) == Rectangle{0, 0, 1000, 800});
     workspaces.open(2, "Terminal", 1, middle);
-    here.layout.split(2, Side::kRight);
     auto right = here.layout.stack(2);
+    check("the next goes beside it", here.layout.areaOf(2) == Rectangle{500, 0, 500, 800});
     check("a window knows its application", workspaces.applicationOf(2) == "Terminal");
 
     workspaces.forget(2);
@@ -296,22 +307,104 @@ int main() {
     check("the application goes back", here.layout.stack(3) == right);
     check("taking back its half", here.layout.areaOf(3) == Rectangle{500, 0, 500, 800});
     workspaces.open(4, "Terminal", 1, middle);
-    check("a second window of it joins the stack beside it",
+    check("a second window of it, with two stacks shown, joins the one beside it",
           here.layout.stack(4) == here.layout.stack(1));
 
     workspaces.forget(4);
-    check("which is now where it goes back to",
-          here.remembered["Terminal"].stack == here.layout.stack(1));
+    check("which it adds a place for",
+          here.remembered["Terminal"].size() == 2 &&
+              here.remembered["Terminal"].front().stack == here.layout.stack(1));
     check("the stack the other window holds stays", here.layout.stacks().size() == 2);
     workspaces.forget(3);
-    check("until the other closes, which was last", here.remembered["Terminal"].stack == right);
+    check("the other's place moves to the front as it closes",
+          here.remembered["Terminal"].size() == 2 &&
+              here.remembered["Terminal"].front().stack == right);
     check("so its stack is kept again", here.layout.collapsed(right));
 
-    // Windows with no application are placed as before and remember nothing.
+    // Windows with no application are placed as any new window is and remember nothing.
     workspaces.open(5, "", 1, middle);
+    check("a window without an application takes the collapsed stack beside the only one shown",
+          here.layout.stack(5) == right);
     workspaces.forget(5);
-    check("a window without an application is remembered nowhere",
+    check("and is remembered nowhere",
           here.remembered.size() == 1 && !here.remembered.contains(""));
+  }
+
+  // Each of an application's windows goes back to its own place: beside one another, or as tabs.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Files", 0, middle);
+    workspaces.open(2, "Files", 1, middle);
+    workspaces.open(3, "Files", 2, middle);
+    check("a third window, with two stacks shown, is a tab of the focused",
+          here.layout.tabs(2) == std::vector<uint32_t>{2, 3});
+    workspaces.forget(3);
+    workspaces.forget(2);
+    workspaces.forget(1);
+    check("each window closed has a place", here.remembered["Files"].size() == 3);
+    check("and the screen is empty", here.layout.order().empty());
+
+    workspaces.open(4, "Files", 0, middle);
+    check("the first goes back to the place closed last, alone on screen",
+          here.layout.areaOf(4) == Rectangle{0, 0, 1000, 800});
+    workspaces.open(5, "Files", 4, middle);
+    check("the second to the next", here.layout.areaOf(5) == Rectangle{500, 0, 500, 800} &&
+                                        here.layout.areaOf(4) == Rectangle{0, 0, 500, 800});
+    workspaces.open(6, "Files", 4, middle);
+    check("and the third into the same stack, as a tab",
+          here.layout.tabs(5) == std::vector<uint32_t>{5, 6});
+    workspaces.open(7, "Files", 4, middle);
+    check("with every place taken, the next goes as a new window does",
+          here.layout.tabs(4) == std::vector<uint32_t>{4, 7});
+
+    // Put together as tabs, they go back as tabs.
+    here.layout.remove(5);
+    here.layout.add(5, 4);
+    here.layout.remove(6);
+    here.layout.add(6, 4);
+    for (uint32_t window : {7, 6, 5, 4}) {
+      workspaces.forget(window);
+    }
+    check("the stack none goes back to any longer goes", here.layout.stacks().size() == 1);
+    workspaces.open(8, "Files", 0, middle);
+    workspaces.open(9, "Files", 8, middle);
+    check("windows closed as tabs of one stack go back as tabs",
+          here.layout.tabs(8) == std::vector<uint32_t>{8, 9} &&
+              here.layout.areaOf(9) == Rectangle{0, 0, 1000, 800});
+
+    // A place follows its window wherever a person moves it.
+    here.layout.split(9, desktop::compositor::Side::kBottom);
+    workspaces.forget(9);
+    workspaces.forget(8);
+    workspaces.open(10, "Files", 0, middle);
+    workspaces.open(11, "Files", 10, middle);
+    check("a window moved goes back where it was moved to",
+          here.layout.areaOf(11) == Rectangle{0, 400, 1000, 400} &&
+              here.layout.areaOf(10) == Rectangle{0, 0, 1000, 400});
+
+    // Places are bounded, the stalest going first.
+    for (uint32_t window = 12; window < 12 + Workspaces::kMaximumPlaces + 2; ++window) {
+      workspaces.open(window, "Files", 10, middle);
+    }
+    for (uint32_t window = 10; window < 12 + Workspaces::kMaximumPlaces + 2; ++window) {
+      workspaces.forget(window);
+    }
+    check("an application has at most kMaximumPlaces",
+          here.remembered["Files"].size() == Workspaces::kMaximumPlaces);
+  }
+
+  // A window opening without the focus takes no room from the one being used.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Chat", 1, middle, Workspaces::Request::kNormal, true);
+    check("a window opening behind joins the stack focused rather than dividing the screen",
+          workspaces.shown().layout.tabs(1) == std::vector<uint32_t>{1, 2});
   }
 
   // Floating: a floating window's application goes back to floating where it was, and a person's
@@ -377,7 +470,7 @@ int main() {
     workspaces.open(2, "Terminal", 1, middle);
     workspaces.floated(2, false);
     workspaces.forget(2);
-    auto stack = here.remembered["Terminal"].stack;
+    auto stack = here.remembered["Terminal"].front().stack;
     check("a window asking to float floats though its application tiles",
           workspaces.open(3, "Terminal", 1, middle, Workspaces::Request::kFloating) ==
                   Workspaces::Opened::kFloating &&
@@ -388,8 +481,8 @@ int main() {
     here.floating.add(3, {10, 20, 300, 200});
     workspaces.forget(3);
     check("closing it forgets nothing about its application",
-          here.remembered["Terminal"].stack == stack &&
-              here.remembered["Terminal"].area.width == 0);
+          here.remembered["Terminal"].size() == 1 &&
+              here.remembered["Terminal"].front().stack == stack);
     check("nor does floating it make its application float",
           workspaces.open(4, "Terminal", 1, middle) == Workspaces::Opened::kTiled &&
               here.layout.stack(4) == stack);
@@ -405,7 +498,6 @@ int main() {
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
     workspaces.open(2, name, 1, middle);
-    here.layout.split(2, desktop::compositor::Side::kRight);
     auto right = here.layout.stack(2);
     workspaces.forget(2);
     workspaces.open(3, variant, 1, middle);
@@ -413,18 +505,21 @@ int main() {
     check("the Loader's spelling is preserved", workspaces.applicationOf(3) == variant);
     workspaces.open(4, name, 1, middle);
     auto left = here.layout.stack(1);
-    check("another spelling of an open application joins the focused stack",
+    check("another spelling of an open application has no place free",
           here.layout.stack(4) == left);
 
     here.focus = 3;
     auto saved = workspaces.save();
     const auto &places = *saved.find("workspaces")->asArray()[0].find("remembered");
-    check("saving open case variants uses only the focused window's place",
-          places.asObject().size() == 2 && places.find(name)->find("stack")->asInteger() == right);
+    check("saving open case variants gives each window a place, the focused one first",
+          places.asObject().size() == 2 && places.find(name)->asArray().size() == 2 &&
+              places.find(name)->asArray()[0].find("stack")->asInteger() == right &&
+              places.find(name)->asArray()[1].find("stack")->asInteger() == left);
     workspaces.forget(4);
     workspaces.forget(3);
-    check("closed case variants share one remembered place",
-          here.remembered.size() == 1 && here.remembered.find(variant)->second.stack == right);
+    check("closed case variants share one list of places",
+          here.remembered.size() == 1 &&
+              here.remembered.find(variant)->second.front().stack == right);
 
     workspaces.open(5, name, 1, middle);
     here.layout.remove(5);
@@ -456,15 +551,15 @@ int main() {
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Terminal", 0, middle);
     workspaces.open(2, "Editor", 1, middle);
-    workspaces.shown().layout.split(2, desktop::compositor::Side::kRight);
     auto left = workspaces.shown().layout.stack(1);
     auto right = workspaces.shown().layout.stack(2);
     auto saved = workspaces.save();
     saved.find("workspaces")
         ->asArray()[0]
         .set("remembered",
-             Value(Value::Object{{"Terminal", Value(Value::Object{{"stack", Value(left)}})},
-                                 {"terminal", Value(Value::Object{{"stack", Value(right)}})}}));
+             Value(Value::Object{
+                 {"Terminal", Value(Value::Array{Value(Value::Object{{"stack", Value(left)}})})},
+                 {"terminal", Value(Value::Object{{"stack", Value(right)}})}}));
     saved.find("workspaces")
         ->asArray()[0]
         .set("floats", Value(Value::Object{{"Terminal", Value(true)}, {"terminal", Value(false)}}));
@@ -479,9 +574,9 @@ int main() {
     restored.resize(0, 1000, 800);
     std::string why;
     check("a file with case variants restores", restored.restore(parsed, why));
-    check("the last placement replaces the earlier one",
+    check("the last placement, a place on its own, replaces the earlier one",
           restored.shown().remembered.size() == 1 &&
-              restored.shown().remembered.find("TERMINAL")->second.stack == right);
+              restored.shown().remembered.find("TERMINAL")->second.front().stack == right);
     check("the stack only the earlier variant kept is released",
           restored.shown().layout.stacks() == std::vector<uint32_t>{right});
     check("the last float choice applies to any spelling",
@@ -536,7 +631,6 @@ int main() {
   // What is saved restores the same arrangement, every stack collapsed until its application opens
   // a window, in the workspace that was shown, through JSON.
   {
-    using desktop::compositor::Side;
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
     Rectangle middle{250, 200, 500, 400};
@@ -544,7 +638,6 @@ int main() {
     workspaces.open(1, "Editor", 0, middle);
     workspaces.open(2, "Terminal", 1, middle);
     workspaces.open(3, "Browser", 1, middle);
-    workspaces.shown().layout.split(2, Side::kRight);
     workspaces.shown().layout.divide(2, desktop::compositor::Part::kLeft, 600, 0);
     workspaces.shown().floating.add(4, {10, 20, 300, 200});
     workspaces.create("Mail");
@@ -605,7 +698,6 @@ int main() {
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
     workspaces.open(2, "Terminal", 1, middle);
-    workspaces.shown().layout.split(2, desktop::compositor::Side::kLeft);
     auto saved = workspaces.save();
 
     Workspaces later;
@@ -636,14 +728,15 @@ int main() {
     check("and it can leave", !here.fullScreen() && here.layout.shown(2));
     here.fullScreen(2);
     workspaces.forget(2);
-    check("closing it fullscreen remembers that", here.remembered.find("Game")->second.fullscreen);
+    check("closing it fullscreen remembers that",
+          here.remembered.find("Game")->second.front().fullscreen);
     workspaces.open(3, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("so the next goes back fullscreen", here.fullScreen() == 3);
 
     here.fullScreen(0);
     workspaces.forget(3);
     check("closing it after leaving remembers that too",
-          !here.remembered.find("Game")->second.fullscreen);
+          !here.remembered.find("Game")->second.front().fullscreen);
     workspaces.open(4, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("which outweighs the request", !here.fullScreen() && here.layout.holds(4));
     workspaces.open(5, "Game", 1, middle, Workspaces::Request::kFullscreen);
@@ -675,9 +768,9 @@ int main() {
     auto saved = workspaces.save();
     const auto &places = *saved.find("workspaces")->asArray()[0].find("remembered");
     check("an open fullscreen window is saved as fullscreen",
-          places.find("Viewer")->find("fullscreen")->asBoolean());
+          places.find("Viewer")->asArray()[0].find("fullscreen")->asBoolean());
     check("and one that is not saves no flag",
-          places.find("Editor")->find("fullscreen") == nullptr);
+          places.find("Editor")->asArray()[0].find("fullscreen") == nullptr);
     Workspaces restored;
     restored.resize(0, 1000, 800);
     std::string why;
@@ -690,7 +783,8 @@ int main() {
         ->asArray()[0]
         .find("remembered")
         ->find("Viewer")
-        ->set("fullscreen", desktop::settings::Value(1));
+        ->asArray()[0]
+        .set("fullscreen", desktop::settings::Value(1));
     check("a fullscreen that is not true or false is refused", !restored.restore(changed, why));
 
     workspaces.open(10, "", 1, middle, Workspaces::Request::kFullscreen);

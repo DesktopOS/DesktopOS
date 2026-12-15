@@ -34,8 +34,8 @@ struct ApplicationLess {
   }
 };
 
-// Where an application's next window in a workspace goes: into a stack, or floating where its last
-// one was.
+// Where one of an application's windows in a workspace was when it closed, for a window it opens
+// there later: in a stack, or floating at an area.
 struct Remembered {
   // The stack, or zero for floating at `area`.
   uint32_t stack = 0;
@@ -44,7 +44,8 @@ struct Remembered {
   // Whether the window was fullscreen, so the next one is too, whatever its client asked for.
   bool fullscreen = false;
 
-  // When it was last remembered, so the stalest is forgotten first.
+  // When it was remembered, which no other place shares, so a window that went back to it is
+  // known by it and the stalest is forgotten first.
   uint64_t used = 0;
 };
 
@@ -86,10 +87,11 @@ struct Workspace {
     return true;
   }
 
-  // Where each application that has closed a window here goes back to, by the name the Loader
-  // gives it. Every stack named is kept in the layout, so it collapses rather than going when it
-  // empties.
-  std::map<std::string, Remembered, ApplicationLess> remembered;
+  // Where the windows of each application that has closed one here go back to, by the name the
+  // Loader gives it: a place for each window, the one remembered last first, at most
+  // Workspaces::kMaximumPlaces. Two windows that were tabs of one stack are two places naming it.
+  // Every stack named is kept in the layout, so it collapses rather than going when it empties.
+  std::map<std::string, std::vector<Remembered>, ApplicationLess> remembered;
 
   // Whether a person last floated each application's windows here, rather than tiling them, the
   // most recent choice last and spelled as it was made.
@@ -198,9 +200,11 @@ public:
   static constexpr size_t kMaximumName = 64;
   static constexpr size_t kMaximumCount = 32;
 
-  // Bounds what each workspace remembers: places, and float choices, the stalest going first.
-  // Generous for the applications one person uses.
+  // Bounds what each workspace remembers: the applications it has places for, the places of each,
+  // and float choices, the stalest going first. Generous for the applications one person uses and
+  // the windows of one they arrange.
   static constexpr size_t kMaximumRemembered = 64;
+  static constexpr size_t kMaximumPlaces = 4;
   static constexpr size_t kMaximumChoices = 64;
 
   // How many sets of displays are remembered, the one connected longest ago forgotten first, and
@@ -214,7 +218,7 @@ public:
     kTiled,
     // Floating at the area open() was given, since its application's windows float or it asked to.
     kFloating,
-    // Floating where its application's last window here was.
+    // Floating where one of its application's windows here was.
     kReturned,
   };
 
@@ -314,9 +318,10 @@ public:
   // False, changing nothing, for an unknown position or output, or the output it is on.
   bool move(size_t position, uint32_t output);
 
-  // Moves a window to another workspace: a tiled one as the last tab of the stack focused there,
-  // shown; a floating one floating where it was. It becomes that workspace's focus. False, changing
-  // nothing, for a window no workspace holds, an unknown position, or the workspace it is in.
+  // Moves a window to another workspace: a tiled one as Layout::arrive places it beside the stack
+  // focused there, shown; a floating one floating where it was. It becomes that workspace's focus,
+  // and has gone back to no place there. False, changing nothing, for a window no workspace holds,
+  // an unknown position, or the workspace it is in.
   //
   // `successor` is set to the window its old stack now shows, or zero, as Layout::remove returns.
   bool send(uint32_t window, size_t position, uint32_t &successor);
@@ -328,26 +333,30 @@ public:
                                   int32_t x, int32_t y) const;
 
   // Places a new window with a frame in the workspace shown on the current output, for an
-  // application named as the Loader names it. A window whose application has none open in that
-  // workspace goes back where that application's last one there closed: into the stack it was in,
-  // which takes back its space if it collapsed, or floating where it was. Otherwise, and for an
-  // application with no name, it joins the stack holding `beside` as Layout::add does. A person's
-  // choice to float or tile the application's windows in that workspace overrides either: one
-  // floated goes back only to floating, at `floating` when nothing is remembered, and one tiled
-  // only to a stack. Dialogs are not placed this way.
+  // application named as the Loader names it. It goes back to the first of the application's places
+  // there that no other window of it open there went back to: into the stack named, which takes
+  // back its space if it collapsed, or floating at the area. With no such place, and for an
+  // application with no name, it goes beside the stack holding `beside` as Layout::arrive places
+  // it. A person's choice to float or tile the application's windows in that workspace overrides
+  // either: one floated goes back only to floating, at `floating` when no place is free, and one
+  // tiled only to a stack. Dialogs are not placed this way.
   //
-  // The window enters fullscreen when it goes back to a place it was fullscreen in, or, when
-  // nothing remembered is used, when it asks to; a remembered place that was not fullscreen
-  // overrides the request.
+  // The window enters fullscreen when it goes back to a place it was fullscreen in, or, when no
+  // place is free, when it asks to; a place that was not fullscreen overrides the request.
   //
   // A window that asks to float floats at `floating`, and is kept apart from its application as a
   // dialog is: nothing remembered or chosen for the application moves it, and closing it, floating
   // it or putting it in the tree records nothing for the application.
+  //
+  // A window opening `behind`, without the focus, never divides the screen: with no place free it
+  // joins the stack holding `beside` as Layout::add does.
   Opened open(uint32_t window, std::string_view application, uint32_t beside,
-              const Rectangle &floating, Request request = Request::kNormal);
+              const Rectangle &floating, Request request = Request::kNormal, bool behind = false);
 
   // Forgets a window wherever it is, remembering where it was for its application and whether it
-  // was fullscreen. Returns what Layout::remove does.
+  // was fullscreen: the place it went back to moves there and becomes the first, and one that went
+  // back to none adds a place first, the stalest going past kMaximumPlaces. Returns what
+  // Layout::remove does.
   uint32_t forget(uint32_t window);
 
   // Records that a person floated a window or put it in the tree, so its application's next window
@@ -364,8 +373,9 @@ public:
 
   // Everything that persists: each workspace's identifier, name and tree, where applications go
   // back to in it and whether fullscreen, its float choices, which is shown on the current output,
-  // and the records of the sets of displays, the one connected now as it is. A window still open
-  // counts as closed where it is, so its application goes back there.
+  // and the records of the sets of displays, the one connected now as it is. Each window still open
+  // counts as closed where it is, so its application goes back there, the one focused last in its
+  // workspace counting as the last to close.
   settings::Value save() const;
 
   // Replaces the workspaces and records with saved ones, all the workspaces on the first output,
@@ -375,8 +385,8 @@ public:
   // screen is empty until windows open. Windows open now are placed again in the workspace shown,
   // tiled ones as open() would and floating ones where they are; the one fullscreen in the
   // workspace that was shown asks to be again. False, changing nothing, with `why` set, for an
-  // invalid document. Case variants of an application are merged, with the last entry's placement
-  // or float choice used.
+  // invalid document. Case variants of an application are merged, with the last entry's places or
+  // float choice used.
   bool restore(const settings::Value &saved, std::string &why);
 
   // How many sets of displays have records, for tests.
@@ -459,14 +469,26 @@ private:
   // Places a window as open() does, setting `fullscreen` to what a remembered place says when one
   // is used.
   Opened place(uint32_t window, std::string_view application, uint32_t beside,
-               const Rectangle &floating, bool &fullscreen);
+               const Rectangle &floating, bool behind, bool &fullscreen);
 
   // Moves a window into `to` without regard to where it was.
   static void receive(Workspace &to, uint32_t window, bool floating, const Rectangle &area);
 
-  // Remembers where a window of `application` is in `workspace`, forgetting the stalest place when
-  // there are too many.
-  void remember(Workspace &workspace, const std::string &application, uint32_t window);
+  // The first of an application's places in `workspace` that no window of it held there other than
+  // `window` went back to, or null.
+  Remembered *unclaimed(Workspace &workspace, std::string_view application, uint32_t window);
+
+  // Where a window is in a workspace, as a place remembered at `used`.
+  static Remembered placeOf(const Workspace &workspace, uint32_t window, uint64_t used);
+
+  // Records `place` first among `places`, replacing the place whose `used` is `took`, if there is
+  // one, and dropping the stalest past kMaximumPlaces.
+  static void put(std::vector<Remembered> &places, const Remembered &place, uint64_t took);
+
+  // Remembers where a window of `application` that went back to the place `took` is in `workspace`,
+  // forgetting the stalest application when there are too many.
+  void remember(Workspace &workspace, const std::string &application, uint64_t took,
+                uint32_t window);
 
   // Stops keeping a stack nothing in the workspace remembers.
   static void release(Workspace &workspace, uint32_t stack);
@@ -483,8 +505,13 @@ private:
   std::vector<Set> sets_;
   uint64_t connections_ = 0;
 
-  // The application of each window opened with one.
-  std::map<uint32_t, std::string> applications_;
+  // The application of each window opened with one, and the place it went back to, by its
+  // Remembered::used, or zero.
+  struct Belonging {
+    std::string application;
+    uint64_t place = 0;
+  };
+  std::map<uint32_t, Belonging> applications_;
 
   // Counts places remembered, for Remembered::used.
   uint64_t clock_ = 0;

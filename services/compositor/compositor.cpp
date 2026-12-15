@@ -1948,8 +1948,8 @@ private:
     uint32_t preferredWidth = 0;
     uint32_t preferredHeight = 0;
 
-    // Opened floating where its application's last window was, so the first size its client asks
-    // for is kept for later rather than undoing that.
+    // Opened floating where one of its application's windows was, so the first size its client
+    // asks for is kept for later rather than undoing that.
     bool returned = false;
 
     // The object ID of the compositor's end of the window's own channel, the one createWindow,
@@ -3636,9 +3636,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                 ? popup
                                 : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
-    // Where its application's last window was, or a tab of the stack being typed at, or floating
-    // in the middle when it asks to, so opening a window moves nothing else. Always in the
-    // workspace shown, which is where it is being typed.
+    // Where one of its application's windows was, or beside the only stack shown, or a tab of the
+    // stack being typed at, or floating in the middle when it asks to. Always in the workspace
+    // shown, which is where it is being typed.
     auto width = layout().width();
     auto height = layout().height();
     using desktop::compositor::Frame;
@@ -3652,7 +3652,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // What each stack shows before it opens, so one that opens without the focus can leave its
     // stack showing what it did.
     auto shownBefore = workspaces_.shown().layout.order();
-    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request);
+    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request, behind);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
     if (behind) {
       placeBehind(identifier, shownBefore);

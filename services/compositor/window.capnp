@@ -346,13 +346,13 @@ enum WindowRole {
 
 # How a tiled window asks to open. A person can still move it anywhere else afterward.
 enum Presentation {
-  # In the tree, or where its application's last window was; see services/windows.md, Where windows
-  # go back to.
+  # In the tree, or where one of its application's windows was; see services/windows.md, Where
+  # windows go back to.
   normal @0;
 
   # Fullscreen, as if Super+Enter were pressed on it once it opened, so a person can still take it
-  # out and put it back. A request, not an order: where the application's last window in the
-  # workspace is remembered, it goes back to that placement, fullscreen or not, as a person left it.
+  # out and put it back. A request, not an order: where it goes back to a place one of the
+  # application's windows in the workspace left, it is fullscreen or not as a person left that.
   # Window.setFullscreen asks later.
   fullscreen @1;
 

@@ -561,7 +561,14 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
   if (from->fullscreen == window) {
     from->fullScreen(0);
   }
-  receive(to, window, floating, area);
+  if (auto found = applications_.find(window); found != applications_.end()) {
+    found->second.place = 0;
+  }
+  if (floating) {
+    to.floating.add(window, area);
+  } else {
+    to.layout.arrive(window, to.focus);
+  }
   to.focus = window;
   return true;
 }
@@ -583,14 +590,14 @@ const WorkspaceTarget *Workspaces::targetAt(std::span<const WorkspaceTarget> tar
 }
 
 Workspaces::Opened Workspaces::open(uint32_t window, std::string_view application, uint32_t beside,
-                                    const Rectangle &floating, Request request) {
+                                    const Rectangle &floating, Request request, bool behind) {
   if (request == Request::kFloating) {
     // Not recorded as the application's, so it counts for nothing remembered about it.
     shown().floating.add(window, floating);
     return Opened::kFloating;
   }
   auto fullscreen = request == Request::kFullscreen;
-  auto opened = place(window, application, beside, floating, fullscreen);
+  auto opened = place(window, application, beside, floating, behind, fullscreen);
   if (fullscreen) {
     shown().fullScreen(window);
   }
@@ -598,28 +605,32 @@ Workspaces::Opened Workspaces::open(uint32_t window, std::string_view applicatio
 }
 
 Workspaces::Opened Workspaces::place(uint32_t window, std::string_view application, uint32_t beside,
-                                     const Rectangle &floating, bool &fullscreen) {
+                                     const Rectangle &floating, bool behind, bool &fullscreen) {
   auto &here = shown();
-  if (application.empty()) {
-    here.layout.add(window, beside);
+  auto tile = [&] {
+    if (behind) {
+      here.layout.add(window, beside);
+    } else {
+      here.layout.arrive(window, beside);
+    }
     return Opened::kTiled;
+  };
+  if (application.empty()) {
+    return tile();
   }
-  applications_[window] = std::string(application);
+  auto &belonging = applications_[window];
+  belonging = {std::string(application), 0};
 
   auto choice = here.floatsFor(application);
-  auto another = std::ranges::any_of(applications_, [&](const auto &entry) {
-    return entry.first != window && filesystem::sameName(entry.second, application) &&
-           here.holds(entry.first);
-  });
-  if (auto found = here.remembered.find(application); !another && found != here.remembered.end()) {
-    // What a person left the application's last window as outweighs what its client asks for.
-    const auto &place = found->second;
-    fullscreen = place.fullscreen;
-    if (place.stack == 0 && choice != false) {
-      here.floating.add(window, place.area);
+  if (auto *place = unclaimed(here, application, window)) {
+    // Where a person left one of the application's windows outweighs what its client asks for.
+    belonging.place = place->used;
+    fullscreen = place->fullscreen;
+    if (place->stack == 0 && choice != false) {
+      here.floating.add(window, place->area);
       return Opened::kReturned;
     }
-    if (place.stack != 0 && choice != true && here.layout.place(window, place.stack)) {
+    if (place->stack != 0 && choice != true && here.layout.place(window, place->stack)) {
       return Opened::kTiled;
     }
   }
@@ -628,18 +639,35 @@ Workspaces::Opened Workspaces::place(uint32_t window, std::string_view applicati
     here.floating.add(window, floating);
     return Opened::kFloating;
   }
-  here.layout.add(window, beside);
-  return Opened::kTiled;
+  return tile();
+}
+
+Remembered *Workspaces::unclaimed(Workspace &workspace, std::string_view application,
+                                  uint32_t window) {
+  auto found = workspace.remembered.find(application);
+  if (found == workspace.remembered.end()) {
+    return nullptr;
+  }
+  for (auto &place : found->second) {
+    auto taken = std::ranges::any_of(applications_, [&](const auto &entry) {
+      return entry.first != window && entry.second.place == place.used &&
+             workspace.holds(entry.first);
+    });
+    if (!taken) {
+      return &place;
+    }
+  }
+  return nullptr;
 }
 
 uint32_t Workspaces::forget(uint32_t window) {
-  auto application = applications_.extract(window);
+  auto belonging = applications_.extract(window);
   auto *from = holding(window);
   if (from == nullptr) {
     return 0;
   }
-  if (!application.empty()) {
-    remember(*from, application.mapped(), window);
+  if (!belonging.empty()) {
+    remember(*from, belonging.mapped().application, belonging.mapped().place, window);
   }
   if (from->fullscreen == window) {
     from->fullScreen(0);
@@ -648,36 +676,60 @@ uint32_t Workspaces::forget(uint32_t window) {
   return from->layout.remove(window);
 }
 
-void Workspaces::remember(Workspace &workspace, const std::string &application, uint32_t window) {
+Remembered Workspaces::placeOf(const Workspace &workspace, uint32_t window, uint64_t used) {
   Remembered place;
-  place.used = ++clock_;
+  place.used = used;
   place.fullscreen = workspace.fullScreen() == window;
   if (workspace.floating.holds(window)) {
     place.area = workspace.floating.areaOf(window);
   } else {
     place.stack = workspace.layout.stack(window);
+  }
+  return place;
+}
+
+void Workspaces::put(std::vector<Remembered> &places, const Remembered &place, uint64_t took) {
+  if (took != 0) {
+    std::erase_if(places, [took](const Remembered &each) { return each.used == took; });
+  }
+  places.insert(places.begin(), place);
+  if (places.size() > kMaximumPlaces) {
+    places.resize(kMaximumPlaces);
+  }
+}
+
+void Workspaces::remember(Workspace &workspace, const std::string &application, uint64_t took,
+                          uint32_t window) {
+  auto place = placeOf(workspace, window, ++clock_);
+  if (place.stack != 0) {
     workspace.layout.keep(place.stack, true);
   }
 
-  auto &entry = workspace.remembered[application];
-  auto before = entry.stack;
-  entry = place;
-  if (before != 0 && before != place.stack) {
-    release(workspace, before);
+  // A stack only the place replaced or dropped named is no longer kept.
+  auto &places = workspace.remembered[application];
+  std::vector<uint32_t> named;
+  for (const auto &each : places) {
+    named.push_back(each.stack);
+  }
+  put(places, place, took);
+  for (auto stack : named) {
+    release(workspace, stack);
   }
 
   if (workspace.remembered.size() > kMaximumRemembered) {
-    auto stalest = std::ranges::min_element(workspace.remembered, {},
-                                            [](const auto &entry) { return entry.second.used; });
-    auto stack = stalest->second.stack;
+    auto stalest = std::ranges::min_element(
+        workspace.remembered, {}, [](const auto &entry) { return entry.second.front().used; });
+    auto going = std::move(stalest->second);
     workspace.remembered.erase(stalest);
-    release(workspace, stack);
+    for (const auto &each : going) {
+      release(workspace, each.stack);
+    }
   }
 }
 
 void Workspaces::release(Workspace &workspace, uint32_t stack) {
   if (stack == 0 || std::ranges::any_of(workspace.remembered, [stack](const auto &entry) {
-        return entry.second.stack == stack;
+        return std::ranges::contains(entry.second, stack, &Remembered::stack);
       })) {
     return;
   }
@@ -690,11 +742,11 @@ void Workspaces::floated(uint32_t window, bool floats) {
   if (found == applications_.end() || workspace == nullptr) {
     return;
   }
+  const auto &application = found->second.application;
   auto &choices = workspace->floats;
-  std::erase_if(choices, [&](const auto &choice) {
-    return filesystem::sameName(choice.first, found->second);
-  });
-  choices.emplace_back(found->second, floats);
+  std::erase_if(
+      choices, [&](const auto &choice) { return filesystem::sameName(choice.first, application); });
+  choices.emplace_back(application, floats);
   if (choices.size() > kMaximumChoices) {
     choices.erase(choices.begin());
   }
@@ -702,7 +754,8 @@ void Workspaces::floated(uint32_t window, bool floats) {
 
 std::string_view Workspaces::applicationOf(uint32_t window) const {
   auto found = applications_.find(window);
-  return found == applications_.end() ? std::string_view{} : std::string_view(found->second);
+  return found == applications_.end() ? std::string_view{}
+                                      : std::string_view(found->second.application);
 }
 
 bool Workspaces::reset(size_t position) {
@@ -721,50 +774,42 @@ bool Workspaces::reset(size_t position) {
 settings::Value Workspaces::save() const {
   Value::Array workspaces;
   for (const auto &workspace : workspaces_) {
-    // What is remembered, with every window still open counted as closed where it is. Of several
-    // windows of one application, the one focused last here counts, or else the first in the
-    // tree, or else the floating one on top.
+    // What is remembered, with every window still open counted as closed where it is. They close
+    // in turn: the floating ones from the bottom, then those in the tree from the last, then the
+    // one focused last here.
     auto remembered = workspace.remembered;
     std::vector<uint32_t> windows;
-    if (workspace.holds(workspace.focus)) {
+    auto floating = workspace.floating.order();
+    windows.insert(windows.end(), floating.begin(), floating.end());
+    auto tiled = workspace.layout.windows();
+    windows.insert(windows.end(), tiled.rbegin(), tiled.rend());
+    if (std::erase(windows, workspace.focus) != 0) {
       windows.push_back(workspace.focus);
     }
-    for (auto window : workspace.layout.windows()) {
-      windows.push_back(window);
-    }
-    auto floating = workspace.floating.order();
-    windows.insert(windows.end(), floating.rbegin(), floating.rend());
-    std::vector<std::string_view> counted;
+    auto used = clock_;
     for (auto window : windows) {
-      auto application = applicationOf(window);
-      if (application.empty() || std::ranges::any_of(counted, [&](auto name) {
-            return filesystem::sameName(name, application);
-          })) {
-        continue;
+      if (auto found = applications_.find(window); found != applications_.end()) {
+        put(remembered[found->second.application], placeOf(workspace, window, ++used),
+            found->second.place);
       }
-      counted.push_back(application);
-      Remembered place;
-      place.fullscreen = workspace.fullScreen() == window;
-      if (workspace.floating.holds(window)) {
-        place.area = workspace.floating.areaOf(window);
-      } else {
-        place.stack = workspace.layout.stack(window);
-      }
-      remembered[std::string(application)] = place;
     }
 
     Value::Object places;
-    for (const auto &[application, place] : remembered) {
-      Value::Object entry;
-      if (place.stack != 0) {
-        entry.emplace_back("stack", Value(static_cast<int64_t>(place.stack)));
-      } else {
-        entry.emplace_back("area", rectangleValue(place.area));
+    for (const auto &[application, list] : remembered) {
+      Value::Array entries;
+      for (const auto &place : list) {
+        Value::Object entry;
+        if (place.stack != 0) {
+          entry.emplace_back("stack", Value(static_cast<int64_t>(place.stack)));
+        } else {
+          entry.emplace_back("area", rectangleValue(place.area));
+        }
+        if (place.fullscreen) {
+          entry.emplace_back("fullscreen", Value(true));
+        }
+        entries.push_back(Value(std::move(entry)));
       }
-      if (place.fullscreen) {
-        entry.emplace_back("fullscreen", Value(true));
-      }
-      places.emplace_back(application, Value(std::move(entry)));
+      places.emplace_back(application, Value(std::move(entries)));
     }
 
     Value::Object saved;
@@ -874,30 +919,39 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
       }
     }
 
+    // Each application's places, the first remembered last. A place on its own is a list of one.
     auto stacks = workspace.layout.stacks();
-    for (const auto &[application, entry] : places->asObject()) {
-      Remembered place;
-      if (auto stack = unsignedOf(entry.isObject() ? entry.find("stack") : nullptr)) {
-        if (!std::ranges::contains(stacks, *stack)) {
-          return refuse("a place names a stack its tree does not have");
-        }
-        place.stack = *stack;
-      } else if (auto area = rectangleOf(entry.isObject() ? entry.find("area") : nullptr)) {
-        place.area = *area;
-      } else {
-        return refuse("a place is neither a stack nor an area");
-      }
-      if (const auto *fullscreen = entry.find("fullscreen")) {
-        if (!fullscreen->isBoolean()) {
-          return refuse("a place's fullscreen is not true or false");
-        }
-        place.fullscreen = fullscreen->asBoolean();
-      }
+    for (const auto &[application, value] : places->asObject()) {
+      auto entries = value.isArray() ? value.asArray() : Value::Array{value};
       if (application.empty()) {
         return refuse("a place has no application");
       }
-      place.used = ++clock_;
-      workspace.remembered[application] = place;
+      if (entries.empty() || entries.size() > kMaximumPlaces) {
+        return refuse("an application has no places or too many");
+      }
+      std::vector<Remembered> list(entries.size());
+      for (size_t index = entries.size(); index-- > 0;) {
+        const auto &entry = entries[index];
+        auto &place = list[index];
+        if (auto stack = unsignedOf(entry.isObject() ? entry.find("stack") : nullptr)) {
+          if (!std::ranges::contains(stacks, *stack)) {
+            return refuse("a place names a stack its tree does not have");
+          }
+          place.stack = *stack;
+        } else if (auto area = rectangleOf(entry.isObject() ? entry.find("area") : nullptr)) {
+          place.area = *area;
+        } else {
+          return refuse("a place is neither a stack nor an area");
+        }
+        if (const auto *fullscreen = entry.find("fullscreen")) {
+          if (!fullscreen->isBoolean()) {
+            return refuse("a place's fullscreen is not true or false");
+          }
+          place.fullscreen = fullscreen->asBoolean();
+        }
+        place.used = ++clock_;
+      }
+      workspace.remembered[application] = std::move(list);
     }
     for (auto stack : stacks) {
       release(workspace, stack);
@@ -1029,8 +1083,8 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
         shown().fullScreen(fullscreen);
       }
     } else {
-      auto application =
-          applications_.contains(window.window) ? applications_[window.window] : std::string();
+      auto found = applications_.find(window.window);
+      auto application = found != applications_.end() ? found->second.application : std::string();
       open(window.window, application, shown().focus, middle,
            window.window == fullscreen ? Request::kFullscreen : Request::kNormal);
     }

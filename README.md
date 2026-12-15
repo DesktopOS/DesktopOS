@@ -247,8 +247,9 @@ onto the PC's own disk.
 
 The bar across the top has a button for each workspace, the launcher's icon, icons that open a
 Terminal and Files, the current window's name, and the volume and clock. Windows are tiled. The
-screen is divided into stacks, each stack shows one of its windows with the others as tabs in its
-title bar, and a new window opens as a tab in the focused stack.
+screen is divided into stacks, and each stack shows one of its windows with the others as tabs in
+its title bar. A new window takes half the screen when one window is on it, and otherwise opens as
+a tab in the focused stack. An application's windows go back where its last ones were.
 
 | Keys | What they do |
 |---|---|

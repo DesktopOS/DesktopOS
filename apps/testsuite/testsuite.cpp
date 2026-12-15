@@ -19448,6 +19448,38 @@ static int useTrusted() {
   return failures;
 }
 
+// Forgets where windows go back to in the workspace shown, so where the suite's earlier windows
+// closed decides nothing for the next. False if it could not.
+static bool resetShownWorkspace() {
+  desktop::base::Executor executor;
+  desktop::base::Channel channel;
+  if (!executor.valid() || openService("windows", channel) != desktop::SystemCallError::kSuccess) {
+    return false;
+  }
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+  auto reset = false;
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    bool &reset) -> desktop::base::Task {
+    auto listing = compositor.workspacesRequest();
+    listing.setSince(0);
+    auto listed = co_await listing.send();
+    if (listed.ok()) {
+      auto request = compositor.resetWorkspaceRequest();
+      request.setWorkspace(listed.results().getShown());
+      reset = (co_await request.send()).ok();
+    }
+    executor.stop();
+  }(executor, compositor, reset));
+  executor.run();
+  transport.stop();
+  executor.drain();
+  transport.close();
+  return reset;
+}
+
 // A window's menu: placed below its caption icon, resized and placed again, replacing the window's
 // other popup, and refused to an overlay and an unfocused window. The keys and the icon that ask
 // for it are the compositor's and are tested on the build machine.
@@ -19458,10 +19490,16 @@ static int useMenus() {
   using desktop::window::Role;
   using desktop::window::Window;
   desktop::base::Executor executor;
-  Window owner(executor), other(executor), menu(executor), second(executor), refused(executor);
+  if (!resetShownWorkspace()) {
+    debugf("  the workspace shown could not be reset.\n");
+    return 1;
+  }
+  Window filler(executor), owner(executor), other(executor), menu(executor), second(executor),
+      refused(executor);
   int failures = 0;
-  executor.spawn([](desktop::base::Executor &executor, Window &owner, Window &other, Window &menu,
-                    Window &second, Window &refused, int &failures) -> desktop::base::Task {
+  executor.spawn([](desktop::base::Executor &executor, Window &filler, Window &owner, Window &other,
+                    Window &menu, Window &second, Window &refused,
+                    int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("Window menus: %s", what);
@@ -19478,7 +19516,10 @@ static int useMenus() {
       co_return false;
     };
 
-    if (!co_await other.open("Menu neighbour") || !co_await owner.open("Menu owner")) {
+    // With nothing remembered and nothing else open, the filler fills the screen, the neighbour
+    // goes beside it, and the owner, opening while the neighbour has focus, joins its stack.
+    if (!co_await filler.open("Menu filler") || !co_await other.open("Menu neighbour") ||
+        !co_await owner.open("Menu owner")) {
       check(false, "the windows did not open");
       executor.stop();
       co_return;
@@ -19524,14 +19565,15 @@ static int useMenus() {
     menu.close();
     owner.close();
     other.close();
+    filler.close();
     executor.stop();
-  }(executor, owner, other, menu, second, refused, failures));
+  }(executor, filler, owner, other, menu, second, refused, failures));
   executor.run();
-  for (auto *window : {&refused, &second, &menu, &owner, &other}) {
+  for (auto *window : {&refused, &second, &menu, &owner, &other, &filler}) {
     window->stop();
   }
   executor.drain();
-  for (auto *window : {&refused, &second, &menu, &owner, &other}) {
+  for (auto *window : {&refused, &second, &menu, &owner, &other, &filler}) {
     window->close();
   }
   return failures;
@@ -21177,7 +21219,7 @@ static int keepWorkspaces() {
   return failures;
 }
 
-// A window can ask to open fullscreen, and where its application's last window was left outweighs
+// A window can ask to open fullscreen, and where its application's windows were left outweighs
 // the request. The suite cannot press Super+Enter, so fullscreen is told by size: the whole
 // display, where a tiled window has a caption. A window can also ask to float, told by its taking
 // the size it asks for at once, which a tiled one only keeps, and it leaves where the application
@@ -21705,13 +21747,17 @@ static int useClipboardHistory() {
 
 // A program brings one of its windows forward only once it is allowed to, once, as the Open service
 // allows it when it gives a running single instance an opening: the window's workspace is shown and
-// it becomes the tab its stack shows, with focus. A child of the suite owns the window, under a tab
-// of the suite's own, and the suite then shows a new workspace. See services/windows.md,
+// it becomes the tab its stack shows, with focus. A child of the suite owns the window, behind a
+// tab of the suite's own, and the suite then shows a new workspace. See services/windows.md,
 // Activation.
 static int useActivation() {
   debugf("Bringing a window forward:\n");
   desktop::base::Executor executor;
   if (!executor.valid()) {
+    return 1;
+  }
+  if (!resetShownWorkspace()) {
+    debugf("  the workspace shown could not be reset.\n");
     return 1;
   }
   desktop::base::Channel loaderChannel;
@@ -21736,15 +21782,24 @@ static int useActivation() {
                                        desktop::rpc::Compositor::kInterfaceId);
   desktop::rpc::Compositor::Client compositor(transport);
   transport.start();
+  desktop::window::Window filler(executor);
   desktop::window::Window cover(executor);
 
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
-                    desktop::rpc::Compositor::Client &compositor, desktop::window::Window &cover,
-                    int &failures) -> desktop::base::Task {
+                    desktop::rpc::Compositor::Client &compositor, desktop::window::Window &filler,
+                    desktop::window::Window &cover, int &failures) -> desktop::base::Task {
     auto fail = [&failures](const char *what) {
       debugf("  %s\n", what);
       ++failures;
     };
+
+    // The filler fills the screen. The child's window then goes beside it with the focus, and the
+    // cover joins its stack; or, opening without the focus, it is a tab behind the filler.
+    if (!co_await filler.open("Activation filler")) {
+      fail("the filler did not open.");
+      executor.stop();
+      co_return;
+    }
 
     desktop::base::ChannelPair pair;
     try {
@@ -21827,7 +21882,7 @@ static int useActivation() {
       co_return false;
     };
 
-    // Where the suite's windows go back to is forgotten, so both open as tabs of one stack.
+    // Where the suite's windows go back to is forgotten, so none goes back to a place.
     auto reset = [&](uint32_t workspace) {
       auto resetting = compositor.resetWorkspaceRequest();
       resetting.setWorkspace(workspace);
@@ -21841,7 +21896,7 @@ static int useActivation() {
     } else if (co_await activate() != 'n') {
       fail("a window was brought forward without its program being allowed to.");
     } else if (!co_await cover.open("Activation cover") || co_await inFront()) {
-      fail("the suite's window did not open as the tab shown over the child's.");
+      fail("the child's window was not behind a tab of the suite's.");
     } else {
       auto creating = compositor.createWorkspaceRequest();
       creating.setName("");
@@ -21879,14 +21934,16 @@ static int useActivation() {
     }
     (void)co_await reset(home);
     executor.stop();
-  }(executor, loader, compositor, cover, failures));
+  }(executor, loader, compositor, filler, cover, failures));
   executor.run();
 
   cover.stop();
+  filler.stop();
   transport.stop();
   loaderTransport.stop();
   executor.drain();
   cover.close();
+  filler.close();
   transport.close();
   loaderTransport.close();
   return failures;
@@ -21957,14 +22014,25 @@ static int hideTabs() {
     executor.stop();
   };
 
-  // The second window opens as a tab of the first, which was focused when it opened, and hides
-  // it.
+  // With nothing remembered, a window opens beside the only stack shown and as a tab of the one
+  // focused when more are shown. So whatever the workspace shows, the third window opens as a tab
+  // of the second, which was focused when it opened, and hides it.
+  if (!resetShownWorkspace()) {
+    debugf("  the workspace shown could not be reset.\n");
+    return 1;
+  }
+  desktop::window::Window first(executor);
   desktop::window::Window behind(executor);
   desktop::window::Window front(executor);
   auto opened = false;
   uint64_t unused = 0;
-  executor.spawn(open(executor, behind, "Hidden tab", opened));
+  executor.spawn(open(executor, first, "Beside the tabs", opened));
   executor.run();
+  if (opened) {
+    opened = false;
+    executor.spawn(open(executor, behind, "Hidden tab", opened));
+    executor.run();
+  }
   if (opened) {
     executor.spawn(draw(executor, behind, 1, unused, failures));
     executor.run();
@@ -21973,7 +22041,7 @@ static int hideTabs() {
     executor.run();
   }
   if (!opened) {
-    debugf("  the window library could not open the two windows.\n");
+    debugf("  the window library could not open the three windows.\n");
     ++failures;
   } else {
     executor.spawn(draw(executor, front, 1, unused, failures));
@@ -22026,9 +22094,11 @@ static int hideTabs() {
 
   front.stop();
   behind.stop();
+  first.stop();
   executor.drain();
   front.close();
   behind.close();
+  first.close();
   return failures;
 }
 
