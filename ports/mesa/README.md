@@ -147,6 +147,8 @@ side and leaves ANV's xe backend to drive it as it drives xe:
   (syncobjs, `GEM_CLOSE`, prime) take the layer's existing paths, and syncobjs stay in the
   process as RADV's do, the sync files they import and export too, which upstream's layer would
   ask a DRM node for. `DRM_IOCTL_XE_GEM_MMAP_OFFSET` answers 0, since a map goes through libgpu.
+  [Linux's Mesa](../../services/vms.md#the-gpu) is given the same file through the SDK. There DRM's own
+  requests go to Linux's virtio-gpu node.
 - The layer finds its device by the descriptor ANV opened. [anv_desktop.c](anv_desktop.c) replaces
   ANV's DRM enumeration with one device whose nodes name no file, and what ANV opens for the
   render node, for the physical device and each logical device, is an `eventfd`, so a process

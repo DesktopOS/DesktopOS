@@ -828,7 +828,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     replace_once(
         private,
         "int i915_virtio_gem_execbuffer2(",
-        "bool xe_virtio_connect(struct intel_virtio_device *dev);\n"
+        "bool xe_virtio_connect(struct intel_virtio_device *dev, int fd);\n"
         "int xe_virtio_ioctl(struct intel_virtio_device *dev, unsigned long cmd, void *arg);\n\n"
         "int i915_virtio_gem_execbuffer2(",
     )
@@ -920,7 +920,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "      dev->sync = vdrm_vpipe_get_sync(dev->vdrm);\n"
         "   else\n"
         "      dev->sync = util_sync_provider_drm(fd);",
-        "   if (!xe_virtio_connect(dev)) {\n      free(dev);\n      return -EINVAL;\n   }",
+        "   if (!xe_virtio_connect(dev, fd)) {\n      free(dev);\n      return -EINVAL;\n   }",
     )
     replace_once(
         device,

@@ -5,7 +5,8 @@
  * The xe native context for Mesa's Intel virtio layer: the DRM_IOCTL_XE_* calls ANV makes, sent
  * as <gpu/xe_native.h>'s commands over vdrm to the Intel GPU driver. Copied into
  * src/intel/dev/virtio by tools/mesa-port.py; see ports/mesa/README.md#anv and
- * drivers/gpu.md#the-intel-native-context.
+ * drivers/gpu.md#the-intel-native-context. The SDK exports it for the Mesa Linux programs load in a
+ * virtual machine, whose vdrm reaches the same driver through Linux's virtio-gpu node.
  *
  * Each function returns 0 or a positive errno, as the layer's i915 commands do.
  */
@@ -30,8 +31,8 @@ static_assert(sizeof(desktop_xe_request) == sizeof(struct vdrm_ccmd_req),
 /* vdrm's own failures, which the desktop transport gives as negative errnos. */
 static int transport_error(int ret) { return ret < 0 ? -ret : EIO; }
 
-bool xe_virtio_connect(struct intel_virtio_device *dev) {
-  dev->vdrm = vdrm_device_connect(-1, DESKTOP_XE_CONTEXT_TYPE);
+bool xe_virtio_connect(struct intel_virtio_device *dev, int fd) {
+  dev->vdrm = vdrm_device_connect(fd, DESKTOP_XE_CONTEXT_TYPE);
   if (!dev->vdrm)
     return false;
 
@@ -48,7 +49,9 @@ bool xe_virtio_connect(struct intel_virtio_device *dev) {
   }
   dev->is_xe = true;
   dev->xe_compressed_pat = capset.compressed_pat;
+#ifdef __managarm__
   dev->sync = vdrm_desktop_get_sync(dev->vdrm);
+#endif
   return true;
 }
 
@@ -64,6 +67,7 @@ uint32_t intel_virtio_xe_compressed_pat(int fd) {
   return dev && dev->is_xe ? dev->xe_compressed_pat : 0;
 }
 
+#ifdef __managarm__
 /* Undoes intel_virtio_bo_mmap, which mapped the whole buffer through libgpu, in place of munmap. */
 int intel_virtio_bo_unmap(int fd, uint32_t handle) {
   struct intel_virtio_device *dev = fd_to_intel_virtio_device(fd);
@@ -75,6 +79,7 @@ int64_t intel_virtio_bo_size(int fd, uint32_t handle) {
   struct intel_virtio_device *dev = fd_to_intel_virtio_device(fd);
   return dev ? vdrm_bo_size(dev->vdrm, handle) : -1;
 }
+#endif
 
 static uint32_t queue_timeline(struct intel_virtio_device *dev, uint32_t exec_queue_id) {
   if (exec_queue_id >= dev->xe_timeline_count)
