@@ -12,8 +12,11 @@
 #include "../amdgpu/smu.h"
 #include "../gpuservice/connections.h"
 #include "../gpuservice/vdrm.h"
+#include "memory.h"
+#include "xe.h"
 
 #include <algorithm>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/timer.h>
@@ -35,8 +38,9 @@
 // machine has a GPU to reach. It describes a Picasso and serves Mesa's amdgpu native-context
 // protocol through the same service the AMD driver does, with system memory for every buffer and
 // the processor for a GPU: the only commands it carries out are writes of data to memory, and it
-// skips the rest. Only a virtual machine's connections are served, so no other program finds a GPU
-// that draws nothing. See services/vms.md#testing.
+// skips the rest. With testgpu=intel on the boot command line it stands in for the Intel one
+// instead (xe.h). Only a virtual machine's connections are served, so no other program finds a GPU
+// that draws nothing. See services/vms.md#testing-the-gpu.
 
 namespace desktop::amdgpu {
 // What the description reaches of the hardware, which is not there: the graphics engine, always
@@ -50,14 +54,10 @@ bool Smu::Answer::ok() const { return false; }
 namespace desktop::testgpu {
 namespace {
 
-using amdgpu::kComputeTimeline;
-using amdgpu::kGraphicsTimeline;
 using amdgpu::kPresentTimeline;
 using amdgpu::kTimelines;
 
 constexpr uint64_t kPageSize = 4096;
-// The memory one context may have, which is also the largest buffer.
-constexpr uint64_t kMostMemory = uint64_t{256} << 20;
 constexpr uint32_t kMostQuery = 1u << 20;
 // The longest indirect buffer carried out.
 constexpr uint32_t kMostIndirect = 4u << 20;
@@ -99,44 +99,13 @@ amdgpu::DeviceFacts facts() {
   facts.pcieGen = 3;
   facts.pcieLanes = 16;
   facts.marketingName = "Test GPU";
+  facts.video = facts.videoEncode = true;
+  facts.firmware[AMDGPU_INFO_FW_VCN] = {.version = 0x0110901c};
   return facts;
 }
 
 struct Device : gpuservice::Device {
   const amdgpu::DeviceInfo &info;
-};
-
-// A buffer's memory, held by every context it is a resource of and by the mappings of it. Its
-// clients' views end with it.
-struct Memory {
-  base::Pageset pages;
-  base::Vmar mapping;
-  uint8_t *bytes = nullptr;
-  uint64_t size = 0;
-
-  static std::shared_ptr<Memory> create(uint64_t size, const gpuservice::Payer &payer) {
-    auto memory = std::make_shared<Memory>();
-    try {
-      memory->size = size;
-      memory->pages = base::PagesetRef::create(static_cast<size_t>(size), kPagesetRevocable);
-      gpuservice::charge(memory->pages, payer);
-      memory->pages.alloc(0, static_cast<size_t>(size));
-      memory->mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
-      memory->bytes = reinterpret_cast<uint8_t *>(memory->mapping.map(
-          memory->pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite,
-          MemoryCache::kWriteBack, 0, memory->mapping.start()));
-    } catch (const std::exception &) {
-      return nullptr;
-    }
-    return memory;
-  }
-
-  ~Memory() {
-    mapping = {};
-    if (pages.valid()) {
-      pages.revoke();
-    }
-  }
 };
 
 struct Object : gpuservice::BackendObject {
@@ -473,9 +442,8 @@ private:
     if (lost_) {
       return refuse(-ECANCELED, "the context is lost");
     }
-    if ((request.ring_idx != timeline) ||
-        ((timeline != kGraphicsTimeline) && (timeline != kComputeTimeline)) || !request.ctx_id ||
-        (request.ctx_id > contexts_)) {
+    if ((request.ring_idx != timeline) || !timeline || (timeline >= kPresentTimeline) ||
+        !request.ctx_id || (request.ctx_id > contexts_)) {
       return refuse(-EINVAL, "it names no ring or context of this context's");
     }
     struct Descriptor {
@@ -553,7 +521,9 @@ private:
       auto work = std::move(queue_.front());
       queue_.pop_front();
       for (const auto &buffer : work.buffers) {
-        if (!lost_ && !run(*work.mappings, buffer)) {
+        // The video engine's are no packets of the kind run reads.
+        auto skipped = work.timeline >= amdgpu::kVideoDecodeTimeline;
+        if (!lost_ && !skipped && !run(*work.mappings, buffer)) {
           base::logWarning("GPU context for %s: its work at %llx faulted, so it is lost.",
                            owner_.c_str(), static_cast<unsigned long long>(buffer.address));
           lose();
@@ -683,7 +653,11 @@ class Driver final : public rpc::Provider::Service,
 public:
   explicit Driver(base::Executor &executor)
       : executor_(executor), info_(registers_, facts()), device_{{executor}, info_},
-        backend_(device_), connections_(executor) {}
+        backend_(device_), connections_(executor) {
+    if (base::commandLineOption("testgpu").value_or("") == "intel") {
+      served_ = &xeBackend();
+    }
+  }
 
   // The Device Manager, as a client of driver.testgpu.
   base::rpc::Handled connect(rpc::Provider::Service::ConnectContext context) override {
@@ -699,7 +673,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    server_ = std::make_unique<gpuservice::Server>(device_, backend_,
+    server_ = std::make_unique<gpuservice::Server>(device_, *served_,
                                                    context.params().getDevice().getName().cStr());
     connections_.gate().open(server_.get());
     auto pair = base::Channel::create();
@@ -730,6 +704,7 @@ private:
   amdgpu::DeviceInfo info_;
   Device device_;
   Backend backend_;
+  gpuservice::Backend *served_ = &backend_;
   gpuservice::Connections connections_;
   std::unique_ptr<gpuservice::Server> server_;
   std::unique_ptr<rpc::DeviceProvider::Server> provider_;

@@ -650,8 +650,9 @@ Mesa and of Intel's media driver that the host's are
 ([linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md),
 [linux-media-driver](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-media-driver/README.md)).
 An environment's own Mesa may lack the driver for a native context, and none has the one for Intel's,
-whose protocol is DesktopOS's. The agent mounts them in each environment that has GNU's C library for x86-64, and starts its commands with the
-variables that name them to the libraries that load drivers:
+whose protocol is DesktopOS's. The agent mounts them in each environment that has GNU's C library
+for x86-64, and starts its commands with the variables that name them to the libraries that load
+drivers:
 
 | Library | Variable | AMD | Intel |
 | --- | --- | --- | --- |
@@ -790,10 +791,12 @@ and date), it said 696 ms on aarch64 and 565 ms on x86_64 with `--command-line s
 
 No GPU QEMU has speaks a native context, so `tools/run.py test` gives the machine a GPU with no
 hardware, [TestGpu](../drivers/testgpu/testgpu.cpp) (`software=testgpu`,
-[drivers/README.md](../drivers/README.md#enumeration-and-matching)). It describes an AMD GPU and
-serves AMD's protocol through the same [service library](../drivers/gpuservice/README.md) as the AMD
-driver, with system memory for buffers, and carries out only the commands that write data to memory,
-on the processor. It serves virtual machines alone, so no program on the host finds it.
+[drivers/README.md](../drivers/README.md#enumeration-and-matching)). It describes the HP
+EliteBook's AMD GPU and serves AMD's protocol through the same
+[service library](../drivers/gpuservice/README.md) as the AMD driver, with system memory for buffers,
+and carries out only the commands that write data to memory, on the processor. With `testgpu=intel`
+it describes the XPS 13's Intel GPU instead, serves xe's, and carries out nothing. It serves virtual
+machines alone, so no program on the host finds it.
 
 [gputest](../apps/testsuite/linux/gputest.c), a Linux program with no libraries that the build makes
 for the suite, uses it through Linux's virtio-gpu driver as Mesa does. `linux` runs it to make
@@ -802,15 +805,10 @@ lose a context to work that faults. While one holds a context, the guest must pa
 and draw again once it resumes, and with `--power restart` on x86_64, the context is lost in the
 guest `linuxRestarted` resumes.
 
-Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws: check a change to
-those on the laptops. In a Terminal, with Debian 13 installed:
-
-```sh
-linux sudo apt install vulkan-tools vainfo ffmpeg
-linux vulkaninfo --summary
-linux vkcube --wsi display
-linux vainfo --display drm
-```
+Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws. They start on TestGpu, with
+Debian 13 and `vulkan-tools`, `vainfo` and `mesa-utils-bin` installed in it, as far as `vulkaninfo`,
+`vainfo --display drm` and `eglinfo -B` go, which checks that each finds its driver and the GPU's
+protocol is understood. That they draw is checked on the laptops.
 
 ## Limitations
 
@@ -878,4 +876,9 @@ linux vainfo --display drm
 - **Docker makes no firewall rules**, so what it would enforce with them, such as keeping its
   networks apart, is not enforced.
 - **Only images of the computer's architecture** run: Linux has no emulator for others.
+- **The GPU draws only for environments with GNU's C library**, on x86-64: not for `system`'s programs,
+  Alpine's or containers'. What each library lacks is in
+  [linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md#what-doesnt-work).
+- **Linux has no display**: a program that shows a window needs a compositor in Linux, whose windows
+  nothing shows on the host.
 - **Nothing installs the component** but `ports.py install`.
