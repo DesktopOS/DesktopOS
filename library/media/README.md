@@ -143,8 +143,10 @@ without the rest of libgav1.
 - **Drawing** a picture it gave (`Picture::frame`, which `media::draw` follows) has VA-API's
   post-processing scale it to the size asked for and convert it to 32-bit BGRA on the GPU, with the
   matrix and range the stream says, or else the container, BT.601 below 720 lines and BT.709 at or
-  above as `draw` guesses, and reads back only that, turning it as it copies. The driver orders the
-  decode before the post-processing; the reader waits for both.
+  above as `draw` guesses, and reads back only that, turning it as it copies. Like `draw`, it leaves
+  the primaries as they are: Intel's driver refuses to convert BT.2020's on a GPU whose video
+  enhancement engine cannot, as Wildcat Lake's. The driver orders the decode before the
+  post-processing; the reader waits for both.
 
 [videocheck](../../apps/video/videocheck.cpp) decodes a file's pictures both ways and reports the
 PSNR between each pair of drawings and the time each took, for checking on the laptop, since QEMU

@@ -1,5 +1,6 @@
 #include "units.h"
 #include <algorithm>
+#include <base/log.h>
 #include <cstring>
 #include <deque>
 #include <media/media.h>
@@ -312,6 +313,10 @@ private:
     return true;
   }
 
+  // Colors come out in the primaries the picture has, as draw.cpp leaves them: naming the same
+  // standard for both sides converts by the matrix and the range alone. Naming BT.709 for a BT.2020
+  // picture would ask for its primaries to be converted, which Intel's driver refuses on a GPU
+  // whose video enhancement engine cannot, as Wildcat Lake's.
   bool process(VASurfaceID source, const VARectangle &visible, uint8_t matrix, bool fullRange) {
     VARectangle output{0, 0, static_cast<uint16_t>(width_), static_cast<uint16_t>(height_)};
     VAProcPipelineParameterBuffer pipeline{};
@@ -322,21 +327,31 @@ private:
         fullRange ? VA_SOURCE_RANGE_FULL : VA_SOURCE_RANGE_REDUCED;
     pipeline.output_region = &output;
     pipeline.output_background_color = 0xff000000;
-    pipeline.output_color_standard = VAProcColorStandardBT709;
+    pipeline.output_color_standard = pipeline.surface_color_standard;
     pipeline.output_color_properties.color_range = VA_SOURCE_RANGE_FULL;
     VABufferID buffer = VA_INVALID_ID;
     if (vaCreateBuffer(display_, context_, VAProcPipelineParameterBufferType, sizeof(pipeline), 1,
                        &pipeline, &buffer) != VA_STATUS_SUCCESS) {
       return false;
     }
-    auto done = vaBeginPicture(display_, context_, target_->id) == VA_STATUS_SUCCESS;
-    if (done) {
-      done = vaRenderPicture(display_, context_, &buffer, 1) == VA_STATUS_SUCCESS;
-      done = vaEndPicture(display_, context_) == VA_STATUS_SUCCESS && done;
+    auto status = vaBeginPicture(display_, context_, target_->id);
+    if (status == VA_STATUS_SUCCESS) {
+      auto rendered = vaRenderPicture(display_, context_, &buffer, 1);
+      auto ended = vaEndPicture(display_, context_);
+      status = rendered == VA_STATUS_SUCCESS ? ended : rendered;
     }
     vaDestroyBuffer(display_, buffer);
     // The driver orders the decode before post-processing; this waits for both.
-    return done && vaSyncSurface(display_, target_->id) == VA_STATUS_SUCCESS;
+    if (status == VA_STATUS_SUCCESS) {
+      status = vaSyncSurface(display_, target_->id);
+    }
+    if (status != VA_STATUS_SUCCESS && !warned_) {
+      warned_ = true;
+      base::logWarning("The GPU could not convert a %ux%u picture of color standard %d: %s.",
+                       visible.width, visible.height,
+                       static_cast<int>(pipeline.surface_color_standard), vaErrorStr(status));
+    }
+    return status == VA_STATUS_SUCCESS;
   }
 
   // Copies the target into `into`, turned. The surface is read directly where the driver can
@@ -432,6 +447,8 @@ private:
   std::unique_ptr<Surface> target_;
   uint32_t width_ = 0, height_ = 0;
   VAImage image_{.image_id = VA_INVALID_ID};
+  // Whether a conversion that failed has been logged, which later ones would only repeat.
+  bool warned_ = false;
 };
 
 // A picture the decoder gave, on its surface.
