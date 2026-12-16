@@ -17,8 +17,8 @@
 // memcpy, memmove, memset, memcmp, memchr and strlen, which the C library takes from llvm-libc
 // (library/README.md#the-c-library), each checked against a byte at a time over every length to a
 // few hundred bytes from every alignment a vector has: the lengths where their heads, tails and
-// loops change over. Each is called through a volatile pointer, so it is the library's that runs
-// rather than a copy the compiler made inline.
+// loops change over, and memcpy over a few large ones too. Each is called through a volatile
+// pointer, so it is the library's that runs rather than a copy the compiler made inline.
 namespace desktop {
 namespace {
 
@@ -61,6 +61,37 @@ int checkCopies() {
     }
   }
   return failures;
+}
+
+// Copies large enough to be stored past the cache, where the library does so, with the bytes either
+// side of each left alone. The sizes are either side of a quarter of most processors' last cache.
+int checkLargeCopies() {
+  constexpr size_t kMegabyte = 1024 * 1024;
+  const size_t lengths[] = {256 * 1024 - 1,    256 * 1024,        kMegabyte + 13,
+                            2 * kMegabyte + 1, 4 * kMegabyte - 3, 9 * kMegabyte + 64};
+  std::vector<unsigned char> source(9 * kMegabyte + kAlignments * 2), into(source.size());
+  for (size_t index = 0; index < source.size(); ++index) {
+    source[index] = patterned(index);
+  }
+  for (auto length : lengths) {
+    for (size_t from : {0, 1, 32}) {
+      for (size_t to : {1, 17, 63, 64}) {
+        std::fill(into.begin(), into.end(), 0xee);
+        auto *result = copyFunction(into.data() + to, source.data() + from, length);
+        auto begin = into.begin() + static_cast<ptrdiff_t>(to);
+        auto end = begin + static_cast<ptrdiff_t>(length);
+        auto untouched = [](unsigned char byte) { return byte == 0xee; };
+        if (result != into.data() + to ||
+            !std::equal(begin, end, source.begin() + static_cast<ptrdiff_t>(from)) ||
+            !std::all_of(into.begin(), begin, untouched) ||
+            !std::all_of(end, into.end(), untouched)) {
+          base::logError("memcpy of %zu bytes from offset %zu to %zu is wrong.", length, from, to);
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
 }
 
 // Within one buffer, the destination before the source and after it, by every distance to a vector
@@ -211,7 +242,7 @@ int checkLengths() {
 } // namespace
 
 int testMemoryFunctions() {
-  return checkCopies() + checkMoves() + checkSets() + checkCompares() + checkFinds() +
-         checkLengths();
+  return checkCopies() + checkLargeCopies() + checkMoves() + checkSets() + checkCompares() +
+         checkFinds() + checkLengths();
 }
 } // namespace desktop

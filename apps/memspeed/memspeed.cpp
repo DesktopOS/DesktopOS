@@ -9,18 +9,27 @@
 #include <algorithm>
 #include <base/process.h>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
+
 // Measures how fast the C library's memory functions run on this machine: memcpy, memmove both
 // ways through an overlap, memset, memcmp of equal buffers and strlen, each over buffers from a few
 // bytes to larger than a processor's caches. Each is called through a volatile pointer, so it is
 // the library's function that runs, never a copy the compiler made inline, and repeated until it
-// has run for at least `milliseconds` (100 by default, or the first argument). It prints the bytes
+// has run for at least `milliseconds` (100 by default, or the last argument). It prints the bytes
 // each moved or read a second, in MB of a million bytes, for comparing one build of the C library
 // with another on the same machine; see library/README.md, The C library.
+//
+// `memspeed copies` compares memcpy with other ways of making a large copy, which is how to choose
+// the size from which it stores past the cache (library/base/arch/x86_64/memcpy.cpp).
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -56,10 +65,8 @@ template <typename Call> double rate(size_t size, std::chrono::milliseconds leas
   auto seconds = std::chrono::duration<double>(elapsed).count();
   return static_cast<double>(calls) * static_cast<double>(size) / seconds / 1e6;
 }
-} // namespace
 
-int main(int argc, char *argv[], char *[]) {
-  auto least = std::chrono::milliseconds(argc > 1 ? std::max(1, atoi(argv[1])) : 100);
+void functions(std::chrono::milliseconds least) {
   const size_t sizes[] = {8, 64, 256, 4096, 65536, 1 << 20, 16 << 20};
   constexpr size_t kLargest = 16 << 20;
 
@@ -83,6 +90,164 @@ int main(int argc, char *argv[], char *[]) {
     text[size] = 'x';
     printf("%10zu %10.0f %10.0f %10.0f %10.0f %10.0f %10.0f\n", size, copied, up, down, set,
            compared, measured);
+  }
+}
+
+#if defined(__x86_64__)
+// Each takes a multiple of 16 KB, between buffers that start on a line.
+
+// Through the cache, as llvm-libc copies.
+void *copyCached(void *into, const void *from, size_t size) {
+  auto *to = static_cast<__m256i *>(into);
+  const auto *source = static_cast<const __m256i *>(from);
+  for (size_t at = 0; at < size / 32; at += 2) {
+    auto first = _mm256_loadu_si256(source + at);
+    auto second = _mm256_loadu_si256(source + at + 1);
+    _mm256_store_si256(to + at, first);
+    _mm256_store_si256(to + at + 1, second);
+  }
+  return into;
+}
+
+// The vectors of one line, stored past the cache.
+void streamLine(__m256i *to, const __m256i *source) {
+  auto first = _mm256_loadu_si256(source);
+  auto second = _mm256_loadu_si256(source + 1);
+  _mm256_stream_si256(to, first);
+  _mm256_stream_si256(to + 1, second);
+}
+
+void *copyStreamed(void *into, const void *from, size_t size) {
+  auto *to = static_cast<__m256i *>(into);
+  const auto *source = static_cast<const __m256i *>(from);
+  for (size_t at = 0; at < size / 32; at += 4) {
+    streamLine(to + at, source + at);
+    streamLine(to + at + 2, source + at + 2);
+  }
+  _mm_sfence();
+  return into;
+}
+
+// Past the cache, a line of each of four pages in turn, which has more of memory's banks working at
+// once and each page's next lines asked for ahead.
+void *copyStreamedPages(void *into, const void *from, size_t size) {
+  constexpr size_t kPage = 4096 / 32, kAhead = 512 / 32;
+  auto *to = static_cast<__m256i *>(into);
+  const auto *source = static_cast<const __m256i *>(from);
+  for (size_t block = 0; block < size / 32; block += 4 * kPage) {
+    for (size_t at = block; at < block + kPage; at += 2) {
+      for (size_t page = 0; page < 4 * kPage; page += kPage) {
+        _mm_prefetch(reinterpret_cast<const char *>(source + at + page + kAhead), _MM_HINT_T0);
+        streamLine(to + at + page, source + at + page);
+      }
+    }
+  }
+  _mm_sfence();
+  return into;
+}
+
+// The processor's own copy, which chooses how to store by size and what is cached.
+void *copyString(void *into, const void *from, size_t size) {
+  auto *to = into;
+  asm volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+  return into;
+}
+
+// 'P' or 'E' for the kind of processor this is running on, on a computer with both, or ' '.
+char processorKind() {
+  unsigned eax, ebx, ecx, edx;
+  if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) || !(edx & (1u << 15)) ||
+      !__get_cpuid_count(0x1a, 0, &eax, &ebx, &ecx, &edx)) {
+    return ' ';
+  }
+  return (eax >> 24) == 0x40 ? 'P' : 'E';
+}
+#else
+char processorKind() { return ' '; }
+#endif
+
+struct Way {
+  const char *name;
+  Copy copy;
+};
+
+const Way kWays[] = {
+    {"memcpy", memcpy},
+#if defined(__x86_64__)
+    {"cached", copyCached},    {"streamed", copyStreamed}, {"by 4 pages", copyStreamedPages},
+    {"rep movsb", copyString},
+#endif
+};
+
+void readThrough(const unsigned char *bytes, size_t size) {
+  uint64_t sum = 0;
+  for (size_t at = 0; at < size; at += sizeof(sum)) {
+    uint64_t word;
+    memcpy(&word, bytes + at, sizeof(word));
+    sum += word;
+  }
+  sink = sink + sum;
+}
+
+// Every way of copying at each size, between the same two buffers each time, which are cached where
+// they fit, or between new parts of a large pool each time, which are not. `reading` reads each
+// copy through after making it, which costs more where the copy went past the cache.
+void copies(std::chrono::milliseconds least, bool cached, bool reading) {
+  constexpr size_t kKilobyte = 1024, kPool = 128 << 20, kLine = 64;
+  const size_t sizes[] = {64,   128,  256,  512,  1024,  1536, 2048,
+                          3072, 4096, 6144, 8192, 16384, 65536};
+  // Written, so each page is memory of its own.
+  std::vector<unsigned char> fromPool(kPool + kLine, 0x5a), intoPool(kPool + kLine, 0xa5);
+  auto aligned = [](std::vector<unsigned char> &pool) {
+    return pool.data() + (kLine - reinterpret_cast<uintptr_t>(pool.data()) % kLine);
+  };
+  auto *from = aligned(fromPool), *into = aligned(intoPool);
+
+  printf("\n%s%s:\n%10s", cached ? "The same buffers each time" : "Buffers that are not cached",
+         reading ? ", reading each copy" : "", "KB");
+  for (const auto &way : kWays) {
+    printf(" %10s", way.name);
+  }
+  printf("\n");
+  for (auto kilobytes : sizes) {
+    auto size = kilobytes * kKilobyte;
+    printf("%10zu", kilobytes);
+    for (const auto &way : kWays) {
+      Copy volatile copy = way.copy;
+      size_t at = 0;
+      auto before = processorKind();
+      auto copied = rate(size, least, [&] {
+        copy(into + at, from + at, size);
+        if (reading) {
+          readThrough(into + at, size);
+        }
+        if (!cached) {
+          at = at + 2 * size <= kPool ? at + size : 0;
+        }
+      });
+      auto after = processorKind();
+      printf(" %9.0f%c", copied, before == after ? after : '*');
+    }
+    printf("\n");
+  }
+}
+} // namespace
+
+int main(int argc, char *argv[], char *[]) {
+  auto comparing = argc > 1 && strcmp(argv[1], "copies") == 0;
+  auto given = comparing ? 2 : 1;
+  auto least = std::chrono::milliseconds(argc > given ? std::max(1, atoi(argv[given])) : 100);
+  if (comparing) {
+    for (auto reading : {false, true}) {
+      copies(least, true, reading);
+      copies(least, false, reading);
+    }
+    if (processorKind() != ' ') {
+      printf("\nP or E is the kind of processor each ran on, and * a change between them.\n");
+    }
+    printf("\n");
+  } else {
+    functions(least);
   }
   printf("MB a second, of a million bytes, each call repeated for at least %lld ms.\n",
          static_cast<long long>(least.count()));

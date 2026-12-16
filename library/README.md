@@ -174,6 +174,18 @@ rewritten where this system has no POSIX equivalent underneath
   `memcpy` of 64 to 256 bytes is slower there, copying a 64-byte head and tail that overlap,
   where mlibc copies the same words once. The Loader, linked statically with mlibc's dynamic
   linker, keeps that group's `memcpy`, `memmove`, `memset` and `strlen`.
+
+  On x86-64, `memcpy` of a quarter of the last-level cache or more
+  ([memcpy.cpp](base/arch/x86_64/memcpy.cpp)) stores past the cache, with non-temporal stores. A
+  store through the cache first reads the line it is to fill, so a copy too large to stay cached
+  moves its destination over the memory bus twice. Stored past the cache it moves once, but a
+  program that then reads the copy fetches it from memory. The size of the cache is asked of the
+  processor, at the first copy of 256 KB or more, and no smaller copy is stored this way. The
+  quarter is a guess until it is measured: `memspeed copies` compares `memcpy` with copying through
+  the cache, past it one page or four at a time, and with `rep movsb`, by size, between buffers that
+  are cached and ones that are not, with and without reading each copy. It has yet to be run on
+  either laptop, and figures from QEMU, which emulates the processor and no cache, say nothing here.
+  `memmove` and `memset` store through the cache at every size.
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

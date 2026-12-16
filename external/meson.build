@@ -533,14 +533,15 @@ libc_sources = files(
 # comparing or measuring memory rests on, which libbase takes from llvm-libc in place of mlibc's
 # portable ones: those go a byte or a word at a time, where these choose for the architecture, with
 # vector registers and overlapping loads and stores. memchr is library/base/mlibc/memchr.cpp, over
-# llvm-libc's search. See library/README.md#the-c-library.
+# llvm-libc's search, and x86-64's memcpy is library/base/arch/x86_64/memcpy.cpp, over its copy. See
+# library/README.md#the-c-library.
 user_libc_string_sources = files(
   'llvm-project/libc/src/string/memcmp.cpp',
-  'llvm-project/libc/src/string/memcpy.cpp',
   'llvm-project/libc/src/string/memmove.cpp',
   'llvm-project/libc/src/string/memset.cpp',
   'llvm-project/libc/src/string/strlen.cpp',
 )
+user_libc_memcpy_source = files('llvm-project/libc/src/string/memcpy.cpp')
 
 #############################################################
 # Compile flags

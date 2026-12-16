@@ -53,7 +53,9 @@ mlibc_regex_library = static_library(
 # aligned vectors, so a read past the string's end stays within its page.
 base_string_library = static_library(
   'base_string',
-  user_libc_string_sources + files('mlibc/memchr.cpp'),
+  user_libc_string_sources + files('mlibc/memchr.cpp') + (
+    arch == 'x86_64' ? files('arch/x86_64/memcpy.cpp') : user_libc_memcpy_source
+  ),
   cpp_args: user_flags + libc_flags + [
     '-std=gnu++23',
     '-ffreestanding',
