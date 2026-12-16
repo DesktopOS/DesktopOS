@@ -179,11 +179,15 @@ base::Task ApplicationMenu::opening(Session &session) {
   sized(session);
 }
 
-// Gives the window the height the rows now need, once nothing else is changing it. The compositor
-// places it again below the icon, and the new size arrives through its configuration.
+// Gives the window the height the rows now need. The compositor places it again below the icon, and
+// it draws nothing until it has the new size.
 void ApplicationMenu::sized(Session &session) {
   session.wanted = panel_.height();
-  if (session.opening || session.closing || session.resizing || session.wanted == session.height) {
+  if (session.opening || session.closing || session.wanted == session.height) {
+    return;
+  }
+  session.host->hold();
+  if (session.resizing) {
     return;
   }
   session.resizing = true;
@@ -193,12 +197,16 @@ void ApplicationMenu::sized(Session &session) {
 
 base::Task ApplicationMenu::resizing(Session &session) {
   Release held{*this};
-  while (!session.closing && session.wanted != session.height) {
-    session.height = session.wanted;
-    if (!co_await session.host->window().setSize(units(panel_.width()), units(session.height))) {
-      break;
+  do {
+    while (!session.closing && session.wanted != session.height) {
+      session.height = session.wanted;
+      if (!co_await session.host->window().setSize(units(panel_.width()), units(session.height))) {
+        break;
+      }
     }
-  }
+    // Rebuilds the rows for the height given, which may want another.
+    (void)co_await session.host->release();
+  } while (!session.closing && session.wanted != session.height);
   session.resizing = false;
   if (session.resized) {
     executor_.ready(std::exchange(session.resized, {}));

@@ -920,6 +920,8 @@ base::Async<bool> Window::reconfigured() {
   co_return co_await configure(configuration_.generation);
 }
 
+base::Async<bool> Window::refreshConfiguration() { co_return co_await configure(0); }
+
 base::Async<bool> Window::setRelativePointer(bool enabled) {
   if (!valid()) {
     co_return false;

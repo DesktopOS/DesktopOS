@@ -48,7 +48,7 @@ struct WindowHost::DragIcon {
 };
 struct WindowHost::Changed {
   WindowHost &host;
-  bool await_ready() const { return host.dirty_ || !host.running_; }
+  bool await_ready() const { return (host.dirty_ && !host.held_) || !host.running_; }
   void await_suspend(std::coroutine_handle<> next) { host.waiter_ = next; }
   void await_resume() const {}
 };
@@ -309,9 +309,23 @@ base::Task WindowHost::plumb(std::string text) {
 
 void WindowHost::redraw() {
   dirty_ = true;
-  if (waiter_) {
+  if (waiter_ && !held_) {
     executor_.ready(std::exchange(waiter_, {}));
   }
+}
+
+void WindowHost::hold() { held_ = true; }
+
+// The declaration is rebuilt here as well as by configure(), which does not hear of a change read
+// between two of its waits.
+base::Async<bool> WindowHost::release() {
+  auto read = co_await window_.refreshConfiguration();
+  held_ = false;
+  if (running_) {
+    invalidate();
+    redraw();
+  }
+  co_return read;
 }
 
 // A popup's declaration, from its parent's rebuild: kept until the popup starts, then applied.
@@ -391,13 +405,9 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         session.colors = *session.popup.colors;
         session.host->invalidate();
       }
+      // Before its content, which is then not drawn at the size it is leaving.
+      sizePopup(session);
       session.host->offer(std::move(content));
-      if (resizes(session) && !session.opening && !session.resizing &&
-          (session.popup.width != session.width || session.popup.height != session.height)) {
-        session.resizing = true;
-        ++work_;
-        executor_.spawn(resizePopup(session));
-      }
       if (session.popup.kind == PopupKind::Dialog && !session.opening && !session.retitling &&
           session.popup.title != session.title) {
         session.retitling = true;
@@ -569,12 +579,7 @@ base::Task WindowHost::openPopup(Session &session) {
   // Fullscreen from the start, or since it was declared so while it opened.
   refullscreen(session);
   // A declaration while it opened may have changed the size it is to have.
-  if (resizes(session) && !session.resizing &&
-      (session.popup.width != session.width || session.popup.height != session.height)) {
-    session.resizing = true;
-    ++work_;
-    executor_.spawn(resizePopup(session));
-  }
+  sizePopup(session);
   if (shown.start()) {
     if (const auto *target = popup.focusOn.empty() ? nullptr : shown.tree().find(popup.focusOn)) {
       shown.tree().focusOn(target->id);
@@ -596,20 +601,41 @@ bool WindowHost::resizes(Session &session) {
           !session.host->window().configuration().resized);
 }
 
-// Gives a popup the size its latest declaration has, until the two agree. The compositor places it
-// again, and the new size arrives through its configuration.
+// Starts giving a popup the size its latest declaration has, if that is not what it was last given.
+// It draws nothing until it has it.
+void WindowHost::sizePopup(Session &session) {
+  if (!resizes(session) || session.opening ||
+      (session.popup.width == session.width && session.popup.height == session.height)) {
+    return;
+  }
+  session.host->hold();
+  if (!session.resizing) {
+    session.resizing = true;
+    ++work_;
+    executor_.spawn(resizePopup(session));
+  }
+}
+
+// Gives a popup the size its latest declaration has, until the two agree, then has it draw what is
+// declared for the size the compositor gave it, which may change the size again.
 base::Task WindowHost::resizePopup(Session &session) {
   Work held(*this);
-  while (!session.closing && running_ && resizes(session) &&
-         (session.popup.width != session.width || session.popup.height != session.height)) {
-    session.width = session.popup.width;
-    session.height = session.popup.height;
-    if (!co_await session.host->window().setSize(
-            static_cast<uint32_t>(std::ceil(session.width)),
-            static_cast<uint32_t>(std::ceil(session.height)))) {
-      break;
+  auto differs = [&] {
+    return !session.closing && running_ && resizes(session) &&
+           (session.popup.width != session.width || session.popup.height != session.height);
+  };
+  do {
+    while (differs()) {
+      session.width = session.popup.width;
+      session.height = session.popup.height;
+      if (!co_await session.host->window().setSize(
+              static_cast<uint32_t>(std::ceil(session.width)),
+              static_cast<uint32_t>(std::ceil(session.height)))) {
+        break;
+      }
     }
-  }
+    (void)co_await session.host->release();
+  } while (differs());
   session.resizing = false;
   if (session.resized && !session.retitling && !session.fullscreening) {
     executor_.ready(std::exchange(session.resized, {}));
@@ -1129,6 +1155,10 @@ base::Task WindowHost::render() {
     auto frame = co_await window_.acquire();
     if (!running_) {
       break;
+    }
+    // Held since it was asked to draw; release asks again.
+    if (held_) {
+      continue;
     }
     if (!frame.valid()) {
       end(End::Failed, "a frame could not be acquired");

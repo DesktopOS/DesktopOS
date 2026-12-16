@@ -115,6 +115,14 @@ public:
   // Rebuilds the declaration from `view` and draws it at the next frame. Does nothing once stopped.
   void invalidate();
 
+  // For an owner giving the window another size (Window::setSize) as its declaration changes: hold
+  // stops drawing, so no frame shows what was declared for one size at the other, and release, once
+  // setSize has answered, rebuilds the declaration for the size the compositor gave and draws it.
+  // The window shows its last frame meanwhile. Call hold before the declaration is drawn, as from
+  // `view`; a hold made again while release rebuilds stands until the next release.
+  void hold();
+  base::Async<bool> release();
+
   // Runs asynchronous work an action starts, such as saving what a form edited, and rebuilds the
   // declaration when it finishes, so the view shows what the work changed. `start` makes the work:
   // anything a coroutine can await, such as a base::Async, which the host awaits where it is made,
@@ -182,6 +190,7 @@ private:
   void overlayInput(bool changed);
   base::Task openOverlay(Session &session);
   static bool resizes(Session &session);
+  void sizePopup(Session &session);
   base::Task resizePopup(Session &session);
   base::Task retitlePopup(Session &session);
   void refullscreen(Session &session);
@@ -262,7 +271,7 @@ private:
   std::vector<std::coroutine_handle<>> presentWaiters_;
   std::string_view cursor_;
   unsigned work_ = 0, frames_ = 0;
-  bool running_ = true, started_ = false, dirty_ = true;
+  bool running_ = true, started_ = false, dirty_ = true, held_ = false;
   bool repeatHeld_ = false, repeatWaiting_ = false, idled_ = false;
 
   // This host's window shows its parent's overlay, granted this owner-relative area.

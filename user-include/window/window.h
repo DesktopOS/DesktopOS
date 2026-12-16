@@ -780,8 +780,12 @@ public:
   };
   base::Async<std::optional<Refreshed>> refreshed();
 
-  // Updates configuration without allocating buffers or invalidating held memory.
+  // Waits for a new configuration, without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
+
+  // Reads the configuration as it is now, as after setSize, whose answer may come before the
+  // configuration it made. A change it reads is one reconfigured() no longer waits for.
+  base::Async<bool> refreshConfiguration();
   base::Async<bool> input(std::vector<Event> &into);
 
 private:

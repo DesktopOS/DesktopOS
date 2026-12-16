@@ -986,10 +986,14 @@ pictures, and the same colors unless `Popup::colors` gives its own, as a HUD sur
 `hudColors` do. A popup's `intercept` sees its input before its host does. Each later
 declaration updates the popup's tree and colors; a size change waits until it is opened again,
 except a HUD surface's, which is sent at once and placed again by the compositor, and a fitted
-dialog's (above). Input that changes a popup's tree, or any other rebuild of it, runs the
-top-level view again, so the whole family of windows is declared from one place. When a
-declaration leaves a popup out, the host stops its host and releases its window once the work
-drains. A popup that has opened is reachable through `WindowHost::popup`.
+dialog's (above). The popup draws nothing from such a declaration until the compositor has answered
+and the declaration has been rebuilt for the size it gave, so no frame shows what was declared for
+one size at the other. An owner that resizes a host's window itself does the same with
+`WindowHost::hold` and `WindowHost::release`, as an
+[application menu](launcher.md#application-menus) does. Input that changes a popup's tree, or any
+other rebuild of it, runs the top-level view again, so the whole family of windows is declared from
+one place. When a declaration leaves a popup out, the host stops its host and releases its window
+once the work drains. A popup that has opened is reachable through `WindowHost::popup`.
 
 The person or the compositor can also close one: an anchored popup or an interactive HUD surface
 that loses focus, one whose
