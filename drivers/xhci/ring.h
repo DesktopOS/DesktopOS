@@ -152,7 +152,7 @@ struct Completion {
   bool timedOut = false;
   bool canceled = false;
 
-  // Waits for as long as the device takes, with no deadline: an interrupt transfer's poll, or a
+  // Waits for as long as the device takes, with no deadline: an interrupt IN endpoint's poll, or a
   // patient bulk IN transfer (usb.capnp).
   bool waits = false;
 

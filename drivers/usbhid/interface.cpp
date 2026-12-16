@@ -17,12 +17,15 @@ namespace desktop::usb_hid {
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// The buffer transfers copy through, split so control requests and reports never share it.
+// The buffer transfers copy through, split so control requests, input reports and output reports
+// never share it.
 constexpr size_t kControlOffset = 0;
 constexpr size_t kControlSize = 4 * kPageSize;
 constexpr size_t kReportOffset = kControlSize;
 constexpr size_t kReportSize = kPageSize;
-constexpr size_t kBufferExtent = kReportOffset + kReportSize;
+constexpr size_t kOutputOffset = kReportOffset + kReportSize;
+constexpr size_t kOutputSize = kPageSize;
+constexpr size_t kBufferExtent = kOutputOffset + kOutputSize;
 
 constexpr uint8_t kInterfaceClassHid = 3;
 constexpr uint8_t kSubclassBoot = 1;
@@ -116,9 +119,9 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
                response.results().getTime()};
 }
 
-base::Async<bool> Interface::clearHalt() {
+base::Async<bool> Interface::clearHalt(uint8_t endpoint) {
   auto message = usb_->clearHaltRequest();
-  message.setEndpoint(endpoint_);
+  message.setEndpoint(endpoint);
   auto response = co_await message.send();
   co_return response.ok();
 }
@@ -182,10 +185,32 @@ base::Async<bool> Interface::setFeature(uint8_t id, const std::vector<uint8_t> &
   co_return co_await setReport(kReportFeature, id, body);
 }
 
-// An output report goes through Set_Report too, which every HID device takes, rather than through
-// an interrupt OUT endpoint the interface may not have; output reports are rare and small.
+// An interface with an interrupt OUT endpoint takes its output reports there, and one without takes
+// them through Set_Report (HID 1.11, 4.4). A device with the endpoint may refuse Set_Report: QMK's
+// keyboards, Keychron's among them, stall it on the interface their configuration tools use.
 base::Async<bool> Interface::setOutput(uint8_t id, const std::vector<uint8_t> &body) {
-  co_return co_await setReport(kReportOutput, id, body);
+  if (!outputEndpoint_) {
+    co_return co_await setReport(kReportOutput, id, body);
+  }
+
+  auto identified = reports_.identified() ? 1u : 0u;
+  auto length = body.size() + identified;
+  if (!length || (length > kOutputSize)) {
+    co_return false;
+  }
+
+  auto held = co_await output_.lock();
+  auto *bytes = memory_ + kOutputOffset;
+  if (identified) {
+    bytes[0] = id;
+  }
+  std::copy(body.begin(), body.end(), bytes + identified);
+  auto put = co_await transfer(outputEndpoint_, kOutputOffset, length);
+  if (put.status == SystemCallError::kNotReady) {
+    // The device stalled the report, and takes the next once the halt is cleared.
+    (void)co_await clearHalt(outputEndpoint_);
+  }
+  co_return put.ok();
 }
 
 base::Async<bool> Interface::setReport(uint16_t type, uint8_t id,
@@ -236,10 +261,16 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   auto described = reportDescriptorLength(classDescriptors.begin(), classDescriptors.size());
 
   for (auto endpoint : interface.getEndpoints()) {
-    if (((endpoint.getAttributes() & 3) == kTransferInterrupt) && (endpoint.getAddress() & 0x80)) {
+    if ((endpoint.getAttributes() & 3) != kTransferInterrupt) {
+      continue;
+    }
+    if (!(endpoint.getAddress() & 0x80)) {
+      if (!outputEndpoint_) {
+        outputEndpoint_ = endpoint.getAddress();
+      }
+    } else if (!endpoint_) {
       endpoint_ = endpoint.getAddress();
       packet_ = endpoint.getMaxPacketSize();
-      break;
     }
   }
 
@@ -375,7 +406,7 @@ base::Async<size_t> Interface::read() {
   if (got.status == SystemCallError::kNotReady) {
     // The endpoint halted. Clearing it lets the device send again; a device that halts again
     // immediately leaves the caller waiting, and the keyboard unusable.
-    (void)co_await clearHalt();
+    (void)co_await clearHalt(endpoint_);
     co_return 0;
   }
   if (!got.ok() || !got.transferred) {

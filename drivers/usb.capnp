@@ -76,13 +76,14 @@ interface UsbDevice {
   # monotonic clock, or zero if the controller cannot say: for an interrupt endpoint, when the
   # device's report reached the machine.
   #
-  # A control or bulk transfer fails with kTimedOut after five seconds. An interrupt transfer has no
-  # deadline, and neither does a bulk IN transfer that is `patient`, for a device that sends when it
-  # has something, as a Bluetooth controller sends ACL data or a network adapter frames: it waits
-  # until the device sends, and removing the device ends it with kCanceled. A patient transfer
-  # copies through a buffer of the endpoint's own, which the first patient transfer sizes, a page or
-  # its length if longer, up to 64 KB; from then on every transfer on that endpoint moves at most
-  # that much. It holds up no other endpoint. `patient` means nothing for other endpoints.
+  # A control, bulk or interrupt OUT transfer fails with kTimedOut after five seconds. An interrupt IN
+  # transfer has no deadline, and neither does a bulk IN transfer that is `patient`, for a device
+  # that sends when it has something, as a Bluetooth controller sends ACL data or a network adapter
+  # frames: it waits until the device sends, and removing the device ends it with kCanceled. A patient
+  # transfer copies through a buffer of the endpoint's own, which the first patient transfer sizes, a
+  # page or its length if longer, up to 64 KB; from then on every transfer on that endpoint moves at
+  # most that much. It holds up no other endpoint. `patient` means nothing for other endpoints. An
+  # interrupt transfer, either way, moves at most a page.
   #
   # A stall fails with kNotReady and leaves the endpoint halted until `clearHalt`. Another error,
   # such as a transaction error, fails with kUnexpected, and the next transfer on the endpoint runs.
@@ -100,7 +101,7 @@ interface UsbDevice {
   # Lets the controller suspend the device (USB 2.0, 9.1.1.6) once nothing has moved on it for two
   # seconds, if every interface a driver has used allows it; until then, and with `allowed` false,
   # it keeps running. An interface no driver has called anything but `info` on allows it. While the
-  # device is suspended an interrupt transfer, or a patient one, stays pending, and the device may
+  # device is suspended an interrupt IN transfer, or a patient one, stays pending, and the device may
   # signal a remote wakeup when it has something for it; any other transfer or request resumes the
   # device first, which takes about 50 ms, and longer behind a hub that suspended too. A device that
   # cannot signal a remote wakeup is not suspended while such a transfer is pending, and only USB 2

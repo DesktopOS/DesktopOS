@@ -416,7 +416,7 @@ Nothing follows Num Lock or Scroll Lock, so their lights stay out.
 
 | Keyboard | How it is lit | Lit again |
 |---|---|---|
-| HID: USB, I2C and Bluetooth | `HidKeyboard` finds the Caps Lock usage on the LED page among the descriptor's output fields and sends that output report, its other lights out, through [`HidDevice.setOutput`](hid.capnp): Set_Report over USB's control endpoint and I2C's command register, and a Report characteristic write over Bluetooth | After a resume; Bluetooth's transport writes the last report again each time the peer connects |
+| HID: USB, I2C and Bluetooth | `HidKeyboard` finds the Caps Lock usage on the LED page among the descriptor's output fields and sends that output report, its other lights out, through [`HidDevice.setOutput`](hid.capnp): USB's interrupt OUT endpoint, or Set_Report over its control endpoint where the interface has none, Set_Report over I2C's command register, and a Report characteristic write over Bluetooth | After a resume; Bluetooth's transport writes the last report again each time the peer connects |
 | PS/2 | `Ps2Keyboard` sends Set LEDs (0xed) and the lights byte, while the keyboard reports; the 8042 passes a key that arrives before the acknowledgement to the stream ([PS/2](#ps2)) | After the reset that waking and every setup begin with |
 | Virtio | Not lit: the device is the host's keyboard, whose lights are its own | |
 
@@ -915,7 +915,12 @@ language string zero lists, are joined as Linux joins them, the product alone wh
 the manufacturer, for the name `HidDevice.describe` gives, which the compositor and Settings show a
 mouse by. Each descriptor is read at its exact length, its header first. It publishes the interface as a HID device for each of its
 functions, `<interface>/hid` for one, which the class driver for the function's collections binds,
-as HID over I2C's are; see [HID devices](i2c.md#hid-devices). Feature reports go through Get_Report and Set_Report.
+as HID over I2C's are; see [HID devices](i2c.md#hid-devices).
+
+Feature reports go through Get_Report and Set_Report. Output reports go to the interface's interrupt
+OUT endpoint if it has one, as HID 1.11 (4.4) has it, and through Set_Report otherwise. QMK's
+keyboard firmware, which Keychron's keyboards run, stalls Set_Report on the interface its
+configuration programs use, so they reach it only through the endpoint.
 
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a

@@ -27,11 +27,13 @@ namespace desktop::usb_hid {
 // The report descriptor parser is shared with the other HID transports; see drivers/hid/report.h.
 using namespace desktop::hid;
 
-// One HID interface of a USB device: its report descriptor, the reports from its interrupt
-// endpoint, and its feature reports through the control endpoint.
+// One HID interface of a USB device: its report descriptor, the reports from its interrupt IN
+// endpoint, its feature reports through the control endpoint, and its output reports through its
+// interrupt OUT endpoint, or the control endpoint if it has none.
 class Interface {
 public:
-  explicit Interface(base::Executor &executor) : executor_(executor), control_(executor) {}
+  explicit Interface(base::Executor &executor)
+      : executor_(executor), control_(executor), output_(executor) {}
 
   // Takes what the Device Manager provided: opens the transport, checks for a HID interface with an
   // interrupt IN endpoint, reads and parses its report descriptor, and asks the device to report
@@ -55,8 +57,8 @@ public:
   // Writes a feature report's body through Set_Report. False if the device refuses.
   base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body);
 
-  // Sends an output report's body, such as a keyboard's lights, through Set_Report. False if the
-  // device refuses.
+  // Sends an output report's body, such as a keyboard's lights or a request to a vendor's
+  // collection. False if the device refuses it, or does not take it within five seconds.
   base::Async<bool> setOutput(uint8_t id, const std::vector<uint8_t> &body);
 
   const std::string &name() const { return name_; }
@@ -92,7 +94,7 @@ private:
   base::Async<Io> control(uint8_t requestType, uint8_t request, uint16_t value, uint16_t index,
                           size_t offset, size_t length);
   base::Async<Io> transfer(uint8_t endpoint, size_t offset, size_t length);
-  base::Async<bool> clearHalt();
+  base::Async<bool> clearHalt(uint8_t endpoint);
 
   // The length of this interface's report descriptor, from its HID descriptor among `bytes`, the
   // class descriptors UsbInterface.descriptors gives. Zero if there is no HID descriptor naming
@@ -113,8 +115,10 @@ private:
   std::string name_;
   bool online_ = false;
 
-  // Control requests share one region of the buffer, so they go one at a time.
+  // Control requests share one region of the buffer, so they go one at a time, and so do output
+  // reports sent to the interrupt OUT endpoint, which have a region of their own.
   base::AsyncMutex control_;
+  base::AsyncMutex output_;
 
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::UsbDevice::Client> usb_;
@@ -130,6 +134,9 @@ private:
   uint8_t subclass_ = 0;
   uint8_t endpoint_ = 0;
   uint16_t packet_ = 0;
+
+  // The interrupt OUT endpoint, or zero if the interface has none.
+  uint8_t outputEndpoint_ = 0;
   uint64_t arrived_ = 0;
   std::vector<uint8_t> descriptor_;
   ReportMap reports_;

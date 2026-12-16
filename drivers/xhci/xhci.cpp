@@ -104,10 +104,11 @@ struct Endpoint {
   // possibly for minutes on an idle keyboard, as does a patient bulk IN transfer while a Bluetooth
   // controller has no data. So it cannot use the device's single bounce buffer and transfer lock,
   // which would block every other transfer to the device meanwhile: a composite keyboard and mouse
-  // has an interrupt endpoint per interface, and one waiting would stall the other. These buffers
-  // belong to the endpoint, allocated for interrupt endpoints when the device is configured and for
-  // a bulk IN endpoint at its first patient transfer, and empty for the rest, which use the
-  // device's.
+  // has an interrupt endpoint per interface, and one waiting would stall the other. An interrupt
+  // OUT transfer does not either, since a device that is slow to take one would hold the others up
+  // until its deadline. These buffers belong to the endpoint, allocated for interrupt endpoints
+  // when the device is configured and for a bulk IN endpoint at its first patient transfer, and
+  // empty for the rest, which use the device's.
   DmaPool::Allocation bounce;
   std::unique_ptr<base::AsyncMutex> lock;
 
@@ -122,7 +123,11 @@ struct Endpoint {
   bool configured = false;
 
   unsigned transferType() const { return attributes & 3; }
-  bool pollsIndefinitely() const { return transferType() == kTransferInterrupt; }
+
+  // Whether a transfer on the endpoint waits until the device has something: an interrupt IN's.
+  bool pollsIndefinitely() const {
+    return (transferType() == kTransferInterrupt) && (address & 0x80);
+  }
 };
 
 // One alternate setting of an interface: as the configuration describes it, and its endpoints, in
@@ -836,7 +841,7 @@ public:
       co_await resumed_;
     }
 
-    // An interrupt endpoint's poll, or a patient transfer, is not waited for by suspend; see
+    // An interrupt IN endpoint's poll, or a patient transfer, is not waited for by suspend; see
     // suspend(). Nor does it keep the device awake, or resume it from a selective suspend: the
     // device signals a remote wakeup when it has something for it.
     patient = patient && patientCapable(endpoint);
@@ -1026,7 +1031,7 @@ public:
 
     // A page covers any interval a SuperSpeed companion describes, and any report a class driver
     // requests at once.
-    if (endpoint.pollsIndefinitely() && !endpoint.bounce.memory) {
+    if ((endpoint.transferType() == kTransferInterrupt) && !endpoint.bounce.memory) {
       endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
       if (!endpoint.bounce.memory) {
         return false;
@@ -1497,7 +1502,7 @@ private:
     endpoint.completion.waits = waits;
 
     // Other transfers get a deadline; a device slower than that has stopped responding. Interrupt
-    // endpoints' polls and patient transfers get none: waiting is their purpose, and a timeout
+    // IN endpoints' polls and patient transfers get none: waiting is their purpose, and a timeout
     // would abandon a queued TRB the controller still owns and will complete, leaving one more
     // transfer on the ring than the driver believes. Removal ends such a transfer, through
     // cancelTransfers.
@@ -1966,7 +1971,7 @@ private:
       }
       for (auto address : interface.endpoints) {
         auto endpoint = findEndpoint(device, address);
-        if (endpoint && (endpoint->address & 0x80) && endpoint->pollsIndefinitely()) {
+        if (endpoint && endpoint->pollsIndefinitely()) {
           return endpoint;
         }
       }
