@@ -462,8 +462,12 @@ A reconfigured window keeps showing the buffer it has until its client commits o
 for the new configuration. `Scene` draws that outdated buffer unscaled from the
 content's top-left corner, cropped where the content shrank and filled with the
 window face color where it grew, rather than resampling it; see `Scene::show` in
-[scene.h](compositor/scene.h). The same rule applies to every reconfiguration,
-including a divider drag and a display resize. A buffer committed for the current
+[scene.h](compositor/scene.h). A [translucent window](#translucent-windows) is not
+filled there, and what is beneath it shows. The same rule applies to every reconfiguration,
+including a divider drag and a display resize, except an overlay's: a popup, menu or
+HUD surface on screen stays drawn at its old size and place, with its shadow, until its client
+commits a buffer for the new size, so it changes size in one step. Its input uses the new
+geometry at once, as every window's does. A buffer committed for the current
 configuration at a scale other than the output's is still resampled to fill its
 window: with linear filtering when composing on the GPU, and with the nearest pixel on the
 CPU, where filtering is slow. With linear filtering a window's damage grows by one buffer

@@ -592,6 +592,96 @@ void translucentWindows() {
         ((shown >> 8) & 0xff) > 0x60 && ((shown >> 16) & 0xff) < 0x20);
 }
 
+// An overlay given another size stays as it is until its client draws that size, so nothing is
+// drawn where it grew meanwhile and it grows, shrinks and moves in one step, with and without a
+// shadow.
+void resizedOverlays() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr uint32_t kFace = desktop::ui::Colors{}.face;
+  constexpr uint32_t kDark = 0xff202020;
+  for (auto effects : {false, true}) {
+    Picture screen(120, 100, kNothing);
+    Picture below(120, 100, kRed);
+    Picture small(40, 20, kDark), large(40, 50, kDark);
+    TestScene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.setEffects(effects);
+    scene.place(1, {0, 0, 120, 100}, {0, 0, 120, 100});
+    scene.show(1, below.asBuffer(kUnitScale));
+    scene.place(2, {40, 25, 40, 20}, {40, 25, 40, 20}, Surface::kPopup);
+    scene.show(2, small.asTranslucent(kUnitScale));
+    scene.advance(1'000'000);
+    scene.advance(2'000'000);
+    (void)scene.composite();
+
+    // What drawing the whole screen again gives, which damage alone must have left there.
+    auto whole = [&] {
+      auto drawn = screen.pixels;
+      scene.damage({0, 0, 120, 100});
+      (void)scene.composite();
+      return drawn == screen.pixels;
+    };
+    auto before = screen.pixels;
+    scene.place(2, {40, 25, 40, 50}, {40, 25, 40, 50}, Surface::kPopup);
+    check("an overlay given a size its client has not drawn is drawn as it was", !scene.dirty());
+    check("even when all of the screen is drawn", whole() && screen.pixels == before);
+
+    scene.show(2, large.asTranslucent(kUnitScale));
+    scene.damageWindow(2, {0, 0, 40, 50});
+    (void)scene.composite();
+    checkValue("and grows with the buffer for it", count(screen, kDark & 0xffffff), 40u * 50);
+    check("leaving nothing stale", whole());
+
+    before = screen.pixels;
+    scene.place(2, {30, 30, 40, 20}, {30, 30, 40, 20}, Surface::kPopup);
+    check("one that shrinks and moves waits too", !scene.dirty());
+    scene.show(2, small.asTranslucent(kUnitScale));
+    scene.damageWindow(2, {0, 0, 40, 20});
+    (void)scene.composite();
+    checkValue("and does both at once", count(screen, kDark & 0xffffff), 40u * 20);
+    check("uncovering what was beneath it", whole() && screen.at(75, 70) == kRed);
+
+    // A size it goes back to before its client draws another needs no buffer.
+    scene.place(2, {30, 30, 40, 50}, {30, 30, 40, 50}, Surface::kPopup);
+    scene.place(2, {50, 40, 40, 20}, {50, 40, 40, 20}, Surface::kPopup);
+    (void)scene.composite();
+    check("one given its old size back moves there",
+          screen.at(89, 59) == (kDark & 0xffffff) && screen.at(31, 31) == kRed && whole());
+
+    // Off the screen when its size changed, it has nothing to stay as; nor does a window that is
+    // not an overlay wait. What is beneath a translucent one shows where its buffer does not reach.
+    scene.place(2, {}, {});
+    scene.place(2, {40, 25, 40, 50}, {40, 25, 40, 50}, Surface::kPopup);
+    (void)scene.composite();
+    check("a translucent overlay shown at another size has no face",
+          screen.at(60, 30) == (kDark & 0xffffff) && screen.at(60, 60) == kRed &&
+              count(screen, kFace) == 0);
+    scene.place(3, {0, 0, 40, 20}, {0, 0, 40, 20});
+    scene.show(3, small.asTranslucent(kUnitScale));
+    scene.advance(3'000'000);
+    scene.advance(4'000'000);
+    scene.place(3, {0, 0, 40, 25}, {0, 0, 40, 25});
+    (void)scene.composite();
+    check("nor does a translucent tile", screen.at(5, 5) == (kDark & 0xffffff) &&
+                                             screen.at(5, 22) == kRed && count(screen, kFace) == 0);
+  }
+
+  // A buffer at another scale than the output's keeps the size it was stretched to.
+  Picture screen(64, 32, kNothing);
+  Picture half(10, 5, kGreen);
+  TestScene scene;
+  scene.attach(screen.asOutput(2 * kUnitScale));
+  scene.place(1, {0, 0, 20, 10}, {0, 0, 20, 10}, Surface::kPopup);
+  scene.show(1, half.asBuffer(kUnitScale));
+  scene.place(1, {0, 0, 40, 20}, {0, 0, 40, 20}, Surface::kPopup);
+  (void)scene.composite();
+  checkValue("a stretched overlay waits stretched", count(screen, kGreen), 20u * 10);
+  scene.damageWindow(1, {0, 0, 10, 5});
+  checkRectangle("and its damage is stretched as it is", scene.composite().at(0), {0, 0, 20, 10});
+}
+
 // Effect damage must produce the same pixels as drawing the entire screen, including shadows
 // outside frames, blended window surfaces, and interrupted hints. A raster canvas exercises that
 // scene contract on the build machine; enabling effects here does not select a live CPU backend.
@@ -1547,6 +1637,7 @@ int main() {
   dropHint();
   partlyOffScreen();
   translucentWindows();
+  resizedOverlays();
   embeddedSurfaces();
   embeddedOcclusion();
   opaqueAroundSurfaces();

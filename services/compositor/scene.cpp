@@ -128,6 +128,7 @@ void Scene::Window::land() {
   frame = placedFrame;
   where = placed;
   motion.set(1);
+  held = false;
 }
 
 void Scene::Window::follow() {
@@ -369,6 +370,17 @@ void Scene::place(uint32_t window, const Bounds &frame, const Rectangle &content
     return;
   }
 
+  // An overlay whose client has yet to draw this size stays as it is until show() lands it.
+  if (existing->shown() && existing->surface == Surface::kPopup && surface == Surface::kPopup &&
+      !frame.empty() && !content.empty() &&
+      (content.width != existing->fittedWidth || content.height != existing->fittedHeight)) {
+    existing->placedFrame = frame;
+    existing->placed = content;
+    existing->parent = parent;
+    existing->held = true;
+    return;
+  }
+
   // A tile moves from where it is drawn now, which a move already under way has reached by then.
   auto tile = [](Surface kind, bool fixed) { return kind == Surface::kFlat && !fixed; };
   auto moves = ease && effects_ && existing->shown() && !frame.empty() && !content.empty() &&
@@ -517,7 +529,7 @@ Rectangle Scene::embeddedOn(const Window &window, const Rectangle &area) const {
     return {where.x + area.x, where.y + area.y, area.width, area.height};
   }
   return scaledOut(area, buffer.width(), buffer.height(),
-                   {where.x, where.y, window.placed.width, window.placed.height});
+                   {where.x, where.y, window.fittedWidth, window.fittedHeight});
 }
 
 void Scene::embed(uint32_t window, uint32_t surface, const Rectangle &area) {
@@ -591,6 +603,12 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
     }
     return embedded.gone;
   });
+  // A held overlay goes where it was placed with the buffer for it, leaving where it was.
+  if (existing->held) {
+    damage(footprint(*existing));
+    existing->land();
+    damage(footprint(*existing));
+  }
   existing->buffer = buffer;
   existing->fittedWidth = existing->placed.width;
   existing->fittedHeight = existing->placed.height;
@@ -673,9 +691,8 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     return;
   }
 
-  // Drawn from the content's top-left corner at the placed size, which equals the drawn one except
-  // during a move. See draw().
-  const auto &placed = existing->placed;
+  // Drawn from the content's top-left corner at the size it was shown for, which equals the drawn
+  // one except during a move. See drawBuffer().
   const auto &origin = existing->where;
   const auto &buffer = existing->buffer;
 
@@ -696,7 +713,7 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   // pixel beyond it.
   auto changed = smoothResampling_ ? widened(what, buffer.width(), buffer.height()) : what;
   damage(scaledOut(changed, buffer.width(), buffer.height(),
-                   {origin.x, origin.y, placed.width, placed.height})
+                   {origin.x, origin.y, existing->fittedWidth, existing->fittedHeight})
              .meet(origin));
 }
 
@@ -753,15 +770,16 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
   const auto &buffer = window.buffer;
   const auto &where = window.where;
 
-  // A resampled buffer fills the placed size, and any other is copied unscaled, both from the
-  // top-left corner of where the content is drawn. Only a move draws that at another size than
+  // A resampled buffer fills the size it was shown for, and any other is copied unscaled, both from
+  // the top-left corner of where the content is drawn. Only a move draws that at another size than
   // placed, cropping the buffer or filling the uncovered area with the face color, as an outdated
   // buffer is drawn. The uncovered area lies right of the buffer and below it, and is filled
-  // around the surfaces beneath it rather than over them.
+  // around the surfaces beneath it rather than over them. A translucent window's own face is not
+  // that color, so what is beneath the window shows there instead.
   auto target = where;
-  target.width = window.resampled() ? window.placed.width : buffer.width();
-  target.height = window.resampled() ? window.placed.height : buffer.height();
-  if (target != where) {
+  target.width = window.resampled() ? window.fittedWidth : buffer.width();
+  target.height = window.resampled() ? window.fittedHeight : buffer.height();
+  if (target != where && (!buffer.translucent || buffer.opaqueAround)) {
     auto right = static_cast<int64_t>(target.x) + target.width;
     auto bottom = static_cast<int64_t>(target.y) + target.height;
     auto partRight = static_cast<int64_t>(part.x) + part.width;

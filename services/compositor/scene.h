@@ -121,6 +121,10 @@ public:
   // color filling any gap, as an outdated buffer is, so its text is never stretched. A later
   // placement elsewhere without `ease` lands at once; one that changes nothing leaves the move
   // running.
+  //
+  // A shown kPopup given another content size than its buffer was shown for stays drawn as it is,
+  // where it is, until show() gives it a buffer for the new size, so an overlay changes size in one
+  // step.
   void place(uint32_t window, const Bounds &frame, const Rectangle &content,
              Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false,
              std::optional<uint64_t> ease = std::nullopt);
@@ -168,8 +172,9 @@ public:
   // differ, which is how a client rendering at another scale is displayed. Once place() gives the
   // window a different content size, the buffer is outdated: the client has been asked to redraw,
   // so until the next show() the buffer is drawn unscaled from the content's top-left corner,
-  // cropped, with the window face color filling any gap. Resampling a full screen of outdated
-  // buffers took seconds on the CPU path, and the client is about to replace them anyway.
+  // cropped, with the window face color filling any gap, or for a translucent window, what is
+  // beneath it. Resampling a full screen of outdated buffers took seconds on the CPU path, and the
+  // client is about to replace them anyway. A kPopup waits at its old size instead; see place().
   void show(uint32_t window, const Buffer &buffer);
 
   // Whether a buffer committed at another scale than the output's is resampled with linear
@@ -365,10 +370,12 @@ private:
     Chrome chrome;
 
     // Where place() put it. The drawn rectangles equal these except while an eased move carries
-    // them from `movedFrame` toward these. See place().
+    // them from `movedFrame` toward these, or while an overlay is `held` as it was until its client
+    // draws the new size. See place().
     Bounds placedFrame;
     Rectangle placed;
     Bounds movedFrame;
+    bool held = false;
     Transition motion{.value = 1, .from = 1, .target = 1};
 
     // The size of `placed` when the buffer was shown. See show().
@@ -400,12 +407,14 @@ private:
     bool decorated() const { return frame != where; }
     bool outdated() const { return fittedWidth != placed.width || fittedHeight != placed.height; }
 
-    // Whether the buffer is stretched to the size of `placed` rather than copied pixel for pixel.
+    // Whether the buffer is stretched to the size it was shown for, which unless it is held is
+    // that of `placed`, rather than copied pixel for pixel.
     bool resampled() const {
-      return !outdated() && (buffer.width() != placed.width || buffer.height() != placed.height);
+      return (held || !outdated()) &&
+             (buffer.width() != fittedWidth || buffer.height() != fittedHeight);
     }
 
-    // Draws it where it was placed, ending any move.
+    // Draws it where it was placed, ending any move or hold.
     void land();
 
     // Sets the drawn rectangles from the move's progress.
@@ -512,7 +521,7 @@ private:
   uint32_t background_ = ui::Colors{}.desktop;
   sk_sp<SkImage> wallpaper_;
 
-  // The window face, shown beside an outdated buffer. See show().
+  // The window face, shown beside an outdated opaque buffer. See show().
   uint32_t face_ = ui::Colors{}.face;
 
   // What an inspector is pointing at; see highlight().
