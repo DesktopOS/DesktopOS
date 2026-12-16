@@ -813,7 +813,9 @@ the bluetooth service and the driver beneath it:
   says its link is authenticated and subscribed, and an empty report reaches the driver. Caps Lock
   pressed on it lights its Caps Lock light, through the compositor; disconnected, the keyboard puts
   its lights out, and once it connects again the light is written again; pressed again, it goes
-  out. Its mute key, a consumer control, mutes the master volume and puts the sound back. Forgotten
+  out. Its mute key, a consumer control, mutes the master volume and puts the sound back. Its
+  [media keys](../services/windows.md#media-keys) reach whichever of two players started last, and
+  the other once that one has gone. Forgotten
   and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
   shows, and confirming it pairs it, authenticated.
 - Where run.py passed `btphone=`, `bluetooth.passkeys` says Bluetooth is on, and gives the 20

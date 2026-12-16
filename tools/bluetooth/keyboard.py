@@ -3,8 +3,8 @@
 
 It runs on Bumble as another controller of RootCanal, beside the simulated mouse (mouse.py), so the guest scans for
 it, pairs with it and reads it over a simulated radio. It is a plain HID over GATT keyboard: a boot-style report 1 of
-modifiers and six keys, an output report 1 for its lights, and a consumer control report 2 for its volume and
-brightness keys, which names the one held. It asks for protection against impersonation, as a
+modifiers and six keys, an output report 1 for its lights, and a consumer control report 2 for its volume, brightness
+and media keys, which names the one held. It asks for protection against impersonation, as a
 keyboard does, so pairing goes by LE Secure Connections passkey entry: the host shows a passkey, which the suite reads
 from the driver and types here with `type`. With `display 1` it has a display as well, and pairs by numeric
 comparison, accepting the number it is shown and recording it for the suite to compare.

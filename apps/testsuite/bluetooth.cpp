@@ -6,7 +6,9 @@
  *   Bluetooth tests
  *   Desktop Test Suite
  **********************************************************/
+#include <algorithm>
 #include <arpa/inet.h>
+#include <array>
 #include <baritem.capnp.h>
 #include <baritem.rpc.h>
 #include <base/channel.h>
@@ -45,6 +47,7 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <window/media.h>
 
 // Bluetooth against RootCanal, the virtual controller the guest reaches through a virtio console
 // port, and the simulated MX Master 3S on it (tools/bluetooth/mouse.py), through the bluetooth
@@ -704,6 +707,48 @@ base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client 
       }
     }
     audioTransport.close();
+  }
+
+  // The transport keys reach what started playing last, and what played before it once that has
+  // gone. The first press of each may come before the compositor has heard what plays.
+  {
+    std::vector<window::MediaKey> before, after;
+    window::MediaSession earlier(executor, [&](window::MediaKey key) { before.push_back(key); });
+    window::MediaSession later(executor, [&](window::MediaKey key) { after.push_back(key); });
+    auto press = [&](const char *usage) {
+      return (keys.ask(std::string("control ") + usage) == "ok") && (keys.ask("control 0") == "ok");
+    };
+    // Presses Play/Pause until `heard` has a key.
+    auto reaches = [&](std::vector<window::MediaKey> &heard) -> base::Async<bool> {
+      heard.clear();
+      co_return co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        if (heard.empty()) {
+          (void)press("0xcd");
+        }
+        co_return !heard.empty();
+      });
+    };
+    earlier.report(window::MediaPlayback::kPlaying);
+    auto first = co_await reaches(before);
+    later.report(window::MediaPlayback::kPlaying);
+    auto second = first && co_await reaches(after);
+    after.clear();
+    before.clear();
+    auto each = second && press("0xb5") && press("0xb6") && press("0xb7") &&
+                co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+                  co_return std::ranges::search(after, std::array{window::MediaKey::kNext,
+                                                                  window::MediaKey::kPrevious,
+                                                                  window::MediaKey::kStop})
+                          .size() == 3;
+                });
+    auto only = each && before.empty();
+    later.stop();
+    if (!only || !(co_await reaches(before))) {
+      fail("the keyboard's media keys did not reach what plays");
+    } else {
+      printf("  The keyboard's media keys reached what started playing last.\n");
+    }
+    earlier.stop();
   }
 
   // Compared: a keyboard with a display shows the same number, and the person confirms it.

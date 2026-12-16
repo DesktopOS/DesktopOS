@@ -269,14 +269,15 @@ transports:
   and that name where there is one, since QEMU's USB tablet and mouse share a vendor and product. The fourth and fifth buttons are a mouse's side buttons,
   `back` and `forward`; buttons past the fifth are dropped, since `Pointer` names five.
 - [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`) or consumer controls
-  (`000c:0001`), the collection most keyboards send their volume, mute and brightness keys and
-  volume knob through. Where the two have report IDs they are two functions, so two instances of the
-  driver and two keyboards to the compositor. It derives presses and releases from the difference
-  between successive reports, each report saying only which of its own keys are down, and generates
-  repeats itself after 500 ms at 30 per second, since HID has no repeat; mute does not repeat. Of
-  the consumer page it maps volume up and down, mute, and brightness up and down, and drops the
-  rest, such as play and next track, which [keyboard.capnp](keyboard.capnp) has no keys for. It
-  lights Caps Lock through an output report ([Keyboard lights](README.md#keyboard-lights)).
+  (`000c:0001`), the collection most keyboards send their volume, mute, brightness and media keys
+  and volume knob through. Where the two have report IDs they are two functions, so two instances of
+  the driver and two keyboards to the compositor. It derives presses and releases from the
+  difference between successive reports, each report saying only which of its own keys are down, and
+  generates repeats itself after 500 ms at 30 per second, since HID has no repeat. Of the consumer
+  page it maps volume and brightness up and down, which repeat, and mute, play/pause, next and
+  previous track, stop, and the [launcher key](../services/windows.md#panel-events), which do not,
+  and drops the rest. It lights Caps Lock through an output report ([Keyboard
+  lights](README.md#keyboard-lights)).
 
 `describe` gives the whole descriptor and which of its collections the function holds. HidKeyboard
 reads only those. The others read the first collection of their kind in the descriptor, so both

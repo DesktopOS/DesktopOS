@@ -1953,7 +1953,7 @@ While the focused window holds it, a Super key's press reaches the window, as do
 pressed while that Super is held, except **Super+Escape** (with or without Shift),
 which ends both captures inside the compositor. The window then cannot capture the
 keyboard again until a fresh left press in its content or a focus change. Brightness,
-volume and mute keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
+volume, mute and media keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
 `cut` and `paste` requests, and Super with any other key as keys too, not as a `chord`. A key's repeats and release go where its press went, so a
 Super key pressed during capture is released to the window even after capture ends,
 and one pressed before capture began stays with the compositor.
@@ -2302,6 +2302,33 @@ and `e0 30` (up). The virtio driver maps evdev codes 113, 114 and 115. HID
 keyboards report the consumer page's `0xe2`, `0xea` and `0xe9`, as a volume knob does for each step
 it turns, or the keyboard page's `0x7f`, `0x81` and `0x80`.
 
+### Media keys
+
+The Compositor keeps a keyboard's play/pause, next, previous and stop keys from windows and gives
+each press to one program that plays something; repeats and releases do nothing. The press that
+lights an idle-blanked screen only wakes it. A program takes part by saying whether it has
+something to play, and whether it plays now, with `Compositor.setPlayback`, and waits for the keys
+meant for it with `Compositor.mediaKey`, both on one connection. `window::MediaSession` in
+[window/media.h](../user-include/window/media.h) is the client side. `windows` is enough for it.
+
+A key goes to the program with the keyboard focus if it has something to play, and otherwise to the
+one that started playing last. One that pauses keeps that place, so the next press resumes it, until
+another starts or it has nothing to play or goes away. A program that has played nothing yet gets
+the keys only while it has the focus. With nothing to control, a key does nothing. All four keys go
+to the same program, which ignores what it cannot do. `MediaPlayers` in
+[media-players.h](compositor/media-players.h) decides, tested on the build machine as `media key
+routing`.
+
+The keys work while the session is locked and during [keyboard capture](#keyboard-capture). At most
+16 presses wait for a program that has not asked for them.
+
+The [Viewer](../apps/viewer/README.md#the-media-keys) takes part, as does the
+[preview window](../library/ui/files.md#recordings) of Files and of the system's file dialogs.
+
+The PS/2 driver maps `e0 22` (play/pause), `e0 19` (next), `e0 10` (previous) and `e0 24` (stop).
+The virtio driver maps evdev codes 164, 163, 165 and 166. HID keyboards report the consumer page's
+`0xcd`, `0xb5`, `0xb6` and `0xb7`.
+
 ### Panel events
 
 Super+Space is the panel's to answer, so it reaches the panel's input queue as an event of its own
@@ -2309,7 +2336,9 @@ rather than as a key: `launcher`, which opens or closes the
 [launcher](../apps/shell/launcher.md). It answers only its press, as Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
 panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
 captured window, as other shortcuts do. The Copilot key does the same: it sends Super+Shift+F23,
-which the compositor binds to the launcher too.
+which the compositor binds to the launcher too. So does a keyboard's launcher key, which is the
+consumer page's `0x2a0`, a Mac keyboard's Launchpad key, or `0x2a2`. Mission Control, `0x29f`, has
+nothing to open and is not mapped.
 
 Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at its Clipboard menu.
 A Super key held alone is the panel's too: `guide` asks it to show
@@ -2730,7 +2759,8 @@ The suite's `useTrusted` checks the refusals, placement, modality and focus.
 While the session is locked, every window but the lock screen is hidden from every output, which
 shows its wallpaper: each hears `hidden`, its buffers are not drawn, and the pointer cannot reach
 it. Keyboard focus goes to the lock screen, the keys and buttons that reach it wait as a trusted
-window's do, and the compositor's shortcuts do nothing; the volume and brightness keys still work.
+window's do, and the compositor's shortcuts do nothing; the volume, brightness and media keys still
+work.
 Pointer and keyboard capture end, and a drag is cancelled. Unlocking shows every window again and
 gives focus back to the window that had it, if it is still open.
 
@@ -2755,8 +2785,8 @@ does next.
 
 The compositor's rules have host tests: `compositing` (the Scene), `window
 placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
-`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `display cursor`, `brightness`,
-`window shortcuts` and `screenshot selection`,
+`idle blanking`, `media key routing`, `touchpad gestures`, `GPU pass pacing`, `display cursor`,
+`brightness`, `window shortcuts` and `screenshot selection`,
 run with `meson test -C build/aarch64 <name> --print-errorlogs`. The Scene's tests compare
 scaled partial composition, with padded strides, against full redraws, and incremental effect
 damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,

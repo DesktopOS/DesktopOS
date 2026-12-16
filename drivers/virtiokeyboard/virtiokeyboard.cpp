@@ -217,6 +217,14 @@ struct BufferedEvent {
     return ::Key::VOLUME_DOWN;
   case 115:
     return ::Key::VOLUME_UP;
+  case 163:
+    return ::Key::MEDIA_NEXT;
+  case 164:
+    return ::Key::MEDIA_PLAY_PAUSE;
+  case 165:
+    return ::Key::MEDIA_PREVIOUS;
+  case 166:
+    return ::Key::MEDIA_STOP;
   case 125:
     return ::Key::LEFT_SUPER;
   case 126:

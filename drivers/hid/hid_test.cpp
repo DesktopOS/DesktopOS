@@ -746,6 +746,12 @@ void testConsumerControls() {
   assert(down.count() == 1 && down[kVolumeUp]);
   assert(controls.decode(4, brighter, sizeof(brighter), down));
   assert(down.count() == 1 && down[kConsumerKeys + 0x6f]);
+  // The transport keys, and the last the range names, which is a Mac keyboard's Launchpad key.
+  for (uint16_t usage : {0xcd, 0xb5, 0xb6, 0xb7, 0x2a0}) {
+    const uint8_t pressed[] = {static_cast<uint8_t>(usage), static_cast<uint8_t>(usage >> 8)};
+    assert(controls.decode(4, pressed, sizeof(pressed), down));
+    assert(down.count() == 1 && down[kConsumerKeys + usage]);
+  }
   assert(controls.decode(4, nothing, sizeof(nothing), down) && down.none());
   assert(controls.decode(4, past, sizeof(past), down) && down.none());
 

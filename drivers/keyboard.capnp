@@ -93,6 +93,16 @@ enum Key {
   volumeUp       @75;
   volumeMute     @122;
 
+  # What plays: play or pause, the next and previous track, and stop. The compositor keeps them from
+  # windows and gives each press to a program that plays something. See services/windows.md#media-keys.
+  mediaPlayPause @123;
+  mediaNext      @124;
+  mediaPrevious  @125;
+  mediaStop      @126;
+
+  # Opens the launcher, as a Mac keyboard's Launchpad key does. The compositor acts on it.
+  launcher       @127;
+
   # Function keys. Few keyboards have F13 to F24, but a Copilot key sends F23 with leftSuper and
   # leftShift held.
   f1             @76;

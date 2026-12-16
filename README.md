@@ -253,7 +253,7 @@ a tab in the focused stack. An application's windows go back where its last ones
 
 | Keys | What they do |
 |---|---|
-| Super+Space, or the Copilot key | Open the launcher: applications, workspaces, settings and power, searched as you type |
+| Super+Space, or the Copilot or Launchpad key | Open the launcher: applications, workspaces, settings and power, searched as you type |
 | Super+Left, Right, Up or Down | Focus the stack on that side |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
@@ -263,6 +263,7 @@ a tab in the focused stack. An application's windows go back where its last ones
 | Super+X, C, V, A, Z or F | Cut, copy, paste, select all, undo or find |
 | Super+W | Close the focused window's tab or document, or the window when it has neither |
 | Super+Q | Close the focused window |
+| Play/Pause, Next, Previous, Stop | Control what the focused window plays, or else what started playing last |
 
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
 in a Terminal:

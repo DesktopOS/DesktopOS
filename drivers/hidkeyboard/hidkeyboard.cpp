@@ -61,9 +61,18 @@ constexpr uint32_t kUsageFirstModifier = 0xe0;
 // The consumer page's, as hid::KeysDown numbers them.
 constexpr uint32_t kUsageBrightnessUp = hid::kConsumerKeys + 0x6f;
 constexpr uint32_t kUsageBrightnessDown = hid::kConsumerKeys + 0x70;
+constexpr uint32_t kUsageNextTrack = hid::kConsumerKeys + 0xb5;
+constexpr uint32_t kUsagePreviousTrack = hid::kConsumerKeys + 0xb6;
+constexpr uint32_t kUsageStop = hid::kConsumerKeys + 0xb7;
+constexpr uint32_t kUsagePlayPause = hid::kConsumerKeys + 0xcd;
 constexpr uint32_t kUsageMute = hid::kConsumerKeys + 0xe2;
 constexpr uint32_t kUsageVolumeUp = hid::kConsumerKeys + 0xe9;
 constexpr uint32_t kUsageVolumeDown = hid::kConsumerKeys + 0xea;
+
+// What a Mac keyboard's Launchpad key sends, which the usage tables name a soft key, and the usage
+// they have for showing every application.
+constexpr uint32_t kUsageLaunchpad = hid::kConsumerKeys + 0x2a0;
+constexpr uint32_t kUsageAllApplications = hid::kConsumerKeys + 0x2a2;
 
 // Whether a HID device's report descriptor has a mouse, pointer or digitizer application beside
 // its keyboard.
@@ -253,6 +262,17 @@ bool reportsPointer(const hid::ReportMap &reports) {
     return ::Key::BRIGHTNESS_UP;
   case kUsageBrightnessDown:
     return ::Key::BRIGHTNESS_DOWN;
+  case kUsagePlayPause:
+    return ::Key::MEDIA_PLAY_PAUSE;
+  case kUsageNextTrack:
+    return ::Key::MEDIA_NEXT;
+  case kUsagePreviousTrack:
+    return ::Key::MEDIA_PREVIOUS;
+  case kUsageStop:
+    return ::Key::MEDIA_STOP;
+  case kUsageLaunchpad:
+  case kUsageAllApplications:
+    return ::Key::LAUNCHER;
   case 0xe0:
     return ::Key::LEFT_CONTROL;
   case 0xe1:
@@ -285,10 +305,11 @@ bool reportsPointer(const hid::ReportMap &reports) {
 }
 
 // Whether a held key should repeat. Modifiers and locks do not: they mean "held", and repeating
-// adds nothing.
+// adds nothing. Of the consumer controls, those that step a level do.
 bool repeatable(uint32_t usage) {
   if (usage >= hid::kConsumerKeys) {
-    return usage != kUsageMute;
+    return (usage == kUsageVolumeUp) || (usage == kUsageVolumeDown) ||
+           (usage == kUsageBrightnessUp) || (usage == kUsageBrightnessDown);
   }
   return (usage >= kUsageFirstKey) && (usage < kUsageFirstModifier) && (usage != kUsageCapsLock) &&
          (usage != kUsageNumLock) && (usage != kUsageScrollLock);

@@ -37,6 +37,7 @@ constexpr uint16_t kSpace = 43;
 constexpr uint16_t kF23 = 98;
 constexpr uint16_t kM = 13;
 constexpr uint16_t kComma = 45;
+constexpr uint16_t kLauncherKey = 127;
 
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
@@ -80,6 +81,7 @@ Shortcuts make() {
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
   shortcuts.bind(kF23, Modifier::kShift, Command::kLauncher);
+  shortcuts.bindWithoutSuper(kLauncherKey, Modifier::kNone, Command::kLauncher);
   shortcuts.bind(kM, Modifier::kNone, Command::kMenu);
   shortcuts.bind(kComma, Modifier::kNone, Command::kSettings);
   return shortcuts;
@@ -242,6 +244,12 @@ int main() {
     expect("and its Shift release", shortcuts, kShift, kRelease, false);
     expect("and its Super release", shortcuts, kLeftSuper, kRelease, false);
     expect("F23 alone reaches windows", shortcuts, kF23, kPress, true);
+  }
+  {
+    auto shortcuts = make();
+    command("a launcher key asks for the launcher", shortcuts, kLauncherKey, kPress,
+            Command::kLauncher);
+    expect("and no window hears it", shortcuts, kLauncherKey, kRelease, false);
   }
   {
     auto shortcuts = make();

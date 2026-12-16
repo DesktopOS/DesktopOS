@@ -147,7 +147,8 @@ public:
   }
 
   // Makes `code` with exactly `modifiers` and no Super give `command`. No window sees the key, so
-  // `modifiers` should hold Control or Alt, and the combination be one no program needs.
+  // the combination should be one no program needs: with Control or Alt, or a key made for the
+  // command.
   void bindWithoutSuper(uint16_t code, uint8_t modifiers, Command command, uint32_t argument = 0) {
     bindings_.push_back({code, modifiers, command, argument, false});
   }

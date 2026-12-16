@@ -21,6 +21,7 @@
 #include "gpu-backend.h"
 #include "idle.h"
 #include "layout.h"
+#include "media-players.h"
 #include "night.h"
 #include "pacing.h"
 #include "placements.h"
@@ -761,6 +762,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kLauncher);
   // What a Copilot key sends: the key presses Super and Shift itself.
   shortcuts.bind(code(::Key::F23), Modifier::kShift, Command::kLauncher);
+  shortcuts.bindWithoutSuper(code(::Key::LAUNCHER), Modifier::kNone, Command::kLauncher);
   shortcuts.bind(code(::Key::V), Modifier::kShift, Command::kClipboard);
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
@@ -1715,6 +1717,16 @@ public:
   void nextBarItem(desktop::rpc::Compositor::NextBarItemContext context);
   void answerBarItem();
 
+  // What the program `program` plays, over the connection `from` (Compositor.setPlayback), and the
+  // calls waiting for a media key meant for it (Compositor.mediaKey). See services/windows.md,
+  // Media keys.
+  void setPlayback(const desktop::base::rpc::Server *from, uint64_t program,
+                   desktop::compositor::MediaPlayers::Playback playback);
+  void mediaKey(desktop::rpc::Compositor::MediaKeyContext context);
+
+  // Gives a media key to the player it is meant for, if there is one.
+  void pressMediaKey(::MediaKey key);
+
   // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
   void keepWorkspaces();
@@ -2528,6 +2540,17 @@ private:
   };
   std::deque<OfferedItem> offeredItems_;
   std::optional<desktop::rpc::Compositor::NextBarItemContext> barItemWait_;
+
+  // What each connection plays, and for each that has said or asked for a media key, the keys it
+  // has not yet asked for, oldest first, and its call waiting for one.
+  static constexpr size_t kMostMediaKeys = 16;
+  struct MediaKeys {
+    std::deque<::MediaKey> pressed;
+    std::optional<desktop::rpc::Compositor::MediaKeyContext> wait;
+  };
+  desktop::compositor::MediaPlayers players_;
+  std::map<const desktop::base::rpc::Server *, MediaKeys> mediaKeys_;
+  void answerMediaKey(MediaKeys &keys);
 
   // The programs holding the display, sorted, and the connection that named them, which takes them
   // with it when it closes; those of them showing a window, counted from 1 by each change; and the
@@ -5233,6 +5256,28 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (code == static_cast<uint16_t>(::Key::VOLUME_MUTE)) {
     if ((action == static_cast<uint8_t>(::KeyAction::PRESS)) && volumeKey_) {
       volumeKey_(VolumeKey::kMute);
+    }
+    return;
+  }
+
+  // So does each media key, whose repeats and releases no program needs.
+  auto media = [code]() -> std::optional<::MediaKey> {
+    switch (static_cast<::Key>(code)) {
+    case ::Key::MEDIA_PLAY_PAUSE:
+      return ::MediaKey::PLAY_PAUSE;
+    case ::Key::MEDIA_NEXT:
+      return ::MediaKey::NEXT;
+    case ::Key::MEDIA_PREVIOUS:
+      return ::MediaKey::PREVIOUS;
+    case ::Key::MEDIA_STOP:
+      return ::MediaKey::STOP;
+    default:
+      return std::nullopt;
+    }
+  }();
+  if (media) {
+    if (action == static_cast<uint8_t>(::KeyAction::PRESS)) {
+      pressMediaKey(*media);
     }
     return;
   }
@@ -9380,6 +9425,8 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   if (barItemWait_ && barItemWait_->replyTarget().server == &caller) {
     barItemWait_.reset();
   }
+  players_.gone(&caller);
+  mediaKeys_.erase(&caller);
   std::erase_if(displayHoldersWaits_, [&caller](const DisplayHoldersWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
@@ -10504,6 +10551,58 @@ void Screen::answerBarItem() {
   barItemWait_.reset();
 }
 
+void Screen::setPlayback(const desktop::base::rpc::Server *from, uint64_t program,
+                         desktop::compositor::MediaPlayers::Playback playback) {
+  auto &keys = mediaKeys_[from];
+  if (playback == desktop::compositor::MediaPlayers::Playback::kNone) {
+    keys.pressed.clear();
+  }
+  players_.report(from, program, playback);
+}
+
+void Screen::mediaKey(desktop::rpc::Compositor::MediaKeyContext context) {
+  auto &keys = mediaKeys_[context.replyTarget().server];
+  if (keys.wait) {
+    context.fail(desktop::SystemCallError::kNotReady);
+    return;
+  }
+  keys.wait.emplace(std::move(context));
+  answerMediaKey(keys);
+}
+
+void Screen::pressMediaKey(::MediaKey key) {
+  // A program that has ended stays listed until its connection is reaped, and cannot take a key.
+  std::vector<const desktop::base::rpc::Server *> ended;
+  for (const auto &[server, keys] : mediaKeys_) {
+    if (server->finished()) {
+      ended.push_back(server);
+    }
+  }
+  for (const auto *server : ended) {
+    players_.gone(server);
+  }
+  const auto *chosen =
+      static_cast<const desktop::base::rpc::Server *>(players_.chosen(focusedSession()));
+  if (!chosen) {
+    return;
+  }
+  auto &keys = mediaKeys_[chosen];
+  if (keys.pressed.size() < kMostMediaKeys) {
+    keys.pressed.push_back(key);
+  }
+  answerMediaKey(keys);
+}
+
+void Screen::answerMediaKey(MediaKeys &keys) {
+  if (!keys.wait || keys.pressed.empty()) {
+    return;
+  }
+  keys.wait->results().setKey(keys.pressed.front());
+  keys.pressed.pop_front();
+  keys.wait->reply();
+  keys.wait.reset();
+}
+
 void Screen::answerLocked() {
   std::erase_if(lockedWaits_, [this](LockedWait &wait) {
     if (wait.since == lockedGeneration_) {
@@ -11186,6 +11285,34 @@ public:
       co_return;
     }
     screen_.nextBarItem(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setPlayback(SetPlaybackContext context) override {
+    using Playback = desktop::compositor::MediaPlayers::Playback;
+    std::optional<Playback> playback;
+    switch (context.params().getPlayback()) {
+    case ::MediaPlayback::NONE:
+      playback = Playback::kNone;
+      break;
+    case ::MediaPlayback::PAUSED:
+      playback = Playback::kPaused;
+      break;
+    case ::MediaPlayback::PLAYING:
+      playback = Playback::kPlaying;
+      break;
+    }
+    if (!playback) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    screen_.setPlayback(context.replyTarget().server, session_, *playback);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled mediaKey(MediaKeyContext context) override {
+    screen_.mediaKey(std::move(context));
     co_return;
   }
 

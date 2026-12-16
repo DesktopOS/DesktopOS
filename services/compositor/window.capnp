@@ -1101,6 +1101,38 @@ interface Compositor {
   # another fails with kNotReady. kAccessDenied without `windows:desktop`.
   nextBarItem @40 ()
       -> (application :Text, item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"));
+
+  # Says whether the caller has something to play and whether it plays now, so the keyboard's media
+  # keys reach it: until it says otherwise or this connection closes. A program that plays several
+  # things a person controls apart opens a connection for each. The keys go to the program with the
+  # focus, if it has something to play, and otherwise to the one that started playing last, so a
+  # program says `playing` as it starts and `paused` while it could go on. kInvalid for a playback
+  # not listed. See services/windows.md#media-keys.
+  setPlayback @41 (playback :MediaPlayback) -> ();
+
+  # The next media key meant for what this connection plays, waiting until there is one. The caller
+  # does what it can of it and ignores the rest. At most 16 keys wait to be asked for, after which
+  # more are dropped. One call waits at a time on a connection; another fails with kNotReady.
+  mediaKey @42 () -> (key :MediaKey);
+}
+
+# What Compositor.setPlayback says.
+enum MediaPlayback {
+  # Nothing to play.
+  none @0;
+  # Something that could play but does not: paused, stopped or at its end.
+  paused @1;
+  playing @2;
+}
+
+enum MediaKey {
+  # Play if paused, and pause if playing.
+  playPause @0;
+  # The next and the previous track, or what there is in their place.
+  next @1;
+  previous @2;
+  # Stop playing and go back to the start.
+  stop @3;
 }
 
 # What Compositor.screenshot takes a picture of.

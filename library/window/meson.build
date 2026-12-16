@@ -8,7 +8,7 @@ window_shared_libraries = {}
 foreach build, options : library_builds
   window_library = static_library(
     options['prefix'] + 'window',
-    files('surface.cpp', 'window.cpp', 'keymap.cpp'),
+    files('surface.cpp', 'window.cpp', 'keymap.cpp', 'media.cpp'),
     # The interface headers end with their generated .calls.h, and window.capnp.h is
     # written by a target of its own; neither can be compiled against before it
     # exists.

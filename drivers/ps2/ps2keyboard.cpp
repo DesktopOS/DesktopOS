@@ -262,7 +262,15 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::KP_ENTER;
   case 0x1d:
     return ::Key::RIGHT_CONTROL;
-  // Standard extended multimedia codes, with breaks e0 a0, e0 ae and e0 b0.
+  // Standard extended multimedia codes, each with a break that has the top bit set.
+  case 0x10:
+    return ::Key::MEDIA_PREVIOUS;
+  case 0x19:
+    return ::Key::MEDIA_NEXT;
+  case 0x22:
+    return ::Key::MEDIA_PLAY_PAUSE;
+  case 0x24:
+    return ::Key::MEDIA_STOP;
   case 0x20:
     return ::Key::VOLUME_MUTE;
   case 0x2e:
