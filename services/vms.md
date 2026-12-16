@@ -835,20 +835,23 @@ On the host, run the same `ffmpeg` command with the
 [ffmpeg port](https://github.com/desktopos/DesktopOS-Ports/blob/master/ffmpeg/README.md), which
 ignores the device's path, and [`vkspeed`](../apps/vulkan/vkspeed.cpp), built from the same file.
 Run each with the computer plugged in and nothing else drawing, since a GPU's clocks follow its
-load. On the XPS 13, with Debian 13, one run each on 2026-12-15:
+load. With Debian 13, one run each, the XPS 13's on 2026-12-15 and the HP EliteBook's on 2026-12-16:
 
-| | Linux | Host |
-| --- | --- | --- |
-| Round trips a second | 6,694 | 10,867 |
-| Light frames a second | 5,004 | 5,054 |
-| Heavy frames a second | 56.3 | 55.6 |
-| Writing the GPU's memory | 21.4 GB/s | 13.1 GB/s |
-| Reading it | 21.5 GB/s | 13.1 GB/s |
+| | XPS 13: Linux | Host | HP: Linux | Host |
+| --- | ---: | ---: | ---: | ---: |
+| 3840x2160 10-bit HEVC film, pictures a second | 262 | 272 | 64 | 64 |
+| Heavy frames a second | 56.3 | 55.6 | 10.5 | 10.5 |
+| Light frames a second | 5,004 | 5,054 | 788 | 794 |
+| Round trips a second | 6,694 | 10,867 | 3,508 | 5,830 |
+| Writing the GPU's memory, GB/s | 21.4 | 13.1 | 7.2 | 5.0 |
+| Reading it, GB/s | 21.5 | 13.1 | 7.2 | 5.0 |
 
-Linux draws as fast as the host, and waits 57 us longer to hear that the GPU has finished. The memory
-is mapped the same in both, so its figures compare the two C libraries' `memcpy`: glibc's stores a
-large copy past the cache, and the host's, llvm-libc's, through it. A 3840x2160 10-bit HEVC film
-decoded and converted at 262 frames a second in Linux, and the host has yet to be measured.
+Linux draws and decodes as fast as the host, to within 4%. It waits longer to hear that the GPU has
+finished, by 57 us on the XPS 13 and 114 us on the HP, which a program notices only if it waits
+after each small piece of work. The memory is mapped the same in both, so its figures compare the
+two C libraries' `memcpy`. The host's were taken with one that stored every copy through the cache;
+the one it has now stores a large copy [past it](../library/README.md#the-c-library), and has yet to
+be measured on either laptop.
 
 ## Limitations
 
