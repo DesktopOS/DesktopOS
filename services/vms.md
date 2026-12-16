@@ -803,11 +803,12 @@ it describes the XPS 13's Intel GPU instead, serves xe's, and carries out nothin
 machines alone, so no program on the host finds it.
 
 [gputest](../apps/testsuite/linux/gputest.c), a Linux program with no libraries that the build makes
-for the suite, uses it through Linux's virtio-gpu driver as Mesa does. `linux` runs it to make
-contexts, buffers and mappings, wait for submissions by syncobj, share a buffer between programs and
-lose a context to work that faults. While one holds a context, the guest must pause, not be saved,
-and draw again once it resumes, and with `--power restart` on x86_64, the context is lost in the
-guest `linuxRestarted` resumes.
+for the suite, uses it through Linux's virtio-gpu driver as Mesa does. It speaks AMD's protocol
+alone, so `linux` fails with `testgpu=intel`, which is for running Intel's drivers by hand. `linux`
+runs it to make contexts, buffers and mappings, wait for submissions by syncobj, share a buffer
+between programs and lose a context to work that faults. While one holds a context, the guest must
+pause, not be saved, and draw again once it resumes, and with `--power restart` on x86_64, the
+context is lost in the guest `linuxRestarted` resumes.
 
 Nothing in the suite runs Mesa's or Intel's drivers in Linux, or draws. The commands below run to
 the end on TestGpu, with nothing drawn, in Debian 13 with

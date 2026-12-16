@@ -697,6 +697,17 @@ public:
     co_return;
   }
 
+  // Memory and the processor are all it has, and both come back as they were.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    context.reply();
+    co_return;
+  }
+
 private:
   base::Executor &executor_;
   // No registers: each reads as zero.
