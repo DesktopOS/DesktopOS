@@ -175,17 +175,38 @@ rewritten where this system has no POSIX equivalent underneath
   where mlibc copies the same words once. The Loader, linked statically with mlibc's dynamic
   linker, keeps that group's `memcpy`, `memmove`, `memset` and `strlen`.
 
-  On x86-64, `memcpy` of a quarter of the last-level cache or more
-  ([memcpy.cpp](base/arch/x86_64/memcpy.cpp)) stores past the cache, with non-temporal stores. A
-  store through the cache first reads the line it is to fill, so a copy too large to stay cached
-  moves its destination over the memory bus twice. Stored past the cache it moves once, but a
-  program that then reads the copy fetches it from memory. The size of the cache is asked of the
-  processor, at the first copy of 256 KB or more, and no smaller copy is stored this way. The
-  quarter is a guess until it is measured: `memspeed copies` compares `memcpy` with copying through
-  the cache, past it one page or four at a time, and with `rep movsb`, by size, between buffers that
-  are cached and ones that are not, with and without reading each copy. It has yet to be run on
-  either laptop, and figures from QEMU, which emulates the processor and no cache, say nothing here.
-  `memmove` and `memset` store through the cache at every size.
+  On x86-64, `memcpy` of 64 KB or more ([memcpy.cpp](base/arch/x86_64/memcpy.cpp)) copies a cache
+  line of the destination at a time, and from half of the last-level cache, but never below 256 KB,
+  it stores past the cache, with non-temporal stores. A store through the cache first reads the line
+  it is to fill, so a copy too large to stay cached moves its destination over the memory bus twice.
+  Stored past the cache it moves once, but a program that then reads the copy fetches it from memory.
+  Half is where a copy's source and destination no longer fit in the cache together. The size of the
+  cache is asked of the processor, at the first copy of 256 KB or more. `memmove` and `memset` store
+  through the cache at every size, and smaller copies are llvm-libc's.
+
+  `memspeed copies` compares the ways to make a large copy, between the same buffers each time and
+  between ones no longer cached, with and without reading each copy. In GB/s, one run on each laptop
+  on 2026-12-16, with build `2a1f3490321b`, through the cache by the line and then past it:
+
+  | | XPS 13, 6 MB cache | EliteBook 745 G6, 4 MB cache |
+  | --- | --- | --- |
+  | 1 MB, the same buffers | 60.5, 57.4 | 41.9, 14.6 |
+  | 1 MB, the same buffers, reading each copy | 42.2, 20.0 | 26.6, 7.7 |
+  | 2 MB, the same buffers | 25.3, 57.5 | 18.5, 14.5 |
+  | 2 MB, the same buffers, reading each copy | 26.3, 23.8 | 16.3, 7.8 |
+  | 4 MB, the same buffers | 21.9, 43.2 | 5.0, 12.8 |
+  | 4 MB, the same buffers, reading each copy | 15.1, 20.3 | 4.0, 5.1 |
+  | 64 MB, not cached | 13.2, 20.7 | 5.0, 7.4 |
+  | 64 MB, not cached, reading each copy | 9.2, 12.2 | 3.8, 5.0 |
+
+  The EliteBook loses at 2 MB where the buffers stay cached. Between the same buffers, llvm-libc's
+  loop ran at 36 GB/s from 256 KB to 1 MB on the XPS 13, where a line at a time ran at 61. On the
+  EliteBook the two were within 10% from 128 to 512 KB. At 64 KB a line at a time was a third faster
+  on both. Storing a line of each of four pages in turn, for buffers that are not cached, was 8%
+  faster than one page at a time on the XPS 13, but 1 to 14% slower on the EliteBook and less than
+  half as fast at 16 MB, so it is not used. Nor is `rep movsb`: the fastest way for cached copies up
+  to 1 MB on the XPS 13, it was less than half as fast as a line at a time from 512 KB to 1.5 MB on
+  the EliteBook. QEMU emulates the processor and no cache, so its figures say nothing here.
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

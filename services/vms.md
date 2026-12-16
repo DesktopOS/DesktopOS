@@ -843,15 +843,14 @@ load. With Debian 13, one run each, the XPS 13's on 2026-12-15 and the HP EliteB
 | Heavy frames a second | 56.3 | 55.6 | 10.5 | 10.5 |
 | Light frames a second | 5,004 | 5,054 | 788 | 794 |
 | Round trips a second | 6,694 | 10,867 | 3,508 | 5,830 |
-| Writing the GPU's memory, GB/s | 21.4 | 13.1 | 7.2 | 5.0 |
-| Reading it, GB/s | 21.5 | 13.1 | 7.2 | 5.0 |
+| Writing the GPU's memory, GB/s | 21.4 | 20.3 | 7.2 | 7.4 |
+| Reading it, GB/s | 21.5 | 20.5 | 7.2 | 7.4 |
 
 Linux draws and decodes as fast as the host, to within 4%. It waits longer to hear that the GPU has
 finished, by 57 us on the XPS 13 and 114 us on the HP, which a program notices only if it waits
 after each small piece of work. The memory is mapped the same in both, so its figures compare the
-two C libraries' `memcpy`. The host's were taken with one that stored every copy through the cache;
-the one it has now stores a large copy [past it](../library/README.md#the-c-library), and has yet to
-be measured on either laptop.
+two C libraries' `memcpy`, both of which store a large copy
+[past the cache](../library/README.md#the-c-library). The host's are from 2026-12-16 on both laptops.
 
 ## Limitations
 

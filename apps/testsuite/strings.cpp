@@ -63,12 +63,14 @@ int checkCopies() {
   return failures;
 }
 
-// Copies large enough to be stored past the cache, where the library does so, with the bytes either
-// side of each left alone. The sizes are either side of a quarter of most processors' last cache.
+// Copies large enough that the library may make them a line at a time, or past the cache, with the
+// bytes either side of each left alone. The sizes are either side of where it changes over: 64 KB,
+// and half of most processors' last-level cache.
 int checkLargeCopies() {
   constexpr size_t kMegabyte = 1024 * 1024;
-  const size_t lengths[] = {256 * 1024 - 1,    256 * 1024,        kMegabyte + 13,
-                            2 * kMegabyte + 1, 4 * kMegabyte - 3, 9 * kMegabyte + 64};
+  const size_t lengths[] = {64 * 1024 - 1,     64 * 1024,         64 * 1024 + 63,
+                            256 * 1024,        kMegabyte + 13,    2 * kMegabyte + 1,
+                            4 * kMegabyte - 3, 9 * kMegabyte + 64};
   std::vector<unsigned char> source(9 * kMegabyte + kAlignments * 2), into(source.size());
   for (size_t index = 0; index < source.size(); ++index) {
     source[index] = patterned(index);

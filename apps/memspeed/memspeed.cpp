@@ -29,7 +29,7 @@
 // with another on the same machine; see library/README.md, The C library.
 //
 // `memspeed copies` compares memcpy with other ways of making a large copy, which is how to choose
-// the size from which it stores past the cache (library/base/arch/x86_64/memcpy.cpp).
+// the sizes at which it changes from one to another (library/base/arch/x86_64/memcpy.cpp).
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -94,9 +94,9 @@ void functions(std::chrono::milliseconds least) {
 }
 
 #if defined(__x86_64__)
-// Each takes a multiple of 16 KB, between buffers that start on a line.
+// Each takes a multiple of 128 bytes, between buffers that start on a line.
 
-// Through the cache, as llvm-libc copies.
+// Through the cache.
 void *copyCached(void *into, const void *from, size_t size) {
   auto *to = static_cast<__m256i *>(into);
   const auto *source = static_cast<const __m256i *>(from);
@@ -169,12 +169,16 @@ char processorKind() { return ' '; }
 struct Way {
   const char *name;
   Copy copy;
+  // The smallest size it can copy.
+  size_t least = 0;
 };
 
 const Way kWays[] = {
     {"memcpy", memcpy},
 #if defined(__x86_64__)
-    {"cached", copyCached},    {"streamed", copyStreamed}, {"by 4 pages", copyStreamedPages},
+    {"cached", copyCached},
+    {"streamed", copyStreamed},
+    {"by 4 pages", copyStreamedPages, 4 * 4096},
     {"rep movsb", copyString},
 #endif
 };
@@ -194,8 +198,8 @@ void readThrough(const unsigned char *bytes, size_t size) {
 // copy through after making it, which costs more where the copy went past the cache.
 void copies(std::chrono::milliseconds least, bool cached, bool reading) {
   constexpr size_t kKilobyte = 1024, kPool = 128 << 20, kLine = 64;
-  const size_t sizes[] = {64,   128,  256,  512,  1024,  1536, 2048,
-                          3072, 4096, 6144, 8192, 16384, 65536};
+  const size_t sizes[] = {1,    2,    4,    8,    16,   32,   64,   128,   256,  512,
+                          1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384, 65536};
   // Written, so each page is memory of its own.
   std::vector<unsigned char> fromPool(kPool + kLine, 0x5a), intoPool(kPool + kLine, 0xa5);
   auto aligned = [](std::vector<unsigned char> &pool) {
@@ -213,6 +217,10 @@ void copies(std::chrono::milliseconds least, bool cached, bool reading) {
     auto size = kilobytes * kKilobyte;
     printf("%10zu", kilobytes);
     for (const auto &way : kWays) {
+      if (size < way.least) {
+        printf(" %9s ", "-");
+        continue;
+      }
       Copy volatile copy = way.copy;
       size_t at = 0;
       auto before = processorKind();
