@@ -831,9 +831,24 @@ curl -O https://raw.githubusercontent.com/desktopos/DesktopOS/master/apps/vulkan
 g++ -std=c++20 -O2 -o vkspeed vkspeed.cpp -ldl && ./vkspeed
 ```
 
-The host's programs to compare with are `videocheck FILE`, whose time on the GPU is for the same
-work, and [`vkspeed`](../apps/vulkan/vkspeed.cpp), built from the same file. Run each with the
-computer plugged in and nothing else drawing, since a GPU's clocks follow its load.
+On the host, run the same `ffmpeg` command with the
+[ffmpeg port](https://github.com/desktopos/DesktopOS-Ports/blob/master/ffmpeg/README.md), which
+ignores the device's path, and [`vkspeed`](../apps/vulkan/vkspeed.cpp), built from the same file.
+Run each with the computer plugged in and nothing else drawing, since a GPU's clocks follow its
+load. On the XPS 13, with Debian 13, one run each on 2026-12-15:
+
+| | Linux | Host |
+| --- | --- | --- |
+| Round trips a second | 6,694 | 10,867 |
+| Light frames a second | 5,004 | 5,054 |
+| Heavy frames a second | 56.3 | 55.6 |
+| Writing the GPU's memory | 21.4 GB/s | 13.1 GB/s |
+| Reading it | 21.5 GB/s | 13.1 GB/s |
+
+Linux draws as fast as the host, and waits 57 us longer to hear that the GPU has finished. The memory
+is mapped the same in both, so its figures compare the two C libraries' `memcpy`: glibc's stores a
+large copy past the cache, and the host's, llvm-libc's, through it. A 3840x2160 10-bit HEVC film
+decoded and converted at 262 frames a second in Linux, and the host has yet to be measured.
 
 ## Limitations
 
