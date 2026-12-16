@@ -1,7 +1,8 @@
-# The HEVC decoder from the unmodified submodule: the sources Android's build names for its decoder
-# library, with the range extensions profile, and the assembly or intrinsics for the architecture,
-# NEON on aarch64 and SSSE3 and SSE4.2 on x86-64, chosen at build time as Android chooses them; the
-# decoder has no AVX2 code. library/media/README.md decodes with it. See README.md.
+# The HEVC decoder from the submodule, its slice parser patched in the build: the sources Android's
+# build names for its decoder library, with the range extensions profile, and the assembly or
+# intrinsics for the architecture, NEON on aarch64 and SSSE3 and SSE4.2 on x86-64, chosen at build
+# time as Android chooses them; the decoder has no AVX2 code. library/media/README.md decodes with
+# it. See README.md.
 libhevc_root = src_root / 'external' / 'libhevc'
 libhevc_version = '1.8.7'
 libhevc_include = ['-I' + libhevc_root / 'decoder', '-I' + libhevc_root / 'common']
@@ -91,13 +92,23 @@ libhevc_sources = files(
   '../../external/libhevc/decoder/ihevcd_nal.c',
   '../../external/libhevc/decoder/ihevcd_parse_headers.c',
   '../../external/libhevc/decoder/ihevcd_parse_residual.c',
-  '../../external/libhevc/decoder/ihevcd_parse_slice.c',
   '../../external/libhevc/decoder/ihevcd_parse_slice_header.c',
   '../../external/libhevc/decoder/ihevcd_process_slice.c',
   '../../external/libhevc/decoder/ihevcd_ref_list.c',
   '../../external/libhevc/decoder/ihevcd_sao.c',
   '../../external/libhevc/decoder/ihevcd_utils.c',
   '../../external/libhevc/decoder/ihevcd_version.c',
+)
+# The source this tree changes, patched into the build directory rather than in the submodule. The
+# patch says why at its top.
+libhevc_sources += custom_target(
+  'libhevc-parse-slice',
+  input: [
+    '../../external/libhevc/decoder/ihevcd_parse_slice.c',
+    'patches/qp-delta-range.patch',
+  ],
+  output: 'ihevcd_parse_slice.c',
+  command: [find_program('patch'), '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
 )
 if arch == 'aarch64'
   libhevc_flags += [

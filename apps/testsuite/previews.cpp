@@ -850,6 +850,22 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     }
   }
 
+  // The same four colors in a row, each 80 by 8, under noise in ten bits a sample. A 10-bit stream
+  // may step from a busy block to a flat one's quantizer by more than an 8-bit one may, and this
+  // does, so a decoder that refuses the step leaves the colors gray (ports/libhevc/README.md).
+  {
+    preview = co_await previewer.decode(media + "/hevc-fine-blocks.mp4", 2048, 2048, 1);
+    auto yellow = colorAt(preview, 0.125f, 0.98f), red = colorAt(preview, 0.375f, 0.98f);
+    auto blue = colorAt(preview, 0.625f, 0.98f), green = colorAt(preview, 0.875f, 0.98f);
+    if (!checks.check(preview.status == Status::Decoded && sized(preview, 320, 200) &&
+                          shows(yellow, true, true, false) && shows(red, true, false, false) &&
+                          shows(blue, false, false, true) && shows(green, false, true, false),
+                      "a flat block after a busy one is decoded in ten bits a sample")) {
+      base::logError("hevc-fine-blocks.mp4: status %d, colors %08x %08x %08x %08x.",
+                     static_cast<int>(preview.status), yellow, red, blue, green);
+    }
+  }
+
   // A film's pictures are drawn on its surface, filling it, and nowhere else.
   {
     preview = co_await previewer.decode(media + "/four-colors.mp4", 2048, 2048, 1);

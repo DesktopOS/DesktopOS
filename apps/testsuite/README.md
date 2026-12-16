@@ -41,6 +41,15 @@ and the run still ends through the Power service.
 A test that relies on state an earlier one left can fail when it runs alone. Use this to
 iterate. A change is validated by a whole run.
 
+## The fine blocks clip
+
+[hevc-fine-blocks.mp4](media/hevc-fine-blocks.mp4), which `usePreviews` draws, is one HEVC Main 10
+picture of 320x200 made for the suite with macOS's `AVAssetWriter`, at an average of 600,000 bits a
+second and 10 pictures a second. Its first 192 rows are gray noise of up to 21 either way in ten-bit
+samples, and its last 8 are yellow, red, blue and green, 80 columns each, in BT.709. The step from
+the noise's quantizer to the colors' is -31, more than
+[libhevc takes unpatched](../../ports/libhevc/README.md#the-patch), which leaves the last three gray.
+
 ## Coverage boundaries
 
 The RPC tests own the serialization checks: `useRpc` verifies the scalar, text,

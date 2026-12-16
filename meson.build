@@ -3045,8 +3045,10 @@ avif_test_images = files(
   'external/libavif/tests/data/white_1x1.avif',
   'external/libavif/tests/data/colors-animated-8bpc.avif',
 )
-# Clips the previews play, from Chromium's test data (external/chromium/README.md).
+# Clips the previews play, from Chromium's test data (external/chromium/README.md), and one made for
+# the suite (apps/testsuite/README.md#the-fine-blocks-clip).
 media_test_clips = {
+  'hevc-fine-blocks.mp4': files('apps/testsuite/media/hevc-fine-blocks.mp4')[0],
   'bear.mp4': files('external/chromium/media/test/data/bear.mp4')[0],
   'bear-av1-opus.mp4': files('external/chromium/media/test/data/bear-av1-opus.mp4')[0],
   'bear_rotate_90.mp4': files('external/chromium/media/test/data/bear_rotate_90.mp4')[0],

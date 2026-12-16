@@ -1,0 +1,16 @@
+The decoder takes a block's cu_qp_delta_abs out of range, and drops the rest of the slice, where the
+signed delta is below -26 + QpBdOffset / 2, which is -20 at ten bits a sample. HEVC's range
+(7.4.9.14) runs from -(26 + QpBdOffset / 2), -32 at ten bits. Encoders use the rest of it where a flat
+block follows a busy one.
+
+--- a/decoder/ihevcd_parse_slice.c
++++ b/decoder/ihevcd_parse_slice.c
+@@ -82,7 +82,7 @@
+ /* Bit stream offset threshold */
+ #define BITSTRM_OFF_THRS 8
+ 
+-#define MIN_CU_QP_DELTA_ABS(x) (-26 + ((x) * 6) / 2)
++#define MIN_CU_QP_DELTA_ABS(x) (-26 - ((x) * 6) / 2)
+ #define MAX_CU_QP_DELTA_ABS(x) (25 + ((x) * 6) / 2)
+ 
+ /**
