@@ -76,8 +76,7 @@ constexpr uint8_t kWirelessKey = 0x78;
 constexpr size_t kCodeCount = 0x80;
 
 // The set 1 codes, which stay inside the driver; callers see the transport-independent Key enum
-// from keyboard.capnp. Codes not named here (function keys and keypad) have no
-// Key and are dropped rather than misreported.
+// from keyboard.capnp. Codes not named here have no Key and are dropped rather than misreported.
 ::Key translateCode(uint8_t code) {
   switch (code) {
   case 0x01:
@@ -233,10 +232,16 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::F11;
   case 0x58:
     return ::Key::F12;
+  case 0x76:
+    return ::Key::F24;
   default:
-    // F1 to F10 are consecutive in both.
+    // F1 to F10 and F13 to F23 are each consecutive in both. A laptop's Copilot key sends F23,
+    // with Super and Shift.
     if (code >= 0x3b && code <= 0x44) {
       return static_cast<::Key>(static_cast<uint16_t>(::Key::F1) + (code - 0x3b));
+    }
+    if (code >= 0x64 && code <= 0x6e) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F13) + (code - 0x64));
     }
     return ::Key::UNKNOWN;
   }

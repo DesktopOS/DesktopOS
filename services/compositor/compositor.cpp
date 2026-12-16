@@ -759,6 +759,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
   shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kLauncher);
+  // What a Copilot key sends: the key presses Super and Shift itself.
+  shortcuts.bind(code(::Key::F23), Modifier::kShift, Command::kLauncher);
   shortcuts.bind(code(::Key::V), Modifier::kShift, Command::kClipboard);
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);

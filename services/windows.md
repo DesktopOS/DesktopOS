@@ -1027,7 +1027,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way, or past its output's edge, to the output beside |
 | Super+Enter | Toggle the focused window in or out of fullscreen |
 | Super+. | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
-| Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
+| Super+Space, or the Copilot key | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
@@ -2307,7 +2307,8 @@ Super+Space is the panel's to answer, so it reaches the panel's input queue as a
 rather than as a key: `launcher`, which opens or closes the
 [launcher](../apps/shell/launcher.md). It answers only its press, as Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
 panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
-captured window, as other shortcuts do.
+captured window, as other shortcuts do. The Copilot key does the same: it sends Super+Shift+F23,
+which the compositor binds to the launcher too.
 
 Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at its Clipboard menu.
 A Super key held alone is the panel's too: `guide` asks it to show

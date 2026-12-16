@@ -253,7 +253,7 @@ a tab in the focused stack. An application's windows go back where its last ones
 
 | Keys | What they do |
 |---|---|
-| Super+Space | Open the launcher: applications, workspaces, settings and power, searched as you type |
+| Super+Space, or the Copilot key | Open the launcher: applications, workspaces, settings and power, searched as you type |
 | Super+Left, Right, Up or Down | Focus the stack on that side |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |

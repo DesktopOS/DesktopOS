@@ -1152,7 +1152,7 @@ A mouse in a dock's PS/2 port would be taken for a stick too. Any other PS/2 poi
 (`ps2:mouse`), which counts eight times a millimeter, the resolution the driver sets.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
-modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and
+modifiers including Windows/Super and Menu, F1 to F24, the keypad, Print Screen (and
 SysRq), Scroll Lock, Pause (and Break), laptop
 [brightness keys](../services/windows.md#brightness), and standard
 [volume and mute keys](../services/windows.md#volume-keys). Pause sends no break code, so its

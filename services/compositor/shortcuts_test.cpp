@@ -34,6 +34,7 @@ constexpr uint16_t kPageDown = 69;
 constexpr uint16_t kEnter = 42;
 constexpr uint16_t kEscape = 59;
 constexpr uint16_t kSpace = 43;
+constexpr uint16_t kF23 = 98;
 constexpr uint16_t kM = 13;
 constexpr uint16_t kComma = 45;
 
@@ -78,6 +79,7 @@ Shortcuts make() {
   shortcuts.bind(kTwo, Modifier::kAlt, Command::kScreenshotWindow);
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
+  shortcuts.bind(kF23, Modifier::kShift, Command::kLauncher);
   shortcuts.bind(kM, Modifier::kNone, Command::kMenu);
   shortcuts.bind(kComma, Modifier::kNone, Command::kSettings);
   return shortcuts;
@@ -228,6 +230,18 @@ int main() {
     command("holding Super+Space does not close it again", shortcuts, kSpace, kRepeat,
             Command::kNone);
     command("Space release remains consumed", shortcuts, kSpace, kRelease, Command::kNone);
+  }
+  {
+    // A Copilot key sends Super, Shift and F23.
+    auto shortcuts = make();
+    expect("the Copilot key's Super is kept", shortcuts, kLeftSuper, kPress, false);
+    expect("and its Shift", shortcuts, kShift, kPress, false);
+    command("the Copilot key asks for the launcher", shortcuts, kF23, kPress, Command::kLauncher);
+    command("holding it does not close it again", shortcuts, kF23, kRepeat, Command::kNone);
+    expect("its F23 release is kept", shortcuts, kF23, kRelease, false);
+    expect("and its Shift release", shortcuts, kShift, kRelease, false);
+    expect("and its Super release", shortcuts, kLeftSuper, kRelease, false);
+    expect("F23 alone reaches windows", shortcuts, kF23, kPress, true);
   }
   {
     auto shortcuts = make();

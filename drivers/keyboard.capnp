@@ -93,8 +93,8 @@ enum Key {
   volumeUp       @75;
   volumeMute     @122;
 
-  # Function keys. F13 to F24 come from the USB and virtio keyboards that have them; PS/2 reports
-  # F1 to F12.
+  # Function keys. Few keyboards have F13 to F24, but a Copilot key sends F23 with leftSuper and
+  # leftShift held.
   f1             @76;
   f2             @77;
   f3             @78;
