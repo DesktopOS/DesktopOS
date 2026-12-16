@@ -92,6 +92,7 @@ void PreviewPane::show(const Item *item) {
   preview_ = Preview();
   turning_.reset();
   playback_ = Playback();
+  heard_ = false;
   stirred_ = 0;
   seconds_.set(0);
   document_.reset();
@@ -180,6 +181,7 @@ void PreviewPane::clear() {
   preview_ = Preview();
   turning_.reset();
   playback_ = Playback();
+  heard_ = false;
   seconds_.set(0);
   document_.reset();
   sized_.reset();
@@ -280,6 +282,7 @@ void PreviewPane::played(uint64_t request, Playback playback) {
   auto unavailable = playback.unavailable || (playback_.unavailable && !playback.playing);
   playback_ = playback;
   playback_.unavailable = unavailable;
+  heard_ = true;
   // Going back, as a film played again from its start does, counts as being stirred there.
   stirred_ = std::min(stirred_, playback.position);
   if (embedded_) {
@@ -300,6 +303,34 @@ bool PreviewPane::playOrPause() {
   stir();
   options_.ask(answered_, {.kind = playback_.playing ? Asking::Kind::Play : Asking::Kind::Pause});
   return true;
+}
+
+bool PreviewPane::press(window::MediaKey key) {
+  if (!plays()) {
+    return false;
+  }
+  switch (key) {
+  case window::MediaKey::kPlayPause:
+    return playOrPause();
+  case window::MediaKey::kStop:
+    if (playback_.playing) {
+      (void)playOrPause();
+    }
+    seek(0);
+    return true;
+  default:
+    return false;
+  }
+}
+
+std::optional<window::MediaPlayback> PreviewPane::media() const {
+  if ((pending_ && !redrawing_) || (plays() && !heard_)) {
+    return std::nullopt;
+  }
+  if (!plays()) {
+    return window::MediaPlayback::kNone;
+  }
+  return playback_.playing ? window::MediaPlayback::kPlaying : window::MediaPlayback::kPaused;
 }
 
 void PreviewPane::stir() { stirred_ = playback_.position; }

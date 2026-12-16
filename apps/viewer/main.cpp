@@ -32,6 +32,7 @@
 #include <ui/settings/window.h>
 #include <unistd.h>
 #include <vector>
+#include <window/media.h>
 #include <window/window.h>
 
 // The Viewer application: a window showing the files it was opened with, and what can be shown of
@@ -268,6 +269,7 @@ public:
     lifetime_.cancel();
     dialog_.cancel();
     menu_.stop();
+    media_.stop();
     ahead_.reset();
     previewer_->stop();
     spare_->stop();
@@ -343,6 +345,7 @@ private:
       pane_.give({width, height}, scale, fonts_.growth());
     }
     noticeEnd();
+    reportPlayback();
 
     ui::Element shown;
     if (pane_.item()) {
@@ -927,6 +930,34 @@ private:
     }
   }
 
+  // ---- The media keys ----
+
+  // Says whether what is shown plays. A recording or film at its end that gives way to the next
+  // says nothing: what plays goes on.
+  void reportPlayback() {
+    if (pane_.playback().ended && playlist_.following()) {
+      return;
+    }
+    if (auto playback = pane_.media()) {
+      media_.report(*playback);
+    }
+  }
+
+  void pressed(window::MediaKey key) {
+    if (!running_) {
+      return;
+    }
+    if ((key == window::MediaKey::kNext) || (key == window::MediaKey::kPrevious)) {
+      step(key == window::MediaKey::kNext);
+      return;
+    }
+    // The HUD shows a while, saying what the key did.
+    if (pane_.press(key)) {
+      stir();
+      host.invalidate();
+    }
+  }
+
   // ---- Full screen ----
 
   void fullscreen(bool on) {
@@ -1343,6 +1374,7 @@ private:
            }}};
   ui::files::SystemFileDialog dialog_;
   ui::launcher::ApplicationMenu menu_;
+  window::MediaSession media_{executor_, [this](window::MediaKey key) { pressed(key); }};
 };
 
 // Viewer --settings [--smoke]: the viewer's settings window, a form over its own domain.

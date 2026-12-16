@@ -540,6 +540,10 @@ keeps it while its program runs; the Viewer keeps it in its settings (`Options::
 give way to "There is no sound output to play it on." until something plays. Showing another file
 ends the helper, and with it the sound.
 
+A keyboard's [media keys](../../services/windows.md#media-keys) play and pause what the preview
+window plays, and stop it at its start (`PreviewPane::press`). The window's owner reports
+`PreviewPane::media` to its `window::MediaSession` each time it declares the window.
+
 ### Films
 
 A file holding a film, in a container the [media engine](../media/README.md) reads and a codec it

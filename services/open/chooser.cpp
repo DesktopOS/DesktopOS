@@ -152,9 +152,21 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
                },
            .resized = [this] { resized_ = true; }}),
       organizer_(executor, host, dialog_.browser(), lifetime_), waiters_(executor),
+      media_(executor,
+             [this](window::MediaKey key) {
+               if (!done_ && dialog_.preview().pane().press(key)) {
+                 host.invalidate();
+               }
+             }),
       host(
-          executor, [this] { return dialog_.view(); }, look.fonts, look.pictures,
-          look.appearance.current().colors, hostOptions()) {
+          executor,
+          [this] {
+            if (auto playback = dialog_.preview().pane().media()) {
+              media_.report(*playback);
+            }
+            return dialog_.view();
+          },
+          look.fonts, look.pictures, look.appearance.current().colors, hostOptions()) {
   commands_.declare([this] {
     auto commands = ui::files::commands(dialog_.browser());
     bool table = ui::names(host.tree().focus(), "files");
@@ -254,6 +266,7 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
   remember();
   lifetime_.cancel();
   folders_.stop();
+  media_.stop();
   previewer_.stop();
   // A paste or delete under way ends between one file and the next, which the program waits for
   // and this service does not.

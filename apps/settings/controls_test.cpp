@@ -5186,6 +5186,26 @@ void previewPaneOwned() {
   check(tree.find("name") && !tree.find("play") && pane.plays(),
         "a recording's card leaves its controls out too");
 
+  // The media keys: what it says of itself to them, and what each does.
+  using window::MediaKey;
+  using window::MediaPlayback;
+  check(!pane.media(), "a recording that has yet to start leaves what was said before");
+  pane.played(asked.back(), {.position = 400, .playing = true});
+  check(pane.media() == MediaPlayback::kPlaying, "and then plays");
+  askings.clear();
+  check(pane.press(MediaKey::kPlayPause) && pane.media() == MediaPlayback::kPaused &&
+            askings.size() == 1 && askings[0].kind == files::Asking::Kind::Pause,
+        "Play/Pause pauses it");
+  check(pane.press(MediaKey::kPlayPause) && askings.back().kind == files::Asking::Kind::Play,
+        "and plays it again");
+  askings.clear();
+  check(pane.press(MediaKey::kStop) && pane.media() == MediaPlayback::kPaused &&
+            pane.playback().position == 0 && askings.size() == 2 &&
+            askings[0].kind == files::Asking::Kind::Pause &&
+            askings[1].kind == files::Asking::Kind::Seek && askings[1].position == 0,
+        "Stop pauses it at its start");
+  check(!pane.press(MediaKey::kNext), "there is no next here");
+
   // How loud it plays lasts from one file to the next, and a change reaches what plays now; the
   // owner hears of a person's change, not of its own.
   int leveled = 0;
@@ -5218,8 +5238,11 @@ void previewPaneOwned() {
   odd.name = "notes.bin";
   odd.path = "/Music/notes.bin";
   pane.show(&odd);
+  check(!pane.media(), "a file still decoding leaves what was said before");
   pane.decoded(asked.back(), {.status = files::Preview::Status::Unknown});
   check(!pane.plays() && pane.foot() == 0, "a card neither plays nor has a status line");
+  check(pane.media() == MediaPlayback::kNone && !pane.press(MediaKey::kPlayPause),
+        "and has nothing for the media keys");
 }
 
 // Layers lay their children over one another, each over all of its room, the last pointed at

@@ -25,6 +25,7 @@
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
 #include <unistd.h>
+#include <window/media.h>
 
 // The Files application: a window browsing folders. See apps/files/README.md.
 namespace desktop {
@@ -140,6 +141,7 @@ public:
     lifetime_.cancel();
     organizer_.stop();
     previewer_.stop();
+    media_.stop();
     folders_.stop();
     menu_.stop();
     // Following the settings keeps a directory watch waiting.
@@ -273,6 +275,9 @@ private:
   // The browser, the window previewing its selection, the question deleting asks, and the choice
   // of an application to open a file with.
   ui::Element view() {
+    if (auto playback = preview_.pane().media()) {
+      media_.report(*playback);
+    }
     auto root = browser_.view("browser", lifetime_);
     if (preview_.ready()) {
       root.popups.push_back(preview_.popup(lifetime_));
@@ -597,6 +602,12 @@ public:
 
 private:
   ui::launcher::ApplicationMenu menu_;
+  // The media keys, for a recording or film the preview window plays.
+  window::MediaSession media_{executor_, [this](window::MediaKey key) {
+                                if (running_ && preview_.pane().press(key)) {
+                                  host.invalidate();
+                                }
+                              }};
   // Cuts, copies, pastes and deletes what the browser shows.
   ui::files::Organizer organizer_{executor_, host, browser_, lifetime_};
   files::Shares shares_{

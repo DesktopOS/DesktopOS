@@ -23,6 +23,7 @@
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/paint.h>
+#include <window/media.h>
 
 // The powerbox's dialog: a FileDialog the Open service draws in a dialog of a program's window,
 // listing folders as the service sees them, so the program learns only what the person chooses.
@@ -91,6 +92,8 @@ private:
   bool done_ = false;
   bool resized_ = false; // a column's width was dragged
   std::optional<std::string> chosen_;
+  // The media keys, for a recording or film the preview window plays.
+  window::MediaSession media_;
 
 public:
   // Declared last, so it is destroyed first.

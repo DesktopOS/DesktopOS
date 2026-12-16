@@ -137,6 +137,14 @@ slider takes Left and Right, the playlist Up and Down (so the volume keys reach 
 something else has the focus), and the playlist a character when a file's
 name begins with it ([keys](../../library/ui/commands.md#keys)).
 
+### The media keys
+
+A keyboard's [media keys](../../services/windows.md#media-keys) control the window while it shows a
+recording or film: play/pause does as Play or Pause does, next and previous as Next and Previous
+do, and stop pauses it at its start. They keep doing so while another window has the focus, unless
+that one has something to play or another program started playing since. A window showing anything
+else leaves them alone.
+
 ## Settings
 
 Settings runs `Viewer --settings`, a form over the application's domain `apps.viewer`

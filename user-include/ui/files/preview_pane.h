@@ -12,6 +12,7 @@
 #include <ui/editor/document.h>
 #include <ui/files/browser.h>
 #include <vector>
+#include <window/media.h>
 
 // What a preview shows of one file, with its controls: the picture it holds, a pixel to a device
 // pixel, or made to fit the size the pane is given; the text it holds; a recording or a film with a
@@ -232,6 +233,14 @@ public:
   // number, no further than its start or its end; false when nothing shown plays.
   bool skip(int64_t milliseconds);
 
+  // What a media key does here (services/windows.md#media-keys): Play/Pause as its button does, and
+  // Stop pausing at the start. False for any other, and when nothing shown plays.
+  bool press(window::MediaKey key);
+
+  // What its owner reports for it (window::MediaSession) each time it declares the pane. Nothing
+  // while what it is to show decodes or has yet to start, when what was reported before stands.
+  std::optional<window::MediaPlayback> media() const;
+
   // How loud recordings and films play: a percentage of the way up the volume's decibel scale
   // (audio/volume.h), 100 by default, and whether they are muted, which keeps the percentage. It
   // lasts from one file to the next. level() sets both, as an owner restoring what a person chose
@@ -353,6 +362,8 @@ private:
   // A recording's or film's playing, and its position in seconds, which its slider is bound to.
   Playback playback_;
   State<float> seconds_{0};
+  // Whether the helper has said where playing what is shown has got to.
+  bool heard_ = false;
   // How loud it plays, the copy of that its volume slider is bound to, and whether it is muted.
   State<float> volume_{100}, sliding_{100};
   bool muted_ = false;
