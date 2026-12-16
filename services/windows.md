@@ -2270,7 +2270,8 @@ the Compositor takes both:
 - As `brightnessUp` and `brightnessDown` from a keyboard. These are kept from windows. Like any
   key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
   evdev's brightness codes. The PS/2 keyboard reports `e0 12` and `e0 17`, which the HP EliteBook
-  745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none.
+  745 G6 sends for its brightness keys unless Fn is held. A HID keyboard reports the consumer
+  page's `0x6f` and `0x70`.
 - As the same events from the ACPI service's `watch` on `firmware/0`, where laptop firmware reports
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.
@@ -2297,9 +2298,9 @@ dropped while that queue is full. A failed open or call is logged and discards
 pending ones; a later key tries opening audio again.
 
 The PS/2 driver maps the standard extended codes `e0 20` (mute), `e0 2e` (down)
-and `e0 30` (up). The virtio driver maps evdev codes 113, 114 and 115. USB
-keyboards can report keyboard page usages `0x7f`, `0x81` and `0x80`; separate HID
-Consumer Control reports are not supported.
+and `e0 30` (up). The virtio driver maps evdev codes 113, 114 and 115. HID
+keyboards report the consumer page's `0xe2`, `0xea` and `0xe9`, as a volume knob does for each step
+it turns, or the keyboard page's `0x7f`, `0x81` and `0x80`.
 
 ### Panel events
 

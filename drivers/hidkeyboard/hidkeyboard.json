@@ -1,7 +1,7 @@
 {
   "program": "HidKeyboard",
   "services": ["driver.hid-keyboard"],
-  "devices": ["hid-collection:0001:0006"],
+  "devices": ["hid-collection:0001:0006", "hid-collection:000c:0001"],
   "class": "keyboard",
   "dma": 0,
   "priority": "high"

@@ -15,12 +15,17 @@
 #include <optional>
 #include <vector>
 
-// Which keys a keyboard collection's report says are down. HID reports state, not presses: a
-// driver compares successive reports to find what changed. Kept apart from any driver so it can be
-// tested on the build machine.
+// Which keys a keyboard's report says are down, those of its consumer control collection (volume,
+// brightness and media keys) included. HID reports state, not presses: a driver compares
+// successive reports to find what changed. Kept apart from any driver so it can be tested on the
+// build machine.
 namespace desktop::hid {
-// Keyboard page usages, one bit each. Usages from 0xe0 are the modifiers.
-using KeysDown = std::bitset<256>;
+// Where consumer page usages start in KeysDown.
+constexpr uint32_t kConsumerKeys = 0x100;
+
+// One bit for each key: a keyboard page usage is its own index, where usages from 0xe0 are the
+// modifiers, and a consumer page usage, up to 0x3ff, is at kConsumerKeys plus its number.
+using KeysDown = std::bitset<kConsumerKeys + 0x400>;
 
 // An output report to send: its ID, or zero for a descriptor declaring none, and its body.
 struct OutputReport {
@@ -30,17 +35,21 @@ struct OutputReport {
 
 class KeyboardLayout {
 public:
-  // Finds the keyboard page fields. False if the descriptor has none: a pointer's interface has the
-  // same class on the same bus and is told apart by what it reports.
-  bool describe(const ReportMap &reports);
+  // Finds the keyboard and consumer page fields in the keyboard and consumer control collections
+  // among `applications`, indexes into ReportMap::applications(), which are the function's the
+  // driver has bound. False if there are none.
+  bool describe(const ReportMap &reports, const std::vector<uint16_t> &applications);
+
+  // Whether a keyboard collection is among them, rather than consumer controls alone.
+  bool typing() const { return typing_; }
 
   // How many keys a report can say are down: one per variable field, as modifiers are reported,
   // and one per slot of an array field.
   unsigned keys() const { return keys_; }
 
-  // Decodes one report body, after its ID, into the keys it says are down. False for a report
-  // carrying no keyboard fields, such as a keyboard's media keys, or shorter than the descriptor
-  // says: taken literally, either would release every key held.
+  // Decodes one report body, after its ID, into `down`: the keys the report covers become as it
+  // says, and the others, which another report carries, stay as they are. False, leaving `down`
+  // alone, for a report covering no keys, or shorter than the descriptor says.
   bool decode(uint8_t reportId, const uint8_t *body, size_t length, KeysDown &down) const;
 
   // The output report that lights the Caps Lock light as `capsLock` says, with the report's other
@@ -49,6 +58,9 @@ public:
 
 private:
   const ReportMap *reports_ = nullptr;
+  std::vector<Field> fields_;
+  std::optional<Field> capsLockLight_;
   unsigned keys_ = 0;
+  bool typing_ = false;
 };
 } // namespace desktop::hid

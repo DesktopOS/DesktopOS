@@ -246,7 +246,8 @@ each arrived, and get and set feature. I2cHid is the transport for HID over I2C,
   touchpad's mouse collection is only its compatibility mode, and its Device Configuration
   collection holds the input mode the touchpad driver sets.
 - **A device declaring no report IDs is one function**, since its one report serves every
-  collection.
+  collection. Consumer control collections come last in it, so a mouse with media buttons is the
+  pointer driver's.
 
 A device that is one function keeps the transport's name. Feature reports are not divided: any
 function's device reads and writes any of them. A collection no class driver claims, such as a
@@ -267,21 +268,27 @@ transports:
   and product where the transport gives none. Its identity is `hid:<vendor>:<product>`, then `/`
   and that name where there is one, since QEMU's USB tablet and mouse share a vendor and product. The fourth and fifth buttons are a mouse's side buttons,
   `back` and `forward`; buttons past the fifth are dropped, since `Pointer` names five.
-- [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`). It derives presses and
-  releases from the difference between successive reports, ignoring a report that carries no
-  keyboard fields, such as a keyboard's media keys, and generates repeats itself after 500 ms
-  at 30 per second, since HID has no repeat. It lights Caps Lock through an output report
-  ([Keyboard lights](README.md#keyboard-lights)).
+- [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`) or consumer controls
+  (`000c:0001`), the collection most keyboards send their volume, mute and brightness keys and
+  volume knob through. Where the two have report IDs they are two functions, so two instances of the
+  driver and two keyboards to the compositor. It derives presses and releases from the difference
+  between successive reports, each report saying only which of its own keys are down, and generates
+  repeats itself after 500 ms at 30 per second, since HID has no repeat; mute does not repeat. Of
+  the consumer page it maps volume up and down, mute, and brightness up and down, and drops the
+  rest, such as play and next track, which [keyboard.capnp](keyboard.capnp) has no keys for. It
+  lights Caps Lock through an output report ([Keyboard lights](README.md#keyboard-lights)).
 
-`describe` gives the whole descriptor, and a class driver reads the first collection of its kind
-in it, so both pointer drivers of a device with two mouse collections would read the first.
+`describe` gives the whole descriptor and which of its collections the function holds. HidKeyboard
+reads only those. The others read the first collection of their kind in the descriptor, so both
+pointer drivers of a device with two mouse collections would read the first.
 
 The transports and class drivers share [report.cpp](hid/report.cpp), which parses input, output
 and feature fields, every collection with its parent, and each field's collection, physical extent
 and unit, and the decoders beside it for touchpads and touchscreens, pointers and keyboards. They
 are tested on the build machine (`meson test "HID reports"`) against the EliteBook's and the XPS
 13's touchpads' descriptors and reports, the XPS 13's touchscreen's descriptor, a Logitech MX
-Master 3S's, and descriptors written out by hand.
+Master 3S's, that of the interface QMK's keyboard firmware puts its media keys on, and descriptors
+written out by hand.
 
 A variable item whose report count runs past its usages repeats the last usage, as the
 specification says, and those slots become one field holding that many values rather than a

@@ -34,8 +34,10 @@
 #include <utility>
 #include <vector>
 
-// A class driver for the keyboard collections of HID devices any transport publishes: USB's, I2C's
-// and Bluetooth's alike. See drivers/i2c.md#hid-devices.
+// A class driver for the keyboard and consumer control collections of HID devices any transport
+// publishes: USB's, I2C's and Bluetooth's alike. A keyboard usually sends its volume, brightness
+// and media keys, and a knob's turns, through a consumer control collection, which is a function of
+// its own and so a keyboard of its own here. See drivers/i2c.md#hid-devices.
 namespace desktop::hid_keyboard {
 namespace {
 constexpr size_t kBufferedEvents = 1024;
@@ -55,7 +57,13 @@ constexpr uint32_t kUsageCapsLock = 0x39;
 constexpr uint32_t kUsageScrollLock = 0x47;
 constexpr uint32_t kUsageNumLock = 0x53;
 constexpr uint32_t kUsageFirstModifier = 0xe0;
-constexpr uint32_t kUsageCount = 256;
+
+// The consumer page's, as hid::KeysDown numbers them.
+constexpr uint32_t kUsageBrightnessUp = hid::kConsumerKeys + 0x6f;
+constexpr uint32_t kUsageBrightnessDown = hid::kConsumerKeys + 0x70;
+constexpr uint32_t kUsageMute = hid::kConsumerKeys + 0xe2;
+constexpr uint32_t kUsageVolumeUp = hid::kConsumerKeys + 0xe9;
+constexpr uint32_t kUsageVolumeDown = hid::kConsumerKeys + 0xea;
 
 // Whether a HID device's report descriptor has a mouse, pointer or digitizer application beside
 // its keyboard.
@@ -233,11 +241,18 @@ bool reportsPointer(const hid::ReportMap &reports) {
   case 0x67:
     return ::Key::KP_EQUAL;
   case 0x7f:
+  case kUsageMute:
     return ::Key::VOLUME_MUTE;
   case 0x80:
+  case kUsageVolumeUp:
     return ::Key::VOLUME_UP;
   case 0x81:
+  case kUsageVolumeDown:
     return ::Key::VOLUME_DOWN;
+  case kUsageBrightnessUp:
+    return ::Key::BRIGHTNESS_UP;
+  case kUsageBrightnessDown:
+    return ::Key::BRIGHTNESS_DOWN;
   case 0xe0:
     return ::Key::LEFT_CONTROL;
   case 0xe1:
@@ -272,6 +287,9 @@ bool reportsPointer(const hid::ReportMap &reports) {
 // Whether a held key should repeat. Modifiers and locks do not: they mean "held", and repeating
 // adds nothing.
 bool repeatable(uint32_t usage) {
+  if (usage >= hid::kConsumerKeys) {
+    return usage != kUsageMute;
+  }
   return (usage >= kUsageFirstKey) && (usage < kUsageFirstModifier) && (usage != kUsageCapsLock) &&
          (usage != kUsageNumLock) && (usage != kUsageScrollLock);
 }
@@ -312,8 +330,8 @@ struct BoundDevice {
   // Reads waiting for an event, woken when one is queued and when the device goes.
   base::Waiters ready;
 
-  // The usages the last report listed as down. HID keyboards report their whole state each time, so
-  // presses and releases are the difference between consecutive reports.
+  // The keys down after the last report. A report says which of the keys it covers are down each
+  // time, so presses and releases are the difference it makes.
   hid::KeysDown down;
 
   // The repeating usage, and the current repeat generation: a task started for an earlier key sees
@@ -362,7 +380,7 @@ void accept(base::Executor &executor, BoundDevice &device, const hid::KeysDown &
             uint64_t time) {
   bool changed = false;
   uint32_t pressed = 0;
-  for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
+  for (uint32_t usage = 0; usage < down.size(); ++usage) {
     if (down[usage] == device.down[usage]) {
       continue;
     }
@@ -398,7 +416,7 @@ void accept(base::Executor &executor, BoundDevice &device, const hid::KeysDown &
 void releaseHeld(BoundDevice &device) {
   device.repeating = 0;
   ++device.generation;
-  for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
+  for (uint32_t usage = 0; usage < device.down.size(); ++usage) {
     if (device.down[usage]) {
       push(device, translateUsage(usage), ::KeyAction::RELEASE, now());
     }
@@ -454,7 +472,7 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
         --length;
       }
 
-      hid::KeysDown down;
+      auto down = device.down;
       if (device.layout.decode(id, body, length, down)) {
         accept(executor, device, down, report.getTime());
       }
@@ -534,10 +552,13 @@ public:
   // waking is every key up, and it reports nothing until one changes.
   //
   // A keypress should wake the machine, but a device that also reports a pointer would wake for
-  // that too, whatever moved it: such a keyboard answers as a pointer does.
+  // that too, whatever moved it: such a keyboard answers as a pointer does. Consumer controls
+  // alone, as a headset has, have no say; a keyboard's wake the machine if its keys do.
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_);
-    context.results().setWake(reportsPointer(device_.reports) ? ::Wake::NEVER : ::Wake::WAKE);
+    context.results().setWake(reportsPointer(device_.reports) ? ::Wake::NEVER
+                              : device_.layout.typing()       ? ::Wake::WAKE
+                                                              : ::Wake::INDIFFERENT);
     context.reply();
     co_return;
   }
@@ -587,8 +608,12 @@ public:
     }
 
     auto descriptor = described.results().getReportDescriptor();
+    std::vector<uint16_t> collections;
+    for (auto collection : described.results().getCollections()) {
+      collections.push_back(collection);
+    }
     if (!device->reports.parse(descriptor.begin(), descriptor.size()) ||
-        !device->layout.describe(device->reports)) {
+        !device->layout.describe(device->reports, collections)) {
       device->transport.stop();
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -601,7 +626,8 @@ public:
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    base::logInfo("Took %s: HID keyboard %04x:%04x, %u key(s) per report.", name.c_str(),
+    base::logInfo("Took %s: HID %s %04x:%04x, %u key(s) per report.", name.c_str(),
+                  device->layout.typing() ? "keyboard" : "consumer controls",
                   described.results().getVendor(), described.results().getProduct(),
                   device->layout.keys());
     context.handles.provider = std::move(pair.second);

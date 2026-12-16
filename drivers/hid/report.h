@@ -32,6 +32,9 @@ constexpr uint32_t kUsageX = 0x30;
 constexpr uint32_t kUsageY = 0x31;
 constexpr uint32_t kUsageWheel = 0x38;
 
+// The consumer page's collection for media, volume and brightness controls.
+constexpr uint32_t kUsageConsumerControl = 0x01;
+
 // The keyboard lights, on the LED page.
 constexpr uint32_t kUsageNumLockLight = 0x01;
 constexpr uint32_t kUsageCapsLockLight = 0x02;
@@ -44,14 +47,18 @@ constexpr uint32_t kUsageAcPan = 0x0238;
 //
 // A variable field is one control, identified by `usage`, or `count` of them where the descriptor's
 // last usage covered the slots after it, as a vendor's blob of bytes does. An array field has
-// `count` slots, each holding the usage of something active, which is how keyboards report pressed
-// keys; `usageMinimum` to `usageMaximum` bounds the values.
+// `count` slots, each naming something active, which is how keyboards report pressed keys:
+// `usages` lists what its values name, or where the descriptor gave a range, `usageMinimum` to
+// `usageMaximum` does. See arrayUsage.
 struct Field {
   uint8_t reportId = 0;
   uint16_t usagePage = 0;
   uint32_t usage = 0;
   uint32_t usageMinimum = 0;
   uint32_t usageMaximum = 0;
+
+  // Each with its page in the top half, since one list may mix pages.
+  std::vector<uint32_t> usages;
   bool variable = false;
   bool relative = false;
   int32_t logicalMinimum = 0;
@@ -159,6 +166,11 @@ private:
 // to contain the field, which devices may legitimately send.
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index = 0);
 
+// The usage the array field `field`'s `index`th slot names in `report`, with its page in the top
+// half. Zero for a slot naming nothing, as one whose value is outside the field's logical range
+// does.
+uint32_t arrayUsage(const Field &field, const uint8_t *report, size_t length, unsigned index);
+
 // Writes `value` into `field`'s `index`th slot of the report body `report`, leaving its other bits
 // as they are. Nothing happens if the report is too short to contain the field.
 void setFieldValue(const Field &field, uint8_t *report, size_t length, int32_t value,
@@ -205,7 +217,8 @@ bool withheld(uint16_t usagePage, uint16_t usage);
 // except that a device with a digitizer collection, or one declaring no report IDs, is one function
 // holding every collection, digitizers first: a touchpad's mouse collection is only its
 // compatibility mode and its configuration collection holds the touchpad's input mode, so they are
-// the touchpad driver's, and a device without IDs sends one report for every collection.
+// the touchpad driver's, and a device without IDs sends one report for every collection. Consumer
+// controls come last there, so that a mouse with media buttons is the pointer driver's.
 std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const ReportMap &reports);
 
 // Which of `functions` receives the input report `data`, which starts with its ID when `reports`

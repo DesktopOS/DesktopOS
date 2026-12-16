@@ -494,6 +494,19 @@ std::vector<uint8_t> keyboardAndMouse() {
   return map;
 }
 
+// The descriptor of the interface QMK keyboards, Keychron's among them, send everything but plain
+// keys through, less its mouse: system controls (report 3), consumer controls (report 4), each an
+// array of one 16-bit usage, and a keyboard of one bit a key (report 6) with lights.
+const uint8_t kQmkShared[] = {
+    0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x03, 0x19, 0x01, 0x2a, 0xb7, 0x00, 0x15, 0x01, 0x26,
+    0xb7, 0x00, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85,
+    0x04, 0x19, 0x01, 0x2a, 0xa0, 0x02, 0x15, 0x01, 0x26, 0xa0, 0x02, 0x95, 0x01, 0x75, 0x10, 0x81,
+    0x00, 0xc0, 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x06, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7,
+    0x15, 0x00, 0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x05, 0x07, 0x19, 0x00, 0x29, 0xef,
+    0x15, 0x00, 0x25, 0x01, 0x95, 0xf0, 0x75, 0x01, 0x81, 0x02, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05,
+    0x95, 0x05, 0x75, 0x01, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0xc0,
+};
+
 void testFunctions() {
   // A mouse with a vendor collection beside it is two functions, each receiving its own reports.
   ReportMap reports;
@@ -567,6 +580,29 @@ void testFunctions() {
   assert((functions[0].outputIds == std::vector<uint8_t>{0}));
   assert(functions[0].featureIds.empty());
   assert(functions[0].withheld);
+
+  // A keyboard's consumer controls are a function beside its keys.
+  ReportMap shared;
+  assert(shared.parse(kQmkShared, sizeof(kQmkShared)));
+  functions = deviceFunctions(0x3434, 0x0110, shared);
+  assert(functions.size() == 3);
+  assert(functions[1].identifiers[1] == "hid-collection:000c:0001");
+  assert((functions[1].reportIds == std::vector<uint8_t>{4}));
+  assert(functions[2].identifiers[1] == "hid-collection:0001:0006");
+
+  // Where they share a function with a mouse, the mouse is what it is offered as first.
+  std::vector<uint8_t> mediaMouse = {
+      0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x25, 0x01,
+      0x75, 0x08, 0x95, 0x01, 0x09, 0xe2, 0x81, 0x02, 0xc0,
+  };
+  mediaMouse.insert(mediaMouse.end(), std::begin(kQemuTablet), std::end(kQemuTablet));
+  ReportMap buttons;
+  assert(buttons.parse(mediaMouse.data(), mediaMouse.size()));
+  functions = deviceFunctions(0x0627, 0x0001, buttons);
+  assert(functions.size() == 1);
+  assert(functions[0].identifiers[1] == "hid-collection:0001:0002");
+  assert(functions[0].identifiers[2] == "hid-collection:000c:0001");
+  assert((functions[0].applications == std::vector<uint16_t>{1, 0}));
 }
 
 void testWithheld() {
@@ -651,8 +687,8 @@ void testKeyboard() {
   ReportMap reports;
   assert(reports.parse(kBootKeyboard, sizeof(kBootKeyboard)));
   KeyboardLayout layout;
-  assert(layout.describe(reports));
-  assert(layout.keys() == 14);
+  assert(layout.describe(reports, {0}));
+  assert(layout.keys() == 14 && layout.typing());
 
   // Left Shift and A, then too many keys to list, which names no key.
   KeysDown down;
@@ -678,14 +714,73 @@ void testKeyboard() {
   auto map = keyboardAndMouse();
   assert(both.parse(map.data(), map.size()));
   KeyboardLayout combined;
-  assert(combined.describe(both));
+  assert(combined.describe(both, {0}));
   assert(!combined.lights(true));
 
   // The mouse has no keys, and its reports carry none.
   ReportMap mouse;
   assert(mouse.parse(kMxMaster3s, sizeof(kMxMaster3s)));
-  assert(!layout.describe(mouse));
+  assert(!layout.describe(mouse, {0, 1}));
   assert(!layout.lights(true));
+}
+
+void testConsumerControls() {
+  constexpr size_t kMute = kConsumerKeys + 0xe2;
+  constexpr size_t kVolumeUp = kConsumerKeys + 0xe9;
+  constexpr size_t kVolumeDown = kConsumerKeys + 0xea;
+
+  ReportMap reports;
+  assert(reports.parse(kQmkShared, sizeof(kQmkShared)));
+  auto functions = deviceFunctions(0x3434, 0x0110, reports);
+
+  // A knob's turn is a press and a release. The value 0 and one past the range name nothing.
+  KeyboardLayout controls;
+  assert(controls.describe(reports, functions[1].applications));
+  assert(controls.keys() == 1 && !controls.typing() && !controls.lights(true));
+  KeysDown down;
+  const uint8_t louder[] = {0xe9, 0x00};
+  const uint8_t brighter[] = {0x6f, 0x00};
+  const uint8_t nothing[] = {0x00, 0x00};
+  const uint8_t past[] = {0xa1, 0x02};
+  assert(controls.decode(4, louder, sizeof(louder), down));
+  assert(down.count() == 1 && down[kVolumeUp]);
+  assert(controls.decode(4, brighter, sizeof(brighter), down));
+  assert(down.count() == 1 && down[kConsumerKeys + 0x6f]);
+  assert(controls.decode(4, nothing, sizeof(nothing), down) && down.none());
+  assert(controls.decode(4, past, sizeof(past), down) && down.none());
+
+  // System controls and the keys are other functions' reports.
+  assert(!controls.describe(reports, functions[0].applications));
+  assert(controls.describe(reports, functions[1].applications));
+  uint8_t keys[31] = {0x02, 0x10};
+  assert(!controls.decode(6, keys, sizeof(keys), down) && down.none());
+
+  // A driver bound to both reads both, each report leaving the other's keys as they were, and
+  // lights the keyboard.
+  KeyboardLayout both;
+  assert(both.describe(reports, {2, 1}));
+  assert(both.typing() && both.lights(true));
+  assert(both.decode(6, keys, sizeof(keys), down));
+  assert(both.decode(4, louder, sizeof(louder), down));
+  assert(down.count() == 3 && down[0xe1] && down[0x04] && down[kVolumeUp]);
+  assert(both.decode(4, nothing, sizeof(nothing), down));
+  assert(down.count() == 2 && down[0xe1] && down[0x04]);
+
+  // Controls of one bit each, then an array whose descriptor lists its usages: 1 names the first.
+  const uint8_t map[] = {
+      0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95,
+      0x02, 0x09, 0xe2, 0x09, 0xcd, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03, 0x15, 0x01,
+      0x25, 0x02, 0x75, 0x08, 0x95, 0x01, 0x09, 0xe9, 0x09, 0xea, 0x81, 0x00, 0xc0,
+  };
+  ReportMap listed;
+  assert(listed.parse(map, sizeof(map)));
+  assert(controls.describe(listed, {0}) && (controls.keys() == 3));
+  down.reset();
+  const uint8_t quieter[] = {0x01, 0x02};
+  assert(controls.decode(0, quieter, sizeof(quieter), down));
+  assert(down.count() == 2 && down[kMute] && down[kVolumeDown]);
+  const uint8_t unlisted[] = {0x00, 0x03};
+  assert(controls.decode(0, unlisted, sizeof(unlisted), down) && down.none());
 }
 
 // A keyboard whose lights are report 1's output, as the Bluetooth test keyboard declares them
@@ -702,7 +797,7 @@ void testIdentifiedLights() {
   assert(reports.parse(map, sizeof(map)));
   assert(reports.identified() && (reports.length(1) == 8) && (reports.outputLength(1) == 1));
   KeyboardLayout layout;
-  assert(layout.describe(reports));
+  assert(layout.describe(reports, {0}));
   auto lit = layout.lights(true);
   assert(lit && (lit->reportId == 1) && (lit->body == std::vector<uint8_t>{0x02}));
 }
@@ -719,6 +814,7 @@ int main() {
   testMouse();
   testTablet();
   testKeyboard();
+  testConsumerControls();
   testIdentifiedLights();
   return 0;
 }

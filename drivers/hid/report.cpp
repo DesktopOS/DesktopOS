@@ -359,10 +359,15 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
           }
         }
       } else if (fields.size() < kMaximumFields) {
-        // An array: each slot holds the usage of something active.
-        field.usagePage = static_cast<uint16_t>(local.usageMinimum >> 16);
-        field.usageMinimum = local.usageMinimum & 0xffff;
-        field.usageMaximum = local.usageMaximum & 0xffff;
+        // An array: each slot names something active.
+        if (local.hasRange) {
+          field.usagePage = static_cast<uint16_t>(local.usageMinimum >> 16);
+          field.usageMinimum = local.usageMinimum & 0xffff;
+          field.usageMaximum = local.usageMaximum & 0xffff;
+        } else if (!local.usages.empty()) {
+          field.usagePage = static_cast<uint16_t>(local.usages.front() >> 16);
+          field.usages = local.usages;
+        }
         field.offset = bits;
         field.count = global.reportCount;
         fields.push_back(field);
@@ -401,6 +406,23 @@ int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, uns
   }
   return static_cast<int32_t>(value);
 }
+
+uint32_t arrayUsage(const Field &field, const uint8_t *report, size_t length, unsigned index) {
+  // A slot holds a logical value, the first of which names the first usage.
+  auto value = fieldValue(field, report, length, index);
+  if ((index >= field.count) || (value < field.logicalMinimum) || (value > field.logicalMaximum)) {
+    return 0;
+  }
+  auto at = static_cast<uint32_t>(value) - static_cast<uint32_t>(field.logicalMinimum);
+  if (!field.usages.empty()) {
+    return (at < field.usages.size()) ? field.usages[at] : 0;
+  }
+  if (at > field.usageMaximum - std::min(field.usageMinimum, field.usageMaximum)) {
+    return 0;
+  }
+  return (uint32_t{field.usagePage} << 16) | (field.usageMinimum + at);
+}
+
 void setFieldValue(const Field &field, uint8_t *report, size_t length, int32_t value,
                    unsigned index) {
   if (!field.size || (field.size > 32) || (index >= field.count)) {
@@ -472,9 +494,10 @@ std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const R
   if (whole) {
     Function function;
     function.identifiers.push_back(device);
-    for (auto digitizers : {true, false}) {
+    for (auto rank : {0, 1, 2}) {
       for (size_t index = 0; index < applications.size(); ++index) {
-        if ((applications[index].usagePage == kPageDigitizer) == digitizers) {
+        auto page = applications[index].usagePage;
+        if (((page == kPageDigitizer) ? 0 : (page == kPageConsumer) ? 2 : 1) == rank) {
           addApplication(function, index);
         }
       }

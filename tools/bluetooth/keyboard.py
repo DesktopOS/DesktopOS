@@ -3,7 +3,8 @@
 
 It runs on Bumble as another controller of RootCanal, beside the simulated mouse (mouse.py), so the guest scans for
 it, pairs with it and reads it over a simulated radio. It is a plain HID over GATT keyboard: a boot-style report 1 of
-modifiers and six keys, and an output report 1 for its lights. It asks for protection against impersonation, as a
+modifiers and six keys, an output report 1 for its lights, and a consumer control report 2 for its volume and
+brightness keys, which names the one held. It asks for protection against impersonation, as a
 keyboard does, so pairing goes by LE Secure Connections passkey entry: the host shows a passkey, which the suite reads
 from the driver and types here with `type`. With `display 1` it has a display as well, and pairs by numeric
 comparison, accepting the number it is shown and recording it for the suite to compare.
@@ -15,6 +16,7 @@ The suite steers it over TCP, one command a line, each answered by one line star
     type PASSKEY           types the passkey a pairing waits for, then Return
     display 0|1            whether it has a display, for the next pairing
     report MODIFIERS KEY   sends one input report, with KEY in the first slot; 0 0 releases everything
+    control USAGE          sends one consumer control report, as 0xe2 for mute; 0 releases it
     lights                 its lights as the host last wrote them: 2 is Caps Lock; they go out on disconnecting
     disconnect             drops the link, after which it advertises again, as when it wakes
     forget                 drops its bonds and disconnects, so it pairs afresh
@@ -43,15 +45,19 @@ NAME = "Test Keyboard"
 ADDRESS = "C0:DE:5C:00:00:02"
 APPEARANCE = 0x03C1
 
-# Report 1: eight modifier bits, a reserved byte and six key slots in; five lights out.
+# Report 1: eight modifier bits, a reserved byte and six key slots in; five lights out. Report 2: one 16-bit consumer
+# page usage.
 REPORT_MAP = bytes.fromhex(
     "05010906a1018501"  # a keyboard, report 1
     "050719e029e71500250175019508810295017508810195057501050819012905910295017503910195067508"
     "150025650507190029658100c0"
+    "050c0901a101850219012aa002150126a00295017510"  # consumer controls, report 2
+    "8100c0"
 )
-assert len(REPORT_MAP) == 65
+assert len(REPORT_MAP) == 90
 
 KEYBOARD_REPORT = 0x01
+CONSUMER_REPORT = 0x02
 INPUT = 0x01
 OUTPUT = 0x02
 
@@ -118,6 +124,7 @@ class Keyboard:
         authenticated = gatt.Characteristic.Permissions.READ_REQUIRES_AUTHENTICATION
         properties = gatt.Characteristic.Properties
         self.input = report_characteristic(KEYBOARD_REPORT, INPUT, properties.READ | properties.NOTIFY, 8)
+        self.controls = report_characteristic(CONSUMER_REPORT, INPUT, properties.READ | properties.NOTIFY, 2)
         # Its lights, as the host last wrote them.
         self.lights = report_characteristic(
             KEYBOARD_REPORT, OUTPUT, properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE, 1
@@ -169,6 +176,7 @@ class Keyboard:
                         gatt.GATT_REPORT_MAP_CHARACTERISTIC, properties.READ, authenticated, REPORT_MAP
                     ),
                     self.input,
+                    self.controls,
                     self.lights,
                     gatt.Characteristic(
                         gatt.GATT_HID_CONTROL_POINT_CHARACTERISTIC,
@@ -229,8 +237,8 @@ class Keyboard:
         if not self.connection:
             return False
         subscribers = self.device.gatt_server.subscribers.get(self.connection, {})
-        value = subscribers.get(self.input.handle)
-        return bool(value and (value[0] & 0x01))
+        values = [subscribers.get(report.handle) for report in (self.input, self.controls)]
+        return all(value and (value[0] & 0x01) for value in values)
 
     async def advertise(self) -> None:
         async with self.advertising:
@@ -271,6 +279,11 @@ class Keyboard:
                 return "error not connected"
             modifiers, key = (int(word, 0) for word in words[1:])
             await self.device.notify_subscribers(self.input, bytes([modifiers, 0, key, 0, 0, 0, 0, 0]))
+            return "ok"
+        if words[0] == "control" and len(words) == 2:
+            if not self.connection:
+                return "error not connected"
+            await self.device.notify_subscribers(self.controls, struct.pack("<H", int(words[1], 0)))
             return "ok"
         if words[0] == "lights":
             return f"ok lights={self.lights.value[0] if self.lights.value else 0}"

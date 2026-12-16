@@ -34,6 +34,8 @@
 #include <memory>
 #include <netinet/in.h>
 #include <optional>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
 #include <spawn.h>
 #include <string>
 #include <string_view>
@@ -54,7 +56,8 @@
 // the mouse connects again without pairing; `bt` lists it, and `bt forget` drops it. Then the
 // simulated keyboard (tools/bluetooth/keyboard.py) pairs by passkey entry, which the person
 // refusing cancels, and by numeric comparison, with the passkey read from the driver as the
-// service's pairing sheet shows it. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
+// service's pairing sheet shows it; between them its Caps Lock lights its light and its mute key
+// mutes the computer. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
 // service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. Runs where
 // tools/run.py started them and named their control ports with btmouse=, btkeyboard= and btphone=.
 // See drivers/bluetooth.md.
@@ -672,6 +675,35 @@ base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client 
     } else {
       printf("  Caps Lock lit the keyboard's light, again after it reconnected, and put it out.\n");
     }
+  }
+
+  // The mute key, a consumer control, mutes the computer through HidKeyboard, the compositor and
+  // the audio service; pressed again, it leaves the sound as it was.
+  auto audioOpened = co_await base::openService(executor, "audio");
+  if (!audioOpened.ok()) {
+    fail("the audio service did not open");
+  } else {
+    base::rpc::Client audioTransport(executor, audioOpened.handles.service.take(),
+                                     rpc::Audio::kInterfaceId);
+    rpc::Audio::Client audio(audioTransport);
+    audioTransport.start();
+    auto muted = [&]() -> base::Async<bool> {
+      auto state = co_await audio.masterVolumeRequest().send();
+      co_return state.ok() && state.results().getMuted();
+    };
+    auto was = co_await muted();
+    for (auto want : {!was, was}) {
+      if ((keys.ask("control 0xe2") != "ok") || (keys.ask("control 0") != "ok") ||
+          !(co_await until(executor, kReadyAttempts,
+                           [&]() -> base::Async<bool> { co_return (co_await muted()) == want; }))) {
+        fail("the keyboard's mute key did not change the sound");
+        break;
+      }
+      if (want == was) {
+        printf("  The keyboard's mute key muted the computer, and put the sound back.\n");
+      }
+    }
+    audioTransport.close();
   }
 
   // Compared: a keyboard with a display shows the same number, and the person confirms it.

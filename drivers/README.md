@@ -349,10 +349,10 @@ should wake the machine, and the Device Manager passes the answers to the device
 which is asked after its children ([device.capnp](../services/devicemanager/device.capnp)):
 
 - HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
-  pointer or digitizer application as well. HidPointer, HidTouchpad and HidTouchscreen answer
-  `never`.
+  pointer or digitizer application as well, when it answers `never`. For consumer controls without a
+  keyboard it answers `indifferent`. HidPointer, HidTouchpad and HidTouchscreen answer `never`.
   Ps2Keyboard answers `wake` and Ps2Mouse `never`.
-- UsbHid passes its one child's answer on.
+- UsbHid passes on the answer of its children, the functions of its interface.
 - xHCI arms each device with an interface that answered `wake` and none that answered
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
   keyboard and a mouse is not armed, even with only a keyboard paired. It sends

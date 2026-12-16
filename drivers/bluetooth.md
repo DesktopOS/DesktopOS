@@ -747,7 +747,8 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   PnP ID, Battery Level and preferred connection parameters, pairing as Just Works with LE Secure Connections,
   and directed advertising when it wakes bonded.
   [tools/bluetooth/keyboard.py](../tools/bluetooth/keyboard.py), a third controller, is a plain
-  keyboard, with no real one's data behind it: a boot-style report, attributes that need an
+  keyboard, with no real one's data behind it: a boot-style report, a consumer control report for
+  its media keys, attributes that need an
   authenticated link, and LE Secure Connections with protection against impersonation, so it pairs
   by passkey entry, or by numeric comparison when told it has a display.
   [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, which the suite
@@ -812,7 +813,7 @@ the bluetooth service and the driver beneath it:
   says its link is authenticated and subscribed, and an empty report reaches the driver. Caps Lock
   pressed on it lights its Caps Lock light, through the compositor; disconnected, the keyboard puts
   its lights out, and once it connects again the light is written again; pressed again, it goes
-  out. Forgotten
+  out. Its mute key, a consumer control, mutes the master volume and puts the sound back. Forgotten
   and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
   shows, and confirming it pairs it, authenticated.
 - Where run.py passed `btphone=`, `bluetooth.passkeys` says Bluetooth is on, and gives the 20
