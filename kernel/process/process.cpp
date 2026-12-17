@@ -683,7 +683,6 @@ void Process::teardown() {
   MemoryReserve::Region reserve;
 
   AddressSpaceRef released;
-  AttentionRef report;
   ExceptionStageRecord stages[kExceptionStages];
 
   {
@@ -698,7 +697,6 @@ void Process::teardown() {
 
     state_ = State::kExited;
     released.swap(addressSpace_);
-    report.swap(exitReport_);
 
     // Exception channels too, released with the handles below: nothing can raise an exception any
     // more, and the kernel's end of a channel whose reader is this process would otherwise keep
@@ -741,8 +739,15 @@ void Process::teardown() {
   // immediately.
   signal();
 
-  // After signalling, so a launcher woken by this finds the exit code to collect. The default for
-  // a child that ended drops it, so this never ends the launcher.
+  // After signalling, so a launcher woken by this finds the exit code to collect, whether the
+  // report was set before now or is set from now on. The default for a child that ended drops it,
+  // so this never ends the launcher.
+  AttentionRef report;
+  {
+    Spinlock::Region lock(lock_);
+    exitReportable_ = true;
+    report.swap(exitReport_);
+  }
   if (report) {
     long ignored = 0;
     (void)report->post(kSignalChild, ignored);
@@ -764,8 +769,8 @@ void Process::teardown() {
 void Process::reportExitTo(AttentionRef to) {
   {
     Spinlock::Region lock(lock_);
-    if (state_ != State::kExited) {
-      exitReport_ = std::move(to);
+    if (!exitReportable_) {
+      exitReport_.swap(to);
       return;
     }
   }

@@ -73,8 +73,8 @@ SystemCall SystemCallError attentionSetAction(uint32_t events, AttentionAction a
 // Asks for kSignalChild to be posted to the calling process's attention object when `process`
 // ends, once its exit code can be read. Requires ProcessRights::kObserve, as waiting for it does.
 // A process reports to one attention object, so a later call, from any process, replaces an
-// earlier one; a process that has already ended reports at once. kInvalid for the calling
-// process itself.
+// earlier one; a process whose exit code can already be read reports at once. kInvalid for the
+// calling process itself.
 //
 // This is SIGCHLD: a program's children are created by the Loader, so the kernel's parent is not
 // who launched them, and the launcher names each child here instead.

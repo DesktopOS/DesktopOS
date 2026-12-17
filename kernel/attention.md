@@ -64,10 +64,11 @@ The system process has no attention object.
 
 The kernel posts a child that ended. `attentionReportExit` names a process, through a
 handle with `kObserve`, whose end is posted to the caller's own object once its exit
-code can be read; one that has already ended is posted at once. A process reports to
-one object, the last named. The kernel's parent of a program is the Loader, which
-creates every process, so the launcher names its children here instead: `posix_spawn`
-does for each child it starts.
+code can be read; one whose code can already be read is posted at once. Between a
+process's last thread ending and then, the kernel frees what the process held, and a
+report asked for meanwhile waits too. A process reports to one object, the last named.
+The kernel's parent of a program is the Loader, which creates every process, so the
+launcher names its children here instead: `posix_spawn` does for each child it starts.
 
 The post follows the wake of the child's waiters, since its exit code can be read only
 from then, so a launcher woken by the child's end may run on before the post arrives,
