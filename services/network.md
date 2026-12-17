@@ -143,7 +143,7 @@ offered their devices, so interfaces get addresses without waiting for a caller.
 The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
 server, the default route through 10.0.2.2, the DNS server 10.0.2.3, link-local
 and autoconfigured `fec0::/64` addresses, the DNS server `fec0::3` QEMU's router
-advertisements name, loopback, echoes over loopback and to
+advertisements name when the host has an IPv6 DNS server, loopback, echoes over loopback and to
 10.0.2.2 and `fec0::2`, and a switch to static addressing with a DNS override and
 back. `useNetworkUtilities` runs `net`, `net ping`, `net lookup`, `net connect` (refused on
 loopback, and through the host echo server when a network is attached) and `sysctl net.*`;
@@ -468,7 +468,7 @@ stream, UDP with and without `connect` including a truncated
 and checks that connected datagram sockets are named by the lease and, beyond the link,
 by the address autoconfigured in QEMU's IPv6 prefix. Ending a connection on an ICMP
 error is checked by hand: QEMU's network answers a connection its host cannot make
-with one, so on a Mac with no IPv6 route `net connect 2001:db8::1 80` fails at once
+with one, so on a host with no IPv6 route `net connect 2001:db8::1 80` fails at once
 with `EHOSTUNREACH`.
 
 ## Name resolution

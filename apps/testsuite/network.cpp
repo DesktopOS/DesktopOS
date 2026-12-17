@@ -797,19 +797,22 @@ base::Task exerciseService(Test &test) {
     });
     test.check(autoconfigured, "no link-local and autoconfigured fec0::/64 addresses");
 
-    // QEMU's router advertisements name its DNS forwarder's IPv6 address.
-    constexpr uint8_t kResolver6[16] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3};
-    auto advertised = co_await waitForConfiguration(network, [&](auto configuration) {
-      for (auto server : configuration.getDnsServers()) {
-        auto address = server.getAddress();
-        if (address.isIpv6() && address.getIpv6().size() == 16 &&
-            !memcmp(address.getIpv6().begin(), kResolver6, 16) && server.getPort() == 53) {
-          return true;
+    // QEMU's router advertisements name its DNS forwarder's IPv6 address where the host has an IPv6
+    // DNS server of its own.
+    if (base::commandLineOption("netdns6") == "required") {
+      constexpr uint8_t kResolver6[16] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3};
+      auto advertised = co_await waitForConfiguration(network, [&](auto configuration) {
+        for (auto server : configuration.getDnsServers()) {
+          auto address = server.getAddress();
+          if (address.isIpv6() && address.getIpv6().size() == 16 &&
+              !memcmp(address.getIpv6().begin(), kResolver6, 16) && server.getPort() == 53) {
+            return true;
+          }
         }
-      }
-      return false;
-    });
-    test.check(advertised, "the router advertisement's DNS server fec0::3 is missing");
+        return false;
+      });
+      test.check(advertised, "the router advertisement's DNS server fec0::3 is missing");
+    }
   }
 
   auto now = network.configurationRequest();

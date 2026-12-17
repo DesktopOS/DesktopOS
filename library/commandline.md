@@ -29,6 +29,7 @@ the log and trace settings to child environments.
 | `nettest=required` | none | Set by `tools/run.py test` when the machine has a virtio network device; the ethernet suite fails if no driver bound |
 | `netecho=49152` | none | Set by `tools/run.py test` beside `nettest=`: the port of the TCP echo server it runs on the host, which the sockets suite reaches at 10.0.2.2 |
 | `netdns=49153` | none | Set by `tools/run.py test` beside `nettest=`: the port of the DNS server it runs on the host, which the name resolution suite names in the network settings; see [name resolution](../services/network.md#name-resolution) |
+| `netdns6=required` | none | Set by `tools/run.py test` beside `nettest=` when the host has an IPv6 DNS server, without which QEMU's router advertisements name none; the network suite then waits for the one they name |
 | `netntp=49154`, `netntprefuse=49155` | none | Set by `tools/run.py test` beside `nettest=`: the ports of an SNTP server it runs on the host and of one that refuses, for the clock suite; see [the clock](../services/network.md#the-clock) |
 | `nethttp=49156`, `nethttps=49157` | none | Set by `tools/run.py test` beside `nettest=`: the ports of its HTTP and HTTPS fixtures (`FixtureHandler`), for the TLS, curl and SSH suites |
 | `netssh=49158`, `netsshuser=`, `netsshdir=` | none | Set by `tools/run.py test` beside `nettest=` when the host has `sshd`: the port it serves SSH on, the host user it logs in as, and a host directory the suite copies files into; see [the OpenSSH port](../ports/openssh/README.md#validation) |

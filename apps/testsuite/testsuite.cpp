@@ -7287,6 +7287,11 @@ static int hangProcessor() {
   auto hang = (kind == "hard")    ? desktop::Hang::kInterrupts
               : (kind == "stack") ? desktop::Hang::kStack
                                   : desktop::Hang::kDispatch;
+  if (kind == "hard") {
+    // While programs start, another processor soon asks the hung one for an interprocessor
+    // interrupt, and panics for want of an answer before the watchdog finds it.
+    sleep(10);
+  }
   printf("LOCKUP requested\n");
   fflush(stdout);
   if (kind != "check") {

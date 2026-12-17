@@ -741,6 +741,16 @@ def start_dns_server() -> int:
     program.
     """
     server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def has_ipv6_resolver() -> bool:
+    """Whether this machine has an IPv6 DNS server. QEMU's user-mode network reads the same file, and its router
+    advertisements name a DNS server only when there is one to forward to."""
+    try:
+        with open("/etc/resolv.conf", encoding="utf-8") as configuration:
+            return any(re.match(r"nameserver\s+\S*:", line) for line in configuration)
+    except OSError:
+        return False
+
+
     server.bind(("127.0.0.1", 0))
     counter = [0]
 
@@ -2335,6 +2345,8 @@ def main() -> int:
         # The user disk is a disk image after its first boot, which useFirstBoot checks.
         if medium == "System.disk":
             line = (line + " firstboottest=1").strip()
+            if has_ipv6_resolver():
+                line += " netdns6=required"
     if arguments.install:
         line = (line + " installtest=write").strip()
     if arguments.lockup:

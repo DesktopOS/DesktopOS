@@ -391,8 +391,9 @@ the machine check's second boots check it.
 In a test build, a processor that waits ten seconds for another to answer an
 interprocessor interrupt panics, which comes before the twenty seconds a hard
 lockup takes to find whenever a program has the hung processor sent one in that
-time. A hard lockup run whose first boot panics with `IPI wait:` has lost that
-race; it says nothing about the watchdog.
+time. The suite waits ten seconds before a hard lockup for the programs starting
+to settle, which makes that less likely. A hard lockup run whose first boot panics
+with `IPI wait:` has still lost that race; it says nothing about the watchdog.
 
 On a real machine, booted with `debughang=1`, `logview --hang soft`, `hard` or
 `stack` does the same as these runs' first boots, so the whole path can be
