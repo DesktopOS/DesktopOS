@@ -340,21 +340,22 @@ uses from crates.io.
    packages:
 
    ```bash
-   brew install cmake ninja meson qemu mtools capnp glslang llvm spirv-llvm-translator pkgconf nasm \
+   brew install cmake ninja meson qemu mtools capnp ccache glslang llvm spirv-llvm-translator pkgconf nasm \
      python@3.15
    ```
 
    On Ubuntu:
 
    ```bash
-   sudo apt install build-essential clang lld cmake ninja-build pkgconf nasm python3.15-dev python3.15-venv \
+   sudo apt install build-essential ccache clang lld cmake ninja-build pkgconf nasm python3.15-dev python3.15-venv \
      glslang-tools mtools llvm-22-dev libclang-22-dev libclang-cpp22-dev libclc-22-dev libllvmspirvlib-22-dev \
      spirv-tools-dev libssl-dev libedit-dev libncurses-dev libxml2-dev zlib1g-dev \
      qemu-system-x86 qemu-system-arm qemu-system-gui qemu-system-modules-opengl qemu-utils ovmf
    ```
 
    The LLVM packages are used only to build the Intel GPU's Vulkan driver for the PC. The system
-   itself is compiled by the toolchain from step 4.
+   itself is compiled by the toolchain from step 4. ccache is optional: with it, compiling again what
+   was compiled before takes a fraction of the time ([building.md](building.md#the-compiler-cache)).
 
 2. Get the source:
 

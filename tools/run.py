@@ -48,6 +48,7 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 
 import buildlock
+import compilercache
 import gpt
 import hosttools
 import linux_runtime
@@ -401,6 +402,7 @@ def configure(directory: str, architecture: str) -> None:
         "--cross-file",
         os.path.join(ROOT, "cross", architecture + "-elf.ini"),
     ]
+    command += compilercache.meson_arguments(os.path.join(ROOT, "build", "toolchain", "install", "bin"))
 
     # llvm-libc's header generator needs PyYAML and the RPC step needs pycapnp, neither in a system Python. The in-tree
     # virtualenv has them, and a directory configured without it fails during the first build rather than at configure

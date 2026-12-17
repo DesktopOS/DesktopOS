@@ -64,6 +64,7 @@ import sys
 import tempfile
 import urllib.request
 
+import compilercache
 import parallelism
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -599,13 +600,17 @@ def discard_if_moved(directory: str, made_in: str | None) -> None:
 def host_definitions(directory: str) -> dict[str, str]:
     """What configuring LLVM's projects in `directory` takes from the build machine: how many links its memory allows
     at once, and on Linux, clang and lld where they are installed, which build them faster than GCC and GNU ld. None
-    of it is part of the toolchain's identity: the source and the recorded configuration decide what the tools do."""
+    of it is part of the toolchain's identity: the source and the recorded configuration decide what the tools do. A
+    build directory made from nothing also has ccache in front of the compiler, where it is installed; one that exists
+    keeps how it runs the compiler, since a change to that compiles all of LLVM again."""
     definitions = {"LLVM_PARALLEL_LINK_JOBS": str(parallelism.jobs(LINK_MEMORY_GB, reserved_gb=0))}
     if sys.platform != "darwin" and shutil.which("clang") and shutil.which("clang++"):
         definitions["CMAKE_C_COMPILER"] = "clang"
         definitions["CMAKE_CXX_COMPILER"] = "clang++"
         if shutil.which("ld.lld"):
             definitions["LLVM_USE_LINKER"] = "lld"
+    if not os.path.exists(os.path.join(directory, "CMakeCache.txt")):
+        definitions.update(compilercache.cmake_definitions())
     return definitions
 
 

@@ -9,6 +9,9 @@ caller's, so the caller's own flags win. Anything else links: sources are compil
 temporary objects first, then clang links them, as a program or, with -shared, a shared
 library. Each image gets a .dbg companion, as in-tree images do.
 
+DESKTOP_COMPILER_LAUNCHER, when the environment has it, is a command that runs the compiler it is
+given, such as `ccache`, with any arguments of its own, and compiles run through it.
+
 Every compile names the SDK's files /sdk/... and the toolchain's /toolchain/... in __FILE__ and
 debug data, and when the environment names a DESKTOP_SOURCE_ROOT, that directory's files
 relative to it, so an image names no directory of the machine that built it
@@ -372,6 +375,8 @@ def main(argv: list[str]) -> int:
         command = [compiler, *sdk.compile_flags(language, args), *args]
         if invocation.verbose and invocation.query:
             sys.stderr.write(" ".join(shlex.quote(part) for part in command) + "\n")
+        if invocation.compile_only:
+            command = shlex.split(os.environ.get("DESKTOP_COMPILER_LAUNCHER", "")) + command
         return subprocess.run(command).returncode
 
     link(sdk, invocation, language)

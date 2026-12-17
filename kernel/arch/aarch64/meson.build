@@ -54,7 +54,7 @@ foreach mode : build_modes
       '--output',
       '@OUTPUT@',
       '--',
-      meson.get_compiler('cpp').cmd_array()[0],
+      meson.get_compiler('cpp').cmd_array()[-1],
       c_flags,
       kernel_mode_flags[mode],
       cxx_flags,

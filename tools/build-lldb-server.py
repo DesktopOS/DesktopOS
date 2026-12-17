@@ -25,6 +25,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compilercache
+
 import toolchain
 
 # The build, apart from the paths below. lldb-server's dependencies only: no tests, documentation or tools LLVM would
@@ -127,6 +129,7 @@ def main() -> int:
 
     # Files named relative to the repository, as the rest of the system's are (building.md#file-names).
     os.environ["DESKTOP_SOURCE_ROOT"] = toolchain.ROOT
+    compilercache.use_for_sdk()
 
     reason = toolchain.lldb_stale_reason()
     if reason:

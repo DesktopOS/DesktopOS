@@ -19,7 +19,7 @@ run_command(
   openssl_root,
   openssl_configured,
   arch,
-  meson.get_compiler('c').cmd_array()[0],
+  meson.get_compiler('c').cmd_array()[-1],
   check: true,
 )
 

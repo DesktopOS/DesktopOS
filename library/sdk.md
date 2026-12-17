@@ -82,6 +82,9 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
   keeps only its exported names rather than every function's
   ([naming frames](../services/crashreporter.md#naming-frames)).
 - `-Wl,--version` prints ld.lld's version, which is how Meson identifies the linker.
+- **A launcher.** Where the environment has `DESKTOP_COMPILER_LAUNCHER`, a command such as `ccache`
+  with any arguments of its own, what only compiles (`-c`) runs through it: the launcher is
+  given clang's whole command, so a cache sees every flag and header the object depends on.
 
 Differences from the tree, each deliberate:
 

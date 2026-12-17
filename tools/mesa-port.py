@@ -17,6 +17,7 @@ import sys
 import sysconfig
 from typing import NamedTuple
 
+import compilercache
 import hosttools
 import license_notices
 
@@ -1212,7 +1213,7 @@ def build_host_tools(
             )
     build = work / "host"
     native = work / "host-native.ini"
-    native.write_text(f"[binaries]\nllvm-config = '{llvm_config}'\n")
+    native.write_text(compilercache.meson_binaries("cc", "c++") + f"llvm-config = '{llvm_config}'\n")
     host_environment = dict(environment)
     host_environment["PKG_CONFIG_PATH"] = str(packages.pkg_config)
     if not (build / "build.ninja").exists():
@@ -1320,6 +1321,7 @@ def write_cross_file(
     path: pathlib.Path, root: pathlib.Path, root_build: pathlib.Path, work: pathlib.Path, arch: str
 ) -> None:
     flags = cross_flags(root, root_build, work, arch)
+    toolchain_bin = root / "build/toolchain/install/bin"
     libraries = [
         root_build / "library/gpu/libgpu.so",
         root_build / "library/window/libwindow.so",
@@ -1354,7 +1356,10 @@ def write_cross_file(
         "b_asneeded = false\n"
         "b_staticpic = true\n"
         "\n[properties]\n"
-        "has_function_clock_gettime = true\n"
+        "has_function_clock_gettime = true\n\n"
+        # The toolchain's, as the architecture's cross file names them, through ccache: every build here starts from
+        # nothing.
+        + compilercache.meson_binaries(str(toolchain_bin / "clang"), str(toolchain_bin / "clang++"))
     )
 
 

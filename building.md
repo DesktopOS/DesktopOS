@@ -10,6 +10,7 @@ test mode checks at run time. [toolchain/README.md](toolchain/README.md) covers 
 ```
 build/<arch>/          the Meson build of one architecture, for both modes
 build/toolchain/       the toolchain; see toolchain/README.md
+build/ccache/          compiled objects to reuse; see The compiler cache
 out/<arch>/sdk/        the SDK, the same for both modes; see library/sdk.md
 out/<arch>/<mode>/     a mode's boot disk and volumes, and the logs of its runs
 ```
@@ -51,6 +52,27 @@ copy of the first kind, so a change to the system replaces it and keeps `User.di
 replaces a virtual machine's system disk. The next build stages a removed `out/<arch>/<mode>`
 again. The SDK is written straight into `out/<arch>/sdk`, so after removing it, the next
 `tools/run.py` run, or deleting `build/<arch>/sdk.stamp`, has the build write it again.
+
+## The compiler cache
+
+Where [ccache](https://ccache.dev) is installed, every C and C++ compile goes through it, and an
+object compiled once from the same source, headers and flags is copied out of `build/ccache`
+instead of compiled again: in a build directory made again from nothing, after moving between
+commits, or in the toolchain's build. One cache serves both architectures and outlives the build
+directories. [tools/compilercache.py](tools/compilercache.py) puts ccache in front of:
+
+- what Meson compiles, in two machine files it writes to `build/` for `tools/run.py` to set a build
+  directory up with, so a plain `ninja` uses the cache too. A build directory keeps the way it was
+  set up, so one made before ccache was installed uses it once it is removed and made again;
+- LLVM and the rest of the toolchain, in a build directory CMake has not configured yet;
+- Mesa, and what the tree builds against its own SDK, whose driver runs the launcher
+  `DESKTOP_COMPILER_LAUNCHER` names ([library/sdk.md](library/sdk.md#the-compiler-driver)).
+
+It does not cover Rust, Go, links, or the code ThinLTO generates as it links. The cache holds at
+most a twentieth of the disk, from 20 GB to 100, unless `build/ccache/ccache.conf` is changed to say
+otherwise, and drops what was used longest ago.
+`ccache -d build/ccache -s` shows how much of the last builds came from it. Nothing but time is lost
+by removing it.
 
 ## File names
 

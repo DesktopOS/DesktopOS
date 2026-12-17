@@ -29,6 +29,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compilercache
+
 import toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -533,6 +535,7 @@ def main() -> int:
     for name in ("sdk", "stamp", "root", "work", "intel_virtio", "driver", "gmm"):
         setattr(options, name, getattr(options, name).resolve())
     os.environ["DESKTOP_SOURCE_ROOT"] = str(options.root)
+    compilercache.use_for_sdk()
 
     description = json.loads((options.sdk / "share" / "desktop-sdk.json").read_text())
     identity = {
