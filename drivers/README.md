@@ -794,8 +794,9 @@ the device when its driver first reads or writes it. Ports with no name, such as
 are not published. The test runs' Bluetooth controller is on one; see
 [Testing under QEMU](bluetooth.md#testing-under-qemu).
 
-On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
-Venus-capable virtio-gpu PCI function on both guest architectures. The 2D display
+With `--graphics vulkan`, the [UTM graphics runtime](../tools/utm/README.md) on macOS and QEMU's
+own on Linux ([gpu.md](gpu.md)) present a Venus-capable virtio-gpu PCI function on both guest
+architectures. The 2D display
 interface works on that function too. A negotiated function also presents
 `gpu/0`, with native Venus contexts, blob resources and fenced submission, and the same
 through `Display.accelerator` with direct blob scanout besides; see [GPU devices](gpu.md#gpu-devices).

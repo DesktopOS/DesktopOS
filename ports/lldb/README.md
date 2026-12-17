@@ -22,16 +22,16 @@ lldb-server gdbserver *:1234 -- /Desktop/Apps/TestSuite --debuggee
 ```
 
 The server starts it stopped before its first instruction and waits for a client. On the
-Mac, [tools/lldb.py](../../tools/lldb.py) starts lldb with the build's objects and connects.
-The lldb is [the client](#the-client) built from the toolchain's revision, or Xcode's until that
-has been built, or whichever `--lldb` names:
+build machine, [tools/lldb.py](../../tools/lldb.py) starts lldb with the build's objects and
+connects. The lldb is [the client](#the-client) built from the toolchain's revision, or Xcode's or
+the system's until that has been built, or whichever `--lldb` names:
 
 ```bash
 tools/lldb.py aarch64 TestSuite
 ```
 
-In QEMU, `tools/run.py ... --forward 1234` connects port 1234 on the Mac's loopback to the
-guest's, which is the default `--connect`. On a physical machine, pass its address:
+In QEMU, `tools/run.py ... --forward 1234` connects port 1234 on the build machine's loopback to
+the guest's, which is the default `--connect`. On a physical machine, pass its address:
 `--connect 192.168.1.20:1234`.
 
 The server names each loaded library by its path on the machine, `/Desktop/Libraries/<soname>`
@@ -51,7 +51,7 @@ without naming an architecture, lldb took `desktopos` from the server.
 
 lldb has to know DesktopOS to pick a dynamic loader, an ABI and the signal numbers for its
 programs, which [patch 0003](../../toolchain/patches/lldb/0003-Teach-lldb-s-client-about-DesktopOS.patch)
-teaches it. `tools/toolchain.py lldb` builds that lldb for the Mac; see
+teaches it. `tools/toolchain.py lldb` builds that lldb for the build machine; see
 [the debugger](../../toolchain/README.md#the-debugger).
 
 - **Loaded objects.** The Loader keeps no `r_debug` for a debugger to read and calls nothing on

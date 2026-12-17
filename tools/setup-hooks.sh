@@ -40,5 +40,5 @@ done
 if [ -n "$missing" ]; then
     echo
     echo "hooks: WARNING -- not on PATH:$missing"
-    echo "hooks: install with: brew install llvm ruff meson"
+    echo "hooks: README.md#build-it lists what to install; ruff can be in .venv, and the toolchain has clang-format"
 fi

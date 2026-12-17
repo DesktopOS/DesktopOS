@@ -65,9 +65,10 @@ output's. --audio-device attaches sound controllers as tools/run.py's does, play
 Keys and clicks go to whatever has them when they arrive, so wait for what is meant to receive them: a key typed before
 a program's window is ready reaches another.
 
---graphics vulkan boots the UTM machine with a Venus GPU, as tools/run.py --graphics vulkan does, for programs that
-draw with Vulkan. Keys and the pointer reach it as they reach ordinary QEMU, but its display gives QMP no picture and
-it has no VNC server, so the screenshot, golden and resize steps fail there; see tools/utm/README.md.
+--graphics vulkan gives the guest a Venus GPU, as tools/run.py --graphics vulkan does, for programs that draw with
+Vulkan. On Linux every step works with it. On macOS it boots the UTM machine, which keys and the pointer reach as they
+reach ordinary QEMU, but its display gives QMP no picture and it has no VNC server, so the screenshot, golden, resize,
+plug and unplug steps fail there; see tools/utm/README.md.
 
 "Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
 before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made. --encrypt PASSWORD
@@ -106,7 +107,7 @@ from contextlib import suppress
 
 import run
 from layout import ARCHITECTURES, ROOT, build_directory, output_directory
-from utm_runtime import Runtime, Unavailable
+from utm_runtime import Unavailable
 
 MODE = "production"
 
@@ -462,16 +463,17 @@ class Machine:
             )
         self.qmp_path = os.path.join(self.private, "qmp.sock")
         self.vnc_path = os.path.join(self.private, "vnc.sock")
-        self.gpu = arguments.graphics == "vulkan"
+        vulkan = arguments.graphics == "vulkan"
+        self.utm = vulkan and sys.platform == "darwin"
         command += ["-display", "none", "-qmp", "unix:" + self.qmp_path + ",server=on,wait=off"]
-        if not self.gpu:
+        if not self.utm:
             command += ["-vnc", "unix:" + self.vnc_path]
             for head in range(1, self.outputs):
                 command += ["-vnc", f"unix:{self.vnc_for(head)},id=head{head},display={run.GPU_ID},head={head}"]
         run.set_command_line(self.directory, self.architecture, command, arguments.command_line)
         environment = None
-        if self.gpu:
-            runtime = Runtime(build_directory(self.architecture), self.architecture)
+        if vulkan:
+            runtime = run.graphics_runtime(build_directory(self.architecture), self.architecture)
             try:
                 runtime.build()
                 print(runtime.probe(), flush=True)
@@ -725,7 +727,7 @@ class Machine:
         return head
 
     def screen(self, head: int = 0) -> tuple[int, int, bytes]:
-        if self.gpu:
+        if self.utm:
             raise StepError("the UTM machine's display gives QMP no picture")
         path = os.path.join(self.private, "screen.ppm")
         arguments = {"filename": path}
@@ -750,7 +752,7 @@ class Machine:
         width, height = point(value)
         if width < 64 or height < 64:
             raise StepError("too small a screen")
-        if self.gpu:
+        if self.utm:
             raise StepError("the UTM machine has no VNC server to ask for a size")
         head = self.head_of(step)
         run.request_size(self.vnc_for(head), width, height)
@@ -765,7 +767,7 @@ class Machine:
         width, height = point(value)
         if width < 64 or height < 64:
             raise StepError("too small a screen")
-        if self.gpu:
+        if self.utm:
             raise StepError("the UTM machine has no VNC server to plug an output in through")
         run.request_size(self.vnc_for(self.head_of(step)), width, height)
         return ""
@@ -775,7 +777,7 @@ class Machine:
 
         QEMU passes a size on only when it differs from the last one asked for, and the first output starts with none
         asked for, which is a size of nothing already; so that output is first asked for the size it has."""
-        if self.gpu:
+        if self.utm:
             raise StepError("the UTM machine has no VNC server to unplug an output through")
         head = self.head_of({"head": value})
         if head == 0:
@@ -1147,7 +1149,7 @@ def main() -> int:
             "--graphics",
             choices=("cpu", "vulkan"),
             default="cpu",
-            help="cpu: ordinary QEMU. vulkan: the UTM machine with a Venus GPU, with no screenshots",
+            help="cpu: the guest draws with the CPU. vulkan: a Venus GPU, with no screenshots on macOS",
         )
 
     def build_options(command) -> None:

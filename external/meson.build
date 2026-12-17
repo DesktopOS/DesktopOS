@@ -329,8 +329,8 @@ libunwind_asm_sources = files(
 # the submodule.
 #############################################################
 
-# hdrgen needs PyYAML, which cannot simply be pip-installed into Homebrew's Python (PEP 668
-# externally managed, with no python-pyyaml formula). The hdrgen_python option points at any
+# hdrgen needs PyYAML, which cannot simply be pip-installed into Homebrew's or a Linux
+# distribution's Python (PEP 668, externally managed). The hdrgen_python option points at any
 # interpreter with PyYAML, so the system interpreter need not be modified. For example:
 #   python3 -m venv .venv && .venv/bin/pip install pyyaml
 python_module = import('python')
@@ -344,7 +344,7 @@ if not libc_python.found()
   error(
     'llvm-libc\'s header generator (libc/utils/hdrgen) needs a python3 with PyYAML,\n' + 'and "' + get_option(
       'hdrgen_python',
-    ) + '" either was not found or lacks it.\n\n' + 'Homebrew\'s python is externally managed (PEP 668) and has no pyyaml formula,\n' + 'so the least invasive fix is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pyyaml\n' + '    meson configure build -Dhdrgen_python=$PWD/.venv/bin/python3\n\n' + 'To use the system interpreter instead:\n' + '    python3 -m pip install --break-system-packages pyyaml',
+    ) + '" either was not found or lacks it.\n\n' + 'The system\'s python is externally managed (PEP 668), so the least invasive fix\n' + 'is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pyyaml\n' + '    meson configure build -Dhdrgen_python=$PWD/.venv/bin/python3\n\n' + 'To use the system interpreter instead:\n' + '    python3 -m pip install --break-system-packages pyyaml',
   )
 endif
 
@@ -1595,8 +1595,9 @@ endif
 #   Built here rather than with upstream's CMake for the same reason as mlibc:
 #   every target in this tree is a static_library and every link a
 #   custom_target, so a dependency that links cannot be used directly (see the
-#   top of cross/x86_64-elf.ini). The host `capnp` compiler comes from Homebrew,
-#   and tools/check-capnp.py requires its version to match the tag below.
+#   top of cross/x86_64-elf.ini). The host `capnp` compiler is the one
+#   tools/toolchain.py built from this submodule, or else one installed on the
+#   machine, and tools/check-capnp.py requires its version to match.
 #
 #   The profile is CAPNP_LITE: no RPC, dynamic API or schema loader, and on the
 #   kj side no file system or parser. tools/capnp-sources.py lists what remains
@@ -1616,7 +1617,17 @@ capnp_src = capnproto / 'c++' / 'src'
 # The schemas are compiled by a host tool, and its output is compiled against the runtime below.
 # They are one library split across a version boundary nothing else checks, so their versions are
 # compared before either is used.
-capnp_tool = find_program('capnp', required: false)
+capnp_tool = find_program(
+  src_root / 'build' / 'toolchain' / 'capnp' / 'bin' / 'capnp',
+  'capnp',
+  required: false,
+)
+# What it generates C++ with, which it would look for on PATH alone.
+capnp_cxx_tool = find_program(
+  src_root / 'build' / 'toolchain' / 'capnp' / 'bin' / 'capnpc-c++',
+  'capnpc-c++',
+  required: false,
+)
 
 capnp_check = run_command(
   find_program(src_root / 'tools' / 'check-capnp.py'),
@@ -1636,7 +1647,7 @@ endif
 message(capnp_check.stdout().strip())
 
 # The interface describer runs on the host and reads capnp's CodeGeneratorRequest, which needs
-# pycapnp. Gated like llvm-libc's header generator is on PyYAML, for the same reason: Homebrew's
+# pycapnp. Gated like llvm-libc's header generator is on PyYAML, for the same reason: the system's
 # Python is externally managed, so the fix is a virtualenv rather than a pip install.
 rpc_python = python_module.find_installation(
   get_option('rpc_python'),
@@ -1648,7 +1659,7 @@ if not rpc_python.found()
   error(
     'Describing an RPC interface needs a python3 with pycapnp,\n' + 'and "' + get_option(
       'rpc_python',
-    ) + '" either was not found or lacks it.\n\n' + 'Homebrew\'s python is externally managed (PEP 668), so the least invasive fix\n' + 'is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pycapnp\n' + '    meson configure build -Drpc_python=$PWD/.venv/bin/python3',
+    ) + '" either was not found or lacks it.\n\n' + 'The system\'s python is externally managed (PEP 668), so the least invasive fix\n' + 'is a virtualenv:\n' + '    python3 -m venv .venv && .venv/bin/pip install pycapnp\n' + '    meson configure build -Drpc_python=$PWD/.venv/bin/python3',
   )
 endif
 

@@ -1434,8 +1434,8 @@ cannot tell that slot from one a conversion about to start has just added.
 on FILE's first line, and prints its recovery key. `--check`, `--list`, `--read` and `--update`
 read one given `--password-file` or `--recovery-file`; `--update` writes it again under the same
 key, with its key area as it was. They reach OpenSSL's libcrypto through ctypes
-([crypto.py](../tools/crypto.py), [keyslots.py](../tools/keyslots.py)): Homebrew's on the Mac, or the
-one `DESKTOP_LIBCRYPTO` names. A volume in the clear needs none.
+([crypto.py](../tools/crypto.py), [keyslots.py](../tools/keyslots.py)): Homebrew's on a Mac, the
+system's on Linux, or the one `DESKTOP_LIBCRYPTO` names. A volume in the clear needs none.
 
 [emptyvolume_test.py](../tools/emptyvolume_test.py) checks that `EmptyVolume` encrypted under a
 known key is byte for byte what the host writer makes under it, and

@@ -15,7 +15,7 @@ build wrote; see building.md#the-build-directories. --fresh starts from a new da
 --disk boots everything off one virtio disk, the way a virtual machine is given it, kept between runs.
 --ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
 --network boots the same RAM disks over QEMU's own DHCP and TFTP server, as tools/netboot.py does a PC.
---graphics vulkan boots the UTM machine with a Venus GPU on macOS.
+--graphics vulkan gives the guest a Venus GPU: QEMU's own on Linux, and on macOS the UTM machine's.
 --no-build boots what out/<arch>/<mode> already holds, with nothing built and no build/ needed."""
 
 from __future__ import annotations
@@ -45,13 +45,16 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
+from pathlib import Path
 
 import buildlock
 import gpt
+import hosttools
+import linux_runtime
 import mkfatimage
 import netboot
+import utm_runtime
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
-from utm_runtime import Runtime, Unavailable
 
 # Wait for the test suite, whole or as --tests chose it, or the desktop shell's first presented frame.
 SUCCESS = {
@@ -83,6 +86,9 @@ MONITOR_PORTS = {
     ("test", "aarch64"): 4446,
     ("production", "aarch64"): 4447,
 }
+
+# The first port of the VNC server that stands in for a window, which QEMU counts displays from.
+VNC_PORT = 5900
 
 # The byte offset of the boot disk's FAT partition, which mtools needs to reach files inside it. tools/mkfatimage.py's
 # default, which meson.build does not override.
@@ -568,7 +574,7 @@ def start_tpm(output: str, kept: bool) -> str:
     dictionary-attack counter at zero. It ends with this program, outliving each boot a run makes."""
     swtpm = shutil.which("swtpm")
     if not swtpm:
-        raise SystemExit("--tpm needs swtpm, which Homebrew has: brew install swtpm.")
+        raise SystemExit("--tpm needs swtpm. Install it with:  " + hosttools.install("swtpm", "swtpm swtpm-tools"))
 
     # Somewhere short, since macOS limits a socket's path to 104 bytes, which one under out/ can pass.
     private = tempfile.mkdtemp(prefix="desktop-tpm-")
@@ -733,14 +739,6 @@ def dns_reply(query: bytes, counter: list[int]) -> bytes | None:
     return header + question + body
 
 
-def start_dns_server() -> int:
-    """Serves the fixture zone in dns_reply over UDP on this machine's loopback for the suite's useNameResolution, and
-    returns the port.
-
-    The guest reaches it at 10.0.2.2, as it does the echo server. The thread is a daemon, so the server ends with this
-    program.
-    """
-    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 def has_ipv6_resolver() -> bool:
     """Whether this machine has an IPv6 DNS server. QEMU's user-mode network reads the same file, and its router
     advertisements name a DNS server only when there is one to forward to."""
@@ -751,6 +749,14 @@ def has_ipv6_resolver() -> bool:
         return False
 
 
+def start_dns_server() -> int:
+    """Serves the fixture zone in dns_reply over UDP on this machine's loopback for the suite's useNameResolution, and
+    returns the port.
+
+    The guest reaches it at 10.0.2.2, as it does the echo server. The thread is a daemon, so the server ends with this
+    program.
+    """
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     server.bind(("127.0.0.1", 0))
     counter = [0]
 
@@ -1048,8 +1054,8 @@ smb_reaper: subprocess.Popen[bytes] | None = None
 def start_smb_server() -> str:
     """Serves SMB 3.1.1 on this machine's loopback for the suite's useSmb, with Samba, and returns the command-line
     options naming it: the port and the user, whose password is SMB_FIXTURE_PASSWORD. Returns nothing when this machine
-    has no Samba (Homebrew's samba installs its server as samba-dot-org-smbd, beside macOS's own smbd), and the suite
-    then skips those checks.
+    has no Samba (Homebrew's samba installs its server as samba-dot-org-smbd, beside macOS's own smbd, which is not
+    Samba), and the suite then skips those checks.
 
     Two shares: plain, which signs, holding hello.txt, Folder/nested.txt, big.bin and changing.txt, which /smb/change
     rewrites through Samba; and secret, which demands encryption, holding secret.txt. Signing is mandatory and NTLMv1
@@ -1059,9 +1065,9 @@ def start_smb_server() -> str:
     share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
     Samba run from inetd would leave those helpers running."""
     global smb_reaper, smb_fixture_directory, smb_fixture_server
-    smbd = shutil.which("samba-dot-org-smbd") or "/opt/homebrew/sbin/samba-dot-org-smbd"
-    pdbedit = shutil.which("pdbedit") or "/opt/homebrew/bin/pdbedit"
-    if not os.path.exists(smbd) or not os.path.exists(pdbedit):
+    smbd = hosttools.find("samba-dot-org-smbd" if sys.platform == "darwin" else "smbd")
+    pdbedit = hosttools.find("pdbedit")
+    if not smbd or not pdbedit:
         print("No Samba on this machine; the suite's SMB checks will be skipped.", file=sys.stderr)
         return ""
 
@@ -1182,7 +1188,9 @@ def put_smb_file(name: str, contents: str | bytes) -> bool:
     into its directory on its own machine: it has no kernel notifications on macOS, and leases cover only what changes
     through it."""
     assert smb_fixture_server and smb_fixture_directory
-    smbclient = shutil.which("smbclient") or "/opt/homebrew/bin/smbclient"
+    smbclient = hosttools.find("smbclient")
+    if not smbclient:
+        return False
     local = os.path.join(smb_fixture_directory, "put-" + name)
     with open(local, "wb") as out:
         out.write(contents if isinstance(contents, bytes) else contents.encode())
@@ -1222,11 +1230,22 @@ def restart_smbd() -> bool:
 
 def smb_connections() -> int | None:
     """Counts the connections the SMB fixture's smbd holds open, each a client's connection: smbd serves each in a
-    process of its own, which lsof finds by the fixture's port."""
+    process of its own, which lsof finds by the fixture's port and the start of the server's name, since it knows a
+    process on macOS by no more than 16 characters."""
     assert smb_fixture_server
     port = smb_fixture_server[2]
     listed = subprocess.run(
-        ["lsof", "-nP", "-a", "-c", "samba-dot-org", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-F", "n"],
+        [
+            "lsof",
+            "-nP",
+            "-a",
+            "-c",
+            os.path.basename(smb_fixture_server[0])[:13],
+            f"-iTCP:{port}",
+            "-sTCP:ESTABLISHED",
+            "-F",
+            "n",
+        ],
         capture_output=True,
         text=True,
     )
@@ -2022,7 +2041,7 @@ def main() -> int:
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
-        help="cpu or auto: ordinary QEMU. vulkan: the UTM machine with a Venus GPU",
+        help="cpu or auto: the guest draws with the CPU. vulkan: a Venus GPU, which on macOS is the UTM machine's",
     )
     parser.add_argument(
         "--utm",
@@ -2195,20 +2214,20 @@ def main() -> int:
         )
 
     if arguments.iommu and arguments.graphics == "vulkan":
-        raise SystemExit(
-            "--iommu needs QEMU's own machine: UTM's, which --graphics vulkan boots, has no iommu-testdev and no"
-            " message interrupts for the virtio devices --iommu moves to PCI."
-        )
+        raise SystemExit("--iommu needs the ordinary virtio GPU, which --graphics vulkan replaces.")
 
-    if arguments.tpm and arguments.graphics == "vulkan":
+    if arguments.tpm and arguments.graphics == "vulkan" and sys.platform == "darwin":
         raise SystemExit("--tpm needs QEMU's own machine, which --graphics vulkan replaces with UTM's.")
 
     if arguments.outputs != 1 and (
-        arguments.mode != "test" or not arguments.headless or arguments.graphics == "vulkan" or arguments.hardware
+        arguments.mode != "test"
+        or not arguments.headless
+        or (arguments.graphics == "vulkan" and sys.platform == "darwin")
+        or arguments.hardware
     ):
         raise SystemExit(
             "--outputs is a headless test run's: it plugs the other outputs in through VNC servers QEMU makes for them,"
-            " which needs ordinary QEMU and its virtio GPU."
+            " which needs a virtio GPU and not UTM's machine."
         )
 
     if arguments.usb and arguments.headless:
@@ -2324,6 +2343,8 @@ def main() -> int:
                 + f" nethttp={start_http_server(tls=False)} nethttps={start_http_server(tls=True)}"
                 + f" {start_ssh_server()} {start_smb_server()}"
             ).strip()
+            if has_ipv6_resolver():
+                line += " netdns6=required"
             command = add_wireless_uplink(command)
             software.append("wirelesssim")
             line = (line + f" wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
@@ -2345,8 +2366,6 @@ def main() -> int:
         # The user disk is a disk image after its first boot, which useFirstBoot checks.
         if medium == "System.disk":
             line = (line + " firstboottest=1").strip()
-            if has_ipv6_resolver():
-                line += " netdns6=required"
     if arguments.install:
         line = (line + " installtest=write").strip()
     if arguments.lockup:
@@ -2362,6 +2381,8 @@ def main() -> int:
         set_outputs(command, arguments.outputs)
     if arguments.headless:
         command += ["-display", "none"]
+    elif sys.platform != "darwin":
+        command += window_arguments()
     if arguments.debug:
         command += ["-s", "-S"]
         # The kernel at its link address, so a debugger reads it against Kernel.dbg as it is, unless the
@@ -2463,7 +2484,7 @@ def main() -> int:
             if runtime:
                 command = runtime.command(command, os.path.join(private, "spice.sock"))
                 environment = runtime.environment()
-            if runtime and not arguments.headless:
+            if isinstance(runtime, utm_runtime.Runtime) and not arguments.headless:
                 result = interactive_utm(command, directory, runtime, private, environment, arguments.relative_pointer)
             else:
                 result = run_qemu(command, directory, arguments, environment, again, again_console, again_cold)
@@ -2505,14 +2526,17 @@ def add_iommu(command: list[str], architecture: str) -> list[str]:
     modern-only.
 
     The PC's AMD-Vi unit is a device, placed right after the machine so that it exists before any PCI device QEMU
-    creates and covers them all. Its model translates for QEMU's own devices only with dma-remap.
+    creates and covers them all. Its model translates for QEMU's own devices only with dma-remap, and under KVM remaps
+    interrupts only where QEMU emulates the I/O APIC, which is kernel-irqchip=split.
 
     The virt board builds an SMMUv3 into itself when asked, in front of its PCIe root complex only, so its virtio
     devices move from virtio-mmio to virtio-pci, where the SMMU translates them. The entropy device stays on
     virtio-mmio, untranslated, keeping that transport and a device no IOMMU translates covered."""
     machine = command.index("-M") + 1
     if architecture != "aarch64":
-        moved = [*command[: machine + 1], "-device", "amd-iommu,intremap=on,dma-remap=on", *command[machine + 1 :]]
+        unit = ["-device", "amd-iommu,intremap=on,dma-remap=on"]
+        split = ",kernel-irqchip=split" if "accel=kvm" in command[machine] else ""
+        moved = [*command[:machine], command[machine] + split, *unit, *command[machine + 1 :]]
         for index in range(1, len(moved)):
             device = moved[index].partition(",")[0]
             if moved[index - 1] == "-device" and device.startswith("virtio-") and device.endswith("-pci"):
@@ -2738,32 +2762,57 @@ def report(directory: str) -> None:
     print("The trace is in " + os.path.join(directory, "trace.json") + ".")
 
 
-def select_runtime(directory: str, arguments) -> Runtime | None:
-    if arguments.graphics == "cpu":
-        return None
-    # auto keeps the ordinary QEMU path, which needs nothing installed beyond QEMU. vulkan boots the
-    # UTM machine, where the test suite requires a working Vulkan device; see tools/utm/README.md.
-    if arguments.graphics == "auto":
+def window_arguments() -> list[str]:
+    """The options that show the machine's display on Linux: a window, or where there is no window system, as over ssh,
+    a VNC server on the loopback."""
+    if linux_runtime.has_window_system():
+        return ["-display", "sdl"]
+    port = free_port_from(VNC_PORT)
+    print(
+        f"No window system here, so the display is a VNC server on 127.0.0.1:{port}. From another machine:\n"
+        f"  ssh -L {port}:127.0.0.1:{port} {socket.gethostname()}\nand open vnc://127.0.0.1:{port}",
+        flush=True,
+    )
+    return ["-display", "none", "-vnc", f"127.0.0.1:{port - VNC_PORT}"]
+
+
+def free_port_from(first: int) -> int:
+    """The first TCP port from `first` on that nothing on the loopback listens on."""
+    for port in range(first, first + 100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe, suppress(OSError):
+            probe.bind(("127.0.0.1", port))
+            return port
+    raise SystemExit(f"No port from {first} to {first + 99} is free for the display's VNC server.")
+
+
+def graphics_runtime(
+    directory: str, architecture: str, utm: Path = utm_runtime.DEFAULT_APP
+) -> linux_runtime.Runtime | utm_runtime.Runtime:
+    """What --graphics vulkan boots on this machine. See tools/linux_runtime.py and tools/utm/README.md."""
+    if sys.platform == "darwin":
+        return utm_runtime.Runtime(directory, architecture, utm)
+    return linux_runtime.Runtime(architecture)
+
+
+def select_runtime(directory: str, arguments) -> linux_runtime.Runtime | utm_runtime.Runtime | None:
+    # auto keeps the ordinary QEMU path, which needs nothing installed beyond QEMU. With vulkan the test suite requires
+    # a working Vulkan device.
+    if arguments.graphics != "vulkan":
         return None
 
-    from pathlib import Path
-
-    runtime = Runtime(directory, arguments.architecture, Path(arguments.utm))
+    runtime = graphics_runtime(directory, arguments.architecture, Path(arguments.utm))
     try:
         runtime.build(viewer=not arguments.headless)
         print(runtime.probe(), flush=True)
         return runtime
-    except (Unavailable, OSError, subprocess.SubprocessError) as error:
-        if arguments.graphics == "vulkan":
-            raise SystemExit(f"Vulkan host unavailable: {error}") from error
-        print(f"Using CPU graphics: {error}", file=sys.stderr)
-        return None
+    except (utm_runtime.Unavailable, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Vulkan host unavailable: {error}") from error
 
 
 def interactive_utm(
     command: list[str],
     directory: str,
-    runtime: Runtime,
+    runtime: utm_runtime.Runtime,
     private: str,
     environment: dict[str, str],
     relative_pointer: bool = False,

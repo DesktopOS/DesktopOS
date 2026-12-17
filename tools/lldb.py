@@ -15,7 +15,7 @@ Start the program under the server on the DesktopOS machine first, from a Termin
 The server stops the program before its first instruction and waits for this.
 
 The lldb run is the one tools/toolchain.py builds from the toolchain's LLVM revision with DesktopOS's patches
-(`tools/toolchain.py lldb`), which knows the desktopos OS, or Xcode's until that is built.
+(`tools/toolchain.py lldb`), which knows the desktopos OS, or the machine's own until that is built.
 
 lldb is given the build's stripped objects, from a tree shaped like the system's install: its Desktop/Apps and
 Desktop/Libraries, under build/<arch>/debug-root, hold links to each program and library the build linked, and to the
@@ -95,7 +95,7 @@ def make_debug_root(build: str) -> str:
 
 
 def choose_lldb() -> list[str]:
-    """The toolchain's lldb if it is built, warning when it is behind its source, and Xcode's otherwise."""
+    """The toolchain's lldb if it is built, warning when it is behind its source, and the machine's own otherwise."""
     program = toolchain.lldb_host_program()
     if os.path.exists(program):
         reason = toolchain.lldb_host_stale_reason()
@@ -103,10 +103,11 @@ def choose_lldb() -> list[str]:
             print(f"{reason}\nBuild it again with:  tools/toolchain.py lldb", file=sys.stderr)
         return [program]
     print(
-        "Using Xcode's lldb, which does not know DesktopOS. Build the toolchain's with:  tools/toolchain.py lldb",
+        "Using this machine's own lldb, which does not know DesktopOS. Build the toolchain's with:"
+        "  tools/toolchain.py lldb",
         file=sys.stderr,
     )
-    return [shutil.which("xcrun") or "xcrun", "lldb"]
+    return [shutil.which("xcrun") or "xcrun", "lldb"] if sys.platform == "darwin" else ["lldb"]
 
 
 def dumps_on(volume: Volume) -> dict[str, int]:
@@ -176,7 +177,7 @@ def main() -> int:
         help="with --dump, whose user volume to read (default: the newer); otherwise, test for a program's test build",
     )
     parser.add_argument(
-        "--lldb", default=None, help="the lldb to run (default: the toolchain's if built, else Xcode's through xcrun)"
+        "--lldb", default=None, help="the lldb to run (default: the toolchain's if built, else the machine's own)"
     )
     options = parser.parse_args()
     if bool(options.program) == bool(options.dump):

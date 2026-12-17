@@ -27,16 +27,18 @@ mesa_port_depends = files(
 # and ANV with them, whose Intel GPU the intelgpu driver serves, with the Intel virtio layer on its
 # own for Intel's media driver (library/media-driver). RADV compiles its BVH and
 # radix-sort shaders with the host's glslang; ANV compiles its internal OpenCL shaders with Mesa's
-# own tools, which the script builds for the host against Homebrew's LLVM and
-# SPIRV-LLVM-Translator. The VA driver is compiled against the headers of the system's libva, whose
-# version header ports/libva generates.
+# own tools, which the script builds for the host against its own LLVM and SPIRV-LLVM-Translator,
+# from Homebrew or the Linux distribution. The VA driver is compiled against the headers of the
+# system's libva, whose version header ports/libva generates.
 mesa_radv = arch == 'x86_64'
 mesa_outputs = ['libvulkan_virtio.so', 'virtio_icd.json', 'libvulkan_virtio.so.dbg']
 mesa_radv_arguments = []
 if mesa_radv
   if not find_program('glslangValidator', dirs: extra_bin_dirs, required: false).found()
     error(
-      'Required host tool "glslangValidator" was not found on PATH.\n' + 'Install it with:  brew install glslang',
+      'Required host tool "glslangValidator" was not found on PATH.\n' + 'Install it with:  ' + install_command + (
+        build_machine.system() == 'darwin' ? 'glslang' : 'glslang-tools'
+      ),
     )
   endif
   mesa_outputs += ['libvulkan_radeon.so', 'radeon_icd.json', 'libvulkan_radeon.so.dbg']

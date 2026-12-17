@@ -277,7 +277,7 @@ allows, and setting it up says so.
 is to speak CRB later, for firmware TPMs and QEMU's `tpm-crb`; it passes whole commands for one
 connection at a time, and adds the TPM's random numbers to the kernel's generator as a
 `seed-random` holder ([kernel/random.md](../kernel/random.md)). Lock builds the handful of TPM 2.0
-commands it needs ([lock.md](lock.md#the-tpm)). Under QEMU, swtpm, from Homebrew, sits behind
+commands it needs ([lock.md](lock.md#the-tpm)). Under QEMU, swtpm sits behind
 `tpm-tis` on the PC and `tpm-tis-device` on virt, started by `tools/run.py --tpm`.
 
 ### The key area

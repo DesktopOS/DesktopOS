@@ -331,8 +331,8 @@ otherwise keep objects built against the header it shadows.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
-tests of crypto.cpp, which hold the specification's vectors. They need OpenSSL there, which on a
-Mac is Homebrew's `openssl@4`, and are left out without it.
+tests of crypto.cpp, which hold the specification's vectors. They need OpenSSL there,
+Homebrew's `openssl@4` on a Mac or Ubuntu's `libssl-dev`, and are left out without it.
 
 ### One driver, every controller
 

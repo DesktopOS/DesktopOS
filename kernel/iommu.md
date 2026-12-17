@@ -377,16 +377,18 @@ kernel's own parser as well as `iasl`:
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the laptop's table is the one that exercises those. Its model
-  translates for QEMU's own devices only with `dma-remap=on`, and for a requester only once told
-  its entry changed; it lets an entry with no levels (mode 0) through whatever the entry permits,
-  which is why a blocking entry translates through an empty table instead. `tools/run.py test
-  x86_64 --headless --iommu` passes the whole suite under TCG with every PCI device translated and
-  its interrupts remapped (2026-11-10, QEMU 11.1.2), through three suspends, with no fault logged
-  but the test device's. QEMU resets its devices when the machine wakes, so the disks working
-  afterwards shows the unit was programmed again. That the drivers' interrupts arrive at all shows
-  the remapping: each device writes an entry's index, below 32, as its data, which unremapped would
-  name one of the processor's exception vectors. Nothing there checks that a device's message is
-  refused once its entry is gone, or that a requester with no Device has its interrupts aborted.
+  translates for QEMU's own devices only with `dma-remap=on`, and for a requester only once told its
+  entry changed; it lets an entry with no levels (mode 0) through whatever the entry permits, which
+  is why a blocking entry translates through an empty table instead. Under KVM it remaps interrupts
+  only with `kernel-irqchip=split`, which `tools/run.py` adds. `tools/run.py test x86_64 --headless
+  --iommu` passes the whole suite with every PCI device translated and its interrupts remapped,
+  through its suspends, with no fault logged but the test device's, under TCG (2026-11-10, QEMU
+  11.1.2) and under KVM (2026-12-17, QEMU 11.0.3). QEMU resets its devices when the machine wakes,
+  so the disks working afterwards shows the unit was programmed again. That the drivers' interrupts
+  arrive at all shows the remapping: each device writes an entry's index, below 32, as its data,
+  which unremapped would name one of the processor's exception vectors. Nothing there checks that a
+  device's message is refused once its entry is gone, or that a requester with no Device has its
+  interrupts aborted.
 - **The parser against the laptop's table.** The kernel's IVRS parser and report, compiled for the
   host with the laptop's IVRS, MCFG and the unit's configuration space from the Linux capture in
   place of firmware memory, print what `iasl` decodes. That check is not in the tree; the laptop's

@@ -18,6 +18,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import hosttools
+
 # Repository root -- this file lives in tools/.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -74,10 +76,15 @@ MESON_NAMES = ("meson.build", "meson.options")
 
 # The tree's own toolchain first (tools/toolchain.py), so formatting does not
 # depend on which LLVM the host has. It has clang-format but not clang-tidy, which
-# comes from Homebrew LLVM and must be close enough to the compiler to accept the
-# flags in compile_commands.json. Apple's clang-format is a last resort.
+# comes from the machine's own LLVM (Homebrew's on a Mac) and must be close enough
+# to the compiler to accept the flags in compile_commands.json. Apple's
+# clang-format is a last resort.
+#
+# ruff and meson may be in the checkout's virtualenv instead, which is where
+# README.md installs ruff on Linux.
 CLANG_SEARCH_DIRS = (
     os.path.join(ROOT, "build", "toolchain", "install", "bin"),
+    os.path.join(ROOT, ".venv", "bin"),
     "/opt/homebrew/opt/llvm/bin",
     "/usr/local/opt/llvm/bin",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
@@ -97,20 +104,24 @@ CLANG_TIDY_EXTRA_UNITS = {
 
 
 def find_tool(name: str, *, required: bool = True) -> str | None:
-    """Locate a binary on PATH, then in the known LLVM install locations."""
-    found = shutil.which(name)
+    """Locate a binary on PATH, then in the known install locations. clang-format is the toolchain's if that is built,
+    since the installed one's version changes what it writes."""
+    found = None if name == "clang-format" else shutil.which(name)
     if found:
         return found
     for directory in CLANG_SEARCH_DIRS:
         candidate = os.path.join(directory, name)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
+    found = shutil.which(name)
+    if found:
+        return found
     if required:
         hint = {
-            "clang-format": "brew install llvm",
-            "clang-tidy": "brew install llvm",
-            "ruff": "brew install ruff",
-            "meson": "brew install meson",
+            "clang-format": "tools/toolchain.py build",
+            "clang-tidy": hosttools.install("llvm", "clang-tidy"),
+            "ruff": hosttools.install("ruff") if sys.platform == "darwin" else ".venv/bin/pip install ruff",
+            "meson": hosttools.install("meson"),
         }.get(name, "")
         sys.stderr.write(f"format: {name} not found on PATH{'.' if not hint else f'. Install it with: {hint}'}\n")
     return None

@@ -51,8 +51,8 @@ lockout, so the class is not for programs.
 
 ## Under QEMU
 
-`tools/run.py --tpm` and `tools/drive.py --tpm` attach swtpm, from Homebrew, behind `tpm-tis` on the
-PC, which QEMU's ACPI tables describe as `MSFT0101`, and `tpm-tis-device` on the virt board. The virt
+`tools/run.py --tpm` and `tools/drive.py --tpm` attach swtpm, from Homebrew or
+Ubuntu's `swtpm` and `swtpm-tools`, behind `tpm-tis` on the PC, which QEMU's ACPI tables describe as `MSFT0101`, and `tpm-tis-device` on the virt board. The virt
 board puts that on its platform bus, a `simple-bus` whose `ranges` move it to `0x0c000000`, which
 the kernel's device tree walk translates ([devicetree.cpp](../kernel/machine/qemuarm64/devicetree.cpp)).
 Its physical presence interface is turned off, since Hypervisor.framework refuses to map that page

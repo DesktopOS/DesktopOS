@@ -157,7 +157,7 @@ QEMU exits. Some QEMU builds leave the WAV size fields unset on exit even
 though PCM data was captured; inspect the payload separately in that case.
 `--audio-file` defaults to `audio.wav` in the invoking directory.
 QEMU's backend decides its host output format and any resampling. CoreAudio is
-for macOS; the selected QEMU runtime must include the requested backend and
+for macOS, and PipeWire and PulseAudio for Linux; the selected QEMU runtime must include the requested backend and
 sound controller. These flags also pass through the UTM runtime; audio is independent
 of the viewer's SPICE connection.
 

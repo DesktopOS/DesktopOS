@@ -13,7 +13,11 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
+import sysconfig
+from typing import NamedTuple
 
+import hosttools
 import license_notices
 
 
@@ -1146,34 +1150,71 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
 
 
-def homebrew_prefix() -> pathlib.Path:
-    """Where Homebrew installs, which `brew --prefix` says: /opt/homebrew on Apple silicon, /usr/local on Intel."""
-    brew = shutil.which("brew") or next(
-        (path for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if os.path.exists(path)), None
+class HostPackages(NamedTuple):
+    """Where the build machine's package manager put what Mesa's build runs and what its own tools link, and the
+    commands that install the latter."""
+
+    programs: list[str]
+    llvm_config: pathlib.Path
+    pkg_config: pathlib.Path
+    install_llvm: str
+    install_translator: str
+
+
+def host_packages() -> HostPackages:
+    """Homebrew's on a Mac, wherever `brew --prefix` says it installs. On Linux the distribution's, with the newest LLVM
+    that has its development files, which are the ones the unversioned SPIRV-LLVM-Translator beside them was built
+    with."""
+    if sys.platform == "darwin":
+        brew = hosttools.find("brew")
+        if brew is None:
+            raise SystemExit("mesa-port: Homebrew was not found, and Mesa's build takes its tools from it")
+        prefix = subprocess.run([brew, "--prefix"], capture_output=True, text=True, check=True).stdout.strip()
+        homebrew = pathlib.Path(prefix)
+        return HostPackages(
+            [str(homebrew / "bin")],
+            homebrew / "opt/llvm/bin/llvm-config",
+            homebrew / "lib/pkgconfig",
+            hosttools.install("llvm"),
+            hosttools.install("spirv-llvm-translator"),
+        )
+
+    # A version that is only partly installed, as the one clang itself comes from may be, has no headers.
+    versions = [
+        int(path.parts[3].removeprefix("llvm-")) for path in pathlib.Path("/usr/lib").glob("llvm-*/include/llvm")
+    ]
+    version = max(versions, default=22)
+    return HostPackages(
+        ["/usr/local/bin"],
+        pathlib.Path(f"/usr/lib/llvm-{version}/bin/llvm-config"),
+        pathlib.Path("/usr/lib", sysconfig.get_config_var("MULTIARCH") or ".", "pkgconfig"),
+        hosttools.install(
+            "", f"llvm-{version}-dev libclang-{version}-dev libclang-cpp{version}-dev libclc-{version}-dev"
+        ),
+        hosttools.install("", f"libllvmspirvlib-{version}-dev spirv-tools-dev"),
     )
-    if brew is None:
-        raise SystemExit("mesa-port: Homebrew was not found, and Mesa's build takes meson, ninja and pkgconf from it")
-    return pathlib.Path(subprocess.run([brew, "--prefix"], capture_output=True, text=True, check=True).stdout.strip())
 
 
 def build_host_tools(
-    root: pathlib.Path, work: pathlib.Path, environment: dict[str, str], homebrew: pathlib.Path
+    root: pathlib.Path, work: pathlib.Path, environment: dict[str, str], packages: HostPackages
 ) -> pathlib.Path:
-    """Builds mesa_clc and vtn_bindgen2, which compile ANV's internal OpenCL shaders, for this Mac
-    against Homebrew's LLVM and SPIRV-LLVM-Translator, from the unpatched submodule. Returns a
-    native file naming them for the cross build."""
-    llvm_config = homebrew / "opt/llvm/bin/llvm-config"
-    translator = homebrew / "lib/pkgconfig/LLVMSPIRVLib.pc"
-    for path, formula in ((llvm_config, "llvm"), (translator, "spirv-llvm-translator")):
+    """Builds mesa_clc and vtn_bindgen2, which compile ANV's internal OpenCL shaders, for the build machine
+    against its LLVM and SPIRV-LLVM-Translator, from the unpatched submodule. Returns a native file naming them for
+    the cross build."""
+    llvm_config = packages.llvm_config
+    for path, install_command in (
+        (llvm_config, packages.install_llvm),
+        (packages.pkg_config / "LLVMSPIRVLib.pc", packages.install_translator),
+    ):
         if not path.exists():
             raise SystemExit(
-                f'Required host package "{formula}" was not found ({path}).\nInstall it with:  brew install {formula}'
+                f"Mesa's tools need a package that is not installed ({path}).\nInstall it with:  {install_command}"
             )
     build = work / "host"
     native = work / "host-native.ini"
     native.write_text(f"[binaries]\nllvm-config = '{llvm_config}'\n")
     host_environment = dict(environment)
-    host_environment["PKG_CONFIG_PATH"] = str(homebrew / "lib/pkgconfig")
+    host_environment["PKG_CONFIG_PATH"] = str(packages.pkg_config)
     if not (build / "build.ninja").exists():
         shutil.rmtree(build, ignore_errors=True)
         subprocess.run(
@@ -1460,13 +1501,13 @@ def main() -> int:
         targets.append("src/gallium/targets/va/libgallium_drv_video.so")
 
     environment = dict(os.environ)
-    homebrew = homebrew_prefix()
-    environment["PATH"] = f"{args.root / '.venv/bin'}:{homebrew / 'bin'}:/usr/bin:/bin"
+    packages = host_packages()
+    environment["PATH"] = os.pathsep.join([str(args.root / ".venv/bin"), *packages.programs, "/usr/bin", "/bin"])
     native = []
     if anv:
-        # ANV's internal shaders are OpenCL C, compiled at build time by tools built for this Mac.
+        # ANV's internal shaders are OpenCL C, compiled at build time by tools built for this machine.
         # Ray tracing and the compiler for Gfx8 and older are left out.
-        native = ["--native-file", str(build_host_tools(args.root, args.work, environment, homebrew))]
+        native = ["--native-file", str(build_host_tools(args.root, args.work, environment, packages))]
         options += [
             "-Dintel-virtio-experimental=true",
             "-Dmesa-clc=system",

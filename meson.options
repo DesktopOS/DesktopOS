@@ -10,7 +10,7 @@ option(
   'uefi_firmware',
   type: 'string',
   value: '',
-  description: 'Directory holding the UEFI firmware images the PC boots under -- edk2-x86_64-code.fd and the edk2-i386-vars.fd variable store it is paired with. Empty derives it from the QEMU binary, which is where a package manager puts both',
+  description: 'Directory holding the UEFI firmware images the PC boots under -- edk2-x86_64-code.fd and the edk2-i386-vars.fd variable store it is paired with, or OVMF_CODE_4M.fd and OVMF_VARS_4M.fd. Empty looks beside the QEMU binary, where Homebrew puts them, then where Debian\'s ovmf package does',
 )
 
 option(
@@ -24,7 +24,7 @@ option(
   'qemu_hardware_acceleration',
   type: 'boolean',
   value: true,
-  description: 'Run the guest on the host processor where it is the same processor -- Apple\'s Hypervisor.framework for an aarch64 guest on Apple silicon. Guest instructions run on the hardware, so caches, memory ordering and speculation are the machine\'s rather than an emulator\'s idea of them, at the cost of a trap out of the guest for every device register a driver touches. See kernel/arch/aarch64/README.md for the measurement behind the default',
+  description: 'Run the guest on the host processor where it is the same processor -- Apple\'s Hypervisor.framework for an aarch64 guest on Apple silicon, and KVM for an x86_64 guest on an x86_64 Linux PC. Guest instructions run on the hardware, so caches, memory ordering and speculation are the machine\'s rather than an emulator\'s idea of them, at the cost of a trap out of the guest for every device register a driver touches. See kernel/arch/aarch64/README.md for the measurement behind the default',
 )
 
 option(

@@ -39,8 +39,9 @@ PC's other boot media are `<mode>-usb` (`Desktop.usb`, which `tools/deploy.py` w
 tools build through these targets while holding the directory's build lock
 ([tools/buildlock.py](tools/buildlock.py)); a plain `ninja` does not wait for it.
 
-What is in `out/` is a copy, made by [tools/stage.py](tools/stage.py) on every build, which costs
-nothing on APFS. A file only the build writes, such as `Desktop.img`, is copied again whenever
+What is in `out/` is a copy, made by [tools/stage.py](tools/stage.py) on every build, which shares
+its blocks with the original on a file system that can, such as APFS, Btrfs or XFS, and elsewhere
+leaves out the holes. A file only the build writes, such as `Desktop.img`, is copied again whenever
 the build's or the copy changed: `tools/run.py` writes each run's kernel command line into the
 copy of the boot disk. A volume the machine writes, `Data.img`, `User.disk`, `UsbTest.img` and
 the PC's `Uefi-vars.fd`, is kept across runs and replaced only when the build makes a new one,

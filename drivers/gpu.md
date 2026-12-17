@@ -323,6 +323,18 @@ compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD
 [Mesa Venus ICD](../ports/mesa/README.md#venus) uses this service, and Skia Graphite draws
 offscreen through it; [RADV](../ports/mesa/README.md#radv) uses the AMD driver's in the same
 way. See the [drawing library](../library/drawing/README.md#vulkan).
-`--graphics=auto` therefore selects the CPU QEMU path. `--graphics=vulkan` boots the
-UTM machine, where the test suite requires [vkinfo](../apps/vulkan/vkinfo.cpp) to complete a
-submission and Graphite to draw.
+`--graphics=auto` therefore selects the CPU QEMU path. `--graphics=vulkan` boots a machine with a
+Venus GPU, where the test suite requires [vkinfo](../apps/vulkan/vkinfo.cpp) to complete a
+submission and Graphite to draw. On a Mac that is the [UTM machine](../tools/utm/README.md). On
+Linux it is QEMU's own `virtio-gpu-gl-pci` ([linux_runtime.py](../tools/linux_runtime.py)), which
+passes the guest's Vulkan to the host's drivers. It needs QEMU's OpenGL modules, a Vulkan driver for
+the host's GPU and the right to open its render node, which on Ubuntu is membership of the `render`
+group; `tools/run.py` says which is missing. Under KVM on an Intel processor it also has KVM map
+the GPU's memory with the caching the guest asks for (`honor-guest-pat`), without which the two see
+different contents.
+
+The host's software driver, where it is installed, is a second device there. `vkpresent` and
+`graphitepresent` take the first device that can share images with the display, which is the
+software one where the host's GPU cannot, as Radeons before GFX9 cannot with Mesa 26.2.
+On 2026-12-17 the whole x86_64 suite passed this way under KVM, with QEMU 11.0.3 and Mesa 26.2.4 on
+a Radeon Pro WX 7100.

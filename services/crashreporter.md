@@ -179,7 +179,7 @@ Only the stacks are memory: a debugger reads code and constant data from the obj
 
 ### Reading a minidump
 
-On the Mac, `tools/lldb.py` opens one with lldb. Given a file, it opens that; given `--dump` alone
+On the build machine, `tools/lldb.py` opens one with lldb. Given a file, it opens that; given `--dump` alone
 or with a file's name, it reads that minidump, or the newest, from `/State/CrashReporter` on the
 user volume of the last run in QEMU and copies it to `out/<arch>/<mode>/crashes`:
 

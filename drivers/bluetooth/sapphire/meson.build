@@ -567,8 +567,8 @@ sapphire_layer_test_sources = {
 #   Sapphire's tests, with GoogleTest from external/googletest and
 #   pw_async_basic's fake dispatcher, and pw_crypto's tests of
 #   crypto.cpp, which hold the specification's vectors. They need
-#   OpenSSL on the build machine, which on a Mac is Homebrew's
-#   openssl@4; without it they are left out.
+#   OpenSSL on the build machine: Homebrew's openssl@4 on a Mac, the
+#   system's elsewhere. Without it they are left out.
 #############################################################
 
 sapphire_native_openssl = ''
@@ -578,6 +578,8 @@ if brew.found()
   if prefix != '' and fs.exists(prefix / 'include' / 'openssl' / 'evp.h')
     sapphire_native_openssl = prefix
   endif
+elif fs.exists('/usr/include/openssl/evp.h')
+  sapphire_native_openssl = '/usr'
 endif
 
 if sapphire_native_openssl != ''

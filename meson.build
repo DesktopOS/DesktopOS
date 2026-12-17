@@ -76,6 +76,9 @@ message('Building for ' + arch + ', machine ' + machine)
 
 extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
 
+# How an error about a missing host tool says to install it. README.md#build-it lists everything the build needs.
+install_command = build_machine.system() == 'darwin' ? 'brew install ' : 'sudo apt install '
+
 # The compiler, linker and binary tools are built from external/llvm-project by tools/toolchain.py, so they and the
 # runtimes built below are one LLVM revision, and ThinLTO's bitcode never crosses a version. The cross file names the
 # compiler and archiver from the same directory. See toolchain/README.md.
@@ -230,7 +233,7 @@ zsh_default_zshrc = files('ports/zsh/home.zshrc')[0]
 foreach tool : ['mformat', 'mmd', 'mcopy']
   if not find_program(tool, dirs: extra_bin_dirs, required: false).found()
     error(
-      'Required tool "' + tool + '" was not found on PATH.\n' + 'Install it with:  brew install mtools',
+      'Required tool "' + tool + '" was not found on PATH.\n' + 'Install it with:  ' + install_command + 'mtools',
     )
   endif
 endforeach
@@ -942,7 +945,7 @@ foreach name, schema : capnp_schemas
       command: [
         capnp_tool,
         'compile',
-        '-oc++:' + meson.current_build_dir(),
+        '-o' + capnp_cxx_tool.full_path() + ':' + meson.current_build_dir(),
         '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
       ] + capnp_import_flags + ['@INPUT@'],
     ),
@@ -3208,25 +3211,42 @@ stage_tool = find_program(meson.project_source_root() / 'tools' / 'stage.py')
 if machine == 'pc'
   qemu_binary = 'qemu-system-x86_64'
 
-  # The firmware, needed before any of the machine's arguments can be written. Package managers
-  # install it beside the emulator, so it is found there unless a build specifies a directory.
-  uefi_firmware = get_option('uefi_firmware')
-  if uefi_firmware == ''
-    qemu_for_firmware = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
-    if qemu_for_firmware.found()
-      uefi_firmware = fs.parent(fs.parent(qemu_for_firmware.full_path())) / 'share' / 'qemu'
-    endif
-  endif
-
+  # The firmware, needed before any of the machine's arguments can be written: QEMU's own build of
+  # edk2, installed beside the emulator, or a Linux distribution's OVMF package, unless a build
+  # specifies a directory.
+  #
   # Separate code and variables, as edk2 is packaged, so each mode can have its own variable store:
   # the code is read-only and shared, and the copy the system target stages beside the mode's media
   # receives the firmware's boot entries. A fresh store has none, which is why the loader is at the
   # removable-media path the firmware falls back to.
-  uefi_code = uefi_firmware / 'edk2-x86_64-code.fd'
-  uefi_variables_template = uefi_firmware / 'edk2-i386-vars.fd'
-  if uefi_firmware == '' or not fs.exists(uefi_code)
+  uefi_directories = [get_option('uefi_firmware')]
+  if uefi_directories == ['']
+    uefi_directories = ['/usr/share/OVMF']
+    qemu_for_firmware = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
+    if qemu_for_firmware.found()
+      uefi_directories = [
+        fs.parent(fs.parent(qemu_for_firmware.full_path())) / 'share' / 'qemu',
+      ] + uefi_directories
+    endif
+  endif
+
+  uefi_code = ''
+  foreach directory : uefi_directories
+    foreach code, variables : {
+      'edk2-x86_64-code.fd': 'edk2-i386-vars.fd',
+      'OVMF_CODE_4M.fd': 'OVMF_VARS_4M.fd',
+    }
+      if uefi_code == '' and fs.exists(directory / code) and fs.exists(directory / variables)
+        uefi_code = directory / code
+        uefi_variables_template = directory / variables
+      endif
+    endforeach
+  endforeach
+  if uefi_code == ''
     error(
-      'The UEFI firmware this machine boots under was not found at "' + uefi_code + '".\n' + 'Install it with:  brew install qemu\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.',
+      'The UEFI firmware this machine boots under was not found in ' + ' or '.join(uefi_directories) + '.\n' + 'Install it with:  ' + install_command + (
+        build_machine.system() == 'darwin' ? 'qemu' : 'ovmf'
+      ) + '\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.',
     )
   endif
 
@@ -3247,8 +3267,24 @@ if machine == 'pc'
     ],
   )
 
-  # EPYC supplies x86-64-v3 and SVM with nested paging, so that the suite can run a guest
-  # (kernel/guests.md). It has SMEP and SMAP, as the PCs the kernel targets do
+  # On a Linux PC the guest runs on the host's processor, under KVM, with everything that processor
+  # has: its virtualization too, where the host lets guests use it, so that the suite can run a guest
+  # (kernel/guests.md).
+  qemu_accelerated = (
+    get_option('qemu_hardware_acceleration')
+    and build_machine.system() == 'linux'
+    and build_machine.cpu_family() == 'x86_64'
+    # Not test(1), whose rewrite in Rust, which Ubuntu has, overlooks a user's supplementary groups.
+    and run_command(
+    libc_python,
+      '-c',
+      'import os, sys; sys.exit(not os.access("/dev/kvm", os.R_OK | os.W_OK))',
+      check: false,
+      ).returncode() == 0
+  )
+
+  # Emulated elsewhere, as an EPYC, which supplies x86-64-v3 and SVM with nested paging, for the same
+  # guest. It has SMEP and SMAP, as the PCs the kernel targets do
   # (kernel/memory/memory.md#user-memory). Disable what TCG lacks; enforce prevents silently running
   # without requested instructions.
   #
@@ -3265,16 +3301,28 @@ if machine == 'pc'
   # way to keep PS/2 devices out of the virtio set is to build the machine without the controller.
   # The entropy device goes with it; a PC has none, and the hardware set omitting it checks that
   # getentropy does not need one (see kernel/random.md).
-  qemu_cpu = 'EPYC-v1,fxsr-opt=off,misalignsse=off,osvw=off,topoext=off,nrip-save=off,xsavec=off'
+  qemu_emulated_cpu = 'EPYC-v1,fxsr-opt=off,misalignsse=off,osvw=off,topoext=off,nrip-save=off,xsavec=off'
+  qemu_cpu = qemu_accelerated ? 'host' : qemu_emulated_cpu
+  qemu_q35 = qemu_accelerated ? 'q35,accel=kvm' : 'q35'
   qemu_virtio_machine_args = [
     '-M',
-    'q35,i8042=off',
+    qemu_q35 + ',i8042=off',
     '-device',
     'virtio-rng-pci',
     '-cpu',
     qemu_cpu + ',x2apic=on,enforce',
   ]
-  qemu_hardware_machine_args = ['-M', 'q35', '-cpu', qemu_cpu + ',x2apic=off,enforce']
+  qemu_hardware_machine_args = ['-M', qemu_q35, '-cpu', qemu_cpu + ',x2apic=off,enforce']
+  # The virtio machine as it is emulated, whatever this build's machine can do: tools/release.py's
+  # script chooses the accelerator where it runs.
+  qemu_release_machine_args = [
+    '-M',
+    'q35,i8042=off',
+    '-device',
+    'virtio-rng-pci',
+    '-cpu',
+    qemu_emulated_cpu + ',x2apic=on,enforce',
+  ]
 
   qemu_machine_args = [
     # The firmware. The variable store is a copy rather than the installed file, since the firmware
@@ -3469,11 +3517,13 @@ else
       qemu_el2 ? ',virtualization=on' : ''
     ),
   ]
+  qemu_virtio_machine_args += ['-cpu', qemu_accelerated ? 'host' : 'cortex-a72']
   qemu_hardware_machine_args = qemu_virtio_machine_args
+  # The machine for tools/release.py's script, which chooses the accelerator, the processor and EL2
+  # where it runs.
+  qemu_release_machine_args = ['-M', 'virt,gic-version=3,msi=gicv2m', '-cpu', 'max']
 
   qemu_machine_args = [
-    '-cpu',
-    qemu_accelerated ? 'host' : 'cortex-a72',
     '-smp',
     '4',
     # A window, since there is a display: virtio-gpu-device below is the PC's device on this board's
@@ -3665,6 +3715,17 @@ if qemu.found()
       build_by_default: true,
     ),
   ]
+
+  # The two-disk machine as a release's scripts start it (tools/release.py), which is the same from
+  # every build machine. Not staged with the media: nothing boots this build with it.
+  custom_target(
+    'qemu-command-release.txt',
+    output: 'qemu-command-release.txt',
+    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+      qemu_release_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_disk_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
+    ),
+    build_by_default: true,
+  )
 
   # The hardware device set with one USB stick instead of three drives. PC only: the stick is a
   # medium the firmware boots, and the virt board has no firmware that boots anything (it is given

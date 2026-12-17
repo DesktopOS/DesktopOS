@@ -38,8 +38,10 @@ def copy(source: str, destination: str) -> None:
     )
     os.close(descriptor)
     try:
-        # cp -c clones on APFS and copies elsewhere; a failure is a file system without clones.
-        if sys.platform != "darwin" or subprocess.run(["cp", "-c", source, temporary], capture_output=True).returncode:
+        # Cloned where the file system can: cp -c on APFS, which fails on one that cannot, and --reflink on Linux, which
+        # then copies, leaving a disk image's holes as holes.
+        clone = ["-c"] if sys.platform == "darwin" else ["--reflink=auto", "--sparse=auto"]
+        if subprocess.run(["cp", *clone, source, temporary], capture_output=True).returncode:
             shutil.copyfile(source, temporary)
         os.chmod(temporary, 0o644)
         os.replace(temporary, destination)

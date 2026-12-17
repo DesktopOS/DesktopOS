@@ -83,14 +83,14 @@ upstream change fails the build rather than quietly dropping a change:
   to become on DesktopOS, which has neither; neither has been tried.
 - **Ctrl-C** ends rsync without its cleanup, which can leave a temporary file behind, and cannot
   end the server or ssh it started. Not tried.
-- **Other implementations.** The suite tests Apple's openrsync, the Mac's `/usr/bin/rsync`, as
-  the server. rsync 3.x as the other side, an rsync:// server that answers, transfers larger than
-  32 MB and long transfers have not been tried.
+- **Other implementations.** The suite copies to and from the build machine's `rsync`: Apple's
+  openrsync on a Mac and rsync 3.x on Linux. An rsync:// server that answers, transfers larger
+  than 32 MB and long transfers have not been tried.
 
 ## Validation
 
 ```sh
-tools/run.py test aarch64 --headless --tests useNamespace,useRsync
+tools/run.py test <arch> --headless --tests useNamespace,useRsync
 ```
 
 `useRsync` in [testsuite.cpp](../../apps/testsuite/testsuite.cpp) works on the data volume,

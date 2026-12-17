@@ -325,9 +325,10 @@ A USB stick has no update yet: write the new image to it, which replaces what wa
 
 ## Build it
 
-The build is developed and tested only on macOS on Apple silicon (currently macOS 27 and
-Xcode 27, on Macs with 16 GB of memory). It assumes Xcode and Homebrew, and has not been tried on
-Linux or with only Xcode's Command Line Tools.
+The system builds on macOS on Apple silicon (currently macOS 27 and Xcode 27, on Macs with 16 GB of
+memory) and on x86_64 Linux (Ubuntu 26.10). On a Mac it assumes Xcode and Homebrew, and has not been
+tried with only Xcode's Command Line Tools. On another Linux distribution, the packages have other
+names. Either builds both architectures, and runs at full speed the one its own processor has.
 
 The first build takes a while, because it compiles its own LLVM, Rust and Go before it compiles
 the system. Allow about 40 GB of disk for one architecture, half of it for the toolchain. Building
@@ -335,15 +336,25 @@ the toolchain needs the network: it downloads the Rust and Go sources and the co
 bootstrap them, each checked against a recorded SHA-256, and the crates the system's Rust code
 uses from crates.io.
 
-1. Install Xcode, [Homebrew](https://brew.sh), and the packages the build uses:
+1. Install what the build uses. On a Mac, that is Xcode, [Homebrew](https://brew.sh) and these
+   packages:
 
    ```bash
-   brew install cmake ninja meson qemu mtools capnp glslang llvm spirv-llvm-translator pkgconf nasm python@3.15
+   brew install cmake ninja meson qemu mtools capnp glslang llvm spirv-llvm-translator pkgconf nasm \
+     python@3.15
    ```
 
-   The capnp compiler has to match the version in `external/capnproto` (1.5.0), and configuring
-   the build tells you if it does not. Homebrew's `llvm` is used only to build the Intel GPU's
-   Vulkan driver for the PC. The system itself is compiled by the toolchain from step 4.
+   On Ubuntu:
+
+   ```bash
+   sudo apt install build-essential clang lld cmake ninja-build pkgconf nasm python3.15-dev python3.15-venv \
+     glslang-tools mtools llvm-22-dev libclang-22-dev libclang-cpp22-dev libclc-22-dev libllvmspirvlib-22-dev \
+     spirv-tools-dev libssl-dev libedit-dev libncurses-dev libxml2-dev zlib1g-dev \
+     qemu-system-x86 qemu-system-arm qemu-system-gui qemu-system-modules-opengl qemu-utils ovmf
+   ```
+
+   The LLVM packages are used only to build the Intel GPU's Vulkan driver for the PC. The system
+   itself is compiled by the toolchain from step 4.
 
 2. Get the source:
 
@@ -378,26 +389,33 @@ uses from crates.io.
    export PATH=$PWD/.venv/bin:$PATH
    ```
 
-   pycapnp compiles against Homebrew's capnp when it installs, so install it again after Homebrew
+   On Linux, have pip install `meson` and `ruff` too. The commit hook formats with both, and pip has
+   the versions Homebrew does.
+
+   Where pycapnp compiles against Homebrew's capnp when it installs, install it again after Homebrew
    upgrades capnp.
 
 4. Build the toolchain: clang, lld and the LLVM binary tools from `external/llvm-project`, patched
    to add the `desktopos` target, then Rust and Go built against them
    ([toolchain/README.md](toolchain/README.md)). This is needed once, and again when a submodule
-   the toolchain builds from, or one of its patches, changes.
+   the toolchain builds from, or one of its patches, changes. It also builds the capnp compiler from
+   `external/capnproto` where `PATH` has none of that version, as on most Linux distributions.
 
    ```bash
    tools/toolchain.py build
    ```
 
-5. Build the system and boot the desktop in a QEMU window:
+5. Build the system and boot the desktop in a QEMU window, for the processor the build machine has:
+   `aarch64` on Apple silicon, or `x86_64` on a Linux PC.
 
    ```bash
-   tools/run.py production aarch64
+   tools/run.py production x86_64
    ```
 
-   On Apple silicon, the `aarch64` build runs on the Mac's own processor through the Hypervisor
-   framework. Use `x86_64` instead to build the PC version, which QEMU has to emulate.
+   That one runs on the machine's own processor, through the Hypervisor framework on a Mac and KVM
+   on Linux, where `/dev/kvm` has to be open to you. QEMU emulates the other, which is slower. With
+   no display, as over ssh, `tools/run.py` serves the window over VNC on the loopback interface and
+   prints how to reach it.
 
 ### Testing and measuring
 
@@ -405,19 +423,25 @@ The test suite runs inside the OS. This command builds the test media, boots the
 prints the debug console, and exits non-zero if a test fails or the kernel panics:
 
 ```bash
-tools/run.py test aarch64 --headless
+tools/run.py test x86_64 --headless
 ```
 
-`tools/run.py --help` lists the other options, such as `--hardware`, `--audio`, `--usb-image`,
+Name the architecture of the build machine's processor here too, which is several times faster to
+test. `tools/run.py --help` lists the other options, such as `--hardware`, `--audio`, `--usb-image`,
 `--fresh` and `--trace`, which reports where the time went ([library/trace.md](library/trace.md)).
 [tools/drive.py](tools/drive.py) boots the desktop with no window and drives it from JSON steps
 that wait for the console, type, click, resize the display and take screenshots. The screenshot at
 the top of this page was taken with it. [building.md](building.md) describes the build directories
 and the two modes.
 
-Some checks need more from Homebrew, and are skipped or refused without it: `samba` for the
-suite's SMB checks, `swtpm` for `--tpm`, and `openssl` for the encrypted volumes that
-`tools/drive.py --encrypt` makes.
+Some checks need more, and are skipped or refused without it: `samba` for the suite's SMB checks,
+`swtpm` for `--tpm`, and OpenSSL's `openssl` for the encrypted volumes that `tools/drive.py --encrypt`
+makes. Homebrew and Ubuntu use those names, and Ubuntu's `smbclient` and `swtpm-tools` are needed
+too. Ubuntu starts a Samba server when it installs one, which the checks do not use:
+
+```bash
+sudo systemctl disable --now smbd nmbd
+```
 
 ### Real hardware
 
@@ -430,7 +454,7 @@ tools/deploy.py write production --disk /dev/disk4
 ```
 
 [kernel/boot.md](kernel/boot.md#network-boot) covers booting a PC over the network, which also
-needs `brew install dnsmasq`.
+needs `dnsmasq` (`dnsmasq-base` on Ubuntu, which does not start a server).
 
 To install on a PC's internal SSD, boot it from the stick or the network, and open Setup from the
 launcher. Its Install page says what the disk lacks, and **Prepare Disk…** makes it: an EFI system
@@ -508,8 +532,7 @@ Pull requests are welcome, though I am not actively looking for contributors.
 [CONTRIBUTING.md](CONTRIBUTING.md) says what to expect and how to send a change or report a bug.
 Run `tools/setup-hooks.sh` once to format staged files on every commit and check each push for
 private keys and access tokens ([tools/pushcheck.py](tools/pushcheck.py)). The formatting uses
-clang-format from Homebrew's `llvm`, meson's own formatter, and `ruff` for Python, which needs
-`brew install ruff`.
+the toolchain's clang-format, meson's own formatter, and `ruff` for Python, from Homebrew or pip.
 
 ## License
 

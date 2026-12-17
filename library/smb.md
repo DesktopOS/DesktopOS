@@ -149,8 +149,8 @@ through which `smb connect`, `smb disconnect`, `smb mounts` and `smb logon` ask 
 NTLMv2 against the same example, and the pre-authentication hash, keys, CMAC signatures and the
 encryption of both ciphers' examples against Microsoft's Open Specifications blog
 ([testsuite/smbvectors.h](../apps/testsuite/smbvectors.h)); GMAC has no published example. `useSmb`
-runs the `smb` command against Samba, which `tools/run.py` starts when Homebrew's `samba` is
-installed, with a share that signs and one that demands encryption, and skips without it: the
+runs the `smb` command against Samba, which `tools/run.py` starts when it is
+installed (Homebrew's `samba`, or Ubuntu's `samba` and `smbclient`), with a share that signs and one that demands encryption, and skips without it: the
 shares, directories, a file read in four pieces, AES-128-GCM negotiated and signing with GMAC (CMAC
 from Samba 4.25.3, which no longer offers GMAC), encryption asked
 for and demanded, and the messages for a wrong password, a login not kept, and a missing share and

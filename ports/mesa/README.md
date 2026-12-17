@@ -36,11 +36,12 @@ driver, so the port renames libdrm's, which Linux keeps apart by making `libdrm_
 library. The Venus protocol, whose headers the build generates, is a subproject from its
 submodule the same way.
 
-Building RADV needs the host's `glslangValidator` for its BVH and radix-sort shaders
-(`brew install glslang`); Meson says so if it is missing. Building ANV needs Homebrew's SPIRV-LLVM-Translator and
-the LLVM it is built against (`brew install spirv-llvm-translator`): the script builds Mesa's
-`mesa_clc` and `vtn_bindgen2` with them for the Mac, from the unpatched submodule, to compile ANV's
-internal OpenCL shaders, and says so if either is missing.
+Building RADV needs the build machine's `glslangValidator` for its BVH and radix-sort shaders;
+Meson says so if it is missing. Building ANV needs a SPIRV-LLVM-Translator, the LLVM it is built
+against with that LLVM's libclc, and SPIRV-Tools, from Homebrew or Ubuntu's packages
+([README.md](../../README.md#build-it)): the script builds Mesa's `mesa_clc` and `vtn_bindgen2` with
+them for the build machine, from the unpatched submodule, to compile ANV's internal OpenCL shaders,
+and says so if any is missing.
 
 ## Venus
 

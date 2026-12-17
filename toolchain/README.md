@@ -10,7 +10,11 @@ against the same LLVM, and then [Go](#go):
 tools/toolchain.py build
 ```
 
-It needs CMake and Ninja (`brew install cmake ninja`) and a host C++ compiler (Xcode's).
+It needs CMake, Ninja and a host C++ compiler: Xcode's on a Mac, and on Linux clang and lld where
+they are installed, or else the system's own. The number of links it runs at once follows the
+machine's memory ([tools/parallelism.py](../tools/parallelism.py)), since each link of LLVM takes
+several gigabytes. Where `PATH` has no capnp compiler of the version in `external/capnproto`, it
+builds one first, in `build/toolchain/capnp`, which the system's build uses.
 The first build compiles clang and lld for both target architectures; later builds
 recompile only what changed. The result is installed in `build/toolchain/install/`, which
 the [cross files](../cross) name relative to themselves. The installed tools find what they
@@ -111,11 +115,11 @@ anything. Two programs are built from it:
 - **`lldb-server`**, for DesktopOS. The system build cross-compiles it against its own SDK, as
   [ports/lldb](../ports/lldb/README.md) describes, and refuses to while
   `tools/toolchain.py check --lldb` says the worktree is stale.
-- **`lldb`**, for the Mac, which [tools/lldb.py](../tools/lldb.py) runs. `tools/toolchain.py
+- **`lldb`**, for the build machine, which [tools/lldb.py](../tools/lldb.py) runs. `tools/toolchain.py
   lldb` builds it in `build/toolchain/lldb-host`, as a standalone build of lldb alone, linked
   with the LLVM and clang libraries `build/toolchain/llvm` built for the compiler. It needs the
   compiler to be current, since those libraries and the worktree must be the same revision. It
-  uses the Mac's own libedit, curses and libxml2, the last of which reads the server's library
+  uses the build machine's own libedit, curses and libxml2, the last of which reads the server's library
   list, and has no Python: commands are lldb's own. It builds only the `lldb` target, so not
   `debugserver`, which debugging DesktopOS does not need. `build/toolchain/lldb-host/lldb.json`
   records what it was built from, and `tools/lldb.py` says when that is behind the worktree or
@@ -323,14 +327,14 @@ already built, and the first run fetches bindgen-cli's crates through cargo's re
 `tools/toolchain.py go`, which `build` also runs last, builds Go's own toolchain, the `gc` compiler,
 linker and standard library, with a port to DesktopOS: `GOOS=desktopos`, for `GOARCH=arm64` and
 `amd64`. It is installed as `build/toolchain/install/go`, a Go root the SDK's
-[`desktop-go`](../library/sdk.md#go) runs. Go programs are cross-compiled on the Mac; the `go`
+[`desktop-go`](../library/sdk.md#go) runs. Go programs are cross-compiled on the build machine; the `go`
 command does not run on DesktopOS. What is still to come is in [go-proposal.md](go-proposal.md).
 
 - **Source.** The release's source archive, `go<version>.src.tar.gz` from go.dev, pinned by version
   and SHA-256 in `tools/toolchain.py`, extracted to `build/toolchain/go-src` as a git repository
   whose first commit, tagged `upstream`, is the release, with [patches/go](patches/go) applied with
   `git am`, as Rust's are.
-- **Bootstrap.** Go is built by an earlier Go: the same release's build for the Mac, pinned the
+- **Bootstrap.** Go is built by an earlier Go: the same release's build for the build machine, pinned the
   same way and extracted to `build/toolchain/go-bootstrap`, which is at least as new as any
   release Go asks to be built with.
 - **Build.** `make.bash`, in an environment without the caller's Go settings and with a build cache

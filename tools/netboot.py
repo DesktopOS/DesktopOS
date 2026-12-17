@@ -22,7 +22,6 @@ import ipaddress
 import os
 import pwd
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -31,6 +30,7 @@ import threading
 import time
 
 import buildlock
+import hosttools
 from layout import build_directory, output_directory, target
 
 # What the EFI loader asks for when it was fetched over PXE: the leaf names of the files it reads off
@@ -184,11 +184,9 @@ def build(arguments) -> int:
 
 
 def serve(arguments) -> int:
-    dnsmasq = shutil.which("dnsmasq") or next(
-        (path for path in ("/opt/homebrew/sbin/dnsmasq", "/usr/local/sbin/dnsmasq") if os.path.exists(path)), None
-    )
+    dnsmasq = hosttools.find("dnsmasq")
     if not dnsmasq:
-        raise SystemExit("dnsmasq was not found. Install it with:  brew install dnsmasq")
+        raise SystemExit("dnsmasq was not found. Install it with:  " + hosttools.install("dnsmasq", "dnsmasq-base"))
 
     # dnsmasq needs root for DHCP. Everything else runs as the person who ran sudo: a build run as root leaves files in
     # the build directory that the next ordinary build cannot replace.

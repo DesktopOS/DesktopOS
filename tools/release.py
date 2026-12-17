@@ -28,16 +28,16 @@ update.sh copies its system into an earlier copy of the machine and leaves that 
 volume takes the rest of its disk at its first boot (services/storage.md#a-first-boot): the stick it is written to,
 and the virtual machines' 64 GB user disks, which the qcow2 images hold sparsely.
 
-The QEMU commands are the build's own for its two-disk virtio machine (qemu-command-disk.txt), with 4 GB of memory,
-without the display and stop-at-exit options tools/run.py uses, and with an accelerator chosen where the script runs:
-HVF on a Mac, KVM on Linux where /dev/kvm is open, and otherwise TCG. The x86_64 script takes the UEFI firmware QEMU
-installs with itself, as Homebrew's QEMU does, or else a Linux distribution's OVMF package at its usual path; only
-Homebrew's has been tried. That script gives the guest a Venus GPU, shown in QEMU's SDL window drawn with OpenGL,
-where it finds Linux 6.13 or later and a QEMU with virtio-gpu-gl-pci and SDL; `--gpu` and `--no-gpu` override it. On an
-Intel processor it also has KVM honor the guest's caching (honor-guest-pat), which Venus needs there. The aarch64
-script needs QEMU 11.0 or later, whose virt board takes msi=gicv2m, which gives its PCI devices message interrupts under
-HVF; the UTM bundle has no PCI devices (tools/utm_bundle.py). Making the qcow2 images needs qemu-img, which Homebrew's
-QEMU has.
+The QEMU commands are the build's own for its two-disk virtio machine (qemu-command-release.txt), with 4 GB of memory,
+without the display and stop-at-exit options tools/run.py uses, and with the accelerator and the processor chosen
+where the script runs: the host's processor under HVF on a Mac or KVM on Linux where /dev/kvm is open, and otherwise
+an emulated one under TCG. The x86_64 script takes the UEFI firmware QEMU installs with itself, as Homebrew's QEMU
+does, or else a Linux distribution's OVMF package at its usual path. That script gives the guest a Venus GPU, shown in
+QEMU's SDL window drawn with OpenGL, where it finds Linux 6.13 or later and a QEMU with virtio-gpu-gl-pci and SDL;
+`--gpu` and `--no-gpu` override it. On an Intel processor it also has KVM honor the guest's caching (honor-guest-pat),
+which Venus needs there. The aarch64 script needs QEMU 11.0 or later, whose virt board takes msi=gicv2m, which gives
+its PCI devices message interrupts under HVF; the UTM bundle has no PCI devices (tools/utm_bundle.py). Making the
+qcow2 images needs qemu-img, which Homebrew's QEMU has and Debian packages as qemu-utils.
 
 Archives hold no owner, permissions beyond 644 and 755, or time but the commit's, and no macOS metadata.
 
@@ -67,6 +67,7 @@ from contextlib import suppress
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import buildlock
+import hosttools
 import releasecheck
 import run
 import utm_bundle
@@ -93,6 +94,9 @@ X86_64_USER = "User.qcow2"
 # memory the scripts give the machine, in MB.
 VM_DISK_SIZE = "64G"
 VM_MEMORY = "4096"
+
+# The build's QEMU command for the two-disk machine, the same from every build machine.
+COMMAND = "qemu-command-release.txt"
 
 # GitHub refuses a release asset of 2 GB or more.
 ASSET_LIMIT = 2 << 30
@@ -211,36 +215,38 @@ SOUND = {
 }
 
 
-def accelerator(native: str, linux: str, choose_cpu: bool) -> str:
-    """sh that sets `accel`, and with `choose_cpu`, `cpu`: the host's processor where QEMU runs on it natively and
-    the most QEMU emulates otherwise."""
-
-    def set_to(accel: str, cpu: str) -> str:
-        return f"accel={accel}" + (f" cpu={cpu}" if choose_cpu else "")
-
+def accelerator(native: str, linux: str, host: str, emulated: str) -> str:
+    """sh that sets `accel` and `cpu`: the processor `host` where QEMU runs the guest on the host's own, and `emulated`
+    otherwise."""
     return (
+        f"accel=tcg cpu={shlex.quote(emulated)}\n"
         'case "$(uname -s)-$(uname -m)" in\n'
-        f"  {native}) {set_to('hvf', 'host')} ;;\n"
-        f"  Linux-{linux}) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then {set_to('kvm', 'host')};"
-        f" else {set_to('tcg', 'max')}; fi ;;\n"
-        f"  *) {set_to('tcg', 'max')} ;;\n"
+        f"  {native}) accel=hvf cpu={host} ;;\n"
+        f"  Linux-{linux}) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm cpu={host}; fi ;;\n"
         "esac\n"
     )
 
 
+def option_value(command: list[str], option: str) -> str:
+    """The value the one `option` in `command` is given."""
+    if command.count(option) != 1:
+        raise SystemExit(f"release: the build's QEMU command does not give {option} once")
+    return command[command.index(option) + 1]
+
+
 def with_memory(command: list[str]) -> list[str]:
     """`command` with the machine's memory VM_MEMORY."""
-    if command.count("-m") != 1:
-        raise SystemExit("release: the build's QEMU command does not set the memory once")
+    option_value(command, "-m")
     result = list(command)
     result[result.index("-m") + 1] = VM_MEMORY
     return result
 
 
 def aarch64_script(build: str) -> str:
-    command = with_memory(released_command(os.path.join(build, "qemu-command-disk.txt")))
-    command = replace_once(command, r"\baccel=\w+", "accel=@ACCEL@")
-    command = replace_once(command, r"^host$", "@CPU@")
+    command = with_memory(released_command(os.path.join(build, COMMAND)))
+    emulated = option_value(command, "-cpu")
+    command = replace_once(command, r"^(virt,.*)$", r"\1,accel=@ACCEL@@EL2@")
+    command[command.index("-cpu") + 1] = "@CPU@"
     command = replace_once(command, r"^Kernel\.img$", f"DesktopOS.utm/Data/{utm_bundle.KERNEL}")
     command = replace_once(command, r"^Boot\.img$", f"DesktopOS.utm/Data/{utm_bundle.INITRD}")
     command = replace_once(command, r"format=raw,(.*)file=System\.disk", r"format=qcow2,\1file=@SYSTEM@")
@@ -259,15 +265,29 @@ def aarch64_script(build: str) -> str:
         'cd "$(dirname "$0")"\n'
         f"system=DesktopOS.utm/Data/{utm_bundle.SYSTEM_DISK}\n"
         f"user=DesktopOS.utm/Data/{utm_bundle.USER_DISK}\n"
-        + accelerator("Darwin-arm64", "aarch64", choose_cpu=True)
-        + "exec "
-        + shell_command(command, {"@ACCEL@": "accel", "@CPU@": "cpu", "@SYSTEM@": "system", "@USER@": "user"})
+        + accelerator("Darwin-arm64", "aarch64", "host", emulated)
+        + "# EL2, which DesktopOS needs to run virtual machines of its own: always there when emulated, and on a Mac\n"
+        "# from the M3 with macOS 15. KVM is not asked for it, as few hosts have it.\n"
+        "el2=\n"
+        'case "$accel" in\n'
+        "  tcg) el2=,virtualization=on ;;\n"
+        "  hvf)\n"
+        "    chip=$(sysctl -n machdep.cpu.brand_string | sed -n 's/^Apple M\\([0-9]*\\).*/\\1/p')\n"
+        "    macos=$(sw_vers -productVersion)\n"
+        '    if [ "${chip:-0}" -ge 3 ] && [ "${macos%%.*}" -ge 15 ]; then el2=,virtualization=on; fi ;;\n'
+        "esac\n"
+        "exec "
+        + shell_command(
+            command,
+            {"@ACCEL@": "accel", "@EL2@": "el2", "@CPU@": "cpu", "@SYSTEM@": "system", "@USER@": "user"},
+        )
         + ' "$@"\n'
     )
 
 
 def x86_64_vm_script(build: str) -> str:
-    built = with_memory(released_command(os.path.join(build, "qemu-command-disk.txt")))
+    built = with_memory(released_command(os.path.join(build, COMMAND)))
+    emulated = option_value(built, "-cpu")
     # The build's display device, which the Venus GPU replaces.
     gpu = next((argument for argument in built if argument.startswith("virtio-gpu-pci")), "")
     venus = gpu.replace("virtio-gpu-pci", "virtio-gpu-gl-pci", 1) + ",hostmem=4G,blob=true,venus=true"
@@ -276,7 +296,8 @@ def x86_64_vm_script(build: str) -> str:
     replace_once(built, r"^q35(,|$)", r"q35\1")
     machine = next(index for index, argument in enumerate(built) if re.match(r"q35(,|$)", argument))
     command = [*built[: machine + 1], "-accel", "@ACCEL@", *built[machine + 1 :]]
-    command = replace_once(command, r"file=[^,]*edk2-x86_64-code\.fd", "file=@CODE@")
+    command[command.index("-cpu") + 1] = "@CPU@"
+    command = replace_once(command, r"^(if=pflash,unit=0,.*)file=.*", r"\1file=@CODE@")
     command = replace_once(command, r"file=Uefi-vars\.fd", "file=@VARS@")
     command = replace_once(command, r"format=raw,(.*)file=System\.disk", r"format=qcow2,\1file=@SYSTEM@")
     command = replace_once(command, r"format=raw,(.*)file=User\.disk", r"format=qcow2,\1file=@USER@")
@@ -367,8 +388,7 @@ def x86_64_vm_script(build: str) -> str:
         "fi\n"
         "vars=DesktopOS-vars.fd\n"
         '[ -f "$vars" ] || cp "$template" "$vars"\n'
-        # The build's processor model, which every accelerator offers.
-        + accelerator("Darwin-x86_64", "x86_64", choose_cpu=False)
+        + accelerator("Darwin-x86_64", "x86_64", "host,x2apic=on", emulated)
         + 'if [ "$accel" = kvm ] && [ "$gpu" = yes ] && grep -q GenuineIntel /proc/cpuinfo 2>/dev/null; then\n'
         + "  version=$(qemu-system-x86_64 --version 2>/dev/null | sed -n '1s/.*version \\([0-9]*\\)\\..*/\\1/p')\n"
         + '  if linux_at_least 6 16 && [ "${version:-0}" -ge 11 ]; then\n'
@@ -383,6 +403,7 @@ def x86_64_vm_script(build: str) -> str:
             command,
             {
                 "@ACCEL@": "accel",
+                "@CPU@": "cpu",
                 "@CODE@": "code",
                 "@VARS@": "vars",
                 "@SYSTEM@": "system",
@@ -478,11 +499,14 @@ def aarch64_update_script() -> str:
 
 def qemu_img(build: str) -> str:
     """qemu-img beside the QEMU the build found, or else on PATH."""
-    with open(os.path.join(build, "qemu-command-disk.txt"), encoding="utf-8") as source:
+    with open(os.path.join(build, COMMAND), encoding="utf-8") as source:
         beside = os.path.join(os.path.dirname(source.readline().strip()), "qemu-img")
     found = beside if os.access(beside, os.X_OK) else shutil.which("qemu-img")
     if not found:
-        raise SystemExit("release: qemu-img is needed to make the virtual machines' disks; Homebrew's QEMU has it.")
+        raise SystemExit(
+            "release: qemu-img is needed to make the virtual machines' disks:  "
+            + hosttools.install("qemu", "qemu-utils")
+        )
     return found
 
 

@@ -14,6 +14,7 @@ against them, and Go's toolchain.
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
     tools/toolchain.py check --bindgen    exit non-zero, saying why, if they are stale
+    tools/toolchain.py capnp              build the Cap'n Proto compiler the schemas are compiled with
     tools/toolchain.py bin                print the directory the tools are installed in
 
 The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-project revision as the runtimes
@@ -43,7 +44,11 @@ changing its patches leaves the C toolchain, and every build directory configure
 
 Go is built the same way from its release's source archive, with toolchain/patches/go applied, by make.bash and the
 same release's build for this machine, and installed as build/toolchain/install/go, recorded in go.json. It uses
-nothing of LLVM's."""
+nothing of LLVM's.
+
+The Cap'n Proto compiler the schemas are compiled with has to be the version of external/capnproto. `build` builds it
+from there, in build/toolchain/capnp, when the machine has no capnp of that version, as a Linux distribution seldom
+does."""
 
 from __future__ import annotations
 
@@ -59,6 +64,8 @@ import sys
 import tempfile
 import urllib.request
 
+import parallelism
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLVM_PROJECT = os.path.join(ROOT, "external", "llvm-project")
 PATCHES = os.path.join(ROOT, "toolchain", "patches", "llvm")
@@ -73,6 +80,21 @@ LLDB_HOST = os.path.join(WORK, "lldb-host")
 LLDB_HOST_STAMP = os.path.join(LLDB_HOST, "lldb.json")
 INSTALL_STAMP = os.path.join(INSTALL, "toolchain.json")
 BINDGEN_STAMP = os.path.join(INSTALL, "bindgen.json")
+
+# The build machine's Cap'n Proto compiler, where nothing else installed one of the version the tree has. It is apart
+# from the compiler's installation, and recorded in capnp.json beside it. The top-level meson.build prefers it.
+CAPNP = os.path.join(ROOT, "external", "capnproto")
+CAPNP_BUILD = os.path.join(WORK, "capnp-build")
+CAPNP_INSTALL = os.path.join(WORK, "capnp")
+CAPNP_STAMP = os.path.join(CAPNP_INSTALL, "capnp.json")
+CAPNP_DEFINITIONS = {
+    "CMAKE_BUILD_TYPE": "Release",
+    "BUILD_TESTING": "OFF",
+    "BUILD_SHARED_LIBS": "OFF",
+    "WITH_OPENSSL": "OFF",
+    "WITH_ZLIB": "OFF",
+    "WITH_FIBERS": "OFF",
+}
 
 # What the worktree checks out: the three projects built, LLVM's shared CMake modules, the third-party code LLVM's
 # support library compiles in, and llvm-libc, whose shared utilities it also uses. Tests and unit tests are left out;
@@ -91,6 +113,8 @@ SPARSE_PATTERNS = [
     "/lld/",
     "!/lld/test/",
     "!/lld/unittests/",
+    # lld's Mach-O linker, which is built with the rest, includes a header of the Mac's that libunwind has a copy of.
+    *([] if sys.platform == "darwin" else ["/libunwind/include/mach-o/"]),
 ]
 
 # The debugger's worktree: the compiler's projects, which lldb-server is built with, and lldb. Its patches are applied
@@ -156,9 +180,13 @@ CMAKE_DEFINITIONS = {
     # Off, so the aliases (llvm-readelf, llvm-addr2line) have install targets; the components limit what installs.
     "LLVM_INSTALL_TOOLCHAIN_ONLY": "OFF",
     "LLVM_DISTRIBUTION_COMPONENTS": ";".join(COMPONENTS),
-    # Linking clang takes several GB; more than two at once exhausts a 16 GB machine.
+    # What a 16 GB machine has the memory for. host_definitions sets what this one has, outside the recorded
+    # configuration.
     "LLVM_PARALLEL_LINK_JOBS": "2",
 }
+
+# Linking clang statically takes several GB.
+LINK_MEMORY_GB = 8
 
 # lldb for this machine: a standalone build of lldb alone, linked with the LLVM and clang libraries the compiler's build
 # above made from the same revision, so it compiles lldb and nothing else. Its own patches reach only lldb's files; the
@@ -188,9 +216,10 @@ LLDB_HOST_DEFINITIONS = {
 # parses headers with libclang, which must know the DesktopOS targets, so it is the compiler's build's: the `libclang`
 # target of build/toolchain/llvm, which leaves clang as it is. bindgen itself is crates.io's bindgen-cli at this
 # release, Chromium's, built with the toolchain's cargo from the lock file it ships. Both are installed beside rustc,
-# bin/bindgen and lib/libclang.dylib, where Chromium's build looks for them, and recorded in bindgen.json, apart from
+# bin/bindgen and lib/LIBCLANG, where Chromium's build looks for them, and recorded in bindgen.json, apart from
 # toolchain.json, so building them changes nothing a build directory depends on.
 BINDGEN_VERSION = "0.73.2"
+LIBCLANG = "libclang.dylib" if sys.platform == "darwin" else "libclang.so"
 BINDGEN_BUILD = os.path.join(WORK, "bindgen")
 
 # Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
@@ -227,8 +256,10 @@ GO_VERSION = "1.27.5"
 GO_SOURCE_URL = f"https://go.dev/dl/go{GO_VERSION}.src.tar.gz"
 GO_SOURCE_SHA256 = "72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779"
 GO_BOOTSTRAP_SHA256 = {
-    "arm64": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
-    "amd64": "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597",
+    "darwin-arm64": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
+    "darwin-amd64": "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597",
+    "linux-arm64": "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+    "linux-amd64": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
 }
 GO_PATCHES = os.path.join(ROOT, "toolchain", "patches", "go")
 GO_SOURCE = os.path.join(WORK, "go-src")
@@ -565,10 +596,23 @@ def discard_if_moved(directory: str, made_in: str | None) -> None:
         shutil.rmtree(directory)
 
 
+def host_definitions(directory: str) -> dict[str, str]:
+    """What configuring LLVM's projects in `directory` takes from the build machine: how many links its memory allows
+    at once, and on Linux, clang and lld where they are installed, which build them faster than GCC and GNU ld. None
+    of it is part of the toolchain's identity: the source and the recorded configuration decide what the tools do."""
+    definitions = {"LLVM_PARALLEL_LINK_JOBS": str(parallelism.jobs(LINK_MEMORY_GB, reserved_gb=0))}
+    if sys.platform != "darwin" and shutil.which("clang") and shutil.which("clang++"):
+        definitions["CMAKE_C_COMPILER"] = "clang"
+        definitions["CMAKE_CXX_COMPILER"] = "clang++"
+        if shutil.which("ld.lld"):
+            definitions["LLVM_USE_LINKER"] = "lld"
+    return definitions
+
+
 def configure() -> None:
     discard_if_moved(BUILD, configured_in(BUILD))
     command = ["cmake", "-G", "Ninja", "-S", os.path.join(SOURCE, "llvm"), "-B", BUILD]
-    command += ["-D" + name + "=" + value for name, value in CMAKE_DEFINITIONS.items()]
+    command += ["-D" + name + "=" + value for name, value in {**CMAKE_DEFINITIONS, **host_definitions(BUILD)}.items()]
     command += ["-DCMAKE_INSTALL_PREFIX=" + INSTALL]
     run(command)
 
@@ -931,9 +975,10 @@ def prepare_go_source() -> None:
 
 def prepare_go_bootstrap() -> str:
     """The release's own build for this machine, which builds the patched release, extracted once."""
-    if sys.platform != "darwin":
-        raise SystemExit("Go is built only on a Mac: its bootstrap is pinned for darwin.")
-    arch = {"arm64": "arm64", "x86_64": "amd64"}[platform.machine()]
+    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+    host = f"{sys.platform}-{arch}"
+    if host not in GO_BOOTSTRAP_SHA256:
+        raise SystemExit(f"Go's bootstrap is not pinned for {host}; add it to GO_BOOTSTRAP_SHA256.")
     try:
         with open(os.path.join(GO_BOOTSTRAP, "VERSION"), encoding="utf-8") as version:
             if version.readline().strip() == "go" + GO_VERSION:
@@ -941,7 +986,7 @@ def prepare_go_bootstrap() -> str:
     except OSError:
         pass
 
-    archive = fetch(f"https://go.dev/dl/go{GO_VERSION}.darwin-{arch}.tar.gz", GO_BOOTSTRAP_SHA256[arch])
+    archive = fetch(f"https://go.dev/dl/go{GO_VERSION}.{host}.tar.gz", GO_BOOTSTRAP_SHA256[host])
     if os.path.exists(GO_BOOTSTRAP):
         shutil.rmtree(GO_BOOTSTRAP)
     staging = tempfile.mkdtemp(prefix="go-bootstrap.", dir=WORK)
@@ -1026,6 +1071,7 @@ def build_lldb_host(jobs: int | None) -> None:
             shutil.rmtree(cmake)
         definitions = {
             **LLDB_HOST_DEFINITIONS,
+            **host_definitions(cmake),
             # clang's own headers, which the expression parser includes, from the compiler's build.
             "LLDB_EXTERNAL_CLANG_RESOURCE_DIR": os.path.join(BUILD, "lib", "clang", llvm_version().split(".")[0]),
         }
@@ -1087,11 +1133,11 @@ def build_bindgen(jobs: int | None) -> None:
     if jobs:
         command += ["-j", str(jobs)]
     run([*command, "libclang"])
-    library = os.path.join(INSTALL, "lib", "libclang.dylib")
+    library = os.path.join(INSTALL, "lib", LIBCLANG)
     if os.path.lexists(library):
         os.remove(library)
-    # Resolved, since the build's libclang.dylib is a link to the versioned file beside it.
-    shutil.copyfile(os.path.realpath(os.path.join(BUILD, "lib", "libclang.dylib")), library)
+    # Resolved, since the build's is a link to the versioned file beside it.
+    shutil.copyfile(os.path.realpath(os.path.join(BUILD, "lib", LIBCLANG)), library)
 
     # bindgen loads libclang when it runs, from LIBCLANG_PATH, which Chromium's build sets to lib/.
     command = [os.path.join(bin_directory(), "cargo"), "install", "bindgen-cli", "--version", "=" + BINDGEN_VERSION]
@@ -1116,6 +1162,39 @@ def bindgen_stale_reason() -> str | None:
     if built != bindgen_identity():
         return "The compiler, Rust or the bindgen release changed since bindgen was built."
     return None
+
+
+def capnp_identity() -> dict[str, str]:
+    """What build/toolchain/capnp is built from."""
+    configuration = json.dumps(CAPNP_DEFINITIONS, sort_keys=True).encode()
+    return {
+        "capnproto": git_output("rev-parse", "HEAD", cwd=CAPNP),
+        "configuration": hashlib.sha256(configuration).hexdigest(),
+    }
+
+
+def host_has_capnp() -> bool:
+    """Whether the capnp on PATH is the version of external/capnproto."""
+    command = [sys.executable, os.path.join(ROOT, "tools", "check-capnp.py"), "--tool", "capnp", "--root", CAPNP]
+    return subprocess.run(command, capture_output=True).returncode == 0
+
+
+def build_capnp(jobs: int | None) -> None:
+    """Builds the Cap'n Proto compiler and its C++ plugin from external/capnproto, unless they are current."""
+    built_from = capnp_identity()
+    if read_json(CAPNP_STAMP) == built_from:
+        return
+    discard_if_moved(CAPNP_BUILD, configured_in(CAPNP_BUILD))
+    command = ["cmake", "-G", "Ninja", "-S", CAPNP, "-B", CAPNP_BUILD, "-DCMAKE_INSTALL_PREFIX=" + CAPNP_INSTALL]
+    run(command + ["-D" + name + "=" + value for name, value in CAPNP_DEFINITIONS.items()])
+    if os.path.exists(CAPNP_INSTALL):
+        shutil.rmtree(CAPNP_INSTALL)
+    command = ["ninja", "-C", CAPNP_BUILD]
+    if jobs:
+        command += ["-j", str(jobs)]
+    run([*command, "install"])
+    write_json(CAPNP_STAMP, built_from)
+    print("Installed capnp in " + os.path.relpath(os.path.join(CAPNP_INSTALL, "bin"), ROOT))
 
 
 def bin_directory() -> str:
@@ -1281,6 +1360,8 @@ def main() -> int:
     lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     bindgen_command = commands.add_parser("bindgen", help="build libclang and bindgen, installed beside rustc")
     bindgen_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
+    capnp_command = commands.add_parser("capnp", help="build the Cap'n Proto compiler from external/capnproto")
+    capnp_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     save_command = commands.add_parser("save", help="write a worktree's commits back over its patch files")
     save_command.add_argument("series", choices=("llvm", "lldb", "rust", "libc", "go", "x-sys"))
     options = parser.parse_args()
@@ -1292,8 +1373,10 @@ def main() -> int:
     if options.command == "build":
         for tool in ("cmake", "ninja"):
             if not shutil.which(tool):
-                print(tool + " was not found. Install it with:  brew install " + tool, file=sys.stderr)
+                print(tool + " was not found. README.md#build-it lists what to install.", file=sys.stderr)
                 return 1
+        if not host_has_capnp():
+            build_capnp(options.jobs)
         build(options.jobs)
         prepare_lldb_source()
         prepare_libc_source()
@@ -1312,6 +1395,10 @@ def main() -> int:
 
     if options.command == "bindgen":
         build_bindgen(options.jobs)
+        return 0
+
+    if options.command == "capnp":
+        build_capnp(options.jobs)
         return 0
 
     if options.command == "prepare":

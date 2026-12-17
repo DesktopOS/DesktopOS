@@ -2,7 +2,8 @@
 
 desktopfs's cipher, AES-256-XTS with a block's number as its tweak (services/desktopfs/cipher.cpp), and what the
 key area's slots use (services/lock/slots.cpp): Argon2id, HKDF-SHA256 and AES-256-GCM. OpenSSL 3.2 or later has
-all of them; the build machine's comes from Homebrew. DESKTOP_LIBCRYPTO names another library."""
+all of them; the build machine's comes from Homebrew on a Mac and from the system on Linux. DESKTOP_LIBCRYPTO names
+another library."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import ctypes.util
 import os
 import sys
 from functools import cache
+
+import hosttools
 
 BLOCK_SIZE = 4096
 XTS_KEY_SIZE = 64
@@ -59,8 +62,8 @@ def _library() -> ctypes.CDLL:
             _declare(library)
             return library
     raise RuntimeError(
-        "encrypted desktopfs images need OpenSSL 3.2 or later's libcrypto (brew install openssl), or DESKTOP_LIBCRYPTO "
-        "naming one"
+        "encrypted desktopfs images need OpenSSL 3.2 or later's libcrypto "
+        f"({hosttools.install('openssl', 'libssl-dev')}), or DESKTOP_LIBCRYPTO naming one"
     )
 
 

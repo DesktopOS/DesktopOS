@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 
+import hosttools
+
 
 def run(command: list[str]) -> None:
     result = subprocess.run(command)
@@ -25,7 +27,7 @@ def run(command: list[str]) -> None:
 
 
 def find(name: str) -> str:
-    found = shutil.which(name) or shutil.which(name, path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
+    found = hosttools.find(name)
     if not found:
         raise SystemExit(f"build-with-sdk: {name} was not found on PATH")
     return found
