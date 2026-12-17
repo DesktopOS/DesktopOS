@@ -529,9 +529,9 @@ against 17.7 µs and 18.3 µs. Process launches varied too much to compare.
 
 The bookkeeping is tested on the build machine against a model of each processor's TLB
 ([PCIDs](../arch/x86_64/tlb_test.cpp), [ASIDs](../arch/aarch64/tlb_test.cpp)). The system suite
-has run on aarch64 under HVF with every ASID and with `tlbtags=8`. QEMU's TCG emulates no PCIDs,
-so on x86-64 a test run covers only their being off, and they have not yet run on a processor
-that has them.
+has run on aarch64 under HVF with every ASID and with `tlbtags=8`. On x86-64 it
+runs with PCIDs under KVM, where the host's processor has them, and has passed with 16 and, with
+`tlbtags=2`, the fewest. QEMU's TCG emulates none, so a run under it covers only their being off.
 
 ## User memory
 

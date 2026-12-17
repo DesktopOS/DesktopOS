@@ -228,7 +228,7 @@ Every whole run ends with `fuzzSystemCalls` and then `fuzzServices`, at seed 1 a
 For a longer run:
 
 ```bash
-tools/run.py test aarch64 --headless --tests fuzzServices --command-line "fuzz.seed=7 fuzz.calls=20000"
+tools/run.py test <arch> --headless --tests fuzzServices --command-line "fuzz.seed=7 fuzz.calls=20000"
 ```
 
 `fuzz.services=vfs,windows` narrows it to those services.
@@ -288,7 +288,7 @@ kernel panics, including an undefined behavior trap in a test kernel and a locku
 [watchdog](kernel/watchdog.md) catches.
 
 ```bash
-tools/run.py test aarch64 --headless --tests fuzzSystemCalls --command-line "fuzz.seed=100 fuzz.children=50"
+tools/run.py test <arch> --headless --tests fuzzSystemCalls --command-line "fuzz.seed=100 fuzz.children=50"
 ```
 
 A child's seed is in the log; `Fuzz calls --seed N --verbose` logs each call it makes.
@@ -339,11 +339,10 @@ The suite's `fuzzGuests` runs `fuzz.guests` of them (20) from `fuzz.seed` on, wh
 guests:
 
 ```bash
-tools/run.py test aarch64 --headless --tests fuzzGuests --command-line "fuzz.seed=100 fuzz.guests=200"
-tools/run.py test x86_64 --headless --tests fuzzGuests --command-line "smp=1 fuzz.seed=100 fuzz.guests=200"
+tools/run.py test <arch> --headless --tests fuzzGuests --command-line "fuzz.seed=100 fuzz.guests=200"
 ```
 
-On x86_64 under QEMU it needs `smp=1`, for the reason `guests` does
+Where QEMU emulates x86_64 it needs `smp=1`, for the reason `guests` does
 ([guests.md](kernel/guests.md#testing)), and is skipped without.
 
 The rest of this section is x86_64's. QEMU's emulation of SVM has bugs a guest can set off, which

@@ -79,7 +79,7 @@ To move to another version, check out its tag in `external/vim`
 ## Testing
 
 ```sh
-tools/run.py test aarch64 --headless --tests useNamespace,useVim
+tools/run.py test <arch> --headless --tests useNamespace,useVim
 ```
 
 `useVim` in [testsuite.cpp](../../apps/testsuite/testsuite.cpp) has a script check commands, the

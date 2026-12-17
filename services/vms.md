@@ -693,6 +693,10 @@ virtio-mem:
   ([agent.md](vms/agent.md)), and the worker asks for a quarter more than Linux has, and at
   least 256 MB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
   however much larger than the memory it has, and grows as the program touches it.
+  Nothing slows the program meanwhile, so one that fills memory faster than Linux plugs it in is
+  killed for want of it. On x86_64 under KVM on a Core i9-9980XE (2026-12-17), `dd` filling one
+  buffer of 1,248 MB in a guest that started with 1 GB was killed in four runs of four, with 128 to
+  896 MB plugged in, so the suite's growth check fails there.
 - **Unplugging.** As the guest pauses, once it has reclaimed, the worker asks Linux to unplug all
   it plugged in but 128 MB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
   can move every page off; the rest stays plugged.
@@ -777,13 +781,12 @@ GB give Linux no room to grow, so the growth check skips itself unless the run h
 more. Install the component in the test media first:
 
 ```bash
-(cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch aarch64)
-tools/run.py test aarch64 --headless --tests linux,linuxPauses
-tools/run.py test aarch64 --headless --tests linux,linuxPauses --memory 4G
-
-(cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch x86_64)
-tools/run.py test x86_64 --headless --tests linux,linuxPauses --command-line smp=1
+(cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch <arch>)
+tools/run.py test <arch> --headless --tests linux,linuxPauses
+tools/run.py test <arch> --headless --tests linux,linuxPauses --memory 4G
 ```
+
+Where QEMU emulates x86_64, the runs need `--command-line smp=1`.
 
 A rebuilt data volume, as after a change to the test media, does not have it, so install it again
 after building. On an M4 Mac mini with QEMU 11.1.4 (2026-12-11), the worker's `Linux started in`

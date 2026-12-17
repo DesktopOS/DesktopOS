@@ -16,8 +16,8 @@ with and without Shift, Enter, a key chord, locking and unlocking the session, a
 wallpaper, window frames, terminal text, the launcher and the lock screen. [tools/drive.py](../drive.py) runs them; its `--help` describes the steps.
 
 ```bash
-tools/drive.py run aarch64 --fresh tools/drive/goldens.json
-tools/drive.py run aarch64 --fresh --encrypt "correct horse" tools/drive/encrypted.json
+tools/drive.py run <arch> --fresh tools/drive/goldens.json
+tools/drive.py run <arch> --fresh --encrypt "correct horse" tools/drive/encrypted.json
 ```
 
 `--fresh` matters: a setting earlier runs left in `Data.img`, such as another wallpaper, changes the
@@ -39,13 +39,13 @@ when its step runs; comparing also retries until the screen matches or the step'
 
 ## Updating them
 
-When a change is meant to alter what they show, write them again from aarch64 and look at each
-before committing:
+When a change is meant to alter what they show, write them again from the build machine's
+architecture and look at each before committing:
 
 ```bash
-tools/drive.py run aarch64 --fresh --update tools/drive/goldens.json
+tools/drive.py run <arch> --fresh --update tools/drive/goldens.json
 ```
 
-The same images serve x86_64: a channel may differ by one level, which is how far the two
+The same images serve both architectures: a channel may differ by one level, which is how far the two
 architectures' builds round the bar's gradient apart (measured 2026-10-30), and nothing else
 differed.

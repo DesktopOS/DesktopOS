@@ -356,32 +356,36 @@ machine. The suite's `linux` checks that Linux sees stolen time
 that `guestCreate` says so.
 
 ```bash
-tools/run.py test aarch64 --headless --tests guests
-tools/run.py test x86_64 --headless --tests guests --command-line smp=1
+tools/run.py test <arch> --headless --tests guests
 ```
 
-QEMU gives the aarch64 machine EL2 under TCG, and under HVF on an M3 or later with macOS 15 or
-later, where it is nested in Apple's hypervisor ([meson.build](../meson.build)). There `guests` runs
-with every processor, and a whole run includes it. On an M4 Mac mini with QEMU 11.1.4, an exit to
-the monitor and back took 23 µs (December 11, 2026).
+`guests` runs with every processor, and a whole run includes it, on these machines:
 
-On x86_64 under QEMU, `guests` needs one processor, and the suite skips it with more. In QEMU 11.1.4
+- On aarch64, where QEMU gives the machine EL2: under TCG, and under HVF on an M3 or later with macOS
+  15 or later, where it is nested in Apple's hypervisor ([meson.build](../meson.build)). On an M4 Mac
+  mini with QEMU 11.1.4, an exit to the monitor and back took 23 µs (December 11, 2026).
+- On x86_64 under KVM, where the host nests guests (`/sys/module/kvm_intel/parameters/nested`, or
+  `kvm_amd`'s). The machine then has the processor's own VMX or SVM, so an Intel PC tests the Intel
+  back end and an AMD one the AMD back end. On a Core i9-9980XE with Linux 7.3 and QEMU 11.0.3, an
+  exit to the monitor and back took 16 µs (December 17, 2026).
+
+On x86_64 under TCG, `guests` needs one processor, and the suite skips it with more. In QEMU 11.1.4
 any processor that loads x87 state rewrites processor 0's internal flags without a lock
 (`cpu_clear_ignne`, from `cpu_set_fpus`). Those flags say whether a guest is running and whether its
 memory is translated twice, so with other processors running, a guest on processor 0 goes wrong at
 random and can take the kernel with it. `-accel tcg,thread=single` avoids it too, but is too slow
 for the kernel's own scheduling tests at boot. What needs a second processor, a kick or a change of
-memory that interrupts a running guest, is therefore tested on x86_64 only on a real machine.
+memory that interrupts a running guest, is therefore not tested on x86_64 under TCG.
 
-QEMU's PC is an AMD model with SVM ([meson.build](../meson.build)), which TCG emulates without some of
+The PC TCG emulates is an AMD model with SVM ([meson.build](../meson.build)), which TCG emulates without some of
 what real processors have: the length of an instruction that exits, the bytes of one that faults, and
-flushing one ASID. The kernel needs none of them. TCG has no VMX, so the Intel back end runs only on a
-real machine, where `guests` runs with every processor.
+flushing one ASID. The kernel needs none of them. TCG has no VMX, so the Intel back end runs only
+under KVM on an Intel PC or on a real machine.
 
-QEMU does not hold a guest in. In 11.1.4 a guest that sets the upper half of rcx reads and writes the
+TCG does not hold a guest in. In 11.1.4 a guest that sets the upper half of rcx reads and writes the
 host's model-specific registers, its interrupt controller's among them, since QEMU looks in the wrong
 place for whether the guest may (`cpu_svm_check_intercept_param`). A processor ignores that half.
-`guests` checks so on a real machine.
+`guests` checks so under KVM and on a real machine.
 
 Nor does it hold any program in. In 11.1.4 an x87 instruction that stores ten bytes or more (`fstp`
 of an 80-bit value, `fnstenv`, `fnsave`) with its first part across the end of a page writes the

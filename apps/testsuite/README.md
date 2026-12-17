@@ -23,7 +23,7 @@ total and which were slowest, which is where to look when a run approaches that 
 skips the rest:
 
 ```sh
-python3 tools/run.py test aarch64 --headless --tests "useExecutorQueue,channel calls"
+python3 tools/run.py test <arch> --headless --tests "useExecutorQueue,channel calls"
 ```
 
 It becomes the boot option `tests=`, which the suite reads (see
