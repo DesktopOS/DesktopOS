@@ -10,17 +10,19 @@ else, such as the kernel, the boot archive or the EFI system partition, whose FA
 it is. A directory is read file by file.
 
 The rules are tools/pushcheck.py's, its built-in ones and the deny list, with a private key's header counted only
-when its body follows it, and these, from the machine running the check:
-the repository's directory and its ports checkout's, the home directory, the user's name as a home directory names
-it, the host's names, git's user.email, Homebrew's prefix and macOS's per-user temporary directories. A finding names
-its rule and where it is, never the text it matched, and the check fails. building.md#file-names describes how the
-build keeps such names out; a finding is a place it does not."""
+when its body follows it, and these, from the machine running the check: the repository's directory and its ports
+checkout's, the home directory, the user's name as a home directory names it, the host's names, git's user.email,
+Homebrew's prefix and macOS's per-user temporary directories. A host's name that is an ordinary word, such as "server",
+counts only after the user's name and an @. A finding names its rule and where it is, never the text it matched, and
+the check fails. building.md#file-names describes how the build keeps such names out; a finding is a place it does
+not."""
 
 from __future__ import annotations
 
 import getpass
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -38,15 +40,23 @@ def literal(text: str) -> re.Pattern[bytes]:
     return re.compile(re.escape(text.encode()), re.IGNORECASE)
 
 
+# Host names that are ordinary words, found throughout the system whatever machine built it.
+ORDINARY_NAMES = {"builder", "debian", "desktop", "laptop", "localhost", "server", "ubuntu", "workstation"}
+
+
 def host_names() -> list[str]:
     names = {socket.gethostname()}
-    for key in ("ComputerName", "LocalHostName", "HostName"):
-        result = subprocess.run(["scutil", "--get", key], capture_output=True, text=True, check=False)
-        if result.returncode == 0:
-            names.add(result.stdout.strip())
-    names |= {name.split(".")[0] for name in names}
-    # A name too short to be the machine's own, such as "mac", would match ordinary text.
-    return sorted(name for name in names if len(name) >= 6)
+    if shutil.which("scutil"):
+        for key in ("ComputerName", "LocalHostName", "HostName"):
+            result = subprocess.run(["scutil", "--get", key], capture_output=True, text=True, check=False)
+            if result.returncode == 0:
+                names.add(result.stdout.strip())
+    return sorted(names | {name.split(".")[0] for name in names})
+
+
+def is_ordinary(name: str) -> bool:
+    """Whether a host's name would match ordinary text, as one as short as "mac" does."""
+    return len(name) < 6 or name.lower() in ORDINARY_NAMES
 
 
 def host_rules() -> list[tuple[str, re.Pattern[bytes]]]:
@@ -58,7 +68,9 @@ def host_rules() -> list[tuple[str, re.Pattern[bytes]]]:
     rules.append(("the home directory", literal(home)))
     user = getpass.getuser()
     rules.append(("the user's name in a home directory", re.compile(rb"/(?:Users|home)/" + re.escape(user.encode()))))
-    rules += [("the host's name", literal(name)) for name in host_names()]
+    names = host_names()
+    rules += [("the host's name", literal(name)) for name in names if not is_ordinary(name)]
+    rules += [("the user's name at the host's", literal(f"{user}@{name}")) for name in names if name]
     email = subprocess.run(["git", "-C", ROOT, "config", "user.email"], capture_output=True, text=True, check=False)
     if email.stdout.strip():
         rules.append(("git's user.email", literal(email.stdout.strip())))
