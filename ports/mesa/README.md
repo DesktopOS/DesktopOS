@@ -282,7 +282,9 @@ dummy to the syncobj's wait, which stops on an assertion. `vkWaitForPresentKHR` 
 present to reach the screen, which the present thread records, not only for its rendering.
 Under Venus the same backend presents through VirtioGpu, whose only layout is linear. The
 swapchain's images must be exportable, which needs a host that can export Venus memory, as
-[UTM 5.0.9](../../tools/utm/README.md#scanout-of-venus-memory) can. RADV would otherwise open its device's
+[UTM 5.0.9](../../tools/utm/README.md#scanout-of-venus-memory) can, in a layout it names
+(`VK_EXT_image_drm_format_modifier`), which RADV on a Linux host with Mesa 26.2 lacks before GFX9.
+Without it there is no display to present to. RADV would otherwise open its device's
 primary node as the KMS master when `VK_KHR_display` is enabled; the port's device has no
 nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.
 [vkpresent](../../apps/vulkan/vkpresent.cpp) checks it: on the laptop on 2026-09-29, in the

@@ -63,6 +63,7 @@ struct wsi_desktop_output {
 
 struct wsi_display {
   struct wsi_interface base;
+  const struct wsi_device *device;
   const VkAllocationCallbacks *alloc;
 
   /* The display's GPU, opened on first use, so a program that never asks about displays never
@@ -106,9 +107,13 @@ static void wsi_display_list(struct wsi_display *wsi) {
   }
 }
 
-/* Whether there is a display, opening its GPU the first time and, with `list`, listing its outputs
- * again. */
+/* Whether there is a display to present to, opening its GPU the first time and, with `list`,
+ * listing its outputs again. A device that cannot make an image in a layout it names, as Venus's on
+ * a host whose driver lacks VK_EXT_image_drm_format_modifier, cannot share one with the display. */
 static bool wsi_display_open(struct wsi_display *wsi, bool list) {
+  if (!wsi->device->supports_modifiers)
+    return false;
+
   simple_mtx_lock(&wsi->lock);
   if (!wsi->looked) {
     wsi->looked = true;
@@ -788,8 +793,7 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
   simple_mtx_unlock(&wsi->lock);
   if (!lit)
     return VK_ERROR_SURFACE_LOST_KHR;
-  if ((pCreateInfo->imageExtent.width != width) || (pCreateInfo->imageExtent.height != height) ||
-      !wsi_device->supports_modifiers)
+  if ((pCreateInfo->imageExtent.width != width) || (pCreateInfo->imageExtent.height != height))
     return VK_ERROR_INITIALIZATION_FAILED;
 
   /* At least the three the surface reports as its minimum, even for an application asking for
@@ -884,6 +888,7 @@ VkResult wsi_display_init_wsi(struct wsi_device *wsi_device, const VkAllocationC
   if (!wsi)
     return VK_ERROR_OUT_OF_HOST_MEMORY;
 
+  wsi->device = wsi_device;
   wsi->alloc = alloc;
   simple_mtx_init(&wsi->lock, mtx_plain);
   wsi->base.get_support = wsi_display_surface_get_support;

@@ -240,6 +240,7 @@ int localSocketChild();
 int socketStreamsChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
+bool sharesImages();
 int testGpuDevices(bool accelerated);
 int testGpuThreads(bool accelerated);
 int testGpuSyncFiles();
@@ -7718,16 +7719,17 @@ static int useVaapi() {
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.
 //
-// Where the AMD or Intel GPU drives the display, or Venus does and `onVenus`, every frame must be
-// presented, and the program exits 0; anywhere else it must say there is no display to present to,
-// and exit 2. Its output is a few lines, logged either way, so the kept log of a hardware run
-// records the frame timing. See ports/mesa/README.md, Presenting.
+// Where the AMD or Intel GPU drives the display, or Venus does and `onVenus` and the host's driver
+// can share images with it, every frame must be presented, and the program exits 0; anywhere else
+// it must say there is no display to present to, and exit 2. Its output is a few lines, logged
+// either way, so the kept log of a hardware run records the frame timing. See ports/mesa/README.md,
+// Presenting.
 static int runPresenter(const char *program, bool onVenus) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {
     gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
   }
-  if (!gpu && onVenus) {
+  if (!gpu && onVenus && desktop::sharesImages()) {
     gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
   }
   auto presents = gpu != nullptr;

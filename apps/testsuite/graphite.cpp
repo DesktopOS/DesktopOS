@@ -3,11 +3,15 @@
 #include <base/vmar.h>
 #include <cstdlib>
 #include <ctime>
+#include <dlfcn.h>
 #include <drawing/vulkan.h>
 #include <gpu/native.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
 
 #include "../../services/compositor/ages.h"
 #include "../../services/compositor/frame.h"
@@ -630,5 +634,53 @@ int testSharedImage() {
   desktop_gpu_resource_destroy(resource);
   desktop_gpu_close(gpu);
   return failures;
+}
+
+// Whether a GPU's driver makes images in a layout it names, which another program or the display
+// can then be given. Venus's does where the host's does, which Mesa 26.2's RADV does not before
+// GFX9.
+bool sharesImages() {
+  auto *loader = dlopen("libvulkan.so", RTLD_NOW);
+  if (!loader) {
+    return false;
+  }
+  auto lookup = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
+  auto find = [&]<typename Function>(VkInstance instance, Function &function, const char *name) {
+    function = reinterpret_cast<Function>(lookup(instance, name));
+  };
+
+  PFN_vkCreateInstance createInstance;
+  find(nullptr, createInstance, "vkCreateInstance");
+  VkApplicationInfo application{.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                                .apiVersion = VK_API_VERSION_1_1};
+  VkInstanceCreateInfo information{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                                   .pApplicationInfo = &application};
+  VkInstance instance;
+  if (createInstance(&information, nullptr, &instance) != VK_SUCCESS) {
+    return false;
+  }
+  PFN_vkEnumeratePhysicalDevices enumerateDevices;
+  PFN_vkEnumerateDeviceExtensionProperties enumerateExtensions;
+  PFN_vkDestroyInstance destroyInstance;
+  find(instance, enumerateDevices, "vkEnumeratePhysicalDevices");
+  find(instance, enumerateExtensions, "vkEnumerateDeviceExtensionProperties");
+  find(instance, destroyInstance, "vkDestroyInstance");
+
+  bool shares = false;
+  uint32_t count = 0;
+  enumerateDevices(instance, &count, nullptr);
+  std::vector<VkPhysicalDevice> devices(count);
+  enumerateDevices(instance, &count, devices.data());
+  for (auto device : devices) {
+    enumerateExtensions(device, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> extensions(count);
+    enumerateExtensions(device, nullptr, &count, extensions.data());
+    shares |= std::any_of(extensions.begin(), extensions.end(), [](const auto &extension) {
+      return std::string_view(extension.extensionName) ==
+             VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
+    });
+  }
+  destroyInstance(instance, nullptr);
+  return shares;
 }
 } // namespace desktop
