@@ -139,6 +139,13 @@ def export_sdk(architecture: str) -> None:
         subprocess.run(["ninja", "-C", directory, "sdk"], check=True)
 
 
+def build_command(architecture: str) -> None:
+    """Writes the QEMU command the architecture's script is made from, which is not among a mode's media."""
+    directory = build_directory(architecture)
+    with buildlock.locked(directory):
+        subprocess.run(["ninja", "-C", directory, COMMAND], check=True)
+
+
 def archive_symbols(architecture: str, destination: str, when: int) -> None:
     """An xz-compressed tar of the debug data the build split from every program and library of `architecture`, each
     named as it is in the build directory."""
@@ -603,6 +610,7 @@ def main() -> int:
         run.prepare(MODE, "x86_64", STICK)
         for architecture in ("x86_64", "aarch64"):
             run.prepare(MODE, architecture, SYSTEM_DISK)
+            build_command(architecture)
         if not options.trial:
             for architecture in ARCHITECTURES:
                 export_sdk(architecture)
