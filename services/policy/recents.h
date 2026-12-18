@@ -9,6 +9,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <filesystem/view.h>
 #include <settings/value.h>
 #include <string>
 #include <string_view>
@@ -58,6 +59,15 @@ public:
   std::vector<Recent> of(std::string_view application) const;
 
   const std::vector<Recent> &all() const { return recents_; }
+
+  // Whether the service may look for the document at `path`, to forget one no longer there: one of
+  // the user's home or user volume. Another's volume may be gone for now, or be one whose files
+  // come from a program that this service must answer first, as Linux's do from a virtual machine
+  // it is asked about as that starts.
+  static bool lookedFor(std::string_view path) {
+    return filesystem::view::holds(filesystem::view::kUserVolume, path) ||
+           filesystem::view::holds("/Home", path);
+  }
 
 private:
   std::vector<Recent> recents_;

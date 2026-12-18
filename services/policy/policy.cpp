@@ -979,12 +979,14 @@ private:
     return true;
   }
 
-  // Forgets the documents no longer there, as this service sees the namespace: those whose folder
-  // is there without them. One whose folder is missing too may be on a volume not mounted now, and
-  // is kept. True if any were forgotten.
+  // Forgets the documents no longer there, of those that may be looked for (Recents::lookedFor):
+  // those whose folder is there without them. True if any were forgotten.
   static bool prune(Recents &recents) {
     std::vector<std::pair<std::string, std::string>> gone;
     for (const auto &recent : recents.all()) {
+      if (!Recents::lookedFor(recent.path)) {
+        continue;
+      }
       struct stat status{};
       auto slash = recent.path.rfind('/');
       auto folder = (slash == 0) ? std::string("/") : recent.path.substr(0, slash);

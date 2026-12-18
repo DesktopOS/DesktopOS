@@ -123,11 +123,12 @@ Each file or folder given to an application by a file dialog, a drop or an openi
 application only: one already there goes to the top, writable if either giving said so, and an
 application keeps at most `Recents::kPerApplication` (32), past which the one given longest ago
 goes. `recent` answers an application's list, most recent first. Both it and `list` forget a
-document no longer there, one whose folder is there without it, so a document on a volume not
-mounted now is kept. The list is in `/User/State/Policy/Recent.json`, which only the service
-writes, and is read for every use, so the test suite gives a document by writing it.
-[recents.h](policy/recents.h) holds the rules, which the `policy recent documents` host test
-checks.
+document of the user volume that is no longer there. The service does not look for one anywhere
+else, as it answers the programs other volumes' files can come from:
+[Linux's files](vms.md#linux-files-on-the-host) start Linux, which waits for this service. The list
+is in `/User/State/Policy/Recent.json`, which only the service writes, and is read for every use, so
+the test suite gives a document by writing it. [recents.h](policy/recents.h) holds the rules, which
+the `policy recent documents` host test checks.
 
 ## Chosen folders
 

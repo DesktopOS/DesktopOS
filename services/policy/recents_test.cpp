@@ -84,6 +84,11 @@ int run() {
             !recents.forget("Notes", ""),
         "an application's documents were not forgotten at once, or another's were");
 
+  // The service waits for no program that may be waiting for it.
+  check(Recents::lookedFor("/Home/a.txt") && Recents::lookedFor("/user/Home/a.txt") &&
+            !Recents::lookedFor("/Volumes/Linux/a.txt") && !Recents::lookedFor("/Users/a.txt"),
+        "a document elsewhere than on the user volume was looked for, or one there was not");
+
   // Documents are kept only for applications: the system's, named by their catalog names, and what
   // is inside a bundle installed in /User/Apps.
   using applications::keptFor;
