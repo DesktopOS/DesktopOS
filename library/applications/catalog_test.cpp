@@ -78,6 +78,11 @@ int run() {
   write(roots.services + "/Network", "program");
 
   write(roots.system + "/Settings", "program");
+  // The system's volume finds a program whatever the case of its name, as a Mac's does and a Linux
+  // machine's does not, so those that bundles below are named like are here under that spelling
+  // too.
+  write(roots.services + "/network", "program");
+  write(roots.system + "/settings", "program");
   write(roots.system + "/Terminal", "program");
   write(roots.system + "/ls", "program");
   roots.icons = std::string(base) + "/Apps.icons";

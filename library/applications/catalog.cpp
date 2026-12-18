@@ -522,9 +522,9 @@ bool Catalog::read() {
   }
 
   // Linux (kLinux) has no program and is no bundle, but keeps entries for the applications in it.
-  if (auto linux = roots_.user + "/Linux"; isFile(linux + "/Kernel")) {
-    installed.emplace(linux + "/Linux", "Linux");
-    names.emplace(linux + "/Linux", "Linux");
+  if (auto linuxPath = roots_.user + "/Linux"; isFile(linuxPath + "/Kernel")) {
+    installed.emplace(linuxPath + "/Linux", "Linux");
+    names.emplace(linuxPath + "/Linux", "Linux");
   }
 
   entries.insert(entries.end(), system_.begin(), system_.end());
