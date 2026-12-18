@@ -327,6 +327,31 @@ class SparseImage:
             handle.write(self.written.get(block, zero))
 
 
+class ImageFile:
+    """The volume in an image file, read a range at a time as a Volume asks for it. An image is mostly holes, so this
+    costs what the volume holds rather than the image's length."""
+
+    def __init__(self, path: str, offset: int | None = None) -> None:
+        """The volume at `offset`, or without one at the file's start, or where a disk this tool wrote has its volume.
+        An explicit offset is better than guessing when the disk holds several volumes."""
+        self.file = open(path, "rb", buffering=0)  # noqa: SIM115, read for as long as the volume is
+        status = os.fstat(self.file.fileno())
+        self.size = status.st_size if stat.S_ISREG(status.st_mode) else device_size(path)
+        self.base = 0
+        if offset is not None:
+            self.base = offset
+        elif self[:BLOCK_SIZE][: len(MAGIC)] != MAGIC and self.size > DEFAULT_PARTITION_OFFSET:
+            self.base = DEFAULT_PARTITION_OFFSET
+        self.size = max(self.size - self.base, 0)
+
+    def __len__(self) -> int:
+        return self.size
+
+    def __getitem__(self, key: slice) -> bytes:
+        start, stop, _ = key.indices(self.size)
+        return os.pread(self.file.fileno(), max(stop - start, 0), self.base + start)
+
+
 class TooSmall(SystemExit):
     """A layout that does not fit in the volume's blocks."""
 
@@ -337,11 +362,11 @@ class Builder:
     Run twice. The free map is on the volume it describes, so its contents depend on where everything was placed,
     including the map itself. No sizes depend on the map's contents, so a second pass over the same tree with the first
     pass's map allocates every block at the same number and writes the correct bytes. The fixed point is reached in one
-    step, which the second pass asserts.
+    step, which main() asserts. The first pass, which has no map, only places blocks: it neither checks nor keeps their
+    contents, so what it returns is not a volume.
 
     An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses,
-    and leaves out the root area at the end, whose place depends on the size being found. It writes no blocks, so what
-    it returns is not a volume.
+    and leaves out the root area at the end, whose place depends on the size being found. It has no map either.
 
     With a mirror distance, metadata is mirrored: every block but a file's data and the nodes just above it is written
     to a block and its partner, both found free from the cursor on, as the running system's allocator finds them. See
@@ -380,7 +405,7 @@ class Builder:
             for block in range(self.end, blocks):
                 self.used[block] = 1
 
-        # The map from the previous pass, or nothing on the first pass.
+        # The map from the previous pass, or None on the first pass, which only places blocks.
         self.occupancy = occupancy
 
     def too_small(self) -> TooSmall:
@@ -423,8 +448,7 @@ class Builder:
         assert len(data) <= BLOCK_SIZE
         block = place & ((1 << 48) - 1)
         flags = place >> 48
-        if not self.bounded:
-            # Counting blocks, which no block's contents change.
+        if self.occupancy is None:
             return block, 0, GENERATION, flags
         padded = data + bytes(BLOCK_SIZE - len(data))
         stored = self.cipher.encrypt(block, padded) if self.cipher else padded
@@ -828,7 +852,7 @@ class Volume:
 
     def __init__(
         self,
-        image: bytes,
+        image: bytes | ImageFile,
         password: str | None = None,
         recovery: str | None = None,
         keys: dict[int, bytes] | None = None,
@@ -1890,17 +1914,7 @@ def main() -> int:
 
     if options.check or options.list or options.read:
         name = options.check or options.list or options.read[0]
-        with open(name, "rb") as handle:
-            data = handle.read()
-
-        # Where the caller specified, or, for a disk this tool wrote with one volume at a known offset, there. An
-        # explicit offset is better than guessing when the disk holds several volumes.
-        if options.offset is not None:
-            data = data[options.offset :]
-        elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
-            data = data[DEFAULT_PARTITION_OFFSET:]
-
-        volume = Volume(data, password, recovery)
+        volume = Volume(ImageFile(name, options.offset), password, recovery)
 
         if options.list:
             volume.show()
@@ -1968,13 +1982,9 @@ def main() -> int:
         if not os.path.isfile(options.update):
             sys.stderr.write(f"mkdesktopfs: {options.update} is not an image file\n")
             return 1
-        with open(options.update, "rb") as handle:
-            data = handle.read()
-        if options.offset is not None:
-            base = options.offset
-        elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
-            base = DEFAULT_PARTITION_OFFSET
-        existing = Volume(data[base:], password, recovery)
+        opened = ImageFile(options.update, options.offset)
+        base = opened.base
+        existing = Volume(opened, password, recovery)
 
         # A repair falls back past a checkpoint whose object table does not read whole.
         while options.repair and existing.bad:
@@ -1982,7 +1992,7 @@ def main() -> int:
                 f"mkdesktopfs: {options.update}: the object table of generation {existing.generation} does not read; "
                 "trying the checkpoint before it\n"
             )
-            existing = Volume(data[base:], password, recovery, before=existing.generation)
+            existing = Volume(opened, password, recovery, before=existing.generation)
 
         complaints = existing.check()
         if complaints and not options.repair:

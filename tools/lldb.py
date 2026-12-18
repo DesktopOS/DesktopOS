@@ -39,7 +39,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory
-from mkdesktopfs import DEFAULT_PARTITION_OFFSET, MAGIC, TYPE_DIRECTORY, TYPE_FILE, Volume, fold
+from mkdesktopfs import TYPE_DIRECTORY, TYPE_FILE, ImageFile, Volume, fold
 
 import toolchain
 
@@ -135,12 +135,7 @@ def fetch_dump(architecture: str, mode: str | None, wanted: str) -> str | None:
         print(f"No run of {architecture} has left a user volume in out/{architecture}.", file=sys.stderr)
         return None
 
-    with open(images[0], "rb") as file:
-        data = file.read()
-    # A disk with the volume at the offset mkdesktopfs gives one, or the volume alone.
-    if data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
-        data = data[DEFAULT_PARTITION_OFFSET:]
-    volume = Volume(data)
+    volume = Volume(ImageFile(images[0]))
     dumps = dumps_on(volume)
     if not dumps:
         print(f"{os.path.relpath(images[0], ROOT)} holds no minidumps in {CRASHES}.", file=sys.stderr)

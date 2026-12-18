@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import importlib.util
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -38,8 +39,16 @@ class CheckTest(unittest.TestCase):
     """
 
     def test_vectors(self) -> None:
-        self.assertEqual(desktopfs.check(bytes(desktopfs.BLOCK_SIZE)), 0x3EE8DC4F9E7EE49593D76FE148C689BA)
-        self.assertEqual(desktopfs.check(bytes(range(256)) * 16), 0x03916578969F7A66EB4B7C3707879151)
+        for check in (desktopfs.check, desktopfs.check_in_python):
+            self.assertEqual(check(bytes(desktopfs.BLOCK_SIZE)), 0x3EE8DC4F9E7EE49593D76FE148C689BA)
+            self.assertEqual(check(bytes(range(256)) * 16), 0x03916578969F7A66EB4B7C3707879151)
+
+    def test_the_library_and_python_agree(self) -> None:
+        # The same function twice where the machine has no libxxhash.
+        source = random.Random(1)
+        for _ in range(50):
+            block = source.randbytes(desktopfs.BLOCK_SIZE)
+            self.assertEqual(desktopfs.check(block), desktopfs.check_in_python(block))
 
     def test_the_halves_are_stored_low_first(self) -> None:
         value = desktopfs.check(bytes(desktopfs.BLOCK_SIZE))
@@ -917,6 +926,21 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(volume.file("/Home/first"), first.read_bytes())
         self.assertEqual(volume.file("/Home/second"), second.read_bytes())
         self.assertEqual(volume.blocks * desktopfs.BLOCK_SIZE, writer.GROWTH)
+
+    def test_an_images_length_costs_nothing_to_read(self) -> None:
+        # A terabyte of hole after the volume, which reading the image whole would not survive.
+        os.truncate(self.image, 1 << 40)
+        self.run_tool("--check", str(self.image))
+        self.run_tool("--update", str(self.image), "--entry", "/Home/added", str(self.root / "zshrc"))
+        self.assertEqual(self.image.stat().st_size, self.OFFSET + self.SIZE)
+        self.assertEqual(self.volume().check(), [])
+        self.assertEqual(self.volume().file("/Home/added"), b"setopt")
+
+    def test_a_volume_is_found_where_it_is_said_to_be(self) -> None:
+        elsewhere = self.root / "elsewhere.img"
+        elsewhere.write_bytes(bytes(3 * desktopfs.BLOCK_SIZE) + self.image.read_bytes()[self.OFFSET :])
+        self.run_tool("--check", str(elsewhere), "--offset", str(3 * desktopfs.BLOCK_SIZE))
+        self.run_tool("--check", str(elsewhere), expect=1)
 
     def test_a_directory_is_not_replaced_by_a_file(self) -> None:
         self.run_tool("--update", str(self.image), "--entry", "/Home", str(self.root / "zshrc"), expect=1)

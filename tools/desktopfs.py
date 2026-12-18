@@ -4,8 +4,10 @@ See services/storage.md for the format."""
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import struct
+import sys
 from typing import NamedTuple
 
 MAGIC = b"DTOPFS\0\0"
@@ -376,15 +378,57 @@ def _accumulate(accumulators: list[int], lanes, keys: tuple[int, ...]) -> None:
         accumulators[lane] = (accumulators[lane] + (keyed & 0xFFFFFFFF) * (keyed >> 32)) & MASK
 
 
+class _Hash128(ctypes.Structure):
+    """XXH128_hash_t, as xxhash.h lays it out."""
+
+    _fields_ = [("low", ctypes.c_uint64), ("high", ctypes.c_uint64)]
+
+
+def _find_xxh3():
+    """libxxhash's XXH3_128bits, or None where the machine has no libxxhash or one older than 0.8, whose XXH3 gave other
+    values. ccache and apt each bring it."""
+    names = (
+        ("/opt/homebrew/lib/libxxhash.0.dylib", "/usr/local/lib/libxxhash.0.dylib")
+        if sys.platform == "darwin"
+        else ("libxxhash.so.0",)
+    )
+    for name in names:
+        try:
+            library = ctypes.CDLL(name)
+            library.XXH_versionNumber.restype = ctypes.c_uint
+            if library.XXH_versionNumber() < 800:
+                continue
+            function = library.XXH3_128bits
+        except (OSError, AttributeError):
+            continue
+        function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        function.restype = _Hash128
+        return function
+    return None
+
+
+_XXH3 = _find_xxh3()
+
+
 def check(data: bytes) -> int:
     """XXH3-128 of a block, with the default secret and no seed, as `xxh128sum` computes it: the low half in the low 64
     bits.
 
     Chosen for speed and for being easy to verify across implementations rather than for cryptographic strength: it
     detects bad sectors and misdirected writes, which is a pointer check's job. Sealing an install uses a different hash
-    over different data; see services/storage.md. Only XXH3's path for inputs over 240 bytes is here, which every block
-    takes.
+    over different data; see services/storage.md.
+
+    libxxhash computes it where the machine has it, about a hundred times as fast as check_in_python() does elsewhere.
     """
+    if _XXH3 is None:
+        return check_in_python(data)
+    assert len(data) > 240, "only blocks are checked"
+    found = _XXH3(bytes(data), len(data))
+    return found.low | (found.high << 64)
+
+
+def check_in_python(data: bytes) -> int:
+    """check() without libxxhash. Only XXH3's path for inputs over 240 bytes is here, which every block takes."""
     length = len(data)
     assert length > 240, "only blocks are checked"
     accumulators = [_P32_3, _P64_1, _P64_2, _P64_3, _P64_4, _P32_2, _P64_5, _P32_1]

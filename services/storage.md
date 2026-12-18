@@ -1973,7 +1973,11 @@ reads a disk image's volume at the 1 MB offset the build writes it at. With
 64 MB with at least a quarter of it free, and a disk image's partition with it.
 `--free` counts a volume with less than that many bytes free as too small. The
 image is written sparse, so the room costs nothing on the host until it is
-used. This is
+used. An update reads, checks and writes again every block in use, and holds
+what the volume's files hold in memory; free space and the holes in a file cost
+neither. libxxhash, which ccache brings on macOS and apt on Linux, computes the
+checks: without it they are computed in Python, which takes minutes for each
+gigabyte in use. This is
 how a bundle or game data reaches the data volume a QEMU run uses, with the
 machine stopped:
 
