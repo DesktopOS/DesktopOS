@@ -1250,8 +1250,8 @@ public:
   void noteLaunchers(uint64_t session, const std::vector<uint64_t> &launchers);
 
   // Handles Compositor.adopt for the program `application`, whose session is `session`: the dialog
-  // whose own channel's far end is `peer` is drawn by it from then on, through the channel this
-  // returns. See services/windows.md, Dialogs drawn by another program.
+  // or tiled window whose own channel's far end is `peer` is drawn by it from then on, through the
+  // channel this returns. See services/windows.md, Dialogs drawn by another program.
   desktop::ChannelHandle adopt(uint64_t peer, std::string application, uint64_t session,
                                desktop::SystemCallError &error);
 
@@ -1972,11 +1972,11 @@ private:
     bool returned = false;
 
     // The object ID of the compositor's end of the window's own channel, the one createWindow,
-    // Window.dialog or Window.popup gave, which Compositor.adopt finds a dialog by.
+    // Window.dialog or Window.popup gave, which Compositor.adopt finds the window by.
     uint64_t channel = 0;
 
-    // The program drawing a dialog another program made, as the Loader names it, and its session,
-    // once it has taken the dialog over (Compositor.adopt); empty and zero while the program that
+    // The program drawing a window another program made, as the Loader names it, and its session,
+    // once it has taken the window over (Compositor.adopt); empty and zero while the program that
     // made it draws it. Windows opened through it inherit them. See drawerOf().
     std::string drawer;
     uint64_t drawerSession = 0;
@@ -4306,7 +4306,8 @@ desktop::ChannelHandle Screen::adopt(uint64_t peer, std::string application, uin
   auto found = std::ranges::find_if(windows_, [peer](const Entry &entry) {
     return peer && (entry.channel == peer) && !entry.server->finished();
   });
-  if ((found == windows_.end()) || !found->parent) {
+  // A dialog or a tiled window: neither a panel nor an overlay of any kind.
+  if ((found == windows_.end()) || found->panelOutput || overlayFor(found->service->identifier())) {
     error = desktop::SystemCallError::kInvalid;
     return {};
   }
@@ -7091,7 +7092,9 @@ desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t aske
     return focusedSession_ && (found != lineages_.end()) &&
            (std::ranges::find(found->second, focusedSession_) != found->second.end());
   };
-  if (!activations_.inUse(asker, focusedSession_, now) && !launchedByFocused()) {
+  // One allowed to come forward itself may pass that on.
+  if (!activations_.inUse(asker, focusedSession_, now) && !launchedByFocused() &&
+      !activations_.take(asker, now)) {
     return desktop::SystemCallError::kNotReady;
   }
   if (auto waiting = activations_.waitingFor(session, now)) {
@@ -11231,7 +11234,7 @@ public:
     auto error = desktop::SystemCallError::kInvalid;
     auto channel = screen_.adopt(peer, application_, session_, error);
     if (!channel.isValid()) {
-      desktop::base::logWarning("%s could not take over a dialog: %ld.", application_.c_str(),
+      desktop::base::logWarning("%s could not take over a window: %ld.", application_.c_str(),
                                 static_cast<long>(error));
       context.fail(error);
       co_return;

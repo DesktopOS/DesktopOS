@@ -19207,7 +19207,12 @@ static desktop::base::Async<std::string> adopting(desktop::base::Executor &execu
   desktop::base::Channel own;
   if (failure.empty() &&
       (co_await adopt(co_await parent.connect(), own) != SystemCallError::kInvalid)) {
-    failure = "a window that is not a dialog was taken over.";
+    failure = "a window was taken over through a channel that is not its own.";
+  }
+  if (failure.empty() &&
+      (co_await adopt(co_await desktop::window::Window::makeWindow(executor, "Taken over alone"),
+                      own) != SystemCallError::kSuccess)) {
+    failure = "a window of its own was not taken over.";
   }
   transport.stop();
   co_return failure;

@@ -1251,13 +1251,15 @@ focus where it was; the seat's handling of one is tested on the build machine.
 
 A program that draws a dialog another program made, as the Open service draws a file dialog, takes
 it over with `Compositor.adopt`, passing the channel `Window.dialog` gave, and draws it through the
-channel the answer gives. The compositor finds the dialog by that channel's far end, its own end of
-the dialog's channel, so only a holder of that channel can take a dialog over, and only for itself.
-Every other channel to the dialog closes as it is taken over: the one handed over, any
-`Window.connect` made through it, and the dialogs, popups and menus opened through them, so the
-program that made it can no longer draw it, read what is typed there or lay anything over it. A
-dialog is taken over once, and only through its own channel; a connection, or a window that is not
-a dialog, is `kInvalid`, and a second taking over `kBusy`.
+channel the answer gives. A program with no window to make a dialog of hands over a floating window
+instead (`window::Window::makeWindow`), and what follows is as true of it. The compositor finds the
+dialog by that channel's far end, its own end of the dialog's channel, so only a holder of that
+channel can take a dialog over, and only for itself. Every other channel to the dialog closes as it
+is taken over: the one handed over, any `Window.connect` made through it, and the dialogs, popups
+and menus opened through them, so the program that made it can no longer draw it, read what is typed
+there or lay anything over it. A dialog is taken over once, and only through its own channel; a
+connection, a popup or a window the desktop's programs alone make is `kInvalid`, and a second taking
+over `kBusy`.
 
 It stays the program's dialog in every other way: modal to its window, charged to it, named and
 shown with its icon, listed as its dialog for [automation](../library/automation/README.md). But
@@ -1265,7 +1267,7 @@ the program drawing it is the one its [clipboard](#clipboard) use, its [drags an
 it](#drag-and-drop) are, as are those of the dialogs, popups and menus opened through it once it
 is taken over: a file dialog's copies are the Open service's, and files dropped on it are given to
 the Open service, which sees them already, rather than to the program. `useDialogs` takes a dialog
-over and checks the channels closed and the refusals.
+and a window over and checks the channels closed and the refusals.
 
 ### Workspaces
 
@@ -1636,7 +1638,8 @@ may then activate one window, or open one that takes the focus, once, within ten
 window of the program that opened without focus in the ten seconds before comes forward at once
 instead, as when a program opens its window before the Open service has asked. The program that
 asked must be one a person is using, one that has focus or had it in the last ten seconds, as the
-launcher has as it closes, so a program cannot pull the screen to itself by asking the Open service
+launcher has as it closes, or one it launched, or one allowed to come forward itself, which passes
+that on; so a program cannot pull the screen to itself by asking the Open service
 to open itself; otherwise `allowActivation` allows nothing and fails with `kNotReady`. Without an
 allowance `Window.activate` fails with `kAccessDenied`; the panel, overlays and dialogs get
 `kNoCall`. The application decides which window an opening brings forward, or opens a new one

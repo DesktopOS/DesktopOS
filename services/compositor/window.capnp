@@ -1009,8 +1009,9 @@ interface Compositor {
   locked @27 (since :UInt32) -> (locked :Bool, generation :UInt32);
 
   # Takes over drawing a dialog another program made of one of its windows (Window.dialog), as the
-  # Open service draws the file dialogs programs ask it for (services/open.md#the-powerbox).
-  # `dialog` is the channel Window.dialog gave, which that program handed the caller, and is
+  # Open service draws the file dialogs programs ask it for (services/open.md#the-powerbox), or a
+  # tiled window it made (createWindow), as a program with no window for a dialog does.
+  # `dialog` is the channel that call gave, which that program handed the caller, and is
   # consumed. The answer is a new channel to the dialog, which from then on is the one it ends with.
   # Every other channel to it closes, the one handed over and any Window.connect made, and so do
   # the dialogs, popups and menus opened through them, so the program that made it can no longer
@@ -1020,9 +1021,9 @@ interface Compositor {
   # of the dialogs, popups and menus opened through it. See services/windows.md, Dialogs drawn by
   # another program.
   #
-  # kInvalid for a channel that is not a dialog's own as Window.dialog gave it: one leading to no
-  # window, to a window that is not a dialog, or a Window.connect channel; kBusy for a dialog taken
-  # over already, and kNoMemory when the new channel cannot be made.
+  # kInvalid for a channel that is not the window's own as Window.dialog or createWindow gave it:
+  # one leading to no window, to a window of another kind, or a Window.connect channel; kBusy for
+  # one taken over already, and kNoMemory when the new channel cannot be made.
   adopt @28 (dialog :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"))
       -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 

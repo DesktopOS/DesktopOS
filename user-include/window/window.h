@@ -547,6 +547,10 @@ public:
   // charged to this window's process. Invalid if this window is not open or the compositor refused.
   base::Async<base::Channel> makeDialog(const char *title);
 
+  // Opens a floating window of the program's as open does, and returns its channel as makeDialog
+  // does, for a program with no window for another process's dialog to be over.
+  static base::Async<base::Channel> makeWindow(base::Executor &executor, const char *title);
+
   // Opens an undecorated popup anchored to this window, which may itself be an interactive popup,
   // as a menu opens a submenu. `popup` must not be open. `placement` chooses the side of the
   // anchor, and the popup is constrained to the output. `granted` is owner-relative. Focus leaving
@@ -826,6 +830,10 @@ private:
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation, uint32_t output,
                            uint32_t placement = 0, std::string entry = {});
+  // The channel of a new window, as Compositor.createWindow gives it.
+  static base::Async<base::Channel> make(base::Executor &executor, const char *title, Role role,
+                                         Presentation presentation, uint32_t output,
+                                         uint32_t placement, std::string entry);
   struct State;
 
   base::Executor &executor_;

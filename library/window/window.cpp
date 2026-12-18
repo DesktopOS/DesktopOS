@@ -275,25 +275,36 @@ base::Async<bool> Window::create(const char *title, Role role, Presentation pres
     co_return false;
   }
   stopped_ = false;
+  co_return co_await attach(
+      co_await make(executor_, title, role, presentation, output, placement, std::move(entry)));
+}
+
+base::Async<base::Channel> Window::makeWindow(base::Executor &executor, const char *title) {
+  return make(executor, title, Role::kTiled, Presentation::kFloating, 0, 0, {});
+}
+
+base::Async<base::Channel> Window::make(base::Executor &executor, const char *title, Role role,
+                                        Presentation presentation, uint32_t output,
+                                        uint32_t placement, std::string entry) {
   if (!base::bootstrapChannel().isValid()) {
     base::logWarning("No bootstrap channel; cannot reach the compositor.");
-    co_return false;
+    co_return base::Channel();
   }
 
   base::Channel compositor;
-  if (auto opened = co_await base::openService(executor_, "windows"); opened.ok()) {
+  if (auto opened = co_await base::openService(executor, "windows"); opened.ok()) {
     compositor = opened.handles.service.take();
   }
 
   if (!compositor.valid()) {
     base::logWarning("Could not reach the compositor.");
-    co_return false;
+    co_return base::Channel();
   }
 
   base::Channel window;
 
   {
-    base::rpc::Client transport(executor_, std::move(compositor),
+    base::rpc::Client transport(executor, std::move(compositor),
                                 desktop::rpc::Compositor::kInterfaceId);
     desktop::rpc::Compositor::Client client(transport);
     transport.start();
@@ -317,11 +328,7 @@ base::Async<bool> Window::create(const char *title, Role role, Presentation pres
     transport.stop();
   }
 
-  if (!window.valid()) {
-    co_return false;
-  }
-
-  co_return co_await attach(std::move(window));
+  co_return window;
 }
 
 base::Async<bool> Window::attach(base::Channel channel) {
