@@ -80,6 +80,9 @@ has, the worker asks VmManager (`VmHost.forward`), which lets the window come fo
 launched one running a command in Linux, as Terminal is in use when a command is typed in it. An
 application opened from the launcher or with a file may come forward as the host's own may.
 
+A popup of the host's takes the keyboard, and Linux is not told: its window keeps the focus there,
+and gives the popup the keys itself. Chromium closes a menu whose window loses the focus.
+
 A program that is running already asks for its window to come forward (`ACTIVATE`), as when a second
 start of it hands over a file, and the compositor decides by the same rule. Every program has the
 bridge's standing token for that in `XDG_ACTIVATION_TOKEN`, and in `DESKTOP_STARTUP_ID` for GTK 3.
@@ -123,7 +126,7 @@ other's.
   opened by the host's program for it, as one a program of the host's opens is. Where the host has
   none, or does not have the file, the environment's own `/usr/bin/xdg-open` opens it, if it has
   one.
-- **File dialogs.** A program that asks the portal for a file dialog, as GTK's do,
+- **File dialogs.** A program that asks the portal for a file dialog, as Electron's and GTK's do,
   gets the host's, over its window, or in one of its own if the program has none. What a person
   chooses that no shared folder holds is shared with Linux by itself: a file to open, to read; one
   to save as, to change; a folder, to change.
@@ -187,9 +190,10 @@ name, so the agent writes one that is its own dark style and has `XDG_DATA_DIRS`
   folder.
 - Programs that draw their own file dialogs, as X11's do, show Linux's files.
 - X11's programs are not told of the color scheme.
-- A program in an environment cannot make a user namespace, which Linux refuses one in a chroot. A
-  sandbox that uses them needs another way, as Chromium's has its set-user-ID helper. Electron's
-  applications have not been tried.
+- A program in an environment cannot make a user namespace, which Linux refuses one in a chroot.
+  Electron's and Chromium's sandbox then needs its set-user-ID helper, which their packages install.
+  Electron unpacked from an archive does not start until its `chrome-sandbox` is root's with mode
+  4755.
 - An icon that is an XPM image is not shown.
 - Applications that run in a terminal are not in the launcher.
 - The screen programs are told of is the first display as it was when the bridge connected.

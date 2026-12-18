@@ -1158,8 +1158,9 @@ private:
     while (co_await shown->window.input(events)) {
       for (const auto &event : events) {
         // Linux is told of the clipboard first, as a program may paste as soon as it has the focus.
+        // A popup takes the focus from its window, which knows of it.
         if ((event.kind == window::Input::kClipboardChanged) ||
-            (event.kind == window::Input::kFocused)) {
+            ((event.kind == window::Input::kFocused) && shown->framed())) {
           (void)co_await offerClipboard(link, shown);
         }
         link->pass(shown, event);

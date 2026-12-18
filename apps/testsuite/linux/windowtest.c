@@ -16,7 +16,8 @@
 //
 // The window is a checkerboard with a border that touches its edges. It shows a square for each key
 // pressed, whose color is the key's, and a press of a pointer button opens a popup at the pointer
-// or closes the one that is open.
+// or closes the one that is open. The popup asks for no grab, and closes if the window loses the
+// keyboard, as a menu of Chromium's does.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -53,6 +54,7 @@ enum {
   kPointerEnter = 0,
   kPointerMotion = 2,
   kPointerButton = 3,
+  kKeyboardLeave = 2,
   kKeyboardKey = 3,
   kShellCreatePositioner = 1,
   kShellGetSurface = 2,
@@ -76,7 +78,6 @@ enum {
   kBottomRight = 8,
   kSlide = 3,
   kPopupDestroy = 0,
-  kPopupGrab = 1,
   kPopupDone = 1,
   kOpaqueFormat = 1,
 
@@ -286,7 +287,7 @@ static void closePopup(void) {
   popup = (struct Surface){};
 }
 
-static void openPopup(uint32_t serial) {
+static void openPopup(void) {
   popup.width = 160;
   popup.height = 96;
   begin(shell, kShellCreatePositioner);
@@ -318,10 +319,6 @@ static void openPopup(uint32_t serial) {
   add(positioner);
   end(-1);
   begin(positioner, kPositionerDestroy);
-  end(-1);
-  begin(popup.role, kPopupGrab);
-  add(seat);
-  add(serial);
   end(-1);
   begin(popup.surface, kSurfaceCommit);
   end(-1);
@@ -410,8 +407,10 @@ static void take(uint32_t object, uint32_t event, const uint32_t *arguments) {
     if (popup.role) {
       closePopup();
     } else {
-      openPopup(arguments[0]);
+      openPopup();
     }
+  } else if (object == keyboard && event == kKeyboardLeave && popup.role) {
+    closePopup();
   } else if (object == keyboard && event == kKeyboardKey && arguments[3] && keyCount < kMostKeys) {
     keys[keyCount++] = arguments[2];
     draw(&window);

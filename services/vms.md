@@ -932,6 +932,9 @@ two C libraries' `memcpy`, both of which store a large copy
 - **One guest**, shared by every command, with the user's identity. `system` has no `sudo`.
 - **A guest with a connection open is paused but not saved**, as one whose program keeps a
   connection to the internet is.
+- **A command in the background takes some of what is typed** in the Terminal it was started from, as
+  any background program that reads its input does: there are no process groups to stop it. Give one
+  with a window no input, as in `linux code < /dev/null &`.
 - **A command does not outlive the computer stopping**: its program is saved with the guest, but
   its connection to `linux` is gone as the guest resumes.
 - **A guest saved by another worker or Linux component is not resumed**, as after a system update,
