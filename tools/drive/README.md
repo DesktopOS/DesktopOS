@@ -10,15 +10,27 @@ the screen with the images in [golden/](golden) at each step:
 | `launcher` | the launcher, opened with Super+Space, with a search typed into it, above the Terminal after `echo Hello, World! $((6*7))` ran in it; and again after the session was locked and unlocked |
 | `locked` | the [lock screen](../../services/lock.md) with no password set, over the wallpaper, after Super+L |
 | `unlock` | the lock screen at boot, listing the one user volume, which is encrypted, from [encrypted.json](encrypted.json), after which `desktop` is checked again |
+| `linux` | the window of a program in Linux ([bridge.md](../../services/vms/bridge.md)) beside the Terminal that started it, after keys typed in it and a press that opened its popup, from [linux.json](linux.json) |
 
 Together they exercise booting to the shell, a resize through QEMU's VNC server, a click, typing
 with and without Shift, Enter, a key chord, locking and unlocking the session, and drawing the bar,
-wallpaper, window frames, terminal text, the launcher and the lock screen. [tools/drive.py](../drive.py) runs them; its `--help` describes the steps.
+wallpaper, window frames, terminal text, the launcher and the lock screen. `linux` does the same for
+the windows of Linux's programs where both Linux and the compositor draw on the processor: their
+size, position, colors and opacity, and their input. [tools/drive.py](../drive.py) runs them; its
+`--help` describes the steps.
 
 ```bash
 tools/drive.py run <arch> --fresh tools/drive/goldens.json
 tools/drive.py run <arch> --fresh --encrypt "correct horse" tools/drive/encrypted.json
+tools/drive.py run <arch> --fresh --add /Apps/Linux ../DesktopOS-Ports/out/<arch>/Linux \
+    --add /Home/windowtest build/<arch>/windowtest tools/drive/linux.json
 ```
+
+The last needs a build machine where virtual machines run in QEMU
+([guests.md](../../kernel/guests.md#testing)), and the Linux port built, with `./ports.py build linux
+--arch <arch>` in `../DesktopOS-Ports`. The program is the test suite's
+[windowtest.c](../../apps/testsuite/linux/windowtest.c), which `ninja -C build/<arch> windowtest`
+builds.
 
 `--fresh` matters: a setting earlier runs left in `Data.img`, such as another wallpaper, changes the
 screen. A step that fails leaves the screen it saw, and the same with every differing pixel magenta,

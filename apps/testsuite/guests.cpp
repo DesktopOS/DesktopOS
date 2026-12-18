@@ -7,8 +7,10 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <algorithm>
+#include <applications/identity.h>
 #include <arpa/inet.h>
 #include <atomic>
+#include <automation/automation.h>
 #include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -49,6 +51,7 @@
 #include <unistd.h>
 #include <vector>
 #include <vms.rpc.h>
+#include <window.rpc.h>
 #if defined(__x86_64__)
 #include <cpuid.h>
 #endif
@@ -925,6 +928,8 @@ int testLinuxHome() {
                           "~/hosted/a.txt && ln -s a.txt ~/hosted/link && head -c 300000 "
                           "/dev/urandom > ~/hosted/large && sha256sum ~/hosted/large"},
                          digest, 30);
+  // A command run in it starts there.
+  failures += expectLinux({"sh", "-c", "[ \"$PWD\" = ~/hosted/sub ]"}, 0, "", 30, folder + "/sub");
   digest = "sha256:" + digest.substr(0, digest.find(' '));
   if (status != 0) {
     base::logError("Linux: files for the host to read could not be made (%d).", status);
@@ -1814,6 +1819,84 @@ int testLinuxGpu() {
   return failures;
 }
 
+// What the compositor lists the window of Linux's called `title` as, and with `close`, asks it and
+// every other window to close.
+std::optional<automation::Window> linuxWindow(const char *title, bool close = false) {
+  base::Executor executor;
+  std::optional<automation::Window> found;
+  executor.spawn([](base::Executor &executor, const char *title, bool close,
+                    std::optional<automation::Window> &found) -> base::Task {
+    automation::Desktop desktop(executor);
+    std::vector<automation::Window> windows;
+    if (co_await desktop.open() &&
+        (co_await desktop.windows(windows) == SystemCallError::kSuccess)) {
+      for (const auto &window : windows) {
+        if ((window.title == title) && (window.application == applications::kLinux)) {
+          found = window;
+        }
+      }
+    }
+    if (close) {
+      if (auto opened = co_await base::openService(executor, "windows"); opened.ok()) {
+        base::rpc::Client transport(executor, opened.handles.service.take(),
+                                    rpc::Compositor::kInterfaceId);
+        rpc::Compositor::Client compositor(transport);
+        transport.start();
+        (void)co_await compositor.closeAllRequest().send();
+        transport.stop();
+      }
+    }
+    executor.stop();
+  }(executor, title, close, found));
+  executor.run();
+  executor.drain();
+  return found;
+}
+
+// A program in Linux that draws in shared memory, linux/windowtest.c, has a window here, which is
+// one of Linux's, and ends when the window is asked to close, as the window then does. And what
+// Linux opens that nothing here does is told so.
+int testLinuxWindow() {
+  constexpr char kTitle[] = "Linux window test";
+  std::error_code error;
+  std::filesystem::copy_file("/User/Fixtures/windowtest", kShared + "/windowtest",
+                             std::filesystem::copy_options::overwrite_existing, error);
+  if (error) {
+    base::logError("Linux: its window test could not be copied: %s.", error.message().c_str());
+    return 1;
+  }
+  auto started = std::chrono::steady_clock::now();
+  auto failures = expectLinux(
+      {"sh", "-c",
+       "cp " + kShared + "/windowtest /tmp && chmod 755 /tmp/windowtest && (setsid " +
+           "/tmp/windowtest '" + kTitle + "' </dev/null >/tmp/window 2>&1 &) && while [ ! -s " +
+           "/tmp/window ]; do sleep 0.1; done; cut -d ' ' -f 1 /tmp/window"},
+      0, "shown\n", 60);
+  base::logInfo("Linux: a program's window was shown after %lld ms.",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - started)
+                                           .count()));
+  auto window = linuxWindow(kTitle, true);
+  if (!window || (window->kind != automation::Kind::Window) || !window->shown) {
+    base::logError("Linux: a program's window is %s.", !window ? "not listed" : "not on screen");
+    ++failures;
+  }
+  failures += expectLinux(
+      {"sh", "-c",
+       "while [ $(wc -l </tmp/window) -lt 2 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
+      0, "closed\n", 30);
+  for (int tries = 0; linuxWindow(kTitle); ++tries) {
+    if (tries == 50) {
+      base::logError("Linux: a program's window stayed once the program ended.");
+      ++failures;
+      break;
+    }
+    usleep(100'000);
+  }
+  return failures + expectLinux({"sh", "-c", "xdg-open nothing-opens:this 2>&1; echo $?"}, 0,
+                                "xdg-open: nothing opens nothing-opens:this\n4\n", 30);
+}
+
 // Leaves a program running that holds a context on the GPU.
 int holdLinuxGpu() {
   return expectLinux(
@@ -1990,6 +2073,7 @@ int testLinux() {
   failures += testLinuxServers();
   failures += testLinuxEnvironments();
   failures += testLinuxGpu();
+  failures += testLinuxWindow();
   failures += testLinuxMemory();
   failures += testLinuxGrowth();
   unsigned long long stolen = 0;

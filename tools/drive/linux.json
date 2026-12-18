@@ -1,0 +1,15 @@
+[
+  {"wait": "Desktop shell is ready"},
+  {"resize": [1280, 800]},
+  {"click": [148, 14]},
+  {"sleep": 6},
+  {"type": "linux --environment system ~/windowtest\n"},
+  {"sleep": 4},
+  {"click": [818, 502]},
+  {"wait": "Linux started in"},
+  {"sleep": 6},
+  {"type": "typed"},
+  {"click": [900, 300]},
+  {"sleep": 1},
+  {"golden": "linux", "ignore": [[1080, 0, 200, 56]], "timeout": 60}
+]

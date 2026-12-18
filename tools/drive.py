@@ -978,33 +978,45 @@ def prepare(arguments) -> None:
             raise SystemExit("out/" + arguments.architecture + "/production holds nothing for --no-build to boot.")
     else:
         run.prepare(MODE, arguments.architecture, fresh=arguments.fresh)
+    if arguments.add:
+        add_data(arguments.architecture, arguments.add)
     if arguments.encrypt:
         encrypt_data(arguments.architecture, arguments.encrypt)
 
 
-def encrypt_data(architecture: str, password: str) -> None:
-    """Rewrites the staged Data.img encrypted under `password`, or under the key it is already under, which the same
-    password must open."""
+def rewrite_data(architecture: str, what: str, options: list[str]) -> None:
+    """Writes the staged Data.img again with mkdesktopfs.py's `options`; `what` names doing so."""
     image = os.path.join(output_directory(architecture, MODE), "Data.img")
+    result = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "tools", "mkdesktopfs.py"), "--update", image, *options],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise SystemExit(what + " Data.img failed: " + result.stderr.strip())
+
+
+def add_data(architecture: str, added: list[list[str]]) -> None:
+    """Puts files, and what directories hold, in the staged Data.img at the paths given with each."""
+    options = ["--grow"]
+    for path, source in added:
+        if os.path.isdir(source):
+            options += ["--remove", path, "--tree", path, source]
+        elif os.path.isfile(source):
+            options += ["--executable" if os.access(source, os.X_OK) else "--entry", path, source]
+        else:
+            raise SystemExit(source + " does not exist.")
+    rewrite_data(architecture, "Adding to", options)
+
+
+def encrypt_data(architecture: str, password: str) -> None:
+    """Encrypts the staged Data.img under `password`, or under the key it is already under, which the same password
+    must open."""
     with tempfile.NamedTemporaryFile("w", suffix=".password") as written:
         written.write(password + "\n")
         written.flush()
-        result = subprocess.run(
-            [
-                sys.executable,
-                os.path.join(ROOT, "tools", "mkdesktopfs.py"),
-                "--update",
-                image,
-                "--encrypt",
-                "--password-file",
-                written.name,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    if result.returncode:
-        raise SystemExit("Encrypting Data.img failed: " + result.stderr.strip())
+        rewrite_data(architecture, "Encrypting", ["--encrypt", "--password-file", written.name])
 
 
 def start(arguments) -> int:
@@ -1155,6 +1167,15 @@ def main() -> int:
     def build_options(command) -> None:
         command.add_argument("--fresh", action="store_true", help="start from the data volume the build made")
         command.add_argument("--no-build", action="store_true", help="boot what out/<arch>/production holds")
+        command.add_argument(
+            "--add",
+            nargs=2,
+            action="append",
+            default=[],
+            metavar=("PATH", "FILE"),
+            help="put FILE, or what a directory holds, at PATH on the data volume before booting: /Home/a is"
+            " /User/Home/a; repeatable",
+        )
         command.add_argument(
             "--encrypt",
             metavar="PASSWORD",

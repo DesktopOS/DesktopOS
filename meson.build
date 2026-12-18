@@ -3012,35 +3012,45 @@ data_command = [
 # which cargo builds, with LibcTest, the libc crate's check, GoFixture, which desktop-go builds with
 # cgo, and GoFixtureNoCgo, without, and XSysTest, the check of the SDK's golang.org/x/sys.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
-# A program for Linux in a virtual machine that uses the GPU, with no C library. It speaks the AMD
-# protocol, which drivers/testgpu serves.
+# Programs for Linux in a virtual machine, with no C library.
+linux_program_command = [
+  meson.get_compiler('c').cmd_array()[-1],
+  '--target=' + arch + '-linux-gnu',
+  '-std=gnu23',
+  '-O2',
+  '-ffreestanding',
+  '-fno-stack-protector',
+  '-nostdlib',
+  '-static',
+  '-fuse-ld=lld',
+  '-Wl,--strip-all',
+  first_party_warning_flags,
+  '-MD',
+  '-MF',
+  '@DEPFILE@',
+]
+# One that uses the GPU. It speaks the AMD protocol, which drivers/testgpu serves.
 linux_gpu_test = custom_target(
   'gputest',
   input: 'apps/testsuite/linux/gputest.c',
   output: 'gputest',
   depfile: 'gputest.d',
-  command: [
-    meson.get_compiler('c').cmd_array()[-1],
-    '--target=' + arch + '-linux-gnu',
-    '-std=gnu23',
-    '-O2',
-    '-ffreestanding',
-    '-fno-stack-protector',
-    '-nostdlib',
-    '-static',
-    '-fuse-ld=lld',
-    '-Wl,--strip-all',
-    first_party_warning_flags,
+  command: linux_program_command + [
     '-Wno-gnu-variable-sized-type-not-at-end',
     '-I' + src_root / 'apps' / 'testsuite' / 'linux' / 'include',
     amdgpu_protocol_flags,
-    '-MD',
-    '-MF',
-    '@DEPFILE@',
     '-o',
     '@OUTPUT@',
     '@INPUT@',
   ],
+)
+# And one with a window, in shared memory, which the suite and tools/drive/linux.json run.
+linux_window_test = custom_target(
+  'windowtest',
+  input: 'apps/testsuite/linux/windowtest.c',
+  output: 'windowtest',
+  depfile: 'windowtest.d',
+  command: linux_program_command + ['-o', '@OUTPUT@', '@INPUT@'],
 )
 # The media extension fixture's manifest, declaring what it reads and decodes.
 media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
@@ -3148,12 +3158,16 @@ test_data_command = [
   '--entry',
   '/Fixtures/gputest',
   linux_gpu_test[0],
+  '--entry',
+  '/Fixtures/windowtest',
+  linux_window_test[0],
 ]
 foreach name, clip : media_test_clips
   test_data_command += ['--entry', '/Media/' + name, clip]
 endforeach
 test_data_inputs = [
   linux_gpu_test[0],
+  linux_window_test[0],
   rust_fixtures[0],
   libc_test[0],
   go_fixtures[0],
