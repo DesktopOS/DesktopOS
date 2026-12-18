@@ -40,7 +40,8 @@ enum class Session : uint8_t { kCommand, kFiles, kDocker, kServer };
 // Linux's files through, is connected to the agent's files port
 // (services/vms.md#linux-files-on-the-host), and a Docker session's, a program's connection to
 // Docker's socket, to its Docker port, where each end's shutdown is carried to the other
-// (services/vms.md#docker).
+// (services/vms.md#docker). The window bridge connects to a port of its own, and a channel to that
+// connection goes to the worker's main thread (services/vms/bridge.md).
 //
 // A thread of its own moves bytes between the sessions' channels or the host's sockets and the
 // guest, waiting on a port for them and for what the processors' threads tell it. Each direction
@@ -65,13 +66,15 @@ public:
   std::vector<uint32_t> ports() const { return {ports_.begin(), ports_.end()}; }
 
   // How many sessions and connections to Linux's servers are open, counting running containers as
-  // one, and since when there have been none and nothing was sent on a files session, in the
-  // monotonic clock's nanoseconds. A files session is not counted: what is sent on it counts as
-  // using the guest when it is sent.
+  // one and open windows as one, and since when there have been none and nothing was sent on a
+  // files session, in the monotonic clock's nanoseconds. A files session is not counted: what is
+  // sent on it counts as using the guest when it is sent.
   uint32_t sessions() const { return sessions_.load(); }
 
-  // Whether a container runs, as the agent's Containers says. Under the machine's lock.
-  void containers(bool running);
+  // Whether a container runs, as the agent's Containers says, and whether a program in Linux has a
+  // window open, which each count as a session. Under the machine's lock.
+  void containers(bool running) { use(containers_, running); }
+  void windows(bool open) { use(windows_, open); }
   uint64_t idleSince() const { return idleSince_.load(); }
 
   // Counts what has been sent on files sessions, either way, so that whoever is about to pause the
@@ -83,8 +86,9 @@ public:
   bool tell(const std::string &message);
 
   // Whether Linux has only connections a saved guest can do without: the agent's control
-  // connection and files sessions, which VmManager makes again. Under the machine's
-  // lock. A guest saved with others has them reset as it resumes.
+  // connection and the window bridge's, which are made again from Linux, and files sessions, which
+  // VmManager makes again. Under the machine's lock. A guest saved with others has them reset as
+  // it resumes.
   bool saveable() const;
   bool save(Saved &saved) override;
   bool load(Loaded &loaded) override;
@@ -106,6 +110,10 @@ public:
   // Called under the machine's lock with each message the agent sends on its control connection
   // but Hello.
   std::function<void(agent::Type type, std::string_view payload)> listener;
+
+  // Called under the machine's lock with the far end of a channel to a connection the window bridge
+  // made, which takes it. Without it the bridge is refused.
+  std::function<void(ChannelHandle channel)> bridged;
 
   // The name of the user commands run as, which the agent is told after the time. Set before start.
   std::string user;
@@ -196,6 +204,9 @@ private:
     Session kind = Session::kCommand;
     bool files = false;
     bool markSent = false;
+
+    // The window bridge's, which is not counted as a session: the windows it opens are.
+    bool bridge = false;
   };
 
   // A host socket listening on loopback at a port a server in Linux listens on, made outside the
@@ -253,6 +264,12 @@ private:
   };
   void connect(const Given &given);
 
+  // Counts as a session while `holds`, which it keeps in `held`.
+  void use(bool &held, bool holds);
+
+  // A connection the guest asked for, which is answered.
+  Connection &admit(const Header &header);
+
   // Something was sent on a files session: the guest is not idle, and is resumed if the host sent
   // it.
   void touched(bool byHost);
@@ -297,8 +314,9 @@ private:
   std::vector<Header> replies_;
   // Sessions given before the agent was ready.
   std::vector<Given> waiting_;
-  // Whether the agent last said a container runs, which counts as a session.
+  // Whether the agent last said a container runs, and whether Linux has windows open.
   bool containers_ = false;
+  bool windows_ = false;
   std::vector<uint8_t> packet_;
   // What a relay reads from the host's socket into.
   std::vector<uint8_t> received_;

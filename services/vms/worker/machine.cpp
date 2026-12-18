@@ -122,6 +122,7 @@ bool Machine::start(SavedGuest *saved) {
   }
   sockets_->user = configuration_.user;
   sockets_->network = configuration_.network;
+  sockets_->bridged = bridged;
   sockets_->wanted = [this] {
     if (paused()) {
       resume();
@@ -339,6 +340,11 @@ bool Machine::reclaim(uint64_t most) {
 bool Machine::listProcesses() {
   std::lock_guard guard(lock_);
   return sockets_->tell(agent::Writer(agent::Type::kProcesses).finish());
+}
+
+void Machine::windows(bool open) {
+  std::lock_guard guard(lock_);
+  sockets_->windows(open);
 }
 
 virtio::Balloon::Statistics Machine::statistics() {

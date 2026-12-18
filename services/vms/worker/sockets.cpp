@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <utility>
+#include <vms/bridge.h>
 
 namespace desktop::vms::worker::virtio {
 namespace {
@@ -212,12 +213,12 @@ void Sockets::add(ChannelHandle session, Session kind, uint32_t port, bool ipv6)
   }
 }
 
-void Sockets::containers(bool running) {
-  if (running == containers_) {
+void Sockets::use(bool &held, bool holds) {
+  if (holds == held) {
     return;
   }
-  containers_ = running;
-  if (running) {
+  held = holds;
+  if (holds) {
     sessions_ += 1;
   } else if (sessions_.fetch_sub(1) == 1) {
     idleSince_ = now(CLOCK_MONOTONIC);
@@ -255,7 +256,8 @@ void Sockets::connect(const Given &given) {
 }
 
 void Sockets::remove(Connection &connection) {
-  if ((!connection.control && !connection.relay && !connection.files) || connection.incoming) {
+  if ((!connection.control && !connection.relay && !connection.files && !connection.bridge) ||
+      connection.incoming) {
     if (sessions_.fetch_sub(1) == 1) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
@@ -344,17 +346,20 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
     }
     // A connection a program in Linux makes elsewhere, which the next message says where to.
     if ((header.destinationPort == agent::kRelayPort) && network && ready_) {
-      auto connection = std::make_unique<Connection>();
-      connection->id = nextId_++;
-      connection->hostPort = header.destinationPort;
-      connection->guestPort = header.sourcePort;
-      connection->relay = true;
-      connection->open = true;
-      connection->peerBuffer = header.buffer;
-      connection->peerForwarded = header.forwarded;
-      replies_.push_back(headerFor(*connection, kResponse));
-      byId_[connection->id] = connection.get();
-      connections_[keyOf(connection->hostPort, connection->guestPort)] = std::move(connection);
+      admit(header).relay = true;
+      return;
+    }
+    if ((header.destinationPort == DESKTOP_BRIDGE_PORT) && bridged && ready_) {
+      ChannelHandle ends[2];
+      if (base::channelCreate(&ends[0], &ends[1]) != SystemCallError::kSuccess) {
+        refuse(header);
+        return;
+      }
+      auto &connection = admit(header);
+      connection.bridge = true;
+      connection.channel = ends[0];
+      bridged(ends[1]);
+      wake();
       return;
     }
     if (header.destinationPort != agent::kControlPort) {
@@ -368,17 +373,7 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
         break;
       }
     }
-    auto connection = std::make_unique<Connection>();
-    connection->id = nextId_++;
-    connection->hostPort = header.destinationPort;
-    connection->guestPort = header.sourcePort;
-    connection->control = true;
-    connection->open = true;
-    connection->peerBuffer = header.buffer;
-    connection->peerForwarded = header.forwarded;
-    replies_.push_back(headerFor(*connection, kResponse));
-    byId_[connection->id] = connection.get();
-    connections_[keyOf(connection->hostPort, connection->guestPort)] = std::move(connection);
+    admit(header).control = true;
     return;
   }
 
@@ -450,6 +445,21 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
   default:
     break;
   }
+}
+
+Sockets::Connection &Sockets::admit(const Header &header) {
+  auto connection = std::make_unique<Connection>();
+  auto &accepted = *connection;
+  accepted.id = nextId_++;
+  accepted.hostPort = header.destinationPort;
+  accepted.guestPort = header.sourcePort;
+  accepted.open = true;
+  accepted.peerBuffer = header.buffer;
+  accepted.peerForwarded = header.forwarded;
+  replies_.push_back(headerFor(accepted, kResponse));
+  byId_[accepted.id] = &accepted;
+  connections_[keyOf(accepted.hostPort, accepted.guestPort)] = std::move(connection);
+  return accepted;
 }
 
 void Sockets::control(Connection &connection, const uint8_t *payload, size_t size) {
@@ -539,7 +549,7 @@ void Sockets::answer(Connection &connection) {
 
 bool Sockets::saveable() const {
   for (const auto &[key, connection] : connections_) {
-    if (!connection->control && !connection->files) {
+    if (!connection->control && !connection->files && !connection->bridge) {
       return false;
     }
   }

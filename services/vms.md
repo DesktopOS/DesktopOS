@@ -5,7 +5,8 @@ the `linux` command. It serves `VmManager` ([vms.capnp](vms/vms.capnp)) as `vms`
 which the full-access programs a person runs declare ([manifest.h](loader/manifest.h)). It starts
 one guest and gives it every command, and a [worker](#the-worker) program runs that guest on the
 kernel's [guests](../kernel/guests.md). It also serves the Linux user's home directory as the
-volume `/Volumes/Linux` ([Linux files on the host](#linux-files-on-the-host)).
+volume `/Volumes/Linux` ([Linux files on the host](#linux-files-on-the-host)). The windows of
+Linux's graphical programs are [the host's](vms/bridge.md).
 
 The guest is of the computer's own architecture: on x86_64 with AMD's SVM or Intel's VMX, and on
 aarch64 at EL2.
@@ -131,7 +132,8 @@ write and the service makes first, and the [folders shared with Linux](#shared-f
 machine stops. It reaches [the network](#the-network) as far as Linux may. One thread runs each of
 the guest's processors; another ([sockets.cpp](vms/worker/sockets.cpp)) moves bytes between
 the sessions or the host's sockets and the guest, a third carries out the disk's requests, and a
-fourth the shared folders'. Up to eight more look up names.
+fourth the shared folders'. Up to eight more look up names. Its main thread keeps
+[the windows of Linux's programs](vms/bridge.md).
 
 The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
 virtio devices ([machine.cpp](vms/worker/machine.cpp) for what is common, and
@@ -165,15 +167,15 @@ ends, and logs a restart as an error.
 ### Idle guests
 
 Every 10 s, the worker looks at how much processor time it has used, which includes the guest's.
-A guest that has run no command or [container](#docker), had no connection to
-[its servers](#servers-in-linux) or Docker and been sent nothing on a
-[files session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor and
-not [the GPU](#the-gpu) since the last look, is paused, and after longer [saved](#saved-guests)
+A guest that has run no command or [container](#docker), had no [window](vms/bridge.md) open and no
+connection to [its servers](#servers-in-linux) or Docker, and been sent nothing on a [files
+session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor and not
+[the GPU](#the-gpu) since the last look, is paused, and after longer [saved](#saved-guests)
 ([main.cpp](vms/worker/main.cpp)). How long is the `system.linux` settings domain's
 ([settings.json](vms/settings.json)): `pauseAfter`, 30 seconds by default, and `saveAfter`, 5
 minutes, each 0 for never, on the Linux page of Settings. The service reads them and gives them to
-each worker (`VmHost.rules`), which uses a change at its next look. A guest that is still
-working, such as one running a program a command left behind, is neither paused nor saved.
+each worker (`VmHost.rules`), which uses a change at its next look. A guest that is still working,
+such as one running a program a command left behind, is neither paused nor saved.
 
 To pause the guest:
 
@@ -924,6 +926,5 @@ two C libraries' `memcpy`, both of which store a large copy
 - **The GPU draws only for environments with GNU's C library**, on x86-64: not for `system`'s programs,
   Alpine's or containers'. What each library lacks is in
   [linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md#what-doesnt-work).
-- **Linux has no display**: a program that shows a window needs a compositor in Linux, whose windows
-  nothing shows on the host.
+- **What Linux's windows lack** is in [their own list](vms/bridge.md#limitations).
 - **Nothing installs the component** but `ports.py install`.

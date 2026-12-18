@@ -8,7 +8,11 @@
     "network:guests",
     "vfs:attach",
     "devices:gpu",
-    "devices:gpu-guest"
+    "devices:gpu-guest",
+    "loader:linux",
+    "windows",
+    "windows:activate",
+    "power.hold"
   ],
   "system": ["vms"],
   "start": "boot"

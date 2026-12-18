@@ -55,6 +55,7 @@
 #include <vector>
 #include <vfs.rpc.h>
 #include <vms.rpc.h>
+#include <window.rpc.h>
 
 // Starts the Linux guest's worker when a command is asked for, and gives it the guest, the files
 // to start, and each command's session; serves the Linux user's home directory as a volume, and
@@ -127,11 +128,13 @@ bool holdsPath(const std::vector<std::pair<std::string, bool>> &folders, const s
 class VmManager;
 
 // How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0 for
-// never, as `system.linux` has them; and how many times they have changed.
+// never, as `system.linux` has them; whether the color scheme is a dark one; and how many times
+// they have changed.
 struct Rules {
   uint64_t generation = 0;
   uint64_t pause = 0;
   uint64_t save = 0;
+  bool dark = false;
 };
 
 // A worker, from its start until it ends, and the sessions given to it.
@@ -143,8 +146,9 @@ public:
   base::rpc::Handled next(NextContext context) override;
   base::rpc::Handled stop(StopContext context) override;
   base::rpc::Handled rules(RulesContext context) override;
+  base::rpc::Handled forward(ForwardContext context) override;
 
-  // Answers the worker's wait for the idle rules to change.
+  // Answers the worker's wait for the rules to change.
   void changed(const Rules &rules);
 
   // Gives the worker a new session, and answers its caller with the other end.
@@ -197,36 +201,62 @@ private:
   uint64_t given_ = 0;
 };
 
-class VmManager final : public rpc::VmManager::Service {
+// A program's connection to the service, which only Power may tell the computer sleeps or stops.
+class Caller final : public rpc::VmManager::Service {
 public:
-  explicit VmManager(base::Executor &executor) : executor_(executor) {}
-
-  // The idle rules, followed from the first asked for on.
-  const Rules &rules();
+  Caller(VmManager &manager, base::Executor &executor, base::Channel channel, bool power,
+         std::vector<uint64_t> launchers)
+      : manager_(manager), power_(power), launchers_(std::move(launchers)),
+        server_(executor, std::move(channel), *this) {
+    server_.start();
+  }
 
   base::rpc::Handled run(RunContext context) override;
   base::rpc::Handled guests(GuestsContext context) override;
-  // Power's alone (PowerCaller).
-  base::rpc::Handled sleeping(SleepingContext context) override {
-    context.fail(SystemCallError::kAccessDenied);
-    co_return;
-  }
+  base::rpc::Handled sleeping(SleepingContext context) override;
+  base::rpc::Handled stopping(StoppingContext context) override;
 
-  base::rpc::Handled stopping(StoppingContext context) override {
-    context.fail(SystemCallError::kAccessDenied);
-    co_return;
-  }
+  // Whether the program has gone, or runs a command in Linux; and the sessions of those that
+  // launched it, as Provider.connect gives them.
+  bool finished() { return server_.finished() && server_.idle(); }
+  bool running() { return ran_ && !server_.finished(); }
+  const std::vector<uint64_t> &launchers() const { return launchers_; }
+
+private:
+  VmManager &manager_;
+  bool power_;
+  bool ran_ = false;
+  std::vector<uint64_t> launchers_;
+  rpc::VmManager::Server server_;
+};
+
+class VmManager final {
+public:
+  using Service = rpc::VmManager::Service;
+
+  explicit VmManager(base::Executor &executor) : executor_(executor) {}
+
+  // The rules, followed from the first asked for on.
+  const Rules &rules();
+
+  // What a caller asks.
+  base::rpc::Handled run(Service::RunContext context);
+  base::rpc::Handled guests(Service::GuestsContext context);
 
   // Pauses each guest as the computer is about to sleep, or resumes each, one at a time.
-  base::rpc::Handled sleep(SleepingContext context);
+  base::rpc::Handled sleep(Service::SleepingContext context);
 
   // Saves each guest as the computer is about to stop, and holds what would start one or give it a
   // session until told the computer goes on.
-  base::rpc::Handled stop(StoppingContext context);
+  base::rpc::Handled stop(Service::StoppingContext context);
   bool stoppingComputer() const { return stopping_; }
 
   // Serves a caller, with `power` Power, which may say the computer sleeps.
-  void connect(base::Channel channel, bool power);
+  void connect(base::Channel channel, bool power, std::vector<uint64_t> launchers);
+
+  // Lets `worker` bring a window forward, where a person is using a program that launched one
+  // running a command in Linux, and says whether it may.
+  base::Async<bool> forward(uint64_t worker);
 
   // A worker's guest could not be had, for `status`, as VmManager.run says.
   void failed(SystemCallError status) {
@@ -292,8 +322,8 @@ private:
 
   base::Executor &executor_;
   std::unique_ptr<base::rpc::Client> loader_;
-  std::vector<std::unique_ptr<rpc::VmManager::Server>> callers_;
-  std::vector<std::unique_ptr<rpc::VmManager::Service>> powerCallers_;
+  std::unique_ptr<base::rpc::Client> compositor_;
+  std::vector<std::unique_ptr<Caller>> callers_;
   std::vector<std::unique_ptr<Worker>> workers_;
   Worker *current_ = nullptr;
 
@@ -329,8 +359,28 @@ private:
   // `system.linux`, null if it could not be read, when the schema's defaults apply.
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> settingsWatcher_;
+  // `system.appearance`, likewise, whose scheme is light.
+  std::unique_ptr<settings::Store> appearance_;
+  std::unique_ptr<settings::Watcher> appearanceWatcher_;
   Rules rules_;
 };
+
+// Whether the color scheme `appearance`, `system.appearance`, names has a dark window color. One
+// that sets none has the light one of the built-in colors.
+bool isDark(const settings::Store *appearance) {
+  const auto *name = appearance ? appearance->get("scheme") : nullptr;
+  const auto *schemes = appearance ? appearance->get("schemes") : nullptr;
+  const auto *scheme = (name && name->isString() && schemes && schemes->isObject())
+                           ? schemes->find(name->asString())
+                           : nullptr;
+  const auto *window = (scheme && scheme->isObject()) ? scheme->find("window") : nullptr;
+  unsigned red = 0, green = 0, blue = 0;
+  if (!window || !window->isString() ||
+      (sscanf(window->asString().c_str(), "#%2x%2x%2x", &red, &green, &blue) != 3)) {
+    return false;
+  }
+  return red * 299 + green * 587 + blue * 114 < 128 * 1000;
+}
 
 // The pages of a file and its size, or why they could not be had.
 SystemCallError pagesOf(const char *path, PagesetHandle &pages, uint64_t &size) {
@@ -523,41 +573,90 @@ base::rpc::Handled Worker::stop(StopContext context) {
   co_return;
 }
 
-// Power's connection, which may also say the computer sleeps.
-class PowerCaller final : public rpc::VmManager::Service {
-public:
-  explicit PowerCaller(VmManager &manager) : manager_(manager) {}
-
-  base::rpc::Handled run(RunContext context) override { return manager_.run(std::move(context)); }
-  base::rpc::Handled guests(GuestsContext context) override {
-    return manager_.guests(std::move(context));
-  }
-  base::rpc::Handled sleeping(SleepingContext context) override {
-    return manager_.sleep(std::move(context));
-  }
-  base::rpc::Handled stopping(StoppingContext context) override {
-    return manager_.stop(std::move(context));
-  }
-
-private:
-  VmManager &manager_;
-};
-
-void VmManager::connect(base::Channel channel, bool power) {
-  std::erase_if(callers_, [](const std::unique_ptr<rpc::VmManager::Server> &caller) {
-    return caller->finished() && caller->idle();
-  });
-  rpc::VmManager::Service *service = this;
-  if (power) {
-    powerCallers_.push_back(std::make_unique<PowerCaller>(*this));
-    service = powerCallers_.back().get();
-  }
-  auto caller = std::make_unique<rpc::VmManager::Server>(executor_, std::move(channel), *service);
-  caller->start();
-  callers_.push_back(std::move(caller));
+base::rpc::Handled Caller::run(RunContext context) {
+  ran_ = true;
+  return manager_.run(std::move(context));
 }
 
-base::rpc::Handled VmManager::sleep(SleepingContext context) {
+base::rpc::Handled Caller::guests(GuestsContext context) {
+  return manager_.guests(std::move(context));
+}
+
+base::rpc::Handled Caller::sleeping(SleepingContext context) {
+  if (!power_) {
+    context.fail(SystemCallError::kAccessDenied);
+    return {};
+  }
+  return manager_.sleep(std::move(context));
+}
+
+base::rpc::Handled Caller::stopping(StoppingContext context) {
+  if (!power_) {
+    context.fail(SystemCallError::kAccessDenied);
+    return {};
+  }
+  return manager_.stop(std::move(context));
+}
+
+void VmManager::connect(base::Channel channel, bool power, std::vector<uint64_t> launchers) {
+  std::erase_if(callers_, [](const std::unique_ptr<Caller> &caller) { return caller->finished(); });
+  callers_.push_back(
+      std::make_unique<Caller>(*this, executor_, std::move(channel), power, std::move(launchers)));
+}
+
+base::Async<bool> VmManager::forward(uint64_t worker) {
+  // The nearest first, as the terminal a command was typed in launched the shell that ran it.
+  std::vector<uint64_t> askers;
+  for (auto &caller : callers_) {
+    if (caller->running()) {
+      for (auto launcher : caller->launchers()) {
+        if (std::ranges::find(askers, launcher) == askers.end()) {
+          askers.push_back(launcher);
+        }
+      }
+    }
+  }
+  if (askers.empty()) {
+    co_return false;
+  }
+  if (!compositor_ || compositor_->finished()) {
+    auto opened = co_await base::openService(executor_, "windows");
+    if (!opened.ok()) {
+      base::logWarning("Linux's windows do not come forward, as the compositor is unavailable: "
+                       "%ld.",
+                       static_cast<long>(opened.status()));
+      co_return false;
+    }
+    compositor_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                      rpc::Compositor::kInterfaceId);
+    compositor_->start();
+  }
+  rpc::Compositor::Client compositor(*compositor_);
+  for (auto asker : askers) {
+    auto request = compositor.allowActivationRequest();
+    request.setSession(worker);
+    request.setAsker(asker);
+    auto answer = co_await request.send();
+    if (answer.ok()) {
+      co_return true;
+    }
+    // Routine where a person is not using the program.
+    if (answer.status() != SystemCallError::kNotReady) {
+      base::logWarning("Linux's windows do not come forward: %ld.",
+                       static_cast<long>(answer.status()));
+      co_return false;
+    }
+  }
+  co_return false;
+}
+
+base::rpc::Handled Worker::forward(ForwardContext context) {
+  context.results().setAllowed(co_await manager_.forward(session));
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled VmManager::sleep(Service::SleepingContext context) {
   auto sleeping = context.params().getSleeping();
   // Each client is held while it is asked, as its worker may end and be forgotten meanwhile.
   std::vector<std::shared_ptr<base::rpc::Client>> asked;
@@ -576,7 +675,7 @@ base::rpc::Handled VmManager::sleep(SleepingContext context) {
   co_return;
 }
 
-base::rpc::Handled VmManager::stop(StoppingContext context) {
+base::rpc::Handled VmManager::stop(Service::StoppingContext context) {
   stopping_ = context.params().getStopping();
   changed_.notify();
   if (!stopping_) {
@@ -636,6 +735,7 @@ base::rpc::Handled Worker::rules(RulesContext context) {
   results.setGeneration(rules.generation);
   results.setPause(rules.pause);
   results.setSave(rules.save);
+  results.setDark(rules.dark);
   context.reply();
   co_return;
 }
@@ -648,6 +748,7 @@ void Worker::changed(const Rules &rules) {
   results.setGeneration(rules.generation);
   results.setPause(rules.pause);
   results.setSave(rules.save);
+  results.setDark(rules.dark);
   waitingForRules_->reply();
   waitingForRules_.reset();
 }
@@ -672,11 +773,23 @@ const Rules &VmManager::rules() {
           base::logWarning("The Linux settings were not applied: %s.", error.format().c_str());
         });
   }
+  appearance_ = settings::domain::open({}, "system.appearance", error);
+  if (appearance_) {
+    for (const auto *key : {"scheme", "schemes"}) {
+      appearance_->subscribe(key, [this](std::string_view, const settings::Value *,
+                                         const settings::Value *) { readRules(); });
+    }
+    appearanceWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *appearance_, settings::Roots{}, "system.appearance",
+        [](const settings::Diagnostic &error) {
+          base::logWarning("The appearance settings were not applied: %s.", error.format().c_str());
+        });
+  }
   readRules();
   return rules_;
 }
 
-// Reads the idle rules again, and tells each worker waiting for them if they changed.
+// Reads the rules again, and tells each worker waiting for them if they changed.
 void VmManager::readRules() {
   auto milliseconds = [&](const char *key, double unit, double fallback) {
     auto *value = settings_ ? settings_->get(key) : nullptr;
@@ -684,8 +797,9 @@ void VmManager::readRules() {
     return static_cast<uint64_t>(std::llround(std::max(amount, 0.0) * unit));
   };
   Rules read = {rules_.generation + 1, milliseconds("pauseAfter", 1000, 30),
-                milliseconds("saveAfter", 60000, 5)};
-  if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save)) {
+                milliseconds("saveAfter", 60000, 5), isDark(appearance_.get())};
+  if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save) &&
+      (read.dark == rules_.dark)) {
     return;
   }
   rules_ = read;
@@ -694,7 +808,7 @@ void VmManager::readRules() {
   }
 }
 
-base::rpc::Handled VmManager::run(RunContext context) {
+base::rpc::Handled VmManager::run(Service::RunContext context) {
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     context.results().setStatus(static_cast<int64_t>(SystemCallError::kNotFound));
     context.reply();
@@ -939,7 +1053,7 @@ base::Task VmManager::attach() {
   base::logInfo("Linux's files are at %s.", answered.results().getTarget().cStr());
 }
 
-base::rpc::Handled VmManager::guests(GuestsContext context) {
+base::rpc::Handled VmManager::guests(Service::GuestsContext context) {
   // Asked one at a time: there is seldom more than one. Each client is held while it is asked, as
   // its worker may end and be forgotten meanwhile.
   std::vector<std::pair<uint64_t, std::shared_ptr<base::rpc::Client>>> asked;
@@ -989,9 +1103,10 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
     co_return SystemCallError::kNoMemory;
   }
   // The log, the channels, what Linux keeps, the folders shared with it, the network it may reach,
-  // listeners for its servers, and the GPU, whose driver is told the worker's contexts are a
-  // virtual machine's (drivers/gpu.md): no other files and no other services. Without the user
-  // volume there is nothing to keep, and the guest starts without its disk.
+  // listeners for its servers, the GPU, whose driver is told the worker's contexts are a virtual
+  // machine's (drivers/gpu.md), and what the windows of Linux's programs need
+  // (services/vms/bridge.md): no other files and no other services. Without the user volume there
+  // is nothing to keep, and the guest starts without its disk.
   auto state = ((mkdir("/User/State", 0755) == 0) || (errno == EEXIST)) &&
                ((mkdir(kLinuxState, 0700) == 0) || (errno == EEXIST));
   if (!state) {
@@ -1010,9 +1125,12 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   launch.initArguments(1).set(0, "VmWorker");
   // Asked to end as the machine stops, which nothing else would ask of it.
   launch.setBackground(true);
+  // Its windows are Linux's.
+  launch.setLinux(true);
   auto restriction = launch.initRestriction();
-  std::vector<const char *> given = {"logger", "vfs", "network:guests", "devices:gpu",
-                                     "devices:gpu-guest"};
+  std::vector<const char *> given = {
+      "logger",  "vfs",       "network:guests", "devices:gpu", "devices:gpu-guest",
+      "windows", "power.hold"};
   if (worker.local) {
     given.push_back("network:local");
   }
@@ -1359,7 +1477,11 @@ public:
       for (auto scope : context.params().getScopes()) {
         power = power || (std::string_view(scope.cStr()) == kPowerScope);
       }
-      manager_.connect(context.paramHandles.client.take(), power);
+      std::vector<uint64_t> launchers;
+      for (auto launcher : context.params().getLaunchers()) {
+        launchers.push_back(launcher);
+      }
+      manager_.connect(context.paramHandles.client.take(), power, std::move(launchers));
     }
     context.reply();
     co_return;

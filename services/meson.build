@@ -521,7 +521,17 @@ program_sources += {
   ),
 }
 program_schemas += {
-  'VmManager': ['vms', 'filesystem', 'vfs', 'policy', 'open', 'loader', 'service_registry', 'logger'],
+  'VmManager': [
+    'vms',
+    'filesystem',
+    'vfs',
+    'policy',
+    'open',
+    'loader',
+    'window',
+    'service_registry',
+    'logger',
+  ],
 }
 program_libraries += {'VmManager': ['filesystem', 'settings']}
 service_programs += ['VmManager']
@@ -533,6 +543,7 @@ package_manifests += files('vms/linux.json')
 worker_sources = files(
   'vms/worker/aperture.cpp',
   'vms/worker/balloon.cpp',
+  'vms/worker/bridge.cpp',
   'vms/worker/devices.cpp',
   'vms/worker/disk.cpp',
   'vms/worker/files.cpp',
@@ -563,8 +574,20 @@ else
 endif
 program_sources += {'VmWorker': worker_sources}
 program_schemas += {
-  'VmWorker': ['vms', 'device', 'filesystem', 'gpu', 'service_registry', 'vfs', 'logger'],
+  'VmWorker': [
+    'vms',
+    'device',
+    'filesystem',
+    'gpu',
+    'power',
+    'window',
+    'service_registry',
+    'vfs',
+    'logger',
+  ],
 }
+program_libraries += {'VmWorker': ['window']}
+program_generated_headers += {'VmWorker': icon_headers}
 tool_programs += ['VmWorker']
 
 # What a guest's processors say they are, for hosts of every kind.

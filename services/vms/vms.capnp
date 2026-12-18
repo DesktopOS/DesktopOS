@@ -119,9 +119,14 @@ interface VmHost {
   stop @2 (received :UInt64, ports :List(UInt32)) -> (granted :Bool);
 
   # How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0
-  # for never: `system.linux` (services/vms.md#idle-guests). Answered at once if `known` is not
-  # the `generation` they have, and otherwise when they next change.
-  rules @3 (known :UInt64) -> (generation :UInt64, pause :UInt64, save :UInt64);
+  # for never: `system.linux` (services/vms.md#idle-guests); and whether the color scheme is a dark
+  # one, which Linux's windows follow. Answered at once if `known` is not the `generation` they
+  # have, and otherwise when they next change.
+  rules @3 (known :UInt64) -> (generation :UInt64, pause :UInt64, save :UInt64, dark :Bool);
+
+  # Lets a window of Linux's take the focus as it opens, or come forward, where a person is using a
+  # program that runs a command in Linux (services/vms/bridge.md#focus), and says whether it may.
+  forward @4 () -> (allowed :Bool);
 }
 
 # What a session's far end is, which the worker connects to the agent's port for it.

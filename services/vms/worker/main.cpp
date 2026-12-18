@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../agent.h"
 #include "../vmmanager.h"
+#include "bridge.h"
 #include "gpu.h"
 #include "machine.h"
 #include <algorithm>
@@ -108,7 +109,9 @@ void openDisk(Configuration &configuration) {
 class Worker final : public rpc::VmGuest::Service {
 public:
   Worker(base::Executor &executor, base::rpc::Client &transport)
-      : executor_(executor), host_(transport), changed_(executor) {}
+      : executor_(executor), host_(transport), changed_(executor),
+        bridge_(executor,
+                {[this](size_t windows) { showing(windows); }, [this] { return forward(); }}) {}
 
   base::Task run() {
     ProcessHandle payer;
@@ -177,6 +180,11 @@ public:
       executor_.post([this] {
         ++savings_;
         changed_.notify();
+      });
+    };
+    machine_->bridged = [this](ChannelHandle channel) {
+      executor_.post([this, channel = std::make_shared<base::Channel>(channel)] {
+        bridge_.connect(std::move(*channel));
       });
     };
     if (!machine_->start(resuming ? &saved : nullptr)) {
@@ -468,7 +476,20 @@ private:
     }
   }
 
-  // Keeps pause_ and save_ as VmHost.rules gives them.
+  // A guest with a window open is in use, and runs.
+  void showing(size_t windows) {
+    machine_->windows(windows > 0);
+    if (windows && machine_->paused() && !asleep_) {
+      machine_->resume();
+    }
+  }
+
+  base::Async<bool> forward() {
+    auto answer = co_await host_.forwardRequest().send();
+    co_return answer.ok() && answer.results().getAllowed();
+  }
+
+  // Keeps pause_, save_ and whether Linux's windows are dark as VmHost.rules gives them.
   base::Task rules() {
     uint64_t known = 0;
     for (;;) {
@@ -481,6 +502,7 @@ private:
       known = answer.results().getGeneration();
       pause_ = answer.results().getPause() * 1000000;
       save_ = answer.results().getSave() * 1000000;
+      bridge_.setDark(answer.results().getDark());
     }
   }
 
@@ -618,6 +640,9 @@ private:
   };
   uint64_t lists_ = 0;
   std::vector<Process> processes_;
+
+  // The windows of Linux's programs.
+  Bridge bridge_;
 };
 } // namespace
 } // namespace desktop::vms::worker

@@ -136,6 +136,12 @@ public:
   bool listProcesses();
   std::function<void(std::string_view payload)> listed;
 
+  // Called under the guest's lock with a channel to a connection the window bridge made
+  // (virtio::Sockets::bridged), and whether programs in Linux have windows open, which count as a
+  // session.
+  std::function<void(ChannelHandle channel)> bridged;
+  void windows(bool open);
+
   // The balloon (balloon.h): what Linux last said of its memory, asking it to say again, and the
   // pages it is to give up.
   virtio::Balloon::Statistics statistics();
