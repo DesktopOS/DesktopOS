@@ -1050,7 +1050,11 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     auto request = compositor.screenshotRequest();
     request.setSubject(::ScreenshotSubject::SCREEN);
     auto answered = co_await request.send();
-    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
+    // A caller given the scope hears kNotReady while the screen is dark, as it is once the suite
+    // has run for ten minutes, which it does where the processor is emulated.
+    status = (answered.ok() || (answered.status() == SystemCallError::kNotReady))
+                 ? SystemCallError::kSuccess
+                 : answered.status();
   } else if (call == "automate") {
     auto request = compositor.windowsRequest();
     request.setSince(0);
