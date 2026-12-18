@@ -1003,6 +1003,57 @@ test(
   timeout: 300,
 )
 
+# Volumes changed on purpose: a FAT and a desktopfs volume made through the formats' own code, a few
+# bytes of each changed, and each mounted, read, changed and repaired, every case in a process of
+# its own. See fuzzing.md#volume-mutations. Built with the build machine's address and
+# undefined-behavior sanitizers where its compiler has them, so a read or write outside a buffer
+# fails the case rather than passing unnoticed.
+volume_mutations_sanitizers = []
+if meson.get_compiler('cpp', native: true).has_multi_link_arguments('-fsanitize=address,undefined')
+  volume_mutations_sanitizers = [
+    '-fsanitize=address,undefined',
+    '-fno-sanitize-recover=undefined',
+    '-fno-omit-frame-pointer',
+  ]
+endif
+volume_mutations = executable(
+  'volume-mutations',
+  files(
+    '../library/filesystem/mutations.cpp',
+    'fatfs/fatformat.cpp',
+    'desktopfs/desktopformat.cpp',
+    'desktopfs/scrub.cpp',
+    'desktopfs/repair.cpp',
+    'desktopfs/convert.cpp',
+    'desktopfs/send.cpp',
+    'desktopfs/receive.cpp',
+    'desktopfs/stream.cpp',
+    '../library/base-cpp/host.cpp',
+    '../library/filesystem/memoryreader.cpp',
+  ) + fat_layout_source + desktopfs_layout_source + desktopfs_cipher_source + lz4_source,
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-O1',
+    '-g',
+    '-include',
+    'sys/random.h',
+    '-I' + src_root / 'common-include',
+    '-I' + generated_include,
+    '-I' + src_root / 'user-include',
+    '-I' + src_root / 'library',
+    '-I' + src_root / 'services',
+  ] + volume_mutations_sanitizers + first_party_warning_flags,
+  link_args: volume_mutations_sanitizers,
+)
+test(
+  'volume mutations',
+  volume_mutations,
+  args: ['--cases', '300', '--seconds', '120'],
+  timeout: 900,
+)
+
 test(
   'desktopfs empty volume',
   libc_python,

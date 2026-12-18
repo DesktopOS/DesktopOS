@@ -13,6 +13,7 @@ answering. None is guided by coverage; the kernel has no coverage counters.
 | Harness | Where it runs | Status |
 |---|---|---|
 | [desktopfs crash points](#desktopfs-crash-points) | the build machine | Built |
+| [Volume mutations](#volume-mutations) | the build machine | Built |
 | [Service interfaces](#service-interfaces) | the system, as a bundle | Built |
 | [System calls](#system-calls) | the system, as an expendable process | Built |
 | [Guests](#guests) | the system, as a monitor | Built |
@@ -155,6 +156,76 @@ side and a few far from any. At the end, repair over a copy must find nothing to
   the volume writing until it is mounted again, is not reached.
 - Blocks are the format's 4 KB, so a device with smaller sectors tearing inside a block is covered
   only by the torn stop.
+
+## Volume mutations
+
+`volume-mutations` ([mutations.cpp](library/filesystem/mutations.cpp)) is for the volume a person
+plugs in that someone else prepared: it changes a few bytes of a FAT and of a desktopfs volume and
+has each format's own code mount, read, change and repair the result, on the build machine, over
+the same device in memory as the [crash points](#desktopfs-crash-points).
+
+### How it runs
+
+For each format the harness makes one volume through the format's calls, as
+[volume.cpp](library/filesystem/volume.cpp) makes them: folders five deep, a folder of 150 names,
+files of no length, part of a block, one block and many, a long name, and on desktopfs a link. The
+FAT volume has 72000 blocks of 512 bytes, about the least FAT32 allows, and the desktopfs volume
+2048 blocks of 4 KB.
+
+A case copies that volume and makes one to four changes, each to one block: a bit flipped, a byte
+or a field of 2, 4 or 8 bytes set to a value at the edge of some range, a field made a little more
+or less, bytes copied from another block, a whole block replaced by another, or a run of bytes
+cleared or set. Nine changes in ten are to a block the format wrote for itself rather than to a
+file's bytes, and most land where the block holds something.
+
+- **Copies change together.** Three times in four, every block holding the same bytes gets the same
+  change: FAT's two tables, and a mirrored desktopfs block and its partner. Otherwise only one
+  does, which is what a format repairs from the other.
+- **desktopfs checks are made true again**, four cases in five, as whoever prepares a volume would
+  make them: the changed block's new check replaces the old one wherever a pointer held it, and so
+  on upward, and a superblock or checkpoint gets its own check again. The remaining cases leave
+  the checks failing.
+
+Each case then mounts the volume; lists every folder and reads every file and link, within a
+budget that ends a folder that holds itself; asks for the free space; makes a folder and a file,
+writes, renames, shortens, lengthens and removes; commits; reads everything again; and scrubs. On
+another copy of the same volume it asks the format to repair, and mounts and reads what that left.
+
+Nothing is compared with an expected answer: a changed volume may refuse to mount or fail any
+call. A case fails when its process ends on a signal, exits through a sanitizer, leaves an
+operation suspended that nothing can resume, or runs longer than `--seconds`. Each case is a
+process of its own, so one failure does not end the run. Where the build machine's compiler has
+them, the harness and the formats in it are built with the address and undefined-behavior
+sanitizers, and an allocation over 1 GB fails the case.
+
+### Running
+
+`meson test -C build/x86_64 'volume mutations'` runs 300 cases of each format from seed 1. For
+longer runs, call it directly:
+
+```bash
+build/x86_64/services/volume-mutations --seed 3 --cases 20000
+```
+
+A failure prints the command that runs its case alone, in the harness's own process, where a
+debugger or the sanitizer's report shows where it went wrong: `--format`, `--seed` and `--case`.
+`--verbose` prints the format's log, and `--keep DIRECTORY` writes each changed volume there
+before it is tried. `--jobs` sets how many cases run at once, one per processor by default.
+
+### What it does not cover
+
+- **Guidance.** Changes are drawn at random, with no coverage to steer them, so a path that needs
+  several fields to agree is found only by luck.
+- **Encrypted and sealed volumes, snapshots, clones and streams.** The desktopfs volume is in the
+  clear, writable, and has none; `receive`, whose input is a stream from elsewhere, is not run.
+- **The intent log.** The volume is committed before it is copied, so its log is empty and replay
+  has nothing to read.
+- **The library above the format**, as for the crash points: listings and names go no further than
+  the format's answers, so what [volume.cpp](library/filesystem/volume.cpp) and a program do with
+  a name the volume holds is not seen.
+- **Devices.** Every request succeeds, and the device's block size is the one the volume was made
+  for.
+- **Other formats.** The SMB client's replies and archives are not volumes and have no harness.
 
 ## Service interfaces
 
