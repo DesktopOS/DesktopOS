@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -832,6 +833,23 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(self.modes(volume, "/Apps/Doom"), {"Doom": 0o755, "Libraries": 0o755})
         self.assertEqual(self.modes(volume, "/Apps/Doom/Libraries"), {"libdoom.so": 0o644})
         self.assertEqual(self.modes(volume, "/Home")[".zshrc"], 0o644, "--entry places a file, not a program")
+
+    def test_an_update_dates_what_it_adds_and_nothing_else(self) -> None:
+        def dates(path: str) -> tuple[int, int]:
+            volume, number = self.volume(), desktopfs.OBJECT_ROOT
+            for part in path.split("/")[1:]:
+                number = {name: obj for name, obj, _, _ in volume.entries(number)}[part]
+            return volume.header(number).modified, volume.header(number).created
+
+        kept = dates("/Apps/Old/Old")
+        started = time.time_ns() // 10**9 * 10**9
+        self.run_tool("--update", str(self.image), "--entry", "/Apps/Old/New", str(self.source("new", b"new")))
+        self.assertEqual(dates("/Apps/Old/Old"), kept)
+        added = dates("/Apps/Old/New")
+        self.assertGreaterEqual(min(added), started)
+
+        self.run_tool("--update", str(self.image), "--entry", "/Other", str(self.source("other", b"other")))
+        self.assertEqual(dates("/Apps/Old/New"), added)
 
     def test_a_sealed_disk_is_as_large_as_its_volume(self) -> None:
         sealed = self.root / "Desktop.img"

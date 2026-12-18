@@ -7,8 +7,9 @@ user volume from the host.
 --encrypt encrypts a new volume, or with --update one in the clear, under a password read from --password-file, and
 prints a recovery key; --check, --list, --read and --update read an encrypted one with --password-file or
 --recovery-file. That needs OpenSSL's libcrypto (tools/crypto.py).
-Allocation follows input order; timestamps use SOURCE_DATE_EPOCH. A sealed volume is as large as what it holds unless
---size says otherwise, since nothing will ever use its free space.
+Allocation follows input order; a new image's files are dated SOURCE_DATE_EPOCH, or 2000-01-01. An update keeps the
+dates of what the volume holds and gives what it adds the present one, so that a program can tell that a file changed.
+A sealed volume is as large as what it holds unless --size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import os
 import re
 import stat
 import sys
+import time
 import uuid as uuidlib
 from pathlib import Path
 
@@ -170,6 +172,9 @@ class Entry:
         self.data: bytes | Sparse = b""
         self.children: dict[str, Entry] = {}
         self.object = 0
+        # When it was last changed and made, in nanoseconds, or None for the image's own date.
+        self.modified: int | None = None
+        self.created: int | None = None
         # The object number of the directory naming it.
         self.parent = OBJECT_ROOT
         # Each chunk of `data` as compress_chunks stores it, once asked for: every layout pass stores the same chunks.
@@ -641,8 +646,8 @@ def build(
             flags=FLAG_COMPRESSED if compressed else 0,
             mode=entry.mode,
             size=size,
-            modified=moment,
-            created=moment,
+            modified=moment if entry.modified is None else entry.modified,
+            created=moment if entry.created is None else entry.created,
             born=GENERATION,
             parent=entry.parent,
             contents=GENERATION,
@@ -1626,6 +1631,8 @@ class Volume:
         def entry(number: int, path: str, depth: int) -> Entry:
             header = headers[number]
             made = Entry(header.kind, header.mode)
+            # One made here for lost files has no date of its own.
+            made.modified, made.created = header.modified or None, header.created or None
             if header.kind == TYPE_DIRECTORY:
                 if depth > 64:
                     return made
@@ -1646,13 +1653,16 @@ class Volume:
         """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
 
         def descend(number: int) -> Entry:
-            directory = Entry(TYPE_DIRECTORY, self.header(number).mode)
+            above = self.header(number)
+            directory = Entry(TYPE_DIRECTORY, above.mode)
+            directory.modified, directory.created = above.modified, above.created
             for name, obj, kind, _ in self.entries(number):
                 if kind == TYPE_DIRECTORY:
                     directory.children[name] = descend(obj)
                     continue
                 header = self.header(obj)
                 entry = Entry(kind, header.mode)
+                entry.modified, entry.created = header.modified, header.created
                 entry.data = self.contents(header) if kind == TYPE_FILE else self.read(header)
                 directory.children[name] = entry
             return directory
@@ -2038,7 +2048,7 @@ def main() -> int:
         )
         return 1
 
-    when = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_TIMESTAMP))
+    when = int(os.environ.get("SOURCE_DATE_EPOCH", time.time() if existing else FIXED_TIMESTAMP))
     if existing and options.repair:
         root, lost = existing.salvage()
         for line in lost:
