@@ -525,9 +525,10 @@ blocks back from each node as it is read would avoid that; it is not built.
 
 An object's header records how many data blocks it holds, its holes not counted, which is
 what [st_blocks](files.md#allocated-size) reports. It is kept at bytes 104–111 as one more
-than the count, and zero there means no count. The host writer records one for everything it
-writes. A build that does not count writes zeros there, so a header it rewrote reads as having
-no count, never as a count gone stale.
+than the count, and zero there means no count. The host writer and the formatter
+([formatting a partition](#formatting-a-partition)) record one for everything they write. A
+build that does not count writes zeros there, so a header it rewrote reads as having no count,
+never as a count gone stale.
 
 A loaded block list keeps the count (`Pointers::count`) as pointers change. A run let go of
 keeps its blocks in the count, so the count covers runs not held. Changes happen only in runs

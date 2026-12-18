@@ -1091,6 +1091,8 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
   root_.contents = kFirstGeneration;
   root_.changed = kFirstGeneration;
   root_.root = {rootBlock_, zeros, kFirstGeneration, flags, key_};
+  root_.occupied = 1;
+  root_.counted = true;
 
   checkpoint_ = {};
   checkpoint_.generation = kFirstGeneration;
