@@ -41,6 +41,7 @@
 - Test on the build machine's own architecture, which QEMU runs on its processor: x86_64 under KVM on a Linux PC, and aarch64 under HVF on an Apple silicon Mac. The commands below write it as `<arch>`. Emulating the other architecture takes several times as long.
 - `tools/run.py test <arch> --headless` is how to validate a change: it builds the test media, boots them with no window, prints the debug console, and exits non-zero if a suite fails or the kernel panics.
 - While iterating, `--tests <names>` runs only the named suites (`apps/testsuite/README.md#running-some-tests`). Finish with a whole run before committing.
+- Run the host tests as well before committing: `meson test -C build/<arch>`, while no other build is using that directory. On Linux, Meson is in `.venv/bin`, which has to be on `PATH`.
 - Runs of the two architectures, and a run of one beside a build of the other, share no files, so on a machine with the processors and memory for both, such as the 18-core, 64 GB Linux PC, do them at the same time rather than one after the other. On a 16 GB Mac, run one at a time.
 - Run the other architecture as well when the change is likely to behave differently between them: code under `kernel/arch` or conditional on the architecture, assembly, page tables, interrupts, timers, barriers and atomics, boot, a driver or device only one architecture has, and the toolchain or runtimes.
 - A change that leaves the build's contents alone, such as documentation, needs no test run.
