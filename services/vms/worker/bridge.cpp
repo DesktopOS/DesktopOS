@@ -30,6 +30,7 @@
 #include <vector>
 #include <vms/bridge.h>
 #include <window.rpc.h>
+#include <window/drag.h>
 #include <window/window.h>
 
 namespace desktop::vms::worker {
@@ -53,6 +54,10 @@ constexpr uint32_t fourLetters(const char (&name)[5]) {
 constexpr uint32_t kOpaquePixels = fourLetters("XR24");
 constexpr uint32_t kTranslucentPixels = fourLetters("AR24");
 constexpr uint32_t kTenBitPixels = fourLetters("XR30");
+
+// A list of files, by their addresses, as Linux's programs copy and drag them, and the host's
+// beside its own.
+constexpr char kFileList[] = "text/uri-list";
 
 // The screen Linux's programs are told of where the compositor does not say.
 constexpr desktop_bridge_welcome kUnknownScreen = {DESKTOP_BRIDGE_VERSION, 1280, 800, 120, 0, 0};
@@ -105,6 +110,10 @@ struct Shown {
   bool opened = false;
   bool closed = false;
   base::Waiters changed;
+
+  // How many reads of the clipboard are under way in it, and whether it is to close after them.
+  unsigned reading = 0;
+  bool leaving = false;
 
   // What Linux asked of it before it was open.
   std::vector<std::function<void()>> waiting;
@@ -169,6 +178,9 @@ public:
     outgoing_.clear();
     outgoingBytes_ = 0;
     channel_.reset();
+    for (auto &[request, choosing] : std::exchange(choosing_, {})) {
+      choosing->end();
+    }
     for (auto &[id, shown] : std::exchange(windows_, {})) {
       shut(*shown);
     }
@@ -384,8 +396,10 @@ private:
       if (shown->framed()) {
         host_->showing(++framed_);
       }
-      executor_.spawn(open(self, shown, find(message.parent), message,
-                           caption(textOf(payload.first(message.title_length)))));
+      executor_.spawn(
+          open(self, shown, find(message.parent), message,
+               caption(textOf(payload.first(message.title_length))),
+               textOf(payload.subspan(message.title_length, message.application_length))));
       return true;
     }
 
@@ -395,7 +409,13 @@ private:
         return false;
       }
       if (auto shown = find(message.window)) {
-        forget(*shown);
+        // Not before what was pasted in it has been read, which the compositor lets a window with
+        // the focus do: a program may close its window as soon as it has asked.
+        if (shown->reading) {
+          shown->leaving = true;
+        } else {
+          forget(*shown);
+        }
       }
       return true;
     }
@@ -632,7 +652,13 @@ private:
       if (!take(payload, message)) {
         return false;
       }
-      executor_.spawn(give(self, message, textOf(payload)));
+      auto shown = message.source == DESKTOP_BRIDGE_DRAGGED ? nullptr
+                   : message.window                         ? find(message.window)
+                                                            : focused_.lock();
+      if (shown) {
+        ++shown->reading;
+      }
+      executor_.spawn(give(self, shown, message, textOf(payload)));
       return true;
     }
 
@@ -649,22 +675,39 @@ private:
 
     case DESKTOP_BRIDGE_OPEN_LINK: {
       desktop_bridge_open_link message;
-      return take(payload, message);
+      if (!take(payload, message)) {
+        return false;
+      }
+      executor_.spawn(openLink(self, textOf(payload)));
+      return true;
     }
 
     case DESKTOP_BRIDGE_CHOOSE: {
       desktop_bridge_choose message;
-      if (!take(payload, message)) {
+      Exchange::Question question;
+      if (!take(payload, message) || choosing_.contains(message.request)) {
         return false;
       }
-      desktop_bridge_chosen answer = {message.request};
-      send(DESKTOP_BRIDGE_CHOSEN, answer);
+      question.mode = (message.flags & DESKTOP_BRIDGE_CHOOSE_FOLDER) ? ::DialogMode::FOLDER
+                      : (message.flags & DESKTOP_BRIDGE_CHOOSE_SAVE) ? ::DialogMode::SAVE
+                                                                     : ::DialogMode::OPEN;
+      if (!readQuestion(payload, question)) {
+        return false;
+      }
+      executor_.spawn(choose(self, message.window ? find(message.window) : focused_.lock(),
+                             message.request, std::move(question)));
       return true;
     }
 
     case DESKTOP_BRIDGE_CANCEL_CHOOSE: {
       desktop_bridge_chosen message;
-      return take(payload, message);
+      if (!take(payload, message)) {
+        return false;
+      }
+      if (auto found = choosing_.find(message.request); found != choosing_.end()) {
+        found->second->end();
+      }
+      return true;
     }
 
     default:
@@ -770,12 +813,13 @@ private:
   }
 
   static base::Task open(Self link, ShownPointer shown, ShownPointer parent,
-                         desktop_bridge_open message, std::string title) {
+                         desktop_bridge_open message, std::string title, std::string name) {
     auto &window = shown->window;
     window.setTranslucent(message.flags & DESKTOP_BRIDGE_TRANSLUCENT);
     auto opened = false;
     window::PopupArea granted;
     if (shown->kind == DESKTOP_BRIDGE_WINDOW) {
+      auto entry = co_await link->host_->entry(std::move(name));
       // A program a person has just started comes forward, as the host's own does.
       if (!link->focused_.lock()) {
         (void)co_await link->host_->forward();
@@ -784,7 +828,8 @@ private:
           (message.flags & DESKTOP_BRIDGE_FULLSCREEN) ? window::Presentation::kFullscreen
           : (message.flags & DESKTOP_BRIDGE_FLOATING) ? window::Presentation::kFloating
                                                       : window::Presentation::kNormal;
-      opened = co_await window.open(title.c_str(), window::Role::kTiled, presentation);
+      opened = co_await window.open(title.c_str(), window::Role::kTiled, presentation, 0,
+                                    std::move(entry));
       if (opened && (presentation == window::Presentation::kFloating) && message.width &&
           message.height) {
         (void)(co_await window.setSize(message.width, message.height) &&
@@ -872,10 +917,12 @@ private:
     link->tell(*shown, true);
   }
 
+  // Brings a window forward where its program may: for a command a person is using the Terminal of,
+  // or as Linux was asked to open an application, for which VmManager has the compositor allow it
+  // beforehand.
   static base::Task activate(Self link, ShownPointer shown) {
-    if (co_await link->host_->forward()) {
-      (void)co_await shown->window.activate();
-    }
+    (void)co_await link->host_->forward();
+    (void)co_await shown->window.activate();
   }
 
   // Drawing.
@@ -1110,6 +1157,11 @@ private:
     std::vector<window::Event> events;
     while (co_await shown->window.input(events)) {
       for (const auto &event : events) {
+        // Linux is told of the clipboard first, as a program may paste as soon as it has the focus.
+        if ((event.kind == window::Input::kClipboardChanged) ||
+            (event.kind == window::Input::kFocused)) {
+          (void)co_await offerClipboard(link, shown);
+        }
         link->pass(shown, event);
       }
     }
@@ -1201,9 +1253,6 @@ private:
     case window::Input::kChord:
       chord(*shown, linuxKey(static_cast<::Key>(event.key)), true, event.shift);
       break;
-    case window::Input::kClipboardChanged:
-      executor_.spawn(offerClipboard(shared_from_this(), shown));
-      break;
     case window::Input::kDragEnter:
       sendFormats(DESKTOP_BRIDGE_DRAGGED, event.formats);
       [[fallthrough]];
@@ -1269,6 +1318,66 @@ private:
     }
   }
 
+  // Links and file dialogs.
+
+  static base::Task openLink(Self link, std::string address) {
+    (void)co_await link->host_->exchange.open(std::move(address));
+  }
+
+  // Takes CHOOSE's strings, each ended by a zero byte.
+  static bool readQuestion(std::span<const uint8_t> payload, Exchange::Question &into) {
+    std::vector<std::string> texts;
+    for (auto rest = textOf(payload); !rest.empty();) {
+      auto end = rest.find('\0');
+      if (end == std::string::npos) {
+        return false;
+      }
+      texts.push_back(rest.substr(0, end));
+      rest.erase(0, end + 1);
+    }
+    if (texts.size() < 3) {
+      return false;
+    }
+    into.title = caption(texts[0]);
+    if (into.title.empty()) {
+      into.title = (into.mode == ::DialogMode::SAVE)     ? "Save As"
+                   : (into.mode == ::DialogMode::FOLDER) ? "Choose Folder"
+                                                         : "Open";
+    }
+    into.name = texts[1];
+    into.folder = texts[2];
+    for (size_t at = 3; at < texts.size(); ++at) {
+      auto &kind = into.kinds.emplace_back(caption(texts[at]), std::vector<std::string>());
+      while ((++at < texts.size()) && !texts[at].empty()) {
+        kind.second.push_back(std::move(texts[at]));
+      }
+    }
+    return true;
+  }
+
+  static base::Task choose(Self link, ShownPointer shown, uint32_t request,
+                           Exchange::Question question) {
+    auto choosing = std::make_shared<Exchange::Choosing>();
+    link->choosing_[request] = choosing;
+    std::string path;
+    base::Channel dialog;
+    if (shown && shown->opened && !shown->closed) {
+      dialog = co_await shown->window.makeDialog(question.title.c_str());
+    } else {
+      // Of a program with no window, as a script's is, and comes forward as one's first would.
+      (void)co_await link->host_->forward();
+      dialog = co_await window::Window::makeWindow(link->executor_, question.title.c_str());
+    }
+    if (dialog.valid()) {
+      path =
+          co_await link->host_->exchange.choose(choosing, std::move(dialog), std::move(question));
+    }
+    link->choosing_.erase(request);
+    desktop_bridge_chosen answer = {request};
+    link->send(DESKTOP_BRIDGE_CHOSEN, answer,
+               path.empty() ? "" : std::string_view(path.c_str(), path.size() + 1));
+  }
+
   // The clipboard and drags.
 
   // The forms gathered since the last copy or drag, of those the host's clipboard takes.
@@ -1288,7 +1397,32 @@ private:
         kept.push_back(std::move(item));
       }
     }
+    // Files the host has too are offered as its own programs offer files, at their paths there.
+    for (size_t at = 0; at < kept.size(); ++at) {
+      if (kept[at].format != kFileList) {
+        continue;
+      }
+      const auto &places = host_->exchange.places;
+      if (auto files = places.filesIn(kept[at].data);
+          files && (kept.size() < window::kMaximumClipboardFormats)) {
+        std::string data = "copy";
+        for (const auto &path : files->paths) {
+          data.append(1, '\0').append(path);
+        }
+        kept[at].data = places.listToHost(kept[at].data);
+        kept.insert(kept.begin() + static_cast<ptrdiff_t>(at),
+                    {std::string(window::kClipboardFiles), std::move(data)});
+        break;
+      }
+    }
     return kept;
+  }
+
+  // Drops the files from what is copied or dragged, where the host does not let them be offered,
+  // and says whether there were any.
+  static bool withoutFiles(std::vector<window::ClipboardItem> &items) {
+    return std::erase_if(
+               items, [](const auto &item) { return item.format == window::kClipboardFiles; }) > 0;
   }
 
   static base::Task copy(Self link, ShownPointer shown, std::vector<window::ClipboardItem> items,
@@ -1296,34 +1430,44 @@ private:
     window::ClipboardOptions options;
     options.keep = secret ? window::ClipboardKeep::kSecret : window::ClipboardKeep::kHistory;
     ++link->copying_;
-    auto copied = co_await shown->window.writeClipboard(std::move(items), options);
+    auto copied = co_await shown->window.writeClipboard(items, options);
+    if (!copied && withoutFiles(items)) {
+      copied = co_await shown->window.writeClipboard(std::move(items), options);
+    }
     if (copied) {
       std::vector<window::ClipboardFormat> formats;
-      (void)co_await shown->window.clipboardFormats(formats, &link->copied_);
+      (void)co_await shown->window.clipboardFormats(formats, &link->known_);
+      link->filesOnly_ = false;
     }
     if ((--link->copying_ == 0) && std::exchange(link->changedWhileCopying_, false)) {
-      link->executor_.spawn(offerClipboard(link, shown));
+      (void)co_await offerClipboard(link, shown);
     }
   }
 
-  // Tells Linux what the clipboard holds, unless one of its programs put it there.
-  static base::Task offerClipboard(Self link, ShownPointer shown) {
+  // Tells Linux what the clipboard holds, unless it knows, or one of its programs put it there, and
+  // returns whether it did.
+  static base::Async<bool> offerClipboard(Self link, ShownPointer shown) {
     if (link->copying_) {
       link->changedWhileCopying_ = true;
-      co_return;
+      co_return false;
     }
     std::vector<window::ClipboardFormat> formats;
     uint64_t generation = 0;
     if (!co_await shown->window.clipboardFormats(formats, &generation) ||
-        (generation == link->copied_)) {
-      co_return;
+        (generation == std::exchange(link->known_, generation))) {
+      co_return false;
     }
-    link->copied_ = 0;
     std::vector<std::string> names;
+    auto has = [&](std::string_view name) { return std::ranges::contains(names, name); };
     for (auto &format : formats) {
       names.push_back(std::move(format.format));
     }
+    link->filesOnly_ = has(window::kClipboardFiles) && !has(kFileList);
+    if (link->filesOnly_) {
+      names.emplace_back(kFileList);
+    }
     link->sendFormats(DESKTOP_BRIDGE_CLIPBOARD, names);
+    co_return true;
   }
 
   void sendFormats(desktop_bridge_source source, const std::vector<std::string> &formats) {
@@ -1346,9 +1490,24 @@ private:
                 message.hotspot_y};
         icon->window.setTranslucent(true);
       }
-      started = co_await shown->window.drag(
-          std::move(items), static_cast<uint8_t>(message.actions & window::kDragActions), size,
-          icon ? &icon->window : nullptr);
+      auto actions = static_cast<uint8_t>(message.actions & window::kDragActions);
+      auto *under = icon ? &icon->window : nullptr;
+      // The files go with the drag, to the program it is dropped on.
+      std::vector<window::DragFile> files;
+      for (const auto &item : items) {
+        if (auto list = (item.format == window::kClipboardFiles)
+                            ? window::parseClipboardFiles(item.data)
+                            : std::nullopt;
+            list && (list->paths.size() <= window::kMaximumDragFiles)) {
+          for (auto &path : list->paths) {
+            files.push_back({std::move(path), (actions & window::kDragMove) != 0});
+          }
+        }
+      }
+      started = co_await shown->window.drag(items, std::move(files), actions, size, under);
+      if (!started && withoutFiles(items)) {
+        started = co_await shown->window.drag(std::move(items), actions, size, under);
+      }
     }
     if (icon && !icon->closed) {
       if (started && icon->window.valid()) {
@@ -1373,11 +1532,21 @@ private:
   static base::Task drop(Self link, ShownPointer shown, uint8_t action) {
     link->dropped_.clear();
     (void)co_await shown->window.dropped(link->dropped_);
+    for (auto &item : link->dropped_) {
+      if (item.format == kFileList) {
+        item.data = link->host_->exchange.places.listToLinux(item.data);
+      } else if (item.format == window::kClipboardFiles) {
+        if (auto files = window::parseClipboardFiles(item.data)) {
+          link->host_->exchange.give(files->paths);
+        }
+      }
+    }
     link->sendInput(*shown, DESKTOP_BRIDGE_DROP, action);
   }
 
   // Answers what a program in Linux pastes, or takes of what was dropped on it.
-  static base::Task give(Self link, desktop_bridge_read message, std::string format) {
+  static base::Task give(Self link, ShownPointer shown, desktop_bridge_read message,
+                         std::string format) {
     std::string data;
     if (message.source == DESKTOP_BRIDGE_DRAGGED) {
       for (const auto &item : link->dropped_) {
@@ -1385,8 +1554,20 @@ private:
           data = item.data;
         }
       }
-    } else if (auto shown = message.window ? link->find(message.window) : link->focused_.lock()) {
-      (void)co_await shown->window.readClipboard(format, data);
+    } else if (shown) {
+      const auto &places = link->host_->exchange.places;
+      if (format != kFileList) {
+        (void)co_await shown->window.readClipboard(format, data);
+      } else if (link->filesOnly_) {
+        (void)co_await shown->window.readClipboard(window::kClipboardFiles, data);
+        data = places.listOf(window::parseClipboardFiles(data));
+      } else {
+        (void)co_await shown->window.readClipboard(format, data);
+        data = places.listToLinux(data);
+      }
+      if ((--shown->reading == 0) && shown->leaving) {
+        link->forget(*shown);
+      }
     }
     constexpr size_t kMost = DESKTOP_BRIDGE_MOST_PAYLOAD - sizeof(desktop_bridge_data);
     std::string_view rest = data;
@@ -1450,11 +1631,17 @@ private:
   // What a program copied or drags, as it comes, and how many bytes it is.
   std::vector<window::ClipboardItem> items_;
   size_t itemBytes_ = 0;
-  // Copies under way, whether the clipboard changed meanwhile, and the clipboard's generation as
-  // the last one left it.
+  // Copies under way, whether the clipboard changed meanwhile, and the clipboard's generation that
+  // Linux was last told of or a program in it made.
   unsigned copying_ = 0;
   bool changedWhileCopying_ = false;
-  uint64_t copied_ = 0;
+  uint64_t known_ = 0;
+  // Whether the clipboard Linux was told of has files of the host's and no list of them as Linux
+  // writes one, which is made as it is read.
+  bool filesOnly_ = false;
+  // The file dialogs being shown, by the bridge's numbers for what asked.
+  std::map<uint32_t, std::shared_ptr<Exchange::Choosing>> choosing_;
+
   // What was last dropped on a window of Linux's.
   std::vector<window::ClipboardItem> dropped_;
 

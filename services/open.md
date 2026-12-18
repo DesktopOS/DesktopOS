@@ -178,6 +178,10 @@ writes the entry, and the entry can only start the application that asked for it
 - **Where they are kept.** The [Policy service](policy.md#kept-entries) keeps them, in a file no
   other program writes, so neither another application nor a full-access program can make an entry
   whose arguments drive an application with what is kept for it.
+- **Linux** has no program and no manifest, and keeps an entry for each
+  [application in it](vms/bridge.md#applications). Opening one has VmManager open it
+  (`VmManager.open`, which the service is given `vms:open` for), with its files and its URL, rather
+  than starting a program. Linux is in the catalog while its component is installed.
 - **Names.** An entry is not kept under the name of a program of the system's or of one of its
   entries (`kExists`), and the catalog leaves out one that comes to have such a name, so a name the
   system uses means one thing in the launcher. Other names may repeat: two browsers may each keep a
@@ -384,7 +388,8 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
 `ui::files::SystemFileDialog` ([files.md](../library/ui/files.md#dialogs)).
 
 - **Where it is drawn.** The program makes a dialog of one of its windows with `Window.dialog`
-  (`window::Window::makeDialog`) and passes its channel to `choose`. The service takes the dialog
+  (`window::Window::makeDialog`), or with none a floating window (`makeWindow`), and passes its
+  channel to `choose`. The service takes the dialog
   over (`Compositor.adopt`, [dialogs drawn by another
   program](windows.md#dialogs-drawn-by-another-program)), which closes any other channel the program
   kept to it and anything it opened through it, so the program can neither draw over the dialog nor

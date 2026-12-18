@@ -141,6 +141,12 @@ bool Machine::start(SavedGuest *saved) {
       auto replayer = reader.u32();
       files_->replayer(reader.failed() ? 0 : replayer);
     }
+    if (((type == agent::Type::kHello) || (type == agent::Type::kApplication) ||
+         (type == agent::Type::kApplications) || (type == agent::Type::kHome) ||
+         (type == agent::Type::kOpenLink)) &&
+        told) {
+      told(type, payload);
+    }
     if (type == agent::Type::kReplayed) {
       auto batch = reader.u32();
       if (!reader.failed()) {
@@ -359,6 +365,12 @@ bool Machine::reclaim(uint64_t most) {
 bool Machine::listProcesses() {
   std::lock_guard guard(lock_);
   return sockets_->tell(agent::Writer(agent::Type::kProcesses).finish());
+}
+
+void Machine::linkOpened(uint32_t request, bool opened) {
+  std::lock_guard guard(lock_);
+  (void)sockets_->tell(
+      agent::Writer(agent::Type::kLinkOpened).u32(request).u32(opened ? 1 : 0).finish());
 }
 
 void Machine::windows(bool open) {

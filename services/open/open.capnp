@@ -65,6 +65,7 @@ interface Open {
   # that application rather than the caller, kept for its next opening; the caller sees nothing.
   # applications::kLinux names Linux, which sees the folder from the guest's next start.
   #
+  # `dialog` is a dialog of one of the caller's windows (Window.dialog), or a window of its own.
   # `title` is its caption, "Open", "Save As" or "Choose Folder" when empty. It starts in the folder
   # `path` names, or the folder of the file it names with that file selected; `name` is the name a
   # Save starts with, and `filters` the kinds of file it offers, the first chosen at the start.

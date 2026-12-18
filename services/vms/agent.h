@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::vms::agent {
 
-inline constexpr uint32_t kVersion = 13;
+inline constexpr uint32_t kVersion = 14;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -87,6 +87,11 @@ enum class Type : uint32_t {
   kSave = 44,
   kSaving = 45,
   kRandom = 46,
+  kApplication = 47,
+  kApplications = 48,
+  kHome = 49,
+  kOpenLink = 50,
+  kLinkOpened = 51,
 };
 
 // Network's flags: what the guest may reach through the worker.
@@ -106,6 +111,7 @@ inline constexpr uint32_t kProtocolUdp = 17;
 // Start's flags.
 inline constexpr uint32_t kStartTerminal = 1u << 0;
 inline constexpr uint32_t kStartInstall = 1u << 1;
+inline constexpr uint32_t kStartApplication = 1u << 2;
 
 // Exit's kinds.
 inline constexpr uint32_t kExitCode = 0;

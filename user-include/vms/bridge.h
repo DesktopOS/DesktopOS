@@ -413,11 +413,12 @@ typedef struct desktop_bridge_hold {
 // the one it came from, or zero.
 typedef desktop_bridge_window desktop_bridge_open_link;
 
-// CHOOSE: asks for files with the host's dialog, over `window`. The strings follow, each ended by a
-// zero byte: the dialog's title, the name to save as, the folder to begin in, then each suffix or
-// MIME type offered. CHOSEN: the paths chosen follow, each ended by a zero byte, or none. The
-// files can be used in Linux, at those paths, by the time it is sent. CANCEL_CHOOSE: the program
-// no longer asks.
+// CHOOSE: asks for a file with the host's dialog, over `window`, or the window with the focus for
+// zero. The strings follow, each ended by a zero byte: the dialog's title, the name to save as, the
+// folder to begin in, then for each kind of file offered, its name, its suffixes, as ".png", and
+// MIME types, as "image/png" or "image/*", and an empty string. CHOSEN: the paths chosen follow,
+// each ended by a zero byte, or none. The files can be used in Linux, at those paths, by the time
+// it is sent. CANCEL_CHOOSE: the program no longer asks.
 #define DESKTOP_BRIDGE_CHOOSE_SAVE (1u << 0)
 #define DESKTOP_BRIDGE_CHOOSE_MANY (1u << 1)
 #define DESKTOP_BRIDGE_CHOOSE_FOLDER (1u << 2)

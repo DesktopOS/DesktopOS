@@ -119,6 +119,10 @@ the computer stops, the service [agrees regardless](#as-the-computer-stops). Onc
 agreed, a new caller starts a new worker, which [resumes](#saved-guests) the guest. When a worker
 ends, its sessions close.
 
+`VmManager.open` opens an application of Linux's with files or an address, for the Open service,
+which alone may ask ([applications](vms/bridge.md#applications)). It shares the files' folders as
+`run` does the caller's, and starts the guest as `run` does.
+
 `VmManager.guests` lists each guest: its worker's process, whether it is paused, its size, what
 Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The service
 asks each worker, which serves `VmGuest` on a second channel it is started with.
@@ -127,7 +131,9 @@ asks each worker, which serves `VmGuest` on a second channel it is started with.
 
 `VmWorker` ([worker/main.cpp](vms/worker/main.cpp)) is a tool the service launches for each
 guest, restricted to the log, the channels it is started with, `/User/State/Linux`, which it may
-write and the service makes first, and the [folders shared with Linux](#shared-folders). It is a
+write and the service makes first, the [folders shared with Linux](#shared-folders),
+[Linux's files on the host](#linux-files-on-the-host), which it names to the host's programs, and
+what [Linux's windows](vms/bridge.md#identity) need. It is a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. It reaches [the network](#the-network) as far as Linux may. One thread runs each of
 the guest's processors; another ([sockets.cpp](vms/worker/sockets.cpp)) moves bytes between
@@ -422,12 +428,12 @@ again, as is what an install that fails leaves. What is mounted in it is unmount
 nothing on another file system is removed.
 
 The first command in an environment after the guest starts mounts `/proc`, `/sys` and `/dev`, a
-`/tmp` and `/run` of its own, and `/home`, `/User` and `/Volumes` in it, and makes the user in it:
-in its `passwd`, `group`, `shadow` and `gshadow`, in place of any with the same name or ID 1000, with
-`bash` as its shell where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user
-run anything with `sudo` without a password. Commands then run chrooted in the environment.
-Environments share the home and Linux itself: their processes see each other, and no init system runs
-in them.
+`/tmp` and `/run` of its own, `/home`, `/User` and `/Volumes`, and the sockets and the `xdg-open` of
+[programs with windows](vms/bridge.md) in it, and makes the user in it: in its `passwd`, `group`,
+`shadow` and `gshadow`, in place of any with the same name or ID 1000, with `bash` as its shell
+where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user run anything with
+`sudo` without a password. Commands then run chrooted in the environment. Environments share the
+home and Linux itself: their processes see each other, and no init system runs in them.
 
 `linux` says why an environment could not be installed: the registry has no such image or refused
 it, Linux may not use the internet (see [the network](#the-network)), the registry cannot be
@@ -446,20 +452,28 @@ in, the nearest folder above holding `.git`, or for the folder itself outside on
 below the home directory, so a repository of the person's settings there is not shared whole. A
 folder a file view may not hold, such as `/User` or `/Volumes`, is not asked about. Once the folder
 is shared, `run` answers with the folder `linux` runs in, which `linux` names in Start, and
-otherwise with none, so the command starts in the user's home.
+otherwise with none, so the command starts in the user's home. A folder in
+[`/Volumes/Linux`](#linux-files-on-the-host) is not shared, and is answered as Linux has it, with
+`~` for its home directory.
+
+Whatever reads a path a caller names does so on a thread of its own: the path may be in
+`/Volumes/Linux`, which the service itself serves.
 
 As it starts the worker, the service asks for what is approved (`Policy.guestAccess`) and keeps
 the folders that are directories a file view may hold. The worker's view holds each, writable as
 shared, and `VmHost.start` names them. A folder approved while the guest runs is given to the
 worker with [Loader.share](../library/loader.md#sharing-files), and `VmGuest.share` gives it
 every folder shared. A folder taken away on the Privacy page stays shared until the guest stops.
+The worker also shares files and folders a person
+[gives Linux one at a time](vms/bridge.md#links-and-files).
 
 The worker gives them to Linux as a virtio file system, tagged `desktop`, and answers Linux's FUSE
 requests from the host's files at the same paths on the device's own thread
 ([files.cpp](vms/worker/files.cpp)). The agent mounts it at `/run/desktop/host` and binds its
 `/User` and `/Volumes` over the image's empty directories of those names. Above the shared folders,
 from `/User` and `/Volumes` down, a directory holds only the names that lead to them and cannot be
-changed; `/User` and `/Volumes` are there with nothing shared.
+changed, but to make again a file shared by itself to change; `/User` and `/Volumes` are there with
+nothing shared.
 
 - **Owner and mode.** Every file is the user's, with the mode the host keeps. In a folder shared to
   read, modes lose their write bits, and a change is refused with `EROFS`.
@@ -761,25 +775,27 @@ missing once the host adds it, and is told of its own change once, that reading 
 made leaves Linux's cache as it was, that Linux's copy of it is the same, that the host reads what
 Linux writes into it at once, and Linux what the host adds to it, that a command starts in a shared
 folder run in through `/Home`, in its home in a git work tree declined from below its root, and in a
-folder approved while the guest runs, that the home directory is at `/Volumes/Linux`, where the host
-reads a file, a link and a 300 KB file Linux made, Linux reads as the user's a file and a 200 KB one
-the host writes, and sees the host's rename and removals, and a directory the host watches tells it
-of a file Linux adds, that memory a command filled comes back once it ends, that Linux grows to fill
-one buffer 256 MB larger than the memory it has, that a busy command on a busy host has stolen time,
-that `linux` with no input ends on SIGTERM and Linux hangs up on its command, that a server in Linux
-is reached at its port on the host's loopback, both ways and with each end ending its sending in
-turn, and by a program in another sandbox with `network:local`, and that `VmManager.guests` lists
-the agent but not Linux's kernel threads. At `/dev/docker`, `linux` checks that the engine answers,
-loads an image made in `system` of its BusyBox and musl, and runs a container from it that serves a
-shared folder at the port it publishes on the host's loopback, and one that looks a name up and
-writes to a shared folder, that a container binding a declined folder is refused with a message
-naming it, and that `exec` carries input and output on its upgraded connection, with each end's end
-of sending. `linux` also runs a program that [uses the GPU](#testing-the-gpu). Where the run attaches
-a network, Linux may reach the local network and not the
-internet, and `linux` checks that it fetches a page and 4 MB from the run's HTTP server, posts 2.5
-MB that come back the same, asks the run's DNS server over UDP, looks up `localhost` through the
-host, is refused a name and an address on the internet, and is told a connection to a port nothing
-listens on was refused. Every command but those checking
+folder approved while the guest runs, and in Linux's home when run in `/Volumes/Linux`, that the
+home directory is there, where the host reads a file, a link and a 300 KB file Linux made, Linux
+reads as the user's a file and a 200 KB one the host writes, and sees the host's rename and
+removals, and a directory the host watches tells it of a file Linux adds, that memory a command
+filled comes back once it ends, that Linux grows to fill one buffer 256 MB larger than the memory it
+has, that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM
+and Linux hangs up on its command, that a server in Linux is reached at its port on the host's
+loopback, both ways and with each end ending its sending in turn, and by a program in another
+sandbox with `network:local`, and that `VmManager.guests` lists the agent but not Linux's kernel
+threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image made in `system`
+of its BusyBox and musl, and runs a container from it that serves a shared folder at the port it
+publishes on the host's loopback, and one that looks a name up and writes to a shared folder, that a
+container binding a declined folder is refused with a message naming it, and that `exec` carries
+input and output on its upgraded connection, with each end's end of sending. `linux` also runs a
+program that [uses the GPU](#testing-the-gpu), and
+[windowtest](../apps/testsuite/linux/windowtest.c), one like it that draws in shared memory, whose
+window `linux` finds on the desktop as Linux's and has closed. Where the run attaches a network,
+Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
+and 4 MB from the run's HTTP server, posts 2.5 MB that come back the same, asks the run's DNS server
+over UDP, looks up `localhost` through the host, is refused a name and an address on the internet,
+and is told a connection to a port nothing listens on was refused. Every command but those checking
 [environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
 guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
 terminal or `--install`, nor without the internet. Where the run attaches a network, the suite

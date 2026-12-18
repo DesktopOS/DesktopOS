@@ -631,7 +631,7 @@ public:
     std::vector<SharedFolder> kept;
     for (auto &folder : folders) {
       if (view::checkPath(folder.path) && !view::withheld(folder.path)) {
-        kept.push_back({view::normal(folder.path), folder.write});
+        kept.push_back({view::normal(folder.path), folder.write, folder.file});
       }
     }
     std::lock_guard locked(sharing_);
@@ -1405,7 +1405,8 @@ private:
     Attributes attributes = {};
     attributes.inode = inodeAbove(path);
     attributes.accessed = attributes.modified = attributes.changed = started_;
-    attributes.mode = S_IFDIR | 0555;
+    // Linux checks a directory's mode before it asks to add to one, which changeable() answers.
+    attributes.mode = S_IFDIR | 0755;
     attributes.links = 2;
     attributes.user = attributes.group = kOwner;
     attributes.blockSize = kPage;
@@ -1474,7 +1475,7 @@ private:
   }
 
   // The path of `name` in the directory `parent`, an error if it is not one Linux may add, remove
-  // or rename: anywhere but in a folder shared to be changed.
+  // or rename: anywhere but in a folder shared to be changed, or a single file shared so.
   int changeable(uint64_t parent, std::string_view name, std::string &path) {
     auto *directory = node(parent);
     if (!directory) {
@@ -1487,14 +1488,17 @@ private:
       return error;
     }
     auto where = place(directory->path);
-    if (where.kind != Kind::kShared) {
-      return (where.kind == Kind::kAbove) ? -EACCES : -ENOENT;
-    }
-    if (!where.write) {
-      return -EROFS;
-    }
     path = join(directory->path, name);
-    return 0;
+    if (where.kind == Kind::kAbove) {
+      auto alone = std::ranges::any_of(*current_, [&](const SharedFolder &shared) {
+        return shared.file && shared.write && view::same(shared.path, path);
+      });
+      return alone ? 0 : -EACCES;
+    }
+    if (where.kind != Kind::kShared) {
+      return -ENOENT;
+    }
+    return where.write ? 0 : -EROFS;
   }
 
   int init() {

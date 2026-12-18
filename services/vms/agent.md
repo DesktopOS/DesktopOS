@@ -19,8 +19,11 @@ The guest's address is 3 and the host's 2.
   looks up, which the worker answers with Resolved and ResolvedAddress, in any order, Listening
   when the ports Linux's servers listen on change, Containers when whether a container runs does,
   and Pressure when Linux's processes wait for memory. The worker sends Changes with changes on
-  the host for the agent to make in Linux, which the agent answers with Replayed once it has. When
-  the connection ends, as it does when the guest is resumed, the agent connects again and sends
+  the host for the agent to make in Linux, which the agent answers with Replayed once it has. The
+  agent sends Home once the user is made, Application and Applications for the
+  [applications](#applications) Linux has, as it connects and when they change, and OpenLink for
+  what a program has the host open, which the worker answers with LinkOpened. When the connection
+  ends, as it does when the guest is resumed, the agent connects again and sends
   Hello.
 - **Commands.** For each session, the worker connects to the guest's port 1024 and from then on
   moves bytes between the session's channel and the connection unchanged, so a caller of
@@ -57,7 +60,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 13, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 14, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -103,6 +106,11 @@ a list of texts is a 32-bit count and the texts.
 | 44 | Save | worker | nothing |
 | 45 | Saving | agent | nothing |
 | 46 | Random | worker | the bytes |
+| 47 | Application | agent | text ID, text name, texts keywords, texts windows, texts types, texts schemes, `u32` count, then for each picture `u32` side and `side` × `side` × 4 bytes of pixels |
+| 48 | Applications | agent | nothing |
+| 49 | Home | agent | text the user's home directory |
+| 50 | OpenLink | agent | `u32` ID, text an address or an absolute path |
+| 51 | LinkOpened | worker | `u32` ID, `u32` 1 where the host opened it or asked the person, else 0 |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
   commands start. A command waits until then.
@@ -120,7 +128,8 @@ a list of texts is a 32-bit count and the texts.
   stream 1. Otherwise they are pipes, and rows and columns are ignored. No arguments starts a login
   shell, `SHELL` named with a leading `-`; otherwise the first is a path, or a name looked up in
   `PATH`, both in the environment. The environment variables are added to the agent's. A directory
-  that is not one, or is not absolute, is the user's home.
+  that begins with `~` is in the user's home, and one that is not there, or is not absolute, is the
+  user's home. Flag 4 starts an [application](#applications) instead.
 - **An environment that is not installed** is installed without asking with flag 2, and after asking
   on the terminal with flag 1, in Output on stream 2 and the Input that answers. Without either, the
   agent says it is not installed. Input sent while it installs is kept for the command, but for
@@ -133,14 +142,17 @@ a list of texts is a 32-bit count and the texts.
   does.
 - **InputEnd** closes the command's input, when it is a pipe, and does nothing on a terminal, where
   the end of input is the terminal's end-of-file character, sent as Input.
-- **Output** after the command's process ends is read for up to 200 ms more, for what processes it
-  left behind write, and Exit follows.
+- **Output** is all sent that a command wrote before its process ended, however long that takes the
+  caller. It is waited for up to 200 ms more, for what processes it left behind write, and Exit
+  follows.
 - **Reclaim** first has Linux write back what it has not written to the disk (`sync`). It then asks
   Linux, through the root control group's `memory.reclaim`, for 32 MB at a time of the memory it
   can drop, such as its caches, until a step cannot be had in full, the bytes asked for are reached,
-  or the step made other processes wait more than 10 ms for memory. It then compacts free memory
-  into the blocks the [balloon](../vms.md#memory) reports, and answers with how much free
-  memory grew. Reclaims are answered in the order asked, while Time is still taken.
+  or the step made other processes wait more than 10 ms for memory or freed less than 4 MB. Linux
+  counts its record of the pages of files it maps directly as reclaimed, without freeing it, so a
+  step can succeed and free nothing. It then compacts free memory into the blocks the
+  [balloon](../vms.md#memory) reports, and answers with how much free memory grew. Reclaims are
+  answered in the order asked, while Time is still taken.
 - **Pressure** is sent when Linux's processes have waited 10 ms for memory within half a second,
   at most once in that time, by a pressure trigger on `/proc/pressure/memory`, but not while Reclaim
   runs. The worker answers by asking Linux to [grow](../vms.md#memory).
@@ -174,6 +186,24 @@ worker closes the control connection when the agent sends what it cannot read; e
 worker also resets a relay whose first message is not a well-formed Connect, and one of datagrams
 that carries a message too long to be one. A version the worker does not speak is logged as an
 error.
+
+## Applications
+
+Application describes a graphical application of an environment's
+([applications](bridge.md#applications)), and Applications says that those sent since it was last
+sent, or since the connection began, are all there are.
+
+- **ID**: the environment's name as a person writes it, `/`, and the name of the desktop entry's
+  file without `.desktop`, as `debian:13/org.gnome.Maps`.
+- **Windows**: the names its windows may give themselves, the likeliest first.
+- **Types** and **schemes**: the MIME types of the files it opens and the schemes of the addresses,
+  as its entry has them.
+- **Pictures**: its icon, each a different size and at most 64 pixels a side, as premultiplied BGRA.
+
+Start with flag 4 starts one: its first argument is the ID and the rest the files and addresses to
+open, and the rest of Start is ignored. A file's path may begin with `~` for the user's home. The
+agent sends Exit 0 once the application runs, which it does until it ends of itself, or a line on
+stream 2 saying why it cannot and Exit 127.
 
 ## Changes on the host
 

@@ -23,10 +23,11 @@ namespace desktop::vms::worker::virtio {
 inline constexpr uint32_t kFiles = 26;
 
 // A folder of the host's that Linux sees at the same path, and whether Linux may change what is in
-// it.
+// it; or a single file, which Linux may then make where it is not there.
 struct SharedFolder {
   std::string path;
   bool write = false;
+  bool file = false;
 };
 
 class FileServer;

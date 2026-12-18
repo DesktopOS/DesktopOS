@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #pragma once
+#include "exchange.h"
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -36,6 +37,13 @@ public:
     // Another channel to the GPU buffer Linux knows by a number (rpc::GpuResource), or an invalid
     // one where it has none such.
     std::function<base::Async<base::Channel>(uint32_t number)> buffer;
+
+    // The id of the launch entry a window is for, by the name Linux gives its application, or
+    // nothing (Applications::entryFor).
+    std::function<base::Async<std::string>(std::string name)> entry;
+
+    // What Linux's programs and the host's hand each other.
+    Exchange &exchange;
   };
 
   Bridge(base::Executor &executor, Host host);

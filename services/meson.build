@@ -331,6 +331,7 @@ program_sources += {'Open': files('open/open.cpp', 'open/chooser.cpp')}
 program_schemas += {
   'Open': [
     'open',
+    'vms',
     'loader',
     'window',
     'keyboard',
@@ -542,9 +543,11 @@ tool_programs += ['linux']
 package_manifests += files('vms/linux.json')
 worker_sources = files(
   'vms/worker/aperture.cpp',
+  'vms/worker/applications.cpp',
   'vms/worker/balloon.cpp',
   'vms/worker/bridge.cpp',
   'vms/worker/devices.cpp',
+  'vms/worker/exchange.cpp',
   'vms/worker/disk.cpp',
   'vms/worker/files.cpp',
   'vms/worker/gpu.cpp',
@@ -580,6 +583,7 @@ program_schemas += {
     'device',
     'filesystem',
     'gpu',
+    'open',
     'playback',
     'power',
     'window',
@@ -588,7 +592,7 @@ program_schemas += {
     'logger',
   ],
 }
-program_libraries += {'VmWorker': ['window']}
+program_libraries += {'VmWorker': ['window', 'applications']}
 program_generated_headers += {'VmWorker': icon_headers}
 tool_programs += ['VmWorker']
 
@@ -600,6 +604,18 @@ guest_identity_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('guest processor identity', guest_identity_test)
+
+guest_places_test = executable(
+  'guest-places-test',
+  files('vms/worker/places_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Linux\'s files on the host', guest_places_test)
 
 meters_item_test = executable(
   'meters-item-test',

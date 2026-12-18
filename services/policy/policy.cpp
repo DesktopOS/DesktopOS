@@ -406,6 +406,11 @@ public:
       }
     }
 
+    // As when Linux starts, whose applications are kept again each time.
+    if (!wrote && std::ranges::contains(entries.of(application), entry)) {
+      return SystemCallError::kSuccess;
+    }
+
     std::string replaced;
     if (entries.add(std::move(entry), replaced) == Entries::Added::kFull) {
       if (wrote) {

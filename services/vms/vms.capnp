@@ -13,8 +13,8 @@ interface VmManager {
   # `directory`, where the caller runs, if it is a folder a file view may hold, is shared with Linux
   # first, at the same path, where the person allows it: the root of the git work tree it is in, or
   # itself. The answer's `directory` is where the command is to start, which Start names: the
-  # caller's, resolved, when it is shared, and otherwise empty, for the user's home. See
-  # services/vms.md#shared-folders.
+  # caller's, resolved, when it is shared, or beginning with ~ where it is in Linux's own home
+  # directory, and otherwise empty, for that home directory. See services/vms.md#shared-folders.
   run @0 (directory :Text)
       -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text);
 
@@ -32,6 +32,17 @@ interface VmManager {
   # `stopping` false, as when the stop is refused, no guest starts and no session is given. See
   # services/vms.md#as-the-computer-stops.
   stopping @3 (stopping :Bool) -> ();
+
+  # The Open service's (`vms:open`): opens an application of Linux's, by the id its entry is kept
+  # with (services/vms/bridge.md#applications), for the program whose session is `asker`, starting
+  # the guest if it is not running. `url` and `files`, absolute paths, are what it is to open, if
+  # anything: the folder of each file is shared with Linux first, as a command's is, where the
+  # person allows it. Its first window may take the focus, if `asker` is a program a person is
+  # using. Answered once it runs.
+  #
+  # `status` is as for `run`, kNotFound too when Linux has no such application, kCanceled when a
+  # file's folder is not to be shared, and kAccessDenied for another caller.
+  open @4 (application :Text, url :Text, files :List(Text), asker :UInt64) -> (status :Int64);
 }
 
 # A guest, and its memory: see services/vms.md#memory.
@@ -82,8 +93,8 @@ interface VmHost {
   # pages and sizes, how many processors and bytes of memory to give it and the most it may grow to
   # (services/vms.md#memory), the name of the user commands run as, the computer's
   # (services/storage.md#the-user-name), the folders shared with Linux, which the worker's view
-  # holds, and whether Linux may reach the local network and the internet, which the worker was
-  # given. `component` names the kernel's, the system image's and the worker's files as they are
+  # holds, whether Linux may reach the local network and the internet, which the worker was given,
+  # and where the user's home directory in Linux is on the host, empty where it is not. `component` names the kernel's, the system image's and the worker's files as they are
   # now: another value means one was installed again (services/vms.md#saved-guests). Asked
   # once. `status` is guestCreate's answer or why the files could not be read, and the handles are
   # there only if it is kSuccess.
@@ -102,7 +113,8 @@ interface VmHost {
           folders    :List(SharedFolder),
           local      :Bool,
           internet   :Bool,
-          component  :UInt64);
+          component  :UInt64,
+          home       :Text);
 
   # The next session, answered when someone runs a command, the service reads Linux's files, a
   # program connects to Docker or the service takes a connection for a saved guest's server. `kind`

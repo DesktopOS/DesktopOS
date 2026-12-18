@@ -140,6 +140,12 @@ public:
   bool listProcesses();
   std::function<void(std::string_view payload)> listed;
 
+  // Called under the guest's lock with what the agent says for the desktop, and its payload: Hello,
+  // as it connects, Home, each Application and Applications, and OpenLink (services/vms/agent.md).
+  // linkOpened answers OpenLink `request`.
+  std::function<void(agent::Type type, std::string_view payload)> told;
+  void linkOpened(uint32_t request, bool opened);
+
   // Called under the guest's lock with a channel to a connection the window bridge made
   // (virtio::Sockets::bridged), and whether programs in Linux have windows open, which count as a
   // session.

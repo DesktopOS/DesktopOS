@@ -51,6 +51,7 @@
 #include <unistd.h>
 #include <vector>
 #include <vfs.rpc.h>
+#include <vms.rpc.h>
 #include <window.rpc.h>
 #include <window/drag.h>
 
@@ -888,6 +889,15 @@ public:
     if (delivered) {
       *delivered = false;
     }
+    // Linux runs its own programs: what it is asked to open is given to it, as a running instance's
+    // opening is.
+    if (opening.name == applications::kLinux) {
+      status = co_await openLinux(opening);
+      if (delivered) {
+        *delivered = status == SystemCallError::kSuccess;
+      }
+      co_return base::Process();
+    }
     auto application = identityOf(opening.name);
     auto single = opening.instance && !application.empty() && this->single(application);
 
@@ -1044,6 +1054,45 @@ public:
                                    opening.requester);
     status = SystemCallError::kSuccess;
     co_return process;
+  }
+
+  // Has Linux open the application the first of `opening`'s arguments after the program names, with
+  // its intent (VmManager.open). The grantor must see the files.
+  base::Async<SystemCallError> openLinux(const Asked &opening) {
+    if (opening.arguments.size() < 2) {
+      co_return SystemCallError::kNotFound;
+    }
+    std::vector<std::string> paths;
+    for (const auto &file : opening.intent.files) {
+      paths.push_back(file.path);
+    }
+    if (!paths.empty()) {
+      std::vector<std::string> types;
+      if (auto status = co_await identify(opening.grantor, opening.asker, paths, types);
+          status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+    }
+    auto opened = co_await base::openService(executor_, "vms");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::VmManager::kInterfaceId);
+    rpc::VmManager::Client vms(transport);
+    transport.start();
+    auto request = vms.openRequest();
+    request.setApplication(opening.arguments[1].c_str());
+    request.setUrl(opening.intent.url.c_str());
+    auto files = request.initFiles(static_cast<unsigned>(paths.size()));
+    for (unsigned index = 0; index < files.size(); ++index) {
+      files.set(index, paths[index].c_str());
+    }
+    request.setAsker(opening.requester);
+    auto answer = co_await request.send();
+    transport.stop();
+    co_return answer.ok() ? static_cast<SystemCallError>(answer.results().getStatus())
+                          : answer.status();
   }
 
   // The tunnel provider installed at `path`, or null, from the catalog as it is now.
@@ -1841,9 +1890,9 @@ public:
         return check;
       };
     }
-    // VmManager knows Linux's folders by where they are, so one chosen for it is checked and kept
-    // with its links followed.
-    auto forLinux = filesystem::sameName(other, applications::kLinux);
+    // VmManager knows Linux's folders by where they are, so one chosen for it, or by a program in
+    // it, is checked and kept with its links followed.
+    auto forLinux = filesystem::sameName(owner, applications::kLinux);
     if (folder) {
       request.check = [mounts, write, forLinux](const std::string &path) {
         return checkFolder(mounts, forLinux ? resolvedFolder(path) : path, write);

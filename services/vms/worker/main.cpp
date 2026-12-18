@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../agent.h"
 #include "../vmmanager.h"
+#include "applications.h"
 #include "bridge.h"
 #include "gpu.h"
 #include "machine.h"
@@ -112,7 +113,11 @@ public:
       : executor_(executor), host_(transport), changed_(executor),
         bridge_(executor,
                 {[this](size_t windows) { showing(windows); }, [this] { return forward(); },
-                 [this](uint32_t number) { return buffer(number); }}) {}
+                 [this](uint32_t number) { return buffer(number); },
+                 [this](std::string name) { return applications_.entryFor(std::move(name)); },
+                 exchange_}),
+        applications_(executor),
+        exchange_(executor, [this](Exchange::Folders folders) { share(std::move(folders)); }) {}
 
   base::Task run() {
     ProcessHandle payer;
@@ -141,9 +146,16 @@ public:
     configuration.bytes = results.getBytes();
     configuration.most = results.getMost();
     configuration.user = results.getUser();
+    exchange_.places.setHostHome(results.getHome().cStr());
+    Exchange::Folders folders;
     for (auto folder : results.getFolders()) {
-      configuration.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
+      folders.push_back({folder.getPath().cStr(), folder.getWrite()});
     }
+    // Asked before this answer came, VmGuest.share gave what is newer.
+    if (!asked_) {
+      exchange_.setFolders(std::move(folders));
+    }
+    configuration.folders = std::move(shared_);
     configuration.network = (results.getLocal() ? agent::kReachLocal : 0) |
                             (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
@@ -186,6 +198,19 @@ public:
         changed_.notify();
       });
     };
+    machine_->told = [this](agent::Type type, std::string_view payload) {
+      executor_.post([this, type, payload = std::string(payload)] {
+        if (type == agent::Type::kHello) {
+          applications_.start();
+        } else if (type == agent::Type::kApplication) {
+          applications_.add(payload);
+        } else if (type == agent::Type::kApplications) {
+          applications_.all();
+        } else {
+          told(type, payload);
+        }
+      });
+    };
     machine_->bridged = [this](ChannelHandle channel) {
       executor_.post([this, channel = std::make_shared<base::Channel>(channel)] {
         bridge_.connect(std::move(*channel));
@@ -201,11 +226,6 @@ public:
     if (!resuming) {
       executor_.spawn(saveImage());
     }
-    if (shared_) {
-      machine_->share(std::move(*shared_));
-      shared_.reset();
-    }
-
     executor_.spawn(rules());
     executor_.spawn(idle());
     executor_.spawn(pressure());
@@ -288,16 +308,12 @@ public:
   }
 
   base::rpc::Handled share(ShareContext context) override {
-    std::vector<virtio::SharedFolder> folders;
+    Exchange::Folders folders;
     for (auto folder : context.params().getFolders()) {
       folders.push_back({folder.getPath().cStr(), folder.getWrite()});
     }
-    // Asked before the guest is made, it replaces what VmHost.start gave, which is older.
-    if (machine_) {
-      machine_->share(std::move(folders));
-    } else {
-      shared_ = std::move(folders);
-    }
+    asked_ = true;
+    exchange_.setFolders(std::move(folders));
     context.reply();
     co_return;
   }
@@ -412,7 +428,13 @@ private:
       co_await base::Awaitable(executor_, timer.handle());
       auto spent = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
       auto drew = machine_->drew();
-      auto busy = drew || machine_->playing() || (spent - used >= inNanoseconds(kBusy));
+      auto playing = machine_->playing();
+      auto busy = drew || playing || (spent - used >= inNanoseconds(kBusy));
+      if (busy) {
+        base::logDebug("Linux is busy: it used %llu ms of a processor%s%s.",
+                       static_cast<unsigned long long>((spent - used) / 1000000),
+                       drew ? ", and drew" : "", playing ? ", and plays sound" : "");
+      }
       used = spent;
       auto &sockets = machine_->sockets();
       if (asleep_ || stopping_ || saving_ || sockets.sessions() || busy) {
@@ -465,6 +487,7 @@ private:
       used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
       if (asleep_ || stopping_ || saving_ || (received_ != received) || sockets.sessions() ||
           (sockets.activity() != activity)) {
+        base::logDebug("Linux came into use as it was to pause.");
         continue;
       }
       machine_->pause();
@@ -478,6 +501,39 @@ private:
                     static_cast<long long>(quiet / 1000000000),
                     static_cast<unsigned long long>(freed >> 20));
     }
+  }
+
+  // Shares folders with Linux in place of those shared before, or once there is a guest.
+  void share(Exchange::Folders folders) {
+    if (machine_) {
+      machine_->share(std::move(folders));
+    } else {
+      shared_ = std::move(folders);
+    }
+  }
+
+  // The agent's word of where the user's home directory is, or a program's request for a link to be
+  // opened.
+  void told(agent::Type type, const std::string &payload) {
+    agent::Reader reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+    if (type == agent::Type::kHome) {
+      std::string home(reader.text());
+      if (!reader.failed()) {
+        exchange_.places.setLinuxHome(std::move(home));
+      }
+    } else if (type == agent::Type::kOpenLink) {
+      auto request = reader.u32();
+      std::string link(reader.text());
+      if (!reader.failed()) {
+        executor_.spawn(openLink(request, std::move(link)));
+      }
+    }
+  }
+
+  base::Task openLink(uint32_t request, std::string link) {
+    // What opens comes forward where a person is using the program that ran the command.
+    (void)co_await forward();
+    machine_->linkOpened(request, co_await exchange_.open(std::move(link)));
   }
 
   // A guest with a window open is in use, and runs.
@@ -630,7 +686,9 @@ private:
   base::Executor &executor_;
   rpc::VmHost::Client host_;
   std::unique_ptr<Machine> machine_;
-  std::optional<std::vector<virtio::SharedFolder>> shared_;
+  // What is shared with Linux as the guest is made, and whether VmGuest.share has said.
+  std::vector<virtio::SharedFolder> shared_;
+  bool asked_ = false;
   uint32_t processors_ = 0;
   uint64_t received_ = 0;
 
@@ -669,6 +727,8 @@ private:
 
   // The windows of Linux's programs.
   Bridge bridge_;
+  Applications applications_;
+  Exchange exchange_;
 };
 } // namespace
 } // namespace desktop::vms::worker

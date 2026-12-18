@@ -32,8 +32,13 @@ idle. The connection alone does not count.
 ## Identity
 
 The worker acts as [the Linux component](../../library/loader.md#linux), so the windows are those of
-one application, Linux, whichever program opened them. It is given `windows` and `power.hold` for
-them, and is otherwise [restricted](../vms.md#the-worker) as before.
+one application, Linux, whichever program opened them. Beside `windows` and `power.hold`, it is
+given `open` and `open:entries`, for [applications](#applications) and [links and
+files](#links-and-files), and is otherwise [restricted](../vms.md#the-worker).
+
+A window is named by its title, and has the name and icon of the [application](#applications) it is
+of, where that has an entry: the one whose desktop file, `StartupWMClass` or program has the name
+the program gives the window (Wayland's app ID, or X11's class).
 
 ## Windows
 
@@ -72,7 +77,64 @@ window again.
 A window a program opens while one of Linux's has the focus takes it, as on the host. While none
 has, the worker asks VmManager (`VmHost.forward`), which lets the window come forward
 ([`Compositor.allowActivation`](../windows.md#activation)) where a person is using a program that
-launched one running a command in Linux, as Terminal is in use when a command is typed in it.
+launched one running a command in Linux, as Terminal is in use when a command is typed in it. An
+application opened from the launcher or with a file may come forward as the host's own may.
+
+A program that is running already asks for its window to come forward (`ACTIVATE`), as when a second
+start of it hands over a file, and the compositor decides by the same rule. Every program has the
+bridge's standing token for that in `XDG_ACTIVATION_TOKEN`, and in `DESKTOP_STARTUP_ID` for GTK 3.
+
+## Applications
+
+The launcher lists Linux's graphical applications with the host's. The agent reads the desktop
+entries in `/usr/share/applications` and `/usr/local/share/applications` of every
+[environment](../vms.md#environments) and in the user's `~/.local/share/applications`, with their
+icons, and tells the worker of them as it connects and when they change
+([Application](agent.md#applications)). The worker has the Open service
+[keep an entry](../open.md#kept-entries) for each, of the Linux component's, and forget those that
+are gone ([worker/applications.cpp](worker/applications.cpp)). The entries stay while no guest runs.
+
+- **Which.** Up to 64, but for those an entry hides (`NoDisplay`, `Hidden`), those for other
+  desktops, those that run in a terminal and those whose program is not there. One of the user's own
+  opens in the first environment that has its program.
+- **Names.** An application with the name of one of the system's is listed with " (Linux)" after its
+  own.
+- **Opening one** has the Open service ask VmManager (`VmManager.open`), which starts Linux if it
+  must and has the agent start the application, with no terminal and as no command's child. It
+  counts as a command until it ends, so the guest is in use, and its windows come forward as the
+  opener's would. The last of what it wrote to standard error is logged if it fails.
+- **Files and addresses.** An entry's `MimeType` is what it opens, so Linux's applications are among
+  the host's [handlers](../open.md#handlers). Before one opens a file, the file's folder is
+  [shared](../vms.md#shared-folders) as the folder a command runs in is, asking if it is not yet. A
+  file in `/Volumes/Linux` is opened at its path in Linux.
+
+An entry a person removes is kept again when Linux next starts.
+
+## Links and files
+
+[worker/exchange.cpp](worker/exchange.cpp) passes links and files between Linux's programs and the
+host's. Both have the [shared folders](../vms.md#shared-folders), at the same paths, and the user's
+home in Linux, `/home/<name>` there and [`/Volumes/Linux`](../vms.md#linux-files-on-the-host) here.
+What a person gives Linux from elsewhere is under `/run/desktop/host`, where Linux has the folders
+above those shared. [places.h](worker/places.h) puts one side's path for a file in place of the
+other's.
+
+- **Links.** An address, file or folder a program opens with `xdg-open`, `$BROWSER` or the portal is
+  opened by the host's program for it, as one a program of the host's opens is. Where the host has
+  none, or does not have the file, the environment's own `/usr/bin/xdg-open` opens it, if it has
+  one.
+- **File dialogs.** A program that asks the portal for a file dialog, as GTK's do,
+  gets the host's, over its window, or in one of its own if the program has none. What a person
+  chooses that no shared folder holds is shared with Linux by itself: a file to open, to read; one
+  to save as, to change; a folder, to change.
+- **Copied and dragged files.** A list of files is given to each side with its own paths, and the
+  host's programs take a list from Linux as files where they have every one. Files copied on the
+  host are offered to Linux as such a list. Files a drag drops on a window of Linux's are shared as
+  those chosen are, to change where the host's program may. Pasting shares nothing: a program is
+  given the paths of files no shared folder holds, and does not find them there.
+
+What is shared by itself is until the guest stops or is saved, up to 256 at once. Its folder holds
+nothing else in Linux, and takes no other name.
 
 ## Input
 
@@ -98,9 +160,11 @@ program names are the host's; one it draws is shown as it drew it.
 
 What a program copies is read from it at once and put on the [host's clipboard](../clipboard.md), in
 the forms that has: text, HTML, RTF, PNG, SVG and a list of addresses. What a password manager marks
-as a password is kept as a secret. What the host's clipboard holds is offered to Linux while one of
-its windows has the focus, and is read only when a program pastes. The primary selection, for a
-middle click, stays in Linux.
+as a password is kept as a secret. What the host's clipboard holds is offered to Linux as one of its
+windows gets the focus, before the program hears that it has, and as it changes while one has. It is
+read only when a program pastes. `wl-paste` and `wl-copy` show a window for the moment they run, as
+only a window with the focus may use the clipboard. The primary selection, for a middle click, stays
+in Linux.
 
 A drag out of a program's window is a [drag](../windows.md#drag-and-drop) of the host's, with the
 picture the program gives it, and a drag over one offers the program what it carries. What is dragged
@@ -110,12 +174,24 @@ dragged as a form only Linux's windows take.
 ## Appearance
 
 Linux's programs are told whether the host's color scheme is a dark one, by the luminance of its
-window color, through the settings portal and as it changes.
+window color, through the settings portal and as it changes. The portal also names GTK's theme,
+Adwaita or Adwaita-dark, for the programs that know of no scheme. GTK 3 has no theme by the second
+name, so the agent writes one that is its own dark style and has `XDG_DATA_DIRS` find it.
 
 ## Limitations
 
 - A process started by root in an environment cannot open X11 windows.
 - There is no accessibility, and there are no input methods.
+- A file dialog chooses one file, where a program asks for several.
+- A program that saves through a temporary file beside the one chosen cannot outside a shared
+  folder.
+- Programs that draw their own file dialogs, as X11's do, show Linux's files.
+- X11's programs are not told of the color scheme.
+- A program in an environment cannot make a user namespace, which Linux refuses one in a chroot. A
+  sandbox that uses them needs another way, as Chromium's has its set-user-ID helper. Electron's
+  applications have not been tried.
+- An icon that is an XPM image is not shown.
+- Applications that run in a terminal are not in the launcher.
 - The screen programs are told of is the first display as it was when the bridge connected.
 - D-Bus services an environment installs are not started on demand: the message bus is one for all
   environments, and does not see their files.

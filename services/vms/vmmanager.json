@@ -13,7 +13,9 @@
     "windows",
     "windows:activate",
     "power.hold",
-    "audio"
+    "audio",
+    "open",
+    "open:entries"
   ],
   "system": ["vms"],
   "start": "boot"
