@@ -131,9 +131,9 @@ write and the service makes first, and the [folders shared with Linux](#shared-f
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. It reaches [the network](#the-network) as far as Linux may. One thread runs each of
 the guest's processors; another ([sockets.cpp](vms/worker/sockets.cpp)) moves bytes between
-the sessions or the host's sockets and the guest, a third carries out the disk's requests, and a
-fourth the shared folders'. Up to eight more look up names. Its main thread keeps
-[the windows of Linux's programs](vms/bridge.md).
+the sessions or the host's sockets and the guest, a third carries out the disk's requests, a
+fourth the shared folders', and a fifth plays [Linux's sound](#sound). Up to eight more look up
+names. Its main thread keeps [the windows of Linux's programs](vms/bridge.md).
 
 The guest has nothing but its processors, its memory, an interrupt controller and Linux's own
 virtio devices ([machine.cpp](vms/worker/machine.cpp) for what is common, and
@@ -158,8 +158,8 @@ architecture's part):
   ([disk.cpp](vms/worker/disk.cpp), [below](#the-disk)), when there is one, the shared
   folders ([files.cpp](vms/worker/files.cpp), [below](#shared-folders)), and the region's
   memory device ([hotplug.cpp](vms/worker/hotplug.cpp), [below](#memory)), when there is
-  one, and [the GPU](#the-gpu) ([gpu.cpp](vms/worker/gpu.cpp)), when the computer has one Linux can
-  use.
+  one, [the GPU](#the-gpu) ([gpu.cpp](vms/worker/gpu.cpp)), when the computer has one Linux can
+  use, and [the sound card](#sound) ([sound.cpp](vms/worker/sound.cpp)).
 
 The guest stops when Linux turns it off, and when it restarts, as it does after a panic: the worker
 ends, and logs a restart as an error.
@@ -170,7 +170,8 @@ Every 10 s, the worker looks at how much processor time it has used, which inclu
 A guest that has run no command or [container](#docker), had no [window](vms/bridge.md) open and no
 connection to [its servers](#servers-in-linux) or Docker, and been sent nothing on a [files
 session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor and not
-[the GPU](#the-gpu) since the last look, is paused, and after longer [saved](#saved-guests)
+[the GPU](#the-gpu) since the last look, and is not playing [sound](#sound), is paused, and after
+longer [saved](#saved-guests)
 ([main.cpp](vms/worker/main.cpp)). How long is the `system.linux` settings domain's
 ([settings.json](vms/settings.json)): `pauseAfter`, 30 seconds by default, and `saveAfter`, 5
 minutes, each 0 for never, on the Linux page of Settings. The service reads them and gives them to
@@ -671,6 +672,25 @@ the drivers as it would for any: in Debian 13, `sudo apt install libvulkan1` for
 drivers load the window system's libraries (libxcb's, libxshmfence, libwayland-client) from the
 environment. Those come with the packages apt recommends with `libvulkan1`: without one, the loader
 leaves the driver out, and programs find no GPU or a software renderer.
+
+### Sound
+
+Linux has one sound card, virtio's, which plays one stream of 16-bit samples and records nothing
+([sound.cpp](vms/worker/sound.cpp)). The worker plays what Linux gives it through the
+[Audio service](audio.md), as any program plays its own, so it is mixed with the rest, has Linux's
+volume and goes to the output the person chose. Programs reach the card through the sound server of
+Linux's session, PipeWire, which takes the place of PulseAudio's and mixes them
+([linux-windows](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-windows/README.md)).
+It is started when a program first connects to it, and closes the card after five seconds with
+nothing to play.
+
+- **Time.** A buffer goes back to Linux once the service has read it, which is what Linux counts as
+  played, and the card reports the four output periods the service mixes ahead as its delay.
+- **Without an output**, or while the service is unavailable, buffers go back at the pace they would
+  have been played at and nothing is heard, so a program that plays goes on. The worker tries the
+  service again every two seconds.
+- **Saving.** A guest that plays is neither paused nor saved for idleness. One saved as the
+  computer stops has the buffers it queued given back as played, and goes on playing as it resumes.
 
 ### What runs in a guest
 

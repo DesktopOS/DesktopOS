@@ -38,6 +38,7 @@ class HostGpu;
 namespace virtio {
 class Disk;
 class Gpu;
+class Sound;
 } // namespace virtio
 
 // What VmManager gives a worker to start: see VmHost.start.
@@ -107,6 +108,8 @@ public:
   bool saveable();
   // Whether Linux gave the GPU work since this was last asked, or it has some of Linux's left.
   bool drew();
+  // Whether Linux plays sound.
+  bool playing();
   // The ports Linux's servers listen on.
   std::vector<uint32_t> ports();
   std::function<void()> saving;
@@ -291,6 +294,7 @@ private:
   virtio::HotplugMemory *hotplug_ = nullptr;
   virtio::Disk *disk_ = nullptr;
   virtio::Gpu *gpu_ = nullptr;
+  virtio::Sound *sound_ = nullptr;
   std::unique_ptr<Window> window_;
   std::unique_ptr<Aperture> aperture_;
   uint64_t gpuIdentity_ = 0;

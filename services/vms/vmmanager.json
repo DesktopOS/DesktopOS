@@ -12,7 +12,8 @@
     "loader:linux",
     "windows",
     "windows:activate",
-    "power.hold"
+    "power.hold",
+    "audio"
   ],
   "system": ["vms"],
   "start": "boot"

@@ -1129,8 +1129,8 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   launch.setLinux(true);
   auto restriction = launch.initRestriction();
   std::vector<const char *> given = {
-      "logger",  "vfs",       "network:guests", "devices:gpu", "devices:gpu-guest",
-      "windows", "power.hold"};
+      "logger",  "vfs",        "network:guests", "devices:gpu", "devices:gpu-guest",
+      "windows", "power.hold", "audio"};
   if (worker.local) {
     given.push_back("network:local");
   }

@@ -12,6 +12,7 @@
 #include "disk.h"
 #include "gpu.h"
 #include "hotplug.h"
+#include "sound.h"
 #include <algorithm>
 #include <base/log.h>
 #include <chrono>
@@ -120,6 +121,10 @@ bool Machine::start(SavedGuest *saved) {
     gpu_ = gpu.get();
     devices_.push_back(std::move(gpu));
   }
+  auto sound =
+      std::make_unique<virtio::Sound>(memory_, line(static_cast<unsigned>(devices_.size())), lock_);
+  sound_ = sound.get();
+  devices_.push_back(std::move(sound));
   sockets_->user = configuration_.user;
   sockets_->network = configuration_.network;
   sockets_->bridged = bridged;
@@ -329,6 +334,11 @@ void Machine::shareBuffer(uint32_t number, std::function<void(base::Channel)> fo
     return;
   }
   gpu_->share(number, std::move(found));
+}
+
+bool Machine::playing() {
+  std::lock_guard guard(lock_);
+  return sound_->playing();
 }
 
 std::vector<uint32_t> Machine::ports() {

@@ -412,7 +412,7 @@ private:
       co_await base::Awaitable(executor_, timer.handle());
       auto spent = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
       auto drew = machine_->drew();
-      auto busy = drew || (spent - used >= inNanoseconds(kBusy));
+      auto busy = drew || machine_->playing() || (spent - used >= inNanoseconds(kBusy));
       used = spent;
       auto &sockets = machine_->sockets();
       if (asleep_ || stopping_ || saving_ || sockets.sessions() || busy) {
