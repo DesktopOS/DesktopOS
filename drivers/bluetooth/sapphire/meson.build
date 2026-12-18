@@ -593,6 +593,12 @@ if sapphire_native_openssl != ''
     '-I' + sapphire_native_openssl / 'include',
     # pw_allocator's testing helpers insist on its debug checks.
     '-DPW_ALLOCATOR_HARDENING=PW_ALLOCATOR_HARDENING_DEBUG',
+    # Pigweed uses the fixed-width integers and std::memcpy in files that include neither header.
+    # libc++'s other headers bring them, and libstdc++'s, which a Linux machine builds with, do not.
+    '-include',
+    'cstdint',
+    '-include',
+    'cstring',
   ]
   sapphire_native_link = ['-L' + sapphire_native_openssl / 'lib', '-lcrypto']
 
@@ -645,6 +651,11 @@ if sapphire_native_openssl != ''
     build_by_default: false,
   )
 
+  sapphire_test_main = files(sapphire_host / 'testing' / 'run_all_unittests.cc')
+  if build_machine.system() == 'linux'
+    sapphire_test_main += files('nocores_native.cpp')
+  endif
+
   foreach layer, sources : sapphire_layer_test_sources
     layer_sources = []
     foreach source : sources
@@ -653,7 +664,7 @@ if sapphire_native_openssl != ''
     endforeach
     layer_test = executable(
       'sapphire-' + layer + '-test',
-      layer_sources + files(sapphire_host / 'testing' / 'run_all_unittests.cc') + sapphire_emboss_headers + sapphire_patched_headers,
+      layer_sources + sapphire_test_main + sapphire_emboss_headers + sapphire_patched_headers,
       cpp_args: sapphire_test_flags,
       link_with: [sapphire_testing_native_library, sapphire_native_library, googletest_native_library],
       link_args: sapphire_native_link,
