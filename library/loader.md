@@ -406,6 +406,15 @@ Nothing closes a window of its as the machine stops, and a service that launched
 running then, so `Loader.endPrograms` asks it to terminate itself. Once that has been called, a
 background launch fails with `kNotReady`, so nothing starts such a program again then.
 
+### Linux
+
+A launch's `linux` has the program act for the Linux component: its services know it as
+`applications::kLinux` ([identity.h](../user-include/applications/identity.h)), an application of
+its own, and not by its own name. VmWorker is started this way, so the
+[windows of Linux's programs](../services/vms/bridge.md) are windows of one application named
+Linux, which keeps its own launch entries. Only a caller given `loader:linux`, VmManager, may ask;
+from any other it fails with `kAccessDenied`.
+
 ### Limitations
 
 - **Full access passes through command lines and Terminal.** Whatever can drive the

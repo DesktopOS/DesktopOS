@@ -13,6 +13,7 @@
 #include "manifest.h"
 
 #include <algorithm>
+#include <applications/identity.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/clock.h>
@@ -2631,6 +2632,14 @@ public:
       co_return;
     }
 
+    auto linux = context.params().getLinux();
+    if (linux && !hasScope(*starter, loader::kLinuxScope)) {
+      desktop::base::logWarning("%s asked to start %s for Linux without loader:linux.",
+                                starter->application.c_str(), requested.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     auto refusal = desktop::SystemCallError::kNotFound;
     options.refusal = &refusal;
 
@@ -2651,6 +2660,12 @@ public:
     // Set before anything can read the process's exceptions: supervise runs on this executor, and
     // nothing has yielded to it since the process started.
     session->crashHandler = std::move(crashHandler);
+
+    // As is who it is to its services: none has been asked for yet. See library/loader.md#linux.
+    if (linux) {
+      session->application = desktop::applications::kLinux;
+      session->kept = true;
+    }
 
     // A duplicate, since sending a handle moves it and the loader must keep its own. The caller
     // gets what waiting for the process, reading its exit code, asking it to stop, suspending it as

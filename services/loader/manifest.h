@@ -341,6 +341,10 @@ inline constexpr std::string_view kOpenScope = "open";
 // library/loader.md#ending-a-chosen-program.
 inline constexpr std::string_view kSignalScope = "signal";
 
+// The scope of `loader` that lets a program start one that acts for the Linux component, which
+// VmManager holds for its worker. See library/loader.md#linux.
+inline constexpr std::string_view kLinuxScope = "linux";
+
 // The most paths one Loader.share names. See library/loader.md#sharing-files.
 inline constexpr size_t kMaximumShared = 64;
 
