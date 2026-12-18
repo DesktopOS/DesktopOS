@@ -41,6 +41,9 @@ public:
   const std::vector<uint8_t> &capset() const { return capset_; }
   uint32_t capsetVersion() const { return capsetVersion_; }
 
+  // The layouts of a buffer, as DRM format modifiers, that its display shows besides a linear one.
+  const std::vector<uint64_t> &layouts() const { return layouts_; }
+
   // A number two GPUs share only if a guest that found one can go on with the other.
   uint64_t identity() const;
 
@@ -57,6 +60,7 @@ private:
   uint32_t capsetVersion_ = 0;
   uint32_t timelines_ = 0;
   std::vector<uint8_t> capset_;
+  std::vector<uint64_t> layouts_;
 };
 
 namespace virtio {
@@ -82,6 +86,12 @@ public:
   // Whether programs gave the GPU work since this was last asked, or it has some of theirs left;
   // under the machine's lock.
   bool worked();
+
+  // Calls `found` with another channel to the buffer Linux knows as `number`
+  // (rpc::GpuResource), or an invalid one where there is none, at once or on the thread of the
+  // context that made it, after whatever Linux asked of that context before. Under the machine's
+  // lock, as `found` is called.
+  void share(uint32_t number, std::function<void(base::Channel)> found);
 
   // A saved guest's contexts are lost: its programs find that the GPU was reset.
   bool save(Saved &saved) override;
@@ -131,6 +141,8 @@ private:
     uint64_t turn = 0;
     // Its place among the fences of no ring, zero if it has none.
     uint64_t place = 0;
+    // For share, which Linux did not ask for and nothing answers.
+    std::function<void(base::Channel)> found;
   };
 
   // A request answered once the driver has done the work up to `sequence` on `timeline`.
@@ -225,6 +237,7 @@ private:
   void map(Held &held, Context &context, Request &request);
   void unmap(Held &held, Resource &resource, const Request &request);
   void release(Held &held, Context &context, Request &request);
+  void share(Held &held, Request &request);
 
   // Takes a context as lost, as once its driver has gone.
   void lose(Context &context);

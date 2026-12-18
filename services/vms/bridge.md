@@ -47,10 +47,25 @@ them, and is otherwise [restricted](../vms.md#the-worker) as before.
 - **Fullscreen** works from either side: a program may ask, and Super+Enter tells it.
 - **Closing** a window, or stopping the computer, asks the program, which may first ask a person.
 
-A program draws at the scale of its window's display. Its picture's pixels cross the connection, only
-where they changed, and the worker copies them into the window's buffers. A picture drawn for a size
-the window no longer has is not shown: the bridge waits for the program to draw the new one, up to
-200 ms, after which it shows what there is at the new size.
+A program draws at the scale of its window's display. A picture drawn for a size the window no longer
+has is not shown: the bridge waits for the program to draw the new one, up to 200 ms, after which it
+shows what there is at the new size.
+
+### Pictures
+
+- **Without a GPU** for Linux's programs, the bridge draws windows on the processor. A picture's
+  pixels cross the connection, only where they changed, and the worker copies them into the window's
+  buffers.
+- **On [the GPU](../vms.md#the-gpu)**, the bridge draws windows with OpenGL, and the worker attaches the
+  memory it drew in to the host's window ([`Window.attach`](../windows.md#buffers-drawn-on-a-gpu)), so
+  nothing is copied. Where a program's own buffer is all there is in a window, that buffer is
+  attached, and the bridge draws nothing. The bridge shows a buffer once the GPU has finished drawing
+  it. What the compositor does not take, as when it composes on the processor, the bridge reads back
+  and sends as pixels.
+
+The worker says which it is as the bridge connects, by the layouts of GPU memory the display shows
+(`WELCOME`). The bridge chooses how to draw once, as it starts. When the GPU is reset, it draws every
+window again.
 
 ### Focus
 

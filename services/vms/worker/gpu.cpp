@@ -72,6 +72,12 @@ bool HostGpu::connect() {
     capset_ = std::move(capset);
     capsetVersion_ = capabilities.getCapsetVersion();
     timelines_ = std::min<uint32_t>(capabilities.getMaxTimelines(), DESKTOP_GPU_MAX_TIMELINES);
+    // Kept as they were first told of, like the capset, which the same GPU's go with.
+    if (layouts_.empty()) {
+      for (auto modifier : capabilities.getPresentModifiers()) {
+        layouts_.push_back(modifier);
+      }
+    }
     transport_ = std::move(transport);
     return true;
   }
@@ -490,6 +496,19 @@ std::shared_ptr<Gpu::Resource> Gpu::resource(uint32_t id) const {
   return (found == resources_.end()) ? nullptr : found->second;
 }
 
+void Gpu::share(uint32_t number, std::function<void(base::Channel)> found) {
+  Request request;
+  request.resource = resource(number);
+  if (!request.resource) {
+    found(base::Channel());
+    return;
+  }
+  request.turn = turn_;
+  request.found = std::move(found);
+  auto owner = request.resource->owner;
+  give(owner, std::move(request));
+}
+
 void Gpu::give(const std::shared_ptr<Context> &context, Request request) {
   context->requests.push_back(std::move(request));
   context->wake.notify_one();
@@ -532,6 +551,11 @@ void Gpu::finish(uint16_t head, uint32_t written) {
 void Gpu::reset() {
   ++turn_;
   for (const auto &context : serving_) {
+    for (const auto &request : context->requests) {
+      if (request.found) {
+        request.found(base::Channel());
+      }
+    }
     context->requests.clear();
     context->fences.clear();
     context->resources = 0;
@@ -569,6 +593,10 @@ void Gpu::serve(const std::shared_ptr<Context> &shared) {
     }
     auto request = std::move(context.requests.front());
     context.requests.pop_front();
+    if (request.found) {
+      share(held, request);
+      continue;
+    }
     switch (request.header.type) {
     case kContextCreate:
       open(held, context, request);
@@ -795,6 +823,20 @@ void Gpu::attach(Held &held, Context &context, Request &request) {
   }
   context.attached[resource->id] = {std::move(channel), 1};
   answer(request, kOk);
+}
+
+void Gpu::share(Held &held, Request &request) {
+  auto source = request.resource->transport;
+  base::Channel channel;
+  if (source) {
+    held.unlock();
+    auto shared = rpc::GpuResource::Client(*source).shareRequest().send().wait();
+    if (shared.ok()) {
+      channel = shared.handles.resource.take();
+    }
+    held.lock();
+  }
+  request.found(std::move(channel));
 }
 
 void Gpu::detach(Context &context, Request &request) {

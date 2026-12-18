@@ -16,6 +16,7 @@
 #include "state.h"
 #include "window.h"
 #include <atomic>
+#include <base/channel.h>
 #include <base/system/guest.h>
 #include <condition_variable>
 #include <functional>
@@ -141,6 +142,10 @@ public:
   // session.
   std::function<void(ChannelHandle channel)> bridged;
   void windows(bool open);
+
+  // Calls `found` with a channel to the GPU buffer Linux knows as `number`, or an invalid one
+  // (virtio::Gpu::share), under the guest's lock.
+  void shareBuffer(uint32_t number, std::function<void(base::Channel)> found);
 
   // The balloon (balloon.h): what Linux last said of its memory, asking it to say again, and the
   // pages it is to give up.

@@ -12,6 +12,7 @@
 #include <base/executor.h>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace desktop::vms::worker {
 
@@ -31,6 +32,10 @@ public:
     // Has the window Linux opens next take the focus, where a person is using the program that
     // runs what opened it (VmHost.forward).
     std::function<base::Async<bool>()> forward;
+
+    // Another channel to the GPU buffer Linux knows by a number (rpc::GpuResource), or an invalid
+    // one where it has none such.
+    std::function<base::Async<base::Channel>(uint32_t number)> buffer;
   };
 
   Bridge(base::Executor &executor, Host host);
@@ -45,6 +50,11 @@ public:
   // Whether the host's color scheme is a dark one.
   void setDark(bool dark);
 
+  // The layouts, as DRM format modifiers, of the GPU buffers Linux's programs may have shown as
+  // they are, besides linear ones. Until this is called, and without a GPU, they are drawn on the
+  // processor. For the connections made from then on.
+  void setLayouts(std::vector<uint64_t> layouts);
+
 private:
   class Link;
 
@@ -52,5 +62,6 @@ private:
   std::shared_ptr<Host> host_;
   std::shared_ptr<Link> link_;
   bool dark_ = false;
+  std::vector<uint64_t> layouts_;
 };
 } // namespace desktop::vms::worker

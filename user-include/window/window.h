@@ -318,6 +318,26 @@ struct GpuSamples {
   uint64_t modifier = 0;
 };
 
+// GPU memory holding pixels, as a program on the GPU draws a window: `width` by `height` of them,
+// 0xXXRRGGBB, or with `translucent`, premultiplied 0xAARRGGBB, or with `tenBits`, ten bits a
+// component, `stride` bytes a row from `offset` bytes into the memory, tiled as the DRM format
+// modifier `modifier` says, zero for linear. `planes` are where the modifier's memory planes after
+// the pixels are, in order. See Window::attachPixels.
+struct GpuPixels {
+  struct Plane {
+    uint32_t offset = 0;
+    uint32_t pitch = 0;
+  };
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t offset = 0;
+  uint32_t stride = 0;
+  bool translucent = false;
+  bool tenBits = false;
+  uint64_t modifier = 0;
+  std::vector<Plane> planes;
+};
+
 // The memory a buffer of video samples is written into: luma `width` by `height` samples, and
 // chroma half as wide and high, rounded up, each pair of samples the blue difference then the red,
 // each plane's rows `stride` bytes apart.
@@ -730,9 +750,14 @@ public:
   // the window may have. See Window.attach in window.capnp.
   base::Async<uint32_t> attachSamples(int descriptor, const GpuSamples &layout,
                                       SystemCallError *error = nullptr);
-  // Shows a buffer attachSamples gave, whose memory must be finished, as commit(Frame) shows a
-  // frame. The buffer it replaces, once the compositor stops reading it, is among those released()
-  // gives.
+  // Makes the GPU memory behind `resource`, a channel to a GpuResource of the GPU the compositor
+  // composes with, a buffer of this window holding pixels as `layout` says, for a window drawn on
+  // the GPU. Answers as attachSamples does.
+  base::Async<uint32_t> attachPixels(base::Channel resource, GpuPixels layout,
+                                     SystemCallError *error = nullptr);
+  // Shows a buffer attachSamples or attachPixels gave, whose memory must be finished, as
+  // commit(Frame) shows a frame. The buffer it replaces, once the compositor stops reading it, is
+  // among those released() gives.
   base::Async<CommitResult> commit(uint32_t attached, const Rectangle *damage, size_t count);
   // The attached buffers the compositor has stopped reading since this was last called, as the
   // answers to the commits that replaced them say: their memory may be written again.

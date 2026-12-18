@@ -111,7 +111,8 @@ public:
   Worker(base::Executor &executor, base::rpc::Client &transport)
       : executor_(executor), host_(transport), changed_(executor),
         bridge_(executor,
-                {[this](size_t windows) { showing(windows); }, [this] { return forward(); }}) {}
+                {[this](size_t windows) { showing(windows); }, [this] { return forward(); },
+                 [this](uint32_t number) { return buffer(number); }}) {}
 
   base::Task run() {
     ProcessHandle payer;
@@ -147,6 +148,9 @@ public:
                             (results.getInternet() ? agent::kReachInternet : 0);
     openDisk(configuration);
     configuration.gpu = HostGpu::open();
+    if (configuration.gpu) {
+      bridge_.setLayouts(configuration.gpu->layouts());
+    }
     processors_ = configuration.processors;
     component_ = results.getComponent();
 
@@ -487,6 +491,28 @@ private:
   base::Async<bool> forward() {
     auto answer = co_await host_.forwardRequest().send();
     co_return answer.ok() && answer.results().getAllowed();
+  }
+
+  base::Async<base::Channel> buffer(uint32_t number) {
+    struct Answer {
+      explicit Answer(base::Executor &executor) : given(executor) {}
+      base::Waiters given;
+      bool ready = false;
+      base::Channel channel;
+    };
+    auto answer = std::make_shared<Answer>(executor_);
+    machine_->shareBuffer(number, [this, answer](base::Channel channel) {
+      executor_.post(
+          [answer, channel = std::make_shared<base::Channel>(std::move(channel))]() mutable {
+            answer->channel = std::move(*channel);
+            answer->ready = true;
+            answer->given.notify();
+          });
+    });
+    while (!answer->ready) {
+      co_await answer->given;
+    }
+    co_return std::move(answer->channel);
   }
 
   // Keeps pause_, save_ and whether Linux's windows are dark as VmHost.rules gives them.

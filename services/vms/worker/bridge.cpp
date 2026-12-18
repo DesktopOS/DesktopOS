@@ -41,6 +41,19 @@ constexpr size_t kMostWindows = 512;
 // How many commits back a window remembers what each changed, for a frame that was shown before.
 constexpr size_t kMostChanges = 8;
 
+// The most bytes wait for the bridge to read them. One that reads nothing and goes on asking is at
+// fault.
+constexpr size_t kMostOutgoing = size_t{4} * window::kMaximumClipboardBytes;
+
+// The DRM formats of the GPU buffers windows take, by their four letters.
+constexpr uint32_t fourLetters(const char (&name)[5]) {
+  return static_cast<uint32_t>(name[0]) | (static_cast<uint32_t>(name[1]) << 8) |
+         (static_cast<uint32_t>(name[2]) << 16) | (static_cast<uint32_t>(name[3]) << 24);
+}
+constexpr uint32_t kOpaquePixels = fourLetters("XR24");
+constexpr uint32_t kTranslucentPixels = fourLetters("AR24");
+constexpr uint32_t kTenBitPixels = fourLetters("XR30");
+
 // The screen Linux's programs are told of where the compositor does not say.
 constexpr desktop_bridge_welcome kUnknownScreen = {DESKTOP_BRIDGE_VERSION, 1280, 800, 120, 0, 0};
 
@@ -107,8 +120,15 @@ struct Shown {
   std::deque<std::vector<window::Rectangle>> changes;
   bool committing = false;
 
-  // The attached buffers, as the bridge names them and as the compositor does.
-  std::map<uint32_t, uint32_t> attached;
+  // The attached buffers, by the bridge's names for them: the compositor's, zero while it is asked
+  // to take the buffer or to let it go, and whether the bridge is done with it, which the
+  // compositor keeps until it shows another.
+  struct Attached {
+    uint32_t buffer = 0;
+    bool asking = true;
+    bool dropped = false;
+  };
+  std::map<uint32_t, Attached> attached;
 };
 using ShownPointer = std::shared_ptr<Shown>;
 
@@ -133,8 +153,10 @@ void copyArea(const Shown &shown, const window::Surface &surface, const window::
 // once it has, so it lasts as long as any of them.
 class Bridge::Link : public std::enable_shared_from_this<Bridge::Link> {
 public:
-  Link(base::Executor &executor, std::shared_ptr<Host> host, base::Channel channel, bool dark)
-      : executor_(executor), host_(std::move(host)), channel_(std::move(channel)), dark_(dark) {}
+  Link(base::Executor &executor, std::shared_ptr<Host> host, base::Channel channel, bool dark,
+       std::vector<uint64_t> layouts)
+      : executor_(executor), host_(std::move(host)), channel_(std::move(channel)), dark_(dark),
+        layouts_(std::move(layouts)) {}
 
   void start() { executor_.spawn(read(shared_from_this())); }
 
@@ -145,6 +167,7 @@ public:
     }
     ended_ = true;
     outgoing_.clear();
+    outgoingBytes_ = 0;
     channel_.reset();
     for (auto &[id, shown] : std::exchange(windows_, {})) {
       shut(*shown);
@@ -181,6 +204,12 @@ private:
     message.append(reinterpret_cast<const char *>(&header), sizeof(header));
     message.append(reinterpret_cast<const char *>(&structure), sizeof(structure));
     message.append(rest);
+    if (outgoingBytes_ + message.size() > kMostOutgoing) {
+      base::logError("Linux's window bridge does not read what it asks for.");
+      end();
+      return;
+    }
+    outgoingBytes_ += message.size();
     outgoing_.push_back(std::move(message));
     flush();
   }
@@ -199,8 +228,10 @@ private:
       // Any other failure is the far end's going, which the reader finds.
       if (error != SystemCallError::kSuccess) {
         outgoing_.clear();
+        outgoingBytes_ = 0;
         return;
       }
+      outgoingBytes_ -= message.size();
       outgoing_.pop_front();
     }
   }
@@ -420,17 +451,34 @@ private:
 
     case DESKTOP_BRIDGE_ATTACH: {
       desktop_bridge_attach message;
-      if (!take(payload, message)) {
+      if (!take(payload, message) || !message.buffer || !message.planes ||
+          (message.planes > DESKTOP_BRIDGE_MOST_PLANES)) {
         return false;
       }
-      desktop_bridge_attached answer = {message.window, message.buffer, 0};
-      send(DESKTOP_BRIDGE_ATTACHED, answer);
+      auto shown = find(message.window);
+      if (!shown) {
+        return true;
+      }
+      if (shown->attached.contains(message.buffer)) {
+        return false;
+      }
+      shown->attached[message.buffer] = {};
+      once(shown, [self, shown, message] { self->executor_.spawn(attach(self, shown, message)); });
       return true;
     }
 
     case DESKTOP_BRIDGE_DETACH: {
       desktop_bridge_buffer message;
-      return take(payload, message);
+      if (!take(payload, message)) {
+        return false;
+      }
+      if (auto shown = find(message.window)) {
+        if (auto found = shown->attached.find(message.buffer); found != shown->attached.end()) {
+          found->second.dropped = true;
+          executor_.spawn(letGo(shown));
+        }
+      }
+      return true;
     }
 
     case DESKTOP_BRIDGE_COMMIT: {
@@ -652,7 +700,17 @@ private:
     }
     screen.dark = link->dark_;
     link->welcomed_ = true;
-    link->send(DESKTOP_BRIDGE_WELCOME, screen);
+    // Linear buffers are shown wherever others are.
+    std::vector<uint64_t> layouts;
+    if (!link->layouts_.empty()) {
+      layouts = link->layouts_;
+      if (!std::ranges::contains(layouts, uint64_t{0})) {
+        layouts.push_back(0);
+      }
+    }
+    screen.modifiers = static_cast<uint32_t>(layouts.size());
+    link->send(DESKTOP_BRIDGE_WELCOME, screen,
+               {reinterpret_cast<const char *>(layouts.data()), layouts.size() * sizeof(uint64_t)});
   }
 
   // Windows.
@@ -886,26 +944,107 @@ private:
     std::string names;
     desktop_bridge_done done = {shown->id, message.sequence,
                                 result != window::CommitResult::kReconfigured, 0};
-    for (const auto &[name, buffer] : shown->attached) {
-      if (std::ranges::contains(released, buffer)) {
+    auto dropped = false;
+    for (const auto &[name, held] : shown->attached) {
+      if (held.dropped) {
+        dropped = true;
+      } else if (held.buffer && std::ranges::contains(released, held.buffer)) {
         names.append(reinterpret_cast<const char *>(&name), sizeof(name));
         ++done.released;
       }
     }
     link->send(DESKTOP_BRIDGE_DONE, done, names);
+    if (dropped) {
+      link->executor_.spawn(letGo(shown));
+    }
   }
 
-  // Shows the window's picture, or an attached buffer.
+  // Has the compositor take a GPU buffer of Linux's for the window, and tells the bridge whether it
+  // did.
+  static base::Task attach(Self link, ShownPointer shown, desktop_bridge_attach message) {
+    uint32_t buffer = 0;
+    auto known = (message.format == kOpaquePixels) || (message.format == kTranslucentPixels) ||
+                 (message.format == kTenBitPixels);
+    if (known && !link->layouts_.empty()) {
+      window::GpuPixels layout;
+      layout.width = message.width;
+      layout.height = message.height;
+      layout.offset = message.offsets[0];
+      layout.stride = message.strides[0];
+      layout.translucent = (message.format == kTranslucentPixels) && shown->window.translucent();
+      layout.tenBits = message.format == kTenBitPixels;
+      layout.modifier = message.modifier;
+      for (uint32_t plane = 1; plane < message.planes; ++plane) {
+        layout.planes.push_back({message.offsets[plane], message.strides[plane]});
+      }
+      auto memory = co_await link->host_->buffer(message.resource);
+      if (memory.valid()) {
+        auto error = SystemCallError::kSuccess;
+        buffer = co_await shown->window.attachPixels(std::move(memory), std::move(layout), &error);
+        if (!buffer) {
+          base::logDebug("The compositor refused a buffer of Linux's GPU with %ld.",
+                         static_cast<long>(error));
+        }
+      }
+    }
+    auto dropped = false;
+    if (auto found = shown->attached.find(message.buffer); found != shown->attached.end()) {
+      found->second.asking = false;
+      found->second.buffer = buffer;
+      dropped = found->second.dropped;
+      if (!buffer) {
+        shown->attached.erase(found);
+      }
+    }
+    shown->changed.notify();
+    if (!shown->closed && !dropped) {
+      desktop_bridge_attached answer = {message.window, message.buffer, buffer != 0};
+      link->send(DESKTOP_BRIDGE_ATTACHED, answer);
+    } else if (dropped) {
+      link->executor_.spawn(letGo(shown));
+    }
+  }
+
+  // Has the compositor let go of the buffers the bridge is done with, but the one it shows.
+  static base::Task letGo(ShownPointer shown) {
+    std::vector<uint32_t> names;
+    for (const auto &[name, held] : shown->attached) {
+      if (held.dropped) {
+        names.push_back(name);
+      }
+    }
+    for (auto name : names) {
+      auto found = shown->attached.find(name);
+      if ((found == shown->attached.end()) || !found->second.buffer) {
+        continue;
+      }
+      auto buffer = std::exchange(found->second.buffer, 0);
+      if (co_await shown->window.release(buffer)) {
+        shown->attached.erase(name);
+      } else if (found = shown->attached.find(name); found != shown->attached.end()) {
+        found->second.buffer = buffer;
+      }
+    }
+  }
+
+  // Shows the window's picture, or an attached buffer. kReconfigured for what the bridge is to draw
+  // again.
   static base::Async<window::CommitResult> present(Shown &shown,
                                                    const desktop_bridge_commit &message,
                                                    const std::vector<window::Rectangle> &damage) {
     auto &window = shown.window;
     if (message.buffer) {
+      // Sent before the bridge hears whether the buffer was taken.
       auto found = shown.attached.find(message.buffer);
-      if (found == shown.attached.end()) {
-        co_return window::CommitResult::kFailed;
+      while ((found != shown.attached.end()) && found->second.asking && !shown.closed) {
+        co_await shown.changed;
+        found = shown.attached.find(message.buffer);
       }
-      co_return co_await window.commit(found->second, damage.data(), damage.size());
+      if (shown.closed || (found == shown.attached.end()) || !found->second.buffer ||
+          (window.configuration().generation != message.generation)) {
+        co_return window::CommitResult::kReconfigured;
+      }
+      co_return co_await window.commit(found->second.buffer, damage.data(), damage.size());
     }
     auto frame = co_await window.acquire();
     if (!frame.valid()) {
@@ -1293,8 +1432,10 @@ private:
   bool greeted_ = false;
   bool welcomed_ = false;
   bool dark_ = false;
+  std::vector<uint64_t> layouts_;
 
   std::deque<std::string> outgoing_;
+  size_t outgoingBytes_ = 0;
   bool writing_ = false;
   std::vector<uint8_t> partial_;
 
@@ -1334,9 +1475,11 @@ void Bridge::connect(base::Channel channel) {
   if (link_) {
     link_->end();
   }
-  link_ = std::make_shared<Link>(executor_, host_, std::move(channel), dark_);
+  link_ = std::make_shared<Link>(executor_, host_, std::move(channel), dark_, layouts_);
   link_->start();
 }
+
+void Bridge::setLayouts(std::vector<uint64_t> layouts) { layouts_ = std::move(layouts); }
 
 void Bridge::setDark(bool dark) {
   if (std::exchange(dark_, dark) == dark) {

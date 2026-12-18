@@ -406,6 +406,39 @@ base::Async<uint32_t> Window::attachSamples(int descriptor, const GpuSamples &la
   co_return answer.results().getBuffer();
 }
 
+base::Async<uint32_t> Window::attachPixels(base::Channel resource, GpuPixels layout,
+                                           SystemCallError *error) {
+  if (!valid() || !resource.valid()) {
+    if (error) {
+      *error = SystemCallError::kInvalid;
+    }
+    co_return 0;
+  }
+  auto request = state_->window.attachRequest();
+  request.handles.resource = std::move(resource);
+  request.setWidth(layout.width);
+  request.setHeight(layout.height);
+  request.setFormat(layout.tenBits       ? ::PixelFormat::XRGB2101010
+                    : layout.translucent ? ::PixelFormat::ARGB8888
+                                         : ::PixelFormat::XRGB8888);
+  request.setStride(layout.stride);
+  request.setOffset(layout.offset);
+  request.setModifier(layout.modifier);
+  auto planes = request.initPlanes(static_cast<unsigned>(layout.planes.size()));
+  for (unsigned index = 0; index < planes.size(); ++index) {
+    planes[index].setOffset(layout.planes[index].offset);
+    planes[index].setPitch(layout.planes[index].pitch);
+  }
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    if (error) {
+      *error = answer.status();
+    }
+    co_return 0;
+  }
+  co_return answer.results().getBuffer();
+}
+
 base::Async<bool> Window::release(uint32_t attached) {
   if (!valid()) {
     co_return false;

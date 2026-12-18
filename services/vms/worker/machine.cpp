@@ -322,6 +322,15 @@ bool Machine::drew() {
   return gpu_ && gpu_->worked();
 }
 
+void Machine::shareBuffer(uint32_t number, std::function<void(base::Channel)> found) {
+  std::lock_guard guard(lock_);
+  if (!gpu_) {
+    found(base::Channel());
+    return;
+  }
+  gpu_->share(number, std::move(found));
+}
+
 std::vector<uint32_t> Machine::ports() {
   std::lock_guard guard(lock_);
   return sockets_->ports();

@@ -766,7 +766,9 @@ when the channel that acquired or attached them closes, each once nothing shows 
 swapchain that is destroyed, or replaced when the window changes size, leaves nothing behind.
 A window may have eight connections and eight buffers. The window library's
 `Window::connect` gives the channel, and [`<window/surface.h>`](../user-include/window/surface.h)
-is the C interface Mesa uses over one: blocking calls any thread may make.
+is the C interface Mesa uses over one: blocking calls any thread may make. Its
+`Window::attachPixels` attaches a buffer on the window's own executor, as VmWorker does with those
+of [Linux's programs](vms/bridge.md#pictures).
 
 `Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
 `GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
