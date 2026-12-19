@@ -518,6 +518,7 @@ program_sources += {
     'vms/vmmanager.cpp',
     'vms/volume.cpp',
     'vms/docker.cpp',
+    'vms/guests.cpp',
     'vms/servers.cpp',
   ),
 }
@@ -616,6 +617,18 @@ guest_places_test = executable(
   ] + first_party_warning_flags,
 )
 test('Linux\'s files on the host', guest_places_test)
+
+isolated_guests_test = executable(
+  'isolated-guests-test',
+  files('vms/guests_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('isolated guests', isolated_guests_test)
 
 meters_item_test = executable(
   'meters-item-test',

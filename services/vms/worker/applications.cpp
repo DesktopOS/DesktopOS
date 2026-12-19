@@ -63,6 +63,10 @@ void Applications::add(std::string_view payload) {
 }
 
 void Applications::all() {
+  if (keepsNone_) {
+    arriving_.clear();
+    return;
+  }
   known_ = std::exchange(arriving_, {});
   ready_ = true;
   told_.notify();
@@ -74,7 +78,7 @@ void Applications::all() {
 }
 
 base::Async<std::string> Applications::entryFor(std::string name) {
-  if (name.empty()) {
+  if (name.empty() || keepsNone_) {
     co_return std::string();
   }
   if (!ready_ && !waiting_) {

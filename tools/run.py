@@ -46,6 +46,7 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from pathlib import Path
+from typing import ClassVar
 
 import buildlock
 import compilercache
@@ -834,7 +835,8 @@ display_fixture_size = (1280, 800)
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
-    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change and /smb/flip, which
+    FIXTURE_LOGIN), POST /echo, /v2/, what the suite put there by PUT, with the type it gave, as a registry of images
+    serves it, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change and /smb/flip, which
     change a file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which
     restarts its server, /smb/connections, how many connections its server has, /display/unplug/N and
     /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
@@ -842,6 +844,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     served."""
 
     protocol_version = "HTTP/1.1"
+
+    # What was put under /v2/, by path: its type and bytes.
+    registry: ClassVar[dict[str, tuple[str, bytes]]] = {}
 
     def reply(self, status: int, body: bytes, headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
@@ -899,6 +904,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             pass
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
+        elif self.path in self.registry:
+            kind, body = self.registry[self.path]
+            self.reply(200, body, {"Content-Type": kind})
         elif install_fixture and self.path.startswith("/install/"):
             self.install(self.path[len("/install/") :])
         else:
@@ -934,6 +942,12 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         self.reply(200 if self.path == "/echo" else 404, body)
+
+    def do_PUT(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path.startswith("/v2/"):
+            self.registry[self.path] = (self.headers.get("Content-Type", "application/octet-stream"), body)
+        self.reply(201 if self.path.startswith("/v2/") else 404, b"")
 
     def log_message(self, format: str, *args) -> None:
         pass

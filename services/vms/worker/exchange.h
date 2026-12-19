@@ -46,6 +46,10 @@ public:
   // program for it, and says whether there is one.
   base::Async<bool> open(std::string link);
 
+  // Opens nothing from now on but web addresses at `hosts`, for a guest that reaches no more of the
+  // internet: what opens an address or a file may send it elsewhere (links.h).
+  void confine(std::vector<std::string> hosts) { hosts_ = std::move(hosts); }
+
   // A file dialog of the host's for a program in Linux.
   struct Question {
     ::DialogMode mode = ::DialogMode::OPEN;
@@ -96,6 +100,8 @@ private:
   Folders folders_;
   // What a person gave Linux since it started.
   Folders given_;
+  // The hosts whose addresses may be opened, or unset for anything.
+  std::optional<std::vector<std::string>> hosts_;
   // The host's file types, read when first needed.
   std::optional<applications::Types> types_;
 };

@@ -82,7 +82,7 @@ interface Policy {
   # Loader names it to its services, which it then sees whenever it is opened
   # (services/open.md#chosen-folders): to read, and to change where `write` says. A folder already
   # kept for it is kept once, writable if either says so. `kept` is false for a program nothing is
-  # kept for, one outside the system and the installed bundles. One for Linux, applications::kLinux,
+  # kept for, one outside the system and the installed bundles. One for Linux (applications::isLinux)
   # is kept as a folder approved on its sheet is, which `guestAccess` gives and `folders` does not.
   #
   # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold; kOutOfBounds
@@ -146,21 +146,29 @@ interface Policy {
   # shown.
   bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
 
-  # What is approved for Linux, which VmManager gives it as it starts: the folders, in
-  # the order they were approved, and whether it may reach the local network and the internet.
-  # kAccessDenied without `policy:vms`. See services/policy.md#linux.
-  guestAccess @18 () -> (folders :List(KeptFolder), local :Bool, internet :Bool);
+  # What is approved for the Linux guest whose answers are kept for `guest`, applications::kLinux or
+  # an isolated one's (applications::isLinux), which VmManager gives it as it starts: the folders, in
+  # the order they were approved, whether it may reach the local network and the internet, and
+  # otherwise the hosts of the internet it may, as a use names them (<network/hosts.h>).
+  # kAccessDenied without `policy:vms`; kInvalid for another `guest`. See services/policy.md#linux.
+  guestAccess @18 (guest :Text)
+      -> (folders :List(KeptFolder), local :Bool, internet :Bool, hosts :List(Text));
 
-  # Whether Linux may use the folder `path`: true if an approved folder holds it, even one it may
+  # Whether the guest may use the folder `path`: true if an approved folder holds it, even one it may
   # only read, false if it was declined, and otherwise what the person answers on the folder sheet,
-  # shown on the trusted path and kept, which lets Linux read and change it. Escape and the sheet
-  # closing are false and keep nothing. With `network`, the sheet also asks whether Linux may reach
-  # the local network and the internet, where nothing kept answers it; an empty `path` asks about
-  # those alone, and `shared` is then false.
+  # shown on the trusted path and kept, which lets the guest read and change it. Escape and the sheet
+  # closing are false and keep nothing. With `network`, the sheet also asks what of the network the
+  # guest may reach, where nothing kept answers it: each of `hosts`, or with none, the local network
+  # and the internet, unless it was given hosts before. An empty `path` asks about those alone, and
+  # `shared` is then false.
   #
-  # kAccessDenied without `policy:vms`; kInvalid for a path a file view could not hold;
-  # kNoCall when no sheet could be shown.
-  shareFolder @19 (path :Text, network :Bool) -> (shared :Bool);
+  # kAccessDenied without `policy:vms`; kInvalid for a path a file view could not hold, another
+  # `guest` or a host no use may name; kNoCall when no sheet could be shown.
+  shareFolder @19 (guest :Text, path :Text, network :Bool, hosts :List(Text)) -> (shared :Bool);
+
+  # Forgets everything kept for an isolated guest, as VmManager removes it. kAccessDenied without
+  # `policy:vms`; kInvalid for another `guest`.
+  forgetGuest @20 (guest :Text) -> ();
 }
 
 

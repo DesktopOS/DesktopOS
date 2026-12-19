@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::vms::agent {
 
-inline constexpr uint32_t kVersion = 15;
+inline constexpr uint32_t kVersion = 16;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -113,6 +113,12 @@ inline constexpr uint32_t kProtocolUdp = 17;
 inline constexpr uint32_t kStartTerminal = 1u << 0;
 inline constexpr uint32_t kStartInstall = 1u << 1;
 inline constexpr uint32_t kStartApplication = 1u << 2;
+inline constexpr uint32_t kStartPrepare = 1u << 3;
+
+// The environment commands run in where none is named, and the image's own userland, as Start names
+// them.
+inline constexpr char kDefaultEnvironment[] = "debian:13";
+inline constexpr char kSystemEnvironment[] = "system";
 
 // Exit's kinds.
 inline constexpr uint32_t kExitCode = 0;

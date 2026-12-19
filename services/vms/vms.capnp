@@ -15,8 +15,20 @@ interface VmManager {
   # itself. The answer's `directory` is where the command is to start, which Start names: the
   # caller's, resolved, when it is shared, or beginning with ~ where it is in Linux's own home
   # directory, and otherwise empty, for that home directory. See services/vms.md#shared-folders.
-  run @0 (directory :Text)
-      -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text);
+  #
+  # `guest` is empty for the guest every command shares, whose answer is `environment` as it was
+  # given. Otherwise it names an isolated guest (services/vms.md#isolated-guests), which is made if
+  # it is not there, with `environment`, or with Debian 13 if that is empty, and reaches `hosts`
+  # (<network/hosts.h>) of the internet besides what it did, where the person allows it. The
+  # answer's `environment` is the one it was made with, which Start names. With `prepare` set, there
+  # is no session, as that environment must first be installed: the caller has `prepare` do so, and
+  # once Linux exits with 0 there, asks again with `prepared` set. `status` is then also kInvalid
+  # for a name no guest, environment or host may have, kExists when the guest was made with another
+  # environment, kBusy when a command keeps it from being given a host it was not started with, and
+  # kAccessDenied when its files could not be made.
+  run @0 (directory :Text, guest :Text, environment :Text, hosts :List(Text), prepared :Bool)
+      -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text,
+          environment :Text, prepare :Bool);
 
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/vms.md#what-runs-in-a-guest.
@@ -43,6 +55,27 @@ interface VmManager {
   # `status` is as for `run`, kNotFound too when Linux has no such application, kCanceled when a
   # file's folder is not to be shared, and kAccessDenied for another caller.
   open @4 (application :Text, url :Text, files :List(Text), asker :UInt64) -> (status :Int64);
+
+  # A session with a guest that has the internet and nothing of the host's, on whose disk
+  # `environment` is to be installed, which Start asks for with kStartPrepare. Isolated guests' disks
+  # are copies of that disk. `status` is as for `run`.
+  prepare @5 (environment :Text) -> (status :Int64, session :UInt32 $Rpc.handle(channel));
+
+  # Each isolated guest there is, running or not, in order of name.
+  isolated @6 () -> (guests :List(IsolatedGuest));
+
+  # Deletes an isolated guest: its disk, what is saved of it, and the person's answers about it.
+  # `status` is kNotFound if there is none of that name and kBusy while a command runs in it.
+  remove @7 (guest :Text) -> (status :Int64);
+}
+
+# A guest of its own, as `linux --isolated` made it.
+struct IsolatedGuest {
+  name @0 :Text;
+  environment @1 :Text;
+
+  # Whether it has a worker, though it may be paused.
+  running @2 :Bool;
 }
 
 # A guest, and its memory: see services/vms.md#memory.
@@ -72,6 +105,10 @@ struct GuestInfo {
 
   # The most memory it may grow to, in bytes.
   most @10 :UInt64;
+
+  # What it is called: Linux for the guest every command shares, an isolated guest's name, or the
+  # environment one is installing.
+  name @11 :Text;
 }
 
 # A process in a guest, by Linux's own figures.
@@ -94,10 +131,13 @@ interface VmHost {
   # (services/vms.md#memory), the name of the user commands run as, the computer's
   # (services/storage.md#the-user-name), the folders shared with Linux, which the worker's view
   # holds, whether Linux may reach the local network and the internet, which the worker was given,
-  # and where the user's home directory in Linux is on the host, empty where it is not. `component` names the kernel's, the system image's and the worker's files as they are
-  # now: another value means one was installed again (services/vms.md#saved-guests). Asked
-  # once. `status` is guestCreate's answer or why the files could not be read, and the handles are
-  # there only if it is kSuccess.
+  # or only `hosts` of the internet, and where the user's home directory in Linux is on the host,
+  # empty where it is not. `component` names the kernel's, the system image's and the worker's files
+  # as they are now: another value means one was installed again (services/vms.md#saved-guests).
+  # `state` is the folder the guest's disk and saved state are in, which the worker may write.
+  # `isolated` is whether it is not the guest every command shares, so that its applications are kept
+  # off the launcher. Asked once. `status` is guestCreate's answer or why the files could not be
+  # read, and the handles are there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),
@@ -114,7 +154,10 @@ interface VmHost {
           local      :Bool,
           internet   :Bool,
           component  :UInt64,
-          home       :Text);
+          home       :Text,
+          hosts      :List(Text),
+          state      :Text,
+          isolated   :Bool);
 
   # The next session, answered when someone runs a command, the service reads Linux's files, a
   # program connects to Docker or the service takes a connection for a saved guest's server. `kind`
@@ -141,6 +184,12 @@ interface VmHost {
   # Lets a window of Linux's take the focus as it opens, or come forward, where a person is using a
   # program that runs a command in Linux (services/vms/bridge.md#focus), and says whether it may.
   forward @4 () -> (allowed :Bool);
+
+  # Linux was saved as it first starts in the guest's `state`, from where the service takes it for
+  # every guest to resume (services/vms.md#saved-guests), or with `saved` false, what is there could
+  # not be resumed and is removed. Ignored once the worker has been given a session, after which
+  # what runs in Linux might have a say in it.
+  image @5 (saved :Bool) -> ();
 }
 
 # What a session's far end is, which the worker connects to the agent's port for it.
@@ -182,6 +231,9 @@ interface VmGuest {
   # false, resumes it if it ran before.
   sleep @2 (sleeping :Bool) -> ();
 
-  # Saves the guest and ends, as the computer is about to stop. Answered at once.
-  save @3 () -> ();
+  # Ends the guest, saving it if `keep` says so and otherwise only writing back what Linux has not
+  # written to its disk. With `stopping`, as the computer is about to stop, it does whatever runs in
+  # it; otherwise `ending` is false, and the guest goes on, if a command or anything else keeps it in
+  # use. Answered at once.
+  save @3 (stopping :Bool, keep :Bool) -> (ending :Bool);
 }

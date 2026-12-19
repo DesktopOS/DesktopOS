@@ -408,12 +408,14 @@ background launch fails with `kNotReady`, so nothing starts such a program again
 
 ### Linux
 
-A launch's `linux` has the program act for the Linux component: its services know it as
-`applications::kLinux` ([identity.h](../user-include/applications/identity.h)), an application of
+A launch's `linux` has the program act for a Linux guest: its services know it by the name given,
+`applications::kLinux` or an [isolated guest's](../services/vms.md#isolated-guests)
+(`isLinux` in [identity.h](../user-include/applications/identity.h)), an application of
 its own, and not by its own name. VmWorker is started this way, so the
 [windows of Linux's programs](../services/vms/bridge.md) are windows of one application named
-Linux, which keeps its own launch entries. Only a caller given `loader:linux`, VmManager, may ask;
-from any other it fails with `kAccessDenied`.
+Linux, which keeps its own launch entries, or of one with the isolated guest's name. Only a caller
+given `loader:linux`, VmManager, may ask; from any other it fails with `kAccessDenied`. Another name
+is `kInvalid`.
 
 ### Limitations
 

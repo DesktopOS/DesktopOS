@@ -93,10 +93,11 @@ interface Loader {
   # kNotReady once the machine has begun to stop, so that whatever keeps such a program running
   # does not start it again then. kInvalid with `terminal`. See library/loader.md#background-programs.
   #
-  # `linux` has the program act for the Linux component, if the caller was given `loader:linux`: its
-  # services know it as applications::kLinux, an application of its own, rather than by its own
-  # name, as the worker that shows the windows of Linux's programs is. kAccessDenied without the
-  # scope. See library/loader.md#linux.
+  # `linux`, when not empty, has the program act for a Linux guest, if the caller was given
+  # `loader:linux`: its services know it by this name, applications::kLinux or an isolated guest's
+  # (applications::isLinux), an application of its own, rather than by its own, as the worker that
+  # shows the windows of Linux's programs is. kAccessDenied without the scope; kInvalid for another
+  # name. See library/loader.md#linux.
   #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
@@ -133,7 +134,7 @@ interface Loader {
              kept        :List(FileGrant),
              related     :List(FileGrant),
              background  :Bool,
-             linux       :Bool)
+             linux       :Text)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);

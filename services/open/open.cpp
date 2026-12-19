@@ -1209,9 +1209,9 @@ public:
 
   // Whether a folder may be chosen for `application`, named as the Loader names an application to
   // its services: a system program by its name, or an installed bundle's program by its path. Linux
-  // is named as a bundle's program and has no manifest.
+  // and its isolated guests are named as a bundle's program and have no manifest.
   bool takesFolders(const std::string &application) {
-    if (filesystem::sameName(application, applications::kLinux)) {
+    if (applications::isLinux(application)) {
       return true;
     }
     if (!application.starts_with('/')) {
@@ -1892,7 +1892,7 @@ public:
     }
     // VmManager knows Linux's folders by where they are, so one chosen for it, or by a program in
     // it, is checked and kept with its links followed.
-    auto forLinux = filesystem::sameName(owner, applications::kLinux);
+    auto forLinux = applications::isLinux(owner);
     if (folder) {
       request.check = [mounts, write, forLinux](const std::string &path) {
         return checkFolder(mounts, forLinux ? resolvedFolder(path) : path, write);

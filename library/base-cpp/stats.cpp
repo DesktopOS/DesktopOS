@@ -232,6 +232,7 @@ base::Task readGuestsFrom(base::Executor &executor, rpc::Stats::Client &stats,
   for (auto entry : answer.results().getGuests()) {
     Guest guest{
         .worker = entry.getProcess(),
+        .name = entry.getName().cStr(),
         .paused = entry.getPaused(),
         .processors = entry.getProcessors(),
         .bytes = entry.getBytes(),

@@ -80,10 +80,10 @@ template <typename Duration> uint64_t inNanoseconds(Duration duration) {
   return static_cast<uint64_t>(std::chrono::nanoseconds(duration).count());
 }
 
-// Opens Linux's disk, making it kDiskSize long the first time, with a File channel on it that holes
-// are punched through. Without it Linux starts with no disk, and keeps nothing.
-void openDisk(Configuration &configuration) {
-  auto file = open(kLinuxDisk, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+// Opens Linux's disk, at `path`, making it kDiskSize long the first time, with a File channel on it
+// that holes are punched through. Without it Linux starts with no disk, and keeps nothing.
+void openDisk(const std::string &path, Configuration &configuration) {
+  auto file = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   struct stat status = {};
   if ((file < 0) || (fstat(file, &status) != 0) ||
       ((status.st_size == 0) && (ftruncate(file, static_cast<off_t>(kDiskSize)) != 0))) {
@@ -104,7 +104,7 @@ void openDisk(Configuration &configuration) {
   }
   base::rpc::Client transport(std::move(root), rpc::Directory::kInterfaceId);
   rpc::Directory::Client directory(transport);
-  auto opened = vfs::openPath(directory, kLinuxDisk, device);
+  auto opened = vfs::openPath(directory, path, device);
   if (opened.ok() && opened.file.valid()) {
     configuration.holes = opened.file.release();
   }
@@ -179,12 +179,25 @@ public:
       exchange_.setFolders(std::move(folders));
     }
     configuration.folders = std::move(shared_);
-    configuration.network = (results.getLocal() ? agent::kReachLocal : 0) |
-                            (results.getInternet() ? agent::kReachInternet : 0);
+    // Given hosts, Linux tries whatever it likes, and the network service keeps it to them.
+    auto internet = results.getInternet() || results.getHosts().size();
+    configuration.network =
+        (results.getLocal() ? agent::kReachLocal : 0) | (internet ? agent::kReachInternet : 0);
+    if (results.getIsolated()) {
+      applications_.keepNone();
+      if (!results.getInternet()) {
+        std::vector<std::string> hosts;
+        for (auto host : results.getHosts()) {
+          hosts.emplace_back(host.cStr());
+        }
+        exchange_.confine(std::move(hosts));
+      }
+    }
+    state_ = results.getState().cStr();
     // Before Linux starts, so that the first program in it has the time zone.
     (void)co_await nextRules();
     configuration.zone = agentZone(zone_);
-    openDisk(configuration);
+    openDisk(state_ + kDiskName, configuration);
     configuration.gpu = HostGpu::open();
     if (configuration.gpu) {
       bridge_.setLayouts(configuration.gpu->layouts());
@@ -195,12 +208,14 @@ public:
     // The guest saved when it was last idle resumes, once. Otherwise Linux as it was saved when it
     // first started does, and the first start saves it.
     SavedGuest saved;
-    auto resuming = Machine::openSaved(kGuestState, configuration, component_, true, saved);
-    if (resuming || (access(kGuestState, F_OK) == 0)) {
-      (void)unlink(kGuestState);
+    auto guest = state_ + kGuestStateName;
+    auto resuming = Machine::openSaved(guest.c_str(), configuration, component_, true, saved);
+    if (resuming || (access(guest.c_str(), F_OK) == 0)) {
+      (void)unlink(guest.c_str());
     }
+    auto first = std::string(kImageFolder) + kImageStateName;
     auto image =
-        !resuming && Machine::openSaved(kImageState, configuration, component_, false, saved);
+        !resuming && Machine::openSaved(first.c_str(), configuration, component_, false, saved);
     resuming = resuming || image;
 
     machine_ = std::make_unique<Machine>(configuration);
@@ -245,16 +260,17 @@ public:
     if (!machine_->start(resuming ? &saved : nullptr)) {
       // What could not be resumed is not tried again.
       if (image) {
-        (void)unlink(kImageState);
+        (void)co_await imaged(false);
       }
       Machine::stop(1);
     }
-    if (!resuming) {
-      executor_.spawn(saveImage());
-    }
     executor_.spawn(rules());
-    executor_.spawn(idle());
     executor_.spawn(pressure());
+    // Before any session is taken, after which the service does not take what is saved.
+    if (!resuming) {
+      co_await saveImage();
+    }
+    executor_.spawn(idle());
     for (;;) {
       auto next = host_.nextRequest();
       auto given = co_await next.send();
@@ -362,8 +378,16 @@ public:
   }
 
   base::rpc::Handled save(SaveContext context) override {
+    auto stopping = context.params().getStopping();
+    // One being saved for idleness ends as it would have.
+    auto ending = stopping || !machine_ || saving_ || !machine_->sockets().sessions();
+    context.results().setEnding(ending);
     context.reply();
+    if (!ending) {
+      co_return;
+    }
     stopping_ = true;
+    keep_ = keep_ && context.params().getKeep();
     changed_.notify();
     // Linux has not started.
     if (!machine_) {
@@ -377,11 +401,12 @@ public:
   }
 
 private:
-  // Saves the guest as kGuestState and ends the worker, or says why not and returns false. Once
+  // Saves the guest as kGuestStateName and ends the worker, or says why not and returns false. Once
   // the guest has been unused for `quiet` nanoseconds, it is not saved while Linux has connections
   // open or programs with contexts on the GPU, or unless the agent has readied Linux and the
-  // service grants that no session comes. As the computer stops, it is saved whatever it holds, and
-  // without the agent if the agent does not answer. See services/vms.md#saved-guests.
+  // service grants that no session comes. Told to end, as when the computer stops, it is saved
+  // whatever it holds, and without the agent if the agent does not answer; or where it is not to be
+  // kept, ends once Linux has written back its disk. See services/vms.md#saved-guests.
   base::Async<bool> saveGuest(uint64_t quiet) {
     if (!stopping_ && !machine_->saveable()) {
       base::logInfo("Linux was not saved: it has connections open, or programs that use the GPU.");
@@ -427,12 +452,16 @@ private:
       co_return refuse("a session came");
     }
     machine_->pause();
-    auto saved = machine_->save(kGuestState, component_);
+    if (!keep_) {
+      base::logInfo("Linux stopped, as it is not to be kept.");
+      Machine::stop(0);
+    }
+    auto saved = machine_->save((state_ + kGuestStateName).c_str(), component_);
     if (stopping_) {
       if (saved) {
-        base::logInfo("Linux was saved as the computer stops.");
+        base::logInfo("Linux was saved as it was told to end.");
       } else {
-        base::logWarning("Linux stopped as the computer stops: it could not be saved.");
+        base::logWarning("Linux was told to end, and could not be saved.");
       }
     } else if (saved) {
       base::logInfo("Linux was saved, having run no command for %llu seconds.",
@@ -689,9 +718,17 @@ private:
     }
   }
 
-  // Saves Linux as kImageState as it first says Hello, before it mounts anything, for later starts
-  // to resume; then lets it go on.
-  base::Task saveImage() {
+  // Tells the service that Linux was saved as it first starts, or that what is could not be
+  // resumed.
+  base::Async<bool> imaged(bool saved) {
+    auto request = host_.imageRequest();
+    request.setSaved(saved);
+    co_return (co_await request.send()).ok();
+  }
+
+  // Saves Linux as it first says Hello, before it mounts anything, for later starts to resume; then
+  // lets it go on.
+  base::Async<bool> saveImage() {
     auto savings = savings_;
     auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kSavingWait);
     executor_.spawn(wake(kSavingWait));
@@ -702,12 +739,13 @@ private:
       base::logWarning("Linux was not saved as it started: its agent did not answer.");
     } else {
       machine_->pause();
-      if (machine_->save(kImageState, component_)) {
+      if (machine_->save((state_ + kImageStateName).c_str(), component_) && co_await imaged(true)) {
         base::logInfo("Linux was saved as it started, for later starts to resume.");
       }
       machine_->resume();
     }
     machine_->answer();
+    co_return true;
   }
 
   // Wakes whatever waits on changed_ after `after`, which then looks at the time.
@@ -742,12 +780,18 @@ private:
 
   // The Linux component's files, as VmHost.start names them; the agent's answers to Save,
   // counted; when a save was last not made, which waits save_ before the next; whether one is
-  // under way; and whether the computer stops, which saves the guest whatever it holds.
+  // under way; and whether the worker was told to end, as when the computer stops, which saves the
+  // guest whatever it holds.
   uint64_t component_ = 0;
   uint64_t savings_ = 0;
   uint64_t refused_ = 0;
   bool saving_ = false;
   bool stopping_ = false;
+
+  // The folder of the guest's disk and saved state, and whether the guest is saved as it is told to
+  // end.
+  std::string state_;
+  bool keep_ = true;
 
   // The agent's answers to Reclaim, counted, and the last one; and its lists of processes,
   // counted, and the last.

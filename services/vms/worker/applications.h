@@ -32,6 +32,10 @@ public:
   // The agent has connected, and tells of them all from the start.
   void start() { arriving_.clear(); }
 
+  // Keeps no entries, as for an isolated guest, so that no window is for one. Called before
+  // start().
+  void keepNone() { keepsNone_ = true; }
+
   // An application, as the agent's Application message describes it, and that those since start()
   // or the last time are all there are.
   void add(std::string_view payload);
@@ -67,6 +71,7 @@ private:
   base::Task endWait();
 
   base::Executor &executor_;
+  bool keepsNone_ = false;
   std::vector<Application> arriving_;
   std::vector<Application> known_;
   // Whether the agent has told of them all, or has been given long enough to; notified as it does.

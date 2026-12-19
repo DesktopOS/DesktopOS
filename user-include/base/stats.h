@@ -367,6 +367,8 @@ struct GuestProcess {
 struct Guest {
   // Its worker's process identity.
   uint64_t worker = 0;
+  // Linux for the guest every command shares, and otherwise the isolated one's name.
+  std::string name;
   bool paused = false;
   uint32_t processors = 0;
 

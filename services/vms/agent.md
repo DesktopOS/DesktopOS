@@ -61,7 +61,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 15, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 16, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -136,7 +136,8 @@ a list of texts is a 32-bit count and the texts.
   on the terminal with flag 1, in Output on stream 2 and the Input that answers. Without either, the
   agent says it is not installed. Input sent while it installs is kept for the command, but for
   Control-C on a terminal, which stops the install, and Resize changes the size the command starts
-  with. With flag 2 and no arguments, the agent exits with 0 once the environment is installed.
+  with. With flag 2 or 8 and no arguments, the agent exits with 0 once the environment is
+  installed. Flag 8 is for that alone, and asks as a command does.
 - **A command that does not run** for want of its environment gets a line on stream 2 saying why
   and Exit 1, or Exit 130, with nothing said, when Control-C or the connection's end stopped the
   install.

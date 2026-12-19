@@ -576,7 +576,7 @@ private:
         line.shown.identity = "l" + number(process.id) + "." + number(inside.id);
         line.shown.cells = {inside.name,
                             number(inside.id),
-                            guest->paused ? "Paused" : "In Linux",
+                            guest->paused ? "Paused" : "In " + guest->name,
                             use->share ? percent(*use->share) : std::string(),
                             stats::text::formatDuration(inside.processorMicroseconds),
                             bytes(inside.residentBytes),

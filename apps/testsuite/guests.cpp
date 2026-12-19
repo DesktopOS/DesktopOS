@@ -25,7 +25,6 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <ifaddrs.h>
 #include <iterator>
 #include <map>
 #include <net/if.h>
@@ -562,26 +561,35 @@ const std::string kShared = "/User/Home/LinuxShared";
 const std::string kReadOnly = "/User/Home/LinuxReadOnly";
 const std::string kDeclined = "/User/Home/LinuxDeclined";
 const std::string kLater = "/User/Home/LinuxLater";
+const std::string kAlone = "/User/Home/LinuxAlone";
+
+// The isolated guests the suite makes, and the answers of each: the first has kAlone and one host
+// of the internet, and the second and third have nothing.
+const std::string kIsolated[] = {"suite-alone", "suite-second", "suite-third"};
+const std::string kIsolatedState = "/User/State/VmManager/Isolated";
 
 // Shares kShared to change and kReadOnly to read, each holding a file, and refuses kDeclined, a git
 // work tree, for as long as it lives, putting back what was kept before. kLater, a git work tree
-// too, is allowed once Linux runs. Linux may reach the local network and not the internet.
+// too, is allowed once Linux runs. Linux may reach the local network and not the internet. kAlone
+// is shared with an isolated guest alone.
 class SharedFolders {
 public:
   SharedFolders() : kept_(readFile(kApprovals)) {
     // A run stopped before the last one ended may have left its folders.
     std::error_code ignored;
-    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater}) {
+    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater, kAlone}) {
       std::filesystem::remove_all(path, ignored);
     }
     (void)mkdir("/User/State", 0755);
     (void)mkdir("/User/State/Policy", 0700);
-    for (const auto &path : {kShared, kShared + "/sub", kReadOnly, kDeclined, kDeclined + "/.git",
-                             kDeclined + "/sub", kLater, kLater + "/.git", kLater + "/src"}) {
+    for (const auto &path :
+         {kShared, kShared + "/sub", kReadOnly, kDeclined, kDeclined + "/.git", kDeclined + "/sub",
+          kLater, kLater + "/.git", kLater + "/src", kAlone}) {
       (void)mkdir(path.c_str(), 0755);
     }
     for (const auto &[path, bytes] : {std::pair{kShared + "/hello.txt", "from the host\n"},
-                                      std::pair{kReadOnly + "/kept.txt", "kept\n"}}) {
+                                      std::pair{kReadOnly + "/kept.txt", "kept\n"},
+                                      std::pair{kAlone + "/alone.txt", "for one\n"}}) {
       if (!writeFile(path, bytes)) {
         base::logError("Linux: %s could not be written (%s).", path.c_str(), strerror(errno));
         return;
@@ -597,23 +605,34 @@ public:
       (void)writeFile(kApprovals, kept_);
     }
     std::error_code ignored;
-    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater}) {
+    for (const auto &path : {kShared, kReadOnly, kDeclined, kLater, kAlone}) {
       std::filesystem::remove_all(path, ignored);
     }
   }
 
   bool shared() const { return shared_; }
 
-  // Writes the answers, with kLater allowed where `later` says.
-  bool answer(bool later) {
+  // Writes the answers, with kLater allowed where `later` says, and another host for the isolated
+  // guest where `host` does.
+  bool answer(bool later, bool host = false) {
     auto folder = [](const std::string &path, bool write) {
       return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
     };
     auto approved = folder(kShared, true) + ", " + folder(kReadOnly, false) +
                     (later ? ", " + folder(kLater, true) : "") + R"(, {"uses": "network:local"})";
     auto declined = folder(kDeclined, true) + R"(, {"uses": "network:internet"})";
-    if (!writeFile(kApprovals, R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" +
-                                   approved + R"(], "declined": [)" + declined + "]}}}")) {
+    auto kept = R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" + approved +
+                R"(], "declined": [)" + declined + "]}";
+    std::string none = R"({"uses": "network:internet"}, {"uses": "network:local"})";
+    for (const auto &name : kIsolated) {
+      auto alone = name == kIsolated[0];
+      auto hosts = R"(, {"uses": "network:internet/host.test"})" +
+                   std::string(host ? R"(, {"uses": "network:internet/later.test"})" : "");
+      kept += R"(, "/User/Apps/Linux/Isolated/)" + name + R"(": {"approved": [)" +
+              (alone ? folder(kAlone, true) + hosts : "") + R"(], "declined": [)" +
+              (alone ? folder(kShared, true) : none) + "]}";
+    }
+    if (!writeFile(kApprovals, kept + "}}")) {
       base::logError("Linux: %s could not be written (%s).", kApprovals.c_str(), strerror(errno));
       return false;
     }
@@ -1232,130 +1251,49 @@ std::string digestOf(const std::string &bytes) {
   return text;
 }
 
-// This computer's first IPv4 address on an interface that is up, other than loopback, or none.
-std::string ownAddress() {
-  ifaddrs *interfaces = nullptr;
-  if (getifaddrs(&interfaces)) {
-    return {};
+// Puts `bytes`, of `type`, at `path` on the run's HTTP server, which then serves them there as a
+// registry of images would (FixtureHandler in tools/run.py), and says whether it took them.
+bool putInRegistry(const std::string &path, const std::string &type, const std::string &bytes) {
+  auto port = base::commandLineOption("nethttp");
+  auto connection = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_in address = {};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<uint16_t>(port ? atoi(port->c_str()) : 0));
+  auto sent = (connection >= 0) && (inet_pton(AF_INET, "10.0.2.2", &address.sin_addr) == 1) &&
+              (connect(connection, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0);
+  auto request = "PUT " + path + " HTTP/1.1\r\nHost: 10.0.2.2\r\nContent-Type: " + type +
+                 "\r\nContent-Length: " + std::to_string(bytes.size()) +
+                 "\r\nConnection: close\r\n\r\n" + bytes;
+  for (size_t at = 0; sent && (at < request.size());) {
+    auto count = send(connection, request.data() + at, request.size() - at, MSG_NOSIGNAL);
+    sent = count > 0;
+    at += static_cast<size_t>(std::max<ssize_t>(count, 0));
   }
-  std::string found;
-  for (auto *each = interfaces; each && found.empty(); each = each->ifa_next) {
-    if (each->ifa_addr && (each->ifa_addr->sa_family == AF_INET) && (each->ifa_flags & IFF_UP) &&
-        !(each->ifa_flags & IFF_LOOPBACK)) {
-      char text[INET_ADDRSTRLEN] = {};
-      auto *address = reinterpret_cast<const sockaddr_in *>(each->ifa_addr);
-      if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)) && strcmp(text, "0.0.0.0")) {
-        found = text;
-      }
-    }
+  std::string answer;
+  char buffer[256];
+  for (ssize_t count; sent && ((count = recv(connection, buffer, sizeof(buffer), 0)) > 0);) {
+    answer.append(buffer, static_cast<size_t>(count));
   }
-  freeifaddrs(interfaces);
-  return found;
+  if (connection >= 0) {
+    close(connection);
+  }
+  return answer.starts_with("HTTP/1.1 201");
 }
-
-// A registry of images over HTTP, as Linux pulls them: it answers a GET for each path it holds
-// with the bytes and type it was given, and any other with 404, one connection at a time, until it
-// is destroyed.
-class TestRegistry {
-public:
-  ~TestRegistry() {
-    stopping_ = true;
-    if (serving_.joinable()) {
-      serving_.join();
-    }
-    if (listener_ >= 0) {
-      close(listener_);
-    }
-  }
-
-  // Listens on every address, at a port of its own, which it returns, or 0.
-  uint16_t start() {
-    listener_ = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address = {};
-    address.sin_family = AF_INET;
-    socklen_t length = sizeof(address);
-    if ((listener_ < 0) || bind(listener_, reinterpret_cast<sockaddr *>(&address), length) ||
-        listen(listener_, 4) ||
-        getsockname(listener_, reinterpret_cast<sockaddr *>(&address), &length)) {
-      return 0;
-    }
-    serving_ = std::thread([this] { serve(); });
-    return ntohs(address.sin_port);
-  }
-
-  void add(const std::string &path, const std::string &type, const std::string &bytes) {
-    paths_[path] = {type, bytes};
-  }
-
-private:
-  void serve() {
-    while (!stopping_) {
-      pollfd waiting = {listener_, POLLIN, 0};
-      if (poll(&waiting, 1, 100) <= 0) {
-        continue;
-      }
-      int connection = accept(listener_, nullptr, nullptr);
-      if (connection >= 0) {
-        answer(connection);
-        close(connection);
-      }
-    }
-  }
-
-  void answer(int connection) {
-    std::string request;
-    char buffer[4096];
-    while (request.find("\r\n\r\n") == std::string::npos) {
-      pollfd waiting = {connection, POLLIN, 0};
-      if (poll(&waiting, 1, 10'000) <= 0) {
-        return;
-      }
-      auto count = recv(connection, buffer, sizeof(buffer), 0);
-      if (count <= 0) {
-        return;
-      }
-      request.append(buffer, static_cast<size_t>(count));
-    }
-    auto start = request.find(' ') + 1;
-    auto path = request.substr(start, request.find(' ', start) - start);
-    auto found = request.starts_with("GET ") ? paths_.find(path) : paths_.end();
-    std::string response;
-    if (found == paths_.end()) {
-      response = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    } else {
-      response = "HTTP/1.1 200 OK\r\nContent-Type: " + found->second.first +
-                 "\r\nContent-Length: " + std::to_string(found->second.second.size()) +
-                 "\r\nConnection: close\r\n\r\n" + found->second.second;
-    }
-    for (size_t sent = 0; sent < response.size();) {
-      auto count = send(connection, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
-      if (count <= 0) {
-        return;
-      }
-      sent += static_cast<size_t>(count);
-    }
-  }
-
-  int listener_ = -1;
-  std::atomic<bool> stopping_ = false;
-  std::thread serving_;
-  std::map<std::string, std::pair<std::string, std::string>> paths_;
-};
 
 // Environments: Debian 13, the default, is not downloaded without a terminal to ask on unless told
 // to, nor without the internet. Where a network is attached, an image of two layers, made from
-// Linux's own userland and a second that removes a file and adds one, is pulled over HTTP from a
-// registry the suite serves at this computer's address, and commands run in it as the user, with
-// what its configuration names and the shared folders, and may make namespaces of their own, as
-// browsers' sandboxes do. One whose layer does not match its digest is not installed.
-// The image's userland, for a layer: what a command in `system` sees but the agent and Docker's
-// engine, as tar's arguments.
+// Linux's own userland and a second that removes a file and adds one, is pulled from the run's HTTP
+// server, and commands run in it as the user, with what its configuration names and the shared
+// folders, and may make namespaces of their own, as browsers' sandboxes do. One whose layer does
+// not match its digest is not installed. `image` is then the first's name, which isolated guests
+// use. The image's userland, for a layer: what a command in `system` sees but the agent and
+// Docker's engine, as tar's arguments.
 constexpr char kUserland[] =
     "--exclude=usr/lib/desktop --exclude=etc/shadow --exclude=usr/bin/dockerd "
     "--exclude=usr/bin/docker-proxy --exclude=usr/bin/docker-init --exclude=usr/bin/containerd "
     "--exclude=usr/bin/containerd-shim-runc-v2 --exclude=usr/bin/runc bin etc lib sbin usr";
 
-int testLinuxEnvironments() {
+int testLinuxEnvironments(std::string &image) {
   int failures = 0;
   auto expectRefused = [&](std::vector<std::string> arguments, const char *saying, int seconds) {
     std::string output, errors;
@@ -1371,8 +1309,8 @@ int testLinuxEnvironments() {
   expectRefused({"--install", "true"},
                 "Could not download Debian 13: Linux may not use the internet.", 60);
 
-  auto address = ownAddress();
-  if (address.empty() || !base::commandLineOption("nethttp")) {
+  auto http = base::commandLineOption("nethttp");
+  if (!http || http->empty()) {
     base::logInfo("Linux: images are not pulled. The run attached no network.");
     return failures;
   }
@@ -1393,14 +1331,9 @@ int testLinuxEnvironments() {
     return failures + 1;
   }
 
-  TestRegistry registry;
-  auto port = registry.start();
-  if (!port) {
-    base::logError("Linux: the registry could not listen.");
-    return failures + 1;
-  }
+  auto put = true;
   auto blob = [&](const std::string &digest, const std::string &bytes) {
-    registry.add("/v2/test/blobs/" + digest, "application/octet-stream", bytes);
+    put = putInRegistry("/v2/test/blobs/" + digest, "application/octet-stream", bytes) && put;
   };
   auto described = [](const char *type, const std::string &digest, size_t size) {
     return std::string("{\"mediaType\":\"") + type + "\",\"digest\":\"" + digest +
@@ -1418,21 +1351,28 @@ int testLinuxEnvironments() {
                      configuration.size()) +
            ",\"layers\":[" + layers + "]}";
   };
-  registry.add("/v2/test/manifests/1", kManifest,
-               manifest(described(kLayer, digestOf(first), first.size()) + "," +
-                        described(kLayer, digestOf(second), second.size())));
+  put = putInRegistry("/v2/test/manifests/1", kManifest,
+                      manifest(described(kLayer, digestOf(first), first.size()) + "," +
+                               described(kLayer, digestOf(second), second.size()))) &&
+        put;
   // A layer served under a digest that is not its own.
   auto wrong = digestOf("not the layer");
   blob(wrong, second);
-  registry.add("/v2/test/manifests/wrong", kManifest,
-               manifest(described(kLayer, wrong, second.size())));
+  put = putInRegistry("/v2/test/manifests/wrong", kManifest,
+                      manifest(described(kLayer, wrong, second.size()))) &&
+        put;
+  if (!put) {
+    base::logError("Linux: the run's HTTP server did not take an image.");
+    return failures + 1;
+  }
 
-  auto image = "http://" + address + ":" + std::to_string(port) + "/test";
+  auto registry = "http://10.0.2.2:" + *http + "/test";
+  image = registry + ":1";
   std::string output;
   errors.clear();
-  status = runLinux({"--environment", image + ":1", "--install"}, output, 120, nullptr, &errors);
-  if ((status != 0) || (errors.find("Downloading " + image + ":1") == std::string::npos)) {
-    base::logError("Linux: linux --environment %s:1 --install exited with %d and printed \"%s%s\".",
+  status = runLinux({"--environment", image, "--install"}, output, 120, nullptr, &errors);
+  if ((status != 0) || (errors.find("Downloading " + image) == std::string::npos)) {
+    base::logError("Linux: linux --environment %s --install exited with %d and printed \"%s%s\".",
                    image.c_str(), status, output.c_str(), errors.c_str());
     return failures + 1;
   }
@@ -1440,7 +1380,7 @@ int testLinuxEnvironments() {
   std::string name = login ? login : "user";
   output.clear();
   errors.clear();
-  status = runLinux({"--environment", image + ":1", "sh", "-c",
+  status = runLinux({"--environment", image, "sh", "-c",
                      "id -un; id -u; echo $DESKTOP_IMAGE; hostname; test -e /usr/lib/desktop || "
                      "echo inside; test -e /etc/motd || echo removed; cat /dev/fd/0 "
                      "/Home/LinuxShared/hello.txt </etc/layer; unshare -U -r id -u"},
@@ -1452,8 +1392,97 @@ int testLinuxEnvironments() {
                    status, output.c_str(), errors.c_str(), expected.c_str());
     ++failures;
   }
-  expectRefused({"--environment", image + ":wrong", "--install"},
+  expectRefused({"--environment", registry + ":wrong", "--install"},
                 ": a download does not match its digest.", 60);
+  return failures;
+}
+
+// An isolated guest has its own files, the folder allowed it and not those Linux has, and of the
+// network the host it was given. Given another host while nothing runs in it, it starts again with
+// what it had in memory. Others are made from one installing of `image`, which is empty where the
+// run attached no network. Each is deleted with what it kept.
+int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
+  const auto &alone = kIsolated[0];
+  int failures = 0;
+  auto expect = [&](std::vector<std::string> arguments, int expected, const std::string &printed,
+                    const char *complaint, const std::string &directory = "/") {
+    std::string output, errors;
+    auto status = runLinux(arguments, output, 180, nullptr, &errors, directory);
+    if ((status != expected) || (output != printed) ||
+        (errors.find(complaint) == std::string::npos)) {
+      std::string command;
+      for (const auto &argument : arguments) {
+        command += " " + argument;
+      }
+      base::logError("Linux: linux%s exited with %d and printed \"%s%s\", expecting %d, \"%s\" and "
+                     "\"%s\".",
+                     command.c_str(), status, output.c_str(), errors.c_str(), expected,
+                     printed.c_str(), complaint);
+      ++failures;
+    }
+    return errors;
+  };
+  // One a run stopped before its end left.
+  for (const auto &name : kIsolated) {
+    std::string output, errors;
+    (void)runLinux({"--remove", name}, output, 60, nullptr, &errors);
+  }
+
+  expect({"--isolated", alone, "--environment", "system", "sh", "-c",
+          "pwd; cat alone.txt; ls /User/Home; echo back > back.txt; echo mine > ~/mine; "
+          "echo kept > /tmp/kept; test -e /run/desktop/host/User/State || echo none"},
+         0, kAlone + "\nfor one\nLinuxAlone\nnone\n", "", kAlone);
+  if (readFile(kAlone + "/back.txt") != "back\n") {
+    base::logError("Linux: the host did not see what an isolated guest wrote.");
+    ++failures;
+  }
+  expect({"sh", "-c", "test -e ~/mine || echo apart"}, 0, "apart\n", "");
+  expect({"--isolated", alone, "--environment", "system", "pwd"}, 0,
+         "/home/" + std::string(getlogin() ? getlogin() : "user") + "\n", "", kShared);
+  expect({"--isolated", alone, "--environment", "debian:13", "true"}, 1, "",
+         "was made with system");
+  expect({"--list"}, 0, alone + "  system  running\n", "");
+  if (auto http = base::commandLineOption("nethttp"); http && !http->empty()) {
+    // The local network is not the internet, and only the host it was given may be looked up.
+    expect({"--isolated", alone, "sh", "-c",
+            "wget -q -T 10 -O /dev/null http://10.0.2.2:" + *http +
+                "/hello 2>&1 | grep -o 'Host is unreachable'; "
+                "nslookup -type=a later.test | grep -o REFUSED; "
+                "nslookup -type=a host.test | grep -o REFUSED || echo asked"},
+           0, "Host is unreachable\nREFUSED\nasked\n", "");
+    (void)folders.answer(true, true);
+    expect({"--isolated", alone, "--host", "later.test", "sh", "-c",
+            "nslookup -type=a later.test | grep -o REFUSED || cat /tmp/kept ~/mine"},
+           0, "kept\nmine\n", "");
+  }
+
+  if (!image.empty()) {
+    expect({"--isolated", kIsolated[1], "--environment", image, "true"}, 1, "",
+           "is not installed. Download it with linux --isolated suite-second --install.");
+    auto said = expect(
+        {"--isolated", kIsolated[1], "--environment", image, "--install", "cat", "/etc/layer"}, 0,
+        "second\n", "Downloading ");
+    auto again = expect({"--isolated", kIsolated[2], "--environment", image, "cat", "/etc/layer"},
+                        0, "second\n", "");
+    if (again.find("Downloading") != std::string::npos) {
+      base::logError("Linux: a second isolated guest downloaded its environment again.");
+      ++failures;
+    }
+    expect({"--isolated", kIsolated[2], "sh", "-c", "echo $DESKTOP_IMAGE"}, 0, "test\n", "");
+  }
+
+  for (const auto &name : kIsolated) {
+    auto made = (name == alone) || !image.empty();
+    expect({"--remove", name}, made ? 0 : 1, "", made ? "" : "There is no isolated guest named");
+    if (access((kIsolatedState + "/" + name).c_str(), F_OK) == 0) {
+      base::logError("Linux: %s is still there once deleted.", name.c_str());
+      ++failures;
+    }
+  }
+  if (readFile(kApprovals).find(alone) != std::string::npos) {
+    base::logError("Linux: what was allowed an isolated guest is still kept once it is deleted.");
+    ++failures;
+  }
   return failures;
 }
 
@@ -2097,7 +2126,9 @@ int testLinux() {
   failures += testLinuxNetwork();
   failures += testLinuxZone();
   failures += testLinuxServers();
-  failures += testLinuxEnvironments();
+  std::string image;
+  failures += testLinuxEnvironments(image);
+  failures += testLinuxIsolated(folders, image);
   failures += testLinuxGpu();
   failures += testLinuxWindow();
   failures += testLinuxMemory();

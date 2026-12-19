@@ -2632,11 +2632,15 @@ public:
       co_return;
     }
 
-    auto linux = context.params().getLinux();
-    if (linux && !hasScope(*starter, loader::kLinuxScope)) {
+    std::string linux = context.params().getLinux().cStr();
+    if (!linux.empty() && !hasScope(*starter, loader::kLinuxScope)) {
       desktop::base::logWarning("%s asked to start %s for Linux without loader:linux.",
                                 starter->application.c_str(), requested.c_str());
       context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!linux.empty() && !desktop::applications::isLinux(linux)) {
+      context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
 
@@ -2662,8 +2666,8 @@ public:
     session->crashHandler = std::move(crashHandler);
 
     // As is who it is to its services: none has been asked for yet. See library/loader.md#linux.
-    if (linux) {
-      session->application = desktop::applications::kLinux;
+    if (!linux.empty()) {
+      session->application = linux;
       session->kept = true;
     }
 

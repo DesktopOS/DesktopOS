@@ -408,6 +408,7 @@ std::vector<std::pair<std::string, std::string>> guestValues(const Snapshot &fro
   for (size_t index = 0; index < from.guests.size(); ++index) {
     const auto &guest = from.guests[index];
     auto prefix = "guest." + decimal(index) + ".";
+    values.emplace_back(prefix + "name", guest.name);
     values.emplace_back(prefix + "worker", decimal(guest.worker));
     values.emplace_back(prefix + "paused", guest.paused ? "1" : "0");
     values.emplace_back(prefix + "processors", decimal(guest.processors));

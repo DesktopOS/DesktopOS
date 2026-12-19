@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #include "exchange.h"
+#include "links.h"
 #include <algorithm>
 #include <base/log.h>
 #include <base/registry.h>
@@ -52,6 +53,10 @@ base::Async<std::unique_ptr<base::rpc::Client>> Exchange::connect() {
 }
 
 base::Async<bool> Exchange::open(std::string link) {
+  if (hosts_ && !linksTo(link, *hosts_)) {
+    base::logInfo("Linux may not reach the internet to open %s.", link.c_str());
+    co_return false;
+  }
   auto path = link.starts_with('/') ? std::optional(link) : pathOf(link);
   if (path) {
     link = places.toHost(*path);

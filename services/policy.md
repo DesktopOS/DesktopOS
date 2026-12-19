@@ -204,8 +204,8 @@ synthesizes input, so `useBootFileGrants` checks what the service gives once it 
 
 ## Linux
 
-VmManager asks `Policy.shareFolder` before a command runs in a folder Linux does not see
-([shared folders](vms.md#shared-folders)), and, while no guest runs, whether Linux may reach
+VmManager asks `Policy.shareFolder` before a command runs in a folder its guest does not see
+([shared folders](vms.md#shared-folders)), and, while the guest does not run, whether it may reach
 the internet and the local network ([the network](vms.md#the-network)). It asks the same before
 a connection to Docker starts Linux, and for each folder a Docker container or volume binds
 ([Docker](vms.md#docker)). A folder an approved
@@ -216,16 +216,22 @@ the network where nothing kept answers it, a check box each for the internet and
 both checked. With the folder answered and the network not, the network sheet asks about it alone.
 Each has Don't Allow and Allow and no default button.
 
+For an [isolated guest](vms.md#isolated-guests), the sheets name the guest. Where it was given
+hosts, they ask about each [host](network.md#hosts) that nothing kept answers, a check box each, in
+place of the internet and the local network, and a guest asked about a host before is not asked
+about those.
+
 The answers are kept as answers to the Linux component, named `/User/Apps/Linux/Linux` as an
-installed bundle's program would be, in [where answers are kept](#where-answers-are-kept): a folder
+installed bundle's program would be, or to the isolated guest, `/User/Apps/Linux/Isolated/NAME`, in [where answers are kept](#where-answers-are-kept): a folder
 item to change and the uses `network:internet` and `network:local`. Allow approves the folder and
 each use checked, and declines each unchecked. Don't Allow declines the folder and keeps nothing of
 the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
 the sheet closing keep nothing, so the next command asks again. When no sheet can be shown,
 `shareFolder` fails with `kNoCall` and nothing is shared. It waits its turn behind any other sheet.
-`guestAccess` gives what is approved, which VmManager gives Linux as the guest starts.
+`guestAccess` gives what is approved, which VmManager gives a guest as it starts, and `forgetGuest`
+forgets an isolated guest's answers as it is deleted.
 
-The Privacy page lists Linux with its answers. Revoking one takes it away from the guest's next
+The Privacy page lists Linux, and each isolated guest by its name, with its answers. Revoking one takes it away from the guest's next
 start, and Ask Again forgets every answer, so the next command asks again. A folder chosen for Linux
 there ([chosen folders](open.md#chosen-folders)) is kept by `keepFolder` as an approved folder item
 (`Approvals::approveFolder`), to read or to change, in place of an earlier answer about that folder;
