@@ -76,6 +76,8 @@ threw, and the executor goes on with other coroutines meanwhile.
 The priority is the process's because a lower one would let an ordinary program's work keep a
 function from finishing while it holds a lock the executor's thread wants, such as the allocator's.
 
+The [application catalog's](../apps/shell/launcher.md#application-catalog) watcher reads on one.
+
 ## Flows
 
 Each coroutine keeps the [flow](trace.md#flows) that was the thread's when its frame was

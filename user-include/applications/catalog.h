@@ -298,16 +298,17 @@ private:
 // directories there does, or the file of kept entries does, and calls `changed` when its entries
 // did. So once the last step is made,
 // what it lists matches a bundle copied in, replaced or removed in steps, as rsync does each file.
-// Reads once at construction, without calling `changed`. Problems are logged when they first
-// appear.
+// Reads once at construction, without calling `changed`, and after that on a thread of its own, so
+// the executor's goes on meanwhile. Problems are logged when they first appear.
 //
-// Runs on the executor it is given, which must be the thread that owns the catalog. Uses
-// libbase-cpp, so it is not part of the host build.
+// Runs on the executor it is given, which must be the thread that owns the catalog. Each read
+// replaces the catalog whole, so pointers into it last until the executor next runs, and its owner
+// does not read it again itself. Uses libbase-cpp, so it is not part of the host build.
 class Export Watcher {
 public:
   Watcher(base::Executor &executor, Catalog &catalog, std::function<void()> changed);
 
-  // Stops following. `changed` is not called again.
+  // Stops following, waiting for a read that has begun. `changed` is not called again.
   ~Watcher();
 
   Watcher(const Watcher &) = delete;

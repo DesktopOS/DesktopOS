@@ -224,7 +224,9 @@ a bare name starts the system's program and the system's entries stay. It reads 
 applications keep for themselves, from the Policy service's `Entries.json`
 ([kept entries](../../services/policy.md#kept-entries)), listing those of an installed bundle it
 lists or of a system program, and leaving out and logging one named like a program of the system's
-or one of its entries; its `Watcher` follows that file too. An entry carries the
+or one of its entries; its `Watcher` follows that file too. The `Watcher` reads the catalog once as it
+is made and from then on on a [worker](../../library/executor.md#workers), so an installation under way
+does not hold up the program that follows it. An entry carries the
 absolute path of its program, so what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
 is left out and logged. Bundles under `/Volumes` are not listed. The catalog is tested on the build
 machine (`application catalog`), and its `Watcher` in the suite (`followsApplications`).

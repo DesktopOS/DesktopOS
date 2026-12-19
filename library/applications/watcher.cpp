@@ -11,6 +11,7 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/pathwatch.h>
+#include <base/worker.h>
 #include <map>
 #include <utility>
 
@@ -32,8 +33,14 @@ struct Watcher::State : std::enable_shared_from_this<State> {
   std::function<void()> changed;
   bool stopped = false;
 
-  // Whether a read is already posted, so the reports of several watches make one read.
-  bool pending = false;
+  // Where the catalog is read again, since that opens and parses every bundle's manifest. Null
+  // once the watcher is gone.
+  std::unique_ptr<base::Worker> worker = std::make_unique<base::Worker>(executor, "catalog");
+
+  // Whether the catalog is being read again, and whether something changed since that began, so
+  // the reports of several watches make one read.
+  bool reading = false;
+  bool wanted = false;
 
   std::vector<std::string> logged;
 
@@ -55,25 +62,47 @@ struct Watcher::State : std::enable_shared_from_this<State> {
   // Each watch reports once as it starts, so following a new bundle's manifest asks for a read
   // that finds nothing new; the catalog says whether anything changed.
   void schedule() {
-    if (pending || stopped) {
+    if (stopped) {
       return;
     }
-    pending = true;
-    executor.post([weak = weak_from_this()] {
-      if (auto state = weak.lock(); state && !state->stopped) {
-        state->pending = false;
-        state->read(true);
-      }
-    });
+    wanted = true;
+    if (!reading) {
+      reading = true;
+      executor.spawn(readAgain(shared_from_this()));
+    }
   }
 
-  void read(bool notify) {
-    auto different = catalog.read();
+  // A catalog read elsewhere, and whether it differs from the one it was copied from.
+  struct Read {
+    std::shared_ptr<Catalog> catalog;
+    bool different = false;
+  };
+
+  // Reads a copy of the catalog on the worker and puts it in the catalog's place, until nothing
+  // changed while it was read.
+  static base::Task readAgain(std::shared_ptr<State> state) {
+    while (state->wanted && !state->stopped) {
+      state->wanted = false;
+      auto read = co_await state->worker->run([next = std::make_shared<Catalog>(state->catalog)] {
+        auto different = next->read();
+        return Read{next, different};
+      });
+      if (state->stopped) {
+        break;
+      }
+      state->catalog = std::move(*read.catalog);
+      state->settle();
+      if (read.different && state->changed) {
+        state->changed();
+      }
+    }
+    state->reading = false;
+  }
+
+  // Logs what the catalog just read left out, and follows the directories it found.
+  void settle() {
     log();
     follow();
-    if (different && notify && changed) {
-      changed();
-    }
   }
 
   void log() {
@@ -112,7 +141,8 @@ struct Watcher::State : std::enable_shared_from_this<State> {
 
 Watcher::Watcher(base::Executor &executor, Catalog &catalog, std::function<void()> changed)
     : state_(std::make_shared<State>(executor, catalog, std::move(changed))) {
-  state_->read(false);
+  (void)catalog.read();
+  state_->settle();
   auto *state = state_.get();
   state_->apps = std::make_unique<vfs::PathWatch>(
       executor, catalog.roots().user, [state] { state->schedule(); }, kSettle,
@@ -126,6 +156,9 @@ Watcher::~Watcher() {
   state_->directories.clear();
   state_->apps.reset();
   state_->kept.reset();
+
+  // Waits for a read that has begun, since it delivers to the executor, which may be next to go.
+  state_->worker.reset();
 }
 
 } // namespace desktop::applications
