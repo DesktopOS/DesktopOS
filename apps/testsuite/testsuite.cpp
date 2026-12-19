@@ -21467,20 +21467,20 @@ static int openPresented() {
   // Opens a window, reads the size it was given, and closes it. The redraw answers after a pass
   // that reaped the window, so the next opens with this one remembered.
   using desktop::window::Presentation;
-  auto openAndClose = [&](const char *title, Presentation presentation) {
+  auto openAndClose = [&](const char *title, Presentation presentation, const char *entry = "") {
     desktop::window::Window window(executor);
     desktop::window::Configuration configuration;
     executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
-                      const char *title, Presentation presentation,
+                      const char *title, Presentation presentation, const char *entry,
                       desktop::window::Configuration &configuration,
                       auto &fail) -> desktop::base::Task {
-      if (co_await window.open(title, desktop::window::Role::kTiled, presentation)) {
+      if (co_await window.open(title, desktop::window::Role::kTiled, presentation, 0, entry)) {
         configuration = window.configuration();
       } else {
         fail("a window did not open.");
       }
       executor.stop();
-    }(executor, window, title, presentation, configuration, fail));
+    }(executor, window, title, presentation, entry, configuration, fail));
     executor.run();
     window.stop();
     executor.drain();
@@ -21517,6 +21517,16 @@ static int openPresented() {
   auto overridden = openAndClose("Asks after closing tiled", Presentation::kFullscreen);
   if (overridden.width != tiled.width || overridden.height != tiled.height) {
     fail("a request for fullscreen outweighed the tiled place remembered.");
+  }
+
+  // Opened with a name of their own, windows go back where others of that name were.
+  auto named = openAndClose("Asks by another name", Presentation::kFullscreen, "suite/unkept");
+  if (named.width < tiled.width || named.height <= tiled.height) {
+    fail("a window of another name went back where the suite's own was.");
+  }
+  auto unnamed = openAndClose("Tiled again", Presentation::kNormal);
+  if (unnamed.width != tiled.width || unnamed.height != tiled.height) {
+    fail("a window of another name changed where the suite's own goes back to.");
   }
 
   reset();

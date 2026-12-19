@@ -828,7 +828,8 @@ interface Compositor {
   # (services/open.md#kept-entries), such as a browser's for the web application the window shows:
   # the window is then for that entry, with its name, icon and place to go back to, rather than for
   # the program, wherever the program's own windows are (services/windows.md, Where windows go back
-  # to). An entry the program does not keep is ignored. It changes nothing the window may do.
+  # to). One the program does not keep is the program's window, which goes back where others of that
+  # name were. It changes nothing the window may do.
   createWindow @0 (title :Text, role :WindowRole = tiled, presentation :Presentation = normal,
                    output :UInt32 = 0, placement :UInt32 = 0, entry :Text)
       -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));

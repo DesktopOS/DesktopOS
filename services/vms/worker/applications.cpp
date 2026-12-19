@@ -79,7 +79,7 @@ void Applications::all() {
 
 base::Async<std::string> Applications::entryFor(std::string name) {
   if (name.empty() || keepsNone_) {
-    co_return std::string();
+    co_return name;
   }
   if (!ready_ && !waiting_) {
     waiting_ = true;
@@ -100,7 +100,7 @@ base::Async<std::string> Applications::entryFor(std::string name) {
       }
     }
   }
-  co_return std::string();
+  co_return name;
 }
 
 base::Task Applications::endWait() {

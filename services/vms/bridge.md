@@ -38,7 +38,9 @@ files](#links-and-files), and is otherwise [restricted](../vms.md#the-worker).
 
 A window is named by its title, and has the name and icon of the [application](#applications) it is
 of, where that has an entry: the one whose desktop file, `StartupWMClass` or program has the name
-the program gives the window (Wayland's app ID, or X11's class).
+the program gives the window (Wayland's app ID, or X11's class). One without an entry has Linux's
+name and icon, and [goes back](../windows.md#where-windows-go-back-to) where others of that name
+were.
 
 ## Windows
 

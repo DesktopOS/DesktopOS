@@ -501,7 +501,8 @@ public:
   // `entry`, for a tiled window, is the id of a launch entry the program keeps for itself
   // (open::keepEntry), such as a browser's for a web application: the window is for that entry,
   // with its name and icon, and goes back where that entry's windows were rather than its
-  // program's. Empty for the program's own window; an entry it does not keep is ignored.
+  // program's. Empty for the program's own window. A window for an entry it does not keep has the
+  // program's name and icon, and goes back where others opened with that name were.
   //
   // Opening a tiled window first joins the program's application's single instance, once
   // (open::join, services/open.md#single-instances): a copy started while the instance runs hands

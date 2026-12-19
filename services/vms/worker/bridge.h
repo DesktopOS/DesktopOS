@@ -38,8 +38,8 @@ public:
     // one where it has none such.
     std::function<base::Async<base::Channel>(uint32_t number)> buffer;
 
-    // The id of the launch entry a window is for, by the name Linux gives its application, or
-    // nothing (Applications::entryFor).
+    // The id of the launch entry a window is for, by the name Linux gives its application, or that
+    // name (Applications::entryFor).
     std::function<base::Async<std::string>(std::string name)> entry;
 
     // What Linux's programs and the host's hand each other.

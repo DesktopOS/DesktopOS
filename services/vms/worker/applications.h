@@ -41,9 +41,9 @@ public:
   void add(std::string_view payload);
   void all();
 
-  // The id of the entry a window is for, by the name Linux gives its application, or nothing where
-  // it is for none. Waits a moment for the agent to tell of them, as it does when Linux starts or
-  // resumes.
+  // The id of the entry a window is for, by the name Linux gives its application, or that name
+  // where there is none, which its places are remembered by (window::Window::open). Waits a moment
+  // for the agent to tell of them, as it does when Linux starts or resumes.
   base::Async<std::string> entryFor(std::string name);
 
 private:

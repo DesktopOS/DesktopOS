@@ -1054,6 +1054,13 @@ public:
   // Where windows go back to.
   std::string applicationFor(const std::string &program, const std::string &entry);
 
+  // What the places of such a window are remembered by: `entry`'s identity whether or not the
+  // program keeps it, so windows of unlike things a program shows do not go back where each other
+  // were. It only divides the program's own places, and is the program where `entry` is empty,
+  // longer than kMostPlacedAs bytes or not UTF-8.
+  static std::string placedAs(const std::string &program, std::string_view entry);
+  static constexpr size_t kMostPlacedAs = 128;
+
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
   // only in the window's frame. `application` is the Loader's name for the program the window is
   // for, or the entry's identity for a window of an entry it keeps (applicationFor), which decides
@@ -1085,13 +1092,15 @@ public:
   // `opener` says who launched the program and whether it is the desktop's, which decide whether
   // the window takes the focus as it opens (Activations::takesFocus); a dialog or popup has its
   // opener's.
+  //
+  // `placedAs` is what a tiled window's places are remembered by, where that is not `application`.
   desktop::ChannelHandle
   createWindow(std::string title, ::WindowRole role, std::string application, uint64_t session,
                Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0, Rectangle popup = {},
                bool tooltip = false, ::Presentation presentation = ::Presentation::NORMAL,
                const Hud *hud = nullptr, bool menu = false, bool dragIcon = false,
                bool modeless = false, uint32_t panelOutput = 0, uint32_t placement = 0,
-               const WindowOpener &opener = {});
+               const WindowOpener &opener = {}, const std::string &placedAs = {});
 
   // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
   // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
@@ -3411,6 +3420,11 @@ std::string Screen::applicationFor(const std::string &program, const std::string
   return (found && (found->kept == entry)) ? identity : program;
 }
 
+std::string Screen::placedAs(const std::string &program, std::string_view entry) {
+  auto named = !entry.empty() && (entry.size() <= kMostPlacedAs) && desktop::text::valid(entry);
+  return named ? desktop::applications::entryIdentity(program, entry) : program;
+}
+
 std::shared_ptr<const desktop::drawing::Icon> Screen::iconFor(const std::string &application) {
   if (application.empty() || !catalogWatcher_) {
     return nullptr;
@@ -3480,13 +3494,12 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
-                                            std::string application, uint64_t session, Payer payer,
-                                            uint32_t parent, uint32_t popupOwner, Rectangle popup,
-                                            bool tooltip, ::Presentation presentation,
-                                            const Hud *hud, bool menu, bool dragIcon, bool modeless,
-                                            uint32_t panelOutput, uint32_t placement,
-                                            const WindowOpener &opener) {
+desktop::ChannelHandle
+Screen::createWindow(std::string title, ::WindowRole role, std::string application,
+                     uint64_t session, Payer payer, uint32_t parent, uint32_t popupOwner,
+                     Rectangle popup, bool tooltip, ::Presentation presentation, const Hud *hud,
+                     bool menu, bool dragIcon, bool modeless, uint32_t panelOutput,
+                     uint32_t placement, const WindowOpener &opener, const std::string &placedAs) {
   auto panel = role == ::WindowRole::PANEL;
   auto lock = role == ::WindowRole::LOCK;
   auto trusted = role == ::WindowRole::TRUSTED || lock;
@@ -3808,7 +3821,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // What each stack shows before it opens, so one that opens without the focus can leave its
     // stack showing what it did.
     auto shownBefore = workspaces_.shown().layout.order();
-    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request, behind);
+    auto opened = workspaces_.open(identifier, placedAs.empty() ? application : placedAs,
+                                   seat_.focus(), middle, request, behind);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
     if (behind) {
       placeBehind(identifier, shownBefore);
@@ -11079,13 +11093,12 @@ public:
     // A placement means something only for a tiled window, and only to the program it was left for.
     auto placement = role == ::WindowRole::TILED ? context.params().getPlacement() : 0;
     // Only a tiled window is for an entry: what it is for decides where it goes back to.
-    auto application =
-        role == ::WindowRole::TILED
-            ? screen_.applicationFor(application_, context.params().getEntry().cStr())
-            : application_;
+    std::string entry = role == ::WindowRole::TILED ? context.params().getEntry().cStr() : "";
+    auto application = screen_.applicationFor(application_, entry);
     auto window = screen_.createWindow(
         title.cStr(), role, application, session_, payer_, 0, 0, {}, false, presentation, nullptr,
-        false, false, false, context.params().getOutput(), placement, {launchers_, desktop_});
+        false, false, false, context.params().getOutput(), placement, {launchers_, desktop_},
+        Screen::placedAs(application_, entry));
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

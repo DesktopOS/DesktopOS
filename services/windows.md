@@ -1419,9 +1419,12 @@ that application's entry, is for the entry instead: the program's name, `//` and
 program's name or path holds. So its frame shows the entry's icon, the panel names it, Quick Launch
 pins it, and it goes back where that entry's windows were rather than its program's. The compositor
 takes the entry only if its catalog lists it for that program, so a program can be only its own
-entries, and what the window may do is still its program's. Dialogs float over their parents and are not remembered,
-nor are windows that asked to float (see [Floating windows](#floating-windows)), the panel or
-overlays.
+entries, and what the window may do is still its program's. A window opened for an entry its program
+does not keep is the program's, with its icon and name, but goes back only where the program's
+others of that entry were: [Linux's windows](vms/bridge.md#identity) without an entry are of unlike
+programs, which have only the Linux component in common. Dialogs float over their parents and are
+not remembered, nor are windows that asked to float (see [Floating windows](#floating-windows)), the
+panel or overlays.
 
 Application names and paths use the filesystem's [case-insensitive matching](../user-include/filesystem/name.h)
 for placement memory, float choices and other windows already open. Non-ASCII bytes compare
