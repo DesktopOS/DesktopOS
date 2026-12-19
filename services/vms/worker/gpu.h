@@ -231,7 +231,7 @@ private:
   // unmap, which its callers answer.
   void open(Held &held, Context &context, Request &request);
   void attach(Held &held, Context &context, Request &request);
-  void detach(Context &context, Request &request);
+  void detach(Held &held, Context &context, Request &request);
   void submit(Held &held, const std::shared_ptr<Context> &context, Request &request);
   void make(Held &held, Context &context, Request &request);
   void map(Held &held, Context &context, Request &request);

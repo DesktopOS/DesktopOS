@@ -297,8 +297,8 @@ public:
     context.reply();
   }
 
-  // Frees the buffer once the GPU is done with it. The response memory lives as long as the
-  // context.
+  // Frees the buffer once the GPU is done with it, or the response memory, which the context can
+  // then make again.
   void close() {
     if (closed_) {
       return;
@@ -309,6 +309,8 @@ public:
       if (owner_.native()) {
         owner_.native()->release(object_->resourceId);
       }
+    } else if (owner_.native()) {
+      owner_.native()->releaseResponses();
     }
     object_ = nullptr;
   }

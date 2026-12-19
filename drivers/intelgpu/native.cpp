@@ -1087,7 +1087,7 @@ base::Async<bool> XeContext::close() {
   vms_.clear();
   objects_.clear();
   unclaimed_.clear();
-  revokeResponses();
+  releaseResponses();
   co_return true;
 }
 } // namespace desktop::intel_gpu

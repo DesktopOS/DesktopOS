@@ -910,7 +910,7 @@ base::Async<bool> NativeContext::close() {
     }
     table->clear();
   }
-  revokeResponses();
+  releaseResponses();
   co_return true;
 }
 

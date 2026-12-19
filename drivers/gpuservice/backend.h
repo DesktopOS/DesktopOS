@@ -81,6 +81,9 @@ public:
   virtual const base::Pageset *createResponses(uint64_t size) = 0;
   // The response memory's pages, or null if there is none.
   virtual const base::Pageset *responsePages() const = 0;
+  // Lets the response memory go, revoking the client's view of it. Commands cannot be answered
+  // until createResponses makes it again. Does nothing if there is none.
+  virtual void releaseResponses() = 0;
 
   // Runs the commands in `bytes`, submitted on `timeline`, below the context's timelines. Returns
   // the sequence on `timeline` reached once they have run; one on timeline zero, commands the

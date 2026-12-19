@@ -31,7 +31,8 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
   abandoned.
 - **vdrm framing** ([vdrm.h](vdrm.h)). `VdrmContext` is the response memory (the blob with ID
   0) and the loop that runs a submission's commands as Mesa's vdrm frames them, copying each
-  answer where its command asked and storing its sequence number in the shared header. The
+  answer where its command asked and storing its sequence number in the shared header. A context
+  has one response memory at a time, and may make it again once its resource is closed. The
   headers are the library's own copies of `drm_hw.h`'s, so a driver needs no Mesa headers to
   use them; the AMD driver checks they match.
 - **Memory charges** ([client.h](client.h)). `charge` charges a context's system memory to the

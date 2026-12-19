@@ -58,15 +58,13 @@ public:
   const base::Pageset *responsePages() const override {
     return shared_ ? &responsePages_ : nullptr;
   }
+  void releaseResponses() override;
 
 protected:
   // Maps `size` bytes of response memory, zeroed, whose first `sharedSize` are the protocol's
   // shared header; its VdrmShared tells the client that answers start after it. Null if there is
   // already one, the size is out of range or there is no memory.
   const base::Pageset *mapResponses(uint64_t size, size_t sharedSize);
-
-  // Revokes the client's view of the response memory, as when the context closes.
-  void revokeResponses();
 
   // The protocol's shared header, or null if there is no response memory.
   uint8_t *sharedHeader() const { return shared_; }

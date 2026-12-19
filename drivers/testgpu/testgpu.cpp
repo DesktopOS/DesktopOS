@@ -214,7 +214,7 @@ public:
     mappings_->clear();
     objects_.clear();
     unclaimed_.clear();
-    revokeResponses();
+    releaseResponses();
     co_return true;
   }
 

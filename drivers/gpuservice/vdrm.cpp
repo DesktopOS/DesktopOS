@@ -54,12 +54,16 @@ const base::Pageset *VdrmContext::mapResponses(uint64_t size, size_t sharedSize)
   return &responsePages_;
 }
 
-void VdrmContext::revokeResponses() {
-  if (responsePages_.valid()) {
-    shared_ = nullptr;
-    responseMapping_ = {};
-    responsePages_.revoke();
+void VdrmContext::releaseResponses() {
+  if (!shared_) {
+    return;
   }
+  shared_ = nullptr;
+  responseMemory_ = nullptr;
+  responseSize_ = 0;
+  responseMapping_ = {};
+  responsePages_.revoke();
+  responsePages_ = {};
 }
 
 std::span<uint8_t> VdrmContext::answer(size_t size) {

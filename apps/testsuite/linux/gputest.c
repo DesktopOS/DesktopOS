@@ -12,7 +12,8 @@
 // memory, which is all drivers/testgpu carries out, so it also runs on an AMD GPU. Built for
 // Linux with no C library. testLinuxGpu in ../guests.cpp runs it.
 //
-//   gputest         buffers, submissions, sharing and a lost context; prints "ok"
+//   gputest         buffers, submissions, sharing, new response memory and a lost context; prints
+//                   "ok"
 //   gputest hold    prints "held" with a context made, waits for a line, and prints "works" or
 //                   "lost" as the context then is
 
@@ -39,6 +40,7 @@ enum {
   // The amdgpu_virtio timeline of the graphics ring, the first after commands'.
   kGraphicsRing = 1,
   kRings = 64,
+  kAnswers = 4 * kPage,
   // PM4's WRITE_DATA, to memory with its write confirmed.
   kWriteData = 0x37,
   kToMemory = (5 << 8) | (1 << 20),
@@ -58,7 +60,9 @@ static void pause_(long nanoseconds) {
 
 struct Gpu {
   int file;
+  // The response memory, and Linux's handle for it.
   volatile struct amdvgpu_shmem *shared;
+  uint32_t answers;
   uint32_t number;
   uint64_t blob;
   uint64_t address;
@@ -179,6 +183,23 @@ static void discard(struct Gpu *gpu, struct Buffer *buffer) {
   request(gpu, DRM_IOCTL_GEM_CLOSE, &close, "freeing a buffer");
 }
 
+// Makes the response memory, and numbers commands from its start as it does.
+static void listen(struct Gpu *gpu) {
+  struct Buffer answers = allocate(gpu, kAnswers, 0, nullptr, 0);
+  gpu->shared = (volatile void *)answers.bytes;
+  gpu->answers = answers.handle;
+  gpu->number = 0;
+}
+
+// Lets the response memory go and makes it again, as a program does that opens its GPU's library
+// again on a file it has open. Linux gives each open file one context, so it is the same one.
+static void reopen(struct Gpu *gpu) {
+  call(kMunmap, (long)gpu->shared, kAnswers, 0, 0, 0, 0);
+  struct drm_gem_close close = {.handle = gpu->answers};
+  request(gpu, DRM_IOCTL_GEM_CLOSE, &close, "freeing the response memory");
+  listen(gpu);
+}
+
 static struct Gpu open_(void) {
   struct Gpu gpu = {.address = kFirstAddress};
   gpu.file = (int)call(kOpenat, kCurrentDirectory, (long)"/dev/dri/renderD128",
@@ -202,7 +223,7 @@ static struct Gpu open_(void) {
   struct drm_virtgpu_context_init begin = {.num_params = 3,
                                            .ctx_set_params = (uintptr_t)parameters};
   request(&gpu, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &begin, "making a context");
-  gpu.shared = (volatile void *)allocate(&gpu, 16384, 0, nullptr, 0).bytes;
+  listen(&gpu);
   struct amdgpu_ccmd_create_ctx_req command = {.hdr = AMDGPU_CCMD(CREATE_CTX, sizeof(command)),
                                                .priority = AMDGPU_CTX_PRIORITY_NORMAL};
   volatile struct amdgpu_ccmd_create_ctx_rsp *answer = ask(&gpu, &command.hdr, sizeof(*answer));
@@ -332,6 +353,12 @@ static void test(void) {
   check(&gpu, &packets, &data, data.size - 4, 0x9abcdef0, "the GPU's word at a buffer's end");
   if (*word(&packets, packets.size - kPage) != 2) {
     fail("the submission's number", *word(&packets, packets.size - kPage));
+  }
+
+  for (uint32_t time = 0; time < 3; ++time) {
+    reopen(&gpu);
+    check(&gpu, &packets, &data, kPage, time + 1, "the GPU's word with new response memory");
+    settle(&gpu);
   }
 
   // The same memory in another program's context.

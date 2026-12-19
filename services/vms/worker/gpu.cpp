@@ -609,7 +609,7 @@ void Gpu::serve(const std::shared_ptr<Context> &shared) {
       attach(held, context, request);
       break;
     case kContextDetach:
-      detach(context, request);
+      detach(held, context, request);
       break;
     case kSubmit:
       submit(held, shared, request);
@@ -839,8 +839,24 @@ void Gpu::share(Held &held, Request &request) {
   request.found(std::move(channel));
 }
 
-void Gpu::detach(Context &context, Request &request) {
-  // A context keeps what it made until Linux lets the buffer go.
+void Gpu::detach(Held &held, Context &context, Request &request) {
+  // A context keeps what it made until Linux lets the buffer go, but for its response memory. The
+  // program may ask for that again once it has closed it, as one that opens its GPU's library a
+  // second time does, and Linux lets the buffer go some time after asking for the next. The driver
+  // makes it again only once it knows this one is gone.
+  if (context.responsesResource == request.resource) {
+    context.responsesResource.reset();
+    context.responses = {};
+    context.responsesSize = 0;
+    if (auto transport = request.resource->transport) {
+      held.unlock();
+      (void)rpc::GpuResource::Client(*transport).destroyRequest().send().wait();
+      held.lock();
+      if (request.turn != turn_) {
+        return;
+      }
+    }
+  }
   auto found = context.attached.find(request.resource->id);
   if ((found != context.attached.end()) && !--found->second.count) {
     context.attached.erase(found);

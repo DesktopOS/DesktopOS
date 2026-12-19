@@ -808,7 +808,9 @@ the programs of a virtual machine: it may have more of them, each named and
 - **Buffers** are the host's memory, charged to the worker, and are not part of the guest's. One a
   program maps is shown in the aperture at the address Linux chose, with the cache mode the host's
   driver gave it. A program's buffers reach another's as the host's do, by the driver's `share`, as
-  when a compositor in Linux shows a window.
+  when a compositor in Linux shows a window. The memory a context's answers arrive in goes as the
+  program closes it, so a library can let the GPU go and open it again on the same file, which Linux
+  gives one context.
 - **Losing the GPU.** When the host's driver ends, or ends a context whose work hung, what the
   program asks of that context fails as it does after a GPU reset, and a program that handles one,
   by Vulkan's `VK_ERROR_DEVICE_LOST` or OpenGL's robustness, makes another. What it still has mapped
