@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <elf.h>
 #include <link.h>
+#include <type_traits>
 
 namespace desktop {
 // An ELF image the kernel reads program headers from: itself, and the executables it builds
@@ -66,16 +67,16 @@ inline unsigned lowestSetBit(uint64_t value) {
   return static_cast<unsigned>(__builtin_ctzll(value));
 }
 
-// The mask is widened to T before use. Built from `alignment` alone it would be an unsigned int,
-// and masking a 64-bit value with it would silently clear everything above bit 31.
-template <class T> T alignDown(T value, unsigned alignment) {
+// The alignment has the value's type, so that an alignment of 4 GB or more is not truncated and the
+// mask built from it keeps the bits of a 64-bit value above bit 31.
+template <class T> T alignDown(T value, std::type_identity_t<T> alignment) {
   assert(isPowerOf2(alignment));
-  return value & ~static_cast<T>(alignment - 1);
+  return value & ~(alignment - 1);
 }
 
-template <class T> T alignUp(T value, unsigned alignment) {
+template <class T> T alignUp(T value, std::type_identity_t<T> alignment) {
   assert(isPowerOf2(alignment));
-  return (value + alignment - 1) & ~static_cast<T>(alignment - 1);
+  return (value + alignment - 1) & ~(alignment - 1);
 }
 } // namespace desktop
 

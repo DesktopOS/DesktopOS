@@ -10,6 +10,8 @@
 
 #include <kernel/compress.h>
 #include <kernel/pageset.h>
+#include <kernel/user_tables.h>
+#include <kernel/user_walk.h>
 
 #ifdef DBG
 namespace desktop::kernel {
@@ -70,6 +72,39 @@ bool same(const uint8_t *left, const uint8_t *right) {
   }
 
   return true;
+}
+
+// nextUserPage finds an address space's pages in order and then its end, whichever level the tables
+// between them are missing at. A missing entry of the root skips 512 GB at once, which a sweep of a
+// reservation as large as V8's does.
+void findsPagesPastMissingTables() {
+  UserTables tables(createUserAddressSpace(), false);
+  if (nextUserPage(tables.root, 0, kUserMappingLimit) != kUserMappingLimit) {
+    panic("An address space with nothing mapped has a page to compress");
+  }
+
+  // Reaching these in turn skips missing tables at every level, and before the last a missing entry
+  // of the root.
+  const uintptr_t pages[] = {kPageSize, levelSpan(2), levelSpan(3), levelSpan(4),
+                             4 * levelSpan(4) - kPageSize};
+  for (auto page : pages) {
+    allocateUserPages(tables, reinterpret_cast<void *>(page), kPageSize,
+                      MemoryPermissions::kReadWrite);
+  }
+
+  uintptr_t from = 0;
+  for (auto page : pages) {
+    if (nextUserPage(tables.root, from, kUserMappingLimit) != page) {
+      panic("A sweep would miss a page past a missing table");
+    }
+    from = page + kPageSize;
+  }
+
+  if (nextUserPage(tables.root, from, kUserMappingLimit) != kUserMappingLimit) {
+    panic("A sweep would find a page past an address space's last");
+  }
+
+  destroyUserAddressSpace(tables.root);
 }
 } // namespace
 
@@ -206,6 +241,11 @@ void compressSelfTest() {
 
   if (freePageCount() != freeBefore) {
     panic("The compressed page store lost pages");
+  }
+
+  findsPagesPastMissingTables();
+  if (freePageCount() != freeBefore) {
+    panic("Destroying an address space lost pages");
   }
 
   // The same check for a pageset compressed and then destroyed, the only thing that puts pages into
