@@ -1073,6 +1073,16 @@ public:
   }
 };
 
+// A column inside a raised edge. See notice().
+class NoticeControl : public ColumnControl {
+public:
+  explicit NoticeControl(Arrangement arrangement) : ColumnControl(Role::Column, arrangement) {}
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    p.raise(node.bounds);
+    ColumnControl::paint(p, tree, node, shown);
+  }
+};
+
 Element container(std::string key, std::vector<Element> children,
                   std::shared_ptr<const Control> control) {
   Element result;
@@ -1098,6 +1108,10 @@ Element layers(std::string key, std::vector<Element> children, Layering layering
 Element hud(std::string key, std::vector<Element> children, Arrangement arrangement) {
   return container(std::move(key), std::move(children),
                    std::make_shared<const HudControl>(arrangement));
+}
+Element notice(std::string key, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(key), std::move(children),
+                   std::make_shared<const NoticeControl>(arrangement));
 }
 Element scroll(std::string key, std::vector<Element> children, float height,
                Arrangement arrangement) {

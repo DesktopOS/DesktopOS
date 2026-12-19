@@ -472,6 +472,12 @@ Export Element layers(std::string key, std::vector<Element> children, Layering l
 // library/ui/style.md#hud-surfaces.
 Export Element hud(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 
+// A column on a raised plate, its children 8 units inside its edge unless `arrangement` says
+// otherwise: something a window says for a while beside what it shows, such as how far copying
+// files has come, without a dialog. See library/ui/style.md#controls.
+Export Element notice(std::string key, std::vector<Element> children,
+                      Arrangement arrangement = {.inset = 8});
+
 // A scroll region whose children, the sections of a page, flow down columns side by side, in order,
 // as a newspaper's do: one column while they fit its height, and otherwise as few more as it takes
 // to fit them, each at least `minimum` wide and kFlowGap apart, or as many as its width holds if

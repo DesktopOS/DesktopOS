@@ -147,6 +147,9 @@ raised) starts it; separators are 2 × 18 etched lines with 3 either side.
 **Status bar.** 22 tall, along the window's bottom edge, with an etched line across its top. Cells
 start 4 in, divided by 14-unit etched lines with 4 either side.
 
+**Notice.** A raise around an 8-unit margin, as wide as the window's contents and above its status
+line. Its buttons are at its right, and an etched line divides its parts.
+
 **Tab control.** Tabs 19 tall standing on the page, as wide as their titles and 6 either side, at
 least 40, each with a highlight up its left and across its top and a `raiseShadow` down its right,
 the unit at each top corner cut away. The chosen tab is 2 wider either side and 2 taller, its title

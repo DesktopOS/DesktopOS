@@ -145,6 +145,7 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
                  }
                  return popups;
                },
+           .notice = [this] { return organizer_.notice(); },
            .drag = true,
            .dropped =
                [this](ui::files::FileList files, std::string folder) {
@@ -268,8 +269,8 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
   folders_.stop();
   media_.stop();
   previewer_.stop();
-  // A paste or delete under way ends between one file and the next, which the program waits for
-  // and this service does not.
+  // A paste or delete under way is canceled. The program waits for it to end, and this service does
+  // not.
   auto organized = organizer_.finish();
   co_await host.drain();
   host.close();

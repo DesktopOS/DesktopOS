@@ -931,9 +931,12 @@ Element Browser::table(std::string key, const Lifetime &owner) {
 }
 
 Element Browser::view(std::string key, const Lifetime &owner) {
-  auto shown = label("status", status(), LabelStyle::Secondary);
-  return column(std::move(key),
-                {toolbar("toolbar", owner), table("files", owner), std::move(shown)});
+  std::vector<Element> parts{toolbar("toolbar", owner), table("files", owner)};
+  if (auto notice = options_.notice ? options_.notice() : std::nullopt) {
+    parts.push_back(std::move(*notice));
+  }
+  parts.push_back(label("status", status(), LabelStyle::Secondary));
+  return column(std::move(key), std::move(parts));
 }
 
 FileDialog::FileDialog(Options options)
@@ -1177,7 +1180,11 @@ Element FileDialog::view() {
                                        {lifetime_.token(), [this] { filterChanged(); }})}));
   }
   std::vector<Element> parts{browser_.toolbar("toolbar", lifetime_),
-                             browser_.table("files", lifetime_), grid("names", std::move(names))};
+                             browser_.table("files", lifetime_)};
+  if (auto notice = options_.notice ? options_.notice() : std::nullopt) {
+    parts.push_back(std::move(*notice));
+  }
+  parts.push_back(grid("names", std::move(names)));
   if (!request_.note.empty()) {
     parts.push_back(paragraph("note", request_.note));
   }

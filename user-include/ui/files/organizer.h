@@ -1,12 +1,16 @@
 #pragma once
 #include <base/async.h>
 #include <base/executor.h>
+#include <base/timer.h>
 #include <cstddef>
+#include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <ui/commands.h>
 #include <ui/controls.h>
 #include <ui/files/browser.h>
+#include <ui/files/notice.h>
 #include <ui/files/operations.h>
 #include <vector>
 
@@ -28,9 +32,9 @@ namespace desktop::ui::files {
 // Puts a browser's selected entries on the window's clipboard, pastes what the clipboard holds,
 // moves or copies files dropped on the browser, deletes the selection once a person agrees, renames
 // an entry and makes a folder with the name a person gives, saying in the browser's status line
-// what it is doing and why it stopped short. It offers these as commands and as context menu
-// items, and declares the questions they ask. Everything belongs to the executor's thread; stop it
-// before the host drains.
+// what it is doing, and in a notice how far it has come and what failed. It offers these as
+// commands and as context menu items, and declares the questions they ask. Everything belongs to
+// the executor's thread; stop it before the host drains.
 class Export Organizer {
 public:
   // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. Neither
@@ -62,6 +66,12 @@ public:
   bool asking() const { return !deleting_.empty() || naming_ != Naming::None; }
   Popup question();
 
+  // What has failed, until it is closed, and once a paste or delete has run for a couple of
+  // seconds, how far it has come, with a button to cancel it: an element to declare beside the
+  // browser's table (Browser::Options::notice), or nothing while there is neither. The window goes
+  // on taking input as usual. See library/ui/files.md#progress-and-errors.
+  std::optional<Element> notice();
+
   // Puts the selected entries on the clipboard, to be moved, or copied, by a paste.
   void cut(bool moving);
   // Pastes what the clipboard holds into a folder: moves files cut, and copies files copied.
@@ -85,18 +95,12 @@ public:
   // ignoring case as volumes do, with why in the question.
   void name();
 
-  // Whether a paste or delete is under way or waiting.
-  bool busy() const { return operations_.busy(); }
-  // Ends the request under way between one file and the next, as Operations::stop does, and
-  // without holding up the executor's thread meanwhile, as Operations::finish does.
-  void stop() {
-    running_ = false;
-    operations_.stop();
-  }
-  base::Async<bool> finish() {
-    running_ = false;
-    return operations_.finish();
-  }
+  // Whether anything is under way or waiting.
+  bool busy() const { return transfers_.busy() || edits_.busy(); }
+  // Cancels what is under way and waits for it, as Operations::stop does, and without holding up
+  // the executor's thread meanwhile, as Operations::finish does.
+  void stop();
+  base::Async<bool> finish();
 
 private:
   // What a question about a name is for: none, a folder to make, or an entry to rename.
@@ -109,16 +113,46 @@ private:
   void held(std::optional<FileList> files);
   void remove();
   Popup namingQuestion();
+  // A paste or delete was asked for, or ended.
+  void began(std::string title, std::shared_ptr<Operations::Job> job);
+  void ended(const Operations::Result &done);
+  // Looks at how far the one under way has come until none is.
+  base::Async<bool> follow();
+  // Says in the status line what is under way, unless the notice does.
+  void say();
+  // Gives the table the keyboard back from a button of the notice.
+  void returnFocus();
   // Whether something in `folder` other than `except` has the name, ignoring case.
   bool taken(const std::string &folder, std::string_view name, std::string_view except = {}) const;
-  // Says what the request did, and selects what it made in the browser once it is listed.
+  // Selects what the request made in the browser once it is listed, or adds why it did not to the
+  // notice.
   void made(Operations::Result done);
 
+  base::Executor &executor_;
   WindowHost &host_;
   Browser &browser_;
   const Lifetime &owner_;
-  Operations operations_;
+  // Pastes and deletes, one after another, and apart from them renaming and making folders, which
+  // do not wait for a long copy.
+  Operations transfers_, edits_;
   bool running_ = true;
+
+  // The pastes and deletes asked for and not yet ended, the first under way; how far that one had
+  // come when last looked at; and whether the notice shows it, which it goes on doing for those
+  // that follow.
+  struct UnderWay {
+    std::string title; // "Copying 3 items to Documents"
+    std::shared_ptr<Operations::Job> job;
+  };
+  std::deque<UnderWay> underWay_;
+  Progress progress_;
+  bool showing_ = false;
+  bool following_ = false;
+  base::Timer timer_ = base::Timer::create();
+  // What the status line says of renaming or making a folder while it is under way.
+  std::string editing_;
+  // What failed, until the notice is closed.
+  Failures failures_;
   // Whether the clipboard holds files to paste.
   bool canPaste_ = false;
   // What Delete asks to delete, and how many folders are among the entries selected.

@@ -18,6 +18,7 @@
 #include <ui/appearance.h>
 #include <ui/editor/editor.h>
 #include <ui/files/dialog.h>
+#include <ui/files/notice.h>
 #include <ui/files/preview_window.h>
 #include <ui/fonts.h>
 #include <ui/image.h>
@@ -3988,6 +3989,101 @@ void tablePainting(const char *output) {
   }
 }
 
+// How far copying files has come and what failed, and the notice a browser's window shows of both.
+void notices() {
+  namespace files = ui::files;
+  using std::chrono::seconds;
+  constexpr uint64_t kGigabyte = 1024 * 1024 * 1024;
+  locale::Preferences preferences;
+  locale::Locale american(preferences);
+
+  files::Progress progress;
+  check(progress.fraction() == 0 && !progress.left() &&
+            progress.text(american) == "Preparing\u2026",
+        "nothing is said of a copy until what there is to copy has been counted");
+  progress.ofBytes = 4 * kGigabyte;
+  progress.ofEntries = 1;
+  progress.bytes = kGigabyte;
+  check(std::abs(progress.fraction() - 0.25f) < 0.01f && !progress.left() &&
+            progress.text(american) == "1.0 GB of 4.0 GB",
+        "a copy says how much of it is done");
+  progress.working = seconds(40);
+  check(progress.text(american) == "1.0 GB of 4.0 GB, about 2 minutes left",
+        "and how long is left once its rate is known");
+  progress.working = seconds(3);
+  check(progress.text(american) == "1.0 GB of 4.0 GB, about 10 seconds left",
+        "to five seconds in the last minute");
+  progress.working = seconds(1300);
+  check(progress.text(american) == "1.0 GB of 4.0 GB, about 1 hour left",
+        "and to the hour above one");
+  progress.bytes = 5 * kGigabyte;
+  check(progress.fraction() == 1 && progress.text(american).starts_with("4.0 GB of 4.0 GB"),
+        "a file that grew does not take a copy past its end");
+  files::Progress deleting;
+  deleting.ofEntries = 4000;
+  deleting.entries = 1000;
+  check(deleting.fraction() == 0.25f && deleting.text(american) == "1,000 of 4,000 items",
+        "deleting, and copying what holds nothing, counts items");
+
+  files::Failures failures;
+  for (size_t i = 0; i < files::Failures::kMost + 5; ++i) {
+    failures.add("Could not copy " + std::to_string(i) + ".");
+  }
+  files::Failures all;
+  all.add("Could not copy a.");
+  all.add(failures);
+  check(all.listed.size() == files::Failures::kMost && all.more == 6,
+        "failures past those listed are counted");
+
+  // The notice in the browser's window, between its table and status line.
+  ui::Lifetime owner;
+  files::Notice notice;
+  bool shown = false;
+  std::string pressed;
+  files::Browser browser({.load = [](std::string, uint64_t) {},
+                          .notice = [&]() -> std::optional<ui::Element> {
+                            return shown ? std::optional(notice.view("notice", american))
+                                         : std::nullopt;
+                          }});
+  ui::Tree tree;
+  auto lay = [&] {
+    check(tree.update(browser.view("browser", owner)), "the browser's declaration is valid");
+    tree.layout(400, 300, 0);
+  };
+  lay();
+  const auto whole = tree.find("files")->bounds.height;
+  check(!tree.find("notice"), "nothing is shown while there is nothing to say");
+  shown = true;
+  notice.close = {owner.token(), [&] { pressed = "close"; }};
+  notice.doing = {
+      "Copying film.mkv to Media", progress, false, {owner.token(), [&] { pressed = "cancel"; }}};
+  lay();
+  const auto *shownNotice = tree.find("notice");
+  check(shownNotice && tree.find("progress") && tree.find("cancel") && !tree.find("close") &&
+            tree.find("files")->bounds.height < whole &&
+            shownNotice->bounds.y >=
+                tree.find("files")->bounds.y + tree.find("files")->bounds.height &&
+            tree.find("status")->bounds.y >= shownNotice->bounds.y + shownNotice->bounds.height,
+        "a copy's progress takes room from the table rather than covering it");
+  check(tree.act(tree.find("cancel")->id, ui::Act::Activate) && pressed == "cancel",
+        "and can be canceled");
+  notice.doing->canceling = true;
+  lay();
+  check(!tree.act(tree.find("cancel")->id, ui::Act::Activate), "once");
+  notice.doing.reset();
+  notice.failures.add("Could not copy film.mkv: the volume is full.");
+  lay();
+  const auto one = tree.find("notice")->bounds.height;
+  check(tree.find("failure-0") && !tree.find("failures") && !tree.find("progress") &&
+            tree.act(tree.find("close")->id, ui::Act::Activate) && pressed == "close",
+        "what failed is shown until it is closed");
+  notice.failures.add(failures);
+  lay();
+  check(tree.find("failures") && tree.find("more") && tree.find("notice")->bounds.height > one &&
+            tree.find("notice")->bounds.height < 120,
+        "many failures scroll in a few lines");
+}
+
 // Browsing folders without a volume: paths, sorting, sizes, and a Browser and FileDialog given
 // listings by hand, as the Files application and the dialogs are given them by the system.
 void browsing() {
@@ -5442,6 +5538,7 @@ int tests(const char *output) {
   tableDrags();
   tableSelections();
   browsing();
+  notices();
   previewing();
   previewPaneGiven();
   previewPaneOwned();

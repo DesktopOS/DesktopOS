@@ -16,7 +16,10 @@ and cutting, copying, pasting, deleting and renaming files and making folders, w
 [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete) and
 [New folders and renaming](../../library/ui/files.md#new-folders-and-renaming) describe, and dragging files to move them, or with Control held to copy them, into a folder in
 the same window or another, which
-[Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes.
+[Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes. A paste or
+delete that takes more than a couple of seconds shows its progress in a notice under the table,
+where what failed is listed too
+([progress and errors](../../library/ui/files.md#progress-and-errors)).
 
 The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
 for every Files window, by column key, and read as a window opens.

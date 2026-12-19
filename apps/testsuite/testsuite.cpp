@@ -24539,7 +24539,8 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
 // A file manager's copying, moving, deleting, renaming and making folders, on the thread
 // ui::files::Operations keeps: copy names for names taken, a cut into its own folder left alone, a
 // folder refused within itself, names taken refused rather than replaced, a name's case changed,
-// and results back on the executor's thread.
+// what cannot be copied left out and said, progress, canceling, and results back on the executor's
+// thread.
 static int useFileOperations() {
   namespace fs = std::filesystem;
   namespace files = desktop::ui::files;
@@ -24642,7 +24643,7 @@ static int useFileOperations() {
                  read(root + "/destination/NOTES.txt") == "file",
              "renaming kept a name's old case")) {
     debugf("  the case change %s: %s\n", cased.ok() ? "succeeded" : "failed",
-           cased.failure.c_str());
+           cased.ok() ? "" : cased.failures.listed.front().c_str());
     for (const auto &name : names) {
       debugf("  listed %s\n", name.c_str());
     }
@@ -24653,6 +24654,62 @@ static int useFileOperations() {
   });
   check(removed.ok() && !fs::exists(root + "/destination") && !fs::exists(root + "/folder"),
         "deleting folders left them");
+
+  // Onto another volume, where a file is copied a piece at a time and a move copies and deletes,
+  // past a file that cannot be read.
+  const std::string other = "/tmp/fileops";
+  fs::remove_all(other, error);
+  std::string large(3 * 1024 * 1024 + 17, '\0');
+  for (size_t i = 0; i < large.size(); ++i) {
+    large[i] = static_cast<char>(i * 2654435761u >> 24);
+  }
+  check(fs::create_directories(root + "/mixed/inner", error) && fs::create_directory(other, error),
+        "the folders to copy between volumes could not be made");
+  std::ofstream(root + "/mixed/inner/large.bin") << large;
+  write(root + "/mixed/locked.txt", "locked");
+  write(root + "/plain.txt", "plain");
+  fs::permissions(root + "/mixed/locked.txt", fs::perms::none, error);
+  std::shared_ptr<files::Operations::Job> job;
+  auto transfer = [&](bool cut, std::vector<std::string> paths) {
+    return wait([&](files::Operations::Done done) {
+      job = operations.paste({cut, std::move(paths)}, other, std::move(done));
+    });
+  };
+  auto partly = transfer(true, {root + "/mixed", root + "/plain.txt"});
+  check(partly.failures.listed ==
+                std::vector<std::string>{"Could not move mixed/locked.txt: permission denied."} &&
+            !partly.canceled && read(other + "/mixed/inner/large.bin") == large &&
+            !fs::exists(other + "/mixed/locked.txt"),
+        "a move between volumes did not go on past a file it could not read, or say which");
+  for (const auto &failure : partly.failures.listed) {
+    debugf("  %s\n", failure.c_str());
+  }
+  check(fs::exists(root + "/mixed/inner/large.bin") && !fs::exists(root + "/plain.txt") &&
+            read(other + "/plain.txt") == "plain" &&
+            partly.made == std::vector<std::string>{other + "/plain.txt"},
+        "a move between volumes deleted a folder it copied in part, or left a file it moved");
+  fs::permissions(root + "/mixed/locked.txt", fs::perms::owner_all, error);
+  auto wholly = transfer(false, {root + "/mixed"});
+  auto progress = job->progress();
+  check(wholly.ok() && wholly.made == std::vector<std::string>{other + "/mixed copy"} &&
+            progress.entries == 4 && progress.ofEntries == 4 &&
+            progress.bytes == large.size() + 6 && progress.ofBytes == progress.bytes,
+        "a copy between volumes did not count what it copied");
+  // Canceled as it begins, or at worst once it is done.
+  auto ended = wait([&](files::Operations::Done done) {
+    operations.paste({false, {root + "/mixed/inner/large.bin"}}, other, std::move(done))->cancel();
+  });
+  check(ended.canceled && !ended.ok() && ended.failures.empty() &&
+            (!fs::exists(other + "/large.bin") ||
+             fs::file_size(other + "/large.bin", error) == large.size()),
+        "a canceled copy left part of a file or was called a failure");
+  auto cleared = wait([&](files::Operations::Done done) {
+    job = operations.remove({other, root + "/mixed"}, std::move(done));
+  });
+  progress = job->progress();
+  check(cleared.ok() && !fs::exists(other) && !fs::exists(root + "/mixed") &&
+            progress.ofEntries != 0 && progress.entries == progress.ofEntries,
+        "deleting did not count what it deleted");
   operations.stop();
   fs::remove_all(root, error);
   return failures;

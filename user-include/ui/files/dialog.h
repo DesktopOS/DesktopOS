@@ -82,6 +82,10 @@ public:
     // deleting. Optional.
     std::function<std::vector<Popup>()> popups;
 
+    // What is shown beneath the table for now, or nothing, as how far a copy has come
+    // (Organizer::notice). Optional.
+    std::function<std::optional<Element>()> notice;
+
     // Rows drag out, and files dropped on the table go to `dropped`, as Browser::Options' do.
     bool drag = false;
     std::function<void(FileList files, std::string folder)> dropped;

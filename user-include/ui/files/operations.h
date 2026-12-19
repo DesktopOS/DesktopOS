@@ -3,14 +3,17 @@
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/waiters.h>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <ui/files/browser.h>
+#include <ui/files/notice.h>
 #include <vector>
 
 // Copying, moving, deleting and renaming files and making folders for a file manager, on a thread
@@ -24,14 +27,41 @@ namespace desktop::ui::files {
 // drains.
 class Export Operations {
 public:
-  // What a request did: the paths it made, in the order of those it was given, and when it stopped
-  // short, why, as the status line says it.
+  // What a request did: the paths it made, each whole; what it could not do and why, a sentence
+  // each; and whether it was canceled.
   struct Result {
     std::vector<std::string> made;
-    std::string failure;
-    bool ok() const { return failure.empty(); }
+    Failures failures;
+    bool canceled = false;
+    bool ok() const { return failures.empty() && !canceled; }
   };
   using Done = std::function<void(Result)>;
+
+  // A request under way or waiting, for its owner to follow and cancel. Any thread may call it.
+  class Export Job {
+  public:
+    // How far it has come, and what has failed so far.
+    Progress progress() const;
+
+    // Ends it before the next megabyte of the file being copied, or the next file. What it has
+    // finished stays, and a file copied in part is removed. Its result still comes back.
+    void cancel() { canceled_ = true; }
+    bool canceled() const { return canceled_; }
+
+    // For the thread doing it: that it has begun, what there is to do, what was done, and what
+    // could not be.
+    void began();
+    void counted(uint64_t bytes, uint64_t entries);
+    void copied(uint64_t bytes);
+    void finishedEntry();
+    void failed(std::string why);
+
+  private:
+    mutable std::mutex lock_;
+    Progress progress_;
+    std::optional<std::chrono::steady_clock::time_point> began_, counted_;
+    std::atomic<bool> canceled_{false};
+  };
 
   explicit Operations(base::Executor &executor);
   ~Operations();
@@ -42,10 +72,14 @@ public:
   // name of one already there is given a name with "copy" in it (pasteName), so nothing is
   // replaced. A file cut from the folder it is pasted into stays as it is, and a folder is not
   // pasted into itself or a folder within it. A move between volumes copies and then deletes.
-  void paste(FileList files, std::string folder, Done done);
+  //
+  // What cannot be copied is left out and the rest goes on, except that a volume that is full or
+  // read-only ends it. A file or folder moved between volumes is deleted only once everything in it
+  // has been copied. Null once stopped, as from remove().
+  std::shared_ptr<Job> paste(FileList files, std::string folder, Done done);
 
-  // Deletes files and folders, with everything in them.
-  void remove(std::vector<std::string> paths, Done done);
+  // Deletes files and folders, with everything in them, going on past what cannot be deleted.
+  std::shared_ptr<Job> remove(std::vector<std::string> paths, Done done);
 
   // Makes a folder named `name` in `folder`, which `made` then holds. Something there with the
   // name already, ignoring case as volumes compare names, is a failure.
@@ -59,21 +93,25 @@ public:
   // Whether a request is under way or waiting.
   bool busy() const { return pending_ != 0; }
 
-  // Ends the request under way between one file and the next, drops those waiting, and waits for
-  // the thread. No callback runs after it.
+  // Cancels the request under way, drops those waiting, and waits for the thread. No callback runs
+  // after it.
   void stop();
-  // Ends as stop() does, but waits for the file under way without holding up the executor's
-  // thread, as a service drawing a dialog for programs must, so that the copy of a large file
-  // stalls nothing else it serves.
+  // Ends as stop() does, but waits without holding up the executor's thread, as a service drawing a
+  // dialog for programs must, so that a volume slow to answer stalls nothing else it serves.
   base::Async<bool> finish();
 
 private:
+  // Does a request, on the thread, and gives the paths it made.
+  using Work = std::function<std::vector<std::string>(Job &job)>;
   struct Request {
-    std::function<Result(const std::atomic<bool> &stopping)> work;
+    std::shared_ptr<Job> job;
+    Work work;
     Done done;
   };
-  void queue(Request request);
+  std::shared_ptr<Job> queue(Work work, Done done);
   void run();
+  // Has the thread end, canceling what it is doing.
+  void end();
 
   base::Executor &executor_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
@@ -88,7 +126,8 @@ private:
   std::mutex lock_;
   std::condition_variable waiting_;
   std::deque<Request> requests_;
-  std::atomic<bool> stopping_{false};
+  std::shared_ptr<Job> underWay_;
+  bool stopping_ = false; // Written on the executor's thread alone.
   std::thread thread_;
 };
 } // namespace desktop::ui::files

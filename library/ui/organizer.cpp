@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <filesystem/name.h>
 #include <ui/files/organizer.h>
 #include <ui/host.h>
@@ -10,8 +11,13 @@
 // #new-folders-and-renaming.
 namespace desktop::ui::files {
 namespace {
-// A file's name, or how many there are when there are more than one, as the status line says what
-// is done to them.
+// How long a request may take before the notice shows how far it has come, and how often it is
+// looked at.
+constexpr auto kShownAfter = std::chrono::seconds(2);
+constexpr auto kFollowedEvery = std::chrono::milliseconds(250);
+
+// A file's name, or how many there are when there are more than one, as the status line and the
+// notice say what is done to them.
 std::string named(const std::vector<std::string> &paths) {
   return paths.size() == 1 ? leaf(paths.front()) : std::to_string(paths.size()) + " items";
 }
@@ -34,7 +40,8 @@ size_t extensionAt(std::string_view name, bool folder) {
 
 Organizer::Organizer(base::Executor &executor, WindowHost &host, Browser &browser,
                      const Lifetime &owner)
-    : host_(host), browser_(browser), owner_(owner), operations_(executor) {}
+    : executor_(executor), host_(host), browser_(browser), owner_(owner), transfers_(executor),
+      edits_(executor) {}
 
 void Organizer::readClipboard() {
   host_.perform([this] { return readHeld(); });
@@ -217,21 +224,115 @@ base::Async<bool> Organizer::pasteInto(std::string folder) {
 }
 
 void Organizer::transfer(FileList files, std::string folder, bool pasted) {
-  browser_.busy((files.cut ? "Moving " : "Copying ") + named(files.paths) + "...");
+  auto into = leaf(folder);
+  auto title = (files.cut ? "Moving " : "Copying ") + named(files.paths) + " to " +
+               (into.empty() ? folder : into);
   auto moved = files;
-  operations_.paste(std::move(moved), std::move(folder),
-                    [this, files = std::move(files), pasted](Operations::Result done) {
-                      browser_.busy({});
-                      if (!done.ok()) {
-                        browser_.report(done.failure);
-                      }
-                      if (pasted && files.cut && done.ok()) {
-                        held(std::nullopt);
-                        host_.perform([this, files] { return clearClipboard(files); });
-                      }
-                      browser_.refresh();
-                      host_.invalidate();
-                    });
+  began(std::move(title),
+        transfers_.paste(std::move(moved), std::move(folder),
+                         [this, files = std::move(files), pasted](Operations::Result done) {
+                           if (pasted && files.cut && done.ok()) {
+                             held(std::nullopt);
+                             host_.perform([this, files] { return clearClipboard(files); });
+                           }
+                           ended(done);
+                         }));
+}
+
+void Organizer::began(std::string title, std::shared_ptr<Operations::Job> job) {
+  if (!job) {
+    return;
+  }
+  underWay_.push_back({std::move(title), std::move(job)});
+  say();
+  if (!following_) {
+    following_ = true;
+    host_.perform([this] { return follow(); });
+  }
+}
+
+void Organizer::ended(const Operations::Result &done) {
+  underWay_.pop_front();
+  failures_.add(done.failures);
+  showing_ = showing_ && !underWay_.empty();
+  progress_ = underWay_.empty() ? Progress() : underWay_.front().job->progress();
+  say();
+  browser_.refresh();
+  host_.invalidate();
+}
+
+base::Async<bool> Organizer::follow() {
+  while (running_ && !underWay_.empty()) {
+    timer_.setAfter(kFollowedEvery);
+    (void)co_await base::Awaitable(executor_, timer_.handle());
+    if (!running_ || underWay_.empty()) {
+      break;
+    }
+    progress_ = underWay_.front().job->progress();
+    if (!showing_ && progress_.elapsed >= kShownAfter) {
+      showing_ = true;
+      say();
+    }
+    if (showing_) {
+      host_.invalidate();
+    }
+  }
+  following_ = false;
+  co_return true;
+}
+
+void Organizer::say() {
+  browser_.busy(!editing_.empty()                 ? editing_
+                : !underWay_.empty() && !showing_ ? underWay_.front().title + "..."
+                                                  : std::string());
+}
+
+std::optional<Element> Organizer::notice() {
+  Notice notice{.failures = failures_};
+  if (showing_ && !underWay_.empty()) {
+    const auto &first = underWay_.front();
+    auto title = first.title;
+    if (auto waiting = underWay_.size() - 1) {
+      title += " (" + std::to_string(waiting) + " more waiting)";
+    }
+    notice.failures.add(progress_.failures);
+    notice.doing = {
+        std::move(title), progress_, first.job->canceled(), {owner_.token(), [this] {
+                                                               if (!underWay_.empty()) {
+                                                                 underWay_.front().job->cancel();
+                                                               }
+                                                               returnFocus();
+                                                             }}};
+  } else if (notice.failures.empty()) {
+    return std::nullopt;
+  }
+  notice.close = {owner_.token(), [this] {
+                    failures_ = {};
+                    returnFocus();
+                  }};
+  return notice.view("notice", browser_.conventions());
+}
+
+void Organizer::returnFocus() {
+  if (const auto *table = host_.tree().find("files")) {
+    host_.tree().focusOn(table->id);
+  }
+}
+
+void Organizer::stop() {
+  running_ = false;
+  timer_.setAfter(std::chrono::nanoseconds(0));
+  edits_.stop();
+  transfers_.stop();
+}
+
+base::Async<bool> Organizer::finish() {
+  running_ = false;
+  timer_.setAfter(std::chrono::nanoseconds(0));
+  auto edits = edits_.finish();
+  auto transfers = transfers_.finish();
+  co_await edits;
+  co_return co_await transfers;
 }
 
 base::Async<bool> Organizer::clearClipboard(FileList files) {
@@ -308,8 +409,9 @@ void Organizer::name() {
       return;
     }
     naming_ = Naming::None;
-    browser_.busy("Making " + typed + "...");
-    operations_.makeFolder(namingAt_, typed, [this](Operations::Result done) { made(done); });
+    editing_ = "Making " + typed + "...";
+    say();
+    edits_.makeFolder(namingAt_, typed, [this](Operations::Result done) { made(done); });
     return;
   }
   auto path = namingAt_;
@@ -322,15 +424,16 @@ void Organizer::name() {
     return;
   }
   naming_ = Naming::None;
-  browser_.busy("Renaming " + leaf(path) + "...");
-  operations_.rename(path, typed, [this](Operations::Result done) { made(done); });
+  editing_ = "Renaming " + leaf(path) + "...";
+  say();
+  edits_.rename(path, typed, [this](Operations::Result done) { made(done); });
 }
 
 void Organizer::made(Operations::Result done) {
-  browser_.busy({});
-  if (!done.ok()) {
-    browser_.report(done.failure);
-  } else if (!done.made.empty()) {
+  editing_.clear();
+  say();
+  failures_.add(done.failures);
+  if (!done.made.empty()) {
     browser_.reveal(done.made.front());
   }
   browser_.refresh();
@@ -359,14 +462,8 @@ Popup Organizer::namingQuestion() {
 
 void Organizer::remove() {
   auto paths = std::exchange(deleting_, {});
-  browser_.busy("Deleting " + named(paths) + "...");
-  operations_.remove(std::move(paths), [this](Operations::Result done) {
-    browser_.busy({});
-    if (!done.ok()) {
-      browser_.report(done.failure);
-    }
-    browser_.refresh();
-    host_.invalidate();
-  });
+  auto title = "Deleting " + named(paths);
+  began(std::move(title),
+        transfers_.remove(std::move(paths), [this](Operations::Result done) { ended(done); }));
 }
 } // namespace desktop::ui::files

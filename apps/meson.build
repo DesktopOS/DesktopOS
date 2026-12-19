@@ -1297,6 +1297,7 @@ ui_test = executable(
     '../library/ui/graph.cpp',
     '../library/ui/image.cpp',
     '../library/ui/layout.cpp',
+    '../library/ui/notice.cpp',
     '../library/ui/paint.cpp',
     '../library/ui/preview_pane.cpp',
     '../library/ui/preview_window.cpp',

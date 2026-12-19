@@ -438,8 +438,9 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   dialog are given to the service, which sees them already, not to the program, so dropping a file
   there to move it does not give it to the program; and rows dragged out of it are given where they
   are dropped as the service sees them, as rows dragged from the Files application are.
-  Closing the dialog ends a paste or delete between one file and the next, and the service waits
-  for the file under way without holding up anything else it serves.
+  Closing the dialog cancels a paste or delete under way
+  ([progress and errors](../library/ui/files.md#progress-and-errors)), and the service waits for it
+  to end without holding up anything else it serves.
 - **Size.** Every file dialog opens at the size a person last gave one by its frame, whichever
   program showed it, and with its columns as wide as they were last dragged. The service keeps both
   in `/User/State/Open/FileDialog.json` (`Remembered` in [chooser.h](open/chooser.h)), read as the

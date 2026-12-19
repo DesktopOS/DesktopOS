@@ -178,6 +178,13 @@ palette `hudColors` makes for one (`HudSurface::Panel`), so a button in it is a
 flat plate and its text light. A control's `palette` gives the colors it and everything in it are
 drawn in, which painting and [damage](#drawing-and-shutdown) both follow.
 
+### Notices
+
+`ui::notice` is a column on a [raised plate](style.md#controls) with its children 8 units inside its
+edge, for what a window says for a while beside what it shows, without a dialog: how far copying
+files has come, and what of it failed ([files.md](files.md#progress-and-errors)). It is declared in a
+column beside a child whose height fills, which gives it room while it is there.
+
 ### Status bars
 
 `ui::statusBar` is 22 units tall, with an etched line across its top, and lays its cells out as a

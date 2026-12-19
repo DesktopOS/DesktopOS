@@ -199,6 +199,10 @@ public:
     // The picture a row shows, and a drag of it carries, in place of the folder or the page:
     // Icon::None keeps those, as it does without this. Files shows a share's mount point so.
     std::function<Icon(const Item &)> icon;
+
+    // What view() shows between the table and the status line for now, or nothing, as how far a
+    // copy has come (Organizer::notice).
+    std::function<std::optional<Element>()> notice;
   };
 
   explicit Browser(Options options);
@@ -275,7 +279,7 @@ public:
   // a file it cannot open.
   void report(std::string message) { message_ = std::move(message); }
   // Says what is under way in the status line, in place of anything else, until it is cleared
-  // with an empty message, as a paste does while it copies.
+  // with an empty message, as a paste does as it begins.
   void busy(std::string activity) { activity_ = std::move(activity); }
 
   // Paths whose rows are dimmed, as files cut and not yet pasted are.
@@ -317,6 +321,7 @@ public:
 
   // Sorts and writes the table by another locale's conventions.
   void conventions(locale::Locale locale);
+  const locale::Locale &conventions() const { return options_.locale; }
 
 private:
   // The picture a row shows: the owner's (Options::icon), or the folder or the page.

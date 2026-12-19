@@ -75,7 +75,8 @@ public:
                   .icon =
                       [this](const ui::files::Item &item) {
                         return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
-                      }}),
+                      },
+                  .notice = [this] { return organizer_.notice(); }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),

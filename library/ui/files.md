@@ -10,7 +10,8 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves, deletes and renames files and makes folders on a thread of its own. |
-| Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes, deletes and renames a browser's files and makes folders in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, and the questions they ask. The Files application and the Open service's file dialogs each keep one. |
+| Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes, deletes and renames a browser's files and makes folders in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, the questions they ask, and the notice of how far it has come and what failed. The Files application and the Open service's file dialogs each keep one. |
+| Notice | [notice.h](../../user-include/ui/files/notice.h) | Declares that [notice](#progress-and-errors), from a request's progress and failures. |
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
@@ -143,8 +144,8 @@ when it holds files and drawing the pictures of files cut half transparent until
 it still holds them; pasting files copied copies them and leaves them there to paste again.
 
 `Operations` does the work on a thread it starts with the first request, one request after
-another, and hands each result back on the executor's thread, while the status line says what it
-is doing and then why it stopped short, if it did. A copy copies a folder with everything in it,
+another, and hands each result back on the executor's thread, while the window says [how far it has
+come and what failed](#progress-and-errors). A copy copies a folder with everything in it,
 copies a link as a link, and keeps modified times where the volume keeps them. A file copied within
 a desktopfs volume is [cloned](../../services/files.md#clones), sharing its blocks until either copy
 is written, and copied byte for byte anywhere else. A paste never
@@ -154,11 +155,35 @@ from the folder it is pasted into stays where it is, a folder is not pasted into
 within it (`within` compares names ignoring case, as volumes do), and a move between volumes copies
 and then deletes. Delete asks first, in a dialog of the window naming the entry, or saying how
 many there are, and then deletes them and everything in them at once; nothing is kept to restore
-them from. Closing the window ends a paste
-between one file and the next, and a delete between one entry and the next, waiting for the one
-under way. A file dialog closing waits for it without holding up the Open service drawing it
+them from. Closing the window cancels a paste or delete under way and drops those waiting. A file
+dialog closing waits for it to end without holding up the Open service drawing it
 (`Operations::finish`), which goes on serving other programs meanwhile; the program that asked for
 the dialog hears what was chosen once it is done.
+
+### Progress and errors
+
+The status line says what a paste or delete is doing as it begins. Once one has run for two seconds,
+a notice between the table and the window's last lines (`Organizer::notice`,
+`Browser::Options::notice`) says it instead, with how much is done, how long the rest takes at the
+rate so far, and how many more wait, and has a **Cancel** button. The notice takes its room from
+the table and neither the keyboard nor the pointer from the window, which goes on working as usual.
+A folder is made and an entry renamed on a thread apart, so neither waits for a long copy.
+
+What there is to do is counted first, which takes a walk of each folder. A copy is measured in
+bytes, with each file, folder and link counting as 64 KB more toward the bar, and a delete, or a copy
+of nothing but empty files and folders, in items. A move within a volume renames, and is not
+counted. A file is copied a megabyte at a time and written back as it goes, every 4 MB to 64 MB as
+the volume takes in about a quarter of a second, so the bar follows what has reached the volume.
+
+What cannot be copied, moved or deleted is left out and the rest goes on. The notice lists each
+with the reason, as `Could not copy project/notes.txt: permission denied.`, as they happen once it is
+showing progress and otherwise at the end, until its **Close** button is pressed. It lists the first
+100 and counts the rest. A failure to make a folder or to rename is listed there too. A volume that is
+full or read-only ends the request. A folder moved between volumes is deleted only once everything
+in it has been copied, so one copied in part is in both places.
+
+Canceling ends the request before the next megabyte or file. What was finished stays, and a file
+copied in part is removed, as it is when a copy fails.
 
 ## New folders and renaming
 
@@ -176,7 +201,7 @@ and refuses, saying why in the question, one that is empty, holds a slash, is `.
 something else in the folder has, comparing names ignoring case as volumes do. Renaming an entry
 to its own name with other capitals changes only them, and to its own name does nothing.
 `Operations` makes the folder or renames the entry on its thread (`makeFolder`, `rename`), and
-replaces nothing: a name that something took meanwhile is a failure the status line reports. The
+replaces nothing: a name that something took meanwhile is a [failure](#progress-and-errors). The
 folder made, or the entry renamed, is selected once its folder is listed again (`Browser::reveal`).
 
 ## Dragging and dropping
@@ -210,7 +235,7 @@ into itself, and a move of files into the folder they are in does nothing; the r
 
 The Files application and the file dialogs move or copy what is dropped with
 `Organizer::transfer`, as they paste, so a name already taken gets a copy name and nothing is
-replaced, and the status line says what it is doing and why it stopped short. A file dialog's rows
+replaced, with the same [progress and errors](#progress-and-errors). A file dialog's rows
 drag and take drops as the Files application's do. The Open service has taken the dialog over from
 the program that asked for it ([the powerbox](../../services/open.md#the-powerbox)), so files
 dropped on it are not given to that program, and its rows dropped on another program's window are
@@ -684,7 +709,8 @@ a decode another overtakes.
   rather than in its row, and deleting keeps nothing to restore. A rubber band dragged over the
   rows does not select them.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
-- A paste or delete cannot be canceled from the window, and shows no progress within a request.
+- A file that fails to copy cannot be tried again from the notice. Closing the window during a paste
+  or delete cancels it without asking.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its
   text. The browser shows no thumbnails.
 - A preview never shows a picture at more than its screen's pixels, nor a picture a document carries
