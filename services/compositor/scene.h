@@ -101,10 +101,10 @@ public:
   const Frame &frame() const { return frame_; }
 
   // Shows a picture where no window covers, in place of the desktop color: an opaque raster image
-  // the output's size, copied pixel for pixel, which composeWallpaper makes. Null, or an image of
-  // another size than the output, shows the color. Kept across attach(), so an output of a new size
-  // shows the color until it is given a picture of that size. Damages the whole output. On the GPU
-  // the image is uploaded once and must not change afterwards.
+  // the output's size, copied pixel for pixel, which composeWallpaper makes. Null shows the color.
+  // Kept across attach(), so an output of a new size shows the picture made for the last, from the
+  // top left with the color past its edges, until it is given its own. Damages the whole output. On
+  // the GPU the image is uploaded once and must not change afterwards.
   void setWallpaper(sk_sp<SkImage> wallpaper);
 
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
@@ -459,9 +459,8 @@ private:
                    const Still *still = nullptr);
   void drawScene(SkCanvas &canvas, const Rectangle &what);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
-  // The wallpaper where it fits the output, otherwise the desktop color.
+  // The wallpaper, and the desktop color where it does not reach.
   void drawBackground(SkCanvas &canvas, const SkRegion &where);
-  bool wallpaperFits() const;
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   // The window's buffer over its embedded surfaces, into `part` of its content.
   void drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part);
@@ -517,7 +516,7 @@ private:
   Transition workspaceSlide_;
   float workspaceDirection_ = 1;
 
-  // Shown where no window covers: the wallpaper when it fits the output, otherwise the color.
+  // Shown where no window covers: the wallpaper, and the color where it does not reach.
   uint32_t background_ = ui::Colors{}.desktop;
   sk_sp<SkImage> wallpaper_;
 

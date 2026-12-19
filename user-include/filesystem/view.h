@@ -99,6 +99,30 @@ inline bool same(std::string_view first, std::string_view second) {
   return holds(first, second) && holds(second, first);
 }
 
+// Orders paths consistently with same(), a directory before what is below it, so a set ordered by
+// this holds each place once.
+struct PlaceLess {
+  bool operator()(std::string_view first, std::string_view second) const {
+    // The next component, with the slashes before it and itself taken off `path`.
+    auto next = [](std::string_view &path) {
+      path.remove_prefix(std::min(path.find_first_not_of('/'), path.size()));
+      auto part = path.substr(0, path.find('/'));
+      path.remove_prefix(part.size());
+      return part;
+    };
+    for (;;) {
+      auto left = next(first);
+      auto right = next(second);
+      if (left.empty() || right.empty()) {
+        return left.empty() && !right.empty();
+      }
+      if (auto order = compareNames(left, right)) {
+        return order < 0;
+      }
+    }
+  }
+};
+
 // The grant whose rights apply at `path`: the deepest holding it. Null if none does.
 inline const FileGrant *governing(const FileView &view, std::string_view path) {
   const FileGrant *found = nullptr;

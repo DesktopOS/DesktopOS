@@ -30,7 +30,6 @@ struct Bytes {
   std::string held;
   uint64_t size = 0;
   uint64_t bytes() const { return size ? size : held.size(); }
-  bool same(const Bytes &other) const { return held == other.held && bytes() == other.bytes(); }
 };
 
 std::shared_ptr<const Bytes> bytes(std::string text, uint64_t size = 0) {
@@ -52,15 +51,16 @@ std::string current(const History &history) {
   return entry && entry->data ? entry->data->held : "";
 }
 
-// Copies go to the front, the current first; one the same as an entry makes that entry current.
+// Copies go to the front, the current first; one given as an entry's Data makes that entry current.
 void testOrder() {
   History history;
-  history.write(bytes("one"), ClipboardKeep::kHistory, "A", 1, 10, {});
+  auto one = bytes("one");
+  history.write(one, ClipboardKeep::kHistory, "A", 1, 10, {});
   history.write(bytes("two"), ClipboardKeep::kHistory, "B", 2, 11, {});
   check(held(history) == std::vector<std::string>{"two", "one"} && current(history) == "two",
         "copies are newest first, the newest current");
   auto generation = history.generation();
-  auto id = history.write(bytes("one"), ClipboardKeep::kHistory, "B", 2, 12, {});
+  auto id = history.write(one, ClipboardKeep::kHistory, "B", 2, 12, {});
   check(held(history) == std::vector<std::string>{"one", "two"} && current(history) == "one" &&
             history.current()->id == id && history.current()->program == "B" &&
             history.generation() != generation,
@@ -74,7 +74,8 @@ void testOrder() {
 // A transient copy is current until another is, and is kept nowhere else.
 void testTransient() {
   History history;
-  history.write(bytes("kept"), ClipboardKeep::kHistory, "A", 1, 10, {});
+  auto kept = bytes("kept");
+  history.write(kept, ClipboardKeep::kHistory, "A", 1, 10, {});
   history.write(bytes("hunter2"), ClipboardKeep::kSecret, "P", 2, 11, {});
   check(current(history) == "hunter2" && history.entries().size() == 2, "a secret is current");
   check(history.pin(history.current()->id, true) == History::Pinning::kRefused,
@@ -86,7 +87,7 @@ void testTransient() {
   history.clear();
   check(history.current() == nullptr && held(history) == std::vector<std::string>{"next", "kept"},
         "clearing the clipboard forgets a transient copy and keeps the history");
-  history.write(bytes("kept"), ClipboardKeep::kCurrent, "E", 3, 14, {});
+  history.write(kept, ClipboardKeep::kCurrent, "E", 3, 14, {});
   check(held(history) == std::vector<std::string>{"kept", "next", "kept"},
         "a transient copy never makes a kept one current");
 }

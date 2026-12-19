@@ -180,9 +180,10 @@ summarize(std::span<const std::pair<std::string_view, std::string_view>> formats
 
 // The copies a session made, newest first: the one the clipboard holds, the copies before it, and
 // those a person pinned, which are kept apart from the bounds below. `Data` is what the compositor
-// holds of a copy, with bytes() and same(); the Clip, or a stand-in on the build machine. Pure
-// policy, tested on the build machine as `clipboard history`. See services/windows.md, Clipboard
-// history.
+// holds of a copy, with bytes(); the Clip, or a stand-in on the build machine. Comparing copies'
+// bytes is the caller's, since it can take a while: it gives a copy the same as one held as that
+// one's Data. Pure policy, tested on the build machine as `clipboard history`. See
+// services/windows.md, Clipboard history.
 template <typename Data> class ClipboardHistory {
 public:
   // At most kEntries unpinned entries, the current one among them; those other than the current
@@ -243,8 +244,8 @@ public:
   }
 
   // A copy: it becomes what the clipboard holds, as `keep` says (window::ClipboardKeep), written by
-  // `program`. A copy the same as one held makes that one current again instead. Null clears the
-  // clipboard, as clear() does. Returns the current entry's identifier, or zero.
+  // `program`. A copy given as the Data of one held makes that one current again instead. Null
+  // clears the clipboard, as clear() does. Returns the current entry's identifier, or zero.
   uint64_t write(std::shared_ptr<const Data> data, window::ClipboardKeep keep, std::string program,
                  uint64_t session, int64_t now, ClipboardSummary summary) {
     if (!data) {
@@ -270,9 +271,8 @@ public:
     }
     dropTransient();
     if (keep == window::ClipboardKeep::kHistory) {
-      auto same = std::ranges::find_if(entries_, [&](const Entry &entry) {
-        return !entry.transient() && entry.data && entry.data->same(*data);
-      });
+      auto same = std::ranges::find_if(
+          entries_, [&](const Entry &entry) { return !entry.transient() && (entry.data == data); });
       if (same != entries_.end()) {
         same->copied = now;
         same->program = std::move(program);

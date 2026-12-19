@@ -700,6 +700,17 @@ int run() {
       std::fprintf(stderr, "A view's paths were judged wrongly.\n");
       ++failures;
     }
+    const view::PlaceLess less;
+    auto together = [&](std::string_view first, std::string_view second) {
+      return !less(first, second) && !less(second, first);
+    };
+    if (!together("/User/Home", "//user//HOME/") || !view::same("/User/Home", "//user//HOME/") ||
+        together("/User/Home", "/User/Homes") || !less("/User", "/User/Home") ||
+        less("/User/Home", "/User") || !less("/User/a/z", "/User/b") ||
+        less("/User/b", "/User/a/z") || !together("/", "")) {
+      std::fprintf(stderr, "Paths were not ordered by the places they name.\n");
+      ++failures;
+    }
 
     const FileView narrower = {false, {{"/User/Home/Code", true}, {"/Desktop/Apps", false}}};
     if (!view::within(narrower, launcher) ||

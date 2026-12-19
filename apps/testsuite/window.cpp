@@ -108,13 +108,20 @@ struct TestClipboard : compositor::ClipboardHost {
 
   std::shared_ptr<const compositor::Clip> clipboard() const override { return held; }
   uint64_t clipboardGeneration() const override { return generation; }
-  void writeClipboard(uint32_t, std::shared_ptr<const compositor::Clip> clip,
-                      window::ClipboardKeep given, uint64_t expiry) override {
+  base::Async<bool> writeClipboard(uint32_t, std::shared_ptr<const compositor::Clip> clip,
+                                   window::ClipboardKeep given, uint64_t expiry) override {
     held = std::move(clip);
     keep = given;
     expires = expiry;
     ++generation;
+    co_return true;
   }
+  base::Worker &clips() override { return worker; }
+  base::AsyncMutex &clipboardTurn() override { return turn; }
+
+  base::Worker worker;
+  base::AsyncMutex turn;
+  explicit TestClipboard(base::Executor &executor) : worker(executor), turn(executor) {}
 };
 
 struct Harness {
@@ -123,7 +130,7 @@ struct Harness {
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
   AttachingBuffers buffers;
-  TestClipboard clipboard;
+  TestClipboard clipboard{executor};
   bool clipboardHosted = true;
   // The plain text the clipboard holds, or empty.
   std::string clipboardText() const {
@@ -1474,6 +1481,17 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  co_await test.window.readClipboard(window::kClipboardFiles, read) &&
                  read == offered,
              "files the program may offer are taken, a copy asking only to see them");
+  // As many as no message holds, each place named twice, which comparing every pair would take
+  // seconds over.
+  std::string many = "copy";
+  for (int index = 0; index < 4000; ++index) {
+    auto name = "/Home/Pictures/Holiday/" + std::to_string(index / 2);
+    many += separator + (index % 2 ? name + "/" : name);
+  }
+  test.check(co_await test.window.writeClipboard({{std::string(window::kClipboardFiles), many}}) &&
+                 asked.size() == 3 && asked[2].first.size() == 2000 &&
+                 asked[2].first[1999] == "/Home/Pictures/Holiday/1999",
+             "thousands of files are asked about once each, in the order given");
   test.service.setFileCheck({});
 
   // Formats: a write offers each, a read takes one, and a format not offered reads as empty.
@@ -1490,6 +1508,62 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  co_await test.window.readClipboard("application/x-test-files", read) &&
                  read.empty(),
              "a write replaces every format, and one not held reads as empty");
+
+  // A large copy is made on another thread, and calls sent while it is are answered as though it
+  // were not: a read gets it, and a copy after it replaces it.
+  auto pages = base::Pageset::create(8 * 1024 * 1024);
+  pages.alloc(0, 8 * 1024 * 1024);
+  auto writing =
+      rawWrite({{"application/x-test", "", 0, 8 * 1024 * 1024}}, pages.duplicate(kOffered));
+  auto readingRequest = test.raw.readClipboardRequest();
+  readingRequest.setFormat("application/x-test");
+  auto reading = readingRequest.send();
+  auto replacing = rawWrite({{"text/plain", "after"}});
+  auto wrote = co_await writing;
+  auto readBack = co_await reading;
+  auto replaced = co_await replacing;
+  test.check(wrote.ok() && readBack.ok() &&
+                 readBack.results().getSize() == uint64_t{8 * 1024 * 1024} && replaced.ok() &&
+                 test.clipboardText() == "after",
+             "a read and a copy sent after a large copy wait for it");
+
+  // A window that goes while its copy waits its turn leaves the clipboard alone.
+  {
+    auto pair = base::Channel::create();
+    auto leaving = std::make_unique<compositor::WindowService>(
+        test.executor, test.scene, test.buffers, [] {}, 9, "Leaving",
+        compositor::WindowService::Reposition{}, compositor::WindowService::Recursor{},
+        compositor::WindowService::Dialog{}, compositor::WindowService::Resize{},
+        compositor::WindowService::Capture{}, compositor::WindowService::Popup{}, &test.clipboard);
+    auto server =
+        std::make_unique<rpc::Window::Server>(test.executor, std::move(pair.first), *leaving);
+    server->start();
+    base::rpc::Client transport(test.executor, std::move(pair.second), rpc::Window::kInterfaceId);
+    rpc::Window::Client client(transport);
+    transport.start();
+    // Answered once the write sent before it has arrived and waits.
+    auto arrived = [&]() -> base::Async<bool> {
+      auto request = client.setTitleRequest();
+      request.setTitle("Still here");
+      co_return (co_await request.send()).ok();
+    };
+    auto before = test.clipboard.generation;
+    std::optional turn(co_await test.clipboard.turn.lock());
+    auto request = client.writeClipboardRequest();
+    auto items = request.initItems(1);
+    items[0].setFormat("text/plain");
+    items[0].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>("gone"), 4));
+    auto unanswered = request.send();
+    auto waiting = co_await arrived();
+    server.reset();
+    leaving.reset();
+    turn.reset();
+    auto ended = co_await unanswered;
+    (void)co_await test.clipboard.turn.lock();
+    test.check(waiting && !ended.ok() && test.clipboard.generation == before &&
+                   test.clipboardText() == "after",
+               "a window that goes while its copy waits changes nothing");
+  }
   test.check(co_await test.window.writeClipboard("") && co_await test.window.readClipboard(read) &&
                  read.empty() && co_await test.window.clipboardFormats(formats) && formats.empty(),
              "empty text clears the clipboard");

@@ -84,8 +84,9 @@ The person's, on 2026-11-29:
   its password manager's copies as secrets and an Incognito window's copies from its pages, omnibox
   and bookmarks as current, but those from its other fields, such as the find bar, as ordinary
   copies.
-- Copying, pinning and reading back up to 64 MB takes the compositor's thread for the time of the
-  copy or the file access, and no frame is drawn meanwhile.
+- A copy or a paste waits for the one before it, so one made while 64 MB is being copied is answered
+  only after that. Frames go on being drawn; see [Work beside
+  composition](windows.md#work-beside-composition).
 - A file list loses its files when used again after the program that copied it ended, the Files
   application's included, since the Open service answers for running programs alone; a pinned file
   list pastes only as text after a restart.

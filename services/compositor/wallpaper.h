@@ -22,7 +22,8 @@ namespace desktop::compositor {
 // window covers, which costs about what filling with the color does. Drawing the picture scaled on
 // every pass would cost some forty times that on the CPU; see Scene::show.
 //
-// Only the Compositor's thread uses these, and they block it while they run.
+// These take as long as the disk and the picture do, some tenths of a second for a large one, so
+// the compositor calls them on a worker. They may run on any thread.
 
 // Files larger than this are not read.
 constexpr size_t kLargestWallpaperFile = 64 << 20;

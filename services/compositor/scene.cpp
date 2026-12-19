@@ -723,29 +723,28 @@ void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
   canvas.drawRect(drawing::rectangle(what), paint);
 }
 
-bool Scene::wallpaperFits() const {
-  return wallpaper_ && wallpaper_->width() == static_cast<int>(output_.width) &&
-         wallpaper_->height() == static_cast<int>(output_.height);
-}
-
 void Scene::setWallpaper(sk_sp<SkImage> wallpaper) {
   wallpaper_ = std::move(wallpaper);
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
 
 void Scene::drawBackground(SkCanvas &canvas, const SkRegion &where) {
-  if (!wallpaperFits()) {
+  auto reach = wallpaper_ ? SkIRect::MakeSize(wallpaper_->dimensions()) : SkIRect::MakeEmpty();
+  if (!reach.contains(where.getBounds())) {
     SkPaint paint;
     paint.setColor(drawing::opaque(background_));
-    canvas.drawRegion(where, paint);
-    return;
+    auto beyond = where;
+    beyond.op(reach, SkRegion::kDifference_Op);
+    canvas.drawRegion(beyond, paint);
   }
   // A rectangle at a time rather than clipping to the region, since a region clip ignores the
   // translation a workspace slide draws under. Opaque and unscaled, so each is a copy.
   for (SkRegion::Iterator part(where); !part.done(); part.next()) {
-    auto rectangle = SkRect::Make(part.rect());
-    canvas.drawImageRect(wallpaper_, rectangle, rectangle, SkSamplingOptions(), nullptr,
-                         SkCanvas::kFast_SrcRectConstraint);
+    if (auto shown = part.rect(); shown.intersect(reach)) {
+      auto rectangle = SkRect::Make(shown);
+      canvas.drawImageRect(wallpaper_, rectangle, rectangle, SkSamplingOptions(), nullptr,
+                           SkCanvas::kFast_SrcRectConstraint);
+    }
   }
 }
 

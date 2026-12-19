@@ -1482,7 +1482,8 @@ JSON, or does not describe workspaces is logged and replaced at the next save.
 
 `Compositor.closeAll`, which is how a stop begins, saves at once and then stops saving until
 another window opens, so the file holds what was on screen rather than the empty screen the
-closing programs leave, and does not wait on a delay the stop might not allow. The host tests
+closing programs leave, and does not wait on a delay the stop might not allow. It asks the windows to
+close once the file is written. The host tests
 check saving and restoring through JSON; the suite's `keepWorkspaces` checks that the file is
 written under `/User` with a place for the suite named as the Loader names it, and
 `openPresented` that a request for fullscreen is granted with nothing remembered and gives way
@@ -1511,17 +1512,19 @@ scaled draw described at `Scene::show`. A JPEG is decoded reduced, in libjpeg-tu
 far as its placement allows without enlarging it again; other formats decode whole. The picture
 slides with its workspace during a [workspace transition](#workspace-transitions).
 
+All of that is done [beside composition](#work-beside-composition), and the screen shows the picture
+it had, over the color past that picture's edges where the output has grown, until the new one is
+ready. Of several changes made while one is being composed, only the last is composed after it. The
+first picture is composed before the first frame, which it holds up, so that frame continues the
+splash.
+
 A path that cannot be read, a file larger than 64 MB, one that will not decode, or one that would
 decode to more than 2^25 pixels logs an error and shows the color. The host tests check placement
 and drawing; the suite's `useWallpaper` checks reading and the PNG and JPEG decoders, and its
 `ImageFixture` Skia's WebP and AVIF ones.
 
-Limitations:
-
-- Reading, decoding and scaling run on the Compositor's thread and block composition while they
-  last. How long has not been measured.
-- A file changed in place under the same path shows only once the setting next changes or the
-  Compositor restarts.
+A file changed in place under the same path shows only once the setting next changes or the
+Compositor restarts.
 
 ## Input
 
@@ -1709,8 +1712,11 @@ pageset of the compositor's, charged to the writer while it runs ([Pageset
 charges](../kernel/memory/memory.md#pageset-charges)), which the kernel may compress while
 nothing reads it ([Clip](compositor/clip.h)). A read answers in its message up to the same bound,
 and otherwise with a new pageset holding that format's bytes alone, charged to the reader, so a
-reader holds none of the compositor's memory. Copying 64 MB in and out takes the compositor's
-thread for the time of the copy; no frame is drawn meanwhile.
+reader holds none of the compositor's memory. Bytes past the inline bound are copied, checked and
+compared [beside composition](#work-beside-composition). Writes, reads and lists take turns in the
+order they arrive (`ClipboardHost::clipboardTurn`), so a program that reads what it has just written
+gets it, though another window's write waits for the copy before it. The turn is given up while the
+Open service is asked about a write's files.
 
 Writes past those bounds, with a format named twice or not a MIME type, with bytes in the message
 past the inline bound or beside a pageset, or with a pageset the compositor will not take, return
@@ -1774,7 +1780,8 @@ volume is there, and nothing is written before; an entry's bytes are read back o
 used, and one whose file is missing or of another size is forgotten. An index entry that is
 malformed, names a format the clipboard would refuse or passes the bounds is left out and logged
 ([clipboard-index.h](compositor/clipboard-index.h), tested on the build machine as `clipboard
-pinned index`). Writing and reading them take the compositor's thread for as long as they take.
+pinned index`). The files are read and written [beside composition](#work-beside-composition), and
+pinning, unpinning and forgetting are answered once they are.
 Like any program's state, the files are readable by programs that see the whole namespace, and
 encrypted with the volume where that is.
 
@@ -1811,7 +1818,9 @@ file, or a path that is not absolute or holds `.` or `..`. A drag's mark is not 
 since its action rather than the mark says whether the files move. A program
 that sees the whole namespace, as the Files application and the Open service's file dialogs do, may
 offer any. A paste or a drop in a file manager therefore acts only on files the program that cut,
-copied or dragged them could have read or changed itself. The suite's window test checks the
+copied or dragged them could have read or changed itself. The paths are asked about in one message, so
+files whose paths do not fit in one, 64 KB, as about 1,000 of 50 characters do not, can be neither
+copied nor dragged: the call fails with `kAccessDenied`. The suite's window test checks the
 refusals and what is asked, and `useOpening` what the Loader answers.
 
 ### Drag and drop
@@ -2825,6 +2834,48 @@ checked with `tools/run.py test aarch64 --headless --graphics vulkan` through UT
 device. GPU composition on the AMD laptop was measured on 2026-09-30 (see
 [Composition on the laptop](#composition-on-the-laptop)), before the desktop effects; their
 visual timing and cost there have not been checked.
+
+### Work beside composition
+
+Input, layout, the windows' calls and composition share one thread, so anything that keeps it for
+long delays the next frame of every window. What could is given to one of three
+[workers](../library/executor.md#workers), and the thread goes on meanwhile:
+
+| Worker | Work |
+| --- | --- |
+| `files` | Reading and writing the [workspaces](#keeping-workspaces), the [pinned copies](#clipboard-history) and the saved [brightness](#brightness), whose JSON files are each written with an `fsync` |
+| `clipboard` | Copying, checking, comparing and summarizing clips past the inline bound, for the [clipboard](#clipboard), its history and [drags](#drag-and-drop) |
+| `pictures` | Reading, decoding and scaling the [wallpaper](#the-desktop) |
+
+They are apart so that a paste waits for neither the disk nor a picture. The [application
+catalog](../apps/shell/launcher.md#application-catalog) is read again on a worker of its watcher's.
+
+A handler that waits for a worker can find its window gone, since a window goes as its channel closes
+whether or not a call on it is waiting; see `WindowService::life_`.
+
+The longest the thread was kept by each of these, with the work on it and on a worker, measured
+2026-12-19 by timing every turn of the executor over 3 ms in a build made for that, under
+`tools/run.py test x86_64 --headless` with KVM on a Core i9-9980XE, composing 1280 by 960 pixels on
+the CPU:
+
+| Work | On the thread | On a worker |
+| --- | --- | --- |
+| Checking a copy of 5,000 files, then refused ([why](#files-cut-and-copied)) | 7,008 ms | under 3 ms |
+| Setting a wallpaper of 24 megapixels | 383 ms | 7 ms, a frame |
+| Copying 64 MB | 322 ms | under 3 ms |
+| Pinning a copy of 15 MB | 103 ms | under 3 ms |
+| Reading 64 MB back | 52 ms | under 3 ms |
+
+Still on the thread, and so able to delay a frame:
+
+- Drawing: each frame composed on the CPU, and a [screenshot](#screenshots), whose memory is made there
+  and which on the GPU waits for the pixels.
+- The first title in a script the caption font lacks, whose font is found and read as it is drawn.
+- The first frame that shows a new wallpaper on the GPU, which uploads the picture.
+- Opening the GPU again after it has failed, changing the caption font, and reading a display's color
+  profile or a program's icon for the first time.
+
+None of those on the GPU has been measured.
 
 ### Measuring composition
 

@@ -17,51 +17,12 @@
 #include <unistd.h>
 
 namespace desktop::compositor {
+namespace {
 
-ClipboardPins::ClipboardPins(base::Executor &executor,
-                             std::function<void(std::vector<PinnedCopy>)> restore)
-    : executor_(executor), restore_(std::move(restore)) {
-  // The namespace publishes /User once the user volume attaches, which can be after the compositor
-  // starts. Following it calls back at the start and when it appears.
-  user_ = std::make_unique<vfs::PathWatch>(executor_, "/User", [this] { load(); });
-}
+// Each of these runs on the worker.
 
-ClipboardPins::~ClipboardPins() = default;
-
-std::string ClipboardPins::indexPath() {
-  return settings::state::file("Compositor", "Clipboard.json");
-}
-
-std::string ClipboardPins::directory() { return settings::state::file("Compositor", "Clipboard"); }
-
-void ClipboardPins::load() {
-  struct stat user = {};
-  if (loaded_ || ::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
-    return;
-  }
-  loaded_ = true;
-  settings::Value saved;
-  settings::Diagnostic error;
-  bool missing = false;
-  if (!settings::state::read(indexPath(), saved, missing, error)) {
-    if (!missing) {
-      base::logWarning("The pinned copies could not be read (%s).", error.format().c_str());
-    }
-    return;
-  }
-  std::string why;
-  auto copies = parsePinned(saved, why);
-  if (!why.empty()) {
-    base::logWarning("Some pinned copies were left out: %s.", why.c_str());
-  }
-  restore_(std::move(copies));
-}
-
-std::string ClipboardPins::write(const Clip &clip) {
-  if (!loaded_) {
-    return {};
-  }
-  auto folder = directory();
+std::string writeCopy(const Clip &clip) {
+  auto folder = ClipboardPins::directory();
   for (auto at = folder.find('/', 1); at != std::string::npos; at = folder.find('/', at + 1)) {
     (void)::mkdir(folder.substr(0, at).c_str(), 0700);
   }
@@ -99,11 +60,11 @@ std::string ClipboardPins::write(const Clip &clip) {
   return name;
 }
 
-std::shared_ptr<const Clip> ClipboardPins::read(const PinnedCopy &copy) const {
+std::shared_ptr<const Clip> readCopy(const PinnedCopy &copy) {
   if (!pinned::fileName(copy.file)) {
     return nullptr;
   }
-  auto path = directory() + "/" + copy.file;
+  auto path = ClipboardPins::directory() + "/" + copy.file;
   auto descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (descriptor < 0) {
     base::logWarning("A pinned copy could not be read (errno %d).", errno);
@@ -142,20 +103,90 @@ std::shared_ptr<const Clip> ClipboardPins::read(const PinnedCopy &copy) const {
   }
   return clip;
 }
+} // namespace
 
-void ClipboardPins::remove(const std::string &file) {
-  if (loaded_ && pinned::fileName(file)) {
-    (void)::unlink((directory() + "/" + file).c_str());
+ClipboardPins::ClipboardPins(base::Executor &executor, base::Worker &files,
+                             std::function<void(std::vector<PinnedCopy>)> restore)
+    : executor_(executor), files_(files), restore_(std::move(restore)) {
+  // The namespace publishes /User once the user volume attaches, which can be after the compositor
+  // starts. Following it calls back at the start and when it appears.
+  user_ = std::make_unique<vfs::PathWatch>(executor_, "/User", [this] { load(); });
+}
+
+ClipboardPins::~ClipboardPins() = default;
+
+std::string ClipboardPins::indexPath() {
+  return settings::state::file("Compositor", "Clipboard.json");
+}
+
+std::string ClipboardPins::directory() { return settings::state::file("Compositor", "Clipboard"); }
+
+void ClipboardPins::load() {
+  struct stat user = {};
+  if (loading_ || loaded_ || ::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
+    return;
+  }
+  loading_ = true;
+  executor_.spawn(readIndex());
+}
+
+base::Task ClipboardPins::readIndex() {
+  struct Index {
+    std::vector<PinnedCopy> copies;
+    bool found = false;
+  };
+  auto index = co_await files_.run([] {
+    Index index;
+    settings::Value saved;
+    settings::Diagnostic error;
+    bool missing = false;
+    if (!settings::state::read(indexPath(), saved, missing, error)) {
+      if (!missing) {
+        base::logWarning("The pinned copies could not be read (%s).", error.format().c_str());
+      }
+      return index;
+    }
+    std::string why;
+    index.copies = parsePinned(saved, why);
+    index.found = true;
+    if (!why.empty()) {
+      base::logWarning("Some pinned copies were left out: %s.", why.c_str());
+    }
+    return index;
+  });
+  loaded_ = true;
+  if (index.found) {
+    restore_(std::move(index.copies));
   }
 }
 
-void ClipboardPins::save(const std::vector<PinnedCopy> &copies) {
+base::Async<std::string> ClipboardPins::write(std::shared_ptr<const Clip> clip) {
+  if (!loaded_ || !clip) {
+    co_return std::string();
+  }
+  co_return co_await files_.run([clip] { return writeCopy(*clip); });
+}
+
+base::Async<std::shared_ptr<const Clip>> ClipboardPins::read(PinnedCopy copy) const {
+  co_return co_await files_.run([copy] { return readCopy(copy); });
+}
+
+base::Async<bool> ClipboardPins::remove(std::string file) {
+  if (!loaded_ || !pinned::fileName(file)) {
+    co_return false;
+  }
+  co_return co_await files_.run([file] { (void)::unlink((directory() + "/" + file).c_str()); });
+}
+
+base::Async<bool> ClipboardPins::save(std::vector<PinnedCopy> copies) {
   if (!loaded_) {
-    return;
+    co_return false;
   }
-  settings::Diagnostic error;
-  if (!settings::state::write(indexPath(), formatPinned(copies), error)) {
-    base::logWarning("The pinned copies could not be saved: %s.", error.format().c_str());
-  }
+  co_return co_await files_.run([copies] {
+    settings::Diagnostic error;
+    if (!settings::state::write(indexPath(), formatPinned(copies), error)) {
+      base::logWarning("The pinned copies could not be saved: %s.", error.format().c_str());
+    }
+  });
 }
 } // namespace desktop::compositor

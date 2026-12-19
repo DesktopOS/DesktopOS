@@ -62,6 +62,7 @@
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <base/worker.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -254,10 +255,10 @@ public:
   // Calls `rescaled` with the new system scale whenever the saved one changes, `redisplayed`
   // whenever the displays' own settings do, `brightened` with the new percentage whenever the
   // saved brightness does, and `renighted` whenever the night light's settings do, until this is
-  // destroyed.
-  void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void()> redisplayed, std::function<void(double)> brightened,
-              std::function<void()> renighted) {
+  // destroyed. The brightness is saved on `files`.
+  void follow(desktop::base::Executor &executor, desktop::base::Worker &files,
+              std::function<void(uint32_t)> rescaled, std::function<void()> redisplayed,
+              std::function<void(double)> brightened, std::function<void()> renighted) {
     if (!store_) {
       return;
     }
@@ -281,6 +282,7 @@ public:
     });
 
     executor_ = &executor;
+    files_ = &files;
     watcher_ = std::make_unique<desktop::settings::Watcher>(
         executor, *store_, desktop::settings::Roots{}, "system.display",
         [](const desktop::settings::Diagnostic &error) {
@@ -330,10 +332,12 @@ private:
                               static_cast<long>(status));
       co_return;
     }
-    desktop::settings::Diagnostic error;
-    if (!store_->save(error)) {
-      desktop::base::logWarning("The brightness could not be saved: %s.", error.format().c_str());
-    }
+    (void)co_await files_->run([save = store_->saving()] {
+      desktop::settings::Diagnostic error;
+      if (!save(error)) {
+        desktop::base::logWarning("The brightness could not be saved: %s.", error.format().c_str());
+      }
+    });
   }
 
   // `key` of the display with `identity`'s entry in system.display.displays, or null.
@@ -360,6 +364,7 @@ private:
 
   std::unique_ptr<desktop::settings::Store> store_;
   desktop::base::Executor *executor_ = nullptr;
+  desktop::base::Worker *files_ = nullptr;
   desktop::base::Timer saveTimer_;
   bool saving_ = false;
 
@@ -970,7 +975,9 @@ public:
   // Both defined out of line, since a vector of windows cannot be destroyed where WindowService is
   // incomplete. The two classes refer to each other: a window commits to the screen, and the screen
   // configures windows.
-  Screen(desktop::base::Executor &executor, uint32_t scale, desktop::ui::Appearance appearance);
+  // `files` reads and writes what the compositor keeps on the user volume. It must outlive this.
+  Screen(desktop::base::Executor &executor, desktop::base::Worker &files, uint32_t scale,
+         desktop::ui::Appearance appearance);
   ~Screen();
 
   // The first output, `identifier` of the display, whose connector is `connector`: its mode and
@@ -1281,8 +1288,13 @@ public:
   // closes its channel, which reap() sweeps.
   void closeWindow(uint32_t identifier);
 
-  // Asks every window to close and returns how many were asked. See Compositor.closeAll.
+  // Asks every window to close and returns how many were asked, after keepForStop. See
+  // Compositor.closeAll.
   uint32_t closeAllWindows();
+
+  // Saves the workspaces as they are and then no more until another window opens, since this is how
+  // a stop begins and the stop may not wait for a later save. Gives true once they are written.
+  desktop::base::Async<bool> keepForStop();
 
   // Sets a window's content cursor by name, as in Window.setCursor. False if the Cursors set lacks
   // the name. Empty means the arrow.
@@ -1397,8 +1409,8 @@ public:
   // The clipboard's history (Compositor.clipboardHistory and the calls after it).
   void clipboardHistory(desktop::rpc::Compositor::ClipboardHistoryContext context);
   desktop::base::Async<desktop::SystemCallError> useClipboardEntry(uint64_t entry, bool paste);
-  desktop::SystemCallError pinClipboardEntry(uint64_t entry, bool pinned);
-  desktop::SystemCallError removeClipboardEntry(uint64_t entry);
+  desktop::base::Async<desktop::SystemCallError> pinClipboardEntry(uint64_t entry, bool pinned);
+  desktop::base::Async<desktop::SystemCallError> removeClipboardEntry(uint64_t entry);
   void clearClipboardHistory();
 
   // Answers `context` with the current window once its generation differs from the one asked about.
@@ -1743,10 +1755,12 @@ private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
 
-  // Gives each output's scene the appearance's wallpaper composed for it, or none. Reading,
-  // decoding and scaling the picture block this thread; that has not been measured.
-  void rewallpaper();
+  // Gives an output's scene the appearance's wallpaper composed for it, or none. Reading, decoding
+  // and scaling the picture are the pictures_ worker's, and the scene shows what it had until they
+  // are done, but before the first output is served: there is no frame to hold up, and the first
+  // one is to continue the boot splash.
   void rewallpaper(Output &output);
+  desktop::base::Task composeWallpaper(Output &output);
 
   // Requests a pass of one output, as wake() does of each.
   void wake(Output &output);
@@ -2118,8 +2132,12 @@ private:
     return entry ? entry->data : nullptr;
   }
   uint64_t clipboardGeneration() const override { return clipboardGeneration_; }
-  void writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
-                      desktop::window::ClipboardKeep keep, uint64_t expires) override;
+  desktop::base::Async<bool> writeClipboard(uint32_t window,
+                                            std::shared_ptr<const desktop::compositor::Clip> clip,
+                                            desktop::window::ClipboardKeep keep,
+                                            uint64_t expires) override;
+  desktop::base::Worker &clips() override { return clips_; }
+  desktop::base::AsyncMutex &clipboardTurn() override { return clipboardTurn_; }
 
   // Tells the focused window's program the clipboard changed, unless it was told of this
   // generation already (Window's clipboardChanged).
@@ -2182,6 +2200,13 @@ private:
   }
 
   desktop::base::Executor &executor_;
+
+  // Threads for what would otherwise hold up every frame: reading and writing the compositor's
+  // files; copying, checking and comparing large clips; and making wallpapers. Apart, so a paste
+  // waits on neither the disk nor a picture. See services/windows.md, Work beside composition.
+  desktop::base::Worker &files_;
+  desktop::base::Worker clips_{executor_, "clipboard"};
+  desktop::base::Worker pictures_{executor_, "wallpaper"};
 
   // The outputs composed onto, each on the GPU where it can. Declared before the windows, which
   // hold the GPU's images, so they are destroyed after them. See Output.
@@ -2333,14 +2358,27 @@ private:
   std::string wallpaperPath_;
   sk_sp<SkData> wallpaperFile_;
 
-  // What the scene's wallpaper was composed for, so that a resize or restyle changing none of it
-  // decodes nothing.
-  struct WallpaperFit {
+  // A wallpaper an output is to show: the picture's path, and what it is composed for.
+  struct WantedWallpaper {
+    std::string image;
     uint32_t width, height, scale;
     desktop::ui::Wallpaper::Placement placement;
     uint32_t color;
-    bool operator==(const WallpaperFit &) const = default;
+    bool operator==(const WantedWallpaper &) const = default;
   };
+
+  // One composed, with the file's bytes, or null for what failed and why.
+  struct ComposedWallpaper {
+    sk_sp<SkData> file;
+    sk_sp<SkImage> picture;
+    std::string why;
+  };
+
+  // Composes one, reading its file unless `file` has its bytes. Takes as long as that does.
+  static ComposedWallpaper composed(const WantedWallpaper &wanted, sk_sp<SkData> file);
+
+  // Gives an output's scene what was composed for it, or the desktop color for what failed.
+  void showWallpaper(Output &output, ComposedWallpaper composed);
 
   // The caption font, opened again only when the appearance names another. The mapping must outlive
   // every face made from it, since a Face reads the bytes without owning them, so the two are
@@ -2390,6 +2428,7 @@ private:
   // Clipboard history.
   desktop::compositor::ClipboardHistory<desktop::compositor::Clip> history_;
   uint64_t clipboardGeneration_ = 0;
+  desktop::base::AsyncMutex clipboardTurn_{executor_};
 
   // Compositor.clipboardHistory calls waiting for the history to change.
   struct ClipboardHistoryWait {
@@ -2403,12 +2442,19 @@ private:
   std::unique_ptr<desktop::compositor::ClipboardPins> pins_;
   std::map<uint64_t, desktop::compositor::PinnedCopy> pinned_;
 
+  // Held while an entry is pinned, unpinned or forgotten and the files under /User follow, which
+  // the three below do, so they finish in the order they were asked.
+  desktop::base::AsyncMutex pinning_{executor_};
+
+  // Adds what the index held to the history, and keeps what was pinned before it was read.
+  desktop::base::Task restorePinned(std::vector<desktop::compositor::PinnedCopy> copies);
+
   // Rewrites the pinned copies' index to hold the pinned entries, in the history's order.
-  void savePinned();
+  desktop::base::Async<bool> savePinned();
 
   // Keeps an entry pinned just now under /User, or forgets one unpinned or removed.
-  void keepPinned(uint64_t id);
-  void forgetPinned(uint64_t id);
+  desktop::base::Async<bool> keepPinned(uint64_t id);
+  desktop::base::Async<bool> forgetPinned(uint64_t id);
 
   // Whether the program that copied `entry`'s file list may still offer it, as it may when it is
   // written: true without one, false once that program has ended.
@@ -2915,9 +2961,10 @@ private:
     sk_sp<SkSurface> surface;
     uint32_t generation = 0;
 
-    // What the scene's wallpaper was composed for, so that a resize or restyle changing none of it
-    // decodes nothing.
-    std::optional<WallpaperFit> wallpaperFit;
+    // The wallpaper the scene shows or is being given, so that a resize or restyle changing none
+    // of it decodes nothing; and whether one is being composed (composeWallpaper).
+    std::optional<WantedWallpaper> wallpaper;
+    bool composingWallpaper = false;
 
     // The display it shows, as Workspaces knows it: its EDID's identity, with the connector's name
     // where that gives no serial number (see identityOf()), the connector's name, and whether the
@@ -2992,9 +3039,9 @@ private:
   };
 };
 
-Screen::Screen(desktop::base::Executor &executor, uint32_t scale,
+Screen::Screen(desktop::base::Executor &executor, desktop::base::Worker &files, uint32_t scale,
                desktop::ui::Appearance appearance)
-    : executor_(executor), scale_(scale), appearance_(std::move(appearance)) {
+    : executor_(executor), files_(files), scale_(scale), appearance_(std::move(appearance)) {
   outputs_.push_back(std::make_unique<Output>());
   out().active = true;
   out().scale = scale_;
@@ -3170,31 +3217,41 @@ int32_t Screen::workspaceY(uint32_t key, int32_t y) const {
 
 void Screen::keepPinnedCopies() {
   pins_ = std::make_unique<desktop::compositor::ClipboardPins>(
-      executor_, [this](std::vector<desktop::compositor::PinnedCopy> copies) {
-        for (auto &copy : copies) {
-          desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Entry entry;
-          entry.bytes = copy.bytes();
-          entry.program = copy.program;
-          entry.copied = copy.copied;
-          entry.summary = copy.summary;
-          if (auto id = history_.restorePinned(std::move(entry))) {
-            pinned_[id] = std::move(copy);
-          }
-        }
-        // Pinned before /User was there: kept now.
-        for (const auto &entry : history_.entries()) {
-          if (entry.pinned && !pinned_.contains(entry.id)) {
-            keepPinned(entry.id);
-          }
-        }
-        savePinned();
-        answerClipboardHistory();
+      executor_, files_, [this](std::vector<desktop::compositor::PinnedCopy> copies) {
+        executor_.spawn(restorePinned(std::move(copies)));
       });
 }
 
-void Screen::savePinned() {
+desktop::base::Task Screen::restorePinned(std::vector<desktop::compositor::PinnedCopy> copies) {
+  auto turn = co_await pinning_.lock();
+  for (auto &copy : copies) {
+    desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Entry entry;
+    entry.bytes = copy.bytes();
+    entry.program = copy.program;
+    entry.copied = copy.copied;
+    entry.summary = copy.summary;
+    if (auto id = history_.restorePinned(std::move(entry))) {
+      pinned_[id] = std::move(copy);
+    }
+  }
+  answerClipboardHistory();
+
+  // Pinned before /User was there: kept now.
+  std::vector<uint64_t> unkept;
+  for (const auto &entry : history_.entries()) {
+    if (entry.pinned && !pinned_.contains(entry.id)) {
+      unkept.push_back(entry.id);
+    }
+  }
+  for (auto id : unkept) {
+    (void)co_await keepPinned(id);
+  }
+  (void)co_await savePinned();
+}
+
+desktop::base::Async<bool> Screen::savePinned() {
   if (!pins_) {
-    return;
+    co_return false;
   }
   std::vector<desktop::compositor::PinnedCopy> copies;
   for (const auto &entry : history_.entries()) {
@@ -3202,60 +3259,65 @@ void Screen::savePinned() {
       copies.push_back(found->second);
     }
   }
-  pins_->save(copies);
+  co_return co_await pins_->save(std::move(copies));
 }
 
-void Screen::keepPinned(uint64_t id) {
+desktop::base::Async<bool> Screen::keepPinned(uint64_t id) {
   const auto *entry = history_.find(id);
   if (!pins_ || !pins_->loaded() || !entry || !entry->data) {
-    return;
-  }
-  auto file = pins_->write(*entry->data);
-  if (file.empty()) {
-    return;
+    co_return false;
   }
   desktop::compositor::PinnedCopy copy;
-  copy.file = std::move(file);
   for (const auto &format : entry->data->formats()) {
     copy.formats.emplace_back(format.name, format.size);
   }
   copy.summary = entry->summary;
   copy.program = entry->program;
   copy.copied = entry->copied;
+  copy.file = co_await pins_->write(entry->data);
+  if (copy.file.empty()) {
+    co_return false;
+  }
   pinned_[id] = std::move(copy);
+  co_return true;
 }
 
-void Screen::forgetPinned(uint64_t id) {
-  if (auto found = pinned_.find(id); found != pinned_.end()) {
-    if (pins_) {
-      pins_->remove(found->second.file);
-    }
-    pinned_.erase(found);
+desktop::base::Async<bool> Screen::forgetPinned(uint64_t id) {
+  auto found = pinned_.find(id);
+  if (found == pinned_.end()) {
+    co_return false;
   }
+  auto file = std::move(found->second.file);
+  pinned_.erase(found);
+  if (!pins_) {
+    co_return false;
+  }
+  co_return co_await pins_->remove(std::move(file));
 }
 
 desktop::base::Async<bool> Screen::mayOfferAgain(uint64_t id) {
   const auto *entry = history_.find(id);
-  const auto *files =
-      entry && entry->data ? entry->data->find(desktop::window::kClipboardFiles) : nullptr;
+  auto clip = entry ? entry->data : nullptr;
+  const auto *files = clip ? clip->find(desktop::window::kClipboardFiles) : nullptr;
   if (!files) {
     co_return true;
   }
-  std::string data;
-  std::optional<desktop::window::ClipboardFiles> listed;
-  if (entry->data->read(*files, data)) {
-    listed = desktop::window::parseClipboardFiles(data);
-  }
-  if (!listed || !entry->session) {
+  auto session = entry->session;
+  auto list = [clip, files] {
+    std::string data;
+    return clip->read(*files, data) ? desktop::window::parseClipboardFiles(data) : std::nullopt;
+  };
+  auto listed = clip->large() ? co_await clips_.run(list) : list();
+  if (!listed || !session) {
     co_return false;
   }
-  co_return co_await sessionOffers(entry->session, std::move(listed->paths), listed->cut) ==
+  co_return co_await sessionOffers(session, std::move(listed->paths), listed->cut) ==
       desktop::SystemCallError::kSuccess;
 }
 
 void Screen::keepWorkspaces() {
   file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
-      executor_, [this] { return workspaces_.save(); },
+      executor_, files_, [this] { return workspaces_.save(); },
       [this](const desktop::settings::Value &saved) { restoreWorkspaces(saved); });
 }
 
@@ -4197,13 +4259,10 @@ void Screen::reap() {
   noteFocus();
 }
 
+desktop::base::Async<bool> Screen::keepForStop() { co_return !file_ || co_await file_->hold(); }
+
 uint32_t Screen::closeAllWindows() {
   command(desktop::compositor::Command::kReleaseCapture);
-
-  // Kept as it is now, since this is how a stop begins, and the stop may not wait for a later save.
-  if (file_) {
-    file_->hold();
-  }
   uint32_t asked = 0;
   for (auto &entry : windows_) {
     // Including the panel: it is a client like any other, and a stop that left it running would
@@ -7133,32 +7192,59 @@ void Screen::noteFocus() {
   }
 }
 
-void Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
-                            desktop::window::ClipboardKeep keep, uint64_t expires) {
+desktop::base::Async<bool>
+Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::compositor::Clip> clip,
+                       desktop::window::ClipboardKeep keep, uint64_t expires) {
+  using desktop::compositor::Clip;
+  using desktop::window::ClipboardKeep;
   // Who copied it, as the program drawing the window, and what a person is shown of it: no more
-  // than a format's first bytes are read, but a file list's whole, to count it.
+  // than a format's first bytes are read, but a file list's whole, to count it. A copy the same as
+  // one the history keeps is given to the history as that one.
   const auto *entry = entryFor(window);
   auto program = entry ? drawerOf(*entry) : std::string();
   auto session = entry ? drawerSessionOf(*entry) : 0;
-  desktop::compositor::ClipboardSummary summary;
-  if (clip) {
-    (void)clip->view([&](std::string_view bytes) {
-      std::vector<std::pair<std::string_view, std::string_view>> formats;
-      for (const auto &format : clip->formats()) {
-        auto read = format.name == desktop::window::kClipboardFiles ? format.size
-                    : format.name.starts_with("image/")             ? uint64_t{64 * 1024}
-                                                                    : uint64_t{4096};
-        formats.emplace_back(format.name, bytes.substr(format.offset, std::min(format.size, read)));
+  struct Seen {
+    desktop::compositor::ClipboardSummary summary;
+    std::shared_ptr<const Clip> clip;
+  };
+  Seen seen;
+  if (keep == ClipboardKeep::kSecret) {
+    // Shown as nothing and kept beside nothing. Nor is it waited on, so the session cannot lock
+    // between this being allowed and the clipboard holding it.
+    seen = {desktop::compositor::summarize({}, true), clip};
+  } else if (clip) {
+    std::vector<std::shared_ptr<const Clip>> held;
+    for (const auto &other : history_.entries()) {
+      if (!other.transient() && other.data && other.data->alike(*clip)) {
+        held.push_back(other.data);
       }
-      summary =
-          desktop::compositor::summarize(formats, keep == desktop::window::ClipboardKeep::kSecret);
-    });
+    }
+    auto look = [clip, held] {
+      Seen seen{{}, clip};
+      (void)clip->view([&](std::string_view bytes) {
+        std::vector<std::pair<std::string_view, std::string_view>> formats;
+        for (const auto &format : clip->formats()) {
+          auto read = format.name == desktop::window::kClipboardFiles ? format.size
+                      : format.name.starts_with("image/")             ? uint64_t{64 * 1024}
+                                                                      : uint64_t{4096};
+          formats.emplace_back(format.name,
+                               bytes.substr(format.offset, std::min(format.size, read)));
+        }
+        seen.summary = desktop::compositor::summarize(formats, false);
+      });
+      auto same = std::ranges::find_if(held, [&](const auto &other) { return other->same(*clip); });
+      if (same != held.end()) {
+        seen.clip = *same;
+      }
+      return seen;
+    };
+    seen = clip->large() ? co_await clips_.run(std::move(look)) : look();
   }
   auto now = std::chrono::duration_cast<std::chrono::seconds>(
                  std::chrono::system_clock::now().time_since_epoch())
                  .count();
-  auto current =
-      history_.write(std::move(clip), keep, std::move(program), session, now, std::move(summary));
+  auto current = history_.write(std::move(seen.clip), keep, std::move(program), session, now,
+                                std::move(seen.summary));
   clipboardExpiry_ = (current && expires) ? monotonicNow() + expires : 0;
   expiringEntry_ = clipboardExpiry_ ? current : 0;
   if (clipboardExpiry_ && !clipboardExpiring_) {
@@ -7169,6 +7255,7 @@ void Screen::writeClipboard(uint32_t window, std::shared_ptr<const desktop::comp
     clipboardTimer_.set(desktop::base::Deadline(std::chrono::microseconds(clipboardExpiry_)));
   }
   clipboardChanged();
+  co_return true;
 }
 
 void Screen::clipboardChanged() {
@@ -7233,34 +7320,50 @@ desktop::base::Async<desktop::SystemCallError> Screen::useClipboardEntry(uint64_
   }
   // A copy pinned in an earlier session has its bytes read back as it is first used.
   if (!entry->data) {
-    auto found = pinned_.find(id);
-    auto clip = (pins_ && found != pinned_.end()) ? pins_->read(found->second) : nullptr;
-    history_.restored(id, clip);
-    if (!clip) {
-      forgetPinned(id);
-      savePinned();
-      answerClipboardHistory();
-      co_return desktop::SystemCallError::kNotReady;
+    auto turn = co_await pinning_.lock();
+    entry = history_.find(id);
+    if (!entry) {
+      co_return desktop::SystemCallError::kNotFound;
+    }
+    if (auto found = pinned_.find(id); !entry->data) {
+      std::shared_ptr<const desktop::compositor::Clip> clip;
+      if (pins_ && found != pinned_.end()) {
+        clip = co_await pins_->read(found->second);
+      }
+      history_.restored(id, clip);
+      if (!clip) {
+        answerClipboardHistory();
+        (void)co_await forgetPinned(id);
+        (void)co_await savePinned();
+        co_return desktop::SystemCallError::kNotReady;
+      }
     }
   }
   // A file list is offered again only as the program that copied it may offer it now; otherwise
   // what it holds besides goes, the paths' text among them.
   if (!co_await mayOfferAgain(id)) {
     entry = history_.find(id);
-    if (entry && entry->data) {
-      std::vector<desktop::compositor::Clip::Format> formats;
-      std::vector<std::string> kept;
-      (void)entry->data->view([&](std::string_view bytes) {
-        for (const auto &format : entry->data->formats()) {
-          if (format.name != desktop::window::kClipboardFiles) {
-            formats.push_back({format.name, 0, format.size});
-            kept.emplace_back(bytes.substr(format.offset, format.size));
+    if (auto clip = entry ? entry->data : nullptr) {
+      struct Without {
+        std::shared_ptr<const desktop::compositor::Clip> clip;
+        desktop::compositor::ClipboardSummary summary;
+      };
+      auto leave = [clip] {
+        std::vector<desktop::compositor::Clip::Format> formats;
+        std::vector<std::string> kept;
+        (void)clip->view([&](std::string_view bytes) {
+          for (const auto &format : clip->formats()) {
+            if (format.name != desktop::window::kClipboardFiles) {
+              formats.push_back({format.name, 0, format.size});
+              kept.emplace_back(bytes.substr(format.offset, format.size));
+            }
           }
+        });
+        Without without;
+        if (formats.empty()) {
+          return without;
         }
-      });
-      std::shared_ptr<const desktop::compositor::Clip> without;
-      if (!formats.empty()) {
-        without = desktop::compositor::Clip::make(
+        without.clip = desktop::compositor::Clip::make(
             formats,
             [&](uint8_t *to) {
               for (const auto &bytes : kept) {
@@ -7270,21 +7373,26 @@ desktop::base::Async<desktop::SystemCallError> Screen::useClipboardEntry(uint64_
               return true;
             },
             nullptr);
-      }
-      if (!without) {
+        std::vector<std::pair<std::string_view, std::string_view>> summarized;
+        for (size_t at = 0; at < formats.size(); ++at) {
+          summarized.emplace_back(formats[at].name, kept[at]);
+        }
+        without.summary = desktop::compositor::summarize(summarized, false);
+        return without;
+      };
+      auto without = clip->large() ? co_await clips_.run(std::move(leave)) : leave();
+      if (!without.clip) {
         history_.remove(id);
         answerClipboardHistory();
         co_return desktop::SystemCallError::kNotReady;
       }
-      std::vector<std::pair<std::string_view, std::string_view>> summarized;
-      for (size_t at = 0; at < formats.size(); ++at) {
-        summarized.emplace_back(formats[at].name, kept[at]);
-      }
-      history_.replace(id, without, desktop::compositor::summarize(summarized, false));
+      history_.replace(id, std::move(without.clip), std::move(without.summary));
       desktop::base::logInfo("A copy's files were left out as it was used again: the program "
                              "that copied them may no longer offer them.");
     }
   }
+  // After what was being copied as this was asked for, which would otherwise replace it.
+  auto turn = co_await clipboardTurn_.lock();
   if (!history_.use(id)) {
     co_return history_.find(id) ? desktop::SystemCallError::kNotReady
                                 : desktop::SystemCallError::kNotFound;
@@ -7299,37 +7407,35 @@ desktop::base::Async<desktop::SystemCallError> Screen::useClipboardEntry(uint64_
   co_return desktop::SystemCallError::kSuccess;
 }
 
-desktop::SystemCallError Screen::pinClipboardEntry(uint64_t id, bool pinned) {
+desktop::base::Async<desktop::SystemCallError> Screen::pinClipboardEntry(uint64_t id, bool pinned) {
   using Pinning = desktop::compositor::ClipboardHistory<desktop::compositor::Clip>::Pinning;
+  auto turn = co_await pinning_.lock();
   switch (history_.pin(id, pinned)) {
   case Pinning::kDone:
-    if (pinned && !pinned_.contains(id)) {
-      keepPinned(id);
-    } else if (!pinned) {
-      forgetPinned(id);
-    }
-    savePinned();
     answerClipboardHistory();
-    return desktop::SystemCallError::kSuccess;
+    if (pinned && !pinned_.contains(id)) {
+      (void)co_await keepPinned(id);
+    } else if (!pinned) {
+      (void)co_await forgetPinned(id);
+    }
+    (void)co_await savePinned();
+    co_return desktop::SystemCallError::kSuccess;
   case Pinning::kNotFound:
-    return desktop::SystemCallError::kNotFound;
+    co_return desktop::SystemCallError::kNotFound;
   case Pinning::kRefused:
-    return desktop::SystemCallError::kInvalid;
+    co_return desktop::SystemCallError::kInvalid;
   case Pinning::kFull:
-    return desktop::SystemCallError::kOutOfBounds;
+    co_return desktop::SystemCallError::kOutOfBounds;
   }
-  return desktop::SystemCallError::kInvalid;
+  co_return desktop::SystemCallError::kInvalid;
 }
 
-desktop::SystemCallError Screen::removeClipboardEntry(uint64_t id) {
+desktop::base::Async<desktop::SystemCallError> Screen::removeClipboardEntry(uint64_t id) {
+  auto turn = co_await pinning_.lock();
   const auto *current = history_.current();
   auto wasCurrent = current && current->id == id;
   if (!history_.remove(id)) {
-    return desktop::SystemCallError::kNotFound;
-  }
-  if (pinned_.contains(id)) {
-    forgetPinned(id);
-    savePinned();
+    co_return desktop::SystemCallError::kNotFound;
   }
   if (wasCurrent) {
     clipboardExpiry_ = 0;
@@ -7337,7 +7443,11 @@ desktop::SystemCallError Screen::removeClipboardEntry(uint64_t id) {
   } else {
     answerClipboardHistory();
   }
-  return desktop::SystemCallError::kSuccess;
+  if (pinned_.contains(id)) {
+    (void)co_await forgetPinned(id);
+    (void)co_await savePinned();
+  }
+  co_return desktop::SystemCallError::kSuccess;
 }
 
 void Screen::clearClipboardHistory() {
@@ -8385,59 +8495,74 @@ void Screen::retitle() {
   }
 }
 
-void Screen::rewallpaper() {
-  for (auto &output : outputs_) {
-    if (output->active && output->surface) {
-      rewallpaper(*output);
-    }
-  }
-}
-
 void Screen::rewallpaper(Output &output) {
   const auto &wallpaper = appearance_.wallpaper;
   if (wallpaper.image.empty()) {
     wallpaperPath_.clear();
     wallpaperFile_.reset();
-    if (output.wallpaperFit) {
-      output.wallpaperFit.reset();
+    if (output.wallpaper) {
+      output.wallpaper.reset();
       output.scene.setWallpaper(nullptr);
     }
-    return;
-  }
-
-  if (wallpaper.image != wallpaperPath_ || !wallpaperFile_) {
-    wallpaperPath_ = wallpaper.image;
-    for (auto &each : outputs_) {
-      each->wallpaperFit.reset();
-    }
-    std::string why;
-    wallpaperFile_ = desktop::compositor::readWallpaper(wallpaperPath_, why);
-    if (!wallpaperFile_) {
-      desktop::base::logError("Could not read the wallpaper %s (%s); showing the desktop color.",
-                              wallpaperPath_.c_str(), why.c_str());
-      output.scene.setWallpaper(nullptr);
-      return;
-    }
-  }
-
-  const auto &area = output.scene.output();
-  WallpaperFit fit{area.width, area.height, area.scale, wallpaper.placement,
-                   appearance_.colors.desktop};
-  if (output.wallpaperFit == fit) {
     return;
   }
 
   // A picture that will not decode is not tried again until the path, placement, color or output
   // changes.
-  output.wallpaperFit = fit;
-  std::string why;
-  auto composed = desktop::compositor::composeWallpaper(wallpaperFile_, area, wallpaper.placement,
-                                                        appearance_.colors.desktop, why);
-  if (!composed) {
-    desktop::base::logError("Could not show the wallpaper %s: %s; showing the desktop color.",
-                            wallpaperPath_.c_str(), why.c_str());
+  const auto &area = output.scene.output();
+  WantedWallpaper wanted{wallpaper.image, area.width,          area.height,
+                         area.scale,      wallpaper.placement, appearance_.colors.desktop};
+  if (output.wallpaper == wanted) {
+    return;
   }
-  output.scene.setWallpaper(std::move(composed));
+  output.wallpaper = wanted;
+  if (!output.display) {
+    showWallpaper(output, composed(wanted, nullptr));
+  } else if (!output.composingWallpaper) {
+    output.composingWallpaper = true;
+    executor_.spawn(composeWallpaper(output));
+  }
+}
+
+desktop::base::Task Screen::composeWallpaper(Output &output) {
+  // What is wanted can change while one is composed, as it does while a person drags a color, and
+  // only the last is shown.
+  while (output.wallpaper) {
+    auto wanted = *output.wallpaper;
+    auto file = wallpaperPath_ == wanted.image ? wallpaperFile_ : nullptr;
+    auto made = co_await pictures_.run([wanted, file] { return composed(wanted, file); });
+    if (output.wallpaper == wanted) {
+      showWallpaper(output, std::move(made));
+      wake(output);
+      break;
+    }
+  }
+  output.composingWallpaper = false;
+}
+
+Screen::ComposedWallpaper Screen::composed(const WantedWallpaper &wanted, sk_sp<SkData> file) {
+  ComposedWallpaper made;
+  made.file = file ? std::move(file) : desktop::compositor::readWallpaper(wanted.image, made.why);
+  if (made.file) {
+    made.picture = desktop::compositor::composeWallpaper(
+        made.file, {wanted.width, wanted.height, wanted.scale}, wanted.placement, wanted.color,
+        made.why);
+  }
+  return made;
+}
+
+void Screen::showWallpaper(Output &output, ComposedWallpaper composed) {
+  wallpaperPath_ = output.wallpaper->image;
+  wallpaperFile_ = std::move(composed.file);
+  if (!wallpaperFile_) {
+    desktop::base::logError("Could not read the wallpaper %s (%s); showing the desktop color.",
+                            wallpaperPath_.c_str(), composed.why.c_str());
+    output.wallpaper.reset();
+  } else if (!composed.picture) {
+    desktop::base::logError("Could not show the wallpaper %s: %s; showing the desktop color.",
+                            wallpaperPath_.c_str(), composed.why.c_str());
+  }
+  output.scene.setWallpaper(std::move(composed.picture));
 }
 
 bool Screen::rescale(uint32_t scale) {
@@ -10803,6 +10928,7 @@ public:
     if (!allowed(context, "close every window")) {
       co_return;
     }
+    (void)co_await screen_.keepForStop();
     screen_.reap();
 
     auto asked = screen_.closeAllWindows();
@@ -10926,7 +11052,7 @@ public:
       co_return;
     }
     auto params = context.params();
-    if (auto status = screen_.pinClipboardEntry(params.getEntry(), params.getPinned());
+    if (auto status = co_await screen_.pinClipboardEntry(params.getEntry(), params.getPinned());
         status != desktop::SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -10938,7 +11064,7 @@ public:
     if (!historian(context, "change the clipboard's history")) {
       co_return;
     }
-    if (auto status = screen_.removeClipboardEntry(context.params().getEntry());
+    if (auto status = co_await screen_.removeClipboardEntry(context.params().getEntry());
         status != desktop::SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -12655,7 +12781,8 @@ int main(int, char *argv[], char *[]) {
   displayTransport.start();
 
   desktop::ui::AppearanceSettings appearanceSettings;
-  Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
+  desktop::base::Worker files(executor, "files");
+  Screen screen(executor, files, displaySettings.scale(), appearanceSettings.current());
   if (!screen.attach(display, outputIdentifier, outputConnector)) {
     return 1;
   }
@@ -12718,7 +12845,7 @@ int main(int, char *argv[], char *[]) {
         return displaySettings.displayColor(identity);
       });
   displaySettings.follow(
-      executor,
+      executor, files,
       [&screen](uint32_t scale) {
         if (screen.rescale(scale)) {
           desktop::base::logInfo("The system scale is %u/120.", scale);

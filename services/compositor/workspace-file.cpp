@@ -13,8 +13,9 @@
 
 namespace desktop::compositor {
 
-WorkspaceFile::WorkspaceFile(base::Executor &executor, Save save, Restore restore)
-    : executor_(executor), save_(std::move(save)), restore_(std::move(restore)) {
+WorkspaceFile::WorkspaceFile(base::Executor &executor, base::Worker &files, Save save,
+                             Restore restore)
+    : executor_(executor), files_(files), save_(std::move(save)), restore_(std::move(restore)) {
   // The namespace publishes /User once the user volume attaches, which can be after the compositor
   // starts. Following it calls back at the start and when it appears.
   user_ = std::make_unique<vfs::PathWatch>(executor_, "/User", [this] { load(); });
@@ -24,24 +25,36 @@ WorkspaceFile::~WorkspaceFile() = default;
 
 void WorkspaceFile::load() {
   struct stat user = {};
-  if (loaded_ || ::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
+  if (loading_ || loaded_ || ::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
     return;
   }
-  loaded_ = true;
+  loading_ = true;
+  executor_.spawn(read());
+}
 
-  settings::Value saved;
-  settings::Diagnostic error;
-  bool missing = false;
-  if (!settings::state::read(path(), saved, missing, error)) {
-    if (!missing) {
+base::Task WorkspaceFile::read() {
+  struct File {
+    settings::Value saved;
+    bool found = false;
+  };
+  auto file = co_await files_.run([] {
+    File file;
+    settings::Diagnostic error;
+    bool missing = false;
+    file.found = settings::state::read(path(), file.saved, missing, error);
+    if (!file.found && !missing) {
       base::logWarning("The workspaces could not be read (%s). They will be replaced.",
                        error.format().c_str());
     }
+    return file;
+  });
+  loaded_ = true;
+  if (!file.found) {
     changed();
-    return;
+    co_return;
   }
-  written_ = saved;
-  restore_(saved);
+  written_ = file.saved;
+  restore_(file.saved);
 }
 
 void WorkspaceFile::changed() {
@@ -58,7 +71,7 @@ void WorkspaceFile::changed() {
                     std::chrono::microseconds(kSaveDelay / 10));
   } catch (const std::exception &thrown) {
     base::logWarning("Could not make the workspace timer (%s); saving now.", thrown.what());
-    save();
+    executor_.spawn(saveNow());
     return;
   }
   if (!waiting_) {
@@ -67,11 +80,14 @@ void WorkspaceFile::changed() {
   }
 }
 
-void WorkspaceFile::hold() {
+base::Async<bool> WorkspaceFile::hold() {
   if (!held_) {
-    save();
     held_ = true;
+    (void)co_await save();
   }
+
+  // Nor is a write given earlier still under way, which save() does not wait for.
+  co_return co_await files_.run([] {});
 }
 
 void WorkspaceFile::resume() { held_ = false; }
@@ -84,24 +100,33 @@ base::Task WorkspaceFile::saveLater() {
     co_return;
   }
   if (!held_) {
-    save();
+    (void)co_await save();
   }
 }
 
-void WorkspaceFile::save() {
+base::Task WorkspaceFile::saveNow() { (void)co_await save(); }
+
+base::Async<bool> WorkspaceFile::save() {
   if (!loaded_) {
-    return;
+    co_return false;
   }
 
   auto saving = save_();
   if (written_ && *written_ == saving) {
-    return;
+    co_return true;
   }
-  settings::Diagnostic error;
-  if (!settings::state::write(path(), saving, error)) {
-    base::logWarning("The workspaces could not be saved: %s.", error.format().c_str());
-    return;
+  written_ = saving;
+  auto wrote = co_await files_.run([saving] {
+    settings::Diagnostic error;
+    auto wrote = settings::state::write(path(), saving, error);
+    if (!wrote) {
+      base::logWarning("The workspaces could not be saved: %s.", error.format().c_str());
+    }
+    return wrote;
+  });
+  if (!wrote) {
+    written_.reset();
   }
-  written_ = std::move(saving);
+  co_return wrote;
 }
 } // namespace desktop::compositor

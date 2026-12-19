@@ -1417,7 +1417,8 @@ void wallpaperPlacements() {
   checkValue("a transparent picture shows the color", count(transparent, kColor), 32);
 }
 
-// The scene shows a wallpaper wherever no window covers, and only on an output its size.
+// The scene shows a wallpaper wherever no window covers, and on an output of another size, the
+// desktop color past its edges.
 void wallpaperBackground() {
   using desktop::compositor::kUnitScale;
   using desktop::compositor::Rectangle;
@@ -1444,7 +1445,13 @@ void wallpaperBackground() {
   scene.attach(smaller.asOutput(kUnitScale));
   scene.forget(1);
   (void)scene.composite();
-  checkValue("an output of another size shows the color", count(smaller, kBackground), 32u * 16);
+  checkValue("a smaller output shows what fits of it", count(smaller, kGreen), 32u * 16);
+
+  Picture larger(80, 40, kNothing);
+  scene.attach(larger.asOutput(kUnitScale));
+  (void)scene.composite();
+  checkValue("a larger output shows all of it", count(larger, kGreen), 64u * 32);
+  checkValue("with the color past its edges", count(larger, kBackground), 80u * 40 - 64 * 32);
 
   scene.setWallpaper(nullptr);
   scene.attach(screen.asOutput(kUnitScale));

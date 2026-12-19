@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include <algorithm>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -27,6 +28,10 @@ namespace desktop::compositor {
 // read. Up to window::kInlineClipboardBytes in the compositor's memory; more in an anonymous
 // pageset of its own, charged to the program that wrote it while that runs, which the kernel can
 // compress while nothing reads it. See services/windows.md, Clipboard.
+//
+// What makes, reads, copies or compares the bytes takes time by how many there are, so the
+// compositor does it on a worker for a clip past the inline bound. Any thread may, since a clip
+// never changes.
 class Clip {
 public:
   // A format's name and where its bytes are among the clip's, which lie end to end in the order
@@ -51,7 +56,7 @@ public:
     }
     clip->formats_ = std::move(formats);
     clip->bytes_ = total;
-    if (total <= window::kInlineClipboardBytes) {
+    if (!clip->large()) {
       clip->held_.resize(total);
       if (total && !fill(reinterpret_cast<uint8_t *>(clip->held_.data()))) {
         return nullptr;
@@ -78,8 +83,9 @@ public:
 
   const std::vector<Format> &formats() const { return formats_; }
 
-  // Every format's bytes together.
+  // Every format's bytes together, and whether they are past the inline bound.
   uint64_t bytes() const { return bytes_; }
+  bool large() const { return bytes_ > window::kInlineClipboardBytes; }
 
   // The format named `name`, or null.
   const Format *find(std::string_view name) const {
@@ -137,16 +143,16 @@ public:
     }
   }
 
-  // Whether `other` holds the same formats, in the same order, with the same bytes.
+  // Whether `other` holds formats of the same names and sizes, in the same order, without comparing
+  // their bytes; and whether it holds the same bytes too.
+  bool alike(const Clip &other) const {
+    return std::ranges::equal(formats_, other.formats_, [](const auto &mine, const auto &theirs) {
+      return (mine.name == theirs.name) && (mine.size == theirs.size);
+    });
+  }
   bool same(const Clip &other) const {
-    if ((bytes_ != other.bytes_) || (formats_.size() != other.formats_.size())) {
+    if (!alike(other)) {
       return false;
-    }
-    for (size_t index = 0; index < formats_.size(); ++index) {
-      if ((formats_[index].name != other.formats_[index].name) ||
-          (formats_[index].size != other.formats_[index].size)) {
-        return false;
-      }
     }
     auto equal = false;
     (void)view([&](std::string_view mine) {

@@ -21756,6 +21756,23 @@ static int useClipboardChanges() {
               formats[0].size == 5,
           "the clipboard did not list its format with its size");
 
+    // The compositor goes on while it takes the largest copy there can be: a call sent after it on
+    // another channel is answered first.
+    auto opened = co_await desktop::base::openService(executor, "windows");
+    check(opened.ok(), "the compositor could not be reached");
+    if (opened.ok()) {
+      desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                           desktop::rpc::Compositor::kInterfaceId);
+      desktop::rpc::Compositor::Client compositor(transport);
+      transport.start();
+      std::string largest(desktop::window::kMaximumClipboardBytes, 'x');
+      auto copying = window.writeClipboard(largest);
+      auto answered = (co_await compositor.desktopKeysRequest().send()).ok();
+      check(answered && !copying.await_ready(), "nothing else was answered during a large copy");
+      check(co_await copying, "the largest copy was refused");
+      transport.close();
+    }
+
     // Several MB of text, which no message holds.
     std::string large(5 * 1024 * 1024 + 3, 'a');
     for (size_t at = 0; at < large.size(); at += 4093) {
