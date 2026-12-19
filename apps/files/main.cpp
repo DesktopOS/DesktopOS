@@ -166,6 +166,13 @@ private:
       if (menu_.accept(event)) {
         return true;
       }
+      // Closing the window would stop a paste or delete under way, so that asks first, unless the
+      // computer is stopping.
+      if (event.kind == window::Input::kClose && !event.stopping &&
+          !organizer_.mayClose([this] { stop(); })) {
+        host.invalidate();
+        return true;
+      }
       if (preview_.accept(event)) {
         host.invalidate();
         return true;

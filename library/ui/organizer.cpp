@@ -135,6 +135,9 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
 }
 
 Popup Organizer::question() {
+  if (close_) {
+    return closingQuestion();
+  }
   if (naming_ != Naming::None) {
     return namingQuestion();
   }
@@ -255,6 +258,9 @@ void Organizer::ended(const Operations::Result &done) {
   underWay_.pop_front();
   failures_.add(done.failures);
   showing_ = showing_ && !underWay_.empty();
+  if (underWay_.empty()) {
+    close_ = nullptr;
+  }
   progress_ = underWay_.empty() ? Progress() : underWay_.front().job->progress();
   say();
   browser_.refresh();
@@ -317,6 +323,31 @@ void Organizer::returnFocus() {
   if (const auto *table = host_.tree().find("files")) {
     host_.tree().focusOn(table->id);
   }
+}
+
+bool Organizer::mayClose(std::function<void()> close) {
+  if (underWay_.empty()) {
+    return true;
+  }
+  close_ = std::move(close);
+  return false;
+}
+
+Popup Organizer::closingQuestion() {
+  auto keep = Action{owner_.token(), [this] { close_ = nullptr; }};
+  auto stop = Action{owner_.token(), [this] {
+                       if (auto close = std::exchange(close_, nullptr)) {
+                         close();
+                       }
+                     }};
+  auto asked = paragraph("question", underWay_.front().title + " is not finished. Stop it?");
+  auto buttons = row("answer", {spacer("gap"), defaultButton("stop", "Stop and Close", stop),
+                                button("keep", "Keep Open", keep)});
+  auto result = dialog("close", "Close Window",
+                       column("confirm", {std::move(asked), std::move(buttons)}), 380, 96, keep);
+  result.focus = true;
+  result.escape = true;
+  return result;
 }
 
 void Organizer::stop() {

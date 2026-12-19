@@ -155,10 +155,10 @@ from the folder it is pasted into stays where it is, a folder is not pasted into
 within it (`within` compares names ignoring case, as volumes do), and a move between volumes copies
 and then deletes. Delete asks first, in a dialog of the window naming the entry, or saying how
 many there are, and then deletes them and everything in them at once; nothing is kept to restore
-them from. Closing the window cancels a paste or delete under way and drops those waiting. A file
-dialog closing waits for it to end without holding up the Open service drawing it
-(`Operations::finish`), which goes on serving other programs meanwhile; the program that asked for
-the dialog hears what was chosen once it is done.
+them from. Closing the Files window during a paste or delete [asks first](#progress-and-errors).
+Closing a file dialog cancels it and drops those waiting, and waits for it to end without holding up
+the Open service drawing it (`Operations::finish`), which goes on serving other programs meanwhile;
+the program that asked for the dialog hears what was chosen once it is done.
 
 ### Progress and errors
 
@@ -184,6 +184,13 @@ in it has been copied, so one copied in part is in both places.
 
 Canceling ends the request before the next megabyte or file. What was finished stays, and a file
 copied in part is removed, as it is when a copy fails.
+
+Closing the Files window while a paste or delete is under way or waiting asks whether to stop it
+(`Organizer::mayClose`): **Stop and Close** cancels it and closes the window, and **Keep Open** goes
+on. The question goes away if the work ends first, and the window stays. The computer stopping
+cancels it without asking, since the program is ended a few seconds later
+([the sequence](../../services/power.md#the-sequence)). So does closing a file dialog, or choosing
+a file in it.
 
 ## New folders and renaming
 
@@ -709,8 +716,8 @@ a decode another overtakes.
   rather than in its row, and deleting keeps nothing to restore. A rubber band dragged over the
   rows does not select them.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
-- A file that fails to copy cannot be tried again from the notice. Closing the window during a paste
-  or delete cancels it without asking.
+- A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a
+  paste or delete cancels it without asking.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its
   text. The browser shows no thumbnails.
 - A preview never shows a picture at more than its screen's pixels, nor a picture a document carries

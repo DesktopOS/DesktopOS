@@ -4,6 +4,7 @@
 #include <base/timer.h>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -61,9 +62,9 @@ public:
   // a selection, Paste and New Folder go into the folder shown.
   std::vector<Element> menu(const Commands &commands);
 
-  // The question deleting asks, or the name New Folder and Rename ask for: a dialog to declare over
-  // the browser's window while asking().
-  bool asking() const { return !deleting_.empty() || naming_ != Naming::None; }
+  // The question deleting or mayClose asks, or the name New Folder and Rename ask for: a dialog to
+  // declare over the browser's window while asking().
+  bool asking() const { return close_ || !deleting_.empty() || naming_ != Naming::None; }
   Popup question();
 
   // What has failed, until it is closed, and once a paste or delete has run for a couple of
@@ -95,6 +96,11 @@ public:
   // ignoring case as volumes do, with why in the question.
   void name();
 
+  // Whether the window may close now. While a paste or delete is under way it may not, and this
+  // asks whether to stop it instead, running `close` once a person agrees. The question goes away
+  // if what is under way ends first. The owner rebuilds its declaration.
+  bool mayClose(std::function<void()> close);
+
   // Whether anything is under way or waiting.
   bool busy() const { return transfers_.busy() || edits_.busy(); }
   // Cancels what is under way and waits for it, as Operations::stop does, and without holding up
@@ -113,6 +119,7 @@ private:
   void held(std::optional<FileList> files);
   void remove();
   Popup namingQuestion();
+  Popup closingQuestion();
   // A paste or delete was asked for, or ended.
   void began(std::string title, std::shared_ptr<Operations::Job> job);
   void ended(const Operations::Result &done);
@@ -155,6 +162,8 @@ private:
   Failures failures_;
   // Whether the clipboard holds files to paste.
   bool canPaste_ = false;
+  // Closes the window, while asking whether to stop what is under way to do it.
+  std::function<void()> close_;
   // What Delete asks to delete, and how many folders are among the entries selected.
   std::vector<std::string> deleting_;
   size_t deletingFolders_ = 0;

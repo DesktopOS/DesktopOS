@@ -18,7 +18,7 @@ and cutting, copying, pasting, deleting and renaming files and making folders, w
 the same window or another, which
 [Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes. A paste or
 delete that takes more than a couple of seconds shows its progress in a notice under the table,
-where what failed is listed too
+where what failed is listed too, and closing the window meanwhile asks first
 ([progress and errors](../../library/ui/files.md#progress-and-errors)).
 
 The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
