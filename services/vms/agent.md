@@ -9,10 +9,11 @@ worker and `linux`; the agent, in Go, is in DesktopOS-Ports (`linux/agent`).
 The guest's address is 3 and the host's 2.
 
 - **Control.** Once Linux has started, the agent connects to the host's port 1024 and sends Hello.
-  The worker answers with Random when the guest was [resumed](../vms.md#saved-guests), Time,
+  The worker answers with Random when the guest was [resumed](../vms.md#saved-guests), Time, Zone,
   Prepare, Network when Linux may reach any of it, and User, and from then on connects sessions. As
   a guest first boots, it sends Save instead, and the rest once the agent has answered Saving and
-  the guest is saved. It sends Time again when the guest resumes from a pause, Save when it would
+  the guest is saved. It sends Time again when the guest resumes from a pause, Zone when the
+  [time zone](../vms.md#the-time-zone) changes, Save when it would
   save the guest, Reclaim when it wants memory back, which the
   agent answers with Reclaimed, and Processes when it is asked what runs in the guest, which the
   agent answers with ProcessList. The agent sends Resolve and ResolveAddress for the names Linux
@@ -60,7 +61,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 14, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 15, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -111,6 +112,7 @@ a list of texts is a 32-bit count and the texts.
 | 49 | Home | agent | text the user's home directory |
 | 50 | OpenLink | agent | `u32` ID, text an address or an absolute path |
 | 51 | LinkOpened | worker | `u32` ID, `u32` 1 where the host opened it or asked the person, else 0 |
+| 52 | Zone | worker | text the time zone's name, text its rules, a TZif file, or nothing for UTC |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
   commands start. A command waits until then.

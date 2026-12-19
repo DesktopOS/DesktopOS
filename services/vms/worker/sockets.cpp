@@ -535,6 +535,7 @@ void Sockets::answer(Connection &connection) {
   }
   connection.toGuest +=
       agent::Writer(agent::Type::kTime).i64(static_cast<int64_t>(now(CLOCK_REALTIME))).finish();
+  connection.toGuest += zone;
   connection.toGuest += agent::Writer(agent::Type::kPrepare).finish();
   if (network) {
     connection.toGuest += agent::Writer(agent::Type::kNetwork).u32(network).finish();

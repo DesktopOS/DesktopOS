@@ -165,13 +165,14 @@ bool holdsPath(const std::vector<std::pair<std::string, bool>> &folders, const s
 class VmManager;
 
 // How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0 for
-// never, as `system.linux` has them; whether the color scheme is a dark one; and how many times
-// they have changed.
+// never, as `system.linux` has them; whether the color scheme is a dark one; the time zone's name;
+// and how many times they have changed.
 struct Rules {
   uint64_t generation = 0;
   uint64_t pause = 0;
   uint64_t save = 0;
   bool dark = false;
+  std::string zone;
 };
 
 // A worker, from its start until it ends, and the sessions given to it.
@@ -441,6 +442,8 @@ private:
   // `system.appearance`, likewise, whose scheme is light.
   std::unique_ptr<settings::Store> appearance_;
   std::unique_ptr<settings::Watcher> appearanceWatcher_;
+  std::unique_ptr<settings::Store> time_;
+  std::unique_ptr<settings::Watcher> timeWatcher_;
   Rules rules_;
 };
 
@@ -830,6 +833,7 @@ base::rpc::Handled Worker::rules(RulesContext context) {
   results.setPause(rules.pause);
   results.setSave(rules.save);
   results.setDark(rules.dark);
+  results.setZone(rules.zone);
   context.reply();
   co_return;
 }
@@ -843,6 +847,7 @@ void Worker::changed(const Rules &rules) {
   results.setPause(rules.pause);
   results.setSave(rules.save);
   results.setDark(rules.dark);
+  results.setZone(rules.zone);
   waitingForRules_->reply();
   waitingForRules_.reset();
 }
@@ -879,6 +884,15 @@ const Rules &VmManager::rules() {
           base::logWarning("The appearance settings were not applied: %s.", error.format().c_str());
         });
   }
+  time_ = settings::domain::open({}, "system.time", error);
+  if (time_) {
+    time_->subscribe("zone", [this](std::string_view, const settings::Value *,
+                                    const settings::Value *) { readRules(); });
+    timeWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *time_, settings::Roots{}, "system.time", [](const settings::Diagnostic &error) {
+          base::logWarning("The time settings were not applied: %s.", error.format().c_str());
+        });
+  }
   readRules();
   return rules_;
 }
@@ -891,9 +905,13 @@ void VmManager::readRules() {
     return static_cast<uint64_t>(std::llround(std::max(amount, 0.0) * unit));
   };
   Rules read = {rules_.generation + 1, milliseconds("pauseAfter", 1000, 30),
-                milliseconds("saveAfter", 60000, 5), isDark(appearance_.get())};
+                milliseconds("saveAfter", 60000, 5), isDark(appearance_.get()), "UTC"};
+  const auto *zone = time_ ? time_->get("zone") : nullptr;
+  if (zone && zone->isString()) {
+    read.zone = zone->asString();
+  }
   if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save) &&
-      (read.dark == rules_.dark)) {
+      (read.dark == rules_.dark) && (read.zone == rules_.zone)) {
     return;
   }
   rules_ = read;
@@ -1322,7 +1340,7 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   worker.local = kept.local;
   worker.internet = kept.internet;
   worker.home = homePath_;
-  auto granted = static_cast<unsigned>(worker.folders.size()) + 1 + (state ? 1 : 0) +
+  auto granted = static_cast<unsigned>(worker.folders.size()) + 2 + (state ? 1 : 0) +
                  (worker.home.empty() ? 0 : 1);
 
   rpc::Loader::Client loader(*loader_);
@@ -1336,7 +1354,8 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   auto restriction = launch.initRestriction();
   std::vector<const char *> given = {
       "logger",  "vfs",        "network:guests", "devices:gpu", "devices:gpu-guest",
-      "windows", "power.hold", "audio",          "open",        "open:entries"};
+      "windows", "power.hold", "audio",          "open",        "open:entries",
+      "stats"};
   if (worker.local) {
     given.push_back("network:local");
   }
@@ -1352,6 +1371,8 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   unsigned index = 0;
   // The files a dialog offers are of the types a program in Linux names.
   files[index++].setPath(applications::kTypesPath);
+  // The time zone Linux is given.
+  files[index++].setPath(kZoneDirectory);
   if (state) {
     files[index].setPath(kLinuxState);
     files[index++].setWrite(true);

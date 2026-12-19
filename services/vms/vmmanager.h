@@ -24,6 +24,9 @@ inline constexpr uint32_t kGuestStartupHandle = 2;
 inline constexpr char kLinuxKernel[] = "/User/Apps/Linux/Kernel";
 inline constexpr char kLinuxImage[] = "/User/Apps/Linux/System.img";
 
+// The time zones, which the worker reads Linux's from (services/time.md#the-database).
+inline constexpr char kZoneDirectory[] = "/Desktop/Data/Zoneinfo";
+
 // What Linux keeps, which the worker may write: its disk, a sparse file kDiskSize long, made when
 // first started. See services/vms.md#the-disk.
 inline constexpr char kLinuxState[] = "/User/State/Linux";

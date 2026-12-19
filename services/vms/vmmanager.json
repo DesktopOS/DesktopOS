@@ -15,7 +15,8 @@
     "power.hold",
     "audio",
     "open",
-    "open:entries"
+    "open:entries",
+    "stats"
   ],
   "system": ["vms"],
   "start": "boot"

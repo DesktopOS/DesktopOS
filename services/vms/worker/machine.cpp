@@ -127,6 +127,7 @@ bool Machine::start(SavedGuest *saved) {
   devices_.push_back(std::move(sound));
   sockets_->user = configuration_.user;
   sockets_->network = configuration_.network;
+  sockets_->zone = std::move(configuration_.zone);
   sockets_->bridged = bridged;
   sockets_->wanted = [this] {
     if (paused()) {
@@ -381,6 +382,12 @@ void Machine::windows(bool open) {
 virtio::Balloon::Statistics Machine::statistics() {
   std::lock_guard guard(lock_);
   return balloon_->statistics();
+}
+
+void Machine::setZone(std::string message) {
+  std::lock_guard guard(lock_);
+  sockets_->zone = std::move(message);
+  (void)sockets_->tell(sockets_->zone);
 }
 
 void Machine::refresh() {

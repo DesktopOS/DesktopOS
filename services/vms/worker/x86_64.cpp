@@ -240,6 +240,8 @@ std::string Machine::commandLine() const {
   // Memory plugged in goes where it can be unplugged again, as far as Linux's own needs allow. An
   // allocation larger than the memory Linux has is not refused: Linux grows as it is touched.
   line += " memory_hotplug.online_policy=auto-movable sysctl.vm.overcommit_memory=1";
+  // The most memory Linux may grow to, for the agent.
+  line += " desktop.memory=" + std::to_string(configuration_.most);
   char device[96];
   for (size_t i = 0; i < devices_.size(); ++i) {
     snprintf(device, sizeof(device), " virtio_mmio.device=4K@%#llx:%zu",

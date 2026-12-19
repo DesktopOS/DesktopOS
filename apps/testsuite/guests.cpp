@@ -1047,6 +1047,31 @@ int testLinuxNetwork() {
                            "wget -q -T 10 -O /dev/null http://192.0.2.1/ 2>&1 | "
                            "grep -o 'connect to remote host.*'"},
                           0, "connect to remote host (192.0.2.1): Host is unreachable\n", 30);
+  // Linux has an interface of its own, whose address its programs reach each other at.
+  failures += expectLinux({"sh", "-c",
+                           "ip -o -4 address show dev eth0 | grep -o 'inet [0-9.]*'; "
+                           "echo own | nc -l -p 8125 & for try in $(seq 50); do "
+                           "nc 192.0.0.2 8125 </dev/null 2>/dev/null && break; sleep 0.1; done"},
+                          0, "inet 192.0.0.2\nown\n", 30);
+  return failures;
+}
+
+// Linux's time zone is this computer's, as it changes.
+int testLinuxZone() {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.time", error);
+  if (!store || !store->set("zone", settings::Value("Asia/Tokyo"), error) || !store->save(error)) {
+    base::logError("Linux: the time zone could not be set.");
+    return 1;
+  }
+  auto failures = expectLinux({"sh", "-c",
+                               "for try in $(seq 50); do test $(date +%Z) = JST && break; "
+                               "sleep 0.1; done; date -d @0 '+%H:%M %z %Z'"},
+                              0, "09:00 +0900 JST\n", 30);
+  if (!store->reset("zone", error) || !store->save(error)) {
+    base::logError("Linux: the time zone could not be reset.");
+    ++failures;
+  }
   return failures;
 }
 
@@ -1321,8 +1346,8 @@ private:
 // to, nor without the internet. Where a network is attached, an image of two layers, made from
 // Linux's own userland and a second that removes a file and adds one, is pulled over HTTP from a
 // registry the suite serves at this computer's address, and commands run in it as the user, with
-// what its configuration names and the shared folders. One whose layer does not match its digest
-// is not installed.
+// what its configuration names and the shared folders, and may make namespaces of their own, as
+// browsers' sandboxes do. One whose layer does not match its digest is not installed.
 // The image's userland, for a layer: what a command in `system` sees but the agent and Docker's
 // engine, as tar's arguments.
 constexpr char kUserland[] =
@@ -1417,10 +1442,10 @@ int testLinuxEnvironments() {
   errors.clear();
   status = runLinux({"--environment", image + ":1", "sh", "-c",
                      "id -un; id -u; echo $DESKTOP_IMAGE; hostname; test -e /usr/lib/desktop || "
-                     "echo inside; test -e /etc/motd || echo removed; cat /etc/layer "
-                     "/Home/LinuxShared/hello.txt"},
+                     "echo inside; test -e /etc/motd || echo removed; cat /dev/fd/0 "
+                     "/Home/LinuxShared/hello.txt </etc/layer; unshare -U -r id -u"},
                     output, 60, nullptr, &errors);
-  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n";
+  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n0\n";
   if ((status != 0) || (output != expected)) {
     base::logError("Linux: a command in the pulled image exited with %d and printed \"%s%s\", "
                    "expecting 0 and \"%s\".",
@@ -2070,6 +2095,7 @@ int testLinux() {
   failures += testLinuxMapped();
   failures += testLinuxHome();
   failures += testLinuxNetwork();
+  failures += testLinuxZone();
   failures += testLinuxServers();
   failures += testLinuxEnvironments();
   failures += testLinuxGpu();

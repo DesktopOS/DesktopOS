@@ -132,7 +132,8 @@ asks each worker, which serves `VmGuest` on a second channel it is started with.
 `VmWorker` ([worker/main.cpp](vms/worker/main.cpp)) is a tool the service launches for each
 guest, restricted to the log, the channels it is started with, `/User/State/Linux`, which it may
 write and the service makes first, the [folders shared with Linux](#shared-folders),
-[Linux's files on the host](#linux-files-on-the-host), which it names to the host's programs, and
+[Linux's files on the host](#linux-files-on-the-host), which it names to the host's programs, the
+[time zones](time.md#the-database), how full the host's volumes are, which `df` shows in Linux, and
 what [Linux's windows](vms/bridge.md#identity) need. It is a
 [background program](../library/loader.md#background-programs), so that it is asked to end as the
 machine stops. It reaches [the network](#the-network) as far as Linux may. One thread runs each of
@@ -432,8 +433,26 @@ The first command in an environment after the guest starts mounts `/proc`, `/sys
 [programs with windows](vms/bridge.md) in it, and makes the user in it: in its `passwd`, `group`,
 `shadow` and `gshadow`, in place of any with the same name or ID 1000, with `bash` as its shell
 where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user run anything with
-`sudo` without a password. Commands then run chrooted in the environment. Environments share the
-home and Linux itself: their processes see each other, and no init system runs in them.
+`sudo` without a password. It also gives the environment the [time zone](#the-time-zone). Commands
+then run in a mount namespace of the environment's, with the environment as its root. They are not
+chrooted, since Linux refuses a chrooted program a user namespace, which the sandboxes of Chromium,
+Electron's programs and Bubblewrap are made of. Environments share the home and Linux itself: their
+processes see each other, and no init system runs in them.
+
+Programs have the limits a distribution gives them, which the agent sets as Linux starts
+([limits.go](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/agent/limits.go)): 1024
+open files, 524288 for one that asks for more, and enough inotify watches for an editor that watches
+a large tree. `/dev/shm`, `/tmp` and `/run` each hold up to half the memory Linux [may grow
+to](#memory). Chromium keeps what it downloads in `/dev/shm`, over 1 GB for some pages.
+
+### The time zone
+
+Linux has the host's [time zone](time.md#the-systems-zone), from when it starts and as it changes. The
+worker sends its name and its rules, the zone's file in the host's database, to the agent
+([Zone](vms/agent.md#messages)). Where an environment has the zone installed, its `/etc/localtime`
+is linked to it, so programs find the zone's name there too. Any other has the rules at that path,
+as `system` does. `/etc/timezone` names the zone where an environment has that file. A program reads
+the zone as it starts.
 
 `linux` says why an environment could not be installed: the registry has no such image or refused
 it, Linux may not use the internet (see [the network](#the-network)), the registry cannot be
@@ -580,22 +599,22 @@ a files session, a channel the worker connects to the agent's files port as it d
 
 ### The network
 
-Linux has no network interface. The worker makes its connections on the host, with what the person
-allowed Linux to reach: the internet, the local network, both or neither. A `linux` run while no
-guest runs asks, on the folder's sheet or on one of its own, until both are answered
-([Policy](policy.md#linux)), and the Privacy page lists the answers. As it starts the worker, the
-service reads what is approved, launches it with `network:internet` and `network:local` as approved
-and `network:guests` always ([reach](network.md#reach)), and names the first two in
-`VmHost.start`. A change applies when the guest next starts. With neither, Linux has only
-loopback, and [its servers](#servers-in-linux) can still be reached from the host.
+Nothing Linux sends leaves by a network interface. The worker makes its connections on the host,
+with what the person allowed Linux to reach: the internet, the local network, both or neither. A
+`linux` run while no guest runs asks, on the folder's sheet or on one of its own, until both are
+answered ([Policy](policy.md#linux)), and the Privacy page lists the answers. As it starts the
+worker, the service reads what is approved, launches it with `network:internet` and `network:local`
+as approved and `network:guests` always ([reach](network.md#reach)), and names the first two in
+`VmHost.start`. A change applies when the guest next starts. With neither, Linux has only loopback,
+and [its servers](#servers-in-linux) can still be reached from the host.
 
 In Linux, every address but [Docker's bridge](#docker) is routed to loopback, and a BPF program in
-the socket lookup gives the agent each TCP connection and UDP datagram for an address outside
-`127.0.0.0/8` and `::1`. For each connection, and each exchange of datagrams between two endpoints,
-the agent connects to the host's port 1025 and says where it was for ([the
-protocol](vms/agent.md#connections)). The worker makes it with a socket of its own and relays
-the bytes or datagrams both ways, so Linux reaches what the host reaches, as the host's rules allow
-it. An exchange of datagrams ends after 30 seconds with nothing passing either way.
+the socket lookup gives the agent each TCP connection and UDP datagram for an address that is
+neither loopback's nor [its interface's](#linuxs-interface). For each connection, and each exchange
+of datagrams between two endpoints, the agent connects to the host's port 1025 and says where it was
+for ([the protocol](vms/agent.md#connections)). The worker makes it with a socket of its own and
+relays the bytes or datagrams both ways, so Linux reaches what the host reaches, as the host's rules
+allow it. An exchange of datagrams ends after 30 seconds with nothing passing either way.
 
 A program's `connect` succeeds once the host's has, and otherwise fails as it did, so a program that
 tries each of a name's addresses in turn, or IPv6 and IPv4 at once, goes on to one the host can
@@ -611,6 +630,17 @@ TCP by asking the worker, which looks the names up as the host does
 ([name resolution](network.md#name-resolution)): addresses (A and AAAA) and the names of addresses
 (PTR), with a CNAME where the name is an alias. Without the internet, the host may look up only
 `localhost`, numeric names and those in a tunnel's domains, and other questions are refused.
+
+#### Linux's interface
+
+Where Linux may reach a network, it has an interface, `eth0`, which carries nothing
+([interface.go](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/agent/interface.go)).
+Programs look for one to tell whether the computer has a network. Without it, Chromium and
+Electron's programs, Discord among them, take themselves to be offline, GLib says there is no
+network, and `getaddrinfo` finds nothing for a program that asks for the addresses the computer can
+use (`AI_ADDRCONFIG`). Its addresses, `192.0.0.2` and `fd64:6573:6b74:6f70::2`, are Linux's own, so
+programs in Linux reach each other at them. Its default routes come after the one to loopback, which
+every packet takes.
 
 #### Servers in Linux
 
@@ -795,28 +825,30 @@ window `linux` finds on the desktop as Linux's and has closed. Where the run att
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
 and 4 MB from the run's HTTP server, posts 2.5 MB that come back the same, asks the run's DNS server
 over UDP, looks up `localhost` through the host, is refused a name and an address on the internet,
-and is told a connection to a port nothing listens on was refused. Every command but those checking
-[environments](#environments) runs in `system`. The suite removes Linux's disk before it starts the
-guest, so no environment is installed: `linux` checks that Debian 13 is not installed without a
-terminal or `--install`, nor without the internet. Where the run attaches a network, the suite
-serves a registry at the computer's own address over HTTP, with an image of two layers made in
-`system`: its userland and a layer that removes a file and adds one. `linux` checks that `--install`
-installs it and that a command in it runs as the user, with the variable its configuration names,
-without the files the image does not have, and with the shared folders, and that an image whose
-layer does not match its digest is not installed. Late in the run, `linuxPauses` waits for the idle
-guest to pause, and checks that it unplugged some of what it grew by and that a command resumes it
-with the time of day. Before its Docker checks, with `saveAfter` set to 15 seconds, `linux` waits
-for the guest to be saved, checks that a command resumes it with what it wrote to `/tmp`, that its
-stolen time has not gone backward, that a program it left running reads the files it held open in a
-shared folder, one mapped, and that the saved guest is removed, waits for it to be saved again, and
-removes it to check that a command then resumes Linux as it first started, in which the Docker
-checks run. It ends leaving the guest running. On x86_64, a run with `--power restart` boots again
-after the restart, and `linuxRestarted` checks that a command then resumes the guest the computer
-saved as it stopped with what it wrote to `/tmp`. These skip themselves when the Linux component is
-not installed, when the machine runs no guests, and under QEMU's x86_64 emulation with more than one
-processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2
-GB give Linux no room to grow, so the growth check skips itself unless the run has `--memory 4G` or
-more. Install the component in the test media first:
+is told a connection to a port nothing listens on was refused, and reaches a server of its own at
+its interface's address. `linux` sets the host's time zone and checks that Linux has it. Every
+command but those checking [environments](#environments) runs in `system`. The suite removes Linux's
+disk before it starts the guest, so no environment is installed: `linux` checks that Debian 13 is
+not installed without a terminal or `--install`, nor without the internet. Where the run attaches a
+network, the suite serves a registry at the computer's own address over HTTP, with an image of two
+layers made in `system`: its userland and a layer that removes a file and adds one. `linux` checks
+that `--install` installs it and that a command in it runs as the user, with the variable its
+configuration names, without the files the image does not have, and with the shared folders, and can
+make a user namespace, and that an image whose layer does not match its digest is not installed.
+Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that it unplugged some
+of what it grew by and that a command resumes it with the time of day. Before its Docker checks,
+with `saveAfter` set to 15 seconds, `linux` waits for the guest to be saved, checks that a command
+resumes it with what it wrote to `/tmp`, that its stolen time has not gone backward, that a program
+it left running reads the files it held open in a shared folder, one mapped, and that the saved
+guest is removed, waits for it to be saved again, and removes it to check that a command then
+resumes Linux as it first started, in which the Docker checks run. It ends leaving the guest
+running. On x86_64, a run with `--power restart` boots again after the restart, and `linuxRestarted`
+checks that a command then resumes the guest the computer saved as it stopped with what it wrote to
+`/tmp`. These skip themselves when the Linux component is not installed, when the machine runs no
+guests, and under QEMU's x86_64 emulation with more than one processor, as `guests` does
+([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2 GB give Linux no room to
+grow, so the growth check skips itself unless the run has `--memory 4G` or more. Install the
+component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch <arch>)
@@ -948,8 +980,10 @@ two C libraries' `memcpy`, both of which store a large copy
   had looked it up and found it missing.
 - **A file held across a save is opened again by its path**: one the host renamed meanwhile fails,
   and one put in its place is opened instead.
-- **An environment is a chroot**, not a container: its processes share Linux's with every other
-  environment's, and nothing starts its services.
+- **An environment is not a container**: its files are its own, but its processes share Linux's with
+  every other environment's, and nothing starts its services.
+- **Linux does not know when the host is offline**: where it may reach a network, its programs take
+  the computer to have one, and their connections fail as the host's do.
 - **Only an image's environment variables** are used of its configuration: not its user, working
   directory, entry point or command.
 - **Nothing updates or removes an environment**: a tag pulled once stays as it was, and its space

@@ -69,6 +69,9 @@ struct Configuration {
 
   // What Linux may reach through the host, as the agent's Network flags (virtio::Sockets).
   uint32_t network = 0;
+
+  // The Zone message the agent is sent (agentZone).
+  std::string zone;
 };
 
 // A Linux guest: its memory, its devices, and a thread for each of its processors. Linux is entered
@@ -155,6 +158,9 @@ public:
   // Calls `found` with a channel to the GPU buffer Linux knows as `number`, or an invalid one
   // (virtio::Gpu::share), under the guest's lock.
   void shareBuffer(uint32_t number, std::function<void(base::Channel)> found);
+
+  // Sends the agent another Zone message, and from then on after every Hello.
+  void setZone(std::string message);
 
   // The balloon (balloon.h): what Linux last said of its memory, asking it to say again, and the
   // pages it is to give up.

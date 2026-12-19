@@ -103,8 +103,8 @@ public:
   bool saveFirst = false;
 
   // Sends the agent what follows its Hello, and connects the sessions waiting: for a resumed guest
-  // the host's randomness, then the time, Prepare, the network and the user. Under the machine's
-  // lock.
+  // the host's randomness, then the time, the time zone, Prepare, the network and the user. Under
+  // the machine's lock.
   void answer();
 
   // Called under the machine's lock with each message the agent sends on its control connection
@@ -117,6 +117,10 @@ public:
 
   // The name of the user commands run as, which the agent is told after the time. Set before start.
   std::string user;
+
+  // The Zone message, which the agent is sent after the time. Under the machine's lock once the
+  // guest has started.
+  std::string zone;
 
   // What Linux may reach, as Network's flags (agent::kReachLocal and kReachInternet), which the
   // agent is told after the time. Zero leaves Linux without the network. Set before start.

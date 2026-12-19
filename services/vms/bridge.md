@@ -48,7 +48,10 @@ the program gives the window (Wayland's app ID, or X11's class).
 - **A popup** is a popup of the host's, beside the rectangle it is anchored to. One that does not
   take the keyboard, such as a tooltip, takes no input.
 - **An X11 window** is one of these by its type, its transience and whether it is override-redirect.
-  X11 has no scale, so on a scaled display its windows are drawn at 1 and enlarged.
+  X11 has no scale, so on a scaled display its windows are drawn at 1 and enlarged. Every toplevel
+  is at the top left of X's screen, and a popup's place there is taken as one in its window. A menu
+  beside an open one of the same window is its submenu, which opens on the menu's other side where
+  the display has no room, and X is told where each popup went.
 - **Fullscreen** works from either side: a program may ask, and Super+Enter tells it.
 - **Closing** a window, or stopping the computer, asks the program, which may first ask a person.
 
@@ -190,10 +193,6 @@ name, so the agent writes one that is its own dark style and has `XDG_DATA_DIRS`
   folder.
 - Programs that draw their own file dialogs, as X11's do, show Linux's files.
 - X11's programs are not told of the color scheme.
-- A program in an environment cannot make a user namespace, which Linux refuses one in a chroot.
-  Electron's and Chromium's sandbox then needs its set-user-ID helper, which their packages install.
-  Electron unpacked from an archive does not start until its `chrome-sandbox` is root's with mode
-  4755.
 - An icon that is an XPM image is not shown.
 - Applications that run in a terminal are not in the launcher.
 - The screen programs are told of is the first display as it was when the bridge connected.

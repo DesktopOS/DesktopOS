@@ -67,6 +67,9 @@ constexpr auto kListWait = std::chrono::seconds(1);
 constexpr uint64_t kReserve = uint64_t{128} << 20;
 constexpr auto kStatisticsWait = std::chrono::seconds(1);
 
+// More than the longest time zone's rules.
+constexpr size_t kMostZone = 32 << 10;
+
 uint64_t nanoseconds(clockid_t clock) {
   timespec time = {};
   clock_gettime(clock, &time);
@@ -105,6 +108,26 @@ void openDisk(Configuration &configuration) {
   if (opened.ok() && opened.file.valid()) {
     configuration.holes = opened.file.release();
   }
+}
+
+// The Zone message that gives the agent the time zone `name`, or UTC if none of that name is
+// installed (services/time.md#the-database).
+std::string agentZone(std::string name) {
+  std::string rules(kMostZone, 0);
+  auto file = (name.find("..") == std::string::npos)
+                  ? open((std::string(kZoneDirectory) + "/" + name).c_str(), O_RDONLY | O_CLOEXEC)
+                  : -1;
+  auto size = (file < 0) ? -1 : read(file, rules.data(), rules.size());
+  if (file >= 0) {
+    close(file);
+  }
+  rules.resize(static_cast<size_t>(std::max<ssize_t>(size, 0)));
+  if (!rules.starts_with("TZif")) {
+    base::logWarning("The time zone %s could not be read, so Linux has UTC.", name.c_str());
+    name = "UTC";
+    rules.clear();
+  }
+  return agent::Writer(agent::Type::kZone).text(name).text(rules).finish();
 }
 
 class Worker final : public rpc::VmGuest::Service {
@@ -158,6 +181,9 @@ public:
     configuration.folders = std::move(shared_);
     configuration.network = (results.getLocal() ? agent::kReachLocal : 0) |
                             (results.getInternet() ? agent::kReachInternet : 0);
+    // Before Linux starts, so that the first program in it has the time zone.
+    (void)co_await nextRules();
+    configuration.zone = agentZone(zone_);
     openDisk(configuration);
     configuration.gpu = HostGpu::open();
     if (configuration.gpu) {
@@ -571,21 +597,30 @@ private:
     co_return std::move(answer->channel);
   }
 
-  // Keeps pause_, save_ and whether Linux's windows are dark as VmHost.rules gives them.
+  // Keeps pause_, save_, whether Linux's windows are dark and its time zone as VmHost.rules gives
+  // them.
   base::Task rules() {
-    uint64_t known = 0;
-    for (;;) {
-      auto request = host_.rulesRequest();
-      request.setKnown(known);
-      auto answer = co_await request.send();
-      if (!answer.ok()) {
-        co_return;
+    for (auto had = zone_; co_await nextRules(); had = zone_) {
+      if (zone_ != had) {
+        machine_->setZone(agentZone(zone_));
       }
-      known = answer.results().getGeneration();
-      pause_ = answer.results().getPause() * 1000000;
-      save_ = answer.results().getSave() * 1000000;
-      bridge_.setDark(answer.results().getDark());
     }
+  }
+
+  // Takes the rules once they are not those it has, and says whether it could.
+  base::Async<bool> nextRules() {
+    auto request = host_.rulesRequest();
+    request.setKnown(knownRules_);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    knownRules_ = answer.results().getGeneration();
+    pause_ = answer.results().getPause() * 1000000;
+    save_ = answer.results().getSave() * 1000000;
+    bridge_.setDark(answer.results().getDark());
+    zone_ = answer.results().getZone().cStr();
+    co_return true;
   }
 
   // Asks Linux for memory as the host runs short of it: what it can reclaim without stalling, and
@@ -700,6 +735,10 @@ private:
   // for never.
   uint64_t pause_ = inNanoseconds(std::chrono::seconds(30));
   uint64_t save_ = inNanoseconds(std::chrono::minutes(5));
+
+  // The time zone's name, and the generation of the rules that gave it and the two above.
+  std::string zone_;
+  uint64_t knownRules_ = 0;
 
   // The Linux component's files, as VmHost.start names them; the agent's answers to Save,
   // counted; when a save was last not made, which waits save_ before the next; whether one is
