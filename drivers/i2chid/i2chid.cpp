@@ -325,7 +325,7 @@ private:
       if (++failures_ == kFailureLimit) {
         base::logError("%s stopped answering; no longer reading it.", name_.c_str());
         online_ = false;
-        functions_.changed();
+        functions_.left();
       }
       co_return Input::kFailed;
     }

@@ -107,8 +107,9 @@ public:
   // dropped.
   void deliver(const uint8_t *data, size_t length, uint64_t time);
 
-  // Wakes every pending read to look again, for a transport whose device went.
-  void changed() { ready_.notify(); }
+  // The transport's device is gone: ends programs' connections, which tells one that is not reading
+  // too, and fails class drivers' reads.
+  void left();
 
   // Closes every connection, so class drivers and programs see the device end. Calls in flight
   // still finish; see finished().

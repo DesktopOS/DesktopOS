@@ -71,7 +71,7 @@ base::Task pump(Device &device) {
     device.functions.deliver(device.interface.data(), length, device.interface.arrived());
   }
 
-  device.functions.changed();
+  device.functions.left();
 }
 } // namespace
 
@@ -98,7 +98,7 @@ public:
 
   base::rpc::Handled detach(DetachContext context) override {
     device_.interface.detach();
-    device_.functions.changed();
+    device_.functions.left();
     context.reply();
     co_return;
   }

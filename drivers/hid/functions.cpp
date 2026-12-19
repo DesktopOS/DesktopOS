@@ -259,6 +259,16 @@ void Functions::deliver(const uint8_t *data, size_t length, uint64_t time) {
   }
 }
 
+void Functions::left() {
+  for (auto &connection : connections_) {
+    if (connection.program && !connection.ended) {
+      connection.ended = true;
+      connection.server->close();
+    }
+  }
+  ready_.notify();
+}
+
 void Functions::close() {
   for (auto &connection : connections_) {
     connection.ended = true;

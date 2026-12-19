@@ -324,6 +324,8 @@ and a full-access program has. Programs and class drivers speak the same
   is one function, a keyboard with a vendor collection and no IDs is withheld whole.
 - **Requests of the moment.** A program's output report to a Bluetooth peer that is disconnected
   fails, where a class driver's is kept for the next connection.
+- **The connection ends with the device.** So a program learns that a device is gone whether or not
+  it is reading it. A Bluetooth peer is gone once it is forgotten, not while it is disconnected.
 
 `describe` adds the facts a program groups and remembers a device by: the bus, the transport's
 name for the whole device, the same for each of its functions, a USB device's serial number string,

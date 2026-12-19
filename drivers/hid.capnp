@@ -51,8 +51,8 @@ interface HidDevice {
 
   # Up to `count` of the function's input reports in arrival order. Reads consume the connection's
   # FIFO and stay pending while it is empty, as Pointer.read does. A report the reader is too slow
-  # for is dropped, oldest first. kCanceled once the device is gone, and kAccessDenied on a
-  # connection the function's input is withheld from.
+  # for is dropped, oldest first. kAccessDenied on a connection the function's input is withheld
+  # from. Once the device is gone, reads fail, and a program's connection ends.
   read @1 (count :UInt32) -> (reports :List(HidReport));
 
   # A feature report's body, after its ID. kUnexpected if the device does not answer: some features
