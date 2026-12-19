@@ -25,6 +25,7 @@ foreach build, options : library_builds
       'error.cpp',
       'exception.cpp',
       'executor.cpp',
+      'worker.cpp',
       'files.cpp',
       'log.cpp',
       'memoryfiles.cpp',

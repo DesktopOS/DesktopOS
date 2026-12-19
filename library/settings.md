@@ -187,7 +187,9 @@ Observers subscribe to a path prefix. A subscription to `display` receives chang
 below it, and one to `display.*` only those below; callbacks receive the changed path and optional
 before/after values. A change inside an array is reported per element, as `servers[0]`, and reaches
 a subscriber to the array. A store belongs to one thread, normally the one running the program's
-executor.
+executor. `save` waits for the disk on that thread. `saving` gives a function that writes the values as
+they were when it was asked for and touches nothing of the store's, for a
+[worker](executor.md#workers) to run.
 
 ## Key paths
 

@@ -829,16 +829,19 @@ bool Store::reload(Diagnostic &error) {
   return load(impl_->paths, error);
 }
 
-bool Store::save(Diagnostic &error) const {
+bool Store::save(Diagnostic &error) const { return saving()(error); }
+
+std::function<bool(Diagnostic &)> Store::saving() const {
   if (!impl_->loaded) {
-    error = {"", "settings have not been loaded"};
-    return false;
+    return [](Diagnostic &error) {
+      error = {"", "settings have not been loaded"};
+      return false;
+    };
   }
-  std::string text;
-  if (!formatJson(impl_->user, text, error)) {
-    return false;
-  }
-  return files::write(impl_->paths.user, text, error);
+  return [user = impl_->user, path = impl_->paths.user](Diagnostic &error) {
+    std::string text;
+    return formatJson(user, text, error) && files::write(path, text, error);
+  };
 }
 
 const Value *Store::get(std::string_view path) const noexcept {

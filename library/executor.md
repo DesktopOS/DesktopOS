@@ -52,8 +52,29 @@ threads, the Logger's keeper, the compositor's present thread and the wireless l
 each hand a waiting coroutine back this way, with a `Delivery<bool>` whose value only marks that
 it was delivered. With a window host's
 [`perform`](ui/README.md#window-host), work done on another thread is drawn when it finishes.
-Nothing here starts threads; there is no worker pool. `useExecutorThreads` in the test suite posts
-from two threads, stops a waiting run from another, and delivers a worker's result.
+`useExecutorThreads` in the test suite posts from two threads, stops a waiting run from another, and
+delivers another thread's result.
+
+### Workers
+
+The executor starts no threads of its own, and there is no pool of them. A
+[`Worker`](../user-include/base/worker.h) is one thread for work that would hold up everything else
+on an executor's: reading and writing files, decoding, copying much memory.
+`co_await worker.run(function)` runs the function there and gives what it returns, or throws what it
+threw, and the executor goes on with other coroutines meanwhile.
+
+- Functions run one at a time in the order they were given, so two writes of one file land in order.
+  Work that should not wait for other work has a worker of its own.
+- A function owns what it uses, by value or shared pointer, since it runs to its end even where the
+  coroutine awaiting it is destroyed. What it captured is destroyed on the worker's thread before
+  the await ends.
+- A coroutine that has awaited one is in the position of any that has awaited: what it looked at
+  before may have changed or gone.
+- The thread starts with the first function, at the process's priority, and the destructor waits for
+  every function given. Where no thread can be started the functions run on the executor's.
+
+The priority is the process's because a lower one would let an ordinary program's work keep a
+function from finishing while it holds a lock the executor's thread wants, such as the allocator's.
 
 ## Flows
 

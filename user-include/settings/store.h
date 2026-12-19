@@ -40,7 +40,12 @@ public:
   bool load(const SettingsPaths &paths, Diagnostic &error);
   bool loadText(std::string_view system, std::string_view user, Diagnostic &error);
   bool reload(Diagnostic &error);
+
+  // Writes the user layer to its file, which takes as long as the disk does. saving() gives what
+  // save() would do now, with the values as they are now, for another thread to do: calling it does
+  // not touch the store, which belongs to one thread.
   bool save(Diagnostic &error) const;
+  std::function<bool(Diagnostic &)> saving() const;
 
   const Value *get(std::string_view path) const noexcept;
   const Value &effective() const noexcept;

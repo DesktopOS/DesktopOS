@@ -7,13 +7,18 @@
  *   Desktop Test Suite
  **********************************************************/
 #include "children.h"
+#include <algorithm>
 #include <atomic>
 #include <base/async.h>
 #include <base/delivery.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/system/process.h>
+#include <base/worker.h>
+#include <memory>
+#include <optional>
 #include <signal.h>
+#include <stdexcept>
 #include <string.h>
 #include <string>
 #include <thread>
@@ -23,7 +28,8 @@
 // readying a coroutine that has finished ends the program in ready, and idle work waits for
 // everything else. Work posted to an executor from
 // other threads runs on its thread in order, stop from another thread wakes a run waiting on its
-// port, and a Delivery hands a worker thread's result to a coroutine. See library/executor.md.
+// port, a Delivery hands another thread's result to a coroutine, and a Worker runs functions in
+// order on a thread of its own and gives what they return. See library/executor.md.
 namespace desktop::executor_test {
 namespace {
 struct Checks {
@@ -262,6 +268,70 @@ void delivering(Checks &checks) {
   checks.check(got && *got == "worked", "a delivery resumes its coroutine with the value");
   checks.check(!abandoned, "a delivery whose senders are gone resumes with nothing");
 }
+
+void working(Checks &checks) {
+  base::Executor executor;
+  auto owner = std::this_thread::get_id();
+  std::vector<int> order;
+  std::optional<std::string> answered;
+  auto here = true, ordered = false, returned = false, released = false, meanwhile = false;
+  std::string thrown;
+  auto work = [&]() -> base::Task {
+    base::Worker worker(executor, "suite worker");
+
+    // Given without being awaited, and awaited with those before it done.
+    for (int index = 0; index < 20; ++index) {
+      (void)worker.run([&order, index] { order.push_back(index); });
+    }
+    here = co_await worker.run([owner] { return std::this_thread::get_id() == owner; });
+    ordered = order.size() == 20 && std::ranges::is_sorted(order);
+
+    // What a function holds is gone by the time its answer is here.
+    auto held = std::make_shared<int>(0);
+    std::weak_ptr<int> watched = held;
+    answered = co_await worker.run([held = std::move(held)] { return std::string("worked"); });
+    released = watched.expired();
+    returned = co_await worker.run([] {});
+
+    try {
+      (void)co_await worker.run([]() -> int { throw std::runtime_error("refused"); });
+    } catch (const std::exception &caught) {
+      thrown = caught.what();
+    }
+
+    // The executor goes on while a function waits for something it does.
+    std::atomic<bool> gone = false;
+    executor.post([&] { gone = true; });
+    meanwhile = co_await worker.run([&gone] {
+      for (int waited = 0; !gone && waited < 1000; ++waited) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      return gone.load();
+    });
+    executor.stop();
+  };
+  executor.spawn(work());
+  executor.run();
+  checks.check(!here, "a worker's functions run on another thread");
+  checks.check(ordered, "a worker's functions run in the order given, awaited or not");
+  checks.check(answered && *answered == "worked" && returned, "a function's answer is awaited");
+  checks.check(released, "what a function captured is destroyed before its answer arrives");
+  checks.check(thrown == "refused", "what a function throws is thrown where it is awaited");
+  checks.check(meanwhile, "the executor runs while a worker's function does");
+
+  // Destroying a worker runs what it was given, with nobody left to hear of it.
+  std::atomic<int> finished = 0;
+  {
+    base::Worker worker(executor);
+    for (int index = 0; index < 5; ++index) {
+      (void)worker.run([&finished] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        ++finished;
+      });
+    }
+  }
+  checks.check(finished == 5, "a worker finishes what it was given before it goes");
+}
 } // namespace
 } // namespace desktop::executor_test
 
@@ -293,5 +363,6 @@ int useExecutorThreads() {
   stopping(checks);
   runningAgain(checks);
   delivering(checks);
+  working(checks);
   return checks.failures;
 }

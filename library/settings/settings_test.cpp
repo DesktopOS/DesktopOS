@@ -639,6 +639,10 @@ int main(int argc, char **argv) {
   check(fileStore.reset("display.color.profile", error) && fileStore.save(error) &&
             readAll(path) == "{\n  \"display\": {\n    \"scale\": 1.25\n  }\n}\n",
         "reset left an object that sets nothing");
+  auto saving = fileStore.saving();
+  check(fileStore.set("display.scale", Value(1.5), error) && saving(error) &&
+            readAll(path) == "{\n  \"display\": {\n    \"scale\": 1.25\n  }\n}\n",
+        "a save taken before a change did not write the values from before it");
   check(writeSeed(path, R"({"display": {"scale": 2.0}})"), "could not edit settings externally");
   check(fileStore.reload(error), "valid external settings edit was refused");
   check(fileStore.get("display.scale")->asNumber() == 2.0,
