@@ -2693,11 +2693,13 @@ def start_bluetooth(
     atexit.register(stop, rootcanal)
 
     # Ready once its test port listens, which it opens with the others. Probing the HCI port instead would make a
-    # controller for each probe.
+    # controller for each probe. It greets whoever connects to the test port, and aborts if the greeting cannot be
+    # written, so the probe stays until it has some of it.
     deadline = time.monotonic() + 30
     while True:
         try:
-            socket.create_connection(("127.0.0.1", test), timeout=1).close()
+            with socket.create_connection(("127.0.0.1", test), timeout=1) as probe:
+                probe.recv(1)
             break
         except OSError:
             if rootcanal.poll() is not None or time.monotonic() > deadline:
