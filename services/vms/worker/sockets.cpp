@@ -562,6 +562,7 @@ bool Sockets::save(Saved &saved) {
     base::logInfo("Linux's open connections end as it is saved.");
   }
   Device::save(saved);
+  saved.put(nextPort_);
   saved.put(static_cast<uint32_t>(ports_.size()));
   for (auto port : ports_) {
     saved.put(port);
@@ -571,7 +572,7 @@ bool Sockets::save(Saved &saved) {
 
 bool Sockets::load(Loaded &loaded) {
   uint32_t count = 0;
-  if (!Device::load(loaded) || !loaded.get(count)) {
+  if (!Device::load(loaded) || !loaded.get(nextPort_) || !loaded.get(count)) {
     return false;
   }
   for (uint32_t index = 0; index < count; ++index) {

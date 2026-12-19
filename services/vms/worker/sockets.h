@@ -329,6 +329,9 @@ private:
   // randomness, and whether the agent has said Hello since the worker started.
   bool resumed_ = false;
   bool helloed_ = false;
+  // The host's port for the next connection to Linux. A guest saved goes on from it once resumed:
+  // the agent may not have closed the connections that ended yet, and Linux refuses one between
+  // the same ports.
   uint32_t nextPort_ = 1u << 16;
   uint64_t nextId_ = 1;
   uint64_t started_ = 0;
