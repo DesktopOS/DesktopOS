@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <keyboard.capnp.h>
+#include <network/hosts.h>
 #include <utility>
 
 namespace desktop::policy {
@@ -57,6 +58,13 @@ Meaning meaningOfUse(const std::string &entry) {
     if (entry == name) {
       return meaning;
     }
+  }
+  if (entry.starts_with(network::kHostUse)) {
+    auto host = entry.substr(network::kHostUse.size());
+    if (host.starts_with(network::kAnyUnder)) {
+      return {"Connect to any name under " + host.substr(network::kAnyUnder.size()), {}};
+    }
+    return {"Connect to " + host, {}};
   }
   return {entry, {}};
 }

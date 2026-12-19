@@ -620,7 +620,7 @@ its manifest declares ([declared use](../library/loader.md#declared-use)):
 |---|---|
 | This machine: loopback, the unspecified address and every interface's own addresses | `network`, and the other end in the same sandbox, or a listener with `network:guests` and `network:local` |
 | The local network, and the networks a tunnel has specific routes for | `network:local` |
-| Anywhere else: the internet | `network:internet` |
+| Anywhere else: the internet | `network:internet`, or `network:internet/<host>` for [one host](#hosts) |
 
 `network` with no scope reaches only this machine, and reads the configuration, counters and time,
 which is all PosixFs and Stats need. Three more scopes are not about destinations: `network:tunnel` lets a
@@ -646,7 +646,8 @@ started from a terminal with full access reaches everything, as it would on anot
   accepted, when a datagram socket connects, for each datagram sent or received, and for `echo`, so
   a public name that resolves to `192.168.1.1` gains nothing.
 - **Lookups.** A question carries its name to whoever answers for the name's zone, so `resolve` and
-  `resolveAddress` ask DNS servers about any name only for a program with `network:internet`. One with
+  `resolveAddress` ask DNS servers about any name only for a program with `network:internet`. One
+  given [hosts](#hosts) may ask about those, and not for the name of an address. One with
   `network:local` may ask about the names in a [tunnel's domains](#names-in-tunnels), whose networks it
   reaches, but not about the rest when a tunnel answers for every name. Otherwise they fail with
   `kAccessDenied`. Numeric addresses, `localhost` and loopback addresses need no server and
@@ -684,10 +685,35 @@ started from a terminal with full access reaches everything, as it would on anot
 - A tunnel whose provider gives it the internet in pieces, each a specific route, makes the internet
   local to every program while it lasts.
 
-The host test ([reach_test.cpp](network/reach_test.cpp)) checks the classification. The suite's
-`useNetworkReach` ([apps/testsuite/reach.cpp](../apps/testsuite/reach.cpp)) starts copies of
-AccessProbe restricted to `network`, `network:local` or `network:internet`, and checks connecting
-to the local network and the internet, listening, datagrams, lookups, and loopback within and
+### Hosts
+
+`network:internet/<host>` gives a program one host of the internet, and a program may have any number
+of them. `<host>` ([hosts.h](../user-include/network/hosts.h)) is in lower case without a last dot,
+and is one of
+
+- a name of two labels or more, which stands for itself alone;
+- `*.` and such a name, which stands for every name under it and not for the name itself;
+- an IPv4 address.
+
+Such a program may look up the names it was given, and connect and send to the addresses its own
+lookups found for them and to the IPv4 addresses it was given. The service keeps what they found for
+each running program, across its connections and until an hour after the last one opened once none is
+left, and forgets the oldest past 4096 addresses. A program that resolves names some other way, as by
+asking a DNS server itself, reaches neither the server nor the addresses.
+
+A host whose address is on the local network needs `network:local` as well. `network:internet` covers
+every host, as a scope covers the narrower ones below it, and full access has it.
+
+**Limitations.** The service sees addresses and not what is asked of them, so a program given one host
+also reaches every other host at the same address, as many behind a content delivery network are.
+There is no form for an IPv6 address, a port or a range of addresses.
+
+### Testing reach
+
+The host test ([reach_test.cpp](network/reach_test.cpp)) checks the classification and the hosts. The
+suite's `useNetworkReach` ([apps/testsuite/reach.cpp](../apps/testsuite/reach.cpp)) starts copies of
+AccessProbe restricted to `network`, `network:local`, `network:internet` or one host, and checks
+connecting to the local network and the internet, listening, datagrams, lookups, and loopback within and
 across sandboxes, to a listener with `network:guests` among them. None of it needs a network
 attached.
 
@@ -781,7 +807,7 @@ device. What lets it do so:
 
 - Offloads: checksum first (virtio-net and the Realtek both offer it; lwIP can
   disable software checksums per interface), then segmentation.
-- Policy finer than [reach](#reach), by host or port, if something needs it.
+- Policy finer than [hosts](#hosts), by port, if something needs it.
 - ICMP sockets for `ping` without raw-socket authority, as Linux's ping sockets do.
 - Throughput measurement against a host fixture, with `--trace`, before
   committing to the ring transport for driver frames or replacing lwIP.

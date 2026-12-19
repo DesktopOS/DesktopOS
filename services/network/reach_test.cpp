@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstring>
+#include <network/hosts.h>
 
 // Where addresses lead, on the build machine: this machine, the local network or the internet, as
 // the network service grants reach by. See services/network.md#reach.
@@ -92,13 +93,65 @@ int main() {
   Reach none;
   Reach internet{"", "", true, false};
   Reach local{"", "", false, true};
-  check(reaches(none, Destination::kHost) && !reaches(none, Destination::kLocal) &&
-            !reaches(none, Destination::kInternet),
+  auto near = parse("10.0.2.2"), far = parse("192.0.2.1");
+  check(reaches(none, Destination::kHost, parse("127.0.0.1")) &&
+            !reaches(none, Destination::kLocal, near) &&
+            !reaches(none, Destination::kInternet, far),
         "network alone reaches only this machine");
-  check(reaches(internet, Destination::kInternet) && !reaches(internet, Destination::kLocal),
+  check(reaches(internet, Destination::kInternet, far) &&
+            !reaches(internet, Destination::kLocal, near),
         "the internet is not the local network");
-  check(reaches(local, Destination::kLocal) && !reaches(local, Destination::kInternet),
+  check(reaches(local, Destination::kLocal, near) && !reaches(local, Destination::kInternet, far),
         "the local network is not the internet");
+
+  // The hosts a use may name, each written one way.
+  for (auto host :
+       {"example.com", "a-b.example.com", "*.example.com", "192.0.2.1", "_x.example.com"}) {
+    if (!isHost(host)) {
+      printf("check failed: %s is a host\n", host);
+      ++failures;
+    }
+  }
+  for (auto host :
+       {"", "com", "*", "*.", "*.com", "*example.com", "a.*.com", "Example.com", "example.com.",
+        ".example.com", "a..com", "-a.com", "a-.com", "a b.com", "example.com/x"}) {
+    if (isHost(host)) {
+      printf("check failed: \"%s\" is not a host\n", host);
+      ++failures;
+    }
+  }
+  check(holdsName("*.example.com", "a.example.com") &&
+            holdsName("*.example.com", "a.b.example.com") &&
+            !holdsName("*.example.com", "example.com") &&
+            !holdsName("*.example.com", "badexample.com") &&
+            holdsName("example.com", "example.com") && !holdsName("example.com", "a.example.com"),
+        "a host stands for itself, and one after *. for what is under it");
+
+  // Given hosts, only they may be looked up, and only the addresses they had reached, as either
+  // family writes them; and an address of theirs on the local network still needs network:local.
+  Reach listed;
+  listed.hosts = std::make_shared<Hosts>(
+      std::vector<std::string>{"example.com", "*.example.org", "198.51.100.7", "Bad host"});
+  check(listed.hosts->mayLookUp("example.com") && listed.hosts->mayLookUp("a.example.org") &&
+            !listed.hosts->mayLookUp("example.org") && !listed.hosts->mayLookUp("example.net"),
+        "only the hosts given may be looked up");
+  check(!reaches(listed, Destination::kInternet, far), "an address not looked up is out of reach");
+  listed.hosts->found(far);
+  listed.hosts->found(near);
+  check(reaches(listed, Destination::kInternet, far) &&
+            reaches(listed, Destination::kInternet, parse("::ffff:192.0.2.1")) &&
+            reaches(listed, Destination::kInternet, parse("198.51.100.7")) &&
+            !reaches(listed, Destination::kInternet, parse("192.0.2.2")),
+        "the addresses of the hosts given are reached and no others");
+  check(!reaches(listed, Destination::kLocal, near), "a host on the local network is out of reach");
+  for (size_t index = 0; index < Hosts::kMostAddresses; ++index) {
+    auto address = parse("203.0.0.0");
+    address.bytes[2] = static_cast<uint8_t>(index >> 8);
+    address.bytes[3] = static_cast<uint8_t>(index);
+    listed.hosts->found(address);
+  }
+  check(!listed.hosts->holds(far) && listed.hosts->holds(parse("198.51.100.7")),
+        "the address found longest ago is forgotten first");
 
   if (failures) {
     printf("%d network reach check(s) failed.\n", failures);

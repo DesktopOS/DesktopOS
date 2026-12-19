@@ -135,7 +135,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
 | `network` | none | reaching this machine within the program's sandbox, and reading the configuration; see [Reach](../services/network.md#reach) |
 | `network` | `local` | reaching the local network, and being reached from it |
-| `network` | `internet` | reaching the internet, and looking names up |
+| `network` | `internet`, or `internet/<host>` | reaching the internet, and looking names up, or only one [host](../services/network.md#hosts) |
 | `network` | `tunnel` | providing a [tunnel](../services/network.md#tunnels), which carries other programs' traffic |
 | `logger` | `levels` | `Logger.setLevel` and `clearLevel`; see [services/output.md](../services/output.md#changing-levels-while-running) |
 | `logger` | `read` | `Logger.read`, the kernel's log |
@@ -792,7 +792,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `bluetooth.passkeys` | Given: the advertisements of phones offering passkeys, which only the program that showed the phone a QR code can read, and nothing else Bluetooth carries ([passkeys from a phone](../drivers/bluetooth.md#passkeys-from-a-phone)) |
 | `sockets:dev/<its own name>` | Given: a [socket in `/dev`](../services/local-sockets.md#application-sockets) that the person's other programs reach it through; naming another application's is refused |
-| `network:internet`, `network:local` | Asked |
+| `network:internet`, `network:internet/<host>`, `network:local` | Asked: the internet, one [host](../services/network.md#hosts) of it, or the local network |
 | `network:tunnel` | Asked: providing a [tunnel](../services/network.md#tunnels), as a VPN client does, which sees everything routed to it |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |

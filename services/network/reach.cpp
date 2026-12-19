@@ -9,6 +9,7 @@
 #include "reach.h"
 
 #include <algorithm>
+#include <network/hosts.h>
 
 namespace desktop::network {
 namespace {
@@ -36,6 +37,38 @@ Address embedded(const Address &address) {
   return ipv4(address.bytes[12], address.bytes[13], address.bytes[14], address.bytes[15]);
 }
 
+// The IPv4 address `host` writes, if it is one.
+bool parseIpv4(std::string_view host, Address &address) {
+  address = {};
+  for (unsigned index = 0; index < 4; ++index) {
+    auto end = host.find('.');
+    auto part = host.substr(0, end);
+    if (part.empty() || (part.size() > 3) || ((end == std::string_view::npos) != (index == 3))) {
+      return false;
+    }
+    unsigned value = 0;
+    for (auto c : part) {
+      if ((c < '0') || (c > '9')) {
+        return false;
+      }
+      value = value * 10 + static_cast<unsigned>(c - '0');
+    }
+    if (value > 255) {
+      return false;
+    }
+    address.bytes[index] = static_cast<uint8_t>(value);
+    host.remove_prefix((index == 3) ? host.size() : end + 1);
+  }
+  return true;
+}
+
+// An IPv4 address written as an IPv6 one, as the IPv4 one it is.
+Address unmapped(const Address &address) {
+  Address mapped = ipv6(0);
+  mapped.bytes[10] = mapped.bytes[11] = 0xff;
+  return Prefix{mapped, 96}.contains(address) ? embedded(address) : address;
+}
+
 // Ranges that are local wherever the machine is.
 const Prefix kLocalRanges[] = {
     {ipv4(10), 8},        // RFC 1918
@@ -51,6 +84,38 @@ const Prefix kLocalRanges[] = {
     {ipv6(0xff00), 8},    // multicast
 };
 } // namespace
+
+Hosts::Hosts(const std::vector<std::string> &hosts) {
+  for (const auto &host : hosts) {
+    Address address;
+    if (parseIpv4(host, address)) {
+      numeric_.push_back(address);
+    } else if (isHost(host)) {
+      names_.push_back(host);
+    }
+  }
+}
+
+bool Hosts::mayLookUp(std::string_view name) const {
+  return std::ranges::any_of(names_, [&](const auto &host) { return holdsName(host, name); });
+}
+
+void Hosts::found(const Address &address) {
+  auto plain = unmapped(address);
+  if (std::ranges::find(found_, plain) != found_.end()) {
+    return;
+  }
+  if (found_.size() >= kMostAddresses) {
+    found_.pop_front();
+  }
+  found_.push_back(plain);
+}
+
+bool Hosts::holds(const Address &address) const {
+  auto plain = unmapped(address);
+  return (std::ranges::find(numeric_, plain) != numeric_.end()) ||
+         (std::ranges::find(found_, plain) != found_.end());
+}
 
 bool isLoopback(const Address &address) {
   if (!address.ipv6) {
@@ -106,14 +171,14 @@ Destination classify(const Address &address, const Surroundings &surroundings) {
   return surroundings.tunneled ? Destination::kLocal : Destination::kInternet;
 }
 
-bool reaches(const Reach &reach, Destination destination) {
+bool reaches(const Reach &reach, Destination destination, const Address &address) {
   switch (destination) {
   case Destination::kHost:
     return true;
   case Destination::kLocal:
     return reach.local;
   case Destination::kInternet:
-    return reach.internet;
+    return reach.internet || (reach.hosts && reach.hosts->holds(address));
   }
   return false;
 }

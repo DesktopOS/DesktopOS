@@ -121,6 +121,23 @@ void scopes() {
          "a lookup without network:internet");
   expect(probe("network", nullptr, {"lookup", "localhost"}), kAllowed,
          "looking up localhost without network:internet");
+
+  // Given one host, only it may be looked up, and only the addresses it has reached.
+  constexpr char kHost[] = "network:internet/reach.invalid";
+  constexpr char kNumeric[] = "network:internet/192.0.2.1";
+  expect(probe(kHost, nullptr, {"lookup", "other.invalid"}), kRefused,
+         "a lookup of a host that was not given");
+  expect(probe(kHost, nullptr, {"lookup", "under.reach.invalid"}), kRefused,
+         "a lookup of a name under a host that was given");
+  if (probe(kHost, nullptr, {"lookup", "reach.invalid"}) == kRefused) {
+    expect(kRefused, kMissing, "a lookup of a host that was given");
+  }
+  expect(probe(kHost, nullptr, {"reach", kInternet, "9"}), kRefused,
+         "a connection to an address of no host that was given");
+  expect(probe(kNumeric, nullptr, {"reach", kInternet, "9"}), kAllowed,
+         "a connection to an address that was given");
+  expect(probe(kNumeric, nullptr, {"reach", kLocal, "9"}), kRefused,
+         "a connection to the local network with an address on the internet");
 }
 
 void loopback() {

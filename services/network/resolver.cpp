@@ -8,6 +8,7 @@
  **********************************************************/
 #include "resolver.h"
 
+#include "addresses.h"
 #include "domains.h"
 #include "stack.h"
 #include "tunnel.h"
@@ -870,6 +871,11 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
     auto exists = false;
     auto answer = co_await lookUp(each, ipv4, ipv6, asker.outside, found, exists);
     if (exists) {
+      if (asker.hosts && asker.hosts->mayLookUp(each)) {
+        for (const auto &address : found.addresses) {
+          asker.hosts->found(addressOf(address));
+        }
+      }
       co_return answer;
     }
     if (status == SystemCallError::kAccessDenied || status == SystemCallError::kNotFound) {
@@ -882,7 +888,7 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
 bool Resolver::mayAsk(const std::string &name, const Asker &asker) const {
   auto joined = false;
   (void)servers_().serversFor(name, asker.outside, &joined);
-  return asker.internet || (asker.local && joined);
+  return asker.internet || (asker.local && joined) || (asker.hosts && asker.hosts->mayLookUp(name));
 }
 
 base::Async<SystemCallError> Resolver::lookUp(std::string name, bool ipv4, bool ipv6, bool outside,

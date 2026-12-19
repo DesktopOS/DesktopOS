@@ -1013,6 +1013,12 @@ int run() {
              std::pair{"loader:signal", BundleUse::kRefused},
              std::pair{"keys:wireless", BundleUse::kRefused},
              std::pair{"network:internetx", BundleUse::kRefused},
+             std::pair{"network:internet/example.com", BundleUse::kAsked},
+             std::pair{"network:internet/*.example.com", BundleUse::kAsked},
+             std::pair{"network:internet/com", BundleUse::kRefused},
+             std::pair{"network:internet/Example.com", BundleUse::kRefused},
+             std::pair{"network:internet/example.com/x", BundleUse::kRefused},
+             std::pair{"network:local/example.com", BundleUse::kRefused},
          }) {
       if (loader::bundleUse(entry) != expected) {
         std::fprintf(stderr, "A bundle's use of %s was judged wrongly.\n", entry);

@@ -8,13 +8,43 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <network/address.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // What a program may reach through the network service, and where an address leads. Kept free of
 // lwIP so the host test can check the classification. See services/network.md#reach.
 namespace desktop::network {
+
+// The hosts a program may reach on the internet, where it was given `network:internet/<host>` uses
+// and not all of it, and the addresses they had when it looked them up, which are where it may
+// connect. Every connection the program makes to the service shares one. See
+// services/network.md#hosts.
+class Hosts {
+public:
+  // As many addresses as are remembered, past which the one found longest ago is forgotten.
+  static constexpr size_t kMostAddresses = 4096;
+
+  // `hosts`, as isHost (<network/hosts.h>) has them; any other is left out.
+  explicit Hosts(const std::vector<std::string> &hosts);
+
+  // Whether the program may look `name` up, in lower case and without a last dot.
+  bool mayLookUp(std::string_view name) const;
+
+  // One of them had `address` as the program looked it up.
+  void found(const Address &address);
+
+  // Whether `address` is one of them.
+  bool holds(const Address &address) const;
+
+private:
+  std::vector<std::string> names_;
+  std::vector<Address> numeric_;
+  std::deque<Address> found_;
+};
 
 // What one connection to the service may reach, as the Loader described its program in
 // Provider.connect.
@@ -36,6 +66,8 @@ struct Reach {
   // Which running program it is, or zero for the Loader's own connections: every connection a
   // program makes has the same one, and no other program's has.
   uint64_t session = 0;
+  // `network:internet/<host>`, which lets it reach those hosts without `internet`, or null.
+  std::shared_ptr<Hosts> hosts;
 };
 
 // What the service knows of where an address is asked about: this machine's addresses on every
@@ -66,8 +98,9 @@ Destination classify(const Address &address, const Surroundings &surroundings);
 // or ::1. The unspecified address and the interfaces' own are reachable from the network.
 bool isLoopback(const Address &address);
 
-// Whether `reach` covers a destination other than this machine, which is checked by sandbox.
-bool reaches(const Reach &reach, Destination destination);
+// Whether `reach` covers `address`, which leads to `destination`. This machine is checked by
+// sandbox.
+bool reaches(const Reach &reach, Destination destination, const Address &address);
 
 // The scope a destination needs, for the log.
 const char *scopeFor(Destination destination);

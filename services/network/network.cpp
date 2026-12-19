@@ -24,6 +24,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@
 #include <lwip/netif.h>
 #include <lwip/priv/nd6_priv.h>
 #include <lwip/stats.h>
+#include <map>
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -44,12 +46,19 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::network {
 namespace {
 // The longest echo the service waits for.
 constexpr uint32_t kMaxEchoMilliseconds = 60'000;
+
+// What a scope that gives one host of the internet starts with (services/network.md#hosts).
+constexpr std::string_view kHostScope = "internet/";
+
+// How long what a program's lookups found is kept once none of its connections is open.
+constexpr auto kHostsKept = std::chrono::hours(1);
 
 unsigned prefixLength(const ip4_addr_t &mask) { return __builtin_popcount(mask.addr); }
 
@@ -438,7 +447,7 @@ public:
     }
 
     if (auto destination = destinationOf(address, *reach_, *IP4_ADDR_ANY);
-        !reaches(*reach_, destination)) {
+        !reaches(*reach_, destination, addressOf(address))) {
       char text[IPADDR_STRLEN_MAX];
       base::logWarning("%s may not reach %s: it was not given %s.", reach_->application.c_str(),
                        ipaddr_ntoa_r(&address, text, sizeof(text)), scopeFor(destination));
@@ -641,12 +650,15 @@ private:
     co_return ended ? SystemCallError::kCanceled : SystemCallError::kSuccess;
   }
 
-  Asker asker() const { return {reach_->internet, reach_->local, providesTunnel(*reach_)}; }
+  Asker asker() const {
+    return {reach_->internet, reach_->local, providesTunnel(*reach_), reach_->hosts};
+  }
 
   void refuseLookup(const char *what) {
     if (!warnedLookup_) {
       warnedLookup_ = true;
-      base::logWarning("%s may not look up %s: it was not given network:internet.",
+      base::logWarning(reach_->hosts ? "%s may not look up %s: it was given other hosts."
+                                     : "%s may not look up %s: it was not given network:internet.",
                        reach_->application.c_str(), what);
     }
   }
@@ -927,6 +939,7 @@ public:
     // The scopes the program was given, and its sandbox, which loopback stays within.
     auto parameters = context.params();
     auto reach = std::make_shared<Reach>();
+    std::vector<std::string> hosts;
     reach->application = parameters.getApplication().cStr();
     reach->sandbox = parameters.getSandbox().cStr();
     reach->session = parameters.getSession();
@@ -936,6 +949,12 @@ public:
       reach->tunnel = reach->tunnel || (scope == "tunnel");
       reach->providers = reach->providers || (scope == "providers");
       reach->guests = reach->guests || (scope == "guests");
+      if (std::string_view given = scope.cStr(); given.starts_with(kHostScope)) {
+        hosts.emplace_back(given.substr(kHostScope.size()));
+      }
+    }
+    if (!hosts.empty() && !reach->internet) {
+      reach->hosts = hostsOf(reach->session, hosts);
     }
 
     base::Process payer = context.paramHandles.payer.take();
@@ -953,6 +972,21 @@ public:
   }
 
 private:
+  // The hosts given to the program whose session is `session`. Each of its lookups opens a
+  // connection of its own, so what they found is kept between its connections.
+  std::shared_ptr<Hosts> hostsOf(uint64_t session, const std::vector<std::string> &given) {
+    auto now = std::chrono::steady_clock::now();
+    std::erase_if(hosts_, [&](const auto &entry) {
+      return (entry.second.hosts.use_count() == 1) && (now - entry.second.opened > kHostsKept);
+    });
+    auto &known = hosts_[session];
+    if (!known.hosts || !session) {
+      known.hosts = std::make_shared<Hosts>(given);
+    }
+    known.opened = now;
+    return known.hosts;
+  }
+
   struct Caller {
     Caller(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Providers &providers,
            Sockets &sockets, Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
@@ -971,6 +1005,13 @@ private:
   Resolver &resolver_;
   Clock &clock_;
   std::vector<std::unique_ptr<Caller>> callers_;
+
+  // Each program given hosts, by its session, and when it last opened a connection.
+  struct Known {
+    std::shared_ptr<Hosts> hosts;
+    std::chrono::steady_clock::time_point opened;
+  };
+  std::map<uint64_t, Known> hosts_;
 };
 } // namespace
 } // namespace desktop::network

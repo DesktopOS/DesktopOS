@@ -763,7 +763,7 @@ Destination Socket::destinationFrom(const ip_addr_t &address) const {
 }
 
 bool Socket::reaches(const ip_addr_t &address, Destination destination) {
-  if (network::reaches(*reach_, destination)) {
+  if (network::reaches(*reach_, destination, addressOf(address))) {
     return true;
   }
   auto bit = static_cast<uint8_t>(1u << static_cast<unsigned>(destination));

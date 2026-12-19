@@ -7,6 +7,7 @@
  *   Desktop Network Service
  **********************************************************/
 #pragma once
+#include "reach.h"
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/system/systemcall.h>
@@ -78,6 +79,9 @@ struct Asker {
   // It provides a tunnel, so neither what the tunnels say of names nor their routes apply to what
   // it asks: the answer may be what it needs for its tunnel to work.
   bool outside = false;
+  // Without `internet`, the hosts of it the program may reach and so ask about, or null for none.
+  // They are told the addresses found for them.
+  std::shared_ptr<Hosts> hosts;
 };
 
 // Looks names up for every program, through the servers `servers` gives, and remembers the answers

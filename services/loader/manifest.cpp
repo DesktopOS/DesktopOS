@@ -15,6 +15,7 @@
 #include <boost/json/value.hpp>
 #include <filesystem/name.h>
 #include <iterator>
+#include <network/hosts.h>
 #include <string>
 #include <utility>
 
@@ -971,6 +972,12 @@ BundleUse bundleUse(std::string_view entry) {
       (holdsScope("ssh", use.scope) || holdsScope("password", use.scope) ||
        holdsScope("secret", use.scope) || (use.scope == "own"))) {
     return BundleUse::kGiven;
+  }
+
+  // One host of the internet, or the names under a domain (services/network.md#hosts).
+  if (entry.starts_with(network::kHostUse) &&
+      network::isHost(entry.substr(network::kHostUse.size()))) {
+    return BundleUse::kAsked;
   }
 
   // An application's own socket in /dev, which checkBundleDeclaration checks is its own: what
