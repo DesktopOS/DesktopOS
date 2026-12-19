@@ -160,6 +160,13 @@ Keys are sent by their place on the keyboard, and Linux's layout is the US one. 
 
 The chords for copying are the older ones because a terminal in Linux takes Control+C for its own.
 
+A wheel's click is one in Linux too. Fingers on a touchpad scroll by a distance, which each of Linux's
+toolkits multiplies by a factor of its own, whatever the display's scale. The bridge sends a distance
+between them: where the host's own programs move 40 units, Chromium's and Electron's move about 60,
+GTK 3's and Qt's 30 to 40, Firefox 20 and GTK 4's 12. The host does the coasting after a flick, so
+the bridge tells a program that the fingers stopped only a quarter of a second after the last
+movement, when the program no longer coasts on by itself.
+
 A program that locks the pointer [captures](../windows.md#relative-pointer-capture) the host's, and
 one that inhibits shortcuts captures [the keyboard](../windows.md#keyboard-capture). Cursors a
 program names are the host's; one it draws is shown as it drew it.
