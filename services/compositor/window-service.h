@@ -2374,17 +2374,24 @@ private:
   }
 
   // An embedded surface holds fewer, since the window it is in pays for them.
-  // Whether another buffer, attached or acquired, may be added: a window holds eight of either
-  // kind, and a surface embedded in one four it acquired, which the window's program pays for, and
-  // window::kMaximumEmbeddedAttached attached, the GPU memory of the program drawing into it.
-  bool roomFor(bool attached) const {
-    if (!embedded_) {
-      return storage_.size() < kMaximumBuffers;
+  // Whether another buffer, attached or acquired, may be added: a window holds eight of each kind,
+  // and a surface embedded in one four it acquired, which the window's program pays for, and
+  // window::kMaximumEmbeddedAttached attached, the GPU memory of the program drawing into it. The
+  // first refusal is logged, since a window that keeps its buffers is refused for every picture.
+  bool roomFor(bool attached) {
+    auto held = static_cast<size_t>(std::ranges::count_if(
+        storage_, [attached](const Storage &each) { return each.attached == attached; }));
+    auto most = !embedded_ ? kMaximumBuffers
+                : attached ? desktop::window::kMaximumEmbeddedAttached
+                           : kMaximumEmbeddedBuffers;
+    if (held < most) {
+      return true;
     }
-    auto held = std::ranges::count_if(
-        storage_, [attached](const Storage &each) { return each.attached == attached; });
-    return static_cast<size_t>(held) <
-           (attached ? desktop::window::kMaximumEmbeddedAttached : kMaximumEmbeddedBuffers);
+    if (!std::exchange(refusedRoom_, true)) {
+      desktop::base::logWarning("Window %u has %zu %s buffers, and may have no more.", identifier_,
+                                held, attached ? "attached" : "acquired");
+    }
+    return false;
   }
 
   const Storage *find(uint32_t identifier) const {
@@ -2620,6 +2627,8 @@ private:
   uint32_t generation_ = 0;
 
   std::vector<Storage> storage_;
+  // Whether it has been refused a buffer for having too many (roomFor).
+  bool refusedRoom_ = false;
   uint32_t nextBuffer_ = 1;
 
   // Whether this serves a surface embedded in a window (serveEmbedded); and, for a window, the

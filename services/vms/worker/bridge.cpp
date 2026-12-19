@@ -138,6 +138,11 @@ struct Shown {
     bool dropped = false;
   };
   std::map<uint32_t, Attached> attached;
+  // The bridge's name for the one the window shows, or zero while it shows the worker's pixels.
+  uint32_t showing = 0;
+
+  // Whether its last picture could not be shown, which is logged once for each run of them.
+  bool failing = false;
 };
 using ShownPointer = std::shared_ptr<Shown>;
 
@@ -975,13 +980,17 @@ private:
       co_return;
     }
     if (result == window::CommitResult::kPresented) {
+      shown->showing = message.buffer;
+      shown->failing = false;
       shown->changes.push_front(std::move(damage));
       if (shown->changes.size() > kMostChanges) {
         shown->changes.pop_back();
       }
     } else if (result == window::CommitResult::kFailed) {
       // Taken as shown, since drawing it again would fail again.
-      base::logWarning("A picture of a window of Linux's was not shown.");
+      if (!std::exchange(shown->failing, true)) {
+        base::logWarning("A window of Linux's is not showing what is drawn in it.");
+      }
       shown->changes.clear();
     }
     // What a commit refused for a new configuration read of it, follow does not hear of.
@@ -993,9 +1002,11 @@ private:
                                 result != window::CommitResult::kReconfigured, 0};
     auto dropped = false;
     for (const auto &[name, held] : shown->attached) {
+      // A commit the compositor did not take leaves its buffer as free as one it has replaced.
+      auto unused = (name == message.buffer) && (name != shown->showing);
       if (held.dropped) {
         dropped = true;
-      } else if (held.buffer && std::ranges::contains(released, held.buffer)) {
+      } else if (unused || (held.buffer && std::ranges::contains(released, held.buffer))) {
         names.append(reinterpret_cast<const char *>(&name), sizeof(name));
         ++done.released;
       }

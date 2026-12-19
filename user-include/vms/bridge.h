@@ -271,7 +271,8 @@ typedef struct desktop_bridge_commit {
 
 // DONE: the commit `sequence` is on the screen, or with `shown` zero, is not and will not be, since
 // the window was configured again. The window can be drawn again. `released` identifiers of
-// attached buffers follow, which the host has stopped reading.
+// attached buffers follow, which the host has stopped reading, or never will have read: the
+// commit's own is among them if it is not shown.
 typedef struct desktop_bridge_done {
   uint32_t window;
   uint32_t sequence;
