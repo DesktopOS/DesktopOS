@@ -824,7 +824,8 @@ Mesa and of Intel's media driver that the host's are
 An environment's own Mesa may lack the driver for a native context, and none has the one for Intel's,
 whose protocol is DesktopOS's. The agent mounts them in each environment that has GNU's C library
 for x86-64, and starts its commands with the variables that name them to the libraries that load
-drivers:
+drivers. All but Intel's video driver are there for 32-bit programs too, and each variable names
+those after the 64-bit ones, for each program's loader to take what it can:
 
 | Library | Variable | AMD | Intel |
 | --- | --- | --- | --- |
@@ -839,7 +840,13 @@ the drivers as it would for any: in Debian 13, `sudo apt install libvulkan1` for
 `libegl1` for OpenGL, which on Intel's GPU needs `libvulkan1` too, and `libva2` for video. The
 drivers load the window system's libraries (libxcb's, libxshmfence, libwayland-client) from the
 environment. Those come with the packages apt recommends with `libvulkan1`: without one, the loader
-leaves the driver out, and programs find no GPU or a software renderer.
+leaves the driver out, and programs find no GPU or a software renderer. 32-bit programs need the
+same of their own architecture, such as `libvulkan1:i386`.
+
+An X11 program that draws with OpenGL through GLX uses its environment's own Mesa, not these
+drivers, since the library is found by a name with no path. Where that Mesa does not speak the GPU's
+native context, as Debian 13's does not, it draws with Zink over the Vulkan driver here, if it finds
+the GPU that way, and otherwise on the processor.
 
 ### Sound
 
@@ -894,6 +901,32 @@ Which controllers the host itself reaches is what decides: Xbox controllers over
 Sony's, Nintendo's and other HID controllers over USB. Xbox controllers on USB, and those with
 Microsoft's wireless adapter, speak a protocol that is not HID, and Sony's and Nintendo's use
 Bluetooth Classic, whose HID profile the host [lacks](../drivers/bluetooth.md#later).
+
+### Games
+
+Steam, and Windows games through Proton, run in an [environment](#environments) on x86_64. In
+Debian 13:
+
+```sh
+curl -fsSL https://repo.steampowered.com/steam/archive/stable/steam.gpg |
+  sudo tee /usr/share/keyrings/steam.gpg > /dev/null
+echo 'deb [arch=amd64,i386 signed-by=/usr/share/keyrings/steam.gpg]' \
+  'https://repo.steampowered.com/steam/ stable steam' |
+  sudo tee /etc/apt/sources.list.d/steam.list
+sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install steam-launcher
+```
+
+Steam is then in the launcher. What games need beyond what any program does:
+
+- **32-bit programs.** Steam itself, many games, and parts of Wine are 32-bit. Linux's kernel runs
+  them, and the [GPU's drivers](#the-gpu) are there for them.
+- **Waits as Windows does them.** Linux's kernel has `ntsync`, which Wine uses in place of slower
+  waits of its own, and has Wine answer the system calls of programs that make them without
+  Windows' libraries (`SYSCALL_USER_DISPATCH`).
+- **The whole display**, which a game that asks for it covers. Games are X11's programs, which on a
+  scaled display [draw at 1 and are enlarged](vms/bridge.md#windows): at 200%, a game has half the
+  display's width and height to draw.
+- **User namespaces**, which Steam's containers are made of, are any user's to make.
 
 ### What runs in a guest
 
@@ -1103,6 +1136,31 @@ after each small piece of work. The memory is mapped the same in both, so its fi
 two C libraries' `memcpy`, both of which store a large copy
 [past the cache](../library/README.md#the-c-library). The host's are from 2026-12-16 on both laptops.
 
+### Testing games
+
+Nothing in the suite runs Steam, Proton or a game. [gametest](../apps/testsuite/linux/gametest.c) is
+a small Windows game for checking them by hand: it draws with Direct3D 11 over the whole display,
+and shows and rumbles a controller through XInput. In Debian 13, with
+`sudo apt install gcc-mingw-w64-x86-64 gcc-mingw-w64-i686`, and Proton run by
+[umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) or by adding the program to
+Steam:
+
+```sh
+curl -O https://raw.githubusercontent.com/desktopos/DesktopOS/master/apps/testsuite/linux/gametest.c
+for arch in x86_64 i686; do
+  $arch-w64-mingw32-gcc -O2 -mwindows -o gametest-$arch.exe gametest.c \
+    -ld3d11 -ldxgi -lxinput -luuid -lgdi32
+done
+umu-run ./gametest-x86_64.exe 60; cat gametest.log
+```
+
+On x86_64 under KVM on a Core i9-9980XE (2026-12-19), with GE-Proton 11-19 in Debian 13 and no GPU,
+both covered the display at about 115 frames a second drawn on the processor, with input and rumble
+of a simulated Xbox controller over Bluetooth and DualSense over USB, each unplugged and plugged in
+again as the game ran. With [TestGpu](#testing-the-gpu) as either GPU, both found the GPU's driver in
+Proton's container. Steam was run as far as its sign-in window. None of its games has been run, nor
+any game on a GPU that draws.
+
 ## Limitations
 
 - **Only TCP and UDP** go through: `ping` and raw sockets do not work.
@@ -1184,6 +1242,7 @@ two C libraries' `memcpy`, both of which store a large copy
 - **The GPU draws only for environments with GNU's C library**, on x86-64: not for `system`'s programs,
   Alpine's or containers'. What each library lacks is in
   [linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md#what-doesnt-work).
+- **Games whose anti-cheat refuses a virtual machine or Proton** do not run.
 - **Xbox controllers on USB, and Sony's and Nintendo's over Bluetooth**, are not
   [controllers Linux has](#game-controllers).
 - **What Linux's windows lack** is in [their own list](vms/bridge.md#limitations).
