@@ -387,6 +387,37 @@ int testGraphite(bool accelerated) {
   }
   compare("20 frames queued without waiting, then read back,", microsecondsSince(start));
 
+  // Read back without waiting: the pixels arrive in a later checkFinished(), once. A picture of
+  // another size is refused, and nothing is called.
+  {
+    std::fill(gpu.begin(), gpu.end(), 0xdeadbeef);
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    auto calls = 0;
+    auto copied = false;
+    auto read = [&](const SkPixmap *got) {
+      ++calls;
+      copied = got && got->readPixels(pixels);
+    };
+    if (context->startReadingPixels(*recorder, *surface, info.makeWH(kSize, kSize / 2), read) ||
+        !context->startReadingPixels(*recorder, *surface, info, read)) {
+      base::logError("Graphite: starting a readback was not refused and allowed as it should be.");
+      return failures + 1;
+    }
+    auto started = microsecondsSince(start);
+    while (!calls && microsecondsSince(start) < 5'000'000) {
+      usleep(1000);
+      context->checkFinished();
+    }
+    context->checkFinished();
+    if (calls != 1 || !copied) {
+      base::logError("Graphite: a readback not waited for was answered %d time(s).", calls);
+      return failures + 1;
+    }
+    base::logInfo("Graphite: a readback was started in %llu us.",
+                  static_cast<unsigned long long>(started));
+    compare("a readback not waited for", microsecondsSince(start));
+  }
+
   {
     auto slide = SkSurfaces::RenderTarget(recorder.get(), info);
     if (!slide || !drawWorkspaceSlide(*raster->getCanvas()) ||

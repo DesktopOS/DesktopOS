@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <desktop/export.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -115,6 +116,17 @@ public:
   // its dimensions, waiting for the GPU to finish. For screenshots, tests and measurements: a
   // synchronous readback is not a presentation path.
   bool readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface, const SkPixmap &into);
+
+  // The same without waiting. `read` is called once, with the pixels as `info` says, which last as
+  // long as the call, or with null if they could not be read: from checkFinished() after the GPU
+  // has finished, from another call that learns what it finished, or as the context is destroyed.
+  // False, and `read` is never called, if the GPU could not be given the work.
+  using Read = std::function<void(const SkPixmap *pixels)>;
+  bool startReadingPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface,
+                          const SkImageInfo &info, Read read);
+
+  // Learns which work the GPU has finished and lets go of what that work held. Never waits.
+  void checkFinished();
 
   // An image of `holds` another process can map and write while Graphite samples it, wrapped for
   // `recorder`. Of pixels, sampled alpha is one unless `premultiplied`, when the stored alpha is

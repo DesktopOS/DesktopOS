@@ -76,7 +76,9 @@ threw, and the executor goes on with other coroutines meanwhile.
 The priority is the process's because a lower one would let an ordinary program's work keep a
 function from finishing while it holds a lock the executor's thread wants, such as the allocator's.
 
-The [application catalog's](../apps/shell/launcher.md#application-catalog) watcher reads on one.
+The compositor's workers are described in [Work beside
+composition](../services/windows.md#work-beside-composition). The
+[application catalog's](../apps/shell/launcher.md#application-catalog) watcher reads on one.
 
 ## Flows
 

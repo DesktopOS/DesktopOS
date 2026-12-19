@@ -224,12 +224,12 @@ public:
   // set on recording/submission failure, which requires the usual CPU fallback.
   sk_sp<SkImage> snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed);
 
-  // Draws `area` of `scene` as `still` says, over nothing, and copies it into `into`, which has the
-  // area's size and says what space it is drawn in. Waits for the GPU, which finishes everything
-  // submitted before it too, so it is for a picture a person asked for and not for a pass. False if
-  // it could not be drawn or read.
+  // Draws `area` of `scene` as `still` says, over nothing, and starts reading it back as `info`
+  // says, which has the area's size and the space it is drawn in. `read` is given the pixels once
+  // the GPU has finished, as VulkanContext::startReadingPixels says; until then nothing waits.
+  // False if it could not be drawn, and then `read` is never called.
   bool readStill(Scene &scene, const Rectangle &area, const Scene::Still &still,
-                 const SkPixmap &into);
+                 const SkImageInfo &info, drawing::VulkanContext::Read read);
 
   // Starts the thread that waits for presents, which resumes the coroutine awaiting shown() on
   // `executor`.

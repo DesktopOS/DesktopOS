@@ -2671,11 +2671,14 @@ pixel is opaque but around a window. There is no picture of a locked session, of
 The pixels are in the space the output [prefers](#window-colors), which the answer describes, so a
 wide display's colors are kept and [night light](color-proposal.md#night-light) is not in them. They are drawn
 for the picture rather than read back from the display, by `Scene::paintStill`: on the CPU into the
-answer's memory, or on the GPU into an image then copied there, which the compositor waits for. The
-memory is charged to the caller.
+answer's memory, or on the GPU into an image then copied there. The memory, which is charged to the
+caller, is made [beside composition](#work-beside-composition), and the picture is of the screen as it
+is once the memory is there. The compositor goes on drawing frames while the GPU draws the picture,
+asking every millisecond whether it has finished. After five seconds the call fails.
 
 The suite's `useScreenshots` checks the pictures of the screen and of a window, who may take one, one
-selection at a time, and that a trusted window ends a selection and allows no picture. What is in a
+selection at a time, and that a trusted window ends a selection and allows no picture. Reading a
+picture back without waiting is checked by its `Graphite`, on a machine with a Vulkan device. What is in a
 picture and how a selection is drawn are tested on the build machine by `compositing`, and the
 pointer being withheld by `input routing`.
 
@@ -2845,10 +2848,16 @@ long delays the next frame of every window. What could is given to one of three
 | --- | --- |
 | `files` | Reading and writing the [workspaces](#keeping-workspaces), the [pinned copies](#clipboard-history) and the saved [brightness](#brightness), whose JSON files are each written with an `fsync` |
 | `clipboard` | Copying, checking, comparing and summarizing clips past the inline bound, for the [clipboard](#clipboard), its history and [drags](#drag-and-drop) |
-| `pictures` | Reading, decoding and scaling the [wallpaper](#the-desktop) |
+| `pictures` | Reading, decoding and scaling the [wallpaper](#the-desktop), making the memory of a [screenshot](#screenshots), and loading the fonts of window titles |
 
 They are apart so that a paste waits for neither the disk nor a picture. The [application
 catalog](../apps/shell/launcher.md#application-catalog) is read again on a worker of its watcher's.
+
+A caption shows a window's new title at once when the caption font has all its characters
+(`Text::covers`). For any other the caption keeps the title before it, or none in a new window, until
+a worker has drawn the title once where nobody sees it, since finding a font with a character opens
+each installed font in turn. The characters the caption font has are loaded the same way as the
+compositor starts.
 
 A handler that waits for a worker can find its window gone, since a window goes as its channel closes
 whether or not a call on it is waiting; see `WindowService::life_`.
@@ -2863,14 +2872,16 @@ the CPU:
 | Checking a copy of 5,000 files, then refused ([why](#files-cut-and-copied)) | 7,008 ms | under 3 ms |
 | Setting a wallpaper of 24 megapixels | 383 ms | 7 ms, a frame |
 | Copying 64 MB | 322 ms | under 3 ms |
+| The first title in Japanese | 159 ms | under 3 ms |
 | Pinning a copy of 15 MB | 103 ms | under 3 ms |
+| The first frame of the first window | 90 ms | 9 ms, a frame |
 | Reading 64 MB back | 52 ms | under 3 ms |
 
 Still on the thread, and so able to delay a frame:
 
-- Drawing: each frame composed on the CPU, and a [screenshot](#screenshots), whose memory is made there
-  and which on the GPU waits for the pixels.
-- The first title in a script the caption font lacks, whose font is found and read as it is drawn.
+- Drawing: each frame composed on the CPU, and a screenshot there, which costs about what a frame of
+  the whole screen does. On the GPU a screenshot's pixels are copied out on the thread once the GPU
+  has finished.
 - The first frame that shows a new wallpaper on the GPU, which uploads the picture.
 - Opening the GPU again after it has failed, changing the caption font, and reading a display's color
   profile or a program's icon for the first time.

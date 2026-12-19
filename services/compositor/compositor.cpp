@@ -932,6 +932,37 @@ std::unique_ptr<desktop::drawing::Text> openTitle(const std::string &family,
                                       desktop::window::emPixels(font.size, scale));
 }
 
+// Draws `titles`, and the characters most titles are made of, where nobody sees them, so what that
+// reads is in memory when a caption draws them: ICU's data, the fonts and their glyphs. The fonts
+// are the process's, so it is for a worker.
+void loadFontsOf(const std::vector<std::string> &titles, const std::string &family,
+                 const desktop::ui::Font &font, uint32_t scale) {
+  // As much of a title as any caption is wide enough to show.
+  constexpr int32_t kWidest = 4096;
+
+  auto text = openTitle(family, font, scale);
+  if (!text) {
+    return;
+  }
+  auto draw = [&](std::string_view title) {
+    const auto &metrics = text->metrics();
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+        std::clamp(text->measure(title), 1, kWidest), static_cast<int>(metrics.lineHeight)));
+    if (surface) {
+      text->draw(*surface->getCanvas(), title, 0, static_cast<int32_t>(metrics.ascent),
+                 SK_ColorBLACK);
+    }
+  };
+  std::string common;
+  for (char character = ' '; character <= '~'; ++character) {
+    common += character;
+  }
+  draw(common + "…");
+  for (const auto &title : titles) {
+    draw(title);
+  }
+}
+
 using desktop::compositor::Chrome;
 using desktop::compositor::Delivery;
 using desktop::compositor::Layout;
@@ -1968,6 +1999,9 @@ private:
     };
     std::vector<Embedded> embedded;
 
+    // The title its caption shows; see captionTitle().
+    std::string caption;
+
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
 
@@ -2202,11 +2236,12 @@ private:
   desktop::base::Executor &executor_;
 
   // Threads for what would otherwise hold up every frame: reading and writing the compositor's
-  // files; copying, checking and comparing large clips; and making wallpapers. Apart, so a paste
-  // waits on neither the disk nor a picture. See services/windows.md, Work beside composition.
+  // files; copying, checking and comparing large clips; and making wallpapers and the memory of
+  // screenshots. Apart, so a paste waits on neither the disk nor a picture. See
+  // services/windows.md, Work beside composition.
   desktop::base::Worker &files_;
   desktop::base::Worker clips_{executor_, "clipboard"};
-  desktop::base::Worker pictures_{executor_, "wallpaper"};
+  desktop::base::Worker pictures_{executor_, "pictures"};
 
   // The outputs composed onto, each on the GPU where it can. Declared before the windows, which
   // hold the GPU's images, so they are destroyed after them. See Output.
@@ -2386,6 +2421,10 @@ private:
   // The installed family captions are drawn in, empty when none is, and the caption text at the
   // current scale.
   std::string titleFamily_;
+
+  // Whether loadTitles() is running, and whether it has loaded the caption font.
+  bool loadingTitles_ = false;
+  bool titleFontLoaded_ = false;
 
   // The panel's height in logical units, as panelHeightFor makes it for the UI font.
   uint32_t panelHeight_ = kPanelHeight;
@@ -2848,10 +2887,26 @@ private:
   std::vector<uint32_t> picturedWith(uint32_t window);
   std::vector<uint32_t> unpictured() const;
 
-  // Draws `area` of `output` as `still` says into new memory charged to `payer`, in the space the
-  // output prefers, so night light does not warm it, and answers `context` with it.
-  void takePicture(desktop::rpc::Compositor::ScreenshotContext &context, const Payer &payer,
-                   Output &output, const Rectangle &area, const Scene::Still &still);
+  // What a screenshot is of: the window, unless it is of the screen or a selection; the output, and
+  // the size it had when a selection was drawn on it; and the part of the output shown and how.
+  struct Aim {
+    ::ScreenshotSubject subject;
+    uint32_t window = 0;
+    uint32_t output = 0;
+    desktop::compositor::Output size;
+    Rectangle area;
+    Scene::Still still;
+  };
+
+  // Brings `aim` up to date with what is there now. Says why there can be no picture of it, or
+  // kSuccess.
+  desktop::SystemCallError take(Aim &aim);
+
+  // Draws what `aim` says into new memory charged to `payer`, in the space the output prefers, so
+  // night light does not warm it, and answers `context` with it. Frames go on being drawn while the
+  // memory is made and the GPU works, so the picture is of the moment between the two.
+  desktop::base::Task takePicture(desktop::rpc::Compositor::ScreenshotContext context, Payer payer,
+                                  Aim aim);
 
   // The window whose menu the last press took focus from, or zero, so Compositor.currentMenu from
   // the panel control pressed closes the menu rather than opening it again.
@@ -2870,6 +2925,15 @@ private:
 
   // A program's own icon, or null for the generic one.
   std::shared_ptr<const desktop::drawing::Icon> iconFor(const std::string &application);
+
+  // The title `entry`'s caption shows: the window's own, or the one before it until the fonts its
+  // own needs are loaded, which this starts. Finding a font for a character the caption font lacks
+  // and reading it would otherwise hold up every frame.
+  const std::string &captionTitle(Entry &entry);
+
+  // Loads the caption font, then the fonts of the titles no caption shows yet, until every caption
+  // shows its window's.
+  desktop::base::Task loadTitles();
 
   // The arrangement may have changed, so the file may need saving.
   void arranged() {
@@ -6570,41 +6634,46 @@ desktop::base::Task Screen::watchGuide() {
 }
 
 void Screen::screenshot(desktop::rpc::Compositor::ScreenshotContext context, Payer payer) {
-  auto subject = context.params().getSubject();
-  if (subject == ::ScreenshotSubject::SELECTION) {
+  Aim aim{.subject = context.params().getSubject(), .output = workspaces_.current()};
+  switch (aim.subject) {
+  case ::ScreenshotSubject::SELECTION:
     startSelecting(std::move(context), std::move(payer));
     return;
-  }
-
-  Scene::Still still;
-  auto key = workspaces_.current();
-  Rectangle area;
-  if (subject == ::ScreenshotSubject::WINDOW) {
-    auto window = pictured();
-    if (window) {
-      key = outputOf(window);
-      still = {picturedWith(window), true};
-      area = outputAt(key).scene.extentOf(still.windows);
-    }
-  } else if (subject == ::ScreenshotSubject::SCREEN) {
-    still = {unpictured(), false};
-    const auto &size = outputAt(key).scene.output();
-    area = {0, 0, size.width, size.height};
-  } else {
+  case ::ScreenshotSubject::WINDOW:
+    aim.window = pictured();
+    break;
+  case ::ScreenshotSubject::SCREEN:
+    break;
+  default:
     context.fail(desktop::SystemCallError::kInvalid);
     return;
   }
+  executor_.spawn(takePicture(std::move(context), std::move(payer), std::move(aim)));
+}
 
-  auto &output = outputAt(key);
+desktop::SystemCallError Screen::take(Aim &aim) {
+  if (aim.window) {
+    aim.output = outputOf(aim.window);
+  }
+  auto &output = outputAt(aim.output);
   if (auto why = unpicturable(output); why != desktop::SystemCallError::kSuccess) {
-    context.fail(why);
-    return;
+    return why;
   }
-  if (area.empty()) {
-    context.fail(desktop::SystemCallError::kNotFound);
-    return;
+
+  const auto &size = output.scene.output();
+  if (aim.subject == ::ScreenshotSubject::WINDOW) {
+    aim.still = {aim.window ? picturedWith(aim.window) : std::vector<uint32_t>(), true};
+    aim.area = output.scene.extentOf(aim.still.windows);
+  } else {
+    aim.still = {unpictured(), false};
+    if (aim.subject == ::ScreenshotSubject::SCREEN) {
+      aim.area = {0, 0, size.width, size.height};
+    } else if (size.width != aim.size.width || size.height != aim.size.height) {
+      return desktop::SystemCallError::kInterrupted;
+    }
   }
-  takePicture(context, payer, output, area, still);
+  return aim.area.empty() ? desktop::SystemCallError::kNotFound
+                          : desktop::SystemCallError::kSuccess;
 }
 
 desktop::SystemCallError Screen::unpicturable(const Output &output) const {
@@ -6650,66 +6719,120 @@ std::vector<uint32_t> Screen::unpictured() const {
   return found;
 }
 
-void Screen::takePicture(desktop::rpc::Compositor::ScreenshotContext &context, const Payer &payer,
-                         Output &output, const Rectangle &area, const Scene::Still &still) {
-  auto composition = compositionOf(output);
-  auto info =
-      SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
-                        kBGRA_8888_SkColorType, kPremul_SkAlphaType,
-                        composition.preferred ? composition.preferred : SkColorSpace::MakeSRGB());
-  auto stride = info.minRowBytes();
-  auto bytes = info.computeByteSize(stride);
-
+namespace {
+// The memory of a screenshot, mapped, and whether the GPU has been heard from about it and filled
+// it. Shared with what reads it back from the GPU, which may finish after nobody waits for it.
+struct Picture {
+  uint32_t width = 0;
+  uint32_t height = 0;
   desktop::base::Pageset pages;
   desktop::base::Vmar mapping;
   void *pixels = nullptr;
-  try {
-    pages = desktop::base::Pageset::create(bytes);
-    pages.alloc(0, bytes);
-    if (payer && payer->valid()) {
-      pages.chargeIfRunning(payer->handle());
+  bool read = false;
+  bool drawn = false;
+
+  size_t stride() const { return size_t{width} * sizeof(uint32_t); }
+
+  // Null if there is no memory for it. Clearing the pages takes as long as a frame may on a large
+  // screen, so it is for a worker.
+  static std::shared_ptr<Picture> make(uint32_t width, uint32_t height) {
+    auto made = std::make_shared<Picture>();
+    made->width = width;
+    made->height = height;
+    auto bytes = made->stride() * height;
+    try {
+      made->pages = desktop::base::Pageset::create(bytes);
+      made->pages.alloc(0, bytes);
+      made->mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, bytes);
+      made->pixels = reinterpret_cast<void *>(
+          made->mapping.map(made->pages, bytes, desktop::MemoryPermissions::kReadWrite,
+                            desktop::MemoryCache::kWriteBack, 0, made->mapping.start()));
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("A screenshot of %zu bytes could not be held: %s.", bytes,
+                                thrown.what());
+      return nullptr;
     }
-    mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, bytes);
-    pixels =
-        reinterpret_cast<void *>(mapping.map(pages, bytes, desktop::MemoryPermissions::kReadWrite,
-                                             desktop::MemoryCache::kWriteBack, 0, mapping.start()));
-  } catch (const std::exception &thrown) {
-    desktop::base::logWarning("A screenshot of %zu bytes could not be held: %s.", bytes,
-                              thrown.what());
+    return made;
   }
-  if (!pixels) {
-    context.fail(desktop::SystemCallError::kNoMemory);
-    return;
+};
+
+// How often a screenshot asks whether the GPU has finished with it, and how long it goes on asking.
+constexpr std::chrono::milliseconds kPictureAsks(1);
+constexpr std::chrono::seconds kPictureWait(5);
+} // namespace
+
+desktop::base::Task Screen::takePicture(desktop::rpc::Compositor::ScreenshotContext context,
+                                        Payer payer, Aim aim) {
+  // A window may have moved, or the session locked, while the memory was made.
+  std::shared_ptr<Picture> picture;
+  for (;;) {
+    if (auto why = take(aim); why != desktop::SystemCallError::kSuccess) {
+      context.fail(why);
+      co_return;
+    }
+    if (picture && picture->width == aim.area.width && picture->height == aim.area.height) {
+      break;
+    }
+    picture = co_await pictures_.run([width = aim.area.width, height = aim.area.height] {
+      return Picture::make(width, height);
+    });
+    if (!picture) {
+      context.fail(desktop::SystemCallError::kNoMemory);
+      co_return;
+    }
+  }
+  if (payer && payer->valid()) {
+    picture->pages.chargeIfRunning(payer->handle());
   }
 
-  SkPixmap into(info, pixels, stride);
-  auto drawn = false;
+  auto &output = outputAt(aim.output);
+  auto composition = compositionOf(output);
+  auto info =
+      SkImageInfo::Make(static_cast<int>(aim.area.width), static_cast<int>(aim.area.height),
+                        kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                        composition.preferred ? composition.preferred : SkColorSpace::MakeSRGB());
+  SkPixmap into(info, picture->pixels, picture->stride());
   if (onGpu(output)) {
     // A mirror a queued present may still sample is as its last pass drew it.
     if (output.presentsQueued.empty()) {
       refreshMirrors(output);
     }
-    drawn = output.gpu->readStill(output.scene, area, still, into);
+    auto started = output.gpu->readStill(output.scene, aim.area, aim.still, info,
+                                         [picture, into](const SkPixmap *pixels) {
+                                           picture->read = true;
+                                           picture->drawn = pixels && pixels->readPixels(into);
+                                         });
     gpuWorked();
+    if (started) {
+      // The output may leave the GPU, or be gone, before the GPU has finished.
+      auto device = output.gpu->sharedDevice();
+      auto until = desktop::base::deadlineAfter(kPictureWait);
+      auto timer = desktop::base::Timer::create();
+      while (!picture->read && desktop::base::MonotonicClock::now() < until) {
+        timer.setAfter(kPictureAsks, std::chrono::nanoseconds(0));
+        co_await desktop::base::Awaitable(executor_, timer.handle());
+        device->context().checkFinished();
+      }
+    }
   } else if (auto surface = SkSurfaces::WrapPixels(into)) {
     // New pages are zero, which is clear.
     auto *canvas = surface->getCanvas();
-    canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
-    output.scene.paintStill(*canvas, area, still);
-    drawn = true;
+    canvas->translate(-static_cast<float>(aim.area.x), -static_cast<float>(aim.area.y));
+    output.scene.paintStill(*canvas, aim.area, aim.still);
+    picture->drawn = true;
   }
-  if (!drawn) {
+  if (!picture->drawn) {
     desktop::base::logWarning("A screenshot could not be drawn.");
     context.fail(desktop::SystemCallError::kUnexpected);
-    return;
+    co_return;
   }
 
   auto results = context.results();
-  results.setWidth(area.width);
-  results.setHeight(area.height);
-  results.setStride(static_cast<uint32_t>(stride));
+  results.setWidth(picture->width);
+  results.setHeight(picture->height);
+  results.setStride(static_cast<uint32_t>(picture->stride()));
   WindowService::describe(composition, results.initColor());
-  context.handles.pages = std::move(pages);
+  context.handles.pages = std::move(picture->pages);
   context.reply();
 }
 
@@ -6793,7 +6916,12 @@ void Screen::followSelecting(uint16_t button, uint8_t action) {
     return;
   }
   auto finished = stopSelecting();
-  takePicture(finished->context, finished->payer, output, area, {unpictured(), false});
+  Aim aim{.subject = ::ScreenshotSubject::SELECTION,
+          .output = key,
+          .size = output.scene.output(),
+          .area = area};
+  executor_.spawn(
+      takePicture(std::move(finished->context), std::move(finished->payer), std::move(aim)));
 }
 
 std::optional<Screen::Selecting> Screen::stopSelecting() {
@@ -8222,7 +8350,7 @@ void Screen::redecorate() {
     auto identifier = entry.service->identifier();
 
     Chrome chrome;
-    chrome.title = entry.service->title();
+    chrome.title = captionTitle(entry);
     chrome.icon = entry.icon;
     // A modeless dialog is never focused, so its caption is active with its parent's.
     chrome.active =
@@ -8242,8 +8370,8 @@ void Screen::redecorate() {
     if (auto tabs = workspace ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
         tabs.size() > 1) {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
-        const auto *other = entryFor(tabs[index]);
-        chrome.tabs.push_back(other ? other->service->title() : std::string());
+        auto *other = entryFor(tabs[index]);
+        chrome.tabs.push_back(other ? captionTitle(*other) : std::string());
         chrome.tabIcons.push_back(other ? other->icon : nullptr);
         chrome.attention.push_back(other && other->attention &&
                                    !workspace->layout.shown(tabs[index]));
@@ -8255,6 +8383,47 @@ void Screen::redecorate() {
 
     outputAt(entry.placedOn).scene.decorate(identifier, chrome, now);
   }
+}
+
+const std::string &Screen::captionTitle(Entry &entry) {
+  const auto &title = entry.service->title();
+  if (entry.caption == title) {
+    return entry.caption;
+  }
+  const auto &text = outputAt(entry.placedOn).title;
+  if (title.empty() || !text || (titleFontLoaded_ && text->covers(title))) {
+    entry.caption = title;
+  } else if (!std::exchange(loadingTitles_, true)) {
+    executor_.spawn(loadTitles());
+  }
+  return entry.caption;
+}
+
+desktop::base::Task Screen::loadTitles() {
+  for (;;) {
+    std::vector<uint32_t> windows;
+    std::vector<std::string> titles;
+    for (const auto &entry : windows_) {
+      if (const auto &title = entry.service->title(); entry.caption != title) {
+        windows.push_back(entry.service->identifier());
+        titles.push_back(title);
+      }
+    }
+    if (windows.empty() && titleFontLoaded_) {
+      break;
+    }
+    co_await pictures_.run([family = titleFamily_, font = appearance_.caption, scale = scale_,
+                            titles] { loadFontsOf(titles, family, font, scale); });
+    titleFontLoaded_ = true;
+    for (size_t index = 0; index < windows.size(); ++index) {
+      if (auto *entry = entryFor(windows[index])) {
+        entry->caption = std::move(titles[index]);
+      }
+    }
+    redecorate();
+    wake();
+  }
+  loadingTitles_ = false;
 }
 
 // Reads the mode and framebuffer once at startup. A free function because it runs before there is a
@@ -8319,6 +8488,9 @@ bool Screen::attach(desktop::rpc::Output::Client &display, uint32_t identifier,
 
   // Made once here, then again only for a new scale or caption font; see retitle().
   out().title = openTitle(titleFamily_, appearance_.caption, out().scale);
+  if (out().title && !std::exchange(loadingTitles_, true)) {
+    executor_.spawn(loadTitles());
+  }
   return resize(width, height, stride);
 }
 

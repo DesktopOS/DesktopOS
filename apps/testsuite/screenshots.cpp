@@ -18,6 +18,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/system.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <cstdint>
 #include <cstdlib>
@@ -152,6 +153,26 @@ base::Task exercise(base::Executor &executor, Checks &checks) {
                    "a window's frame and content were not opaque");
       checks.check(!exact || std::ranges::count(pixels, 0xff000000 | kColor) >= ptrdiff_t(content),
                    "the window's content was not in a picture of it");
+    }
+
+    // A title the caption font has no characters for is shown once another font is loaded for it,
+    // which nothing says but the caption.
+    if (alone.width && checks.check(co_await window.setTitle("日本語"), "a title was refused")) {
+      auto before = pixelsOf(alone);
+      auto timer = base::Timer::create();
+      auto until = base::deadlineAfter(std::chrono::seconds(10));
+      auto shown = false;
+      while (!shown && base::MonotonicClock::now() < until) {
+        screenshots::Picture titled;
+        shown = co_await take(compositor, ::ScreenshotSubject::WINDOW, titled) ==
+                    SystemCallError::kSuccess &&
+                pixelsOf(titled) != before;
+        if (!shown) {
+          timer.setAfter(std::chrono::milliseconds(10));
+          co_await base::Awaitable(executor, timer.handle());
+        }
+      }
+      checks.check(shown, "a title in another font was never shown");
     }
 
     // One selection at a time, and none while the system asks something, which ends one being

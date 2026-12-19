@@ -110,6 +110,14 @@ int main() {
                                                       SK_ColorBLACK);
                                          }) > 20);
 
+  // What a font covers is drawn without looking in another: not a character it lacks, nor one it
+  // has that asks for emoji presentation. A joiner is no character to draw.
+  check("a font covers the characters it has", sans->covers("") && sans->covers("Señor, Ελλάς…"));
+  check("and not those it lacks", !sans->covers("日本語") && !sans->covers("ab\xee\x82\xb0"));
+  check("a joiner asks for no other font", sans->covers("a\xe2\x80\x8d"
+                                                        "b"));
+  check("an emoji presentation selector does", !sans->covers("1\xef\xb8\x8f"));
+
   // Emoji come from the color font, whichever font the text asked for: shaped in a string, and
   // alone, as a terminal cell draws one.
   check("the emoji font is installed under its family",

@@ -568,12 +568,12 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
 }
 
 bool GpuBackend::readStill(Scene &scene, const Rectangle &area, const Scene::Still &still,
-                           const SkPixmap &into) {
+                           const SkImageInfo &info, drawing::VulkanContext::Read read) {
   if (!display_ || area.empty()) {
     return false;
   }
   auto &recorder = display_->recorder();
-  auto surface = SkSurfaces::RenderTarget(&recorder, into.info());
+  auto surface = SkSurfaces::RenderTarget(&recorder, info);
   if (!surface) {
     return false;
   }
@@ -581,7 +581,7 @@ bool GpuBackend::readStill(Scene &scene, const Rectangle &area, const Scene::Sti
   canvas->clear(SK_ColorTRANSPARENT);
   canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
   scene.paintStill(*canvas, area, still);
-  return device_->context().readPixels(recorder, *surface, into);
+  return device_->context().startReadingPixels(recorder, *surface, info, std::move(read));
 }
 
 bool GpuBackend::start(desktop::base::Executor &executor) {

@@ -387,6 +387,17 @@ int32_t Text::draw(SkCanvas &canvas, char32_t character, int32_t pen, int32_t ba
 
 int32_t Text::measure(std::string_view text) const { return state_->shape(text).advance; }
 
+bool Text::covers(std::string_view text) const {
+  for (size_t offset = 0; offset < text.size();) {
+    auto character = desktop::text::next(text, offset);
+    if (character == 0xfe0f ||
+        (!joining(character) && !state_->font.unicharToGlyph(static_cast<SkUnichar>(character)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 int32_t Text::inkTop(char32_t character) const {
   const auto &glyph = state_->glyph(character);
   return whole(-glyph.font.getBounds(glyph.id, nullptr).top());

@@ -88,6 +88,11 @@ public:
   // How far draw() would move the pen.
   int32_t measure(std::string_view text) const;
 
+  // Whether the font itself has every character of `text`. Where it does not, the first draw or
+  // measure looks in the other installed fonts and reads the one it finds, which can take longer
+  // than a frame. False for text that asks for emoji presentation (U+FE0F).
+  bool covers(std::string_view text) const;
+
   // How far the ink of `character` rises above the baseline, for centering by ink rather than by
   // the ascent, which leaves room for accents.
   int32_t inkTop(char32_t character) const;

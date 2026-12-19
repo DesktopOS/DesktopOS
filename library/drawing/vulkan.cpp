@@ -547,7 +547,21 @@ void VulkanContext::freeUnused() { graphite_->freeGpuResources(); }
 
 bool VulkanContext::readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface,
                                const SkPixmap &into) {
-  if ((into.width() != surface.width()) || (into.height() != surface.height())) {
+  auto copied = false;
+  if (!startReadingPixels(recorder, surface, into.info(), [&](const SkPixmap *pixels) {
+        copied = pixels && pixels->readPixels(into);
+      })) {
+    return false;
+  }
+
+  // Submitting with a CPU sync waits for the GPU and makes the call above.
+  graphite_->submit(skgpu::graphite::SyncToCpu::kYes);
+  return copied;
+}
+
+bool VulkanContext::startReadingPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface,
+                                       const SkImageInfo &info, Read read) {
+  if (info.dimensions() != surface.imageInfo().dimensions()) {
     return false;
   }
 
@@ -556,42 +570,36 @@ bool VulkanContext::readPixels(skgpu::graphite::Recorder &recorder, SkSurface &s
     return false;
   }
 
-  skgpu::graphite::InsertRecordingInfo info;
-  info.fRecording = recording.get();
-  if (graphite_->insertRecording(info) != skgpu::graphite::InsertStatus::kSuccess) {
+  skgpu::graphite::InsertRecordingInfo inserted;
+  inserted.fRecording = recording.get();
+  if (graphite_->insertRecording(inserted) != skgpu::graphite::InsertStatus::kSuccess) {
     return false;
   }
 
-  struct Read {
-    const SkPixmap *into;
-    bool done = false;
-    bool copied = false;
-  } read{&into};
-
+  // Graphite makes the call exactly once, and takes back what it is given there.
+  struct Reading {
+    SkImageInfo info;
+    Read read;
+  };
   graphite_->asyncRescaleAndReadPixels(
-      &surface, into.info(), SkIRect::MakeWH(into.width(), into.height()),
-      SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest,
+      &surface, info, SkIRect::MakeSize(info.dimensions()), SkImage::RescaleGamma::kSrc,
+      SkImage::RescaleMode::kNearest,
       [](SkImage::ReadPixelsContext opaque,
          std::unique_ptr<const SkImage::AsyncReadResult> result) {
-        auto &read = *static_cast<Read *>(opaque);
-        read.done = true;
+        std::unique_ptr<Reading> reading(static_cast<Reading *>(opaque));
         if (!result || result->count() != 1) {
+          reading->read(nullptr);
           return;
         }
-
-        auto *source = static_cast<const uint8_t *>(result->data(0));
-        auto rowBytes = static_cast<size_t>(read.into->width()) * read.into->info().bytesPerPixel();
-        for (int y = 0; y < read.into->height(); ++y) {
-          std::memcpy(read.into->writable_addr(0, y), source + y * result->rowBytes(0), rowBytes);
-        }
-        read.copied = true;
+        SkPixmap pixels(reading->info, result->data(0), result->rowBytes(0));
+        reading->read(&pixels);
       },
-      &read);
-
-  // Submitting with a CPU sync waits for the GPU and runs the callback.
-  graphite_->submit(skgpu::graphite::SyncToCpu::kYes);
-  return read.done && read.copied;
+      new Reading{info, std::move(read)});
+  graphite_->submit();
+  return true;
 }
+
+void VulkanContext::checkFinished() { graphite_->checkAsyncWorkCompletion(); }
 
 // What a VulkanSharedImage made, freed by Graphite's release callback once nothing it submitted
 // uses the image, or directly if wrapping it failed.
@@ -1526,7 +1534,7 @@ bool VulkanDisplay::present() {
 
   // Graphite learns of finished work only when asked, which is when the acquire semaphores are
   // released.
-  context_.graphite().checkAsyncWorkCompletion();
+  context_.checkFinished();
   return (result == VK_SUCCESS) || (result == VK_SUBOPTIMAL_KHR);
 }
 bool VulkanDisplay::waitsForPresents() const { return swapchain_->waitable; }
@@ -1548,7 +1556,7 @@ VulkanDisplay::Wait VulkanDisplay::waitForPresent(uint64_t id, uint64_t timeout)
   }
 }
 
-void VulkanDisplay::checkFinished() { context_.graphite().checkAsyncWorkCompletion(); }
+void VulkanDisplay::checkFinished() { context_.checkFinished(); }
 
 VulkanDisplay::Memory VulkanDisplay::memory() const {
   Memory memory;
