@@ -1088,6 +1088,12 @@ and carries out only the commands that write data to memory, on the processor. W
 it describes the XPS 13's Intel GPU instead, serves xe's, and carries out nothing. It serves virtual
 machines alone, so no program on the host finds it.
 
+As Intel's it names the layouts the Intel driver presents, so Linux's windows take the
+[GPU's path](vms/bridge.md#pictures) to the host, whose compositor refuses the buffers, and show
+what is in them, which nothing drew. It logs a warning when a buffer one program maps compressed is mapped
+uncompressed by another, or the reverse ([Compression](../drivers/intelgpu/README.md#compression)):
+the real GPU would show such a buffer as noise.
+
 [gputest](../apps/testsuite/linux/gputest.c), a Linux program with no libraries that the build makes
 for the suite, uses it through Linux's virtio-gpu driver as Mesa does. It speaks AMD's protocol
 alone, so `linux` fails with `testgpu=intel`, which is for running Intel's drivers by hand. `linux`

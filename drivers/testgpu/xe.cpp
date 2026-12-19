@@ -23,6 +23,7 @@
 // clang-format off
 #include <virtio/virtio-gpu/drm_hw.h>
 // clang-format on
+#include <drm-uapi/drm_fourcc.h>
 #include <drm-uapi/xe_drm.h>
 
 namespace desktop::testgpu {
@@ -367,6 +368,21 @@ private:
     }
   }
 
+  // Warns once of memory mapped both compressed and not: on the real GPU, whoever maps it
+  // uncompressed reads what the other wrote as noise. Nothing else shows it, as nothing is drawn.
+  void checkCompression(Memory &memory, bool compressed) {
+    if (memory.mapper.empty()) {
+      memory.mapper = owner_;
+      memory.compressed = compressed;
+    } else if ((memory.compressed != compressed) && !memory.warned) {
+      memory.warned = true;
+      base::logWarning("GPU: %s maps a %llu KB buffer %s, which %s maps %s.", owner_.c_str(),
+                       static_cast<unsigned long long>(memory.size >> 10),
+                       compressed ? "compressed" : "uncompressed", memory.mapper.c_str(),
+                       memory.compressed ? "compressed" : "uncompressed");
+    }
+  }
+
   int32_t bind(Mappings &mappings, const desktop_xe_bind_op &op) {
     if (op.op == DRM_XE_VM_BIND_OP_UNMAP_ALL) {
       auto object = objects_.find(op.res_id);
@@ -401,6 +417,7 @@ private:
           ((op.pat_index != 1) && (op.pat_index != gt::kPatCompressedCoherent))) {
         return -EINVAL;
       }
+      checkCompression(*memory, op.pat_index == gt::kPatCompressedCoherent);
     }
     unmap(mappings, op.addr, op.range);
     mappings[op.addr] = {op.range, std::move(memory)};
@@ -540,7 +557,10 @@ public:
   }
   uint64_t apertureSize(bool) const override { return kMostMemory; }
   uint32_t maxTimelines() const override { return kTimelines; }
-  std::vector<uint64_t> presentModifiers() const override { return {}; }
+  // The driver's own (intelgpu/native.cpp), so that Linux's windows are drawn on the GPU.
+  std::vector<uint64_t> presentModifiers() const override {
+    return {I915_FORMAT_MOD_4_TILED_LNL_CCS, I915_FORMAT_MOD_4_TILED};
+  }
   uint32_t presentTimeline() const override { return kPresentTimeline; }
 
   std::unique_ptr<gpuservice::BackendContext> createContext(const gpuservice::Client &client,

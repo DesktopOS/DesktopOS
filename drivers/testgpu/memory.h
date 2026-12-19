@@ -14,10 +14,11 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <string>
 
 namespace desktop::testgpu {
 // The memory one context may have, which is also the largest buffer.
-constexpr uint64_t kMostMemory = uint64_t{256} << 20;
+constexpr uint64_t kMostMemory = uint64_t{2048} << 20;
 
 // A buffer's memory, held by every context it is a resource of and by the mappings of it. Its
 // clients' views end with it.
@@ -26,6 +27,11 @@ struct Memory {
   base::Vmar mapping;
   uint8_t *bytes = nullptr;
   uint64_t size = 0;
+  // Who mapped it first for Intel's GPU, and whether as compressed memory, which every other
+  // mapping has to agree with.
+  std::string mapper;
+  bool compressed = false;
+  bool warned = false;
 
   static std::shared_ptr<Memory> create(uint64_t size, const gpuservice::Payer &payer) {
     auto memory = std::make_shared<Memory>();
