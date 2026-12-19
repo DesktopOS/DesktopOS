@@ -23,15 +23,15 @@ namespace desktop::loader {
 namespace {
 
 // The keys a manifest may use. Anything else is rejected by name, so the error identifies the key
-// rather than leaving the author to discover it had no effect. `application`, `media` and `tunnel`
-// are known but not read here: parseApplication, parseMedia and parseTunnel are their parsers, for
-// the desktop's readers.
+// rather than leaving the author to discover it had no effect. `application`, `media`, `tunnel` and
+// `linux` are known but not read here: parseApplication, parseMedia, parseTunnel and parseLinuxTool
+// are their parsers, for the desktop's readers.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
          (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
          (key == "jit") || (key == "files") || (key == "application") || (key == "media") ||
-         (key == "tunnel") || (key == "essential");
+         (key == "tunnel") || (key == "linux") || (key == "essential");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -885,6 +885,16 @@ bool installedBundle(std::string_view bundle) {
          filesystem::view::holds(kInstalledBundles, bundle);
 }
 
+bool installedProgram(std::string_view program) {
+  auto slash = program.rfind('/');
+  if (slash == std::string_view::npos) {
+    return false;
+  }
+  auto bundle = program.substr(0, slash);
+  return installedBundle(bundle) && filesystem::view::checkPath(program) &&
+         filesystem::sameName(program.substr(slash + 1), bundle.substr(bundle.rfind('/') + 1));
+}
+
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
                                 std::string_view bundle, bool application) {
   filesystem::FileView view;
@@ -1440,6 +1450,95 @@ bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error) {
     }
   }
   tunnel.provided = true;
+  return true;
+}
+
+bool parseLinuxTool(std::string_view text, LinuxTool &tool, std::string &error) {
+  tool = LinuxTool();
+
+  boost::json::value document;
+  try {
+    document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
+  } catch (const std::exception &thrown) {
+    error = thrown.what();
+    return false;
+  }
+
+  auto object = document.if_object();
+  if (!object) {
+    error = "a manifest is a JSON object";
+    return false;
+  }
+
+  auto section = object->if_contains("linux");
+  if (!section) {
+    return true;
+  }
+
+  auto members = section->if_object();
+  if (!members) {
+    error = "\"linux\" is an object";
+    return false;
+  }
+
+  LinuxTool read;
+  for (const auto &member : *members) {
+    if (member.key() == "image") {
+      if (!checkText(member.value(), LinuxTool::kMaximumImage, false, "linux \"image\"", read.image,
+                     error)) {
+        return false;
+      }
+    } else if (member.key() == "command") {
+      if (!checkTexts(member.value(), LaunchEntry::kMaximumArguments, LaunchEntry::kMaximumArgument,
+                      true, "linux \"command\"", read.command, error)) {
+        return false;
+      }
+    } else {
+      error = "unknown linux key \"" + std::string(member.key()) + "\"";
+      return false;
+    }
+  }
+  if (read.image.empty() || read.command.empty() || read.command.front().empty()) {
+    error = "\"linux\" needs an \"image\" and a \"command\"";
+    return false;
+  }
+  // Such a registry may be on the local network, which the person is not asked about for it.
+  if (read.image.starts_with("http://")) {
+    error = "linux \"image\" is fetched without encryption";
+    return false;
+  }
+  read.provided = true;
+  tool = std::move(read);
+  return true;
+}
+
+bool checkLinuxTool(const Declaration &declaration, const Application &application,
+                    const Media &media, const Tunnel &tunnel, std::string &error) {
+  // What its windows, sound and drawing take, the links and files its programs have the host open,
+  // and the network.
+  static constexpr std::string_view kGuestUses[] = {
+      "windows",          "audio",        "open", "power.hold", "network", "devices:gpu",
+      "network:internet", "network:local"};
+  for (const auto &entry : declaration.uses) {
+    if (!std::ranges::contains(kGuestUses, entry) && !entry.starts_with(network::kHostUse)) {
+      error = "a Linux tool cannot use \"" + entry + "\"";
+      return false;
+    }
+  }
+  const auto &opens = application.opens;
+  const std::pair<bool, const char *> none[] = {
+      {declaration.jit, "\"jit\""},
+      {!opens.types.empty() || !opens.schemes.empty() || !opens.related.empty(), "\"opens\""},
+      {application.single, "a single instance"},
+      {!media.empty(), "\"media\""},
+      {tunnel.provided, "\"tunnel\""},
+  };
+  for (const auto &[given, what] : none) {
+    if (given) {
+      error = std::string("a Linux tool cannot declare ") + what;
+      return false;
+    }
+  }
   return true;
 }
 

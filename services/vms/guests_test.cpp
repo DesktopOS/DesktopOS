@@ -52,6 +52,19 @@ void keys() {
                        environmentKey(std::string(100, '/')).empty());
 }
 
+void tools() {
+  using desktop::vms::manager::toolBundle;
+  using desktop::vms::manager::toolProgram;
+  check("a tool's program", toolProgram("Tool") == "/User/Apps/Tool/Tool");
+  check("a program's tool", toolBundle("/User/Apps/Tool/Tool") == "Tool" &&
+                                toolBundle("/user/apps/Tool/tool") == "tool");
+  for (const auto *path :
+       {"", "/", "Tool", "/Tool", "/User/Apps/Tool", "/User/Apps/Tool/Other", "/User/Apps/../..",
+        "/User/Apps/./.", "/User/Apps//", "/Home/Tool/Tool", "/User/Apps/Linux/Isolated/claude"}) {
+    check(path, toolBundle(path).empty());
+  }
+}
+
 void links() {
   using desktop::vms::worker::linksTo;
   const std::vector<std::string> hosts = {"claude.ai", "*.example.com"};
@@ -75,6 +88,7 @@ void links() {
 int main() {
   names();
   keys();
+  tools();
   links();
   if (failures) {
     return 1;

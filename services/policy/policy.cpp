@@ -206,6 +206,9 @@ struct Asked {
   std::string name;
   std::vector<Item> items;
   std::vector<std::pair<std::string, std::string>> reasons;
+
+  // Whether it is a Linux tool (loader::LinuxTool).
+  bool linux = false;
 };
 
 // The reason a manifest gives for `item`, or nothing.
@@ -349,7 +352,7 @@ public:
     if (!applications::keptFor(application)) {
       return SystemCallError::kSuccess;
     }
-    if (applications::isLinux(application)) {
+    if (isGuest(application)) {
       auto approvals = load();
       approvals.approveFolder(application, filesystem::view::normal(path), write);
       kept = keepAnswers(approvals);
@@ -361,6 +364,20 @@ public:
     }
     kept = keepFolders(folders);
     return kept ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+  }
+
+  // Whether `application` is a Linux tool, an installed bundle whose manifest has a `linux`
+  // section.
+  bool linuxTool(const std::string &application) {
+    Asked asked;
+    return !bundleOf(application).empty() &&
+           (read(application, asked) == SystemCallError::kSuccess) && asked.linux;
+  }
+
+  // Whether `application` runs in a Linux guest of its own or is Linux itself, whose folders are
+  // approved as its guest's are.
+  bool isGuest(const std::string &application) {
+    return applications::isLinux(application) || linuxTool(application);
   }
 
   bool forgetFolder(const std::string &application, const std::string &path) {
@@ -606,7 +623,9 @@ public:
     // The guest every command shares is Linux to a person; another is known by its name.
     auto name = leafOf(asking.guest);
     auto shares = filesystem::sameName(asking.guest, applications::kLinux);
-    std::string programs = shares ? "Programs in Linux" : "Programs in this Linux guest";
+    std::string programs = shares                                ? "Programs in Linux"
+                           : applications::isLinux(asking.guest) ? "Programs in this Linux guest"
+                                                                 : name;
     Request request;
     request.window = folder ? "Share a folder with " + name : name + " and the network";
     request.name = (folder ? "folder sheet for " : "network sheet for ") + name;
@@ -886,6 +905,8 @@ private:
     if (loader::parseApplication(text, application, error)) {
       asked.reasons = std::move(application.reasons);
     }
+    loader::LinuxTool tool;
+    asked.linux = loader::parseLinuxTool(text, tool, error) && tool.provided;
     asked.items = itemsOf(declaration);
     return SystemCallError::kSuccess;
   }
@@ -1068,11 +1089,12 @@ public:
         mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayVms_(mayVms) {}
 
   base::rpc::Handled review(ReviewContext context) override {
-    if (!mayOpen(context)) {
+    std::string program = context.params().getProgram().cStr();
+    if (!(mayVms_ && keeper_.linuxTool(program)) && !mayOpen(context)) {
       co_return;
     }
     std::vector<Item> approved;
-    auto status = co_await keeper_.review(context.params().getProgram().cStr(), approved);
+    auto status = co_await keeper_.review(std::move(program), approved);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -1416,7 +1438,8 @@ public:
     if (!mayAskFor(context, guest)) {
       co_return;
     }
-    if (filesystem::sameName(guest, applications::kLinux)) {
+    // What is answered about Linux is a person's to forget, and about a tool its bundle's.
+    if (!guest.starts_with(applications::kIsolatedLinux)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -1556,7 +1579,7 @@ private:
       context.fail(SystemCallError::kAccessDenied);
       return false;
     }
-    if (!applications::isLinux(guest)) {
+    if (!keeper_.isGuest(guest)) {
       context.fail(SystemCallError::kInvalid);
       return false;
     }

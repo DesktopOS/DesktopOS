@@ -535,7 +535,7 @@ program_schemas += {
     'logger',
   ],
 }
-program_libraries += {'VmManager': ['filesystem', 'settings']}
+program_libraries += {'VmManager': ['applications', 'filesystem', 'settings']}
 service_programs += ['VmManager']
 package_manifests += files('vms/vmmanager.json')
 program_sources += {'linux': files('vms/linux.cpp')}

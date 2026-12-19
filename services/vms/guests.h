@@ -7,19 +7,23 @@
  *   Desktop VM Manager
  **********************************************************/
 #pragma once
+#include <applications/identity.h>
+#include <filesystem/name.h>
 #include <stddef.h>
 #include <string>
 #include <string_view>
 #include <vector>
 
-// The files of isolated guests and of the environments their disks are copied from. See
-// services/vms.md#isolated-guests.
+// The files of isolated guests, of Linux tools' guests and of the environments their disks are
+// copied from. See services/vms.md#isolated-guests.
 namespace desktop::vms::manager {
 
 // What VmManager keeps beside the shared guest's state (kLinuxState): the folder of each isolated
-// guest, named for it, and of each environment's base, named by environmentKey.
+// guest, named for it, of each Linux tool's, named as its bundle is, and of each environment's
+// base, named by environmentKey.
 inline constexpr char kServiceState[] = "/User/State/VmManager";
 inline constexpr char kIsolatedFolder[] = "/User/State/VmManager/Isolated";
+inline constexpr char kToolsFolder[] = "/User/State/VmManager/Tools";
 inline constexpr char kBasesFolder[] = "/User/State/VmManager/Bases";
 
 // In an isolated guest's folder, the name of the environment it was made with, written once its
@@ -52,6 +56,18 @@ inline std::string environmentKey(std::string_view environment) {
     }
   }
   return (key.size() > kMostKey) ? std::string() : key;
+}
+
+// The program of the installed bundle `bundle`, and the bundle whose program `program` is, in any
+// case, empty for any other path.
+inline std::string toolProgram(const std::string &bundle) {
+  return std::string(applications::kInstalledBundles) + '/' + bundle + '/' + bundle;
+}
+inline std::string toolBundle(std::string_view program) {
+  auto bundle = std::string(program.substr(program.rfind('/') + 1));
+  auto named = !bundle.empty() && (bundle != ".") && (bundle != "..") &&
+               filesystem::sameName(program, toolProgram(bundle));
+  return named ? bundle : std::string();
 }
 
 // Makes each of `folders` that is not there, in order. False, with errno set, if one cannot be.

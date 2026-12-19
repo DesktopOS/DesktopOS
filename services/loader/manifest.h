@@ -224,6 +224,26 @@ struct Tunnel {
   bool operator==(const Tunnel &) const = default;
 };
 
+// A manifest's `linux` section: that the bundle is a Linux tool, a command in an image's
+// environment rather than a program of its own, which runs in a Linux guest given what the manifest
+// declares (services/vms.md#linux-tools). As with `tunnel`, the Loader knows the key but never
+// reads inside it; parseLinuxTool is for the application catalog and the Policy service.
+struct LinuxTool {
+  static constexpr size_t kMaximumImage = 200;
+
+  // Whether there is such a section.
+  bool provided = false;
+
+  // The image, as `linux --environment` names one.
+  std::string image;
+
+  // The command, which the arguments the tool is opened with follow, within a launch entry's
+  // bounds.
+  std::vector<std::string> command;
+
+  bool operator==(const LinuxTool &) const = default;
+};
+
 // Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
 // The text is a bounded payload, so boot archive entries and files mapped from the system volume
@@ -251,6 +271,18 @@ bool parseMedia(std::string_view text, Media &media, std::string &error);
 // none. False, with `error` set to the reason, if the text is not JSON or the section is invalid:
 // an unknown key, or arguments that a launch entry could not have.
 bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error);
+
+// Parses one manifest's `linux` section into `tool`, which is left empty when the manifest has
+// none. False, with `error` set to the reason, if the text is not JSON or the section is invalid:
+// an unknown key, no image or command, an image fetched without encryption, or a command a launch
+// entry could not have as arguments.
+bool parseLinuxTool(std::string_view text, LinuxTool &tool, std::string &error);
+
+// Whether a manifest with a `linux` section declares only what a Linux guest can be given, and
+// nothing that takes a program of the bundle's own: no other `uses`, `jit`, files or URLs it opens,
+// single instance, media or tunnel. False, with `error` saying what, otherwise.
+bool checkLinuxTool(const Declaration &declaration, const Application &application,
+                    const Media &media, const Tunnel &tunnel, std::string &error);
 
 // The `uses` entry that lets a program provide a tunnel, which a bundle with a `tunnel` section
 // needs. See services/network.md#tunnels.
@@ -503,6 +535,9 @@ inline constexpr std::string_view kInstalledBundles = "/User/Apps";
 // tell (library/loader.md#installed-bundles). Only an installed bundle is opened as an application
 // of its own; any other is opened as a full-access terminal would run it.
 bool installedBundle(std::string_view bundle);
+
+// Whether `program` is the path an installed bundle's program has, named as its directory is.
+bool installedProgram(std::string_view program);
 
 // What a person approved of an installed application's declaration on its review sheet, which an
 // opened launch of it carries: the `uses` entries asked about (see bundleUse) and the folders of

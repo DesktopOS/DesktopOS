@@ -1,11 +1,11 @@
 # Virtual machines
 
-`VmManager` ([vmmanager.cpp](vms/vmmanager.cpp)) runs Linux in virtual machines, *guests*, for
-the `linux` command. It serves `VmManager` ([vms.capnp](vms/vms.capnp)) as `vms`,
-which the full-access programs a person runs declare ([manifest.h](loader/manifest.h)). Every
-command shares one guest, but those run in an [isolated guest](#isolated-guests) by its name, and a
-[worker](#the-worker) program runs each guest on the kernel's [guests](../kernel/guests.md). The
-service also serves the shared guest's home directory as the
+`VmManager` ([vmmanager.cpp](vms/vmmanager.cpp)) runs Linux in virtual machines, *guests*, for the
+`linux` command. It serves `VmManager` ([vms.capnp](vms/vms.capnp)) as `vms`, which the full-access
+programs a person runs declare ([manifest.h](loader/manifest.h)). Every command shares one guest,
+but those run in an [isolated guest](#isolated-guests) by its name and those of [Linux
+tools](#linux-tools), and a [worker](#the-worker) program runs each guest on the kernel's
+[guests](../kernel/guests.md). The service also serves the shared guest's home directory as the
 volume `/Volumes/Linux` ([Linux files on the host](#linux-files-on-the-host)). The windows of
 Linux's graphical programs are [the host's](vms/bridge.md).
 
@@ -17,6 +17,7 @@ Where the kernel runs no guests, `VmManager.run` is `kNoCall`.
 
 ```
 linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install] [command [argument ...]]
+linux [--install] --tool PROGRAM [argument ...]
 linux --list
 linux --remove NAME
 ```
@@ -26,7 +27,7 @@ the command does: with its exit code, or 128 plus the number of the signal that 
 an [environment](#environments): Debian 13 unless `--environment` names an image, or `system`.
 `--install` installs the environment without asking, and without a command only that. `--` ends the
 options. `--isolated`, `--host`, `--list` and `--remove` are for
-[isolated guests](#isolated-guests).
+[isolated guests](#isolated-guests), and `--tool` for [Linux tools](#linux-tools).
 
 - **On a terminal**, when its input and output both are one, the command gets a terminal of the same
   size in Linux, with `TERM` and `COLORTERM` passed on, and a change of size follows it. The host's
@@ -36,12 +37,12 @@ options. `--isolated`, `--host`, `--list` and `--remove` are for
   and the end of it closes the command's, and the command's output and errors are `linux`'s.
 - **Ending `linux`** hangs up on the command: Linux sends its process group `SIGHUP`.
 
-Commands run as a user named for the computer's ([the user name](storage.md#the-user-name)), with user
-and group ID 1000. A command starts in the folder `linux` runs in, which is first
-[shared with Linux](#shared-folders) if the person allows it, and otherwise in the user's home
-directory, `/home/<name>`, which is on [the disk](#the-disk).
-Their environment variables are `PATH` and `LANG`, then those the environment's image names, then
-`HOME`, `USER`, `LOGNAME` and `SHELL`. A command that cannot be found or started exits with 127,
+Commands run as a user named for the computer's ([the user name](storage.md#the-user-name)), with
+user and group ID 1000. A command starts in the folder `linux` runs in, which is first [shared with
+Linux](#shared-folders) if the person allows it, and otherwise in the user's home directory,
+`/home/<name>`, which is on [the disk](#the-disk). Their environment variables are `PATH` and
+`LANG`, then those the environment's image names, then `HOME`, `USER`, `LOGNAME` and `SHELL`, with
+the user's `~/.local/bin` first on `PATH`. A command that cannot be found or started exits with 127,
 after a line saying why, as a shell's does.
 
 `linux` says, and exits with 1, when Linux is not installed, when the computer cannot run virtual
@@ -52,35 +53,35 @@ lines say why.
 ## Isolated guests
 
 An isolated guest is one of its own, for an unattended coding agent or a tool that is not trusted
-with what the shared guest has. `linux --isolated NAME` runs a command in the guest `NAME`, making it
-if there is none, and each later command with that name runs in the same guest, with the files it
+with what the shared guest has. `linux --isolated NAME` runs a command in the guest `NAME`, making
+it if there is none, and each later command with that name runs in the same guest, with the files it
 left. For example, this runs a command that sees the project it is run in and reaches two hosts:
 
 ```
 cd ~/Project
-linux --isolated claude --host api.anthropic.com --host claude.ai claude
+linux --isolated claude --host api.anthropic.com --host platform.claude.com claude
 ```
 
-- **A name** is up to 32 lower-case letters, digits, dots, hyphens and underscores, and starts with a
-  letter or digit.
+- **A name** is up to 32 lower-case letters, digits, dots, hyphens and underscores, and starts with
+  a letter or digit.
 - **Folders.** It sees only the [folders](#shared-folders) allowed it by name, which are asked about
-  as the shared guest's are: the git work tree a command runs in, or the folder itself. A command run
-  in the home directory itself, or in the shared guest's files, starts in the guest's own home, and
-  nothing is asked. A person can also give one a file or folder in a dialog, by a drop or by
+  as the shared guest's are: the git work tree a command runs in, or the folder itself. A command
+  run in the home directory itself, or in the shared guest's files, starts in the guest's own home,
+  and nothing is asked. A person can also give one a file or folder in a dialog, by a drop or by
   pasting, as they can give the shared guest one.
 - **The network.** With `--host`, the person is asked about each host that nothing kept answers, and
-  the guest reaches those of the internet alone ([hosts](network.md#hosts)). Up to 12 may be given at
-  once, beside those allowed before. A guest never given hosts is asked about the internet and the
-  local network as the shared one is. The network service holds the guest's worker to its hosts, so
-  they bind a guest that has taken over its worker too. A guest running when it is given another host
-  is saved and resumed with it, unless something in it is in use, when `linux` says so and exits
-  with 1.
+  the guest reaches those of the internet alone ([hosts](network.md#hosts)). Up to 12 may be given
+  at once, beside those allowed before. A guest never given hosts is asked about the internet and
+  the local network as the shared one is. The network service holds the guest's worker to its hosts,
+  so they bind a guest that has taken over its worker too. A guest running when it is given another
+  host is saved and resumed with it, unless something in it is in use, when `linux` says so and
+  exits with 1.
 - **The host's programs.** The worker has a private `/tmp`, so the guest reaches no server on the
-  host's loopback ([reach](network.md#reach)). Its own servers are reached at the host's
-  `localhost` while it runs, as the [shared guest's](#servers-in-linux) are. Its windows are those
-  of an application with its name. Its programs may have the host open an address only
-  where the guest reaches it, and a file only where the guest has the whole internet, since what opens
-  either may send it on ([links.h](vms/worker/links.h)).
+  host's loopback ([reach](network.md#reach)). Its own servers are reached at the host's `localhost`
+  while it runs, as the [shared guest's](#servers-in-linux) are. Its windows are those of an
+  application with its name. Its programs may have the host open an address only where the guest
+  reaches it, and a file only where the guest has the whole internet, since what opens either may
+  send it on ([links.h](vms/worker/links.h)).
 - **The Privacy page** lists it by its name, with its answers, which are kept for
   `/User/Apps/Linux/Isolated/NAME` ([Policy](policy.md#linux)).
 - **Not shared:** it has no [Docker](#docker) at `/dev/docker`, no volume under `/Volumes` and no
@@ -88,28 +89,80 @@ linux --isolated claude --host api.anthropic.com --host claude.ai claude
 - **Idle**, it is [paused and saved](#idle-guests) as the shared one is. While it is saved, its
   servers are not listened for.
 
-`linux --list` lists the isolated guests, each with its environment and whether it runs.
-`linux --remove NAME` deletes one, with its disk, what is saved of it and what the Privacy page keeps
-for it, and fails while anything in it is in use.
+`linux --list` lists the isolated guests, each with its environment and whether it runs. `linux
+--remove NAME` deletes one, with its disk, what is saved of it and what the Privacy page keeps for
+it, and fails while anything in it is in use.
 
 An isolated guest keeps its files in `/User/State/VmManager/Isolated/NAME`: its own
-[disk](#the-disk), its saved state, and `Environment`, the name of the
-[environment](#environments) it was made with. It keeps that environment: naming another is an error.
+[disk](#the-disk), its saved state, and `Environment`, the name of the [environment](#environments)
+it was made with. It keeps that environment: naming another is an error.
 
 The environment is installed once for all of them, in a guest that has the internet and nothing of
-the host's, so that what an isolated guest may reach does not bound where its environment comes from.
-`VmManager.run` answers that it must be, and `linux` has `VmManager.prepare` start that guest and
-asks there as it does for [any environment](#environments). Its disk is then kept as
+the host's, so that what an isolated guest may reach does not bound where its environment comes
+from. `VmManager.run` answers that it must be, and `linux` has `VmManager.prepare` start that guest
+and asks there as it does for [any environment](#environments). Its disk is then kept as
 `/User/State/VmManager/Bases/<environment>/Base.img`, and each isolated guest made with the
 environment starts with a copy of it, which shares its blocks until either changes
-([clones](files.md#clones)). Installing runs the image's own package manager, to install `sudo`, with
-the whole internet. An environment named by `http://` may be on the local network, where Linux may
-reach that.
+([clones](files.md#clones)). Installing runs the image's own package manager, to install `sudo`,
+with the whole internet. An environment named by `http://` may be on the local network, where Linux
+may reach that.
 
 Each guest holds its own copy of Linux in memory. On x86_64 under KVM on a Core i9-9980XE
 (2026-12-19), in the suite's `linux`, an isolated guest resumed the 58 MB Linux
-[as it first starts](#saved-guests) in 23 to 26 ms, and 3 s later had changed 7 MB of it, so a memory
-shared until it changes would save about 51 MB for each guest, until it is first saved.
+[as it first starts](#saved-guests) in 23 to 26 ms, and 3 s later had changed 5 to 7 MB of
+it. Sharing that memory until it changes would save about 50 MB for each guest, until it is first
+saved.
+
+## Linux tools
+
+A Linux tool is an [installed bundle](../library/loader.md#installed-bundles) whose manifest names
+an image and a command in place of a native program. Its `linux` section, which `parseLinuxTool`
+([manifest.h](loader/manifest.h)) reads, has an `image`, as `--environment` names one, and a
+`command`:
+
+```
+{
+  "program": "Notebook",
+  "uses": ["network:internet/pypi.org", "network:internet/files.pythonhosted.org"],
+  "files": {"/Home/Notebooks": "write"},
+  "linux": {"image": "python:3.14", "command": ["python3"]}
+}
+```
+
+Its program, `Notebook` beside the manifest, is an executable file of one
+[line](../library/loader.md#interpreter-lines), which has `linux` run the tool when a shell starts
+it by its path:
+
+```
+#!/Desktop/Tools/linux --tool
+```
+
+- **Opening it**, as from the launcher, has the Open service run `linux --tool` with its program in
+  a Terminal, followed by the launch entry's arguments. Both ways, the arguments follow the
+  manifest's `command`. A tool opens no files or URLs, as `opens` is refused in its manifest.
+- **Its guest** is its own, an [isolated guest](#isolated-guests) in all but what follows. It has
+  the bundle's name, and its windows are the bundle's. Its files are in
+  `/User/State/VmManager/Tools/<bundle>` and stay when the bundle is deleted: `linux --list` lists
+  it by its program's path, which `linux --remove` takes.
+- **What it may use** is what its manifest declares, asked about on the same [review
+  sheet](policy.md#the-review-sheet) as any bundle's, which VmManager asks for (`Policy.review`)
+  each time the tool runs: its guest reaches the network and sees the `files` folders that were
+  approved, those [chosen](open.md#chosen-folders) for it, and the folder a command runs in, if the
+  person allows that when asked. A folder declared under `/Home` is seen there and in `/User/Home`,
+  where it is; a link further along its path is not followed. Where what it uses has changed, its
+  guest is saved and resumed with the change, or goes on as it is while something in it is in use.
+- **What it may declare** is `windows`, `audio`, `open`, `power.hold`, `devices:gpu`, `network` and
+  the internet, its hosts and the local network; a manifest with another use, or one with `jit`,
+  `media`, `tunnel` or a single instance, is not accepted (`checkLinuxTool`). A guest whose tool
+  does not declare the first four has none of them. It draws on the GPU whether or not the tool
+  declares it.
+- **Its servers** are not reached from the host, since the host's loopback is not a bundle's to
+  listen on: the worker's `/tmp` is the one the bundle would have if it were opened with a program
+  of its own.
+- **The image** is installed as an isolated guest's environment is, the person asked before it is
+  downloaded, and tools and isolated guests with one image share it. A tool keeps the image its
+  guest was made with: once its manifest names another, running it is an error until its guest is
+  deleted. An image named by `http://` is refused.
 
 ## Docker
 
@@ -189,9 +242,9 @@ ends, its sessions close.
 which alone may ask ([applications](vms/bridge.md#applications)). It shares the files' folders as
 `run` does the caller's, and starts the guest as `run` does.
 
-`VmManager.guests` lists each guest: its name, its worker's process, whether it is paused, its size, what
-Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The service
-asks each worker, which serves `VmGuest` on a second channel it is started with.
+`VmManager.guests` lists each guest: its name, its worker's process, whether it is paused, its size,
+what Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The
+service asks each worker, which serves `VmGuest` on a second channel it is started with.
 
 ## The worker
 
@@ -284,14 +337,15 @@ same worker program saved it, from the same Linux component, with the same memor
 [a GPU](#the-gpu) that describes itself the same, and on x86_64 only on a computer whose processors
 have the same features; otherwise it boots Linux, and logs that it did. There are two:
 
-- **`Image.state`**, in `/User/State/VmManager/Image`, is Linux as it first starts. A guest booted is
-  saved as its agent first says it is ready, before it mounts the disk or the shared folders or makes
-  the user, and then goes on. Each later start of any guest resumes it. No worker may write it: the
-  one that saves it does so in its guest's folder and tells the service (`VmHost.image`), which moves
-  it, and takes none from a worker that has been given a session.
-- **`Guest.state`**, in the folder of the guest's state, is an idle guest, saved after `saveAfter`, or a guest saved
-  [as the computer stops](#as-the-computer-stops). The next start resumes it, if Linux's disk is as
-  it was saved (the same file, length and time of its last change), and removes it.
+- **`Image.state`**, in `/User/State/VmManager/Image`, is Linux as it first starts. A guest booted
+  is saved as its agent first says it is ready, before it mounts the disk or the shared folders or
+  makes the user, and then goes on. Each later start of any guest resumes it. No worker may write
+  it: the one that saves it does so in its guest's folder and tells the service (`VmHost.image`),
+  which moves it, and takes none from a worker that has been given a session.
+- **`Guest.state`**, in the folder of the guest's state, is an idle guest, saved after `saveAfter`,
+  or a guest saved [as the computer stops](#as-the-computer-stops). The next start resumes it, if
+  Linux's disk is as it was saved (the same file, length and time of its last change), and removes
+  it.
 
 To save an idle guest, the worker resumes it and sends the agent Save. The agent writes back what
 Linux has not written to the disk, drops Linux's caches and answers. The worker waits 3 s for Linux
@@ -900,24 +954,30 @@ its interface's address. `linux` sets the host's time zone and checks that Linux
 command but those checking [environments](#environments) runs in `system`. The suite removes Linux's
 disk before it starts the guest, so no environment is installed: `linux` checks that Debian 13 is
 not installed without a terminal or `--install`, nor without the internet. Where the run attaches a
-network, the suite puts an image on the run's HTTP server, which serves it as a registry does, of two
-layers made in `system`: its userland and a layer that removes a file and adds one. `linux` checks
-that `--install` installs it and that a command in it runs as the user, with the variable its
+network, the suite puts an image on the run's HTTP server, which serves it as a registry does, of
+two layers made in `system`: its userland and a layer that removes a file and adds one. `linux`
+checks that `--install` installs it and that a command in it runs as the user, with the variable its
 configuration names, without the files the image does not have, and with the shared folders, and can
 make a user namespace, and that an image whose layer does not match its digest is not installed.
-`linux` makes an [isolated guest](#isolated-guests) and checks that it sees the folder it was allowed
-and none of Linux's, that the host sees what it writes there, that its home is its own, that it
-keeps its environment, that `--list` lists it, that it is refused the local network and a name it was
-not given but not one it was, and that given another host it is resumed with what it had in memory;
-that two more are made from the same image, downloaded once; and that each is deleted with what it
-kept and what was allowed it.
-Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that it unplugged some
-of what it grew by and that a command resumes it with the time of day. Before its Docker checks,
-with `saveAfter` set to 15 seconds, `linux` waits for the guest to be saved, checks that a command
-resumes it with what it wrote to `/tmp`, that its stolen time has not gone backward, that a program
-it left running reads the files it held open in a shared folder, one mapped, and that the saved
-guest is removed, waits for it to be saved again, and removes it to check that a command then
-resumes Linux as it first started, in which the Docker checks run. It ends leaving the guest
+`linux` makes an [isolated guest](#isolated-guests) and checks that it sees the folder it was
+allowed and none of Linux's, that the host sees what it writes there, that its home is its own, that
+it keeps its environment, that `--list` lists it, that it is refused the local network and a name it
+was not given but not one it was, and that given another host it is resumed with what it had in
+memory; that two more are made from the same image, downloaded once; and that each is deleted with
+what it kept and what was allowed it. It installs a [Linux tool](#linux-tools) whose image is
+`system`, and checks that it runs by its path and through the Open service, with the folder and the
+host its manifest declares and no other, and that it is refused once its manifest names another
+image. The sheets and the question before a download need a person, so they were checked by hand on
+x86_64 on 2026-12-19 with `tools/drive.py`: Claude Code, installed in an isolated guest given five
+hosts, saw the one folder it was allowed and was refused every other host it asked for, and a Linux
+tool was opened from the launcher and from zsh, and was asked about again once its bundle's files
+had been replaced. Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that
+it unplugged some of what it grew by and that a command resumes it with the time of day. Before its
+Docker checks, with `saveAfter` set to 15 seconds, `linux` waits for the guest to be saved, checks
+that a command resumes it with what it wrote to `/tmp`, that its stolen time has not gone backward,
+that a program it left running reads the files it held open in a shared folder, one mapped, and that
+the saved guest is removed, waits for it to be saved again, and removes it to check that a command
+then resumes Linux as it first started, in which the Docker checks run. It ends leaving the guest
 running. On x86_64, a run with `--power restart` boots again after the restart, and `linuxRestarted`
 checks that a command then resumes the guest the computer saved as it stopped with what it wrote to
 `/tmp`. These skip themselves when the Linux component is not installed, when the machine runs no
@@ -1041,8 +1101,9 @@ two C libraries' `memcpy`, both of which store a large copy
 - **An isolated guest given hosts reaches whatever shares their addresses**
   ([hosts](network.md#hosts)), and whatever one of them passes on: a host that stores what anyone
   sends it is a way out for what the guest can read.
-- **Nothing removes an environment kept for isolated guests** but deleting its folder in
-  `/User/State/VmManager/Bases`.
+- **Nothing removes or updates an environment kept for isolated guests** but deleting its folder in
+  `/User/State/VmManager/Bases`, after which the next guest made with it downloads it again. One
+  named by a tag such as `latest` stays the image it was then.
 - **A guest with a connection open is paused but not saved**, as one whose program keeps a
   connection to the internet is.
 - **A command in the background takes some of what is typed** in the Terminal it was started from, as

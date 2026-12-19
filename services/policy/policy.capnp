@@ -15,11 +15,12 @@ interface Policy {
   # changed since it was last opened (services/policy.md#changed-applications), this shows its
   # review sheet on the trusted path and answers once they choose; otherwise it answers at once.
   #
-  # kAccessDenied unless the caller was given `policy:open`, which only the Open service is, and
-  # for an application the person did not let have everything when it declares nothing; kInvalid
-  # for a path that is not an installed bundle's program; kNotFound for one whose manifest cannot be
-  # read; kCanceled when the person chose not to open it, which records nothing; kNoCall when no
-  # sheet could be shown.
+  # kAccessDenied unless the caller was given `policy:open`, which only the Open service is, or asks
+  # about a Linux tool (services/vms.md#linux-tools) with `policy:vms`, as VmManager does, and for
+  # an application the person did not let have everything when it declares nothing; kInvalid for a
+  # path that is not an installed bundle's program; kNotFound for one whose manifest cannot be read;
+  # kCanceled when the person chose not to open it, which records nothing; kNoCall when no sheet
+  # could be shown.
   review @0 (program :Text) -> (approval :Loader.Approval);
 
   # Puts `files`, given to `application` by a file dialog, a drop or an opening, on its list of
@@ -78,12 +79,13 @@ interface Policy {
   # page's Ask Again does. kAccessDenied without `policy:manage`; kNotFound if none is kept.
   forgetKey @8 (sandbox :Text, key :Text) -> ();
 
-  # Keeps a folder the person chose for `application` in a Choose Folder dialog, named as the
-  # Loader names it to its services, which it then sees whenever it is opened
+  # Keeps a folder the person chose for `application` in a Choose Folder dialog, named as the Loader
+  # names it to its services, which it then sees whenever it is opened
   # (services/open.md#chosen-folders): to read, and to change where `write` says. A folder already
   # kept for it is kept once, writable if either says so. `kept` is false for a program nothing is
-  # kept for, one outside the system and the installed bundles. One for Linux (applications::isLinux)
-  # is kept as a folder approved on its sheet is, which `guestAccess` gives and `folders` does not.
+  # kept for, one outside the system and the installed bundles. One for Linux
+  # (applications::isLinux) or a Linux tool is kept as a folder approved on its sheet is, which
+  # `guestAccess` gives and `folders` does not.
   #
   # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold; kOutOfBounds
   # when the application keeps as many folders as it may already (policy::Folders::kPerApplication).
@@ -146,11 +148,12 @@ interface Policy {
   # shown.
   bootFile @17 (application :Text, path :Text, volume :Text) -> (allowed :Bool);
 
-  # What is approved for the Linux guest whose answers are kept for `guest`, applications::kLinux or
-  # an isolated one's (applications::isLinux), which VmManager gives it as it starts: the folders, in
-  # the order they were approved, whether it may reach the local network and the internet, and
-  # otherwise the hosts of the internet it may, as a use names them (<network/hosts.h>).
-  # kAccessDenied without `policy:vms`; kInvalid for another `guest`. See services/policy.md#linux.
+  # What is approved for the Linux guest whose answers are kept for `guest`, applications::kLinux,
+  # an isolated one's (applications::isLinux) or a Linux tool's program, which VmManager gives it as
+  # it starts: the folders, in the order they were approved, whether it may reach the local network
+  # and the internet, and otherwise the hosts of the internet it may, as a use names them
+  # (<network/hosts.h>). kAccessDenied without `policy:vms`; kInvalid for another `guest`. See
+  # services/policy.md#linux.
   guestAccess @18 (guest :Text)
       -> (folders :List(KeptFolder), local :Bool, internet :Bool, hosts :List(Text));
 

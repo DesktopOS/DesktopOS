@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -176,6 +177,24 @@ struct TunnelProvider {
   bool operator==(const TunnelProvider &) const = default;
 };
 
+// An installed bundle that is a Linux tool, as its manifest's `linux` section declares: a command
+// in an image's environment, which runs in a Linux guest of the bundle's own. See
+// services/vms.md#linux-tools.
+struct LinuxTool {
+  // The bundle's name, and the absolute path of its program, which is its identity.
+  std::string program;
+  std::string path;
+
+  // The image and the command in it, which the arguments it is opened with follow.
+  std::string image;
+  std::vector<std::string> command;
+
+  // What its manifest declares it uses.
+  std::vector<std::string> uses;
+
+  bool operator==(const LinuxTool &) const = default;
+};
+
 // Every launch entry and handler of the programs installed on the system volume and in bundles
 // under Roots::user, read from their manifests' `application` sections, and the entries those
 // programs keep for themselves (services/open.md#kept-entries).
@@ -255,6 +274,11 @@ public:
   // instance, for which reading every bundle would cost far more. Leaves what the other calls
   // return as the last read() left it.
   bool readSingle(std::string_view application);
+
+  // The Linux tool whose program is at `application`, in any case, or none if that is no installed
+  // bundle's program or one with no `linux` section. Reads its manifest as it is now, as readSingle
+  // does.
+  std::optional<LinuxTool> readLinuxTool(std::string_view application) const;
 
   // Whether the system has a program named `name`, in Roots::system, Roots::tools or
   // Roots::services, so that no bundle of that name is installed.

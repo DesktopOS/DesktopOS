@@ -14,7 +14,7 @@ partition ([boot files](#boot-files)); `policy:keys`, which only the
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:vms`, which only the
 [VmManager](vms.md) declares, lets it ask whether Linux may use a folder and the network,
-and read what it may ([Linux](#linux)); `policy:manage`, which only Settings declares, lets it list and
+read what it may ([Linux](#linux)), and ask what a [Linux tool](vms.md#linux-tools) may have; `policy:manage`, which only Settings declares, lets it list and
 take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is
 not attack surface for one.
 
@@ -221,8 +221,13 @@ hosts, they ask about each [host](network.md#hosts) that nothing kept answers, a
 place of the internet and the local network, and a guest asked about a host before is not asked
 about those.
 
+A [Linux tool](vms.md#linux-tools) has its network and its declared folders from its review sheet,
+which VmManager asks for before each command. The folder sheet, naming the bundle, asks about the
+folder a command runs in alone.
+
 The answers are kept as answers to the Linux component, named `/User/Apps/Linux/Linux` as an
-installed bundle's program would be, or to the isolated guest, `/User/Apps/Linux/Isolated/NAME`, in [where answers are kept](#where-answers-are-kept): a folder
+installed bundle's program would be, to the isolated guest, `/User/Apps/Linux/Isolated/NAME`, or to
+the tool's program, in [where answers are kept](#where-answers-are-kept): a folder
 item to change and the uses `network:internet` and `network:local`. Allow approves the folder and
 each use checked, and declines each unchecked. Don't Allow declines the folder and keeps nothing of
 the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
@@ -233,7 +238,7 @@ forgets an isolated guest's answers as it is deleted.
 
 The Privacy page lists Linux, and each isolated guest by its name, with its answers. Revoking one takes it away from the guest's next
 start, and Ask Again forgets every answer, so the next command asks again. A folder chosen for Linux
-there ([chosen folders](open.md#chosen-folders)) is kept by `keepFolder` as an approved folder item
+there, or for a Linux tool ([chosen folders](open.md#chosen-folders)), is kept by `keepFolder` as an approved folder item
 (`Approvals::approveFolder`), to read or to change, in place of an earlier answer about that folder;
 one already approved to change stays so. A command run in a folder Linux may only read does not ask
 to change it. The suite cannot answer the sheet or choose a folder, so `linux` writes the answers

@@ -29,6 +29,7 @@
 #include <map>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <open.rpc.h>
 #include <openssl/evp.h>
 #include <optional>
 #include <poll.h>
@@ -114,16 +115,16 @@ bool emulatedWithOthers() {
 
 // Runs `linux` with `arguments` and no input in `directory`, and returns how it exited, or -1, and
 // what it printed. The command runs in Linux's own userland unless the arguments start with an
-// option. Its streams are pipes, or with `terminal` a pseudoterminal of that size. Its errors go to
-// `errors` if given, and otherwise where the suite's do. The root, where it runs unless told, is no
-// folder to share, so no sheet asks.
+// option; or with `program`, that is run in place of `linux`. Its streams are pipes, or with
+// `terminal` a pseudoterminal of that size. Its errors go to `errors` if given, and otherwise where
+// the suite's do. The root, where it runs unless told, is no folder to share, so no sheet asks.
 int runLinux(std::vector<std::string> arguments, std::string &output, int seconds,
              const winsize *terminal = nullptr, std::string *errors = nullptr,
-             const std::string &directory = "/") {
-  if (arguments.empty() || !arguments[0].starts_with("-")) {
+             const std::string &directory = "/", const std::string &program = {}) {
+  if (program.empty() && (arguments.empty() || !arguments[0].starts_with("-"))) {
     arguments.insert(arguments.begin(), {"--environment", "system"});
   }
-  arguments.insert(arguments.begin(), "linux");
+  arguments.insert(arguments.begin(), program.empty() ? "linux" : program);
   std::vector<char *> pointers;
   for (auto &argument : arguments) {
     pointers.push_back(argument.data());
@@ -173,8 +174,8 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
   }
   pid_t pid = 0;
   char *environment[] = {nullptr};
-  auto error =
-      posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, pointers.data(), environment);
+  auto error = posix_spawn(&pid, program.empty() ? "/Desktop/Tools/linux" : program.c_str(),
+                           &actions, nullptr, pointers.data(), environment);
   posix_spawn_file_actions_destroy(&actions);
   close(given[0]);
   close(given[1]);
@@ -568,6 +569,13 @@ const std::string kAlone = "/User/Home/LinuxAlone";
 const std::string kIsolated[] = {"suite-alone", "suite-second", "suite-third"};
 const std::string kIsolatedState = "/User/State/VmManager/Isolated";
 
+// The Linux tool the suite installs, which is allowed kAlone and one host of the internet.
+const std::string kTool = "/User/Apps/SuiteTool";
+const std::string kToolProgram = kTool + "/SuiteTool";
+// kAlone, as a manifest names a folder in the home directory.
+const std::string kToolFolder = "/Home/LinuxAlone";
+const std::string kToolState = "/User/State/VmManager/Tools/SuiteTool";
+
 // Shares kShared to change and kReadOnly to read, each holding a file, and refuses kDeclined, a git
 // work tree, for as long as it lives, putting back what was kept before. kLater, a git work tree
 // too, is allowed once Linux runs. Linux may reach the local network and not the internet. kAlone
@@ -632,6 +640,8 @@ public:
               (alone ? folder(kAlone, true) + hosts : "") + R"(], "declined": [)" +
               (alone ? folder(kShared, true) : none) + "]}";
     }
+    kept += R"(, ")" + kToolProgram + R"(": {"approved": [)" + folder(kToolFolder, true) +
+            R"(, {"uses": "network:internet/host.test"}], "declined": []})";
     if (!writeFile(kApprovals, kept + "}}")) {
       base::logError("Linux: %s could not be written (%s).", kApprovals.c_str(), strerror(errno));
       return false;
@@ -1437,6 +1447,12 @@ int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
     ++failures;
   }
   expect({"sh", "-c", "test -e ~/mine || echo apart"}, 0, "apart\n", "");
+  // What is installed in its home is run by name.
+  expect({"--isolated", alone, "sh", "-c",
+          "mkdir -p ~/.local/bin && printf '#!/bin/sh\necho own\n' > ~/.local/bin/ours && "
+          "chmod 755 ~/.local/bin/ours"},
+         0, "", "");
+  expect({"--isolated", alone, "ours"}, 0, "own\n", "");
   expect({"--isolated", alone, "--environment", "system", "pwd"}, 0,
          "/home/" + std::string(getlogin() ? getlogin() : "user") + "\n", "", kShared);
   expect({"--isolated", alone, "--environment", "debian:13", "true"}, 1, "",
@@ -1458,7 +1474,7 @@ int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
 
   if (!image.empty()) {
     expect({"--isolated", kIsolated[1], "--environment", image, "true"}, 1, "",
-           "is not installed. Download it with linux --isolated suite-second --install.");
+           "is not installed. Download it with linux --install --isolated suite-second.");
     auto said = expect(
         {"--isolated", kIsolated[1], "--environment", image, "--install", "cat", "/etc/layer"}, 0,
         "second\n", "Downloading ");
@@ -1483,6 +1499,127 @@ int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
     base::logError("Linux: what was allowed an isolated guest is still kept once it is deleted.");
     ++failures;
   }
+  return failures;
+}
+
+// Installs the suite's Linux tool, whose command runs in `image`. It says where it runs, what is
+// there, what it was given and what it reaches.
+bool installLinuxTool(const std::string &image) {
+  auto manifest =
+      R"({"program": "SuiteTool", "uses": ["network:internet/host.test"],
+          "files": {")" +
+      kToolFolder + R"(": "write"},
+          "linux": {"image": ")" +
+      image + R"(", "command": ["sh", "-c", "pwd; cat )" + kAlone + R"(/alone.txt; echo \"$@\"; )" +
+      R"(echo \"$@\" > )" + kAlone + R"(/tool.txt; ls /User/Home; test -e ~/mine || echo apart; )" +
+      R"(nslookup -type=a later.test | grep -o REFUSED", "tool"]}})";
+  auto program = std::string("#!/Desktop/Tools/linux --tool\n");
+  (void)mkdir("/User/Apps", 0755);
+  return ((mkdir(kTool.c_str(), 0755) == 0) || (errno == EEXIST)) &&
+         writeFile(kTool + "/Manifest.json", manifest) && writeFile(kToolProgram, program) &&
+         (chmod(kToolProgram.c_str(), 0755) == 0);
+}
+
+// Runs a command line through the Open service, as the launcher does, and returns its exit code, or
+// a negated status.
+int openCommand(const std::vector<std::string> &arguments, int seconds) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    return -static_cast<int>(opened.status());
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.commandRequest();
+  auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index].c_str());
+  }
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return -static_cast<int>(answer.status());
+  }
+  auto process = answer.handles.process.take();
+  long code = -1;
+  for (int waited = 0; !process.tryExitCode(&code) && (waited < seconds * 100); ++waited) {
+    usleep(10'000);
+  }
+  return static_cast<int>(code);
+}
+
+// An installed bundle that is a Linux tool runs its command in a guest of its own, started by its
+// path as from a shell or by the Open service, which sees the folder and reaches the host its
+// manifest declares and the person allowed. It keeps the image it was made with, and is deleted
+// with its files but not its answers.
+int testLinuxTool(SharedFolders &folders) {
+  int failures = 0;
+  auto complain = [&](const char *what, int status, const std::string &output,
+                      const std::string &errors) {
+    base::logError("Linux: %s exited with %d and printed \"%s%s\".", what, status, output.c_str(),
+                   errors.c_str());
+    ++failures;
+  };
+  std::string output, errors;
+  // One a run stopped before its end left.
+  (void)runLinux({"--remove", kToolProgram}, output, 60, nullptr, &errors);
+  output.clear();
+  errors.clear();
+
+  auto status = runLinux({"--tool", kToolProgram}, output, 60, nullptr, &errors);
+  if ((status != 1) || (errors.find("is not an installed Linux tool.") == std::string::npos)) {
+    complain("a Linux tool that is not installed", status, output, errors);
+  }
+  if (!installLinuxTool("system") || !folders.answer(true, true)) {
+    base::logError("Linux: the suite's tool could not be installed (%s).", strerror(errno));
+    return failures + 1;
+  }
+  auto said = [](const std::string &given) {
+    return kAlone + "\nfor one\n" + given + "\nLinuxAlone\napart\nREFUSED\n";
+  };
+  output.clear();
+  errors.clear();
+  status = runLinux({"one", "--list"}, output, 180, nullptr, &errors, kAlone, kToolProgram);
+  if ((status != 0) || (output != said("one --list"))) {
+    complain("a Linux tool run by its path", status, output, errors);
+  }
+  // As zsh starts one typed in another case.
+  output.clear();
+  errors.clear();
+  status =
+      runLinux({"--tool", "/User/Apps/SuiteTool/suitetool"}, output, 60, nullptr, &errors, kAlone);
+  if ((status != 0) || (output != said(""))) {
+    complain("a Linux tool named in another case", status, output, errors);
+  }
+  status = openCommand({kToolProgram, "two"}, 60);
+  if ((status != 0) || (readFile(kAlone + "/tool.txt") != "two\n")) {
+    complain("a Linux tool the Open service opened", status, readFile(kAlone + "/tool.txt"), "");
+  }
+  output.clear();
+  errors.clear();
+  status = runLinux({"--list"}, output, 30, nullptr, &errors);
+  if ((status != 0) || (output.find(kToolProgram + "  system  running\n") == std::string::npos)) {
+    complain("linux --list with a Linux tool", status, output, errors);
+  }
+
+  // A manifest changed is asked about again, unless what was answered is kept without a stamp.
+  if (!installLinuxTool("debian:13") || !folders.answer(true, true)) {
+    base::logError("Linux: the suite's tool could not be changed (%s).", strerror(errno));
+    ++failures;
+  }
+  output.clear();
+  errors.clear();
+  status = runLinux({}, output, 60, nullptr, &errors, "/", kToolProgram);
+  if ((status != 1) || (errors.find("has files made with system") == std::string::npos)) {
+    complain("a Linux tool whose image changed", status, output, errors);
+  }
+  output.clear();
+  errors.clear();
+  status = runLinux({"--remove", "/User/Apps/suitetool/SUITETOOL"}, output, 60, nullptr, &errors);
+  if ((status != 0) || (access(kToolState.c_str(), F_OK) == 0) ||
+      (readFile(kApprovals).find(kToolProgram) == std::string::npos)) {
+    complain("deleting a Linux tool's guest", status, output, errors);
+  }
+  std::error_code ignored;
+  std::filesystem::remove_all(kTool, ignored);
   return failures;
 }
 
@@ -2129,6 +2266,7 @@ int testLinux() {
   std::string image;
   failures += testLinuxEnvironments(image);
   failures += testLinuxIsolated(folders, image);
+  failures += testLinuxTool(folders);
   failures += testLinuxGpu();
   failures += testLinuxWindow();
   failures += testLinuxMemory();

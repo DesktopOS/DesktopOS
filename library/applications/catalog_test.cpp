@@ -293,6 +293,26 @@ int run() {
   expect(hasProblem(catalog, "Careless provides a tunnel"),
          "A tunnel provider that may not provide one is a problem.");
 
+  // A Linux tool is read from its manifest, and one declaring what no guest has is not installed.
+  makeBundle(roots, "Tool", R"({"program":"Tool","uses":["network:internet/example.com"],
+                                "linux":{"image":"node:22","command":["npx","tool"]}})");
+  makeBundle(roots, "Greedy", R"({"program":"Greedy","uses":["keys:ssh"],
+                                  "linux":{"image":"node:22","command":["npx"]}})");
+  catalog.read();
+  auto tool = catalog.readLinuxTool(roots.user + "/Tool/Tool");
+  expect(tool && tool->program == "Tool" && tool->path == roots.user + "/Tool/Tool" &&
+             tool->image == "node:22" && tool->command == std::vector<std::string>{"npx", "tool"} &&
+             tool->uses == std::vector<std::string>{"network:internet/example.com"},
+         "A Linux tool is read with its image, its command and what it uses.");
+  expect(catalog.readLinuxTool(roots.user + "/tool/TOOL") == tool,
+         "A Linux tool is read by its path in any case, and named as it is spelled.");
+  expect(!catalog.readLinuxTool(roots.user + "/Vpn/Vpn") && !catalog.readLinuxTool("terminal") &&
+             !catalog.readLinuxTool(roots.user + "/Tool/Other") &&
+             !catalog.readLinuxTool(roots.user + "/Greedy/Greedy"),
+         "Nothing else is read as a Linux tool.");
+  expect(hasProblem(catalog, "a Linux tool cannot use \"keys:ssh\""),
+         "A Linux tool declaring what no guest has is a problem.");
+
   // A program is shown by its manifest's name, else its first launch entry's, else its own.
   makeBundle(roots, "mesh", R"({"program":"mesh","uses":["network:internet","network:tunnel"],
                                 "application":{"name":"Mesh Network"},

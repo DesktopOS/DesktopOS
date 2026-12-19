@@ -94,10 +94,10 @@ interface Loader {
   # does not start it again then. kInvalid with `terminal`. See library/loader.md#background-programs.
   #
   # `linux`, when not empty, has the program act for a Linux guest, if the caller was given
-  # `loader:linux`: its services know it by this name, applications::kLinux or an isolated guest's
-  # (applications::isLinux), an application of its own, rather than by its own, as the worker that
-  # shows the windows of Linux's programs is. kAccessDenied without the scope; kInvalid for another
-  # name. See library/loader.md#linux.
+  # `loader:linux`: its services know it by this name, applications::kLinux, an isolated guest's
+  # (applications::isLinux) or an installed bundle's program, as a Linux tool's is, an application
+  # of its own, rather than by its own, as the worker that shows the windows of Linux's programs is.
+  # kAccessDenied without the scope; kInvalid for another name. See library/loader.md#linux.
   #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to

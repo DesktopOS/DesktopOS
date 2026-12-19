@@ -1100,6 +1100,13 @@ int run() {
     expectView(loader::installedBundle("/User/Apps/Doom") &&
                    loader::installedBundle("/user/apps/Doom"),
                "was not an installed bundle's where one is, in either case");
+    expectView(loader::installedProgram("/User/Apps/Doom/Doom") &&
+                   !loader::installedProgram("/User/Apps/Doom/Other") &&
+                   !loader::installedProgram("/User/Apps/Doom") &&
+                   !loader::installedProgram("/User/Apps/Linux/Isolated/claude") &&
+                   !loader::installedProgram("/User/Apps/Doom/") &&
+                   !loader::installedProgram("Doom"),
+               "was an installed bundle's program's by another name, or was not by its own");
     expectView(!loader::installedBundle("/Home/Build/Doom") &&
                    !loader::installedBundle("/User/Apps/Games/Doom") &&
                    !loader::installedBundle("/User/Apps/../Home/Doom"),
@@ -1328,6 +1335,79 @@ int run() {
       if (loader::parseTunnel(text, tunnel, error) || error.find(expected) == std::string::npos ||
           tunnel.provided) {
         std::fprintf(stderr, "A tunnel section was judged wrongly (%s), expecting \"%s\".\n",
+                     error.c_str(), expected);
+        ++failures;
+      }
+    }
+  }
+
+  // The linux section, the same way, and what a bundle with one may declare beside it.
+  {
+    loader::Declaration ignored;
+    std::string error;
+    if (!loader::parseManifest(R"({"program":"Tool","linux":7})", ignored, error)) {
+      std::fprintf(stderr, "parseManifest read inside the linux section: %s.\n", error.c_str());
+      ++failures;
+    }
+    loader::LinuxTool tool;
+    if (!loader::parseLinuxTool(
+            R"({"program":"Tool","linux":{"image":"node:22","command":["npx","tool",""]}})", tool,
+            error) ||
+        !tool.provided || (tool.image != "node:22") ||
+        (tool.command != std::vector<std::string>{"npx", "tool", ""})) {
+      std::fprintf(stderr, "A linux section was read wrongly: %s.\n", error.c_str());
+      ++failures;
+    }
+    if (!loader::parseLinuxTool(R"({"program":"Tool"})", tool, error) || tool.provided) {
+      std::fprintf(stderr, "An absent linux section was read wrongly: %s.\n", error.c_str());
+      ++failures;
+    }
+    for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
+             {R"({"linux":true})", "is an object"},
+             {R"({"linux":{"image":"a","command":["b"],"name":"c"}})", "unknown linux key"},
+             {R"({"linux":{"image":"a"}})", "needs an"},
+             {R"({"linux":{"command":["b"]}})", "needs an"},
+             {R"({"linux":{"image":"a","command":[]}})", "needs an"},
+             {R"({"linux":{"image":"a","command":[""]}})", "needs an"},
+             {R"({"linux":{"image":"a","command":"b"}})", "array of strings"},
+             {R"({"linux":{"image":"a\nb","command":["b"]}})", "control character"},
+             {R"({"linux":{"image":"http://a/b","command":["b"]}})", "without encryption"},
+         }) {
+      if (loader::parseLinuxTool(text, tool, error) || error.find(expected) == std::string::npos ||
+          tool.provided) {
+        std::fprintf(stderr, "A linux section was judged wrongly (%s), expecting \"%s\".\n",
+                     error.c_str(), expected);
+        ++failures;
+      }
+    }
+
+    for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
+             {R"({"program":"Tool","uses":["windows","audio","open","power.hold","devices:gpu",
+                  "network","network:local","network:internet","network:internet/example.com"],
+                  "files":{"/Home/Tool":"write"},"application":{"launch":[{"name":"Tool"}]}})",
+              ""},
+             {R"({"program":"Tool","uses":["keys:ssh"]})", "keys:ssh"},
+             {R"({"program":"Tool","uses":["network:tunnel"]})", "network:tunnel"},
+             {R"({"program":"Tool","jit":true})", "jit"},
+             {R"({"program":"Tool","application":{"opens":{"types":["text/plain"]}}})", "opens"},
+             {R"({"program":"Tool","application":{"instances":"single"}})", "single instance"},
+             {R"({"program":"Tool","media":{"decodes":["ac3"]}})", "media"},
+             {R"({"program":"Tool","tunnel":{}})", "tunnel"},
+         }) {
+      loader::Declaration declaration;
+      loader::Application application;
+      loader::Media media;
+      loader::Tunnel tunnel;
+      error.clear();
+      auto parsed = loader::parseManifest(text, declaration, error) &&
+                    loader::parseApplication(text, application, error) &&
+                    loader::parseMedia(text, media, error) &&
+                    loader::parseTunnel(text, tunnel, error);
+      auto allowed =
+          parsed && loader::checkLinuxTool(declaration, application, media, tunnel, error);
+      if (!parsed || (allowed != (*expected == '\0')) ||
+          (!allowed && error.find(expected) == std::string::npos)) {
+        std::fprintf(stderr, "A Linux tool's manifest was judged wrongly (%s), expecting \"%s\".\n",
                      error.c_str(), expected);
         ++failures;
       }

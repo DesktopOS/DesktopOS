@@ -409,11 +409,12 @@ background launch fails with `kNotReady`, so nothing starts such a program again
 ### Linux
 
 A launch's `linux` has the program act for a Linux guest: its services know it by the name given,
-`applications::kLinux` or an [isolated guest's](../services/vms.md#isolated-guests)
-(`isLinux` in [identity.h](../user-include/applications/identity.h)), an application of
-its own, and not by its own name. VmWorker is started this way, so the
+`applications::kLinux`, an [isolated guest's](../services/vms.md#isolated-guests)
+(`isLinux` in [identity.h](../user-include/applications/identity.h)) or the program of an installed
+bundle, as a [Linux tool's](../services/vms.md#linux-tools) is, an application of its own, and not by
+its own name. VmWorker is started this way, so the
 [windows of Linux's programs](../services/vms/bridge.md) are windows of one application named
-Linux, which keeps its own launch entries, or of one with the isolated guest's name. Only a caller
+Linux, which keeps its own launch entries, or of the isolated guest or the bundle. Only a caller
 given `loader:linux`, VmManager, may ask; from any other it fails with `kAccessDenied`. Another name
 is `kInvalid`.
 
@@ -742,8 +743,9 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files`,
-  `application`, `media`, which makes the bundle a [media extension](media/extensions.md), and `tunnel`,
-  which makes it a [tunnel provider](../services/network.md#providers), may appear. `uses` may name
+  `application`, `media`, which makes the bundle a [media extension](media/extensions.md), `tunnel`,
+  which makes it a [tunnel provider](../services/network.md#providers), and `linux`, which makes it a
+  [Linux tool](../services/vms.md#linux-tools), may appear. `uses` may name
   only what [a bundle may use](#what-a-bundle-may-use), and `files` may not be `"all"`, nor name a folder that a
   [Choose Folder dialog](../services/open.md#chosen-folders) refuses: one holding applications'
   data, `/User/State`, or within it, or `/Volumes`. The manifest is not authenticated, so it limits honest programs rather

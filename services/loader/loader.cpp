@@ -2639,7 +2639,9 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (!linux.empty() && !desktop::applications::isLinux(linux)) {
+    // VmManager knows which installed bundles are Linux tools.
+    if (!linux.empty() && !desktop::applications::isLinux(linux) &&
+        !loader::installedProgram(linux)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }

@@ -15,6 +15,7 @@
 #include <filesystem/name.h>
 #include <map>
 #include <media/streams.h>
+#include <optional>
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -187,14 +188,22 @@ void addTunnel(const loader::Application &application, const loader::Tunnel &tun
   });
 }
 
-// What the manifest of the bundle `name` in `directory` declares. False for one without a
-// manifest, which runs with the baseline and has no entries, and, adding to `problems`, for one
-// whose manifest could not be read or that the Loader would refuse, since it could not be started
-// from the launcher either. A single instance it could not claim is a problem too, and it runs as
-// many times as it is opened.
-bool readBundle(const std::string &directory, const std::string &name,
-                loader::Declaration &declaration, loader::Application &application,
-                loader::Media &media, loader::Tunnel &tunnel, std::vector<std::string> &problems) {
+// What a bundle's manifest declares.
+struct Manifest {
+  loader::Declaration declaration;
+  loader::Application application;
+  loader::Media media;
+  loader::Tunnel tunnel;
+  loader::LinuxTool tool;
+};
+
+// Reads the manifest of the bundle `name` in `directory`. False for one without a manifest, which
+// runs with the baseline and has no entries, and, adding to `problems`, for one whose manifest
+// could not be read or that the Loader would refuse, since it could not be started from the
+// launcher either. A single instance it could not claim is a problem too, and it runs as many times
+// as it is opened.
+bool readBundle(const std::string &directory, const std::string &name, Manifest &manifest,
+                std::vector<std::string> &problems) {
   auto path = directory + '/' + std::string(kBundleManifest);
   std::string text;
   bool missing = false;
@@ -206,10 +215,13 @@ bool readBundle(const std::string &directory, const std::string &name,
   }
 
   std::string error;
+  auto &[declaration, application, media, tunnel, tool] = manifest;
   if (!loader::parseManifest(text, declaration, error) ||
       !loader::checkBundleDeclaration(declaration, name, error) ||
       !loader::parseApplication(text, application, error) ||
-      !loader::parseMedia(text, media, error) || !loader::parseTunnel(text, tunnel, error)) {
+      !loader::parseMedia(text, media, error) || !loader::parseTunnel(text, tunnel, error) ||
+      !loader::parseLinuxTool(text, tool, error) ||
+      (tool.provided && !loader::checkLinuxTool(declaration, application, media, tunnel, error))) {
     problems.push_back(path + " is not a bundle manifest: " + error + ".");
     return false;
   }
@@ -234,6 +246,30 @@ template <typename Named> bool lessByName(const Named &left, const Named &right)
     return left.name < right.name;
   }
   return left.path < right.path;
+}
+
+// Reads the manifest of the installed bundle whose program is at `application`, in any case, as it
+// is now, and its name as it is spelled. False if there is none.
+bool readInstalled(const Catalog &catalog, std::string_view application, std::string &name,
+                   Manifest &manifest) {
+  if (!application.starts_with('/')) {
+    return false;
+  }
+  for (auto &listed : listDirectory(catalog.roots().user)) {
+    auto directory = catalog.roots().user + '/' + listed;
+    auto program = directory + '/' + listed;
+    if (!filesystem::sameName(program, application) || !isDirectory(directory) ||
+        !isFile(program) || catalog.reserved(listed)) {
+      continue;
+    }
+    std::vector<std::string> problems;
+    if (!readBundle(directory, listed, manifest, problems)) {
+      return false;
+    }
+    name = std::move(listed);
+    return true;
+  }
+  return false;
 }
 
 } // namespace
@@ -312,28 +348,30 @@ bool Catalog::reserved(std::string_view name) const {
 bool Catalog::readSingle(std::string_view application) {
   readSystem();
 
-  // A name is a system program's, and a path the installed bundle whose program it names, which
-  // is read as it is now.
-  auto named = !application.starts_with('/');
-  for (const auto &name : named ? std::vector<std::string>() : listDirectory(roots_.user)) {
-    auto directory = roots_.user + '/' + name;
-    auto program = directory + '/' + name;
-    if ((program != application) || !isDirectory(directory) || !isFile(program) || reserved(name)) {
-      continue;
-    }
-
-    loader::Declaration declaration;
-    loader::Application declared;
-    loader::Media media;
-    loader::Tunnel tunnel;
-    std::vector<std::string> problems;
-    return readBundle(directory, name, declaration, declared, media, tunnel, problems) &&
-           declared.single;
+  // A name is a system program's, and a path the installed bundle whose program it names, spelled
+  // as it is, which is read as it is now.
+  if (application.starts_with('/')) {
+    std::string name;
+    Manifest manifest;
+    return readInstalled(*this, application, name, manifest) && manifest.application.single &&
+           (application == roots_.user + '/' + name + '/' + name);
   }
+  return std::ranges::any_of(systemSingle_, [&](const std::string &program) {
+    return filesystem::sameName(program, application);
+  });
+}
 
-  return named && std::ranges::any_of(systemSingle_, [&](const std::string &program) {
-           return filesystem::sameName(program, application);
-         });
+std::optional<LinuxTool> Catalog::readLinuxTool(std::string_view application) const {
+  std::string name;
+  Manifest manifest;
+  if (!readInstalled(*this, application, name, manifest) || !manifest.tool.provided) {
+    return std::nullopt;
+  }
+  return LinuxTool{.program = name,
+                   .path = roots_.user + '/' + name + '/' + name,
+                   .image = std::move(manifest.tool.image),
+                   .command = std::move(manifest.tool.command),
+                   .uses = std::move(manifest.declaration.uses)};
 }
 
 void Catalog::readSystem() {
@@ -503,13 +541,11 @@ bool Catalog::read() {
       continue;
     }
 
-    loader::Declaration declaration;
-    loader::Application application;
-    loader::Media media;
-    loader::Tunnel tunnel;
-    if (!readBundle(directory, name, declaration, application, media, tunnel, problems)) {
+    Manifest manifest;
+    if (!readBundle(directory, name, manifest, problems)) {
       continue;
     }
+    const auto &[declaration, application, media, tunnel, tool] = manifest;
     installed.emplace(program, declaration.program);
     names.emplace(program, loader::shownName(application, declaration.program));
     addEntries(application, declaration.program, program, directory, entries);

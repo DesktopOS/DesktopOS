@@ -88,6 +88,9 @@ constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
 // library/loader.md#installed-bundles.
 constexpr std::string_view kInstalledBundles = "/User/Apps";
 
+// What runs a command in a Linux guest. See services/vms.md#running-a-command.
+constexpr const char *kLinuxCommand = "linux";
+
 // How long the helper has to answer before it is ended, which is far longer than reading a few
 // kilobytes of each of Intent::kMaximumFiles files takes.
 constexpr auto kSnifferTimeout = std::chrono::seconds(5);
@@ -898,6 +901,21 @@ public:
       }
       co_return base::Process();
     }
+    // A Linux tool's command is run by `linux`, for which VmManager starts a guest with what was
+    // approved of the tool. See services/vms.md#linux-tools.
+    if (auto tool = catalog_.readLinuxTool(identityOf(opening.name))) {
+      if (!opening.intent.empty()) {
+        status = SystemCallError::kInvalid;
+        co_return base::Process();
+      }
+      std::vector<std::string> arguments = {kLinuxCommand, "--tool", tool->path};
+      if (!opening.arguments.empty()) {
+        arguments.insert(arguments.end(), opening.arguments.begin() + 1, opening.arguments.end());
+      }
+      opening.name = kLinuxCommand;
+      opening.arguments = std::move(arguments);
+      opening.approval.reset();
+    }
     auto application = identityOf(opening.name);
     auto single = opening.instance && !application.empty() && this->single(application);
 
@@ -1219,6 +1237,11 @@ public:
              systemProgram(application);
     }
     return filesystem::sameName(installedProgram(application), application);
+  }
+
+  // Whether `application` runs in a Linux guest: Linux, an isolated guest or a Linux tool.
+  bool inLinux(const std::string &application) {
+    return applications::isLinux(application) || catalog_.readLinuxTool(application);
   }
 
   // The folders a person chose for `application`, each a path and whether it may be changed, as
@@ -1890,9 +1913,9 @@ public:
         return check;
       };
     }
-    // VmManager knows Linux's folders by where they are, so one chosen for it, or by a program in
-    // it, is checked and kept with its links followed.
-    auto forLinux = applications::isLinux(owner);
+    // VmManager knows the folders of Linux's guests by where they are, so one chosen for one, or by
+    // a program in it, is checked and kept with its links followed.
+    auto forLinux = broker_.inLinux(owner);
     if (folder) {
       request.check = [mounts, write, forLinux](const std::string &path) {
         return checkFolder(mounts, forLinux ? resolvedFolder(path) : path, write);

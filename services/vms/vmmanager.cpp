@@ -13,6 +13,7 @@
 #include "servers.h"
 #include "volume.h"
 #include <algorithm>
+#include <applications/catalog.h>
 #include <applications/identity.h>
 #include <applications/types.h>
 #include <base/channel.h>
@@ -40,6 +41,7 @@
 #include <fcntl.h>
 #include <filesystem.rpc.h>
 #include <filesystem/format.h>
+#include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <filesystem/volume.h>
 #include <limits.h>
@@ -67,10 +69,10 @@
 #include <window.rpc.h>
 
 // Starts a Linux guest's worker when a command is asked for, and gives it the guest, the files to
-// start, and each command's session: the guest every command shares, or an isolated one. For the
-// shared guest, it also opens Linux's applications for the Open service, serves the Linux user's
-// home directory as a volume, and relays programs' connections to Docker's socket to the engine in
-// Linux, each of which starts the guest too. See services/vms.md.
+// start, and each command's session: the guest every command shares, an isolated one, or a Linux
+// tool's. For the shared guest, it also opens Linux's applications for the Open service, serves the
+// Linux user's home directory as a volume, and relays programs' connections to Docker's socket to
+// the engine in Linux, each of which starts the guest too. See services/vms.md.
 namespace desktop::vms::manager {
 namespace {
 
@@ -113,6 +115,15 @@ std::string resolve(const std::string &directory) {
     return {};
   }
   return filesystem::view::normal(resolved);
+}
+
+// Where the folder at `path` is, with the link at the root it may be named under, as a manifest
+// names one in /Home, followed. A link further on is left, as a program may have made it since the
+// person approved the folder, and a worker's view refuses what it leads to.
+std::string fromRoot(const std::string &path) {
+  auto end = path.find('/', 1);
+  auto first = resolve(path.substr(0, end));
+  return (first.empty() || (end == std::string::npos)) ? first : first + path.substr(end);
 }
 
 // The folder to share for a command run in `path`, a resolved directory: the root of the git work
@@ -184,6 +195,8 @@ struct Guest {
     kShared,
     // One of its own, which `linux --isolated` names. See services/vms.md#isolated-guests.
     kIsolated,
+    // An installed bundle's that is a Linux tool. See services/vms.md#linux-tools.
+    kTool,
     // One an environment is installed in, whose disk isolated guests' are copies of.
     kBase,
   };
@@ -199,6 +212,9 @@ struct Guest {
   std::string application;
   // The folder its disk and its saved state are in.
   std::string state;
+  // For a Linux tool's, what it uses, of what its manifest declares: what a person is asked about
+  // where they approved it, and the rest.
+  std::vector<std::string> uses;
 
   Worker *current = nullptr;
 
@@ -206,7 +222,7 @@ struct Guest {
   SystemCallError failure = SystemCallError::kSuccess;
   uint64_t failures = 0;
 
-  // Held while an isolated guest or a base is made, started, ended or removed for a caller.
+  // Held while any guest but the shared one is made, started, ended or removed for a caller.
   base::AsyncMutex deciding;
 };
 
@@ -265,6 +281,9 @@ public:
   bool local = false;
   bool internet = false;
   std::vector<std::string> hosts;
+
+  // What the owner's `uses` were as it was launched.
+  std::vector<std::string> uses;
 
   // The guest has been made; until then callers wait.
   bool started = false;
@@ -343,8 +362,8 @@ public:
   // The rules, followed from the first asked for on.
   const Rules &rules();
 
-  // What a caller asks. `run` and `runIsolated`, which is `run` for an isolated guest, set `ran` to
-  // the guest the command is given to.
+  // What a caller asks. `run` and `runIsolated`, which is `run` for an isolated guest or a Linux
+  // tool, set `ran` to the guest the command is given to.
   base::rpc::Handled run(Service::RunContext context, const Guest *&ran);
   base::rpc::Handled runIsolated(Service::RunContext context, const Guest *&ran);
   base::rpc::Handled guests(Service::GuestsContext context);
@@ -426,8 +445,8 @@ private:
            });
   }
 
-  // An isolated guest with its disk made: why it could not be, the environment it has, and whether
-  // that must first be installed.
+  // An isolated guest or a tool's with its disk made: why it could not be, the environment it has,
+  // and whether that must first be installed.
   struct Made {
     SystemCallError status = SystemCallError::kSuccess;
     std::string environment;
@@ -443,9 +462,14 @@ private:
   base::Async<Session> sessionOf(Guest &guest, ::SessionKind kind, uint32_t port, bool ipv6);
   base::Async<Access> approved(const Guest &guest);
   base::Async<bool> share(Guest &guest, std::string folder, std::vector<std::string> hosts);
+  base::Async<bool> allowed(const Guest &guest, std::string folder, bool network,
+                            std::vector<std::string> hosts);
   base::Async<bool> shareBound(std::string path);
 
   Guest &isolatedGuest(const std::string &name);
+  Guest &toolGuest(const std::string &bundle);
+  Guest *guestNamed(const std::string &name);
+  base::Async<SystemCallError> review(Guest &guest, const applications::LinuxTool &tool);
   Guest &baseFor(const std::string &environment, const std::string &key);
   base::Async<Made> make(Guest &guest, std::string environment, bool prepared);
   base::Async<bool> finishBase(Guest &base);
@@ -488,10 +512,20 @@ private:
   std::vector<std::unique_ptr<Caller>> callers_;
   std::vector<std::unique_ptr<Worker>> workers_;
 
-  // The guest every command shares, and each isolated one and environment's base asked for since
-  // the service started, by name and by environmentKey.
+  // The installed bundles, of which Linux tools are read.
+  applications::Catalog catalog_;
+
+  // The guest every command shares, and each isolated one, Linux tool's and environment's base
+  // asked for since the service started, by name, by its bundle, in any case, and by
+  // environmentKey.
   Guest shared_;
   std::map<std::string, std::unique_ptr<Guest>> isolated_;
+  struct ByName {
+    bool operator()(const std::string &left, const std::string &right) const {
+      return filesystem::compareNames(left, right) < 0;
+    }
+  };
+  std::map<std::string, std::unique_ptr<Guest>, ByName> tools_;
   std::map<std::string, std::unique_ptr<Guest>> bases_;
 
   // Notified as each launch ends, which a folder shared meanwhile waits for; and as a worker has
@@ -1278,6 +1312,57 @@ Guest &VmManager::isolatedGuest(const std::string &name) {
   return *guest;
 }
 
+Guest &VmManager::toolGuest(const std::string &bundle) {
+  auto &guest = tools_[bundle];
+  if (!guest) {
+    guest = std::make_unique<Guest>(executor_, Guest::Kind::kTool, bundle, toolProgram(bundle),
+                                    std::string(kToolsFolder) + '/' + bundle);
+  }
+  return *guest;
+}
+
+// The isolated guest `name`, or the Linux tool's whose program it is, or null for neither's name.
+Guest *VmManager::guestNamed(const std::string &name) {
+  if (applications::isGuestName(name)) {
+    return &isolatedGuest(name);
+  }
+  auto bundle = toolBundle(name);
+  return bundle.empty() ? nullptr : &toolGuest(bundle);
+}
+
+// Gives `guest` what `tool` declares that needs no answer and what the person approved of the rest,
+// asking them first where they have not answered all of it or the bundle changed.
+base::Async<SystemCallError> VmManager::review(Guest &guest, const applications::LinuxTool &tool) {
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    co_return opened.status();
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto request = policy.reviewRequest();
+  request.setProgram(tool.path.c_str());
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok()) {
+    if (answer.status() != SystemCallError::kCanceled) {
+      base::logWarning("What %s may use could not be asked (%d).", guest.name.c_str(),
+                       static_cast<int>(answer.status()));
+    }
+    co_return answer.status();
+  }
+  std::vector<std::string> approved;
+  for (auto use : answer.results().getApproval().getUses()) {
+    approved.emplace_back(use.cStr());
+  }
+  guest.uses = tool.uses;
+  // Of what a Linux tool may declare (loader::checkLinuxTool), a sheet asks about the network.
+  std::erase_if(guest.uses, [&](const std::string &use) {
+    return use.starts_with("network:") && !std::ranges::contains(approved, use);
+  });
+  co_return SystemCallError::kSuccess;
+}
+
 // The guest `environment` is installed in, whose environmentKey is `key`. It asks the person
 // nothing, so nothing is kept for it.
 Guest &VmManager::baseFor(const std::string &environment, const std::string &key) {
@@ -1319,7 +1404,8 @@ base::Async<VmManager::Made> VmManager::make(Guest &guest, std::string environme
   auto error =
       co_await apart([folder = guest.state, image, record, system, name = made.environment] {
         // What a guest that was not finished left is replaced.
-        auto done = makeFolders({"/User/State", kServiceState, kIsolatedFolder, folder}) &&
+        auto done = makeFolders({"/User/State", kServiceState, folder.substr(0, folder.rfind('/')),
+                                 folder}) &&
                     (system || cloneFile(image, folder + kDiskName)) && writeLine(record, name);
         return done ? 0 : errno;
       });
@@ -1393,7 +1479,19 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, const Gue
     context.results().setStatus(static_cast<int64_t>(status));
     context.reply();
   };
-  if (!applications::isGuestName(name) || !std::ranges::all_of(hosts, network::isHost)) {
+  auto *named = guestNamed(name);
+  std::string environment = params.getEnvironment().cStr();
+  std::optional<applications::LinuxTool> tool;
+  if (named && (named->kind == Guest::Kind::kTool)) {
+    tool = catalog_.readLinuxTool(name);
+    if (tool) {
+      // As it is spelled now, which the person's answers are kept for.
+      named->name = tool->program;
+      named->application = tool->path;
+    }
+  }
+  if (!named || !std::ranges::all_of(hosts, network::isHost) ||
+      ((named->kind == Guest::Kind::kTool) && (!tool || !environment.empty() || !hosts.empty()))) {
     answer(SystemCallError::kInvalid);
     co_return;
   }
@@ -1402,9 +1500,20 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, const Gue
     co_return;
   }
   (void)co_await holdWhileStopping();
-  auto &guest = isolatedGuest(name);
+  auto &guest = *named;
   auto deciding = co_await guest.deciding.lock();
-  auto made = co_await make(guest, params.getEnvironment().cStr(), params.getPrepared());
+  if (tool) {
+    if (auto status = co_await review(guest, *tool); status != SystemCallError::kSuccess) {
+      answer(status);
+      co_return;
+    }
+    environment = tool->image;
+    auto command = context.results().initCommand(static_cast<unsigned>(tool->command.size()));
+    for (unsigned index = 0; index < command.size(); ++index) {
+      command.set(index, tool->command[index].c_str());
+    }
+  }
+  auto made = co_await make(guest, environment, params.getPrepared());
   context.results().setEnvironment(made.environment.c_str());
   context.results().setPrepare(made.prepare);
   if (made.prepare || (made.status != SystemCallError::kSuccess)) {
@@ -1432,6 +1541,10 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, const Gue
       answer(SystemCallError::kBusy);
       co_return;
     }
+  }
+  // As does a tool approved otherwise since, once nothing in it is in use.
+  if (guest.current && (guest.current->uses != guest.uses)) {
+    (void)co_await end(guest, true);
   }
   ran = &guest;
   auto [status, session] = co_await sessionOf(guest, ::SessionKind::COMMAND, 0, false);
@@ -1471,25 +1584,29 @@ base::rpc::Handled VmManager::prepare(Service::PrepareContext context) {
 
 base::rpc::Handled VmManager::isolated(Service::IsolatedContext context) {
   std::vector<std::pair<std::string, std::string>> found;
-  if (auto *folder = opendir(kIsolatedFolder)) {
-    while (auto *entry = readdir(folder)) {
+  for (const auto *kept : {kIsolatedFolder, kToolsFolder}) {
+    auto *folder = opendir(kept);
+    while (auto *entry = folder ? readdir(folder) : nullptr) {
       std::string name = entry->d_name;
-      if (applications::isGuestName(name)) {
-        auto record = std::string(kIsolatedFolder) + '/' + name + '/' + kEnvironmentName;
-        if (auto environment = readLine(record); !environment.empty()) {
-          found.emplace_back(std::move(name), std::move(environment));
-        }
+      auto record = std::string(kept) + '/' + name + '/' + kEnvironmentName;
+      auto environment = readLine(record);
+      if (kept == kToolsFolder) {
+        name = toolProgram(name);
+      }
+      if (!environment.empty() && guestNamed(name)) {
+        found.emplace_back(std::move(name), std::move(environment));
       }
     }
-    closedir(folder);
+    if (folder) {
+      closedir(folder);
+    }
   }
   std::ranges::sort(found);
   auto list = context.results().initGuests(static_cast<unsigned>(found.size()));
   for (unsigned index = 0; index < list.size(); ++index) {
-    auto known = isolated_.find(found[index].first);
     list[index].setName(found[index].first.c_str());
     list[index].setEnvironment(found[index].second.c_str());
-    list[index].setRunning((known != isolated_.end()) && known->second->current);
+    list[index].setRunning(guestNamed(found[index].first)->current);
   }
   context.reply();
   co_return;
@@ -1501,11 +1618,12 @@ base::rpc::Handled VmManager::remove(Service::RemoveContext context) {
     context.results().setStatus(static_cast<int64_t>(status));
     context.reply();
   };
-  if (!applications::isGuestName(name)) {
+  auto *named = guestNamed(name);
+  if (!named) {
     answer(SystemCallError::kNotFound);
     co_return;
   }
-  auto &guest = isolatedGuest(name);
+  auto &guest = *named;
   auto deciding = co_await guest.deciding.lock();
   auto record = guest.state + '/' + kEnvironmentName;
   if (access(record.c_str(), F_OK) != 0) {
@@ -1517,7 +1635,7 @@ base::rpc::Handled VmManager::remove(Service::RemoveContext context) {
     co_return;
   }
   // Its answers first, so that a guest made again with its name is never given them.
-  if (!co_await forgetAnswers(guest)) {
+  if ((guest.kind == Guest::Kind::kIsolated) && !co_await forgetAnswers(guest)) {
     answer(SystemCallError::kUnexpected);
     co_return;
   }
@@ -1742,6 +1860,7 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   worker.local = kept.local;
   worker.internet = kept.internet;
   worker.hosts = std::move(kept.hosts);
+  worker.uses = guest.uses;
   worker.home = shared ? homePath_ : std::string();
   auto granted = static_cast<unsigned>(worker.folders.size()) + 2 + (state ? 2 : 0) +
                  (worker.home.empty() ? 0 : 1);
@@ -1756,15 +1875,32 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   launch.setLinux(guest.application.c_str());
   auto restriction = launch.initRestriction();
   std::vector<std::string> given = {"logger", "vfs", "devices:gpu", "devices:gpu-guest", "stats"};
-  if (guest.kind != Guest::Kind::kBase) {
+  // A sandbox of its own for each but the shared one, so that it reaches no program on the host by
+  // its loopback: a tool's is its bundle's, as if it were opened with a program of its own.
+  std::string sandbox;
+  switch (guest.kind) {
+  case Guest::Kind::kShared:
+    given.insert(given.end(),
+                 {"network:guests", "windows", "power.hold", "audio", "open", "open:entries"});
+    break;
+  case Guest::Kind::kIsolated:
     given.insert(given.end(), {"network:guests", "windows", "power.hold", "audio", "open"});
+    sandbox = "linux-" + guest.name;
+    break;
+  case Guest::Kind::kTool:
+    given.push_back("network");
+    for (const auto *use : {"windows", "power.hold", "audio", "open"}) {
+      if (std::ranges::contains(guest.uses, use)) {
+        given.push_back(use);
+      }
+    }
+    sandbox = "app-" + guest.name;
+    break;
+  case Guest::Kind::kBase:
+    sandbox = "installing-linux";
+    break;
   }
-  if (shared) {
-    given.push_back("open:entries");
-  } else {
-    // A sandbox of its own, so that it reaches no program on the host by its loopback.
-    auto sandbox = (guest.kind == Guest::Kind::kBase) ? std::string("linux-installing")
-                                                      : "linux-" + guest.name;
+  if (!sandbox.empty()) {
     restriction.setTemporary(sandbox.c_str());
   }
   if (worker.local) {
@@ -1852,8 +1988,9 @@ base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
     }
     found.folders = co_await apart([folders = std::move(found.folders), home = homePath_] {
       std::vector<std::pair<std::string, bool>> kept;
-      for (const auto &[path, write] : folders) {
+      for (const auto &[named, write] : folders) {
         struct stat status = {};
+        auto path = fromRoot(named);
         if (filesystem::view::checkPath(path) && !filesystem::view::withheld(path) &&
             (home.empty() || !filesystem::view::holds(home, path)) &&
             (stat(path.c_str(), &status) == 0) && S_ISDIR(status.st_mode)) {
@@ -1866,6 +2003,17 @@ base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
     found.internet = results.getInternet();
     for (auto host : results.getHosts()) {
       found.hosts.emplace_back(host.cStr());
+    }
+    // Of what was approved, a tool has what its manifest still declares.
+    if (guest.kind == Guest::Kind::kTool) {
+      found.local = std::ranges::contains(guest.uses, "network:local");
+      found.internet = std::ranges::contains(guest.uses, "network:internet");
+      found.hosts.clear();
+      for (const auto &use : guest.uses) {
+        if (use.starts_with(network::kHostUse)) {
+          found.hosts.push_back(use.substr(network::kHostUse.size()));
+        }
+      }
     }
   } else {
     base::logWarning("What %s may use could not be read (%d).", guest.name.c_str(),
@@ -1882,8 +2030,8 @@ base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
 // folders are approved that it does not see, and told them. See services/vms.md#shared-folders.
 base::Async<bool> VmManager::share(Guest &guest, std::string folder,
                                    std::vector<std::string> hosts) {
-  // A running guest keeps the network it started with.
-  auto network = !guest.current || !hosts.empty();
+  // A running guest keeps the network it started with, and a tool's is on its review sheet.
+  auto network = (guest.kind != Guest::Kind::kTool) && (!guest.current || !hosts.empty());
   if (folder.empty() && !network) {
     co_return false;
   }
@@ -1891,29 +2039,10 @@ base::Async<bool> VmManager::share(Guest &guest, std::string folder,
       hosts.empty()) {
     co_return true;
   }
-  auto opened = co_await base::openService(executor_, "policy");
-  if (!opened.ok()) {
-    co_return false;
-  }
-  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
-  transport.start();
-  rpc::Policy::Client policy(transport);
-  auto request = policy.shareFolderRequest();
-  request.setGuest(guest.application.c_str());
-  request.setPath(folder.c_str());
-  request.setNetwork(network);
-  auto named = request.initHosts(static_cast<unsigned>(hosts.size()));
-  for (unsigned index = 0; index < named.size(); ++index) {
-    named.set(index, hosts[index].c_str());
-  }
-  auto answer = co_await request.send();
-  transport.stop();
-  if (!answer.ok() || !answer.results().getShared()) {
-    if (!answer.ok() && (answer.status() != SystemCallError::kNoCall)) {
-      base::logWarning("Whether %s may use %s could not be asked (%d).", guest.name.c_str(),
-                       folder.empty() ? "the network" : folder.c_str(),
-                       static_cast<int>(answer.status()));
-    }
+  // One a tool's manifest declares may be approved by another path than where it is.
+  auto declared =
+      (guest.kind == Guest::Kind::kTool) && holdsPath((co_await approved(guest)).folders, folder);
+  if (!declared && !co_await allowed(guest, folder, network, std::move(hosts))) {
     co_return false;
   }
 
@@ -1965,6 +2094,38 @@ base::Async<bool> VmManager::share(Guest &guest, std::string folder,
     list[index].setWrite(shared[index].second);
   }
   co_return (co_await told.send()).ok();
+}
+
+// Whether the person lets `guest` use `folder`, if not empty, as they are asked where nothing kept
+// answers it, and with `network`, about the network or `hosts` of it.
+base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, bool network,
+                                     std::vector<std::string> hosts) {
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    co_return false;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto request = policy.shareFolderRequest();
+  request.setGuest(guest.application.c_str());
+  request.setPath(folder.c_str());
+  request.setNetwork(network);
+  auto named = request.initHosts(static_cast<unsigned>(hosts.size()));
+  for (unsigned index = 0; index < named.size(); ++index) {
+    named.set(index, hosts[index].c_str());
+  }
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok() || !answer.results().getShared()) {
+    if (!answer.ok() && (answer.status() != SystemCallError::kNoCall)) {
+      base::logWarning("Whether %s may use %s could not be asked (%d).", guest.name.c_str(),
+                       folder.empty() ? "the network" : folder.c_str(),
+                       static_cast<int>(answer.status()));
+    }
+    co_return false;
+  }
+  co_return true;
 }
 
 void VmManager::keepPorts(const std::vector<uint32_t> &ports) {

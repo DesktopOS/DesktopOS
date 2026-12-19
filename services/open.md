@@ -20,7 +20,9 @@ whose arguments it starts with, or is empty for none. A path the catalog does no
 the program does not have, is `kNotFound`, so a caller can start only what is installed, with only
 the arguments its own manifest gives it. A program that opens no windows runs in a Terminal of its
 own, unless it is given an intent, which a Terminal could not pass on. An application declaring a
-[single instance](#single-instances) that is already running is given the opening there instead.
+[single instance](#single-instances) that is already running is given the opening there instead. A
+[Linux tool](vms.md#linux-tools) has no program of its own to start, so `linux` is started for it, in
+a Terminal.
 
 Every program the service starts, by any of its calls, may come forward: the service asks the
 compositor to let its first window take the focus (`Compositor.allowActivation`), naming the caller,

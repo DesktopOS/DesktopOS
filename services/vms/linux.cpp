@@ -34,12 +34,14 @@
 #include <vms.rpc.h>
 
 // Runs a command in a Linux guest, or a shell with none, and exits as it does: in the one every
-// command shares, or an isolated one. A terminal is carried to one the agent makes for the command:
-// its input in raw mode, and its size as it changes. Otherwise standard input, output and error are
-// carried as streams. See services/vms.md#running-a-command.
+// command shares, an isolated one, or an installed Linux tool's, whose command it is. A terminal is
+// carried to one the agent makes for the command: its input in raw mode, and its size as it
+// changes. Otherwise standard input, output and error are carried as streams. See
+// services/vms.md#running-a-command.
 //
 //   linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install]
 //         [command [argument ...]]
+//   linux [--install] --tool PROGRAM [argument ...]
 //   linux --list
 //   linux --remove NAME
 namespace {
@@ -165,9 +167,15 @@ bool writeAll(int descriptor, const char *data, size_t size) {
 struct Options {
   std::string environment;
   std::string isolated;
+  // A Linux tool's program, which a command's arguments are then for.
+  std::string tool;
   std::vector<std::string> hosts;
   bool install = false;
   std::vector<std::string> command;
+
+  // The guest of its own the command runs in, as the service and as a person names it.
+  const std::string &guest() const { return tool.empty() ? isolated : tool; }
+  std::string named() const { return tool.empty() ? isolated : tool.substr(tool.rfind('/') + 1); }
 };
 
 // Whether standard input and output are both a terminal, and whether what carries input and follows
@@ -290,14 +298,21 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
   case SystemCallError::kNoCall:
     fail("This computer cannot run virtual machines.");
   case SystemCallError::kInvalid:
-    fail(environment + " is not an image name.");
+    fail(environment.empty() ? options.tool + " is not an installed Linux tool."
+                             : environment + " is not an image name.");
+  case SystemCallError::kCanceled:
+    fail(options.named() + " was not opened.");
   case SystemCallError::kExists:
+    if (!options.tool.empty()) {
+      fail(options.named() + " has files made with " + environment + ", and names another image " +
+           "now. Delete them with linux --remove " + options.tool + ".");
+    }
     fail(options.isolated + " was made with " + environment +
          ". Leave out --environment to use it.");
   case SystemCallError::kBusy:
-    fail(options.isolated + " is in use, and cannot be given another host until it is not.");
+    fail(options.named() + " is in use, and cannot be given another host until it is not.");
   case SystemCallError::kAccessDenied:
-    fail("The files of " + options.isolated + " could not be made. The log says why.");
+    fail("The files of " + options.named() + " could not be made. The log says why.");
   default:
     fail("Linux could not start. The log says why.");
   }
@@ -309,7 +324,7 @@ auto ask(rpc::VmManager::Client &manager, const Options &options, bool prepared)
   char resolved[PATH_MAX];
   auto request = manager.runRequest();
   request.setDirectory(realpath(".", resolved) ? resolved : "");
-  request.setGuest(options.isolated.c_str());
+  request.setGuest(options.guest().c_str());
   request.setEnvironment(options.environment.c_str());
   auto hosts = request.initHosts(static_cast<unsigned>(options.hosts.size()));
   for (unsigned index = 0; index < hosts.size(); ++index) {
@@ -333,8 +348,8 @@ auto ask(rpc::VmManager::Client &manager, const Options &options, bool prepared)
 void install(rpc::VmManager::Client &manager, const Options &options,
              const std::string &environment) {
   if (!terminal && !options.install) {
-    fail(environment + " is not installed. Download it with linux --isolated " + options.isolated +
-         " --install.");
+    fail(environment + " is not installed. Download it with linux --install " +
+         (options.tool.empty() ? "--isolated " : "--tool ") + options.guest() + ".");
   }
   auto request = manager.prepareRequest();
   request.setEnvironment(environment.c_str());
@@ -394,6 +409,7 @@ int remove(rpc::VmManager::Client &manager, const std::string &name) {
 void help() {
   printf("usage: linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install]\n");
   printf("             [COMMAND [ARGUMENT ...]]\n");
+  printf("       linux [--install] --tool PROGRAM [ARGUMENT ...]\n");
   printf("       linux --list\n");
   printf("       linux --remove NAME\n");
   printf("  run COMMAND in Linux, or a shell without one, and exit with its status\n");
@@ -405,7 +421,8 @@ void help() {
          "files and only what you allow NAME\n");
   printf("  --host HOST         let the isolated guest reach HOST, such as example.com or "
          "*.example.com, rather than the network\n");
-  printf("  --list              list the isolated guests\n");
+  printf("  --tool PROGRAM      run the installed Linux tool PROGRAM\n");
+  printf("  --list              list the isolated guests and those of Linux tools\n");
   printf("  --remove NAME       delete an isolated guest and its files\n");
 }
 } // namespace
@@ -454,6 +471,11 @@ int main(int argc, char *argv[]) {
         fail("A guest's name is up to 32 lower-case letters, digits, dots, hyphens and "
              "underscores, starting with a letter or digit.");
       }
+    } else if (takes(option, "--tool")) {
+      // What follows is the tool's.
+      options.tool = value;
+      ++first;
+      break;
     } else if (takes(option, "--host")) {
       std::ranges::transform(value, value.begin(), [](unsigned char c) { return tolower(c); });
       if (!network::isHost(value)) {
@@ -472,6 +494,9 @@ int main(int argc, char *argv[]) {
   options.command.assign(argv + first, argv + argc);
   if (!options.hosts.empty() && options.isolated.empty()) {
     fail("--host needs --isolated.");
+  }
+  if (!options.tool.empty() && (!options.isolated.empty() || !options.environment.empty())) {
+    fail("A Linux tool has its own guest and image.");
   }
   constexpr size_t kMostHosts = 12;
   if (options.hosts.size() > kMostHosts) {
@@ -515,7 +540,12 @@ int main(int argc, char *argv[]) {
       fail(environment + " could not be installed. The log says why.");
     }
   }
-  auto start = startMessage(options.install ? agent::kStartInstall : 0, options.command,
+  std::vector<std::string> command;
+  for (auto argument : answer.results().getCommand()) {
+    command.emplace_back(argument.cStr());
+  }
+  command.insert(command.end(), options.command.begin(), options.command.end());
+  auto start = startMessage(options.install ? agent::kStartInstall : 0, command,
                             answer.results().getDirectory().cStr(),
                             answer.results().getEnvironment().cStr());
   _exit(carry(answer.handles.session.take(), start, true));

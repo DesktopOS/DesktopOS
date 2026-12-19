@@ -26,9 +26,17 @@ interface VmManager {
   # for a name no guest, environment or host may have, kExists when the guest was made with another
   # environment, kBusy when a command keeps it from being given a host it was not started with, and
   # kAccessDenied when its files could not be made.
+  #
+  # A `guest` beginning with / is the program of a Linux tool (services/vms.md#linux-tools), an
+  # installed bundle, whose guest is made so too with the image its manifest names, and reaches what
+  # the person approved of the manifest, which is asked first where they have not answered all of it
+  # (Policy.review). `environment` and `hosts` are then empty, and the answer's `command` is the
+  # tool's, which the caller's arguments follow. `status` is also kInvalid for another path,
+  # kCanceled when the person chose not to open it, and kExists when the manifest named another
+  # image as the guest was made.
   run @0 (directory :Text, guest :Text, environment :Text, hosts :List(Text), prepared :Bool)
       -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text,
-          environment :Text, prepare :Bool);
+          environment :Text, prepare :Bool, command :List(Text));
 
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/vms.md#what-runs-in-a-guest.
@@ -61,15 +69,17 @@ interface VmManager {
   # are copies of that disk. `status` is as for `run`.
   prepare @5 (environment :Text) -> (status :Int64, session :UInt32 $Rpc.handle(channel));
 
-  # Each isolated guest there is, running or not, in order of name.
+  # Each isolated guest and Linux tool's guest there is, running or not, in order of name.
   isolated @6 () -> (guests :List(IsolatedGuest));
 
-  # Deletes an isolated guest: its disk, what is saved of it, and the person's answers about it.
-  # `status` is kNotFound if there is none of that name and kBusy while a command runs in it.
+  # Deletes an isolated guest: its disk, what is saved of it, and the person's answers about it. Or
+  # a Linux tool's, by its program, whose answers are kept for the bundle. `status` is kNotFound if
+  # there is none of that name and kBusy while a command runs in it.
   remove @7 (guest :Text) -> (status :Int64);
 }
 
-# A guest of its own, as `linux --isolated` made it.
+# A guest of its own, as `linux --isolated` made it, or a Linux tool's, whose name is its program's
+# path.
 struct IsolatedGuest {
   name @0 :Text;
   environment @1 :Text;
@@ -106,8 +116,8 @@ struct GuestInfo {
   # The most memory it may grow to, in bytes.
   most @10 :UInt64;
 
-  # What it is called: Linux for the guest every command shares, an isolated guest's name, or the
-  # environment one is installing.
+  # What it is called: Linux for the guest every command shares, an isolated guest's name, a
+  # Linux tool's bundle's, or the environment one is installing.
   name @11 :Text;
 }
 
