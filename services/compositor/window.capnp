@@ -91,11 +91,12 @@ enum InputKind {
   unfocused @7;
 
   # A request to close this window, sent when the user presses the close button on the frame the
-  # compositor draws around it.
+  # compositor draws around it, or with InputEvent.stopping as the computer stops.
   #
   # A request, not an order. The window belongs to the client until its channel closes, and the
   # client decides what closing means (saving, prompting or refusing); nothing here can force a
-  # client that does not respond. Replayed after queue overflow.
+  # client that does not respond. One that keeps its window is asked again the next time. Replayed
+  # after queue overflow until it is read.
   #
   # Delivered on the input queue rather than as a separate call so it stays ordered after keys typed
   # before it.
@@ -316,6 +317,10 @@ struct InputEvent {
   # For `chord`, whether Shift is held. A window may not have seen it go down, since the compositor
   # keeps the keys pressed while Super is held.
   shift @21 :Bool;
+
+  # For `close`, the computer is stopping (Compositor.closeAll), and ends the program in a few
+  # seconds whatever it does with its window, so a question would not be answered in time.
+  stopping @22 :Bool;
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -830,9 +835,9 @@ interface Compositor {
 
   # Asks every window to close and returns how many were asked.
   #
-  # The same advisory close as the frame's button, sent to all windows: a client that refuses keeps
-  # its window, and the count says nothing about the outcome. The caller handles refusals; see
-  # services/power.md.
+  # The same advisory close as the frame's button, sent to all windows with InputEvent.stopping set:
+  # a client that refuses keeps its window, and the count says nothing about the outcome. The caller
+  # handles refusals; see services/power.md.
   #
   # Provided here because window channels belong to their clients, so nothing else could send this.
   closeAll @1 () -> (windows :UInt32);

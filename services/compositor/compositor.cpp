@@ -4208,7 +4208,7 @@ uint32_t Screen::closeAllWindows() {
   for (auto &entry : windows_) {
     // Including the panel: it is a client like any other, and a stop that left it running would
     // leave a launcher on screen.
-    entry.service->close();
+    entry.service->close(true);
     ++asked;
   }
 

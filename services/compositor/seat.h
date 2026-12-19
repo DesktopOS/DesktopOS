@@ -127,6 +127,9 @@ struct Event {
   bool captured = false;
   bool dismissedPopup = false;
 
+  // For kClose, whether the computer is stopping; see window.capnp's InputEvent.
+  bool stopping = false;
+
   // For kKey and kChord, the text it types, and for kChord whether Shift is held; see
   // window.capnp's InputEvent.
   std::string text;

@@ -1593,8 +1593,9 @@ the backlog and queues `reset`, the current `focused` or `unfocused` state,
 `captureChanged` and `keyboardCaptureChanged` with the current capture states, `shown` or
 `hidden`, and the new event.
 Clients must clear held keys, buttons and transient interaction on
-`reset`. A pending close request is replayed after recovery so overflow cannot
-erase it. This does not recover loss in upstream
+`reset`. A close request the client has not read is replayed after recovery so overflow cannot
+erase it. While one is unread another adds nothing, and a client that keeps its window, as one that
+asks a person first may, is asked again the next time. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
 is lost at higher scales.
 

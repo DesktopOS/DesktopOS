@@ -1462,6 +1462,7 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.dy = event.getDy();
     carried.captured = event.getCaptured();
     carried.dismissedPopup = event.getDismissedPopup();
+    carried.stopping = event.getStopping();
     carried.text = event.getText().cStr();
     carried.shift = event.getShift();
     carried.time = event.getTime();

@@ -75,8 +75,9 @@ enum class Input {
   kFocused,
   kUnfocused,
 
-  // The close button on the compositor-drawn frame was pressed. A request, not an order: a client
-  // that ignores it keeps its window, and one that wants to close does so by closing its channel.
+  // The close button on the compositor-drawn frame was pressed, or with `stopping`, the computer is
+  // stopping. A request, not an order: a client that ignores it keeps its window, and is asked
+  // again the next time, and one that wants to close does so by closing its channel.
   kClose,
 
   // Queued input was lost; clear held keys, buttons and transient interaction.
@@ -209,6 +210,9 @@ struct Event {
   bool dismissedPopup = false;
   // kChord: whether Shift is held, which the window may not have seen go down.
   bool shift = false;
+  // kClose: the computer is stopping, and ends this program in a few seconds, so there is no time
+  // to ask a person anything.
+  bool stopping = false;
   // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
   std::string text;
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero

@@ -2066,6 +2066,17 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
             recovered[5].kind == window::Input::kClose,
         "overflow restores focus, capture and visibility, and preserves the close request");
   }
+  // Asked to close twice before reading it, and again after keeping the window.
+  for (bool stopping : {false, true}) {
+    test.service.close();
+    test.service.close(stopping);
+    std::vector<window::Event> asked;
+    test.check(co_await test.window.input(asked), "read a close request");
+    test.check(asked.size() == 1 && asked[0].kind == window::Input::kClose &&
+                   asked[0].stopping == stopping,
+               "a window that stays open is asked to close once each time, and told when the "
+               "computer is stopping");
+  }
   for (uint32_t iteration = 0; iteration < 16; ++iteration) {
     auto frame = co_await test.window.acquire();
     test.check(frame.valid(), "acquire across repeated configuration changes");

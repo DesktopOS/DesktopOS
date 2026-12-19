@@ -839,18 +839,19 @@ public:
   // Without one, `refreshed` answers zero.
   void setRefreshed(std::function<uint64_t()> refreshed) { refreshed_ = std::move(refreshed); }
 
-  // Asks the client to close, once. A request, not an order: the window belongs to the client until
-  // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
-  // its window.
-  void close() {
-    if (closing_) {
+  // Asks the client to close, unless it has yet to read that it was asked. A request, not an order:
+  // the window belongs to the client until its channel closes, and nothing forces an unresponsive
+  // client. A client that ignores it, or asks a person first, keeps its window, and can be asked
+  // again. `stopping` says the computer is stopping (InputEvent.stopping).
+  void close(bool stopping = false) {
+    if (auto *unread = unreadClose()) {
+      unread->stopping = unread->stopping || stopping;
       return;
     }
 
-    closing_ = true;
-
     desktop::compositor::Event event;
     event.kind = desktop::compositor::Input::kClose;
+    event.stopping = stopping;
     post(event);
   }
 
@@ -883,6 +884,10 @@ public:
       shown_ = event.kind == desktop::compositor::Input::kShown;
     }
     if (input_.size() == kQueuedInput) {
+      std::optional<desktop::compositor::Event> close;
+      if (const auto *unread = unreadClose()) {
+        close = *unread;
+      }
       input_.clear();
       desktop::compositor::Event recovery;
       recovery.kind = desktop::compositor::Input::kReset;
@@ -899,9 +904,8 @@ public:
       recovery.kind =
           shown_ ? desktop::compositor::Input::kShown : desktop::compositor::Input::kHidden;
       input_.push_back(recovery);
-      if (closing_ && event.kind != desktop::compositor::Input::kClose) {
-        recovery.kind = desktop::compositor::Input::kClose;
-        input_.push_back(recovery);
+      if (close) {
+        input_.push_back(*close);
       }
     }
 
@@ -2313,6 +2317,13 @@ private:
     return nullptr;
   }
 
+  // The close request the client has yet to read, or null.
+  desktop::compositor::Event *unreadClose() {
+    auto found = std::ranges::find(input_, desktop::compositor::Input::kClose,
+                                   &desktop::compositor::Event::kind);
+    return found == input_.end() ? nullptr : &*found;
+  }
+
   void answer(InputContext &context) {
     auto wanted = context.params().getCount();
     auto count = wanted < input_.size() ? wanted : static_cast<uint32_t>(input_.size());
@@ -2347,6 +2358,7 @@ private:
       built.setDy(event.dy);
       built.setCaptured(event.captured);
       built.setDismissedPopup(event.dismissedPopup);
+      built.setStopping(event.stopping);
       built.setTime(event.time);
       built.setDragActions(event.dragActions);
       built.setDragAction(event.dragAction);
@@ -2574,7 +2586,6 @@ private:
   std::function<void()> offeredHeard_;
   std::optional<AutomationContext> offering_;
   std::deque<desktop::base::Channel> asked_;
-  bool closing_ = false;
   bool focused_ = false;
   bool captured_ = false;
   bool keyboardCaptured_ = false;
