@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::vms::agent {
 
-inline constexpr uint32_t kVersion = 16;
+inline constexpr uint32_t kVersion = 17;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -28,13 +28,15 @@ inline constexpr uint64_t kHostCid = 2;
 // The host port the agent connects to when it is ready, the guest port it takes commands on, the
 // host port it connects to for each connection Linux makes elsewhere, the guest port the worker
 // connects to for each connection to a server in Linux, the guest port the agent serves the user's
-// files to the host on, and the guest port the worker connects to for each connection to Docker.
+// files to the host on, the guest port the worker connects to for each connection to Docker, and
+// the one it connects to for each game controller.
 inline constexpr uint32_t kControlPort = 1024;
 inline constexpr uint32_t kCommandPort = 1024;
 inline constexpr uint32_t kRelayPort = 1025;
 inline constexpr uint32_t kForwardPort = 1025;
 inline constexpr uint32_t kFilesPort = 1026;
 inline constexpr uint32_t kDockerPort = 1027;
+inline constexpr uint32_t kControllerPort = 1028;
 
 // The most bytes a message carries after its header, so that a whole message fits in one channel
 // message.
@@ -93,6 +95,12 @@ enum class Type : uint32_t {
   kOpenLink = 50,
   kLinkOpened = 51,
   kZone = 52,
+  kController = 53,
+  kControllerInput = 54,
+  kControllerUse = 55,
+  kGetReport = 56,
+  kSetReport = 57,
+  kReport = 58,
 };
 
 // Network's flags: what the guest may reach through the worker.
@@ -138,6 +146,10 @@ inline constexpr uint32_t kChangeLength = 1u << 0;
 inline constexpr uint32_t kChangeTime = 1u << 1;
 inline constexpr uint32_t kChangeMode = 1u << 2;
 inline constexpr uint32_t kAnswerMore = 1u << 0;
+
+// SetReport's kinds of report.
+inline constexpr uint32_t kOutputReport = 1;
+inline constexpr uint32_t kFeatureReport = 2;
 
 // The most bytes one Read is answered with, after Answer's own fields.
 inline constexpr uint32_t kMostRead = static_cast<uint32_t>(kMostPayload) - 12;

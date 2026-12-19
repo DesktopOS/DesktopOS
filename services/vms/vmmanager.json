@@ -9,6 +9,7 @@
     "vfs:attach",
     "devices:gpu",
     "devices:gpu-guest",
+    "devices:hid",
     "loader:linux",
     "windows",
     "windows:activate",

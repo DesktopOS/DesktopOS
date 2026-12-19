@@ -10,6 +10,7 @@
 #include "../vmmanager.h"
 #include "applications.h"
 #include "bridge.h"
+#include "controllers.h"
 #include "gpu.h"
 #include "machine.h"
 #include <algorithm>
@@ -139,6 +140,10 @@ public:
                  [this](uint32_t number) { return buffer(number); },
                  [this](std::string name) { return applications_.entryFor(std::move(name)); },
                  exchange_}),
+        controllers_(executor,
+                     [this](ChannelHandle channel) {
+                       machine_->sockets().add(channel, virtio::Session::kController);
+                     }),
         applications_(executor),
         exchange_(executor, [this](Exchange::Folders folders) { share(std::move(folders)); }) {}
 
@@ -271,6 +276,7 @@ public:
       co_await saveImage();
     }
     executor_.spawn(idle());
+    controllers_.start();
     for (;;) {
       auto next = host_.nextRequest();
       auto given = co_await next.send();
@@ -299,7 +305,7 @@ public:
       }
       // While the computer sleeps, what comes waits for it to wake.
       if (machine_->paused() && !asleep_) {
-        machine_->resume();
+        resume();
         base::logDebug("Linux resumed for %s.", wanted);
       }
       machine_->sockets().add(given.handles.session.release(), kind, given.results().getPort(),
@@ -360,15 +366,21 @@ public:
     co_return;
   }
 
+  base::rpc::Handled controller(ControllerContext context) override {
+    controllers_.add(context.paramHandles.device.take());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled sleep(SleepContext context) override {
     auto sleeping = context.params().getSleeping();
     if (machine_ && (sleeping != asleep_)) {
       if (sleeping) {
         ranAsleep_ = !machine_->paused();
-        machine_->pause();
+        pause();
         base::logDebug("Linux paused as the computer sleeps.");
       } else if (ranAsleep_ || machine_->sockets().sessions()) {
-        machine_->resume();
+        resume();
         base::logDebug("Linux resumed as the computer woke.");
       }
     }
@@ -401,6 +413,16 @@ public:
   }
 
 private:
+  // Stops the guest's processors, and runs them again.
+  void pause() {
+    machine_->pause();
+    controllers_.setPaused(true);
+  }
+  void resume() {
+    machine_->resume();
+    controllers_.setPaused(false);
+  }
+
   // Saves the guest as kGuestStateName and ends the worker, or says why not and returns false. Once
   // the guest has been unused for `quiet` nanoseconds, it is not saved while Linux has connections
   // open or programs with contexts on the GPU, or unless the agent has readied Linux and the
@@ -420,7 +442,7 @@ private:
       return false;
     };
     // Saving runs the guest, which the idle rules pause again if it is not saved.
-    machine_->resume();
+    resume();
     auto savings = savings_;
     if (machine_->askSave()) {
       auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kSavingWait);
@@ -451,7 +473,7 @@ private:
     if (!stopping_ && (!answer.ok() || !answer.results().getGranted())) {
       co_return refuse("a session came");
     }
-    machine_->pause();
+    pause();
     if (!keep_) {
       base::logInfo("Linux stopped, as it is not to be kept.");
       Machine::stop(0);
@@ -545,11 +567,11 @@ private:
         base::logDebug("Linux came into use as it was to pause.");
         continue;
       }
-      machine_->pause();
+      pause();
       // A connection to a server in Linux counted, or a files session used, as the guest paused,
       // which resumed it already or found it running.
       if (sockets.sessions() || (sockets.activity() != activity)) {
-        machine_->resume();
+        resume();
         continue;
       }
       base::logInfo("Linux paused, having run no command for %lld seconds; it freed %llu MB.",
@@ -593,10 +615,21 @@ private:
 
   // A guest with a window open is in use, and runs.
   void showing(size_t windows) {
-    machine_->windows(windows > 0);
-    if (windows && machine_->paused() && !asleep_) {
-      machine_->resume();
+    auto open = windows > 0;
+    machine_->windows(open);
+    if (open != shows_) {
+      shows_ = open;
+      executor_.spawn(tellShowing(open));
     }
+    if (windows && machine_->paused() && !asleep_) {
+      resume();
+    }
+  }
+
+  base::Task tellShowing(bool open) {
+    auto request = host_.showingRequest();
+    request.setOpen(open);
+    (void)co_await request.send();
   }
 
   base::Async<bool> forward() {
@@ -738,11 +771,11 @@ private:
     if (savings_ == savings) {
       base::logWarning("Linux was not saved as it started: its agent did not answer.");
     } else {
-      machine_->pause();
+      pause();
       if (machine_->save((state_ + kImageStateName).c_str(), component_) && co_await imaged(true)) {
         base::logInfo("Linux was saved as it started, for later starts to resume.");
       }
-      machine_->resume();
+      resume();
     }
     machine_->answer();
     co_return true;
@@ -808,8 +841,11 @@ private:
   uint64_t lists_ = 0;
   std::vector<Process> processes_;
 
-  // The windows of Linux's programs.
+  // The windows of Linux's programs, and whether one is open, as VmManager was told; and the game
+  // controllers Linux has.
   Bridge bridge_;
+  bool shows_ = false;
+  Controllers controllers_;
   Applications applications_;
   Exchange exchange_;
 };

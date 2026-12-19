@@ -751,9 +751,9 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   its media keys, attributes that need an
   authenticated link, and LE Secure Connections with protection against impersonation, so it pairs
   by passkey entry, or by numeric comparison when told it has a display.
-  [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, which the suite
-  leaves alone and `tools/drive.py start --bluetooth` adds, for checking a program that reads game
-  controllers, such as Chromium's Gamepad API ([Programs](i2c.md#programs)).
+  [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, for checking what
+  reads [game controllers](i2c.md#programs), such as Chromium's Gamepad API with
+  `tools/drive.py start --bluetooth`, and Linux in the suite.
   [tools/bluetooth/phone.py](../tools/bluetooth/phone.py) is a phone as far as
   [passkeys from a phone](#passkeys-from-a-phone) need one: it never connects, and broadcasts the
   service data it is told to.
@@ -768,15 +768,15 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver and a 16550 driver,
   and the port's name would still have to come from somewhere.
 - **run.py starts them in test mode** with a network, as it starts the echo and DNS servers, on
-  ports it chooses, logging to `rootcanal.log`, `mouse.log`, `keyboard.log` and `phone.log` beside
-  `run.log`. They are pinned by
-  [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt) in
-  `build/bluetooth-venv`, which run.py makes on first use and again when the file changes; without
-  it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
+  ports it chooses, logging to `rootcanal.log` and a log named for each peripheral beside
+  `run.log`. They are pinned by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt)
+  in `build/bluetooth-venv`, which run.py makes on first use and again when the file changes;
+  without it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
   its battery, sleep and wake; and the keyboard's, passed as `btkeyboard=`, which types the
   passkey the suite gives it; and the phone's, passed as `btphone=`, which broadcasts what the
-  suite tells it to.
+  suite tells it to. The gamepad's, passed as `btgamepad=`, is for the suite's
+  [Linux](../services/vms.md#testing).
 
 What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
 the bluetooth service and the driver beneath it:

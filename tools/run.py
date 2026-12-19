@@ -2368,11 +2368,12 @@ def main() -> int:
             if arguments.headless:
                 command = add_usb_network(command)
                 line = (line + f" usbnettest={USB_NETWORK_ADDRESS}").strip()
-            # With Bluetooth, the suite steers the simulated mouse at btmouse, the keyboard at btkeyboard and the
-            # phone at btphone; without, it skips those checks.
+            # With Bluetooth, the suite steers the simulated mouse at btmouse, the keyboard at btkeyboard, the phone at
+            # btphone and the gamepad at btgamepad; without, it skips those checks.
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
-                line = (line + f" btmouse={bluetooth[1]} btkeyboard={bluetooth[2]} btphone={bluetooth[3]}").strip()
+                names = zip(PERIPHERALS, bluetooth[1:])
+                line = (line + "".join(f" bt{name}={port}" for name, port in names)).strip()
         if software:
             line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
@@ -2669,13 +2670,15 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def start_bluetooth(
-    output: str, peripherals: tuple[str, ...] = ("mouse", "keyboard", "phone")
-) -> tuple[int, ...] | None:
-    """Starts RootCanal and the simulated peripherals, each a script in tools/bluetooth, by default the mouse and
-    keyboard the suite pairs with and the phone it hears, logging to rootcanal.log and <peripheral>.log beside
-    run.log. Returns RootCanal's HCI port, for QEMU's console port to connect to, then each peripheral's control port
-    in order, for the suite to steer them through; nothing if any did not start. All end with this program."""
+# The simulated peripherals, each a script in tools/bluetooth: the mouse, keyboard and gamepad the suite pairs with, and
+# the phone it hears.
+PERIPHERALS = ("mouse", "keyboard", "phone", "gamepad")
+
+
+def start_bluetooth(output: str) -> tuple[int, ...] | None:
+    """Starts RootCanal and PERIPHERALS, logging to rootcanal.log and <peripheral>.log beside run.log. Returns
+    RootCanal's HCI port, for QEMU's console port to connect to, then each peripheral's control port in order, for the
+    suite to steer them through; nothing if any did not start. All end with this program."""
     python = bluetooth_python()
     if not python:
         return None
@@ -2708,7 +2711,7 @@ def start_bluetooth(
             time.sleep(0.2)
 
     ports = []
-    for peripheral in peripherals:
+    for peripheral in PERIPHERALS:
         with open(os.path.join(output, f"{peripheral}.log"), "w") as log:
             script = os.path.join(ROOT, "tools", "bluetooth", f"{peripheral}.py")
             started = subprocess.Popen(

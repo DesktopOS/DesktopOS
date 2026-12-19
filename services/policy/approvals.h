@@ -37,6 +37,10 @@ struct Item {
   bool operator==(const Item &) const = default;
 };
 
+// The answer about whether a Linux guest may use the computer's game controllers, kept as a use no
+// manifest declares: of HID devices, Linux is given only those. See services/policy.md#linux.
+inline constexpr const char *kLinuxControllers = "devices:hid:controllers";
+
 // What `declaration` asks a person for: its `uses` entries a person is asked about, then its
 // folders, each in the order declared. The rest, `jit` among it, an application has as declared.
 std::vector<Item> itemsOf(const loader::Declaration &declaration);

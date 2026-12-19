@@ -225,10 +225,17 @@ A [Linux tool](vms.md#linux-tools) has its network and its declared folders from
 which VmManager asks for before each command. The folder sheet, naming the bundle, asks about the
 folder a command runs in alone.
 
+VmManager asks `Policy.useControllers` the first time a guest has a window open while a [game
+controller](vms.md#game-controllers) is connected. The controllers sheet asks whether the guest may
+use game controllers, and says that its programs can read what is pressed on them and change their
+settings. Don't Allow declines the use. Escape and the sheet closing keep nothing, and the guest is
+asked about again once it has next started.
+
 The answers are kept as answers to the Linux component, named `/User/Apps/Linux/Linux` as an
 installed bundle's program would be, to the isolated guest, `/User/Apps/Linux/Isolated/NAME`, or to
-the tool's program, in [where answers are kept](#where-answers-are-kept): a folder
-item to change and the uses `network:internet` and `network:local`. Allow approves the folder and
+the tool's program, in [where answers are kept](#where-answers-are-kept): a folder item to change,
+the uses `network:internet` and `network:local`, and the use `devices:hid:controllers`, which no
+manifest can declare. Allow approves the folder and
 each use checked, and declines each unchecked. Don't Allow declines the folder and keeps nothing of
 the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
 the sheet closing keep nothing, so the next command asks again. When no sheet can be shown,
@@ -236,9 +243,10 @@ the sheet closing keep nothing, so the next command asks again. When no sheet ca
 `guestAccess` gives what is approved, which VmManager gives a guest as it starts, and `forgetGuest`
 forgets an isolated guest's answers as it is deleted.
 
-The Privacy page lists Linux, and each isolated guest by its name, with its answers. Revoking one takes it away from the guest's next
-start, and Ask Again forgets every answer, so the next command asks again. A folder chosen for Linux
-there, or for a Linux tool ([chosen folders](open.md#chosen-folders)), is kept by `keepFolder` as an approved folder item
+The Privacy page lists Linux, and each isolated guest by its name, with its answers. Revoking one
+takes it away from the guest's next start, and Ask Again forgets every answer, so the next command
+asks again. A folder chosen for Linux there, or for a Linux tool
+([chosen folders](open.md#chosen-folders)), is kept by `keepFolder` as an approved folder item
 (`Approvals::approveFolder`), to read or to change, in place of an earlier answer about that folder;
 one already approved to change stays so. A command run in a folder Linux may only read does not ask
 to change it. The suite cannot answer the sheet or choose a folder, so `linux` writes the answers

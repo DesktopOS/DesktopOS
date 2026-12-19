@@ -860,6 +860,41 @@ nothing to play.
 - **Saving.** A guest that plays is neither paused nor saved for idleness. One saved as the
   computer stops has the buffers it queued given back as played, and goes on playing as it resumes.
 
+### Game controllers
+
+Linux has the computer's game controllers: each HID device with a gamepad or joystick
+[collection](../drivers/i2c.md#programs), as the HID device it is, with its maker's numbers, name and
+reports. So Linux's own drivers and programs find the controller they know, with its rumble, lights,
+motion sensors and touchpad, and Steam and Proton treat it as they do on any Linux.
+
+- **Asking.** The first time Linux has a window open while a controller is connected, the person is
+  asked whether Linux may use game controllers ([Policy](policy.md#linux)). The answer is kept and
+  holds for every controller, and an isolated guest is asked about by its name. [Linux
+  tools](#linux-tools) have none.
+- **From the host.** VmManager ([controllers.cpp](vms/controllers.cpp)) finds the controllers in the
+  device registry, opens each as a program does, and gives the worker the connection, so the worker
+  reaches no other device. A controller plugged in or paired while Linux runs is there at once.
+- **In Linux**, the agent makes the device from what the worker tells it
+  ([controllers.cpp](vms/worker/controllers.cpp), [the protocol](vms/agent.md#controllers)), and
+  does what udev does for it, so programs find it as they would under systemd. The descriptor it
+  is made from has the controller's game controller collections alone. A device whose input is
+  [withheld](../drivers/i2c.md#programs) from programs, as one that is a keyboard in the same
+  reports is, is not given to Linux.
+- **What Linux sends it**, such as rumble and lights, goes to the controller, and so do the feature
+  reports it reads and writes, whose collections are the controller's own.
+- **While nothing uses one**, the worker does not read it. A controller that reports hundreds of
+  times a second whether or not it is touched costs Linux nothing until a program opens it, and a
+  connected one does not keep the guest from [pausing](#idle-guests).
+- **The display stays on** for 30 seconds after a button, stick, trigger or hat was last moved,
+  while Linux has a window open. A controller is not input to the host, so it does not wake a
+  display that has gone dark.
+- **Saving.** A resumed guest has its controllers unplugged and plugged in again.
+
+Which controllers the host itself reaches is what decides: Xbox controllers over Bluetooth, and
+Sony's, Nintendo's and other HID controllers over USB. Xbox controllers on USB, and those with
+Microsoft's wireless adapter, speak a protocol that is not HID, and Sony's and Nintendo's use
+Bluetooth Classic, whose HID profile the host [lacks](../drivers/bluetooth.md#later).
+
 ### What runs in a guest
 
 Asked for processes, `VmGuest.status` asks the agent for Linux's, all but its kernel's
@@ -983,8 +1018,15 @@ checks that a command then resumes the guest the computer saved as it stopped wi
 `/tmp`. These skip themselves when the Linux component is not installed, when the machine runs no
 guests, and under QEMU's x86_64 emulation with more than one processor, as `guests` does
 ([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2 GB give Linux no room to
-grow, so the growth check skips itself unless the run has `--memory 4G` or more. Install the
-component in the test media first:
+grow, so the growth check skips itself unless the run has `--memory 4G` or more.
+
+Where run.py passed `btgamepad=`, `linux` pairs the
+[simulated gamepad](../drivers/bluetooth.md#testing-under-qemu), and checks that a button pressed on
+it reaches a program in Linux and a report written there reaches it, that both do once the guest has
+been saved and resumed, and that Linux has no controller once it is forgotten. The controllers sheet
+was checked by hand with `tools/drive.py` on x86_64 on 2026-12-19, as was revoking its answer.
+
+Install the component in the test media first:
 
 ```bash
 (cd ../DesktopOS-Ports && ./ports.py install linux --mode test --arch <arch>)
@@ -1142,5 +1184,7 @@ two C libraries' `memcpy`, both of which store a large copy
 - **The GPU draws only for environments with GNU's C library**, on x86-64: not for `system`'s programs,
   Alpine's or containers'. What each library lacks is in
   [linux-mesa](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux-mesa/README.md#what-doesnt-work).
+- **Xbox controllers on USB, and Sony's and Nintendo's over Bluetooth**, are not
+  [controllers Linux has](#game-controllers).
 - **What Linux's windows lack** is in [their own list](vms/bridge.md#limitations).
 - **Nothing installs the component** but `ports.py install`.

@@ -807,6 +807,33 @@ void testIdentifiedLights() {
   auto lit = layout.lights(true);
   assert(lit && (lit->reportId == 1) && (lit->body == std::vector<uint8_t>{0x02}));
 }
+
+// A gamepad beside a keyboard, whose descriptor the gamepad's is cut from: the report size and
+// count the keyboard's leaves are the gamepad's buttons'.
+void testDescriptorOf() {
+  const uint8_t map[] = {
+      0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
+      0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xc0, 0x05, 0x01, 0x09, 0x05, 0xa1,
+      0x01, 0x85, 0x02, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x08, 0x81, 0x02, 0xc0, 0xc0,
+  };
+  ReportMap whole;
+  assert(whole.parse(map, sizeof(map)) && (whole.applications().size() == 2));
+
+  auto cut = descriptorOf(map, sizeof(map), {1});
+  ReportMap gamepad;
+  assert(gamepad.parse(cut.data(), cut.size()));
+  assert((gamepad.applications().size() == 1) && (gamepad.applications()[0].usage == 0x05));
+  assert((gamepad.length(1) == 0) && (gamepad.length(2) == 1) && (gamepad.fields().size() == 8));
+  assert((gamepad.fields()[7].usagePage == kPageButton) && (gamepad.fields()[7].usage == 8) &&
+         (gamepad.fields()[7].offset == 7) && (gamepad.fields()[7].logicalMaximum == 1));
+
+  assert(descriptorOf(map, sizeof(map), {0, 1}) == std::vector<uint8_t>(map, map + sizeof(map)));
+  auto none = descriptorOf(map, sizeof(map), {});
+  assert(!ReportMap().parse(none.data(), none.size()));
+  // One that ends in the middle, and one that ends what was not begun.
+  assert(descriptorOf(map, sizeof(map) - 1, {1}).empty());
+  assert(descriptorOf(map + 24, 1, {0}).empty());
+}
 } // namespace
 
 int main() {
@@ -822,5 +849,6 @@ int main() {
   testKeyboard();
   testConsumerControls();
   testIdentifiedLights();
+  testDescriptorOf();
   return 0;
 }

@@ -161,6 +161,12 @@ private:
   bool identified_ = false;
 };
 
+// The report descriptor `bytes` with only those of its top-level application collections that
+// `applications` names, as indexes into ReportMap::applications(), as if the device had no others.
+// Empty if it is malformed.
+std::vector<uint8_t> descriptorOf(const uint8_t *bytes, size_t length,
+                                  const std::vector<uint16_t> &applications);
+
 // The value of `field`'s `index`th slot in `report`, sign-extended when the field's logical minimum
 // allows negative values. `report` is a report body, after any ID. Zero if the report is too short
 // to contain the field, which devices may legitimately send.

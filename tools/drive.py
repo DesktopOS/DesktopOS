@@ -450,12 +450,11 @@ class Machine:
         if arguments.tpm:
             command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True))
         if arguments.bluetooth:
-            peripherals = ("mouse", "keyboard", "gamepad", "phone")
-            started = run.start_bluetooth(self.directory, peripherals)
+            started = run.start_bluetooth(self.directory)
             if not started:
                 raise SystemExit("The Bluetooth simulation did not start; see rootcanal.log beside drive.log.")
             command = run.add_bluetooth(command, started[0])
-            listening = ", ".join(f"the {name} on {port}" for name, port in zip(peripherals, started[1:]))
+            listening = ", ".join(f"the {name} on {port}" for name, port in zip(run.PERIPHERALS, started[1:]))
             print(f"The simulated Bluetooth peripherals listen for control: {listening}.", flush=True)
         if arguments.audio_device:
             run.attach_audio(

@@ -300,14 +300,15 @@ the whole descriptor. The transports also share
 
 ## Programs
 
-A program reaches a HID device as WebHID and the Gamepad API in Chromium, and tools for game
-controllers, security keys and keyboards' own settings, need: each function a transport publishes also has a name in the class
-`hid` ("hid/0"), whatever class driver is bound to it, or with none, as a game controller has. The
-transport serves that name itself ([bus-presented classes](README.md#authority-and-binding)), so
-opening it needs the scope `devices:hid`, which an installed application has only once a person
-approves it on its review sheet ([what a bundle may use](../library/loader.md#what-a-bundle-may-use))
-and a full-access program has. Programs and class drivers speak the same
-[HidDevice](hid.capnp), with these differences for a program:
+A program reaches a HID device as WebHID and the Gamepad API in Chromium, tools for security keys
+and keyboards' own settings, and [game controllers in Linux](../services/vms.md#game-controllers)
+need: each function a transport publishes also has a name in the class `hid` ("hid/0"), whatever
+class driver is bound to it, or with none, as a game controller has. The transport serves that name
+itself ([bus-presented classes](README.md#authority-and-binding)), so opening it needs the scope
+`devices:hid`, which an installed application has only once a person approves it on its review
+sheet ([what a bundle may use](../library/loader.md#what-a-bundle-may-use)) and a full-access
+program has. Programs and class drivers speak the same [HidDevice](hid.capnp), with these
+differences for a program:
 
 - **Its own FIFO.** Each connection queues the function's input reports for itself, up to 256,
   dropping the oldest, so a program reading takes nothing from the class driver or from other

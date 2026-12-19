@@ -6,8 +6,8 @@
  *   Bluetooth tests
  *   Desktop Test Suite
  **********************************************************/
+#include "peripheral.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <array>
 #include <baritem.capnp.h>
 #include <baritem.rpc.h>
@@ -76,47 +76,6 @@ constexpr const char *kKeyboardName = "Test Keyboard";
 // How long the mouse may take to connect again once it wakes: its directed advertising against the
 // driver's slow passive scan (drivers/bluetooth.md#reconnection).
 constexpr int kReconnectAttempts = 150;
-
-// A simulated peripheral's control connection: a command a line, answered by one line.
-class Peripheral {
-public:
-  explicit Peripheral(uint16_t port) {
-    descriptor_ = socket(AF_INET, SOCK_STREAM, 0);
-    timeval limit{10, 0};
-    setsockopt(descriptor_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-    inet_pton(AF_INET, "10.0.2.2", &address.sin_addr);
-    if (connect(descriptor_, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
-      close(descriptor_);
-      descriptor_ = -1;
-    }
-  }
-  ~Peripheral() {
-    if (descriptor_ >= 0) {
-      close(descriptor_);
-    }
-  }
-
-  bool valid() const { return descriptor_ >= 0; }
-
-  std::string ask(const std::string &command) {
-    auto line = command + "\n";
-    if (send(descriptor_, line.data(), line.size(), 0) != static_cast<ssize_t>(line.size())) {
-      return "error send";
-    }
-    std::string answer;
-    char byte = 0;
-    while (recv(descriptor_, &byte, 1, 0) == 1 && byte != '\n') {
-      answer += byte;
-    }
-    return answer;
-  }
-
-private:
-  int descriptor_ = -1;
-};
 
 base::Async<bool> pause(base::Executor &executor) {
   auto timer = base::Timer::create();

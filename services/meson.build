@@ -516,6 +516,7 @@ capnp_schemas += {'vms': 'services/vms/vms.capnp'}
 program_sources += {
   'VmManager': files(
     'vms/vmmanager.cpp',
+    'vms/controllers.cpp',
     'vms/volume.cpp',
     'vms/docker.cpp',
     'vms/guests.cpp',
@@ -525,6 +526,7 @@ program_sources += {
 program_schemas += {
   'VmManager': [
     'vms',
+    'device',
     'filesystem',
     'vfs',
     'policy',
@@ -547,11 +549,13 @@ worker_sources = files(
   'vms/worker/applications.cpp',
   'vms/worker/balloon.cpp',
   'vms/worker/bridge.cpp',
+  'vms/worker/controllers.cpp',
   'vms/worker/devices.cpp',
   'vms/worker/exchange.cpp',
   'vms/worker/disk.cpp',
   'vms/worker/files.cpp',
   'vms/worker/gpu.cpp',
+  'vms/worker/holding.cpp',
   'vms/worker/hotplug.cpp',
   'vms/worker/machine.cpp',
   'vms/worker/main.cpp',
@@ -562,7 +566,7 @@ worker_sources = files(
   'vms/worker/virtio.cpp',
   'vms/worker/watcher.cpp',
   'vms/worker/window.cpp',
-)
+) + files('../drivers/hid/report.cpp')
 if host_machine.cpu_family() == 'x86_64'
   worker_sources += files(
     'vms/worker/decode.cpp',
@@ -584,6 +588,7 @@ program_schemas += {
     'device',
     'filesystem',
     'gpu',
+    'hid',
     'open',
     'playback',
     'power',

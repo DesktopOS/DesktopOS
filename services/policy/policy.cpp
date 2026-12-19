@@ -620,12 +620,8 @@ public:
     auto folder = !path.empty() && !guestAnswer(asking.guest, path, shared);
     auto uses = unansweredNetwork(asking);
 
-    // The guest every command shares is Linux to a person; another is known by its name.
     auto name = leafOf(asking.guest);
-    auto shares = filesystem::sameName(asking.guest, applications::kLinux);
-    std::string programs = shares                                ? "Programs in Linux"
-                           : applications::isLinux(asking.guest) ? "Programs in this Linux guest"
-                                                                 : name;
+    auto programs = programsIn(asking.guest);
     Request request;
     request.window = folder ? "Share a folder with " + name : name + " and the network";
     request.name = (folder ? "folder sheet for " : "network sheet for ") + name;
@@ -676,8 +672,63 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  // What is approved for the Linux guest: the folders, in the order they were, and the network's
-  // uses.
+  // Whether the Linux guest `guest` may use the computer's game controllers, asking the person once
+  // no other sheet is shown where nothing kept answers it. Allow and Don't Allow are kept, and
+  // Escape keeps nothing. kSuccess with `allowed` set, or kNoCall if no sheet could be shown.
+  base::Async<SystemCallError> useControllers(std::string guest, bool &allowed) {
+    const Item use{Item::Kind::kUse, kLinuxControllers, false};
+    auto settled = [&] {
+      auto approvals = load();
+      const auto *review = approvals.find(guest);
+      allowed = review && std::ranges::contains(review->approved, use);
+      return allowed || (review && std::ranges::contains(review->declined, use));
+    };
+    while (!settled()) {
+      if (busy_) {
+        co_await turn_;
+        continue;
+      }
+      auto name = leafOf(guest);
+      std::optional<bool> answer;
+      auto status = co_await ask(
+          {.window = name + " and game controllers",
+           .name = "controllers sheet for " + name,
+           .title = "Allow " + name + " to use game controllers?",
+           .introduction = programsIn(guest) + " can read what you press on them, and change their "
+                                               "settings.",
+           .path = {},
+           .lead = {},
+           .choices = {},
+           .footnote = "You can change this in Settings > Privacy."},
+          answer);
+      if (status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+      allowed = answer.value_or(false);
+      if (answer) {
+        // Read again, so nothing written while the sheet was shown is lost.
+        auto approvals = load();
+        approvals.answer(guest, *answer ? std::vector{use} : std::vector<Item>{},
+                         *answer ? std::vector<Item>{} : std::vector{use});
+        keepAnswers(approvals);
+      }
+      base::logInfo("%s asked to use game controllers: %s.", name.c_str(),
+                    allowed ? "allowed" : "not allowed");
+      break;
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
+  // A guest's programs, as a sheet names them. The guest every command shares is Linux to a person;
+  // another is known by its name.
+  static std::string programsIn(const std::string &guest) {
+    return filesystem::sameName(guest, applications::kLinux) ? "Programs in Linux"
+           : applications::isLinux(guest)                    ? "Programs in this Linux guest"
+                                                             : leafOf(guest);
+  }
+
+  // What is approved for the Linux guest: the folders, in the order they were, the network's uses
+  // and game controllers.
   std::vector<Item> guestAccess(const std::string &guest) {
     auto approvals = load();
     const auto *review = approvals.find(guest);
@@ -1385,6 +1436,8 @@ public:
         results.setLocal(true);
       } else if (item.name == "network:internet") {
         results.setInternet(true);
+      } else if (item.name == kLinuxControllers) {
+        results.setControllers(true);
       } else if (item.name.starts_with(network::kHostUse)) {
         reached.push_back(item.name.substr(network::kHostUse.size()));
       }
@@ -1444,6 +1497,26 @@ public:
       co_return;
     }
     keeper_.forgetGuest(guest);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled useControllers(UseControllersContext context) override {
+    std::string guest = context.params().getGuest().cStr();
+    if (!mayAskFor(context, guest)) {
+      co_return;
+    }
+    if (!applications::isLinux(guest)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto allowed = false;
+    auto status = co_await keeper_.useControllers(std::move(guest), allowed);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setAllowed(allowed);
     context.reply();
     co_return;
   }

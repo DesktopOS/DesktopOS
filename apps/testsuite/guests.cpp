@@ -6,6 +6,7 @@
  *   Guests
  *   Desktop Test Suite
  **********************************************************/
+#include "peripheral.h"
 #include <algorithm>
 #include <applications/identity.h>
 #include <arpa/inet.h>
@@ -627,7 +628,8 @@ public:
       return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
     };
     auto approved = folder(kShared, true) + ", " + folder(kReadOnly, false) +
-                    (later ? ", " + folder(kLater, true) : "") + R"(, {"uses": "network:local"})";
+                    (later ? ", " + folder(kLater, true) : "") +
+                    R"(, {"uses": "network:local"}, {"uses": "devices:hid:controllers"})";
     auto declined = folder(kDeclined, true) + R"(, {"uses": "network:internet"})";
     auto kept = R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" + approved +
                 R"(], "declined": [)" + declined + "]}";
@@ -2088,6 +2090,104 @@ int testLinuxWindow() {
                                 "xdg-open: nothing opens nothing-opens:this\n4\n", 30);
 }
 
+// The simulated gamepad (tools/bluetooth/gamepad.py), which Linux has as it has any game
+// controller.
+constexpr char kGamepadAddress[] = "c0:de:5c:00:00:03";
+constexpr char kGamepadName[] = "Test Gamepad";
+
+// Whether `bt` did what it was told, which it says why not of.
+bool bluetooth(std::vector<std::string> arguments) {
+  std::string output, errors;
+  auto status =
+      runLinux(std::move(arguments), output, 60, nullptr, &errors, "/", "/Desktop/Tools/bt");
+  if (status != 0) {
+    base::logInfo("Linux: bt exited with %d and printed \"%s%s\".", status, output.c_str(),
+                  errors.c_str());
+  }
+  return status == 0;
+}
+
+// Linux tells its programs of a press on the gamepad, and what one writes to it reaches it.
+int testLinuxGamepad() {
+  auto port = base::commandLineOption("btgamepad");
+  if (!port) {
+    return 0;
+  }
+  bluetooth_test::Peripheral gamepad(static_cast<uint16_t>(atoi(port->c_str())));
+  if (!gamepad.valid()) {
+    base::logError("Linux: the gamepad's control port would not connect.");
+    return 1;
+  }
+  // Its names among Linux's devices, once every user may use them.
+  auto find = std::string("named() { grep -l '") + kGamepadName +
+              "' /sys/class/$1/*/device/$2 2>/dev/null | cut -d / -f 5; }; "
+              "until raw=$(named hidraw uevent) && [ \"$raw\" ] && [ -w /dev/$raw ]; do "
+              "sleep 0.1; done; event=$(named input name | grep event); "
+              "until [ -r /dev/input/$event ]; do sleep 0.1; done; ";
+  // Pressed until it has been read: Linux has nothing of the gamepad while no program has it open.
+  std::atomic<bool> read = false;
+  std::thread pressing([&] {
+    while (!read) {
+      gamepad.ask("report 1 128 128 128 128 8");
+      usleep(100'000);
+      gamepad.ask("report 0 128 128 128 128 8");
+      usleep(100'000);
+    }
+  });
+  // Each of Linux's events ends with a type, here a key's, a code, here the first button's, and a
+  // value.
+  auto failures = expectLinux(
+      {"sh", "-c",
+       find + "dd if=/dev/input/$event bs=24 count=16 2>/dev/null | od -A n -v -t u2 -w24 | "
+              "awk '{ print $9, $10, $11 }' | grep -m 1 '^1 .* 1$'"},
+      0, "1 304 1\n", 60);
+  read = true;
+  pressing.join();
+  failures += expectLinux({"sh", "-c", find + "printf '\\2\\125' >/dev/$raw"}, 0, "", 60);
+  auto written = gamepad.ask("written");
+  for (int tries = 0; (written != "ok 85") && (tries < 50); ++tries) {
+    usleep(100'000);
+    written = gamepad.ask("written");
+  }
+  if (written != "ok 85") {
+    base::logError("Linux: what it wrote to the gamepad arrived as \"%s\".", written.c_str());
+    ++failures;
+  }
+  return failures;
+}
+
+// A gamepad paired while Linux runs is there for its programs, until testLinuxGamepadLeaves.
+int testLinuxGamepadComes() {
+  if (!base::commandLineOption("btgamepad")) {
+    base::logInfo("Linux: the gamepad skipped. This run has none.");
+    return 0;
+  }
+  (void)bluetooth({"forget", kGamepadAddress});
+  auto paired = false;
+  for (int tries = 0; !paired && (tries < 5); ++tries) {
+    paired = bluetooth({"scan", "4"}) && bluetooth({"pair", kGamepadAddress, "random"});
+  }
+  if (!paired) {
+    base::logError("Linux: the gamepad would not pair.");
+    return 1;
+  }
+  return testLinuxGamepad();
+}
+
+int testLinuxGamepadLeaves() {
+  if (!base::commandLineOption("btgamepad")) {
+    return 0;
+  }
+  if (!bluetooth({"forget", kGamepadAddress})) {
+    base::logError("Linux: the gamepad would not be forgotten.");
+    return 1;
+  }
+  return expectLinux({"sh", "-c",
+                      "while [ \"$(ls -d /dev/hidraw* /dev/input/* 2>/dev/null)\" ]; do "
+                      "sleep 0.1; done; ls -A /run/udev/data"},
+                     0, "", 30);
+}
+
 // Leaves a program running that holds a context on the GPU.
 int holdLinuxGpu() {
   return expectLinux(
@@ -2173,6 +2273,8 @@ int testLinuxSaves(unsigned long long stolen) {
     base::logInfo("Linux: resumed what it saved in %lld ms.", milliseconds(started));
 
     failures += testLinuxStolenTime(stolen);
+    failures += testLinuxGamepad();
+    failures += testLinuxGamepadLeaves();
     failures += expectLinux({"sh", "-c",
                              "echo >/tmp/go; while [ ! -e /tmp/read ]; do sleep 0.1; done; "
                              "cat /tmp/read; tail -c 4 " +
@@ -2287,6 +2389,7 @@ int testLinux() {
                    seen ? seen->processes.size() : size_t{0});
     ++failures;
   }
+  failures += testLinuxGamepadComes();
   failures += testLinuxSaves(stolen);
 
   // Left running for the computer's stop to save.

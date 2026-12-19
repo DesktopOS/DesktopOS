@@ -50,7 +50,8 @@ bool loadItem(const settings::Value &value, Item &item) {
   }
   if (const auto *use = value.find("uses")) {
     if (!use->isString() || (value.asObject().size() != 1) ||
-        (loader::bundleUse(use->asString()) != loader::BundleUse::kAsked)) {
+        ((loader::bundleUse(use->asString()) != loader::BundleUse::kAsked) &&
+         (use->asString() != kLinuxControllers))) {
       return false;
     }
     item = {Item::Kind::kUse, use->asString(), false};

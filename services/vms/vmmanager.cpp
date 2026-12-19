@@ -8,6 +8,7 @@
  **********************************************************/
 #include "vmmanager.h"
 #include "agent.h"
+#include "controllers.h"
 #include "docker.h"
 #include "guests.h"
 #include "servers.h"
@@ -248,6 +249,7 @@ public:
   base::rpc::Handled rules(RulesContext context) override;
   base::rpc::Handled forward(ForwardContext context) override;
   base::rpc::Handled image(ImageContext context) override;
+  base::rpc::Handled showing(ShowingContext context) override;
 
   // Answers the worker's wait for the rules to change.
   void changed(const Rules &rules);
@@ -284,6 +286,15 @@ public:
 
   // What the owner's `uses` were as it was launched.
   std::vector<std::string> uses;
+
+  // Whether Linux may use game controllers, and the person was asked since the worker started and
+  // did not say so; the registry's names of those it was given; whether a window of Linux's is
+  // open; and whether VmManager::offerControllers is at work for it.
+  bool controls = false;
+  bool refused = false;
+  std::vector<std::string> controllers;
+  bool windows = false;
+  bool offering = false;
 
   // The guest has been made; until then callers wait.
   bool started = false;
@@ -387,6 +398,10 @@ public:
   // running a command in its guest, and says whether it may.
   base::Async<bool> forward(const Worker &worker);
 
+  // Gives the worker's guest the computer's game controllers it does not have, where the person
+  // lets its programs use them, who is asked while it has a window open.
+  void offer(Worker &worker) { executor_.spawn(offerControllers(&worker)); }
+
   // The worker that is no longer the one to give sessions to.
   void retire(Worker &worker) {
     if (worker.owner.current == &worker) {
@@ -395,9 +410,10 @@ public:
     changed_.notify();
   }
 
-  // A worker has its guest: what waits for it goes on, and for the shared one, the volume of
-  // Linux's files is there from now on, and so is what waits to watch its directories.
-  void guestStarted(const Guest &guest);
+  // A worker has its guest: what waits for it goes on, it is offered the game controllers there
+  // are, and for the shared one, the volume of Linux's files is there from now on, and so is what
+  // waits to watch its directories.
+  void guestStarted(Worker &worker);
 
   // A files session to the guest, started for it with `start` if it is not running; none if it
   // could not be had, or without `start`, if no guest is running.
@@ -431,6 +447,7 @@ private:
     bool local = false;
     bool internet = false;
     std::vector<std::string> hosts;
+    bool controllers = false;
 
     bool reaches(const std::vector<std::string> &wanted) const {
       return reachesAll(internet, hosts, wanted);
@@ -465,6 +482,8 @@ private:
   base::Async<bool> allowed(const Guest &guest, std::string folder, bool network,
                             std::vector<std::string> hosts);
   base::Async<bool> shareBound(std::string path);
+  base::Task offerControllers(Worker *worker);
+  base::Async<bool> mayControl(const Guest &guest);
 
   Guest &isolatedGuest(const std::string &name);
   Guest &toolGuest(const std::string &bundle);
@@ -554,6 +573,13 @@ private:
   SavedServers servers_{executor_, [this](uint32_t port, bool ipv6) {
                           return openSession(::SessionKind::SERVER, port, ipv6);
                         }};
+
+  // The computer's game controllers, followed once a guest that may have them starts.
+  Controllers controllers_{executor_, [this] {
+                             for (auto &worker : workers_) {
+                               offer(*worker);
+                             }
+                           }};
 
   // `system.linux`, null if it could not be read, when the schema's defaults apply.
   std::unique_ptr<settings::Store> settings_;
@@ -696,7 +722,7 @@ base::rpc::Handled Worker::start(StartContext context) {
   context.reply();
 
   started = true;
-  manager_.guestStarted(owner);
+  manager_.guestStarted(*this);
   co_return;
 }
 
@@ -880,6 +906,15 @@ base::Async<bool> VmManager::activate(uint64_t worker, std::vector<uint64_t> ask
 base::rpc::Handled Worker::forward(ForwardContext context) {
   context.results().setAllowed(co_await manager_.forward(*this));
   context.reply();
+  co_return;
+}
+
+base::rpc::Handled Worker::showing(ShowingContext context) {
+  windows = context.params().getOpen();
+  context.reply();
+  if (windows) {
+    manager_.offer(*this);
+  }
   co_return;
 }
 
@@ -1711,9 +1746,10 @@ base::Async<bool> VmManager::shareBound(std::string path) {
   co_return co_await share(shared_, place.share, {});
 }
 
-void VmManager::guestStarted(const Guest &guest) {
+void VmManager::guestStarted(Worker &worker) {
   changed_.notify();
-  if (guest.kind != Guest::Kind::kShared) {
+  offer(worker);
+  if (worker.owner.kind != Guest::Kind::kShared) {
     return;
   }
   if (format_) {
@@ -1860,6 +1896,7 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   worker.local = kept.local;
   worker.internet = kept.internet;
   worker.hosts = std::move(kept.hosts);
+  worker.controls = kept.controllers;
   worker.uses = guest.uses;
   worker.home = shared ? homePath_ : std::string();
   auto granted = static_cast<unsigned>(worker.folders.size()) + 2 + (state ? 2 : 0) +
@@ -2004,6 +2041,7 @@ base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
     for (auto host : results.getHosts()) {
       found.hosts.emplace_back(host.cStr());
     }
+    found.controllers = results.getControllers();
     // Of what was approved, a tool has what its manifest still declares.
     if (guest.kind == Guest::Kind::kTool) {
       found.local = std::ranges::contains(guest.uses, "network:local");
@@ -2126,6 +2164,79 @@ base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, boo
     co_return false;
   }
   co_return true;
+}
+
+base::Task VmManager::offerControllers(Worker *worker) {
+  // The worker may end, and be forgotten, while anything is waited for.
+  auto here = [this, worker] { return held(worker) && !worker->ending; };
+  if (!here() || worker->offering || !worker->started ||
+      ((worker->owner.kind != Guest::Kind::kShared) &&
+       (worker->owner.kind != Guest::Kind::kIsolated))) {
+    co_return;
+  }
+  controllers_.start();
+  worker->offering = true;
+  for (;;) {
+    auto next = std::ranges::find_if(controllers_.names(), [&](const std::string &name) {
+      return !std::ranges::contains(worker->controllers, name);
+    });
+    if (next == controllers_.names().end()) {
+      break;
+    }
+    if (!worker->controls) {
+      if (worker->refused || !worker->windows) {
+        break;
+      }
+      auto allowed = co_await mayControl(worker->owner);
+      if (!here()) {
+        co_return;
+      }
+      worker->controls = allowed;
+      worker->refused = !allowed;
+      // One may have gone while the person was asked.
+      continue;
+    }
+    auto name = *next;
+    worker->controllers.push_back(name);
+    auto device = co_await controllers_.open(name);
+    if (!here()) {
+      co_return;
+    }
+    if (!device.valid()) {
+      continue;
+    }
+    auto connection = worker->guest;
+    rpc::VmGuest::Client guest(*connection);
+    auto request = guest.controllerRequest();
+    request.handles.device = std::move(device);
+    (void)co_await request.send();
+    if (!here()) {
+      co_return;
+    }
+  }
+  worker->offering = false;
+}
+
+// Whether the person lets `guest` use the computer's game controllers, as they are asked where they
+// have not answered.
+base::Async<bool> VmManager::mayControl(const Guest &guest) {
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    co_return false;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto request = policy.useControllersRequest();
+  request.setGuest(guest.application.c_str());
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok()) {
+    base::logWarning("Whether %s may use game controllers could not be asked (%d).",
+                     guest.name.c_str(), static_cast<int>(answer.status()));
+    co_return false;
+  }
+  co_return answer.results().getAllowed();
 }
 
 void VmManager::keepPorts(const std::vector<uint32_t> &ports) {

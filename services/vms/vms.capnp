@@ -200,6 +200,11 @@ interface VmHost {
   # not be resumed and is removed. Ignored once the worker has been given a session, after which
   # what runs in Linux might have a say in it.
   image @5 (saved :Bool) -> ();
+
+  # Whether a window of Linux's is open, said as that changes. While one is, the person is asked
+  # whether Linux may use the computer's game controllers, where there is one and they have not
+  # answered (services/vms.md#game-controllers).
+  showing @6 (open :Bool) -> ();
 }
 
 # What a session's far end is, which the worker connects to the agent's port for it.
@@ -246,4 +251,8 @@ interface VmGuest {
   # it; otherwise `ending` is false, and the guest goes on, if a command or anything else keeps it in
   # use. Answered at once.
   save @3 (stopping :Bool, keep :Bool) -> (ending :Bool);
+
+  # Gives Linux a game controller, which speaks HidDevice (drivers/hid.capnp), until it is
+  # unplugged. See services/vms.md#game-controllers.
+  controller @4 (device :UInt32 $Rpc.handle(channel)) -> ();
 }

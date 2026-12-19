@@ -152,10 +152,11 @@ interface Policy {
   # an isolated one's (applications::isLinux) or a Linux tool's program, which VmManager gives it as
   # it starts: the folders, in the order they were approved, whether it may reach the local network
   # and the internet, and otherwise the hosts of the internet it may, as a use names them
-  # (<network/hosts.h>). kAccessDenied without `policy:vms`; kInvalid for another `guest`. See
-  # services/policy.md#linux.
+  # (<network/hosts.h>), and whether it may use game controllers. kAccessDenied without
+  # `policy:vms`; kInvalid for another `guest`. See services/policy.md#linux.
   guestAccess @18 (guest :Text)
-      -> (folders :List(KeptFolder), local :Bool, internet :Bool, hosts :List(Text));
+      -> (folders :List(KeptFolder), local :Bool, internet :Bool, hosts :List(Text),
+          controllers :Bool);
 
   # Whether the guest may use the folder `path`: true if an approved folder holds it, even one it may
   # only read, false if it was declined, and otherwise what the person answers on the folder sheet,
@@ -172,6 +173,14 @@ interface Policy {
   # Forgets everything kept for an isolated guest, as VmManager removes it. kAccessDenied without
   # `policy:vms`; kInvalid for another `guest`.
   forgetGuest @20 (guest :Text) -> ();
+
+  # Whether the Linux guest may use the computer's game controllers: what was answered before, or
+  # what the person answers on a sheet of its own, shown on the trusted path and kept. Escape and
+  # the sheet closing are false and keep nothing.
+  #
+  # kAccessDenied without `policy:vms`; kInvalid for a Linux tool or another `guest`; kNoCall when
+  # no sheet could be shown.
+  useControllers @21 (guest :Text) -> (allowed :Bool);
 }
 
 

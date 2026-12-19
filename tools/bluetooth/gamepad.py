@@ -4,13 +4,15 @@
 It runs on Bumble as another controller of RootCanal, the virtual controller the guest's Bluetooth driver reaches,
 as tools/bluetooth/mouse.py does, and pairs the same way, by Just Works. It is a plain HID gamepad with no real one's
 data behind it: report 1 holds 16 buttons, X, Y, Z and Rz from 0 to 255, and a hat switch whose null state is
-centered. No class driver of the OS claims it, so only programs read it (drivers/i2c.md#programs).
+centered, and output report 2 is one byte that means nothing. No class driver of the OS claims it, so only programs
+read it (drivers/i2c.md#programs), and Linux in a virtual machine has it (services/vms.md#game-controllers).
 
 Steered over TCP, one command a line, each answered by one line starting "ok" or "error":
 
     state                         connected, encrypted, subscribed and bonded, as 0 or 1
     report BUTTONS X Y Z RZ HAT   sends one input report: a button mask, the axes, and the hat's direction from 0
                                   (up) to 7 clockwise, or 8 for centered
+    written                       what output report 2 was last set to, or "none"
     sleep                         disconnects and stops advertising
     wake                          advertises again: directed at the host it is bonded to, else for anyone
 
@@ -36,16 +38,19 @@ ADDRESS = "C0:DE:5C:00:00:03"
 APPEARANCE = 0x03C4
 
 # Report 1: a gamepad with 16 buttons, four 8-bit axes (X, Y, Z, Rz), a 4-bit hat switch with a null state and four
-# bits of padding.
+# bits of padding. Report 2: an output byte of the vendor's.
 REPORT_MAP = bytes.fromhex(
     "05010905a101850105091901291015002501750195108102"
     "05010930093109320935150026ff00750895048102"
-    "0939150025073500463b016514750495018142750495018103c0"
+    "0939150025073500463b016514750495018142750495018103"
+    "0600ff09208502150026ff00750895019102c0"
 )
-assert len(REPORT_MAP) == 71
+assert len(REPORT_MAP) == 89
 
 GAMEPAD_REPORT = 0x01
+VENDOR_REPORT = 0x02
 INPUT = 0x01
+OUTPUT = 0x02
 
 
 def gamepad_report(buttons: int, x: int, y: int, z: int, rz: int, hat: int) -> bytes:
@@ -60,19 +65,30 @@ class Gamepad:
         self.connection: Connection | None = None
         self.encrypted = False
         self.host: hci.Address | None = None
+        self.written: int | None = None
 
         readable = gatt.Characteristic.Permissions.READABLE
         encrypted = gatt.Characteristic.Permissions.READ_REQUIRES_ENCRYPTION
         properties = gatt.Characteristic.Properties
-        reference = gatt.Descriptor(
-            gatt.GATT_REPORT_REFERENCE_DESCRIPTOR, gatt.Descriptor.Permissions.READABLE, bytes([GAMEPAD_REPORT, INPUT])
-        )
+
+        def reference(report: int, kind: int) -> gatt.Descriptor:
+            permissions = gatt.Descriptor.Permissions.READABLE
+            return gatt.Descriptor(gatt.GATT_REPORT_REFERENCE_DESCRIPTOR, permissions, bytes([report, kind]))
+
         self.input = gatt.Characteristic(
             gatt.GATT_REPORT_CHARACTERISTIC,
             properties.READ | properties.NOTIFY,
             gatt.Characteristic.Permissions.READ_REQUIRES_ENCRYPTION,
             gamepad_report(0, 128, 128, 128, 128, 8),
-            [reference],
+            [reference(GAMEPAD_REPORT, INPUT)],
+        )
+        output = gatt.Characteristic(
+            gatt.GATT_REPORT_CHARACTERISTIC,
+            properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE,
+            gatt.Characteristic.Permissions.READ_REQUIRES_ENCRYPTION
+            | gatt.Characteristic.Permissions.WRITE_REQUIRES_ENCRYPTION,
+            gatt.CharacteristicValue(read=lambda connection: bytes([self.written or 0]), write=self.write),
+            [reference(VENDOR_REPORT, OUTPUT)],
         )
         services = [
             gatt.Service(
@@ -108,6 +124,7 @@ class Gamepad:
                     ),
                     gatt.Characteristic(gatt.GATT_REPORT_MAP_CHARACTERISTIC, properties.READ, encrypted, REPORT_MAP),
                     self.input,
+                    output,
                     gatt.Characteristic(
                         gatt.GATT_HID_CONTROL_POINT_CHARACTERISTIC,
                         properties.WRITE_WITHOUT_RESPONSE,
@@ -155,6 +172,9 @@ class Gamepad:
         self.connection = None
         self.encrypted = False
 
+    def write(self, connection: Connection | None, value: bytes) -> None:
+        self.written = value[0] if value else None
+
     async def bonded(self) -> bool:
         return bool(self.device.keystore and await self.device.keystore.get_all())
 
@@ -196,6 +216,8 @@ class Gamepad:
             self.input.value = gamepad_report(*values)
             await self.device.notify_subscribers(self.input, self.input.value)
             return "ok"
+        if words[0] == "written":
+            return f"ok {'none' if self.written is None else self.written}"
         if words[0] == "sleep":
             if self.device.is_advertising:
                 await self.device.stop_advertising()

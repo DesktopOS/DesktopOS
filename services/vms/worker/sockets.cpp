@@ -201,7 +201,7 @@ void Sockets::add(ChannelHandle session, Session kind, uint32_t port, bool ipv6)
   std::lock_guard held(lock_);
   if (kind == Session::kFiles) {
     touched(false);
-  } else {
+  } else if (kind != Session::kController) {
     sessions_ += 1;
   }
   Given given = {session, kind, port, ipv6};
@@ -238,10 +238,11 @@ void Sockets::connect(const Given &given) {
   auto connection = std::make_unique<Connection>();
   connection->id = nextId_++;
   connection->hostPort = nextPort_++;
-  connection->guestPort = (kind == Session::kFiles)    ? agent::kFilesPort
-                          : (kind == Session::kDocker) ? agent::kDockerPort
-                          : (kind == Session::kServer) ? agent::kForwardPort
-                                                       : agent::kCommandPort;
+  connection->guestPort = (kind == Session::kFiles)        ? agent::kFilesPort
+                          : (kind == Session::kDocker)     ? agent::kDockerPort
+                          : (kind == Session::kServer)     ? agent::kForwardPort
+                          : (kind == Session::kController) ? agent::kControllerPort
+                                                           : agent::kCommandPort;
   connection->kind = kind;
   connection->files = kind == Session::kFiles;
   connection->channel = given.session;
@@ -256,8 +257,7 @@ void Sockets::connect(const Given &given) {
 }
 
 void Sockets::remove(Connection &connection) {
-  if ((!connection.control && !connection.relay && !connection.files && !connection.bridge) ||
-      connection.incoming) {
+  if (connection.counts()) {
     if (sessions_.fetch_sub(1) == 1) {
       idleSince_ = now(CLOCK_MONOTONIC);
     }
@@ -550,7 +550,8 @@ void Sockets::answer(Connection &connection) {
 
 bool Sockets::saveable() const {
   for (const auto &[key, connection] : connections_) {
-    if (!connection->control && !connection->files && !connection->bridge) {
+    if (!connection->control && !connection->files && !connection->bridge &&
+        (connection->kind != Session::kController)) {
       return false;
     }
   }

@@ -383,6 +383,77 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
   return !fields_.empty();
 }
 
+std::vector<uint8_t> descriptorOf(const uint8_t *bytes, size_t length,
+                                  const std::vector<uint16_t> &applications) {
+  std::vector<uint8_t> kept;
+  // What is said of the next collection, before it is known whether it is kept.
+  std::vector<uint8_t> locals;
+  auto usage = false;
+  unsigned depth = 0;
+  uint16_t application = 0;
+  auto keeping = false;
+  for (size_t at = 0; at < length;) {
+    auto prefix = bytes[at];
+    auto size = static_cast<size_t>(prefix & 3);
+    size = 1 + ((size == 3) ? 4 : size);
+    if (prefix == kLongItem) {
+      size = (at + 2 > length) ? length : 3 + size_t{bytes[at + 1]};
+    }
+    if (size > length - at) {
+      return {};
+    }
+    const auto *item = bytes + at;
+    at += size;
+    if (prefix == kLongItem) {
+      continue;
+    }
+    auto type = static_cast<unsigned>((prefix >> 2) & 3);
+    auto tag = static_cast<unsigned>(prefix >> 4);
+    // The global state lasts from one collection into the next, so it is kept whole.
+    if (type == kTypeGlobal) {
+      kept.insert(kept.end(), item, item + size);
+      continue;
+    }
+    if (type == kTypeLocal) {
+      auto &into = depth ? kept : locals;
+      if (!depth || keeping) {
+        into.insert(into.end(), item, item + size);
+      }
+      usage = usage || (!depth && (tag == kLocalUsage));
+      continue;
+    }
+    if (type != kTypeMain) {
+      continue;
+    }
+    if (tag == kMainCollection) {
+      if (!depth) {
+        // Counted as parse counts them.
+        auto counted = usage && (size > 1) && (item[1] == kCollectionApplication);
+        keeping = counted && std::ranges::contains(applications, application);
+        application += counted ? 1 : 0;
+        if (keeping) {
+          kept.insert(kept.end(), locals.begin(), locals.end());
+        }
+      }
+      ++depth;
+    }
+    if (depth && keeping) {
+      kept.insert(kept.end(), item, item + size);
+    }
+    if (tag == kMainEndCollection) {
+      if (!depth) {
+        return {};
+      }
+      --depth;
+    }
+    if (!depth) {
+      locals.clear();
+      usage = false;
+    }
+  }
+  return depth ? std::vector<uint8_t>() : kept;
+}
+
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index) {
   if (!field.size || (field.size > 32) || (index >= field.count)) {
     return 0;

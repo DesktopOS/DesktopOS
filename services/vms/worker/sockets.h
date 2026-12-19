@@ -26,7 +26,7 @@
 namespace desktop::vms::worker::virtio {
 
 // What a session's far end is (VmHost.next), and so which of the agent's ports it is for.
-enum class Session : uint8_t { kCommand, kFiles, kDocker, kServer };
+enum class Session : uint8_t { kCommand, kFiles, kDocker, kServer, kController };
 
 // vsock, the guest's stream sockets to the host, which carry the agent's protocol
 // (services/vms/agent.md). The agent connects to the host's control port and says it is
@@ -40,8 +40,10 @@ enum class Session : uint8_t { kCommand, kFiles, kDocker, kServer };
 // Linux's files through, is connected to the agent's files port
 // (services/vms.md#linux-files-on-the-host), and a Docker session's, a program's connection to
 // Docker's socket, to its Docker port, where each end's shutdown is carried to the other
-// (services/vms.md#docker). The window bridge connects to a port of its own, and a channel to that
-// connection goes to the worker's main thread (services/vms/bridge.md).
+// (services/vms.md#docker). A game controller's channel, whose other end the worker's main thread
+// has, is connected to the agent's controller port (services/vms.md#game-controllers). The window
+// bridge connects to a port of its own, and a channel to that connection goes to the worker's main
+// thread (services/vms/bridge.md).
 //
 // A thread of its own moves bytes between the sessions' channels or the host's sockets and the
 // guest, waiting on a port for them and for what the processors' threads tell it. Each direction
@@ -68,7 +70,7 @@ public:
   // How many sessions and connections to Linux's servers are open, counting running containers as
   // one and open windows as one, and since when there have been none and nothing was sent on a
   // files session, in the monotonic clock's nanoseconds. A files session is not counted: what is
-  // sent on it counts as using the guest when it is sent.
+  // sent on it counts as using the guest when it is sent. Nor is a game controller's.
   uint32_t sessions() const { return sessions_.load(); }
 
   // Whether a container runs, as the agent's Containers says, and whether a program in Linux has a
@@ -86,9 +88,9 @@ public:
   bool tell(const std::string &message);
 
   // Whether Linux has only connections a saved guest can do without: the agent's control
-  // connection and the window bridge's, which are made again from Linux, and files sessions, which
-  // VmManager makes again. Under the machine's lock. A guest saved with others has them reset as
-  // it resumes.
+  // connection and the window bridge's, which are made again from Linux, files sessions, which
+  // VmManager makes again, and game controllers', which are unplugged and plugged in again. Under
+  // the machine's lock. A guest saved with others has them reset as it resumes.
   bool saveable() const;
   bool save(Saved &saved) override;
   bool load(Loaded &loaded) override;
@@ -211,6 +213,12 @@ private:
 
     // The window bridge's, which is not counted as a session: the windows it opens are.
     bool bridge = false;
+
+    // Whether it is counted as a session, which holds the guest in use.
+    bool counts() const {
+      return incoming ||
+             (!control && !relay && !bridge && !files && (kind != Session::kController));
+    }
   };
 
   // A host socket listening on loopback at a port a server in Linux listens on, made outside the

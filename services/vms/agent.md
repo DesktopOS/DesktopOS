@@ -51,6 +51,9 @@ The guest's address is 3 and the host's 2.
   after the last connection ends with no container running. Bytes pass each way
   unchanged, and each end's shutdown for sending is passed on as the other's; on the session, an
   empty channel message is the end of sending ([Docker](../vms.md#docker)).
+- **Game controllers.** For each [game controller](../vms.md#game-controllers) Linux is given, the
+  worker connects to the guest's port 1028 and sends Controller. The agent makes a device of it,
+  which is there until the connection ends ([below](#controllers)).
 
 ## Messages
 
@@ -61,7 +64,7 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 16, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 17, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
 | 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
 | 4 | Input | caller | the bytes |
@@ -113,6 +116,12 @@ a list of texts is a 32-bit count and the texts.
 | 50 | OpenLink | agent | `u32` ID, text an address or an absolute path |
 | 51 | LinkOpened | worker | `u32` ID, `u32` 1 where the host opened it or asked the person, else 0 |
 | 52 | Zone | worker | text the time zone's name, text its rules, a TZif file, or nothing for UTC |
+| 53 | Controller | worker | `u32` bus, as Linux numbers them, `u32` vendor, `u32` product, `u32` version, text name, text serial number, the report descriptor |
+| 54 | ControllerInput | worker | an input report, after its ID where the descriptor declares IDs |
+| 55 | ControllerUse | agent | `u32` 1 while input reports are wanted, else 0 |
+| 56 | GetReport | agent | `u32` ID, `u32` the feature report's ID |
+| 57 | SetReport | agent | `u32` ID, or 0 for no answer, `u32` kind (1 output, 2 feature), `u32` the report's ID, its body |
+| 58 | Report | worker | `u32` ID, `u32` the `errno` value it failed with or 0, the body of the report GetReport asked for |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
   commands start. A command waits until then.
@@ -172,8 +181,8 @@ a list of texts is a 32-bit count and the texts.
   address's reverse record gives.
 - **Listening** names every port of a TCP socket listening in Linux on loopback or on every address,
   but for the agent's own, each once. The agent looks every second while a command, a Docker
-  connection or a container runs, and for 5 seconds after the last ends, and sends the list when it differs from the last it sent. The worker
-  stops listening at the ports it no longer names
+  connection or a container runs, and for 5 seconds after the last ends, and sends the list when it
+  differs from the last it sent. The worker stops listening at the ports it no longer names
   ([servers in Linux](../vms.md#servers-in-linux)).
 - **Containers** is sent whenever Docker's control group, `/sys/fs/cgroup/docker`, comes to hold a
   process or no longer does. The worker counts a running container as a command for
@@ -187,7 +196,8 @@ a list of texts is a 32-bit count and the texts.
 The agent closes a command connection whose first message is not a well-formed Start, and the
 worker closes the control connection when the agent sends what it cannot read; each logs it. The
 worker also resets a relay whose first message is not a well-formed Connect, and one of datagrams
-that carries a message too long to be one. A version the worker does not speak is logged as an
+that carries a message too long to be one. Each closes a game controller's connection on a message
+it cannot read. A version the worker does not speak is logged as an
 error.
 
 ## Applications
@@ -207,6 +217,28 @@ Start with flag 4 starts one: its first argument is the ID and the rest the file
 open, and the rest of Start is ignored. A file's path may begin with `~` for the user's home. The
 agent sends Exit 0 once the application runs, which it does until it ends of itself, or a line on
 stream 2 saying why it cannot and Exit 127.
+
+## Controllers
+
+The agent makes each controller with `/dev/uhid`, as a HID device with the bus, numbers, name and
+report descriptor Controller gives, so the driver Linux has for it, or for any HID device, makes the
+devices programs open. The descriptor is of the controller's game controller collections alone.
+
+- **ControllerUse** says whether input reports are wanted, and the worker sends none until then.
+  They are while Linux has the device open and either a program holds a controller's
+  `/dev/input/event*`, `/dev/input/js*` or `/dev/hidraw*`, or it was opened within the last 10
+  seconds. Some drivers have a device open for good, and read its reports as they start.
+- **GetReport** and **SetReport** are what Linux's drivers and programs ask of the device and send
+  it, and **Report** the answer, with the same ID. SetReport with ID 0 has none. The worker does
+  them one after another.
+- **What udev does.** The agent is told by Linux of each `input` and `hidraw` device that comes and
+  goes, whether it or a program made it. It opens the device to every user, writes what it is to
+  `/run/udev/data` as udev does, and then tells libudev's listeners, so programs that use libudev
+  find controllers and learn of those plugged in later. Every environment has `/run/udev` and
+  `/dev/input`, and `/dev/uinput` is open to every user: Steam makes controllers of its own with it.
+- **When the control connection ends**, the agent removes the devices and waits until they have
+  gone before it connects again. A resumed guest is given its controllers again, and Linux's
+  PlayStation driver refuses one with the address of another it has.
 
 ## Changes on the host
 

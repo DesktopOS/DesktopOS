@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #include "bridge.h"
+#include "holding.h"
 #include "keys.h"
 #include <algorithm>
 #include <base/event.h>
@@ -21,7 +22,6 @@
 #include <deque>
 #include <icons/cursors.h>
 #include <map>
-#include <power.rpc.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1597,22 +1597,10 @@ private:
       link->hold_ = base::Event();
       co_return;
     }
-    auto opened = co_await base::openService(link->executor_, "power.hold");
-    if (!opened.ok()) {
-      co_return;
+    auto held = co_await holdDisplay(link->executor_, "showing something in Linux");
+    if (link->holding_) {
+      link->hold_ = std::move(held);
     }
-    base::rpc::Client transport(link->executor_, opened.handles.service.take(),
-                                rpc::PowerHold::kInterfaceId);
-    transport.start();
-    rpc::PowerHold::Client power(transport);
-    auto request = power.holdRequest();
-    request.setKind(::HoldKind::DISPLAY);
-    request.setReason("showing something in Linux");
-    auto answer = co_await request.send();
-    if (answer.ok() && link->holding_) {
-      link->hold_ = answer.handles.hold.take();
-    }
-    transport.stop();
   }
 
   // A channel message, the most one read takes.
