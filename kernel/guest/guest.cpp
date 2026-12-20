@@ -63,23 +63,8 @@ void Vcpu::kick() {
 }
 
 void Vcpu::notify() {
-  switch (activity_.load()) {
-  case Activity::kOutside:
-    break;
-
-  case Activity::kInGuest:
-    // Any interrupt would do. This one is always handled, and costs a look at what to run.
-    invokeScheduler(processor_.load());
-    break;
-
-  case Activity::kHalted: {
-    auto expected = Activity::kHalted;
-    if (activity_.compare_exchange_strong(expected, Activity::kOutside)) {
-      wake_->release();
-    }
-    break;
-  }
-  }
+  // Any interrupt would do. This one is always handled, and costs a look at what to run.
+  notify([](int processor) { invokeScheduler(processor); });
 }
 
 bool Vcpu::validStolenTime(uint64_t address) {

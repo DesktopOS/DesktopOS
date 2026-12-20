@@ -17,6 +17,7 @@ the log and trace settings to child environments.
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `tlbtags=0` | none | The most address space tags to use: PCIDs on each x86-64 processor, where fewer than 2 turns them off, or ASIDs for an aarch64 machine; see [kernel/memory/memory.md](../kernel/memory/memory.md#address-space-tags) |
 | `guestlarge=0` | none | Map virtual machines' memory in 4 KB pages alone; see [kernel/guests.md](../kernel/guests.md#large-pages) |
+| `guestapic=0` | none | Have the kernel deliver virtual machines' interrupts on Intel processors that can do it themselves; see [kernel/guests.md](../kernel/guests.md#delivery-by-the-processor) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |
 | `hwp=0` | none | Leave Intel's hardware-controlled performance off, so the kernel chooses each processor's frequency from its `_PSS`, which also leaves thread placement off for want of the processors' capacities; see [kernel/performance.md](../kernel/performance.md#hardware-controlled-performance) |
 | `hybrid=0` | none | On a machine with two kinds of processor, place threads without regard to kind, as on any other machine; see [kernel/scheduling.md](../kernel/scheduling.md#placement) |

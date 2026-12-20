@@ -513,6 +513,7 @@ void initializeExceptionHandling() {
 
   new (&Idt[kDpcVector]) IdtEntry(IdtEntry::Type::kInterrupt, dpcInterrupt);
   new (&Idt[kSchedulerVector]) IdtEntry(IdtEntry::Type::kInterrupt, schedulerInterrupt);
+  new (&Idt[kGuestVector]) IdtEntry(IdtEntry::Type::kInterrupt, guestInterrupt);
 
   for (unsigned line = 0; line < kInterruptLineCount; ++line) {
     new (&Idt[kIrq0Vector + line]) IdtEntry(IdtEntry::Type::kInterrupt, InterruptLineStubs[line]);

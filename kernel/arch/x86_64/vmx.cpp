@@ -9,6 +9,7 @@
 #include <arch/apic.h>
 #include <arch/cpuid.h>
 #include <arch/descriptor.h>
+#include <arch/guest_apic.h>
 #include <arch/msr.h>
 #include <arch/vmx.h>
 #include <atomic>
@@ -25,6 +26,7 @@ namespace desktop::kernel {
 // vmx.S. The switch returns whether the guest ran, and exit lands at vmxExit.
 bool vmxSwitch(VmxSwitch *context);
 void vmxExit();
+void vmxTakeInterrupt(InterruptHandler handler);
 
 // What one processor needs to run guests. Only that processor uses its own, with interrupts off.
 struct Vmx::Processor {
@@ -93,6 +95,7 @@ constexpr uint64_t kCr4Smx = 1u << 14;
 // Pin-based controls.
 constexpr uint32_t kInterruptExiting = 1u << 0;
 constexpr uint32_t kNonMaskableExiting = 1u << 3;
+constexpr uint32_t kPostInterrupts = 1u << 7;
 
 // Primary processor-based controls.
 constexpr uint32_t kWindowExiting = 1u << 2;
@@ -121,9 +124,12 @@ constexpr uint32_t kSecondary = 1u << 31;
 // Secondary processor-based controls.
 constexpr uint32_t kExtendedPages = 1u << 1;
 constexpr uint32_t kRdtscp = 1u << 3;
+constexpr uint32_t kVirtualX2Apic = 1u << 4;
 constexpr uint32_t kVirtualProcessorIds = 1u << 5;
 constexpr uint32_t kWbinvdExiting = 1u << 6;
 constexpr uint32_t kUnrestricted = 1u << 7;
+constexpr uint32_t kVirtualApicRegisters = 1u << 8;
+constexpr uint32_t kDeliverInterrupts = 1u << 9;
 constexpr uint32_t kPauseLoopExiting = 1u << 10;
 constexpr uint32_t kInvpcid = 1u << 12;
 
@@ -196,6 +202,7 @@ enum ExitReason : uint32_t {
   kExitInvvpid = 53,
   kExitWbinvd = 54,
   kExitXsetbv = 55,
+  kExitApicWrite = 56,
   kExitVmfunc = 59,
 };
 constexpr uint32_t kEntryFailed = 1u << 31;
@@ -226,8 +233,10 @@ constexpr unsigned kLstarEntry = 1;
 constexpr unsigned kSfmaskEntry = 2;
 constexpr unsigned kKernelGsBaseEntry = 3;
 
-// Where in the page the host's list starts, after the guest's.
+// Where in the page the host's list starts, after the guest's, and the interrupts posted.
 constexpr size_t kHostListOffset = 256;
+constexpr size_t kPostedOffset = 512;
+static_assert(kPostedOffset % alignof(PostedInterrupts) == 0);
 
 // The most virtual processor identifiers there are.
 constexpr uint32_t kMostTags = 0xffff;
@@ -246,6 +255,9 @@ bool HasAllContextFlush;
 bool HasAnyExceptionCode;
 bool HasTimeStampAux;
 bool HasBlocks;
+
+// Whether the processor delivers guests' interrupts itself.
+bool DeliversInterrupts;
 
 // cr0's and cr4's bits that the guest sees its own values of while the processor runs with
 // others, and the values they have while it runs. In cr0 those VMX operation fixes, but for
@@ -373,6 +385,19 @@ uint32_t settleControl(uint32_t capabilities, uint32_t wanted, uint32_t unwanted
   return wanted | must;
 }
 
+// Whether the processor has all it takes to deliver a guest's interrupts itself: the guest's x2APIC
+// registers kept in memory, interrupts chosen and ended from there, and those another processor
+// posts taken without an exit.
+bool canDeliverInterrupts(bool exact) {
+  auto has = [](uint32_t capabilities, uint32_t controls) {
+    return (static_cast<uint32_t>(readMsr(capabilities) >> 32) & controls) == controls;
+  };
+  return has(exact ? kVmxTruePrimary : kVmxPrimary, kTprShadow | kSecondary) &&
+         has(kVmxSecondary, kVirtualX2Apic | kVirtualApicRegisters | kDeliverInterrupts) &&
+         has(exact ? kVmxTruePin : kVmxPin, kPostInterrupts) &&
+         has(exact ? kVmxTrueExit : kVmxExit, kAcknowledgeInterrupt);
+}
+
 // Whether a guest cannot stop the machine by changing the size of a page it runs code from. On
 // processors from before 2020, code fetched through entries of two sizes for one address raises a
 // machine check, and a guest whose code is mapped in 2 MB pages can arrange that. Those that do not
@@ -401,25 +426,34 @@ const char *settle() {
   HasAnyExceptionCode = basic & kAnyExceptionCode;
   auto exact = (basic & kTrueControls) != 0;
 
+  // Delivering interrupts itself, the processor keeps the task priority too, and posting them
+  // wants an exit for one to acknowledge it.
+  DeliversInterrupts = canDeliverInterrupts(exact) && commandLineNumber("guestapic", 1);
+  constexpr uint32_t kCr8Exiting = kCr8LoadExiting | kCr8StoreExiting;
+  auto taskPriority = DeliversInterrupts ? kTprShadow : kCr8Exiting;
+  auto posting = DeliversInterrupts ? kPostInterrupts : 0;
+  auto acknowledging = DeliversInterrupts ? kAcknowledgeInterrupt : 0;
+
   // Exits for what changes between runs are wanted at times, so the processor must let them be on
   // and off.
   bool missing = false;
   PinControls = settleControl(exact ? kVmxTruePin : kVmxPin,
-                              kInterruptExiting | kNonMaskableExiting, 0, missing);
-  auto primary =
-      settleControl(exact ? kVmxTruePrimary : kVmxPrimary,
-                    kWindowExiting | kTimeStampOffsetting | kHltExiting | kMwaitExiting |
-                        kRdpmcExiting | kCr8LoadExiting | kCr8StoreExiting | kDebugExiting |
-                        kPortExiting | kRegisterBitmaps | kMonitorExiting | kSecondary,
-                    kWindowExiting | kDebugExiting | kInvlpgExiting | kRdtscExiting |
-                        kCr3LoadExiting | kCr3StoreExiting | kTertiary | kTprShadow |
-                        kNonMaskableWindowExiting | kPortBitmaps | kMonitorTrap | kPauseExiting,
-                    missing);
+                              kInterruptExiting | kNonMaskableExiting | posting,
+                              kPostInterrupts ^ posting, missing);
+  auto primary = settleControl(
+      exact ? kVmxTruePrimary : kVmxPrimary,
+      kWindowExiting | kTimeStampOffsetting | kHltExiting | kMwaitExiting | kRdpmcExiting |
+          taskPriority | kDebugExiting | kPortExiting | kRegisterBitmaps | kMonitorExiting |
+          kSecondary,
+      kWindowExiting | kDebugExiting | kInvlpgExiting | kRdtscExiting | kCr3LoadExiting |
+          kCr3StoreExiting | kTertiary | ((kTprShadow | kCr8Exiting) ^ taskPriority) |
+          kNonMaskableWindowExiting | kPortBitmaps | kMonitorTrap | kPauseExiting,
+      missing);
   PrimaryControls = primary & ~(kWindowExiting | kDebugExiting);
   ExitControls = settleControl(exact ? kVmxTrueExit : kVmxExit,
                                kSaveDebug | kHostLongMode | kSavePat | kLoadHostPat | kSaveEfer |
-                                   kLoadHostEfer,
-                               kExitPerformance | kAcknowledgeInterrupt, missing);
+                                   kLoadHostEfer | acknowledging,
+                               kExitPerformance | (kAcknowledgeInterrupt ^ acknowledging), missing);
   EntryControls =
       settleControl(exact ? kVmxTrueEntry : kVmxEntry,
                     kLoadDebug | kEntryLongMode | kLoadGuestPat | kLoadGuestEfer,
@@ -449,9 +483,11 @@ const char *settle() {
       (pages & kMediumPages) && toleratesPageSizeChanges() && commandLineNumber("guestlarge", 1);
   HasVirtualProcessorIds =
       (maySecondary & kVirtualProcessorIds) && (pages & kInvvpid) && (pages & kInvvpidAll);
-  SecondaryControls = (static_cast<uint32_t>(secondary) | kExtendedPages | kUnrestricted |
-                       (maySecondary & (kRdtscp | kWbinvdExiting | kInvpcid | kPauseLoopExiting)) |
-                       (HasVirtualProcessorIds ? kVirtualProcessorIds : 0));
+  SecondaryControls =
+      (static_cast<uint32_t>(secondary) | kExtendedPages | kUnrestricted |
+       (maySecondary & (kRdtscp | kWbinvdExiting | kInvpcid | kPauseLoopExiting)) |
+       (HasVirtualProcessorIds ? kVirtualProcessorIds : 0) |
+       (DeliversInterrupts ? (kVirtualX2Apic | kVirtualApicRegisters | kDeliverInterrupts) : 0));
 
   auto cr0Fixed0 = readMsr(kVmxCr0Fixed0);
   Cr0Fixed = cr0Fixed0 & ~(kCr0Protection | kCr0Paging | kCr0CacheDisable | kCr0NotWriteThrough) &
@@ -466,7 +502,8 @@ const char *settle() {
 }
 
 // Lets a guest at the system call registers, the fs and gs bases, and the base swapgs exchanges,
-// which the switch moves; and at the sysenter registers, which the control structure holds.
+// which the switch moves; at the sysenter registers, which the control structure holds; and where
+// the processor delivers interrupts, at those of the interrupt controller that it keeps.
 void createBitmap() {
   RegisterBitmap = allocatePage(false);
   auto *bits = static_cast<uint8_t *>(physicalAddressToVirtual(RegisterBitmap));
@@ -476,16 +513,41 @@ void createBitmap() {
   // two for writing.
   constexpr uint32_t kLow[] = {kSysenterCs, kSysenterEsp, kSysenterEip};
   constexpr uint32_t kHigh[] = {0x81, 0x82, 0x84, 0x100, 0x101, 0x102};
-  auto pass = [bits](size_t range, uint32_t index) {
-    for (size_t write = 0; write < 2; ++write) {
-      bits[(write * 2 + range) * 1024 + index / 8] &= static_cast<uint8_t>(~(1u << (index % 8)));
-    }
+  auto pass = [bits](size_t write, size_t range, uint32_t index) {
+    bits[(write * 2 + range) * 1024 + index / 8] &= static_cast<uint8_t>(~(1u << (index % 8)));
   };
-  for (auto index : kLow) {
-    pass(0, index);
+  for (size_t write = 0; write < 2; ++write) {
+    for (auto index : kLow) {
+      pass(write, 0, index);
+    }
+    for (auto index : kHigh) {
+      pass(write, 1, index);
+    }
   }
-  for (auto index : kHigh) {
-    pass(1, index);
+
+  if (!DeliversInterrupts) {
+    return;
+  }
+
+  // A write of the last three does what the controller would. The other registers are GuestApic's,
+  // which has to see them written, and the timer's count read.
+  constexpr uint32_t kApic = 0x800;
+  constexpr uint32_t kRead[] = {GuestApic::kId, GuestApic::kVersion, GuestApic::kTaskPriority,
+                                GuestApic::kProcessorPriority, GuestApic::kLogicalDestination};
+  constexpr uint32_t kReadSets[] = {GuestApic::kInService, GuestApic::kTriggerMode,
+                                    GuestApic::kRequest};
+  constexpr uint32_t kWritten[] = {GuestApic::kTaskPriority, GuestApic::kEndOfInterrupt,
+                                   GuestApic::kSelfInterrupt};
+  for (auto reg : kRead) {
+    pass(0, 0, kApic + reg);
+  }
+  for (auto set : kReadSets) {
+    for (uint32_t i = 0; i < 8; ++i) {
+      pass(0, 0, kApic + set + i);
+    }
+  }
+  for (auto reg : kWritten) {
+    pass(1, 0, kApic + reg);
   }
 }
 
@@ -575,8 +637,10 @@ bool Vmx::initializeProcessor() {
   }
   if (number == 0) {
     createBitmap();
-    reportPrintf("Guests: VMX, virtual processor identifiers %s, 2 MB pages %s",
-                 HasVirtualProcessorIds ? "on" : "off", HasBlocks ? "on" : "off");
+    reportPrintf("Guests: VMX, virtual processor identifiers %s, 2 MB pages %s, interrupt delivery "
+                 "%s",
+                 HasVirtualProcessorIds ? "on" : "off", HasBlocks ? "on" : "off",
+                 DeliversInterrupts ? "on" : "off");
   }
   return true;
 }
@@ -605,29 +669,25 @@ void Vmx::unloadProcessor() {
   }
 }
 
-Vmx::Vmx(const UserTables &memory) : memory_(memory) {
-  structure_ = allocatePage(true);
-  try {
-    vectorsPage_ = allocatePage(true);
-    try {
-      listsPage_ = allocatePage(true);
-    } catch (...) {
-      freePage(vectorsPage_);
-      throw;
-    }
-  } catch (...) {
-    freePage(structure_);
-    throw;
-  }
+Vmx::Page::Page() : address_(allocatePage(true)) {}
 
-  *static_cast<uint32_t *>(physicalAddressToVirtual(structure_)) = Revision;
-  switch_.vectors = static_cast<FpuState *>(physicalAddressToVirtual(vectorsPage_));
-  auto *lists = static_cast<uint8_t *>(physicalAddressToVirtual(listsPage_));
-  guestList_ = reinterpret_cast<ListEntry *>(lists);
-  hostList_ = reinterpret_cast<ListEntry *>(lists + kHostListOffset);
+Vmx::Page::~Page() { freePage(address_); }
+
+uint8_t *Vmx::Page::bytes() const {
+  return static_cast<uint8_t *>(physicalAddressToVirtual(address_));
+}
+
+Vmx::Vmx(const UserTables &memory) : memory_(memory) {
+  *reinterpret_cast<uint32_t *>(structure_.bytes()) = Revision;
+  switch_.vectors = reinterpret_cast<FpuState *>(vectorsPage_.bytes());
+  guestList_ = reinterpret_cast<ListEntry *>(listsPage_.bytes());
+  hostList_ = reinterpret_cast<ListEntry *>(listsPage_.bytes() + kHostListOffset);
   for (unsigned i = 0; i < kListLength; ++i) {
     guestList_[i] = {kListed[i], 0, 0};
     hostList_[i] = {kListed[i], 0, readMsr(kListed[i])};
+  }
+  if (DeliversInterrupts) {
+    posted_ = new (listsPage_.bytes() + kPostedOffset) PostedInterrupts{};
   }
   reset();
 }
@@ -641,9 +701,6 @@ Vmx::~Vmx() {
       clear();
     }
   }
-  freePage(listsPage_);
-  freePage(vectorsPage_);
-  freePage(structure_);
 }
 
 void Vmx::take() {
@@ -688,7 +745,7 @@ bool Vmx::load(Processor &processor) {
   if (processor.loaded) {
     processor.loaded->clear();
   }
-  if ((fresh_ && !vmclear(structure_)) || !vmptrld(structure_)) {
+  if ((fresh_ && !vmclear(structure_.address())) || !vmptrld(structure_.address())) {
     VMX_REPORT("Guests: VMX refused a guest's control structure.");
     return false;
   }
@@ -704,7 +761,7 @@ bool Vmx::load(Processor &processor) {
 }
 
 void Vmx::clear() {
-  vmclear(structure_);
+  vmclear(structure_.address());
   switch_.launched = 0;
   Processor::All[currentPcb()->number].loaded = nullptr;
   loadedOn_.store(-1);
@@ -730,11 +787,22 @@ void Vmx::writeControls() {
   vmwrite(kExceptionBitmap, (1u << GuestEvent::kDebug) | (1u << GuestEvent::kAlignmentCheck) |
                                 (1u << GuestEvent::kMachineCheck));
   vmwrite(kRegisterBitmap, RegisterBitmap);
-  vmwrite(kEntryLoadList, listsPage_);
+  if (DeliversInterrupts) {
+    vmwrite(kApicPage, apicPage_.address());
+    vmwrite(kPostedVector, kGuestVector);
+    vmwrite(kPostedDescriptor, listsPage_.address() + kPostedOffset);
+    vmwrite(kTaskPriorityThreshold, 0);
+
+    // Four fields of 64 vectors each, none of which the guest leaves to end.
+    for (unsigned i = 0; i < 4; ++i) {
+      vmwrite(kEndExitBitmap + i * 2, 0);
+    }
+  }
+  vmwrite(kEntryLoadList, listsPage_.address());
   vmwrite(kEntryLoadCount, kListLength);
-  vmwrite(kExitStoreList, listsPage_);
+  vmwrite(kExitStoreList, listsPage_.address());
   vmwrite(kExitStoreCount, kListLength);
-  vmwrite(kExitLoadList, listsPage_ + kHostListOffset);
+  vmwrite(kExitLoadList, listsPage_.address() + kHostListOffset);
   vmwrite(kExitLoadCount, kListLength);
   vmwrite(kExtendedPagePointer, memory_.root | kTableFormat);
   vmwrite(kCr0Mask, Cr0Mask);
@@ -847,6 +915,33 @@ void Vmx::chooseTags(Processor &processor) {
   processor_ = &processor;
 }
 
+bool Vmx::lendInterrupts(GuestApic &apic) {
+  if (!posted_) {
+    return false;
+  }
+
+  // One raised before the announcement is cleared is in what is lent, and one raised after is
+  // announced again, to this processor, which the guest processor is already said to run on.
+  posted_->clearAnnounced();
+  interruptStatus_ = apic.lend(apicPage_.bytes());
+  return true;
+}
+
+bool Vmx::takeBackInterrupts(GuestApic &apic) {
+  if (posted_) {
+    apic.takeBack(apicPage_.bytes());
+  }
+  return posted_;
+}
+
+void Vmx::allowInterrupts() {
+  if (auto interrupt = std::exchange(acknowledged_, 0)) {
+    vmxTakeInterrupt(Idt[interrupt & 0xff].handler());
+  } else {
+    asm volatile("sti" ::: "memory");
+  }
+}
+
 void Vmx::prepareEntry() {
   auto primary = PrimaryControls | (debugOn_ ? 0 : kDebugExiting) | (window_ ? kWindowExiting : 0);
   auto &registers = switch_.registers;
@@ -872,6 +967,10 @@ void Vmx::prepareEntry() {
       }
       event_ = 0;
     }
+  }
+
+  if (posted_) {
+    vmwrite(kGuestInterruptStatus, interruptStatus_);
   }
 
   if (primary != primary_) {
@@ -996,6 +1095,13 @@ GuestExit Vmx::classify() {
     return exception();
 
   case kExitInterrupt:
+    // The host's, and taken once interrupts are on. If the exit took it from the controller,
+    // turning them on would not bring it.
+    if (ExitControls & kAcknowledgeInterrupt) {
+      acknowledged_ = static_cast<uint32_t>(vmread(kExitInterruption));
+    }
+    return exit;
+
   case kExitInit:
   case kExitStartup:
   case kExitPortManagement:
@@ -1100,6 +1206,11 @@ GuestExit Vmx::classify() {
 
   case kExitXsetbv:
     exit.kind = GuestExit::Kind::kXsetbv;
+    return exit;
+
+  case kExitApicWrite:
+    // Of those the guest may write, only the self interrupt register's does this, once written.
+    exit.kind = GuestExit::Kind::kIllegalVector;
     return exit;
 
   case kExitVmcall:

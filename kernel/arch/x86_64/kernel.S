@@ -526,6 +526,19 @@ select_thread:
     end_exception
 
 
+# kGuestVector, once the guest it was sent for has left: the next entry finds what it was about, so
+# there is only the interrupt to end.
+start_function _ZN7desktop6kernel14guestInterruptEv
+    push rax
+    push rcx
+    push rdx
+    end_of_interrupt
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
+
 .global _ZN7desktop6kernel17spuriousInterruptEv
 _ZN7desktop6kernel17spuriousInterruptEv:
     iretq

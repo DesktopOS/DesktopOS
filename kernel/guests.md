@@ -20,9 +20,10 @@ real mode ([Intel](#intel)). The boot processor takes SVM if it has it and VMX i
 processor then says whether it can run guests as it starts (`initializeGuests` in
 [guest.cpp](arch/x86_64/guest.cpp)). One that cannot, or a 65th processor, turns guests off for the
 machine: `guestCreate` is then `kNoCall`. The boot log has a line starting `Guests:` that gives the
-number of address space identifiers for SVM, or whether VMX has virtual processor identifiers, and
-whether guests' memory is mapped in [2 MB pages](#large-pages), or says `off` and why. Firmware can
-turn either off, which no operating system can undo; the line then says so.
+number of address space identifiers for SVM, or whether VMX has virtual processor identifiers;
+whether guests' memory is mapped in [2 MB pages](#large-pages); and for VMX whether the processor
+[delivers interrupts](#delivery-by-the-processor). Or it says `off` and why. Firmware can turn either
+off, which no operating system can undo; the line then says so.
 
 aarch64 when the kernel is entered at EL2 ([aarch64](#aarch64)). Its `Guests:` line gives the
 number of list registers, the guest addresses' width, the VMIDs' width and whether memory is mapped in
@@ -166,9 +167,9 @@ go through the monitor.
 
 There are no level-triggered interrupts, non-maskable interrupts or I/O APIC.
 
-An interrupt is injected as the guest is entered if the guest would take it then. If its interrupts
-are off, or its task priority holds the vector back, the processor is asked to leave the guest as
-soon as that changes.
+Unless [the processor does it](#delivery-by-the-processor), an interrupt is injected as the guest is
+entered if the guest would take it then. If its interrupts are off, or its task priority holds the
+vector back, the processor is asked to leave the guest as soon as that changes.
 
 A halted guest with its interrupts on blocks inside `vcpuRun`, as any thread does, until an
 interrupt, its timer or a kick. Nothing polls. With its interrupts off nothing the kernel knows of
@@ -177,6 +178,56 @@ would wake it, and the monitor is told.
 `vcpuKick` makes `vcpuRun` return, for a monitor that wants the processor for something else. One that
 comes while the processor is not running ends its next run. Signals, ending the process, and anything
 else that stops a thread on its way back to user mode end a run the same way.
+
+### Delivery by the processor
+
+Interrupts cost a guest mostly the exits they take: one for a processor that runs to be told of an
+interrupt, one when the guest can take an interrupt it could not before, and one to end it. Intel's
+processors with APICv and posted interrupts need none of the three, and the kernel uses them where
+all of it is there (`canDeliverInterrupts` in [vmx.cpp](arch/x86_64/vmx.cpp)):
+
+- While the guest runs, the processor keeps the part of its interrupt controller that chooses and
+  ends interrupts: those raised, those in service and the task priority. They are in a page that
+  `GuestApic::lend` fills in before each entry and `takeBack` reads after each exit, so that
+  everything else here, such as a halt or a saved state, finds the controller as it always is. The
+  guest reads those registers, sets its task priority, ends an interrupt and interrupts itself
+  without an exit.
+- An interrupt from another thread or processor is posted (`PostedInterrupts` in
+  [guest_cpu.h](arch/x86_64/include/arch/guest_cpu.h)): its bit is set, and if the guest runs, its
+  processor is sent `kGuestVector`. That processor takes every interrupt posted and goes on with the
+  guest. Posting comes before the look at whether the guest runs, and entering it says that it runs
+  before it looks at what is posted, so one of the two always sees the other. Whoever posts sends the
+  vector only if nobody has since the processor last looked.
+- Posting needs the exit for a host's interrupt to take it from the host's controller. The kernel
+  then runs the interrupt's handler where it would have turned interrupts on (`allowInterrupts`).
+
+An interrupt a guest sends to another of its processors still leaves the guest, as does setting the
+timer and the timer's expiry. Newer Intel processors can send the first with no exit (IPI
+virtualization), which the kernel does not use.
+
+On x86_64 under KVM on a Core i9-9980XE, with QEMU 11.0.3 (`tools/run.py test x86_64 --headless
+--tests guests`, with and without `--command-line guestapic=0`, December 20, 2026):
+
+| | By the kernel | By the processor |
+|---|---|---|
+| An interrupt a guest's processor sends itself | 29.7 to 31.4 µs | 0.3 µs |
+| An interrupt to another that runs, and one back | 70.3 to 72.9 µs | 21.1 to 21.9 µs |
+| An exit to the monitor and back | 16.0 to 16.2 µs | 17.2 to 18.5 µs |
+
+The ranges are of three runs and of four. An exit costs far more there than where the machine is not itself a
+guest, and so does what delivery saves of them and what it adds to each.
+
+The kernel delivers interrupts itself:
+
+- On AMD's processors. Their counterpart, AVIC, works on a controller reached through memory until
+  x2AVIC, which came with Zen 4, and a guest here has only the x2APIC's registers. The end of an
+  interrupt takes no exit without it ([the paravirtual interface](#the-paravirtual-interface)).
+- On an Intel processor that lacks any of it, and with `guestapic=0` on the
+  [boot command line](../library/commandline.md).
+
+aarch64's processors deliver and end interrupts themselves from the list registers
+([Interrupts](#interrupts-1)). Telling a processor that runs of a new one takes an exit, which only a
+GICv4 could save.
 
 ## Time
 
@@ -215,7 +266,8 @@ completes is not marked, since an address translated for it may still be used.
 
 **The end of an interrupt** is a byte the kernel sets as it enters the guest with one interrupt in
 service and none waiting. The guest clears it in place of writing its interrupt controller's
-register, which would leave the guest. The kernel takes the byte back at each exit.
+register, which would leave the guest. The kernel takes the byte back at each exit. It sets none where
+[the processor delivers interrupts](#delivery-by-the-processor), since the register is no exit there.
 
 The scheduler's mark and this byte are written with interrupts off, through the kernel's mapping of
 the page (`monitorByte` in [paging.cpp](arch/x86_64/paging.cpp)). Where the page is not there, the
@@ -248,8 +300,9 @@ On AMD's processors, `svmSwitch` ([svm.S](arch/x86_64/svm.S)) runs with all inte
 `clgi`, non-maskable ones included, and the guest with them on: one for the host ends the guest's
 turn and is taken as soon as the host's registers are back. On Intel's, `vmxSwitch`
 ([vmx.S](arch/x86_64/vmx.S)) runs with interrupts off and the guest with its own: one for the host
-ends the guest's turn and waits until the kernel turns interrupts on, and a non-maskable one is passed
-to the host's handler at once. The host takes a machine check raised in a guest as its own.
+ends the guest's turn and waits until the kernel turns interrupts on, or until it would have where
+[the processor delivers interrupts](#delivery-by-the-processor), and a non-maskable one is passed to
+the host's handler at once. The host takes a machine check raised in a guest as its own.
 
 Two of a guest's exceptions leave it and are given back: the debug exception and the alignment check.
 Delivering either can raise it again, and a guest can arrange for that never to end. The processor
@@ -260,9 +313,10 @@ so a monitor must not offer a guest a feature that adds some, such as protection
 returns to the monitor, which decides what the guest is told it has.
 
 The guest reaches a few model-specific registers without leaving: those the switch loads, for system
-calls and the segment bases. The kernel keeps its page attribute table, `EFER`, time stamp counter and
-APIC, and on Intel's processors `CSTAR`, and every other returns to the monitor. Every port does. The
-debug registers are switched only for a guest that uses them.
+calls and the segment bases, and those of the interrupt controller that
+[the processor keeps](#delivery-by-the-processor). The kernel keeps its page attribute table, `EFER`,
+time stamp counter and APIC, and on Intel's processors `CSTAR`, and every other returns to the
+monitor. Every port does. The debug registers are switched only for a guest that uses them.
 
 Nothing is done against side channels between a guest and the host, or between guests.
 
@@ -291,9 +345,10 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
 - An exit leaves the descriptor tables' limits at their largest and the task register's short of the
   I/O permission bitmap. The tables are loaded again after every exit, and the task register when
   the process holds ports (`reloadTaskRegister` in [descriptor.cpp](arch/x86_64/descriptor.cpp)).
-- The guest leaves to change its task priority through `cr8`, so an interrupt the priority held back
-  is delivered at the next entry. VMX can keep the priority in memory instead and leave only when it
-  falls below a threshold, which the kernel does not use: Linux never touches `cr8`.
+- Where the processor does not [deliver interrupts](#delivery-by-the-processor), the guest leaves to
+  change its task priority through `cr8`, so an interrupt the priority held back is delivered at the
+  next entry. VMX can keep the priority in memory alone and leave only when it falls below a
+  threshold, which the kernel does not use: Linux never touches `cr8`.
 - `cr0`'s cache disable and not-write-through bits read as the guest wrote them but stay clear
   while it runs: the host's memory types decide how its memory is cached. The guest may not set
   `cr4`'s VMX or SMX bit.
@@ -393,7 +448,9 @@ the call, and an interrupt for the host ends the guest's turn and is taken once 
 The suite's `guests` starts `GuestTest`, which runs guests that `TestService` creates for it. Its
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
-use it, and single pages of [2 MB ones](#large-pages) emptied, taken away and made read-only. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
+use it, and single pages of [2 MB ones](#large-pages) emptied, taken away and made read-only. On
+x86_64 one finds in its interrupt controller what it should as its task priority holds an interrupt
+back. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
 the state a monitor reads and writes, moves a halted processor with an interrupt raised and its
 timer counting to a copy of its guest, and measures an exit to the monitor and back, and prints it.
 On x86_64 it measures the first use of memory, reads all over it and interrupts as well, and checks what a guest is [told and asked](#the-paravirtual-interface): that a
@@ -415,7 +472,10 @@ tools/run.py test <arch> --headless --tests guests
   mini with QEMU 11.1.4, an exit to the monitor and back took 23 µs (December 11, 2026).
 - On x86_64 under KVM, where the host nests guests (`/sys/module/kvm_intel/parameters/nested`, or
   `kvm_amd`'s). The machine then has the processor's own VMX or SVM, so an Intel PC tests the Intel
-  back end and an AMD one the AMD back end. On a Core i9-9980XE with Linux 7.3 and QEMU 11.0.3, an
+  back end and an AMD one the AMD back end. Where the processor
+  [delivers interrupts](#delivery-by-the-processor), for which KVM has to
+  (`/sys/module/kvm_intel/parameters/enable_apicv`), `--command-line guestapic=0` tests the kernel's
+  delivery. On a Core i9-9980XE with Linux 7.3 and QEMU 11.0.3, an
   exit to the monitor and back took 16 µs (December 17, 2026).
 
 On x86_64 under TCG, `guests` needs one processor, and the suite skips it with more. In QEMU 11.1.4
@@ -436,6 +496,10 @@ host's model-specific registers, its interrupt controller's among them, since QE
 place for whether the guest may (`cpu_svm_check_intercept_param`). A processor ignores that half.
 `guests` checks so under KVM and on a real machine.
 
+It also ends, with a failed assertion, when a guest writes a value to `cr8` that lets an interrupt
+through which the priority held back, since it raises that without its lock (`helper_write_crN`, seen
+in 11.0.3). `guests` lowers the priority by the interrupt controller's register there.
+
 Nor does it hold any program in. In 11.1.4 an x87 instruction that stores ten bytes or more (`fstp`
 of an 80-bit value, `fnstenv`, `fnsave`) with its first part across the end of a page writes the
 rest to the physical page that follows (`access_ptr`), whoever has that, in place of the page mapped
@@ -443,5 +507,5 @@ next. From a guest or a program of the host's, that can be the kernel's memory. 
 aligned address does not cross.
 
 x86_64's interrupt controller touches no hardware, and is tested on the build machine as well: its
-priorities and timer, and then registers written at random
-([guest_apic_test.cpp](arch/x86_64/guest_apic_test.cpp)).
+priorities and timer, what it lends a processor that delivers interrupts, and then registers written
+at random ([guest_apic_test.cpp](arch/x86_64/guest_apic_test.cpp)).

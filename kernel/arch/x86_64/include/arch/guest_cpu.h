@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <arch/context.h>
+#include <atomic>
 #include <base/system/guest.h>
 #include <cstdint>
 
@@ -16,6 +17,8 @@
 // exits into a GuestExit, and guest.cpp runs either. See kernel/guests.md.
 
 namespace desktop::kernel {
+
+class GuestApic;
 
 // The extension guests run under, which the boot processor chooses by what it has. kNone if it has
 // neither, or any processor lacks what the chosen one needs.
@@ -57,6 +60,10 @@ struct GuestExit {
     // processors. Only from a processor that counts them itself.
     kSpin,
     kXsetbv,
+    // The guest sent itself an interrupt with a vector exceptions have, which its interrupt
+    // controller is to report. Only from a processor that delivers interrupts itself, and that has
+    // finished the instruction.
+    kIllegalVector,
     // The guest's exception could not be delivered, nor the double fault that followed. The class
     // has reset the processor.
     kShutdown,
@@ -70,6 +77,21 @@ struct GuestExit {
   uint32_t access = 0;
   uint64_t address = 0;
 };
+
+// Interrupts raised for a guest processor while a processor that delivers them itself runs it, in
+// the form of Intel's posted-interrupt descriptor. Whoever raises one sets its bit, then announces
+// it, and interrupts the processor with kGuestVector if it was the first to. The processor then
+// takes all there are, without an exit, and clears the announcement first.
+struct alignas(64) PostedInterrupts {
+  std::atomic<uint32_t> raised[8];
+  std::atomic<uint32_t> announced;
+  uint32_t reserved[7];
+
+  // Whether this was the first since the processor last looked.
+  bool announce() { return !(announced.fetch_or(1) & 1); }
+  void clearAnnounced() { announced.fetch_and(~1u); }
+};
+static_assert(sizeof(PostedInterrupts) == 64);
 
 // An event to deliver to a guest, in VcpuInterruptState::event's form: AMD's event injection field,
 // whose low 32 bits Intel's interruption information shares. The vector is in bits 0 to 7, the type

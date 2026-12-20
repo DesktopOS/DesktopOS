@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <arch/apic.h>
 #include <arch/guest_apic.h>
 #include <arch/guest_cpu.h>
 #include <arch/svm.h>
@@ -71,7 +72,8 @@ template <typename Cpu> class Processor : public Vcpu {
 public:
   Processor(const GuestRef &guest, uint32_t number)
       : Vcpu(guest, number), cpu_(guest->memory().tables()),
-        apic_(number, TscCyclesInOneMicrosecond), timeStampOffset_(-cycles()) {}
+        apic_(number, TscCyclesInOneMicrosecond, cpu_.posted() ? cpu_.posted()->raised : nullptr),
+        timeStampOffset_(-cycles()) {}
 
   SystemCallError runGuest(VcpuExit &exit) override;
   SystemCallError readState(VcpuStateKind kind, void *state) override;
@@ -79,7 +81,19 @@ public:
 
   void interrupt(uint32_t vector, uint8_t) override {
     apic_.raise(static_cast<uint8_t>(vector));
-    notify();
+    auto *posted = cpu_.posted();
+    if (!posted) {
+      notify();
+      return;
+    }
+
+    // The processor takes all that are raised at once, so only the first is to tell it.
+    auto first = posted->announce();
+    notify([first](int processor) {
+      if (first) {
+        sendIpi(kGuestVector, static_cast<uint32_t>(pcb(processor)->apicId));
+      }
+    });
   }
 
   void switchedAway() override;
@@ -114,8 +128,9 @@ private:
   volatile uint8_t *offerEnd();
   void takeEnd(volatile uint8_t *offer);
 
-  // With interrupts off, just before the guest runs: delivers the interrupt it would take, asks for
-  // an exit when it would take one it cannot yet, and has the timer interrupt this processor.
+  // With interrupts off, just before the guest runs: delivers the interrupt it would take and asks
+  // for an exit when it would take one it cannot yet, or leaves both to a processor that does them
+  // itself; and has the timer interrupt this processor.
   void prepareInterrupts(uint64_t now);
   void prepareTimer();
 
@@ -226,13 +241,15 @@ template <typename Cpu> void Processor<Cpu>::runUntilExit(VcpuExit &exit) {
     prepareTimer();
     auto *offer = offerEnd();
     auto stop = cpu_.run(monotonicCycleOffset() + timeStampOffset_);
+    if (!cpu_.takeBackInterrupts(apic_)) {
+      // The guest can have changed its task priority through cr8.
+      apic_.setTaskClass(cpu_.taskClass());
+    }
     takeEnd(offer);
     betweenInstructions_ = stop.kind == GuestExit::Kind::kNone;
     leaveGuest();
-    asm volatile("sti" ::: "memory");
+    cpu_.allowInterrupts();
 
-    // On AMD's processors the guest changes its task priority without an exit.
-    apic_.setTaskClass(cpu_.taskClass());
     if (handleExit(stop, exit)) {
       return;
     }
@@ -269,7 +286,8 @@ template <typename Cpu> bool Processor<Cpu>::takeBackPreempted() {
 }
 
 template <typename Cpu> volatile uint8_t *Processor<Cpu>::offerEnd() {
-  if (!endOfInterrupt_ || !apic_.endCanWait()) {
+  // Where the processor delivers interrupts, ending one by the register is no exit.
+  if (!endOfInterrupt_ || cpu_.posted() || !apic_.endCanWait()) {
     return nullptr;
   }
   volatile auto *byte = monitorByte(endOfInterrupt_);
@@ -336,6 +354,10 @@ template <typename Cpu> bool Processor<Cpu>::waitForInterrupt() {
 
 template <typename Cpu> void Processor<Cpu>::prepareInterrupts(uint64_t now) {
   apic_.update(now);
+  if (cpu_.lendInterrupts(apic_)) {
+    return;
+  }
+
   if (auto vector = apic_.deliverable(); (vector >= 0) && cpu_.interruptible()) {
     apic_.accept(static_cast<uint8_t>(vector));
     cpu_.raiseInterrupt(static_cast<uint8_t>(vector));
@@ -408,6 +430,10 @@ template <typename Cpu> bool Processor<Cpu>::handleExit(const GuestExit &stop, V
 
   case GuestExit::Kind::kXsetbv:
     handleXsetbv();
+    return false;
+
+  case GuestExit::Kind::kIllegalVector:
+    apic_.write(GuestApic::kSelfInterrupt, 0, cycles());
     return false;
 
   case GuestExit::Kind::kShutdown:

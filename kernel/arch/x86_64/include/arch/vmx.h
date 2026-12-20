@@ -52,6 +52,7 @@ public:
   // The control structure's fields this class uses, by their encodings.
   enum Field : uint32_t {
     kVirtualProcessorId = 0x0000,
+    kPostedVector = 0x0002,
     kGuestEsSelector = 0x0800,
     kGuestCsSelector = 0x0802,
     kGuestSsSelector = 0x0804,
@@ -60,6 +61,7 @@ public:
     kGuestGsSelector = 0x080a,
     kGuestLdtrSelector = 0x080c,
     kGuestTrSelector = 0x080e,
+    kGuestInterruptStatus = 0x0810,
     kHostEsSelector = 0x0c00,
     kHostCsSelector = 0x0c02,
     kHostSsSelector = 0x0c04,
@@ -72,7 +74,10 @@ public:
     kExitLoadList = 0x2008,
     kEntryLoadList = 0x200a,
     kTimeStampOffset = 0x2010,
+    kApicPage = 0x2012,
+    kPostedDescriptor = 0x2016,
     kExtendedPagePointer = 0x201a,
+    kEndExitBitmap = 0x201c,
     kGuestPhysicalAddress = 0x2400,
     kLinkPointer = 0x2800,
     kGuestDebugControl = 0x2802,
@@ -90,6 +95,7 @@ public:
     kEntryLoadCount = 0x4014,
     kEntryInterruption = 0x4016,
     kEntryExceptionCode = 0x4018,
+    kTaskPriorityThreshold = 0x401c,
     kSecondaryControls = 0x401e,
     kPauseGap = 0x4020,
     kPauseWindow = 0x4022,
@@ -185,9 +191,10 @@ public:
   explicit Vmx(const UserTables &memory);
   ~Vmx();
 
-  // The pages one of these holds: the control structure, the vector registers, and the lists of
-  // model-specific registers the switch loads and stores.
-  static constexpr unsigned kPages = 3;
+  // The pages one of these holds: the control structure, the vector registers, the lists of
+  // model-specific registers the switch loads and stores with the interrupts posted, and the
+  // registers of the interrupt controller that the processor keeps.
+  static constexpr unsigned kPages = 4;
 
   // Makes the control structure loadable on the calling thread's processor: once this returns it is
   // loaded there or nowhere. With interrupts on, first, by a thread that has claimed the processor.
@@ -198,9 +205,19 @@ public:
   void reset();
 
   // Runs the guest until it exits. Interrupts are off, and stay off; one that arrives ends this and
-  // is taken once the caller turns them back on. `timeStampOffset` is what the guest's time stamp
-  // counter reads above this processor's.
+  // is taken once the caller turns them back on, with allowInterrupts. `timeStampOffset` is what
+  // the guest's time stamp counter reads above this processor's.
   GuestExit run(uint64_t timeStampOffset);
+  void allowInterrupts();
+
+  // For a processor that delivers the guest's interrupts itself
+  // (kernel/guests.md#delivery-by-the-processor): where they are raised, or null for one that does
+  // not. With interrupts off, after the guest processor is said to run, lendInterrupts gives the
+  // next run the interrupt controller's state, and takeBackInterrupts puts it back as the guest
+  // left it. Both false for a processor that does not, which has done nothing.
+  PostedInterrupts *posted() const { return posted_; }
+  bool lendInterrupts(GuestApic &apic);
+  bool takeBackInterrupts(GuestApic &apic);
 
   // Has the next entry find none of the guest's translations cached. Without virtual processor
   // identifiers none does.
@@ -253,7 +270,8 @@ public:
   void setInterruptShadow(bool on);
 
   // Asks for an exit once the guest would take an interrupt whose priority class its task priority
-  // allows, or nothing for one it holds back: every change to the task priority exits here.
+  // allows, or nothing for one it holds back: every change to the task priority exits here, where
+  // the processor does not deliver interrupts itself.
   void openWindow(uint8_t priority) { window_ = !priority; }
   void closeWindow() { window_ = false; }
 
@@ -327,6 +345,18 @@ private:
   // What one processor needs to run guests; see vmx.cpp.
   struct Processor;
 
+  // A zeroed page.
+  class Page : private boost::noncopyable {
+  public:
+    Page();
+    ~Page();
+    physaddr_t address() const { return address_; }
+    uint8_t *bytes() const;
+
+  private:
+    const physaddr_t address_;
+  };
+
   bool raise(uint64_t event) {
     if (event_) {
       return false;
@@ -376,9 +406,10 @@ private:
 
   const UserTables &memory_;
   VmxSwitch switch_{};
-  physaddr_t structure_;
-  physaddr_t vectorsPage_;
-  physaddr_t listsPage_;
+  const Page structure_;
+  const Page vectorsPage_;
+  const Page listsPage_;
+  const Page apicPage_;
 
   // The registers the switch loads on entry and stores on exit, and the host's it loads on exit.
   struct ListEntry {
@@ -405,8 +436,18 @@ private:
   bool window_ = false;
   uint32_t primary_ = 0;
 
-  // The task priority class, which the guest reaches through cr8 with an exit.
+  // The task priority class, which the guest reaches through cr8 with an exit, where the processor
+  // does not deliver interrupts itself.
   uint8_t taskClass_ = 0;
+
+  // Where it does: the interrupts posted to it, on the lists' page, and the interrupt status to
+  // enter with, which is the highest vector raised and, above it, the highest in service.
+  PostedInterrupts *posted_ = nullptr;
+  uint16_t interruptStatus_ = 0;
+
+  // The interrupt the last exit took from this processor's interrupt controller, as the exit
+  // reported it, or zero. Its handler has yet to run.
+  uint32_t acknowledged_ = 0;
 
   uint64_t timeStampAux_ = 0;
 

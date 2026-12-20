@@ -36,6 +36,7 @@ struct Isr : public boost::intrusive::slist_base_hook<> {
 extern "C" const InterruptHandler InterruptLineStubs[kInterruptLineCount];
 
 void dpcInterrupt();
+void guestInterrupt();
 void ipiInterrupt();
 void nmiInterrupt();
 void schedulerInterrupt();

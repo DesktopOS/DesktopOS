@@ -78,6 +78,11 @@ struct IoApic {
 
 constexpr uint8_t kDpcVector = 0x20;
 constexpr uint8_t kSchedulerVector = 0x21;
+
+// Tells a processor running a guest that interrupts are posted to it (PostedInterrupts), which the
+// processor takes without this one reaching the kernel. One that arrives once the guest has left
+// does, and only ends.
+constexpr uint8_t kGuestVector = 0x22;
 constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kTimerVector = 0xd0;
 constexpr uint8_t kIpiVector = 0xe0;

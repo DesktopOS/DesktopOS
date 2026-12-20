@@ -11,6 +11,7 @@
 #include <arch/guest_apic.h>
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <random>
 
@@ -103,6 +104,64 @@ void laterEnds() {
   apic.raise(0x71);
   apic.accept(0x71);
   check("nor with two in service", !apic.endCanWait());
+}
+
+// What save copies out: VcpuInterruptState's fields, which the build machine has only of its own
+// architecture.
+struct State {
+  uint32_t taskPriority;
+  uint32_t spurious;
+  uint32_t errorStatus;
+  uint32_t errors;
+  uint32_t lvt[6];
+  uint32_t initialCount;
+  uint32_t divide;
+  uint32_t request[8];
+  uint32_t service[8];
+  uint64_t command;
+  uint64_t timerExpiry;
+  uint64_t deadline;
+};
+
+// What a processor that delivers interrupts itself is given, and what it leaves.
+void lending() {
+  std::atomic<uint32_t> posted[8] = {};
+  alignas(16) uint8_t page[4096] = {};
+  auto on = [&page](uint32_t reg) -> uint32_t & { return GuestApic::registerOn(page, reg); };
+  GuestApic apic(18, kCycles, posted);
+  turnOn(apic);
+  check("there is nothing to lend", !apic.lend(page));
+  check("the page has the registers that do not change",
+        (on(GuestApic::kId) == read(apic, GuestApic::kId)) &&
+            (on(GuestApic::kVersion) == read(apic, GuestApic::kVersion)) &&
+            (on(GuestApic::kLogicalDestination) == read(apic, GuestApic::kLogicalDestination)));
+
+  apic.write(GuestApic::kTaskPriority, 0x35, 0);
+  apic.raise(0x82);
+  apic.accept(0x82);
+  apic.raise(0x41);
+  apic.raise(0x91);
+  check("what is raised is posted", posted[4] == 1u << 17);
+  check("the highest of each are told", apic.lend(page) == 0x8291);
+  check("what is posted is taken", !posted[2] && !posted[4] && (apic.waiting() < 0));
+  check("the registers are at their places", (on(0x08) == 0x35) && (on(0x14) == 1u << 2) &&
+                                                 (on(0x22) == 1u << 1) && (on(0x24) == 1u << 17));
+
+  // It takes 0x91, ends both, and lowers the task priority, while another 0x41 and a 0x50 are
+  // raised.
+  on(0x24) = on(0x14) = 0;
+  on(0x08) = 0x10;
+  apic.raise(0x41);
+  apic.raise(0x50);
+  apic.takeBack(page);
+  check("the task priority is as it left it", read(apic, GuestApic::kTaskPriority) == 0x10);
+  check("what it ended is ended", read(apic, GuestApic::kProcessorPriority) == 0x10);
+  check("what was raised meanwhile is kept", apic.deliverable() == 0x50);
+  apic.accept(0x50);
+  apic.end();
+  check("what it did not take is kept, once", apic.deliverable() == 0x41);
+  apic.accept(0x41);
+  check("the page keeps nothing", (apic.waiting() < 0) && !on(0x22));
 }
 
 void commands() {
@@ -223,6 +282,7 @@ void deadline() {
 void anything(uint64_t seed) {
   std::mt19937_64 random(seed);
   auto apic = std::make_unique<GuestApic>(static_cast<uint32_t>(random() % 64), kCycles);
+  alignas(16) uint8_t page[4096] = {};
   turnOn(*apic);
 
   uint64_t now = random() >> 8;
@@ -262,6 +322,21 @@ void anything(uint64_t seed) {
       turnOn(*apic);
     }
 
+    // Lent and taken back unused, nothing of it changes.
+    if (random() % 8 == 0) {
+      State before = {};
+      State lent = {};
+      State after = {};
+      apic->save(before, 0);
+      auto status = apic->lend(page);
+      apic->save(lent, 0);
+      apic->takeBack(page);
+      apic->save(after, 0);
+      check("what is raised is lent",
+            (memcmp(before.request, lent.request, 32) != 0) == ((status & 0xff) != 0));
+      check("lending changes nothing", !memcmp(&before, &after, sizeof(before)));
+    }
+
     apic->update(now);
     check("an expired timer is dealt with",
           (apic->expiry() == GuestApic::kNever) || (apic->expiry() > now));
@@ -299,6 +374,7 @@ int main() {
   using namespace desktop::kernel;
   priorities();
   laterEnds();
+  lending();
   commands();
   oneShot();
   periodic();

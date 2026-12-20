@@ -125,8 +125,27 @@ protected:
   // writes `activity_` and then looks for what is wanted. Both are sequentially consistent, so one
   // of the two sees the other.
 
-  // Gets the runner to look again: interrupts its processor, or wakes it.
+  // Gets the runner to look again: interrupts its processor, or wakes it. `interrupt` is called
+  // with the number of the processor, for one that can be told without bringing the guest out.
   void notify();
+  template <typename Interrupt> void notify(Interrupt interrupt) {
+    switch (activity_.load()) {
+    case Activity::kOutside:
+      break;
+
+    case Activity::kInGuest:
+      interrupt(processor_.load());
+      break;
+
+    case Activity::kHalted: {
+      auto expected = Activity::kHalted;
+      if (activity_.compare_exchange_strong(expected, Activity::kOutside)) {
+        wake_->release();
+      }
+      break;
+    }
+    }
+  }
 
   // Says that this processor is about to run the guest. Interrupts are off, and stay off until
   // leaveGuest. False, having left again, if the runner has been told to return.

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 
@@ -86,7 +87,10 @@ public:
     bool logical;
   };
 
-  GuestApic(uint32_t id, uint64_t cyclesPerMicrosecond) : id_(id), cycles_(cyclesPerMicrosecond) {}
+  // `posted` is where interrupts raised are kept, eight words, for a processor that takes them from
+  // there itself (lend). Without, they are kept here.
+  GuestApic(uint32_t id, uint64_t cyclesPerMicrosecond, std::atomic<uint32_t> *posted = nullptr)
+      : id_(id), cycles_(cyclesPerMicrosecond), request_(posted ? posted : kept_) {}
 
   // The three below may be called by any thread; everything else only by the one running the guest
   // processor. Raising an interrupt comes before reading whether the processor runs or waits, which
@@ -147,6 +151,47 @@ public:
     if (auto vector = highest(service_); vector >= 0) {
       service_[vector / 32] &= ~(1u << (vector % 32));
     }
+  }
+
+  // For a processor that chooses, delivers and ends the guest's interrupts itself while the guest
+  // runs (kernel/guests.md#delivery-by-the-processor), from a page with each register at 16 times
+  // its number. lend moves the interrupts raised there, copies those in service and the task
+  // priority, which the processor works from and changes, and the registers the guest only reads,
+  // and returns the highest raised with the highest in service above it, as Intel's guest interrupt
+  // status has them. takeBack reads back what can have changed once the guest has left. An
+  // interrupt raised between the two waits in `posted` for the processor to be told of it, or for
+  // the next lend.
+  uint16_t lend(uint8_t *page) {
+    unsigned raised = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+      uint32_t bits = request_[i].load() ? request_[i].exchange(0) : 0;
+      if (bits) {
+        raised = i * 32 + 31 - static_cast<unsigned>(std::countl_zero(bits));
+      }
+      registerOn(page, kRequest + i) = bits;
+      registerOn(page, kInService + i) = service_[i];
+    }
+    registerOn(page, kTaskPriority) = taskPriority_;
+    registerOn(page, kId) = id_;
+    registerOn(page, kVersion) = kVersionValue;
+    registerOn(page, kLogicalDestination) = logicalId();
+    return static_cast<uint16_t>((std::max(highest(service_), 0) << 8) | raised);
+  }
+
+  void takeBack(uint8_t *page) {
+    for (unsigned i = 0; i < 8; ++i) {
+      if (auto &bits = registerOn(page, kRequest + i)) {
+        request_[i].fetch_or(bits);
+        bits = 0;
+      }
+      service_[i] = registerOn(page, kInService + i);
+    }
+    taskPriority_ = static_cast<uint8_t>(registerOn(page, kTaskPriority));
+  }
+
+  // A register on such a page.
+  static uint32_t &registerOn(uint8_t *page, uint32_t reg) {
+    return *reinterpret_cast<uint32_t *>(page + size_t{reg} * 16);
   }
 
   // Whether one interrupt is being serviced and none is raised: ending it then changes nothing that
@@ -269,8 +314,7 @@ public:
       value = id_;
       return true;
     case kVersion:
-      // Version 0x14, with kLvtCount entries in the local vector table.
-      value = 0x14 | ((kLvtCount - 1) << 16);
+      value = kVersionValue;
       return true;
     case kTaskPriority:
       value = taskPriority_;
@@ -404,6 +448,9 @@ private:
   static constexpr unsigned kLvtCount = 6;
   static constexpr uint32_t kMasked = 1u << 16;
 
+  // Version 0x14, with kLvtCount entries in the local vector table.
+  static constexpr uint32_t kVersionValue = 0x14 | ((kLvtCount - 1) << 16);
+
   // The vector and the bit that turns the controller on. Focus checking and the rest are reserved
   // in x2APIC mode, or say something of level-triggered interrupts, which there are none of.
   static constexpr uint32_t kSpuriousBits = 0x1ff;
@@ -424,7 +471,7 @@ private:
   uint32_t logicalId() const { return ((id_ >> 4) << 16) | (1u << (id_ & 0xf)); }
 
   // The highest vector set, or -1.
-  template <typename Word> static int highest(const Word (&words)[8]) {
+  template <typename Word> static int highest(const Word *words) {
     for (int word = 7; word >= 0; --word) {
       if (uint32_t bits = words[word]) {
         return word * 32 + 31 - std::countl_zero(bits);
@@ -544,8 +591,10 @@ private:
   const uint32_t id_;
   const uint64_t cycles_;
 
-  // Interrupts raised and not yet taken, the one set other threads change.
-  std::atomic<uint32_t> request_[8] = {};
+  // Interrupts raised and not yet taken, the one set other threads change, here or where the
+  // constructor was told.
+  std::atomic<uint32_t> kept_[8] = {};
+  std::atomic<uint32_t> *const request_;
   uint32_t service_[8] = {};
 
   // The state after a reset: off, with every entry masked.

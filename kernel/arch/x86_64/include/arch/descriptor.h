@@ -45,6 +45,11 @@ public:
   IdtEntry(enum Type type = Type::kInterrupt, InterruptHandler handler = unexpectedTrap,
            int dpl = 0, int ist = 0) noexcept;
 
+  InterruptHandler handler() const {
+    return reinterpret_cast<InterruptHandler>((uint64_t{offset3_} << 32) |
+                                              (uint64_t{offset2_} << 16) | offset_);
+  }
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-private-field"
 private:

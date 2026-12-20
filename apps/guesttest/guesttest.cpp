@@ -400,6 +400,99 @@ guestEnd:
     pop rax
     iretq
 
+# Holds an interrupt by vector 0x43 back with its task priority, says what its interrupt controller
+# shows, and lets it through by cr8, or by the controller's register if the number at 0xa058 is not
+# zero. Then makes the controller note an error, writes it two values it refuses, and reads what it
+# never changes.
+.global guestPriority
+guestPriority:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    sti
+    mov ecx, 0x808
+    mov eax, 0x53
+    wrmsr
+    mov ecx, 0x83f
+    mov eax, 0x43
+    wrmsr
+    mov rax, cr8
+    mov dword ptr [0xa080], eax
+    mov ecx, 0x822
+    rdmsr
+    mov dword ptr [0xa084], eax
+    mov ecx, 0x80a
+    rdmsr
+    mov dword ptr [0xa088], eax
+    xor eax, eax
+    cmp qword ptr [0xa058], 0
+    jne .Lregister
+    mov cr8, rax
+    jmp .Llowered
+.Lregister:
+    mov ecx, 0x808
+    xor edx, edx
+    wrmsr
+.Llowered:
+    nop
+    mov ecx, 0x83f
+    mov eax, 3
+    xor edx, edx
+    wrmsr
+    mov ecx, 0x828
+    xor eax, eax
+    wrmsr
+    rdmsr
+    mov dword ptr [0xa08c], eax
+    mov ecx, 0x80b
+    mov eax, 1
+    wrmsr
+    mov ecx, 0x808
+    mov eax, 0x100
+    wrmsr
+    mov ecx, 0x802
+    rdmsr
+    mov dword ptr [0xa090], eax
+    mov ecx, 0x803
+    rdmsr
+    mov dword ptr [0xa094], eax
+    mov ecx, 0x80d
+    rdmsr
+    mov dword ptr [0xa098], eax
+    cli
+    hlt
+
+# Vector 0x43: says what the controller shows now, and sends one of the same class, by vector 0x40,
+# which waits for the end of this one whatever the interrupt flag is.
+.global guestHeld
+guestHeld:
+    push rax
+    push rcx
+    push rdx
+    mov ecx, 0x812
+    rdmsr
+    mov dword ptr [0xa09c], eax
+    mov ecx, 0x80a
+    rdmsr
+    mov dword ptr [0xa0a0], eax
+    mov ecx, 0x83f
+    mov eax, 0x40
+    xor edx, edx
+    wrmsr
+    sti
+    nop
+    mov eax, dword ptr [0xa010]
+    mov dword ptr [0xa0a4], eax
+    cli
+    mov ecx, 0x80b
+    xor eax, eax
+    wrmsr
+    pop rdx
+    pop rcx
+    pop rax
+    iretq
+
 # Adds up the first byte of each page from 4 MB to 8 MB, leaving a one in each, and starts again
 # once the monitor has looked (checkLargePages).
 .global guestPages
@@ -507,7 +600,7 @@ extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRe
     guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
     guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[],
     guestSleep[], guestCall[], guestCalls[], guestWatch[], guestEnd[], guestPages[], guestWalk[],
-    guestSelf[], guestPing[];
+    guestSelf[], guestPing[], guestPriority[], guestHeld[];
 
 namespace {
 using namespace desktop;
@@ -552,11 +645,18 @@ struct Results {
   uint16_t real;
   uint16_t unused2;
   volatile uint64_t answers[4];
+  uint64_t unused3[2];
+
+  // What guestPriority and guestHeld read of the interrupt controller.
+  struct {
+    uint32_t class8, request, held, errors, id, version, logicalId, service, serving, nested;
+  } controller;
 };
 static_assert(offsetof(Results, vector) == 0x28);
 static_assert(offsetof(Results, count) == 0x40);
 static_assert(offsetof(Results, real) == 0x4c);
 static_assert(offsetof(Results, answers) == 0x50);
+static_assert(offsetof(Results, controller) == 0x80);
 
 uint64_t at(const uint8_t *code) { return kCode + static_cast<uint64_t>(code - guestCode); }
 
@@ -637,6 +737,7 @@ struct Machine {
     gate(0x40, guestTimer);
     gate(0x41, guestReply);
     gate(0x42, guestEnd);
+    gate(0x43, guestHeld);
     memcpy(bytes + kCode, guestCode, static_cast<size_t>(guestCodeEnd - guestCode));
   }
 
@@ -1166,12 +1267,16 @@ void testMove() {
   }
 }
 
+// Whether guests run under Intel's VMX, not AMD's SVM.
+bool hasVmx() {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  return __get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 5));
+}
+
 // Shares what VcpuParavirtualState has with a processor: its records in the guest's memory, and
 // KVM's calls, by the instruction this processor has.
 void share(Machine &machine, Processor &processor) {
-  unsigned a = 0, b = 0, c = 0, d = 0;
-  __cpuid(1, a, b, c, d);
-  if (c & (1u << 5)) {
+  if (hasVmx()) {
     machine.in<uint8_t>(at(guestCall) + 2) = 0xc1;
   }
   VcpuParavirtualState shared = {};
@@ -1264,6 +1369,45 @@ void testPreemption() {
   check("the guest's stolen time did not go on from what it was", *record < kStolen * 2);
 }
 
+// What a guest sees of its interrupt controller, whether the processor keeps that or the kernel.
+void testController() {
+  Machine machine;
+  Processor processor(machine, 17, guestPriority);
+  if (failures) {
+    return;
+  }
+
+  // QEMU ends if a guest lets an interrupt through by cr8 (helper_write_crN).
+  machine.results().answers[1] = isEmulated();
+  if (!processor.runTo("the controller's last halt", VcpuExitReason::kHalted)) {
+    return;
+  }
+
+  auto &results = machine.results();
+  auto &seen = results.controller;
+  check("cr8 is not the task priority's class", seen.class8 == 5);
+  check("an interrupt held back is not raised", seen.request == 1u << 3);
+  check("the priority is not the task's", seen.held == 0x53);
+  check("the interrupt let through is not in service", seen.service == 1u << 3);
+  check("the priority is not that of what is in service", seen.serving == 0x40);
+  check("an interrupt did not wait for the end of one of its class", !seen.nested);
+  check("it was not taken then", results.timers == 1);
+  check("a vector of an exception's is no error", seen.errors == 1u << 5);
+  check("the controller took a value it refuses", results.protections == 2);
+  check("the controller has another ID",
+        (seen.id == 17) && (seen.logicalId == ((1u << 16) | (1u << 1))));
+  check("the controller is of another version", seen.version == 0x50014);
+
+  VcpuInterruptState interrupts = {};
+  expect("reading the interrupt state", processor.read(VcpuStateKind::kInterrupts, interrupts));
+  check("the guest's task priority was lost", !interrupts.taskPriority);
+  check("an interrupt is left",
+        std::all_of(std::begin(interrupts.service), std::end(interrupts.service),
+                    [](uint32_t bits) { return !bits; }) &&
+            std::all_of(std::begin(interrupts.request), std::end(interrupts.request),
+                        [](uint32_t bits) { return !bits; }));
+}
+
 // Interrupts the guest ends in memory, where it is told it may.
 void testEnd() {
   Machine machine;
@@ -1311,7 +1455,13 @@ void testEnd() {
   processor.runTo("a kick while running", VcpuExitReason::kKicked);
   other.join();
   check("the guest took another number of interrupts", results.timers == 100);
-  check("the guest ended no interrupt in memory", results.answers[0] != 0);
+  // An Intel processor may end them itself (kernel/guests.md#delivery-by-the-processor), and is
+  // then offered none.
+  if (!results.answers[0] && hasVmx()) {
+    base::logInfo("Guests: the processor delivers interrupts.");
+  } else {
+    check("the guest ended no interrupt in memory", results.answers[0] != 0);
+  }
   VcpuInterruptState interrupts = {};
   expect("reading the interrupt state", processor.read(VcpuStateKind::kInterrupts, interrupts));
   check("an interrupt was not ended",
@@ -1437,11 +1587,8 @@ void measureInterrupts() {
 // VMX, or with SVM and nested paging.
 bool capable() {
   unsigned a, b, c, d;
-  if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 5))) {
-    return true;
-  }
-  return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & (1u << 2)) &&
-         __get_cpuid(0x8000000a, &a, &b, &c, &d) && (d & 1);
+  return hasVmx() || (__get_cpuid(0x80000001, &a, &b, &c, &d) && (c & (1u << 2)) &&
+                      __get_cpuid(0x8000000a, &a, &b, &c, &d) && (d & 1));
 }
 } // namespace
 
@@ -1504,6 +1651,7 @@ int main(int argc, char **argv) {
   testMove();
   testCalls();
   testPreemption();
+  testController();
   testEnd();
   measureExits();
   measureMemory();

@@ -137,3 +137,24 @@ _ZN7desktop6kernel7vmxExitEv:
     pop rbx
     pop rbp
     ret
+
+# void vmxTakeInterrupt(InterruptHandler handler)
+#
+# Runs an interrupt's entry point as the processor would have, with interrupts off, for an interrupt
+# the exit has taken from the controller already. Returns with interrupts on, and perhaps much later
+# and on another processor, as from any interrupt.
+.global _ZN7desktop6kernel16vmxTakeInterruptEPFvvE
+_ZN7desktop6kernel16vmxTakeInterruptEPFvvE:
+    # The frame the processor pushes, on a stack it aligns first. The call pushes the last of it,
+    # where the handler returns to.
+    mov rax, rsp
+    and rsp, -16
+    mov ecx, ss
+    push rcx
+    push rax
+    pushfq
+    or qword ptr [rsp], 0x200
+    mov ecx, cs
+    push rcx
+    call rdi
+    ret

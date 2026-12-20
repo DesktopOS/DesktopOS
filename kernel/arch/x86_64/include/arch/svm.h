@@ -281,6 +281,12 @@ public:
   // processor that says.
   unsigned instruction(uint8_t (&bytes)[15]) const;
 
+  // As Vmx's, for processors whose interrupts the kernel delivers.
+  static PostedInterrupts *posted() { return nullptr; }
+  static bool lendInterrupts(GuestApic &) { return false; }
+  static bool takeBackInterrupts(GuestApic &) { return false; }
+  static void allowInterrupts() { asm volatile("sti" ::: "memory"); }
+
   // Where the instruction that caused an exit ends.
   uint64_t nextInstruction() const;
 
