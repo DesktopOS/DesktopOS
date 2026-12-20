@@ -220,9 +220,9 @@ the worker, and answers with the guest, the pages of the component's files, the 
 guest's size:
 
 - **Processors:** as many as the computer has, up to `kGuestMostVcpus`.
-- **Memory:** up to 1 GB to start, and the most it may [grow](#memory) to: half the computer's,
-  or 512 MB where that is more, in 2 MB steps. A page costs nothing until Linux touches it, and
-  what Linux frees [comes back](#memory).
+- **Memory:** half the computer's to start, up to 1 GB, and the most it may [grow](#memory) to: all
+  the computer's but an eighth. Each is at least 512 MB, in 2 MB steps. A page costs nothing until
+  Linux touches it, and what Linux frees [comes back](#memory).
 
 Callers that arrive while the guest starts wait for it. Each gets a session: one end of a channel
 whose other end the worker takes with `VmHost.next` and connects to Linux, and on which the
@@ -952,8 +952,9 @@ virtio-mem:
   needs allow (`memory_hotplug.online_policy=auto-movable`). Linux keeps a record of each page only
   once it has plugged it in. When Linux's processes wait for memory, the agent sends Pressure
   ([agent.md](vms/agent.md)), and the worker asks for a quarter more than Linux has, and at
-  least 256 MB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
-  however much larger than the memory it has, and grows as the program touches it.
+  least 256 MB, up to the region's size and [what the host can spare](#what-the-host-can-spare).
+  Linux takes on any allocation (`vm.overcommit_memory=1`), however much larger than the memory it
+  has, and grows as the program touches it.
 - **Running out.** A program can fill memory faster than the agent says it is short. So Linux tells
   the memory device before it kills a process for want of memory, and also once an allocation has
   waited 100 ms for Linux to reclaim some, since reclaiming can go on for minutes, freeing a few
@@ -961,10 +962,10 @@ virtio-mem:
   Pressure, and whatever was allocating waits until the first of it is there, for up to 10 s. This
   is the [port](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/README.md)'s own
   change to Linux, with a feature and a configuration field of the device's that virtio does not
-  have. Linux kills a process once it has all it may have, and when the host's [memory
-  pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) is critical: the worker then
-  asks for no more, since the host would end the worker, and all of Linux with it. A container's own
-  memory limit is not Linux running out.
+  have. Linux kills a process once it has all it may have, or all the host can spare. Where reclaim
+  goes on instead, finding next to nothing with less than a 32nd of Linux's memory available, it
+  kills one after a second, which is the port's change as well. A container's own memory limit is
+  not Linux running out.
 - **What describes the memory.** Linux needs 2 MB for its record of each 128 MB before it can use
   them, in memory for itself rather than memory it can unplug. The driver sets 4 MB aside for that,
   and may use Linux's last reserve as well. While Linux has less than 32 MB free for itself, it
@@ -973,7 +974,31 @@ virtio-mem:
   it plugged in but 128 MB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
   can move every page off; the rest stays plugged.
 
-It gives memory back through its balloon driver:
+### What the host can spare
+
+The host sees a guest as one process, its worker. A host that runs out of memory
+[ends the process that holds the most](../kernel/memory/memory.md#reclamation), which is likely a
+large guest's worker, and every program in Linux ends with it. Linux that runs out kills one of its
+own. So a guest may grow to nearly all of the computer's memory, and the worker keeps what Linux
+could fill within what the host has.
+
+What the host can spare (`Machine::margin`) is the memory it has available, as
+[memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) counts it, less a
+sixteenth of the computer's, less what Linux has been let have and not touched, or touched and given
+back, which it may fill without asking. `objectInfo` says how much of the guest's memory is resident.
+
+- **Growing** stops at it. Less than 32 MB more is not given.
+- **Taking back.** Programs on the host can take memory Linux was let have and does not use. Where
+  that leaves the host 32 MB short or more, the worker asks Linux to unplug that much of what it has
+  free beyond 128 MB. It looks every 10 s while the guest runs, and as the host's pressure rises.
+
+Linux can still fill memory it was let have in the 10 s before the worker takes it back, and guests
+that grow at once each count the same memory as spare, so the host can still run out and end a
+worker.
+
+### Giving memory back
+
+Linux gives memory back through its balloon driver:
 
 - **Free page reporting.** Linux reports free blocks of 2 MB or more about 2 s after they are
   freed, up to 32 at a time, and leaves them alone until the worker answers. The worker discards
@@ -1016,7 +1041,9 @@ home directory is there, where the host reads a file, a link and a 300 KB file L
 reads as the user's a file and a 200 KB one the host writes, and sees the host's rename and
 removals, and a directory the host watches tells it of a file Linux adds, that memory a command
 filled comes back once it ends, that Linux grows as fast as a command fills one buffer nearly as
-large as the memory it may have, that a busy command on a busy host has stolen time, that `linux`
+large as the memory it may have, that with all but 1 GB of the computer's memory taken Linux kills a
+command that fills more than is left, before and after it has grown, and its other programs go on,
+that a busy command on a busy host has stolen time, that `linux`
 with no input ends on SIGTERM and Linux hangs up on its command, that a server in Linux is reached
 at its port on the host's loopback, both ways and with each end ending its sending in turn, and by a
 program in another sandbox with `network:local`, and that `VmManager.guests` lists the agent but not
@@ -1064,8 +1091,9 @@ running. On x86_64, a run with `--power restart` boots again after the restart, 
 checks that a command then resumes the guest the computer saved as it stopped with what it wrote to
 `/tmp`. These skip themselves when the Linux component is not installed, when the machine runs no
 guests, and under QEMU's x86_64 emulation with more than one processor, as `guests` does
-([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2 GB give Linux no room to
-grow, so the growth check skips itself unless the run has `--memory 4G` or more.
+([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2 GB give Linux little room to
+grow, so the checks that it grows and runs short skip themselves unless the run has `--memory 4G` or
+more.
 
 Where run.py passed `btgamepad=`, `linux` pairs the
 [simulated gamepad](../drivers/bluetooth.md#testing-under-qemu), and checks that a button pressed on
@@ -1232,6 +1260,11 @@ games has been run, nor any game on a GPU that draws.
   with a window no input, as in `linux code < /dev/null &`.
 - **A command does not outlive the computer stopping**: its program is saved with the guest, but
   its connection to `linux` is gone as the guest resumes.
+- **A guest that takes over a minute to save as the computer stops is not kept**: it starts again
+  from its disk, to which Linux wrote what it had not, and loses what it had in memory. On x86_64 in
+  QEMU under KVM on a Core i9-9980XE (`tools/run.py test x86_64 --headless --memory 32G`, with a
+  step in the suite that filled 700 MB of `/dev/shm`, 2026-12-20), 802 MB took 3.5 s to write, after
+  the 3 s for Linux to report what it freed: about 13 GB is the most there.
 - **A guest saved by another worker or Linux component is not resumed**, as after a system update,
   nor on x86_64 one saved on a computer with other processors, losing what it had in memory and the
   programs it ran.

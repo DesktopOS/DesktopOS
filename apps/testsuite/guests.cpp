@@ -19,6 +19,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/process.h>
+#include <base/system/system.h>
 #include <base/timer.h>
 #include <chrono>
 #include <dirent.h>
@@ -43,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -236,25 +238,31 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
 // Where Linux is saved when it goes unused (vmmanager.h's kGuestState).
 constexpr char kGuestState[] = "/User/State/Linux/Guest.state";
 
-// The pages of the guest's memory its worker holds, or -1 when no worker runs.
-int64_t guestPages() {
+// The worker the guest runs in, as the process list has it, if one runs.
+std::optional<ProcessListEntry> guestWorker() {
   ProcessListEntry entries[kMaxProcessListBatch];
   uint64_t after = 0;
   for (;;) {
     size_t count = kMaxProcessListBatch;
     if (base::processList(after, entries, &count) != SystemCallError::kSuccess) {
-      return -1;
+      return std::nullopt;
     }
     for (size_t i = 0; i < count; ++i) {
       if (std::string_view(entries[i].name, entries[i].nameLength) == "VmWorker") {
-        return static_cast<int64_t>(entries[i].pagesetPages);
+        return entries[i];
       }
     }
     if (count < kMaxProcessListBatch) {
-      return -1;
+      return std::nullopt;
     }
     after = entries[count - 1].id + 1;
   }
+}
+
+// The pages of the guest's memory its worker holds, or -1 when no worker runs.
+int64_t guestPages() {
+  auto worker = guestWorker();
+  return worker ? static_cast<int64_t>(worker->pagesetPages) : -1;
 }
 
 // Memory Linux frees comes back: a command that fills 256 MB raises what the worker holds, by less
@@ -297,6 +305,9 @@ int testLinuxMemory() {
     usleep(100'000);
   }
 }
+
+int expectLinux(std::vector<std::string> arguments, int expected, const char *printed, int seconds,
+                const std::string &directory = "/");
 
 // The memory the guest grew to in testLinuxGrowth, which it gives back as it pauses; zero when it
 // did not grow.
@@ -356,10 +367,127 @@ std::optional<bool> guestPaused() {
   return seen ? std::optional<bool>(seen->paused) : std::nullopt;
 }
 
+// The computer's memory, and as much of it as is free or could be taken back at once.
+struct ComputerMemory {
+  uint64_t total = 0;
+  uint64_t available = 0;
+};
+
+ComputerMemory computerMemory() {
+  SystemMemoryInfo info = {};
+  if (base::systemMemoryInfo(&info) != SystemCallError::kSuccess) {
+    return {};
+  }
+  return {info.totalPages * info.pageSize,
+          (info.freePages + info.cachedPages + info.lazyPages) * info.pageSize};
+}
+
+// Whether the computer has the memory for Linux to grow by enough to see.
+bool roomToGrow() { return computerMemory().total > uint64_t{3} << 30; }
+
+// Linux runs short with the computer: with all but 1 GB of the computer's memory in use by a
+// program outside Linux, dd in Linux asks for more than is left. Linux kills dd, rather than the
+// computer the worker, with every other program in Linux. `when` says what came before.
+int testLinuxShortage(const char *when) {
+  auto computer = computerMemory();
+  auto worker = guestWorker();
+  if (!roomToGrow() || !worker) {
+    base::logInfo("Linux running short %s: skipped. The computer has %llu MB.", when,
+                  static_cast<unsigned long long>(computer.total >> 20));
+    return 0;
+  }
+  auto failures = expectLinux({"sh", "-c", "echo kept > /tmp/shortage"}, 0, "", 30);
+
+  // What a command before this filled is the computer's again.
+  for (int tries = 0; (tries < 300) && (guestPages() > (int64_t{1} << 30) / 4096); ++tries) {
+    usleep(100'000);
+  }
+
+  // Numbers that do not compress, so that each page keeps its frame.
+  constexpr uint64_t kLeft = uint64_t{1} << 30;
+  auto size = computerMemory().available;
+  size = (size > kLeft) ? size - kLeft : 0;
+  auto *taken = static_cast<uint64_t *>(
+      mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  if (!size || (taken == MAP_FAILED)) {
+    base::logError("Linux: %llu MB of the computer's memory could not be taken.",
+                   static_cast<unsigned long long>(size >> 20));
+    return failures + 1;
+  }
+  uint64_t number = 88172645463325252;
+  for (size_t i = 0; i < size / sizeof(uint64_t); ++i) {
+    number ^= number << 13;
+    number ^= number >> 7;
+    number ^= number << 17;
+    taken[i] = number;
+  }
+
+  // What Linux grew to before and does not use, its worker takes back, down to what the computer
+  // can let it fill, or what it started with.
+  constexpr uint64_t kStart = uint64_t{1} << 30; // vmmanager.cpp's kStartMemory
+  auto began = std::chrono::steady_clock::now();
+  auto seen = guestSeen(false);
+  for (;;) {
+    auto held = static_cast<uint64_t>(std::max<int64_t>(guestPages(), 0)) * 4096;
+    auto untouched = seen ? seen->bytes - std::min(seen->bytes, held) : 0;
+    auto available = computerMemory().available;
+    auto waited = std::chrono::steady_clock::now() - began;
+    if (!seen || (seen->bytes <= kStart) || (untouched + (computer.total / 32) <= available)) {
+      base::logInfo("Linux: running short %s, the guest has %llu MB, %llu of them untouched, and "
+                    "the computer %llu after %lld ms.",
+                    when, static_cast<unsigned long long>(seen ? seen->bytes >> 20 : 0),
+                    static_cast<unsigned long long>(untouched >> 20),
+                    static_cast<unsigned long long>(available >> 20),
+                    static_cast<long long>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()));
+      break;
+    }
+    if (waited > std::chrono::seconds(40)) {
+      base::logError("Linux: the guest kept %llu MB it had not touched, with %llu MB left.",
+                     static_cast<unsigned long long>(untouched >> 20),
+                     static_cast<unsigned long long>(available >> 20));
+      (void)munmap(taken, size);
+      return failures + 1;
+    }
+    usleep(250'000);
+    seen = guestSeen(false);
+  }
+
+  // Nearly 2 GB, which is all one read gives.
+  std::string output, errors;
+  auto started = std::chrono::steady_clock::now();
+  auto status = runLinux({"dd", "if=/dev/zero", "of=/dev/null", "bs=1920M", "count=1"}, output, 120,
+                         nullptr, &errors);
+  auto waited = std::chrono::steady_clock::now() - started;
+  auto available = computerMemory().available;
+  auto grown = guestSeen(false);
+  (void)munmap(taken, size);
+  base::logInfo(
+      "Linux: running short %s, with %llu MB taken, dd exited with %d in %lld ms, the guest went "
+      "from %llu MB to %llu and the computer had %llu MB available.",
+      when, static_cast<unsigned long long>(size >> 20), status,
+      static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()),
+      static_cast<unsigned long long>(seen ? seen->bytes >> 20 : 0),
+      static_cast<unsigned long long>(grown ? grown->bytes >> 20 : 0),
+      static_cast<unsigned long long>(available >> 20));
+  if (status != 128 + SIGKILL) {
+    base::logError("Linux: dd, filling more memory than the computer had, exited with %d and "
+                   "printed \"%s\", and was to be killed.",
+                   status, errors.c_str());
+    ++failures;
+  }
+  auto after = guestWorker();
+  if (!after || (after->id != worker->id)) {
+    base::logError("Linux: the guest ended as the computer ran short of memory.");
+    return failures + 1;
+  }
+  return failures + expectLinux({"cat", "/tmp/shortage"}, 0, "kept\n", 60);
+}
+
 // Linux grows as fast as a program fills memory: dd, filling one buffer nearly as large as the
 // memory Linux may have, has it plug more in several times over within a second or two, and is not
-// killed meanwhile. Only where the guest may grow by as much, as it may not on a machine of 2 GB or
-// less: run with --memory 4G.
+// killed meanwhile. Only where the computer has that much to spare, as one of 2 GB does not: run
+// with --memory 4G.
 int testLinuxGrowth() {
   auto seen = guestSeen(false);
   if (!seen || !seen->total) {
@@ -369,7 +497,7 @@ int testLinuxGrowth() {
   // Nearly 2 GB at most, which is all one read gives.
   constexpr uint64_t kLeast = uint64_t{256} << 20;
   auto bytes = std::min(seen->most - kLeast, uint64_t{1792} << 20);
-  if (bytes < seen->bytes + kLeast) {
+  if (!roomToGrow() || (bytes < seen->bytes + kLeast)) {
     base::logInfo("Linux growing: skipped. The guest has %llu MB and may have %llu.",
                   static_cast<unsigned long long>(seen->bytes >> 20),
                   static_cast<unsigned long long>(seen->most >> 20));
@@ -438,7 +566,7 @@ int testLinuxStolenTime(unsigned long long &total) {
 }
 
 int expectLinux(std::vector<std::string> arguments, int expected, const char *printed, int seconds,
-                const std::string &directory = "/") {
+                const std::string &directory) {
   std::string output;
   auto status = runLinux(arguments, output, seconds, nullptr, nullptr, directory);
   if ((status != expected) || (output != printed)) {
@@ -2380,7 +2508,9 @@ int testLinux() {
   failures += testLinuxGpu();
   failures += testLinuxWindow();
   failures += testLinuxMemory();
+  failures += testLinuxShortage("at first");
   failures += testLinuxGrowth();
+  failures += testLinuxShortage("having grown");
   unsigned long long stolen = 0;
   failures += testLinuxStolenTime(stolen);
   failures += testLinuxTerminated();

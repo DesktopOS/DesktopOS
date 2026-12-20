@@ -15,6 +15,7 @@
 #include "sound.h"
 #include <algorithm>
 #include <base/log.h>
+#include <base/system/object.h>
 #include <base/system/system.h>
 #include <chrono>
 #include <time.h>
@@ -417,9 +418,36 @@ uint64_t Machine::most() {
   return memory_.bytes() + (hotplug_ ? hotplug_->size() : 0);
 }
 
+int64_t Machine::margin() {
+  // What the host keeps: at less than this, its pressure stays critical once it is
+  // (kernel/memory/memory.md#volatile-memory-and-pressure).
+  constexpr uint64_t kKept = 16;
+  SystemMemoryInfo host = {};
+  ObjectInfo held = {};
+  if ((base::systemMemoryInfo(&host) != SystemCallError::kSuccess) ||
+      (base::objectInfo(memory_.pages(), &held) != SystemCallError::kSuccess)) {
+    return 0;
+  }
+  auto available = host.freePages + host.cachedPages + host.lazyPages;
+  // What Linux may touch without asking again, each page of which the host then has to find.
+  auto let =
+      (memory_.bytes() + std::max(hotplug_->requested(), hotplug_->plugged())) / host.pageSize;
+  auto untouched = let - std::min(let, held.pageset.residentPages);
+  return (static_cast<int64_t>(available) -
+          static_cast<int64_t>(host.totalPages / kKept + untouched)) *
+         static_cast<int64_t>(host.pageSize);
+}
+
+uint64_t Machine::excess() {
+  std::lock_guard guard(lock_);
+  return hotplug_ ? static_cast<uint64_t>(std::max<int64_t>(-margin(), 0)) : 0;
+}
+
 void Machine::grow() {
-  // A quarter more than Linux has, and at least kLeastGrowth.
+  // A quarter more than Linux has, and at least kLeastGrowth, as far as the host can spare it. Less
+  // than kWorthwhile would only keep Linux from killing the process that fills its memory.
   constexpr uint64_t kLeastGrowth = uint64_t{256} << 20;
+  constexpr uint64_t kWorthwhile = uint64_t{32} << 20;
   if (!hotplug_) {
     return;
   }
@@ -428,7 +456,12 @@ void Machine::grow() {
     return;
   }
   auto asked = hotplug_->requested();
-  auto growth = std::max(kLeastGrowth, (memory_.bytes() + asked) / 4);
+  auto spare = static_cast<uint64_t>(std::max<int64_t>(margin(), 0));
+  auto growth = std::min(std::max(kLeastGrowth, (memory_.bytes() + asked) / 4), spare);
+  if (growth < kWorthwhile) {
+    base::logDebug("Linux is short of memory, and the computer has none to spare.");
+    return;
+  }
   hotplug_->request(asked + growth);
   if (hotplug_->requested() > asked) {
     base::logDebug(
@@ -442,22 +475,16 @@ void Machine::exhausted() {
   if (hotplug_->requested() > hotplug_->plugged()) {
     return;
   }
-  // Linux kills a process if it is let have no more. Where the host has none to spare, that is
-  // better than the host ending the worker, and all of Linux with it.
-  SystemMemoryInfo host = {};
-  if ((base::systemMemoryInfo(&host) == SystemCallError::kSuccess) &&
-      (host.pressure == MemoryPressure::kCritical)) {
-    base::logDebug("Linux ran out of memory, and the computer has none to spare.");
-    return;
-  }
   // What it was unplugging is wanted after all.
   if (hotplug_->requested() < hotplug_->plugged()) {
     hotplug_->request(hotplug_->plugged());
   }
+  // Linux kills a process if it is let have no more. Where the host has none to spare, that is
+  // better than the host ending the worker, and all of Linux with it.
   grow();
 }
 
-bool Machine::shrink() {
+bool Machine::shrink(uint64_t most) {
   // What Linux keeps free of what it plugged in, for what it does next.
   constexpr uint64_t kKeep = uint64_t{128} << 20;
   std::lock_guard guard(lock_);
@@ -469,7 +496,7 @@ bool Machine::shrink() {
     return false;
   }
   auto plugged = hotplug_->plugged();
-  hotplug_->request(plugged - std::min(plugged, statistics.free - kKeep));
+  hotplug_->request(plugged - std::min({plugged, statistics.free - kKeep, most}));
   return hotplug_->requested() < plugged;
 }
 

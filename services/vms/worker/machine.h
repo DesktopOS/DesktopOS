@@ -174,10 +174,14 @@ public:
   uint64_t bytes();
   uint64_t most();
 
-  // Asks Linux to unplug what it does not need of the memory it plugged in, keeping kKeep of what
-  // it has free, and says whether it asked. shrinking says whether it has more to unplug, and
-  // settle stops it trying to.
-  bool shrink();
+  // The bytes the host would be short of, were Linux to touch all the memory it has been let have:
+  // programs on the host have taken them since.
+  uint64_t excess();
+
+  // Asks Linux to unplug up to `most` bytes of the memory it plugged in and does not need, keeping
+  // kKeep of what it has free, and says whether it asked. shrinking says whether it has more to
+  // unplug, and settle stops it trying to.
+  bool shrink(uint64_t most);
   bool shrinking();
   void settle();
 
@@ -260,10 +264,14 @@ private:
   void setCount(Processor &processor);
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
-  // Asks Linux to plug in more memory, up to the most it may have, as the agent says it runs
-  // short, or as Linux says it has run out, before it kills a process for want of it; under lock_.
+  // Asks Linux to plug in more memory, up to the most it may have and what the host can spare, as
+  // the agent says it runs short, or as Linux says it has run out, before it kills a process for
+  // want of it; under lock_.
   void grow();
   void exhausted();
+  // The bytes the host would have to spare, were Linux to touch all the memory it has been let
+  // have: what more it can have, or where negative, what it is to give back; under lock_.
+  int64_t margin();
 
 #if defined(__x86_64__)
   // The thread of a processor: the first enters Linux, and the others start in real mode at the

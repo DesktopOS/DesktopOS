@@ -57,6 +57,9 @@ constexpr auto kReportWait = std::chrono::seconds(3);
 constexpr auto kUnplugWait = std::chrono::seconds(5);
 constexpr auto kUnplugCheck = std::chrono::milliseconds(250);
 
+// The least memory Linux is to give back because programs on the host have taken it.
+constexpr uint64_t kLeastExcess = uint64_t{32} << 20;
+
 // How long saving waits for the agent to ready Linux to be saved.
 constexpr auto kSavingWait = std::chrono::seconds(30);
 
@@ -218,6 +221,8 @@ public:
     if (resuming || (access(guest.c_str(), F_OK) == 0)) {
       (void)unlink(guest.c_str());
     }
+    // What a save that the computer's stop cut short had written (Machine::save).
+    (void)unlink((guest + ".new").c_str());
     auto first = std::string(kImageFolder) + kImageStateName;
     auto image =
         !resuming && Machine::openSaved(first.c_str(), configuration, component_, false, saved);
@@ -497,12 +502,58 @@ private:
     co_return true;
   }
 
+  // Has Linux unplug up to `most` bytes of what it plugged in and does not need, as much as it does
+  // in kUnplugWait, and says whether it was asked.
+  base::Async<bool> unplug(uint64_t most) {
+    if (unplugging_) {
+      co_return false;
+    }
+    auto before = machine_->bytes();
+    if (!machine_->shrink(most)) {
+      co_return false;
+    }
+    unplugging_ = true;
+    auto timer = base::Timer::create();
+    auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kUnplugWait);
+    while (machine_->shrinking() && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
+      timer.setAfter(kUnplugCheck);
+      co_await base::Awaitable(executor_, timer.handle());
+    }
+    machine_->settle();
+    unplugging_ = false;
+    auto after = machine_->bytes();
+    base::logDebug("Linux unplugged %llu MB.",
+                   static_cast<unsigned long long>((before - std::min(before, after)) >> 20));
+    co_return true;
+  }
+
+  // Has Linux unplug what it does not need of the memory it was let have, where programs on the
+  // host have taken that memory since: Linux would fill it without asking, and the host would end
+  // the worker. Looked at each kCheck, and as the host runs short.
+  base::Task takeBack() {
+    if (takingBack_ || machine_->paused() || saving_ || stopping_ ||
+        (machine_->excess() < kLeastExcess)) {
+      co_return;
+    }
+    takingBack_ = true;
+    // What it has free, which it says a moment later.
+    machine_->refresh();
+    auto timer = base::Timer::create();
+    timer.setAfter(kStatisticsWait);
+    co_await base::Awaitable(executor_, timer.handle());
+    if (auto excess = machine_->excess()) {
+      (void)co_await unplug(excess);
+    }
+    takingBack_ = false;
+  }
+
   base::Task idle() {
     auto timer = base::Timer::create();
     auto used = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
     for (;;) {
       timer.setAfter(kCheck);
       co_await base::Awaitable(executor_, timer.handle());
+      executor_.spawn(takeBack());
       auto spent = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);
       auto drew = machine_->drew();
       auto playing = machine_->playing();
@@ -547,16 +598,7 @@ private:
       timer.setAfter(kReportWait);
       co_await base::Awaitable(executor_, timer.handle());
       // Then what it plugged in and does not need, as much as it unplugs in kUnplugWait.
-      auto before = machine_->bytes();
-      if (machine_->shrink()) {
-        auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kUnplugWait);
-        while (machine_->shrinking() && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
-          timer.setAfter(kUnplugCheck);
-          co_await base::Awaitable(executor_, timer.handle());
-        }
-        machine_->settle();
-        base::logDebug("Linux unplugged %llu MB.",
-                       static_cast<unsigned long long>((before - machine_->bytes()) >> 20));
+      if (co_await unplug(~uint64_t{0})) {
         machine_->refresh();
         timer.setAfter(kReportWait);
         co_await base::Awaitable(executor_, timer.handle());
@@ -714,6 +756,7 @@ private:
         continue;
       }
       machine_->reclaim(0);
+      executor_.spawn(takeBack());
       if (!critical) {
         continue;
       }
@@ -820,6 +863,10 @@ private:
   uint64_t refused_ = 0;
   bool saving_ = false;
   bool stopping_ = false;
+
+  // Whether unplug and takeBack run, which wait.
+  bool unplugging_ = false;
+  bool takingBack_ = false;
 
   // The folder of the guest's disk and saved state, and whether the guest is saved as it is told to
   // end.

@@ -100,8 +100,9 @@ constexpr auto kSavingWait = std::chrono::seconds(60);
 constexpr auto kLeavingWait = std::chrono::seconds(5);
 constexpr auto kLeavingCheck = std::chrono::milliseconds(100);
 
-// The guest's memory: it starts with up to kStartMemory and may grow to half the computer's, and
-// to at least kLeastMemory. Its pages cost nothing until the guest touches them.
+// The guest's memory: it starts with half the computer's, up to kStartMemory, and may grow to all
+// but an eighth of it, each at least kLeastMemory. Its pages cost nothing until the guest touches
+// them, and its worker lets it grow only as far as the computer can spare then (Machine::spare).
 constexpr uint64_t kLeastMemory = uint64_t{512} << 20;
 constexpr uint64_t kStartMemory = uint64_t{1} << 30;
 
@@ -685,11 +686,10 @@ base::rpc::Handled Worker::start(StartContext context) {
   }
 
   auto processors = sysconf(_SC_NPROCESSORS_ONLN);
-  auto pages = sysconf(_SC_PHYS_PAGES);
-  auto most =
-      std::max<uint64_t>(static_cast<uint64_t>(std::max<long>(pages, 0)) * 4096 / 2, kLeastMemory) &
-      ~uint64_t{(2 << 20) - 1};
-  auto bytes = std::min(most, kStartMemory);
+  auto computer = static_cast<uint64_t>(std::max<long>(sysconf(_SC_PHYS_PAGES), 0)) * 4096;
+  constexpr auto kAligned = ~uint64_t{(2 << 20) - 1};
+  auto most = std::max(computer - computer / 8, kLeastMemory) & kAligned;
+  auto bytes = std::min(std::max(computer / 2, kLeastMemory), kStartMemory) & kAligned;
   results.setStatus(static_cast<int64_t>(SystemCallError::kSuccess));
   context.handles.guest = base::OwnedHandle(guest);
   context.handles.memory = base::Vmar(memory);
