@@ -124,20 +124,21 @@ HDA's last-valid-descriptor index and cyclic length remain fixed while RUN is se
 The [ring accounting](hda/ring.h) associates private periods with submissions in
 arrival order. Prebuffered samples start at period zero. Running submissions are
 placed at least two periods ahead of the observed link position. Consumed periods
-are cleared to silence, so starvation cannot replay old audio. Each submission
-completes after the link position crosses its period's end. The lease is held
+are cleared to silence, so starvation cannot replay old audio. A driver held up for
+longer than the ring is the exception: the DMA wraps onto periods not yet cleared.
+Each submission completes after the link position crosses its period's end. The lease is held
 until completion even though its samples have already been copied.
 `latencyFrames` estimates the remaining frames through the last scheduled period;
 it excludes codec and analog amplifier delay and is not an audible fence.
 
 While the stream runs, completion interrupts and a timer both collect link
 positions. The timer runs at half a period, bounded to 1–10 ms, and does not run
-when nothing is playing. Before replacing any private period, the
-24 MHz HDA wall clock must show an observation gap shorter than half the DMA
-ring's duration. A longer gap makes modulo position accounting ambiguous and
-fails the device. A link position past the ring's end, FIFO or descriptor error,
-interrupt/timer failure, or 500 ms without period progress also fails it.
-This bounds position tracking; it is not a real-time scheduling guarantee.
+when nothing is playing. The link position is modulo the ring, so an observation
+late enough can miss whole wraps. Each observation also reads the 24 MHz HDA wall
+clock, and where the gap since the last one reaches half the ring's duration, the
+ring takes the movement nearest what the clock measured, completes every period it
+passed, and logs a warning. A link position past the ring's end, FIFO or descriptor
+error, interrupt/timer failure, or 500 ms without period progress fails the device.
 
 `stop` clears RUN, waits for its acknowledgement, clears converter stream tags,
 cancels unconsumed submissions, revokes producer pages, and releases the owner.

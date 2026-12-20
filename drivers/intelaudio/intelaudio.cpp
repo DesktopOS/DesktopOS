@@ -64,6 +64,8 @@ constexpr size_t kPayloadSize = kSlots * kPageSize;
 constexpr size_t kBdlOffset = 0, kPcmOffset = kPageSize;
 constexpr size_t kDmaSize = kPcmOffset + Ring::kPeriods * kPageSize;
 constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
+// The 24 MHz wall clock's ticks in one frame of that format.
+constexpr uint32_t kTicksPerFrame = 500;
 constexpr uint8_t kStreamTag = 1;
 // The controller's registers.
 constexpr size_t kGcap = 0x00, kGctl = 0x08, kWakeEnable = 0x0c, kStateStatus = 0x0e;
@@ -885,22 +887,25 @@ struct BoundDevice {
     co_return true;
   }
 
-  // As drivers/hda's: the wall clock rules out an unobserved wrap before a period is replaced.
+  // As drivers/hda's: the wall clock counts the wraps a late observation cannot see in the
+  // position.
   bool progress() {
     if (!running || dead)
       return !dead;
-    auto clock = read<uint32_t>(kWallClock);
-    auto elapsed = static_cast<uint32_t>(clock - observedClock);
-    auto limit = periodBytes / 4 * Ring::kPeriods * 500 / 2;
-    if (elapsed >= limit || (read<uint8_t>(stream + 3) & 0x18)) {
-      base::logError("%s: audio position became unsafe (clock gap %u, limit %u, status %#x).",
-                     name.c_str(), elapsed, limit, read<uint8_t>(stream + 3));
+    auto status = read<uint8_t>(stream + 3);
+    if (status & 0x18) {
+      base::logError("%s: the HDA stream failed (status %#x).", name.c_str(), status);
       shutdown();
       return false;
     }
+    auto clock = read<uint32_t>(kWallClock);
+    auto elapsed = static_cast<uint32_t>(clock - observedClock);
+    if (elapsed >= periodBytes / 4 * Ring::kPeriods * kTicksPerFrame / 2)
+      base::logWarning("%s: %u ms passed between position reads; playback may have skipped.",
+                       name.c_str(), elapsed / 24000);
     auto position = read<uint32_t>(kDmaPosition + 0x20 * streamIndex);
     bool moved = false;
-    bool okay = ring.advance(position, [&](unsigned index, int slotIndex) {
+    auto played = [&](unsigned index, int slotIndex) {
       moved = true;
       memset(pool + kPcmOffset + index * kPageSize, 0, periodBytes);
       if (slotIndex >= 0) {
@@ -908,7 +913,8 @@ struct BoundDevice {
         slot.done = true;
         wake(slot);
       }
-    });
+    };
+    bool okay = ring.advance(position, uint64_t{elapsed} / kTicksPerFrame * 4, played);
     if (!okay) {
       base::logError("%s: DMA position %#x is outside its playback ring.", name.c_str(), position);
       shutdown();

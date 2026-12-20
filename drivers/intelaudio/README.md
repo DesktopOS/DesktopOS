@@ -109,8 +109,8 @@ stops the link side and the SoundWire stream and then the host side, resets the 
 together, unbinds the mixer's halves, which are in different pipelines, and deletes the
 pipelines, which frees their modules; then it couples the stream again. Playback runs as
 [HDA's](../hda.md) does, through [the same ring](../hda/ring.h), from the host side's DMA
-position (`DPIB`), as SOF reads it, with the wall clock guarding the position and a
-watchdog for a stream that stops.
+position (`DPIB`), as SOF reads it, with the wall clock counting the wraps a late
+observation misses and a watchdog for a stream that stops.
 
 ## What firmware describes
 
