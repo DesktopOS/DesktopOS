@@ -8,11 +8,16 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <bit>
 #include <cstring>
 #include <iterator>
 #include <kernel/account.h>
+#include <kernel/compress.h>
 #include <kernel/device.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/pageset.h>
+#include <kernel/user_tables.h>
+#include <kernel/user_walk.h>
 
 #ifdef DBG
 namespace desktop::kernel {
@@ -454,6 +459,125 @@ void checkImages() {
     panic("A writable mapping was refused once every image mapping went");
   }
 }
+
+// Checks that a pageset produces a block whole, once, where nothing in it has been touched, and
+// that one page going ends it as a block until all of it has gone.
+void checkBlocks() {
+  constexpr size_t kBlock = kMediumPageSize;
+  auto account = MemoryAccount::create();
+  auto pageset = Pageset::createAnonymous(2 * kBlock + kPageSize);
+  pageset->charge(*account);
+  pageset->allocate(0, pageset->getSize());
+  if (pageset->wantsBlock(0)) {
+    panic("A pageset no guest maps would produce a block");
+  }
+
+  pageset->preferBlocks();
+  if (!pageset->wantsBlock(kBlock + kPageSize) || pageset->wantsBlock(2 * kBlock)) {
+    panic("A pageset does not want exactly the blocks inside it");
+  }
+
+  // Mapping ahead leaves an untouched block alone.
+  if (pageset->faultAhead(0).kind != PagesetFault::Kind::kAbsent) {
+    panic("A page of an untouched block was produced ahead of the block");
+  }
+
+  pageset->produceBlock(kBlock + kPageSize);
+  auto base = pageset->block(kBlock);
+  if (!base || pageset->block(0) || pageset->wantsBlock(kBlock) ||
+      (account->pagesetPages() != kBlockPages)) {
+    panic("A block was not produced, or was counted wrong");
+  }
+  if (pageset->fault(2 * kBlock - kPageSize, true).physical != base + kBlock - kPageSize) {
+    panic("A block's last page is not where the block ends");
+  }
+
+  // Again does nothing, and neither does a block something in has been touched.
+  pageset->produceBlock(kBlock);
+  pageset->fault(kPageSize, true);
+  pageset->produceBlock(0);
+  if ((pageset->block(kBlock) != base) || pageset->wantsBlock(0) || pageset->block(0) ||
+      (account->pagesetPages() != kBlockPages + 1)) {
+    panic("A block was produced over pages already there");
+  }
+
+  pageset->discard(kBlock + kPageSize, kPageSize);
+  if (pageset->block(kBlock) || pageset->wantsBlock(kBlock)) {
+    panic("A block missing a page is still one");
+  }
+  pageset->fault(kBlock + kPageSize, true);
+  pageset->discard(kBlock, kBlock);
+  if (!pageset->wantsBlock(kBlock) || (account->pagesetPages() != 1)) {
+    panic("A discarded block is not one to produce again");
+  }
+
+  pageset = nullptr;
+  account->close();
+}
+
+// Checks a guest's tables with a block among pages: what finds it, and what takes it away.
+void checkBlockEntries() {
+  constexpr size_t kBlock = kMediumPageSize;
+  UserTables tables(createGuestTables(), false, true);
+  auto physical = allocateSplitPages(std::countr_zero(kBlockPages), false);
+  if (!physical) {
+    panic("There is no 2 MB block at boot");
+  }
+
+  auto map = [&] {
+    return mapGuestBlock(tables, kBlock, physical, MemoryPermissions::kReadWrite,
+                         MemoryCache::kWriteBack);
+  };
+  auto page = [](uintptr_t address) { return reinterpret_cast<void *>(address); };
+
+  // A page on each side, the first in the block's own table at level 2.
+  mapUserPage(tables, page(kBlock - kPageSize), physical, MemoryPermissions::kRead,
+              MemoryCache::kWriteBack);
+  if (map().pages != kBlockPages) {
+    panic("A block was not counted as its pages");
+  }
+
+  if (!findGuestBlock(tables, 2 * kBlock - 1) || findGuestBlock(tables, kBlock - 1) ||
+      findGuestBlock(tables, 2 * kBlock) || findUserPte(tables.root, page(kBlock)) ||
+      (nextUserPage(tables.root, kBlock, 2 * kBlock) != 2 * kBlock)) {
+    panic("A guest's block is not found where it is, or is taken for a table");
+  }
+
+  // Only a frame it maps, at the address it maps it.
+  physaddr_t frames[] = {0, physical + kPageSize, physical + 3 * kPageSize};
+  if (dropGuestBlocksIf(tables, kBlock, frames, 2).pages != kBlockPages) {
+    panic("A block did not go with one of its frames");
+  }
+  map();
+  if (dropGuestBlocksIf(tables, kBlock, frames, 1).pages ||
+      dropGuestBlocksIf(tables, kBlock + kPageSize, frames + 2, 1).pages) {
+    panic("A block went with a frame it does not map there");
+  }
+
+  // Part of a block takes it all, across tables missing on the way.
+  if (dropGuestBlocks(tables, 2 * kBlock, kUserAddressLimit - 2 * kBlock).pages ||
+      (dropGuestBlocks(tables, 2 * kBlock - kPageSize, levelSpan(4)).pages != kBlockPages) ||
+      findGuestBlock(tables, kBlock)) {
+    panic("A range did not take exactly the blocks in it");
+  }
+
+  // Pages give way to a block.
+  mapUserPage(tables, page(kBlock + kPageSize), physical, MemoryPermissions::kRead,
+              MemoryCache::kWriteBack);
+  auto released = unmapBlockPages(tables, kBlock);
+  if ((released.pages != 1) || (released.tables != 1) || unmapBlockPages(tables, kBlock).tables) {
+    panic("A block's pages did not make way for it");
+  }
+  map();
+
+  // Emptied as a guest's destruction does, after which only tables are left to free.
+  dropGuestBlocks(tables, 0, kUserAddressLimit);
+  unmapUserPages(tables, nullptr, 2 * kBlock);
+  destroyUserAddressSpace(tables.root);
+  for (size_t i = 0; i < kBlockPages; ++i) {
+    freePage(physical + i * kPageSize);
+  }
+}
 } // namespace
 
 // Checks what user mode cannot reach.
@@ -516,6 +640,8 @@ void pagesetSelfTest() {
   checkPresence();
   checkDevice();
   checkImages();
+  checkBlocks();
+  checkBlockEntries();
 
   // A request larger than the allocator's largest block must be refused, not panic inside the
   // allocator.

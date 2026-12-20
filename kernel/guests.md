@@ -20,13 +20,13 @@ real mode ([Intel](#intel)). The boot processor takes SVM if it has it and VMX i
 processor then says whether it can run guests as it starts (`initializeGuests` in
 [guest.cpp](arch/x86_64/guest.cpp)). One that cannot, or a 65th processor, turns guests off for the
 machine: `guestCreate` is then `kNoCall`. The boot log has a line starting `Guests:` that gives the
-number of address space identifiers for SVM, or whether VMX has virtual processor identifiers, or
-says `off` and why. Firmware can turn either off, which no operating system can undo; the line then
-says so.
+number of address space identifiers for SVM, or whether VMX has virtual processor identifiers, and
+whether guests' memory is mapped in [2 MB pages](#large-pages), or says `off` and why. Firmware can
+turn either off, which no operating system can undo; the line then says so.
 
 aarch64 when the kernel is entered at EL2 ([aarch64](#aarch64)). Its `Guests:` line gives the
-number of list registers, the guest addresses' width and the VMIDs' width, or says `off` when the
-kernel was started at EL1.
+number of list registers, the guest addresses' width, the VMIDs' width and whether memory is mapped in
+2 MB pages, or says `off` when the kernel was started at EL1.
 
 ## Objects
 
@@ -100,6 +100,55 @@ and a leaf's permissions and memory type differ. aarch64's stage 2 tables differ
 attributes and permissions. On both the same code writes a guest's leaves (`Pte::eptPage` in
 [x86_64's pte.h](arch/x86_64/include/arch/pte.h), `Pte::guestPage` in
 [aarch64's](arch/aarch64/include/arch/pte.h)).
+
+### Large pages
+
+A guest's memory is mapped in 2 MB pages, *blocks*, where it can be
+([guest_blocks.h](include/kernel/guest_blocks.h)). The processor walks up to four of the guest's own
+tables to translate one of its addresses, and the kernel's for each of those and for the page, so a
+translation costs far more than a program's, and one that covers 2 MB is needed far less often. One
+access also takes the place of up to 512 that leave the guest for a page that is not there.
+
+A block is one entry in the tables, so its 2 MB have to be contiguous in physical memory, and that is
+settled as they are produced. A pageset that a guest maps with its addresses and the pageset's offsets
+aligned alike (`Pageset::preferBlocks`) produces 2 MB at a time, the first time anything touches any
+of it: the guest, or its monitor, whose own mapping still has an entry for each page. It produces one
+page at a time, as any pageset does, where no 2 MB of memory is free and contiguous, and while
+[memory pressure](memory/memory.md#volatile-memory-and-pressure) is not normal, when what a guest
+never uses of a block would cost too much. A pageset whose pages were there before, such as a GPU's
+buffer, is mapped in blocks as far as its pages are contiguous and aligned.
+
+Pages stay the unit of everything else. Compressing, discarding or revoking one page of a block, or
+unmapping or protecting it, takes the whole entry away. The rest of its pages are still there, and are
+mapped again as the guest touches them: as a block if all of it is present and contiguous, and one by
+one if not. Splitting the entry instead would need memory for a table, which taking a page back for
+want of memory must not. A block that has lost a page becomes one again only when all of it has been
+given up, as Linux gives it up: its free page reporting names free memory in blocks of 2 MB or more.
+
+Blocks are not used:
+
+- For a file's pages, which its pager supplies and is asked to write one by one.
+- For write-combining memory on AMD's processors, whose large entries keep that type in another bit.
+- On an Intel processor that raises a machine check when the size of a page it runs code from
+  changes, which a guest could arrange to stop the machine. Those that do not say they are free of it
+  (`PSCHANGE_MC_NO` in `IA32_ARCH_CAPABILITIES`) are taken not to be.
+- With `guestlarge=0` on the [boot command line](../library/commandline.md).
+
+There are no 1 GB pages: the allocator's largest block is 4 MB. Nothing gathers scattered pages into a
+block.
+
+On x86_64 under KVM on a Core i9-9980XE, with QEMU 11.0.3 (`tools/run.py test x86_64 --headless
+--tests guests,linux --memory 4G`, with and without `--command-line guestlarge=0`, December 20, 2026):
+
+| | 4 KB pages | Blocks |
+|---|---|---|
+| First use of memory, for each MB | 844 µs | 97 to 112 µs |
+| A read anywhere in 256 MB | 104 ns | 88 to 90 ns |
+| Linux's start | 298 and 316 ms | 225 and 251 ms |
+| Memory the suite's nine Linux guests held as they ended, together | 1263 MB | 1316 MB |
+
+Blocks save more of a read where the machine is not itself a guest, as the host under this one
+translates every address once more.
 
 ## Interrupts
 
@@ -344,10 +393,10 @@ the call, and an interrupt for the host ends the guest's turn and is taken once 
 The suite's `guests` starts `GuestTest`, which runs guests that `TestService` creates for it. Its
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
-use it. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
+use it, and single pages of [2 MB ones](#large-pages) emptied, taken away and made read-only. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
 the state a monitor reads and writes, moves a halted processor with an interrupt raised and its
 timer counting to a copy of its guest, and measures an exit to the monitor and back, and prints it.
-On x86_64 it also checks what a guest is [told and asked](#the-paravirtual-interface): that a
+On x86_64 it measures the first use of memory, reads all over it and interrupts as well, and checks what a guest is [told and asked](#the-paravirtual-interface): that a
 processor is marked as it loses the host's, that its stolen time goes on from what it was, that it
 ends interrupts in memory only where it may, and what the call answers and interrupts. QEMU drops a
 guest's translations at every entry, so that the kernel does when asked shows only on a real

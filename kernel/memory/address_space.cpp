@@ -564,6 +564,10 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     return killLargestProcess();
   };
 
+  // Whether to produce a block where one is wanted. Tried once, since where none can be had the
+  // fault goes on with its page alone.
+  auto blocks = true;
+
   for (;;) {
     Vmar::FaultAnswer answer{Vmar::FaultAnswer::Kind::kRejected};
     try {
@@ -573,7 +577,7 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
         return {false, SystemCallError::kFault};
       }
 
-      answer = region->payload->fault(page, write, fetch, allowPager);
+      answer = region->payload->fault(page, write, fetch, allowPager, blocks);
     } catch (const OutOfMemoryException &) {
       // Out of memory right now does not mean the page cannot be produced. The file cache holds
       // pages that can be refetched, so reclaim some before failing. Rethrow if nothing could be
@@ -597,6 +601,11 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     }
     if (answer.kind == Vmar::FaultAnswer::Kind::kRejected) {
       return {false, answer.error};
+    }
+    if (answer.kind == Vmar::FaultAnswer::Kind::kBlock) {
+      answer.pageset->produceBlock(answer.offset);
+      blocks = false;
+      continue;
     }
 
     // A nonblocking lookup reports state without creating a request. Only hardware faults may reach

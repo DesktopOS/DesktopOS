@@ -10,6 +10,7 @@
 #include <arch/hyp.h>
 #include <arch/pte.h>
 #include <kernel/boot.h>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -216,10 +217,13 @@ void initializeHypervisor() {
     Description.priorityRegisters = 1u << (field(interface, 26, 3) + 1 - 5);
     Description.mdcr = registers.x[1];
     Description.cnthctl = registers.x[3];
+    Description.blocks = commandLineNumber("guestlarge", 1);
     Description.present = true;
 
-    reportPrintf("Guests: EL2, %u list registers, %u-bit guest addresses, %u-bit VMIDs",
-                 Description.lists, Description.addressBits, Description.wideVmids ? 16 : 8);
+    reportPrintf("Guests: EL2, %u list registers, %u-bit guest addresses, %u-bit VMIDs, "
+                 "2 MB pages %s",
+                 Description.lists, Description.addressBits, Description.wideVmids ? 16 : 8,
+                 Description.blocks ? "on" : "off");
   }
 
   uint64_t affinity, identity;

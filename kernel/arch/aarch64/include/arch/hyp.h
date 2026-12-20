@@ -212,6 +212,9 @@ struct HypDescription {
   unsigned addressBits;
   bool wideVmids;
 
+  // Whether guests' memory is mapped in 2 MB blocks, which every processor can.
+  bool blocks;
+
   // Whether there are pointer authentication keys to switch.
   bool keys;
 

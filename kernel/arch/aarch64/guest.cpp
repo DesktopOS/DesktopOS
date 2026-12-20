@@ -12,6 +12,7 @@
 #include <arch/time.h>
 #include <cstring>
 #include <kernel/guest.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -1046,6 +1047,8 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
 } // namespace
 
 bool guestsSupported() { return hypDescription().present; }
+
+bool guestBlocksSupported(MemoryCache) { return hypDescription().blocks; }
 
 void initializeGuestProcessor() {
   if (!guestsSupported()) {

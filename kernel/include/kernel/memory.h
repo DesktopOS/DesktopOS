@@ -117,7 +117,8 @@ constexpr uint64_t kLargePageSize = 0x40000000;
 
 // Same for a level 2 entry. Boundaries between RAM and device space usually fall inside a gigabyte,
 // so boot maps whole gigabytes with kLargePageSize and the gigabytes containing a boundary with
-// this, which is as fine as it can go before there is an allocator to build level 1 tables.
+// this, which is as fine as it can go before there is an allocator to build level 1 tables. A
+// guest's memory is mapped in pages of this size too (kernel/guest_blocks.h).
 constexpr uint64_t kMediumPageSize = 0x200000;
 
 // Where the image is linked, less its physical load address, and where boot reaches low physical

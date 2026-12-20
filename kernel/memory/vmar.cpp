@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <kernel/compress.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <vector>
@@ -194,7 +195,8 @@ VmarRef Vmar::create(AddressSpaceRef space) {
   return (new Vmar(std::move(space)))->makeShared<Vmar>();
 }
 
-Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allowPager) {
+Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allowPager,
+                              bool blocks) {
   auto mapping = mappings_.find(page);
   if (!mapping) {
     return {FaultAnswer::Kind::kRejected};
@@ -213,6 +215,17 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
 
   if (fetch && !executable(record.permissions)) {
     return {FaultAnswer::Kind::kRejected, nullptr, SystemCallError::kAccessDenied};
+  }
+
+  // Whoever touches a guest's memory first, the guest or its monitor, whose own mapping is in
+  // single pages.
+  if (blocks && (record.kind == Kind::kPageset) && record.pageset->wantsBlock(record.base + page)) {
+    return {FaultAnswer::Kind::kBlock, nullptr, SystemCallError::kSuccess, record.pageset,
+            record.base + page};
+  }
+
+  if (space_->isGuest() && mapBlock(*mapping, page)) {
+    return {FaultAnswer::Kind::kResolved};
   }
 
   auto address = reinterpret_cast<void *>(page);
@@ -397,6 +410,33 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   return {FaultAnswer::Kind::kResolved};
 }
 
+bool Vmar::mapBlock(const Spans::Span &span, uintptr_t page) {
+  auto &tables = space_->tables();
+
+  // Mapped already: another processor of the guest's touched it first. Its entry allows all the
+  // span does, since a change to the span's permissions takes it away.
+  if (findGuestBlock(tables, page)) {
+    return true;
+  }
+
+  const auto &record = span.payload;
+  auto start = page - page % kMediumPageSize;
+  if ((record.kind != Kind::kPageset) || (start < span.start) ||
+      (span.limit - start < kMediumPageSize) || ((record.base + start) % kMediumPageSize) ||
+      !guestBlocksSupported(record.cache)) {
+    return false;
+  }
+
+  auto physical = record.pageset->block(record.base + start);
+  if (!physical) {
+    return false;
+  }
+
+  space_->removePages(unmapBlockPages(tables, start));
+  space_->addPages(mapGuestBlock(tables, start, physical, record.permissions, record.cache), false);
+  return true;
+}
+
 bool Vmar::isExecutable(uintptr_t page) {
   auto mapping = mappings_.find(page);
   return mapping && executable(mapping->payload.permissions);
@@ -566,6 +606,11 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit, size
     end = limit;
   }
 
+  // A guest's next 2 MB may be mapped as a block, which its own fault finds out.
+  if (space_->isGuest()) {
+    end = std::min<uintptr_t>(end, alignUp(from, kMediumPageSize));
+  }
+
   auto copyOnWrite = record.kind == Kind::kCopyOnWrite;
   for (auto at = from; at < end; at += kPageSize) {
     auto address = reinterpret_cast<void *>(at);
@@ -667,6 +712,10 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
       continue;
     }
 
+    if (space_->isGuest()) {
+      space_->removePages(dropGuestBlocksIf(space_->tables(), address, &frame, 1));
+    }
+
     // Always a pageset page, never owned by this address space.
     if (unmapUserPageIf(space_->tables(), reinterpret_cast<void *>(address), frame)) {
       space_->removePages({1, 0});
@@ -698,6 +747,9 @@ void Vmar::revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *fr
 
     auto skip = (start - first) / kPageSize;
     auto pages = (end - start) / kPageSize;
+    if (space_->isGuest()) {
+      space_->removePages(dropGuestBlocksIf(space_->tables(), start, frames + skip, pages));
+    }
     if (auto removed = unmapUserPagesIf(space_->tables(), reinterpret_cast<void *>(start),
                                         frames + skip, pages)) {
       space_->removePages({removed, 0});
@@ -731,6 +783,7 @@ void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame)
       continue;
     }
 
+    // Never in a guest's block: only a pager's pages are written back, and none of those are.
     protectUserPageIf(space_->tables(), reinterpret_cast<void *>(address), frame);
   }
 }
@@ -781,6 +834,13 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
   if ((requestedStart < start_) || (requestedStart >= limit_) ||
       (rounded > limit_ - requestedStart)) {
     throw OutOfBoundsException();
+  }
+
+  // Only where the guest's addresses and the pageset's offsets are aligned alike can an entry map a
+  // block of it.
+  if (space_->isGuest() && guestBlocksSupported(cache) &&
+      !((pagesetOffset - requestedStart) % kMediumPageSize)) {
+    pageset->preferBlocks();
   }
 
   // A refused overlap below leaves the entry counting what it asked for until the reservation next
@@ -844,6 +904,11 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
   // The replacement is applied transactionally. After this, every step below edits an existing
   // entry or invalidates translations, and cannot fail.
   mappings_.replace(start, rounded, replacements);
+
+  // A block is mapped again with the new permissions, or in pages if they now differ within it.
+  if (space_->isGuest()) {
+    space_->removePages(dropGuestBlocks(space_->tables(), start, rounded));
+  }
 
   for (const auto &span : replacements) {
     protectUserPages(space_->tables(), reinterpret_cast<void *>(span.start),
@@ -1122,6 +1187,9 @@ AddressSpace &Vmar::space() const { return *space_; }
 
 void Vmar::unmap(const Mapping &mapping, uintptr_t start, size_t size) {
   auto address = reinterpret_cast<void *>(start);
+  if (space_->isGuest()) {
+    space_->removePages(dropGuestBlocks(space_->tables(), start, size));
+  }
 
   switch (mapping.kind) {
   case Kind::kAnonymous:

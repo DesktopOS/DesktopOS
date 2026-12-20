@@ -141,6 +141,17 @@ public:
     return pte;
   }
 
+  // eptPage for a level 2 entry mapping kMediumPageSize bytes. Bit 7 is the page size bit in this
+  // format too, and means nothing else in a leaf, so any cache type is allowed.
+  static constexpr Pte eptMediumPage(physaddr_t address, MemoryPermissions permissions,
+                                     MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(address % kMediumPageSize == 0);
+
+    auto pte = eptPage(address, permissions, cache);
+    pte.hardware.mPat = 1;
+    return pte;
+  }
+
   constexpr Pte &cache(MemoryCache cache) {
     assert(present());
 
@@ -377,6 +388,11 @@ static_assert(Pte::eptPage(0x1000, MemoryPermissions::kRead).present());
 static_assert(!Pte::eptPage(0x1000, MemoryPermissions::kRead).writable());
 static_assert(Pte::eptPage(0x1000, MemoryPermissions::kReadWrite).writable());
 static_assert(Pte::eptPage(0x1000, MemoryPermissions::kReadWrite).physicalAddress() == 0x1000);
+static_assert(!Pte::eptMediumPage(0x200000, MemoryPermissions::kReadWrite).table());
+static_assert(Pte::eptMediumPage(0x200000, MemoryPermissions::kReadWrite).physicalAddress() ==
+              0x200000);
+static_assert(!Pte::mediumPage(0x200000, MemoryPermissions::kReadWrite).table());
+static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kReadWriteExecute).table());
 static_assert(Pte(Pte::Type::kInvalid).invalid());
 static_assert(!Pte(Pte::Type::kReserved).invalid());
 
@@ -393,9 +409,9 @@ static_assert(
     0x1000);
 
 // Walks `root` (the physical address of a level 4 table, not necessarily the loaded one) to the
-// level 1 entry covering `address`, or nullptr if an intermediate table is missing. Walks through
-// the direct map rather than getPte, which uses the recursive self map and can only reach the
-// loaded address space.
+// level 1 entry covering `address`, or nullptr if an intermediate table is missing, as it is where
+// a guest's block is mapped (kernel/guest_blocks.h). Walks through the direct map rather than
+// getPte, which uses the recursive self map and can only reach the loaded address space.
 Pte *findUserPte(physaddr_t root, const void *address);
 
 void freePte(void *address);

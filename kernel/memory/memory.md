@@ -215,7 +215,9 @@ no size limit of its own:
   entries, and needs at most a path of nodes to each end of the range, or a node per
   level gained.
 - A present page needs a leaf, which covers 2 MB, so pages near each other share one;
-  pages a leaf or more apart cost a leaf each, plus the nodes above.
+  pages a leaf or more apart cost a leaf each, plus the nodes above. A pageset that is a
+  guest's memory is filled a leaf at a time where it can be, with 2 MB of contiguous pages
+  ([large pages](../guests.md#large-pages)).
 - A node whose entries all return to claimed and empty is freed, and its parent may
   follow, so a pager's table shrinks back as reclaim empties its cache. A leaf holding
   failed or unclaimed slots stays until those change or the pageset goes.

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <kernel/address_space.h>
 #include <kernel/compress.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
 #include <kernel/port.h>
@@ -816,7 +817,95 @@ PagesetFault Pageset::faultAhead(size_t offset) {
     return {PagesetFault::Kind::kAbsent};
   }
 
+  // One page of an untouched block would keep the rest from being produced with it.
+  if ((slot == kAllocated) && wantsBlockLocked(index)) {
+    return {PagesetFault::Kind::kAbsent};
+  }
+
   return produce(index, false);
+}
+
+bool Pageset::blockBlank(size_t first) const {
+  if (first + kBlockPages > size_ / kPageSize) {
+    return false;
+  }
+
+  auto blank = false;
+  slots_.visit(first, kBlockPages, [&blank](size_t, size_t pages, physaddr_t slot) {
+    blank = (pages == kBlockPages) && (slot == kAllocated);
+    return false;
+  });
+  return blank;
+}
+
+bool Pageset::wantsBlockLocked(size_t index) const {
+  return prefersBlocks_.load(std::memory_order_relaxed) && (source_ == Source::kZero) && !pinned_ &&
+         !volatile_ && !revoked() && (memoryPressure() == MemoryPressure::kNormal) &&
+         blockBlank(index - index % kBlockPages);
+}
+
+bool Pageset::blockWanted(size_t offset) {
+  Spinlock::Region lock(pagesLock_);
+  return wantsBlockLocked(offset / kPageSize);
+}
+
+void Pageset::produceBlock(size_t offset) {
+  constexpr unsigned kBlockOrder = std::countr_zero(kBlockPages);
+  auto base = allocateSplitPages(kBlockOrder, true);
+  if (!base) {
+    return;
+  }
+
+  auto produced = false;
+  try {
+    Spinlock::Region lock(pagesLock_);
+    auto index = offset / kPageSize;
+    if (wantsBlockLocked(index)) {
+      auto first = index - index % kBlockPages;
+      reserveSlots(first, kBlockPages);
+      for (size_t i = 0; i < kBlockPages; ++i) {
+        slots_.set(first + i, base + i * kPageSize);
+      }
+
+      // In one step rather than through writeSlot, whose other count is of reclaimable pages.
+      countCharge(kBlockPages, 0, 0);
+      produced = true;
+    }
+  } catch (const OutOfMemoryException &) {
+    // No page for the slot table, which a fault for one page then reports or makes room for.
+  }
+
+  for (size_t i = 0; !produced && (i < kBlockPages); ++i) {
+    freePage(base + i * kPageSize);
+  }
+}
+
+physaddr_t Pageset::block(size_t offset) {
+  assert(!(offset % kMediumPageSize));
+  if ((source_ == Source::kPager) || revoked()) {
+    return 0;
+  }
+
+  if (source_ == Source::kFixed) {
+    auto base = base_ + offset;
+    return ((offset + kMediumPageSize <= size_) && !(base % kMediumPageSize)) ? base : 0;
+  }
+
+  auto first = offset / kPageSize;
+  Spinlock::Region lock(pagesLock_);
+  if (first + kBlockPages > size_ / kPageSize) {
+    return 0;
+  }
+
+  // Most that are not a block fail at their first page.
+  auto base = slots_.get(first);
+  if (!present(base) || (base % kMediumPageSize)) {
+    return 0;
+  }
+  auto contiguous = slots_.visit(first, kBlockPages, [&](size_t index, size_t, physaddr_t slot) {
+    return slot == base + (index - first) * kPageSize;
+  });
+  return contiguous ? base : 0;
 }
 
 SystemCallError Pageset::write(size_t offset, const void *source, size_t length) {

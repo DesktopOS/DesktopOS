@@ -257,8 +257,9 @@ int64_t guestPages() {
   }
 }
 
-// Memory Linux frees comes back: a command that fills 256 MB raises what the worker holds, and
-// once it ends, the free blocks Linux reports bring it down again. Prints how long that took.
+// Memory Linux frees comes back: a command that fills 256 MB raises what the worker holds, by less
+// where Linux has free memory the worker holds already, and once it ends, the free blocks Linux
+// reports bring it down again by most of that. Prints how long that took.
 int testLinuxMemory() {
   constexpr int64_t kFilled = (int64_t{256} << 20) / 4096;
   std::string output, errors;
@@ -267,7 +268,7 @@ int testLinuxMemory() {
                          60, nullptr, &errors);
   auto ended = std::chrono::steady_clock::now();
   auto filled = guestPages();
-  if ((status != 0) || (before < 0) || (filled < before + kFilled * 3 / 4)) {
+  if ((status != 0) || (before < 0) || (filled < before + kFilled / 2)) {
     base::logError("Linux: filling 256 MB exited with %d and took the guest from %lld pages to "
                    "%lld.",
                    status, static_cast<long long>(before), static_cast<long long>(filled));
@@ -276,17 +277,21 @@ int testLinuxMemory() {
   for (;;) {
     auto pages = guestPages();
     auto waited = std::chrono::steady_clock::now() - ended;
-    if ((pages >= 0) && (pages <= filled - kFilled * 3 / 4)) {
-      base::logInfo("Linux: 256 MB it freed came back in %lld ms, leaving %lld MB.",
+    if ((pages >= 0) && (pages <= filled - (filled - before) * 3 / 4)) {
+      base::logInfo("Linux: 256 MB it freed came back in %lld ms, taking the guest from %lld MB to "
+                    "%lld MB, and it held %lld MB before.",
                     static_cast<long long>(
                         std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()),
-                    static_cast<long long>(pages * 4096 >> 20));
+                    static_cast<long long>(filled * 4096 >> 20),
+                    static_cast<long long>(pages * 4096 >> 20),
+                    static_cast<long long>(before * 4096 >> 20));
       return 0;
     }
     if (waited > std::chrono::seconds(60)) {
       base::logError("Linux: 256 MB it freed did not come back: the guest holds %lld pages, "
-                     "having held %lld.",
-                     static_cast<long long>(pages), static_cast<long long>(filled));
+                     "having held %lld, and %lld before.",
+                     static_cast<long long>(pages), static_cast<long long>(filled),
+                     static_cast<long long>(before));
       return 1;
     }
     usleep(100'000);

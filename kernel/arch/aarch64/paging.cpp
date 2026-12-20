@@ -15,6 +15,7 @@
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
 #include <kernel/debug.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
@@ -577,37 +578,36 @@ Pte userLeaf(const UserTables &tables, physaddr_t physical, MemoryPermissions pe
                       : Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true);
 }
 
-// Before a page whose contents the kernel or the monitor wrote is mapped into a guest. A guest
-// reads its memory uncached until it turns its translation on, so what was written through the
-// caches has to have reached memory, and its instruction fetches must not find what the page held
-// before. A process's accesses are cacheable, and coherent with every other.
-void prepareUserPage(const UserTables &tables, physaddr_t physical, MemoryPermissions permissions) {
-  if (!tables.guest) {
+// Before a page, or a block, whose contents the kernel or the monitor wrote is mapped into a guest.
+// A guest reads its memory uncached until it turns its translation on, so what was written through
+// the caches has to have reached memory, and its instruction fetches must not find what the page
+// held before. A process's accesses are cacheable, and coherent with every other. Device memory is
+// not in the direct map, and nothing wrote it through the caches.
+void prepareUserPage(const UserTables &tables, physaddr_t physical, size_t size,
+                     MemoryPermissions permissions) {
+  if (!tables.guest || !isPhysicalMemory(physical)) {
     return;
   }
-  writebackDataCache(physicalAddressToVirtual(physical), kPageSize);
+  writebackDataCache(physicalAddressToVirtual(physical), size);
   if ((permissions == MemoryPermissions::kReadExecute) ||
       (permissions == MemoryPermissions::kReadWriteExecute)) {
-    synchronizeInstructions(physicalAddressToVirtual(physical), kPageSize);
+    synchronizeInstructions(physicalAddressToVirtual(physical), size);
   }
 }
 
-// Walks down to the leaf, creating missing tables.
+// Walks down to the entry at `target`, the level of a leaf, creating missing tables and counting
+// them in `built`.
 //
 // Intermediate entries are marked user-accessible even though ARM does not require it: table
 // permission bits can only restrict, so the leaf decides. Setting it keeps this walk the same as
 // the x86-64 one, which requires the bit at every level.
-PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
-                            MemoryPermissions permissions, MemoryCache cache) {
-  assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
-  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+static Pte *buildUserEntry(const UserTables &tables, uintptr_t address, int target,
+                           uint64_t &built) {
+  assert(address < kUserAddressLimit);
 
-  uint64_t built = 0;
-  auto addr = reinterpret_cast<uintptr_t>(address);
   auto table = static_cast<Pte *>(physicalAddressToVirtual(tables.root));
-
-  for (int level = 4; level > 1; --level) {
-    auto entry = &table[indexAt(addr, level)];
+  for (int level = 4; level > target; --level) {
+    auto entry = &table[indexAt(address, level)];
 
     if (!entry->present()) {
       entry->update(
@@ -620,16 +620,36 @@ PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t 
     table = tableBelow(entry);
   }
 
-  auto pte = &table[indexAt(addr, 1)];
+  return &table[indexAt(address, target)];
+}
+
+PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
+                            MemoryPermissions permissions, MemoryCache cache) {
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  uint64_t built = 0;
+  auto pte = buildUserEntry(tables, reinterpret_cast<uintptr_t>(address), 1, built);
 
   // Must be invalid, not just non-present: protected and compressed pages are both invalid to the
   // hardware but still refer to something the kernel owns, and mapping over them would lose it.
   assert(pte->invalid());
 
   // No TLB maintenance: table walks may not cache invalid entries.
-  prepareUserPage(tables, physical, permissions);
+  prepareUserPage(tables, physical, kPageSize, permissions);
   pte->update(userLeaf(tables, physical, permissions, cache));
   return {1, built};
+}
+
+PageTableChange mapGuestBlock(const UserTables &tables, uintptr_t address, physaddr_t physical,
+                              MemoryPermissions permissions, MemoryCache cache) {
+  assert(tables.guest && !(address % kMediumPageSize));
+
+  uint64_t built = 0;
+  auto entry = buildUserEntry(tables, address, 2, built);
+  assert(entry->invalid());
+  prepareUserPage(tables, physical, kMediumPageSize, permissions);
+  entry->update(Pte::guestMediumPage(physical, permissions, cache));
+  return {kBlockPages, built};
 }
 
 // Replaces a live entry with a different page, for copy-on-write. mapUserPage refuses to overwrite
@@ -647,7 +667,7 @@ void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
   pte->update(Pte(Pte::Type::kInvalid));
   invalidateUserTlb(tables, address);
 
-  prepareUserPage(tables, physical, permissions);
+  prepareUserPage(tables, physical, kPageSize, permissions);
   pte->update(userLeaf(tables, physical, permissions, cache).copied(true));
 }
 
@@ -983,7 +1003,7 @@ void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
                       MemoryPermissions permissions, MemoryCache cache, bool copied) {
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->invalid());
-  prepareUserPage(tables, frame, permissions);
+  prepareUserPage(tables, frame, kPageSize, permissions);
   pte->update(userLeaf(tables, frame, permissions, cache).copied(copied));
 }
 
@@ -997,7 +1017,7 @@ void decompressUserPage(const UserTables &tables, void *address, physaddr_t phys
                         MemoryPermissions permissions, MemoryCache cache, bool copied) {
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->compressed());
-  prepareUserPage(tables, physical, permissions);
+  prepareUserPage(tables, physical, kPageSize, permissions);
   pte->update(userLeaf(tables, physical, permissions, cache).copied(copied));
 }
 

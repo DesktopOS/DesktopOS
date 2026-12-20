@@ -13,6 +13,7 @@
 #include <arch/vmx.h>
 #include <atomic>
 #include <cstring>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -148,6 +149,7 @@ constexpr uint32_t kLoadGuestEfer = 1u << 15;
 // What the extended page table and virtual processor identifier capabilities say.
 constexpr uint64_t kFourLevels = uint64_t{1} << 6;
 constexpr uint64_t kWriteBackTables = uint64_t{1} << 14;
+constexpr uint64_t kMediumPages = uint64_t{1} << 16;
 constexpr uint64_t kInvept = uint64_t{1} << 20;
 constexpr uint64_t kInveptSingle = uint64_t{1} << 25;
 constexpr uint64_t kInveptAll = uint64_t{1} << 26;
@@ -243,6 +245,7 @@ bool HasSingleContextFlush;
 bool HasAllContextFlush;
 bool HasAnyExceptionCode;
 bool HasTimeStampAux;
+bool HasBlocks;
 
 // cr0's and cr4's bits that the guest sees its own values of while the processor runs with
 // others, and the values they have while it runs. In cr0 those VMX operation fixes, but for
@@ -370,6 +373,18 @@ uint32_t settleControl(uint32_t capabilities, uint32_t wanted, uint32_t unwanted
   return wanted | must;
 }
 
+// Whether a guest cannot stop the machine by changing the size of a page it runs code from. On
+// processors from before 2020, code fetched through entries of two sizes for one address raises a
+// machine check, and a guest whose code is mapped in 2 MB pages can arrange that. Those that do not
+// say they are free of it are taken not to be.
+bool toleratesPageSizeChanges() {
+  constexpr uint32_t kHasCapabilities = 1u << 29;
+  constexpr uint32_t kArchitecturalCapabilities = 0x10a;
+  constexpr uint64_t kNoPageSizeMachineCheck = 1u << 6;
+  return (cpuid(0).eax >= 7) && (cpuid(7, 0).edx & kHasCapabilities) &&
+         (readMsr(kArchitecturalCapabilities) & kNoPageSizeMachineCheck);
+}
+
 // Reads what the boot processor's VMX has and settles what every guest runs with, or says what is
 // missing.
 const char *settle() {
@@ -430,6 +445,8 @@ const char *settle() {
       !(HasSingleContextFlush || HasAllContextFlush)) {
     return "the processor's extended page tables lack what guests need";
   }
+  HasBlocks =
+      (pages & kMediumPages) && toleratesPageSizeChanges() && commandLineNumber("guestlarge", 1);
   HasVirtualProcessorIds =
       (maySecondary & kVirtualProcessorIds) && (pages & kInvvpid) && (pages & kInvvpidAll);
   SecondaryControls = (static_cast<uint32_t>(secondary) | kExtendedPages | kUnrestricted |
@@ -521,6 +538,8 @@ void Vmx::Processor::turnOff() {
   on = false;
 }
 
+bool Vmx::hasBlocks() { return HasBlocks; }
+
 bool Vmx::present() {
   constexpr uint32_t kVmx = 1u << 5;
   return cpuid(1).ecx & kVmx;
@@ -556,8 +575,8 @@ bool Vmx::initializeProcessor() {
   }
   if (number == 0) {
     createBitmap();
-    reportPrintf("Guests: VMX, %s virtual processor identifiers",
-                 HasVirtualProcessorIds ? "with" : "without");
+    reportPrintf("Guests: VMX, virtual processor identifiers %s, 2 MB pages %s",
+                 HasVirtualProcessorIds ? "on" : "off", HasBlocks ? "on" : "off");
   }
   return true;
 }

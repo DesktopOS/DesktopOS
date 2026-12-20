@@ -400,6 +400,95 @@ guestEnd:
     pop rax
     iretq
 
+# Adds up the first byte of each page from 4 MB to 8 MB, leaving a one in each, and starts again
+# once the monitor has looked (checkLargePages).
+.global guestPages
+guestPages:
+    cpuid
+    mov esi, 0x400000
+    xor ebx, ebx
+.Lpage:
+    movzx eax, byte ptr [rsi]
+    add rbx, rax
+    mov byte ptr [rsi], 1
+    add rsi, 4096
+    cmp rsi, 0x800000
+    jb .Lpage
+    mov qword ptr [0xa040], rbx
+    jmp guestPages
+
+# The next three are measured, each between two cpuids. The first they run, before anything else of
+# their own, is for the monitor to give them their numbers in registers.
+#
+# Writes to each page from r14 to r15, then makes r13 reads, each of an address that follows from
+# the one before, at most r12 past r14.
+.global guestWalk
+guestWalk:
+    cpuid
+    mov rsi, r14
+.Ltouch:
+    mov byte ptr [rsi], 1
+    add rsi, 4096
+    cmp rsi, r15
+    jb .Ltouch
+    cpuid
+    mov eax, 1
+.Lwalk:
+    imul rax, rax, 1664525
+    add rax, 1013904223
+    mov rbx, rax
+    shr rbx, 16
+    and rbx, r12
+    movzx ecx, byte ptr [r14 + rbx]
+    add rax, rcx
+    dec r13
+    jnz .Lwalk
+    cpuid
+    jmp guestWalk
+
+# Interrupts itself by vector 0x40, r12 times.
+.global guestSelf
+guestSelf:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    sti
+    cpuid
+.Lself:
+    mov ecx, 0x83f
+    mov eax, 0x40
+    xor edx, edx
+    wrmsr
+    dec r12
+    jnz .Lself
+    cpuid
+    jmp guestSelf
+
+# Interrupts processor 1, which interrupts it back, r12 times. Neither halts.
+.global guestPing
+guestPing:
+    xor edx, edx
+    mov ecx, 0x80f
+    mov eax, 0x1ff
+    wrmsr
+    sti
+    cpuid
+    xor ebx, ebx
+.Lping:
+    inc ebx
+    mov ecx, 0x830
+    mov eax, 0x41
+    mov edx, 1
+    wrmsr
+.Lpong:
+    cmp dword ptr [0xa010], ebx
+    jb .Lpong
+    cmp rbx, r12
+    jb .Lping
+    cpuid
+    jmp guestPing
+
 .code16
 .global guestReal
 guestReal:
@@ -417,7 +506,8 @@ guestCodeEnd:
 extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRead[],
     guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
     guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[],
-    guestSleep[], guestCall[], guestCalls[], guestWatch[], guestEnd[];
+    guestSleep[], guestCall[], guestCalls[], guestWatch[], guestEnd[], guestPages[], guestWalk[],
+    guestSelf[], guestPing[];
 
 namespace {
 using namespace desktop;
@@ -425,7 +515,7 @@ using namespace desktop::guest_test;
 using namespace std::chrono_literals;
 
 // Where things are in every guest's memory. The first gigabyte is mapped as it is, in 2 MB pages,
-// though only the first 2 MB are memory.
+// though only the first 2 MB are memory, but for guests made with more.
 constexpr size_t kMemory = 2 << 20;
 constexpr uint64_t kTables = 0x1000;
 constexpr uint64_t kSegments = 0x4000;
@@ -479,20 +569,19 @@ struct Machine {
   uintptr_t mapped = 0;
   VmarHandle window;
 
-  Machine() {
+  explicit Machine(size_t size = kMemory) {
     if (!expect("guestCreate", createGuest(guest, memory)) ||
-        !expect("pagesetCreate", base::pagesetCreate(kMemory, 0, &pages)) ||
-        !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, kMemory)) ||
-        !expect("mapping a guest's memory",
-                map(0, kMemory, MemoryPermissions::kReadWriteExecute))) {
+        !expect("pagesetCreate", base::pagesetCreate(size, 0, &pages)) ||
+        !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, size)) ||
+        !expect("mapping a guest's memory", map(0, size, MemoryPermissions::kReadWriteExecute))) {
       return;
     }
 
-    expect("vmarReserve", base::vmarReserve(kCurrentAddressSpace, kMemory, 0, &mapped, &window));
+    expect("vmarReserve", base::vmarReserve(kCurrentAddressSpace, size, 0, &mapped, &window));
     VmarMapRequest request = {};
     request.vmar = window;
     request.requestedStart = mapped;
-    request.size = kMemory;
+    request.size = size;
     request.protection = request.maximumProtection = MemoryPermissions::kReadWrite;
     request.cache = MemoryCache::kWriteBack;
     request.pageset = pages;
@@ -510,7 +599,8 @@ struct Machine {
     (void)base::handleClose(guest);
   }
 
-  SystemCallError map(uint64_t address, size_t size, MemoryPermissions protection) {
+  SystemCallError map(uint64_t address, size_t size, MemoryPermissions protection,
+                      uint64_t offset = 0) {
     VmarMapRequest request = {};
     request.vmar = memory;
     request.requestedStart = address;
@@ -518,6 +608,7 @@ struct Machine {
     request.protection = request.maximumProtection = protection;
     request.cache = MemoryCache::kWriteBack;
     request.pageset = pages;
+    request.pagesetOffset = offset;
     uintptr_t start = ~uintptr_t{0};
     auto error = base::vmarMap(&request, &start);
     if ((error == SystemCallError::kSuccess) && (start != address)) {
@@ -1228,8 +1319,23 @@ void testEnd() {
                     [](uint32_t bits) { return !bits; }));
 }
 
-// How long a return to the monitor and back takes, which the console is told.
-void measure() {
+// How long things take, which the console is told.
+class Stopwatch {
+public:
+  // What passed since this was made or last asked, in nanoseconds for each of `count`.
+  long long each(uint64_t count) {
+    auto now = std::chrono::steady_clock::now();
+    auto took = std::chrono::duration_cast<std::chrono::nanoseconds>(now - start_).count();
+    start_ = now;
+    return took / static_cast<long long>(count);
+  }
+
+private:
+  std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+};
+
+// A return to the monitor and back.
+void measureExits() {
   Machine machine;
   Processor processor(machine, 0, guestIdentity);
   if (failures) {
@@ -1237,17 +1343,94 @@ void measure() {
   }
 
   constexpr int kExits = 20000;
-  auto start = std::chrono::steady_clock::now();
+  Stopwatch watch;
   for (int i = 0; i < kExits; ++i) {
     if (!processor.runTo("cpuid", VcpuExitReason::kProcessorIdentity)) {
       return;
     }
     processor.finish();
   }
-  auto took = std::chrono::steady_clock::now() - start;
-  base::logInfo("Guests: an exit to the monitor and back takes %lld ns.",
-                static_cast<long long>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(took).count() / kExits));
+  base::logInfo("Guests: an exit to the monitor and back takes %lld ns.", watch.each(kExits));
+}
+
+// Memory first used, and memory read all over, where most reads need an address translated.
+void measureMemory() {
+  constexpr uint64_t kFirst = 4 << 20;
+  constexpr uint64_t kSize = 256 << 20;
+  constexpr uint64_t kReads = 4'000'000;
+  Machine machine(kFirst + kSize);
+  Processor processor(machine, 0, guestWalk);
+  if (failures || !processor.runTo("the start", VcpuExitReason::kProcessorIdentity)) {
+    return;
+  }
+  auto &registers = processor.exit.registers;
+  registers.r12 = kSize - 1;
+  registers.r13 = kReads;
+  registers.r14 = kFirst;
+  registers.r15 = kFirst + kSize;
+  processor.finish();
+
+  Stopwatch watch;
+  if (!processor.runTo("touching memory", VcpuExitReason::kProcessorIdentity)) {
+    return;
+  }
+  auto touch = watch.each(kSize >> 20);
+  processor.finish();
+  if (processor.runTo("reading memory", VcpuExitReason::kProcessorIdentity)) {
+    base::logInfo("Guests: the first use of 1 MB takes %lld us, and a read anywhere in %llu MB "
+                  "%lld ns.",
+                  touch / 1000, static_cast<unsigned long long>(kSize >> 20), watch.each(kReads));
+  }
+}
+
+// Interrupts a processor sends itself, and round trips between two that run.
+void measureInterrupts() {
+  constexpr uint64_t kInterrupts = 20000;
+  {
+    Machine machine;
+    Processor processor(machine, 0, guestSelf);
+    if (failures || !processor.runTo("the start", VcpuExitReason::kProcessorIdentity)) {
+      return;
+    }
+    processor.exit.registers.r12 = kInterrupts;
+    processor.finish();
+    Stopwatch watch;
+    if (!processor.runTo("interrupting itself", VcpuExitReason::kProcessorIdentity)) {
+      return;
+    }
+    auto took = watch.each(kInterrupts);
+    if (check("a guest took another number of its own interrupts",
+              machine.results().timers == kInterrupts)) {
+      base::logInfo("Guests: an interrupt a processor sends itself takes %lld ns.", took);
+    }
+  }
+
+  if (std::thread::hardware_concurrency() < 2) {
+    return;
+  }
+  Machine machine;
+  Processor first(machine, 0, guestPing);
+  if (failures) {
+    return;
+  }
+  std::atomic<uint64_t> handle = 0;
+  std::thread other([&] {
+    Processor second(machine, 1, guestSpin);
+    handle = static_cast<uint64_t>(second.vcpu);
+    second.runTo("the second processor", VcpuExitReason::kKicked);
+  });
+  waitFor("the second processor did not run", [&] { return machine.results().count != 0; });
+  if (first.runTo("the start", VcpuExitReason::kProcessorIdentity)) {
+    first.exit.registers.r12 = kInterrupts;
+    first.finish();
+    Stopwatch watch;
+    if (first.runTo("interrupting another", VcpuExitReason::kProcessorIdentity)) {
+      base::logInfo("Guests: an interrupt to another processor and one back take %lld ns.",
+                    watch.each(kInterrupts));
+    }
+  }
+  expect("vcpuKick", base::vcpuKick(VcpuHandle(handle)));
+  other.join();
 }
 
 // Whether the processor could run guests, whatever the firmware and kernel make of it: one with
@@ -1316,12 +1499,15 @@ int main(int argc, char **argv) {
   testOtherThreads();
   testTwoProcessors();
   testMemory();
+  checkLargePages<Machine, Processor>(guestPages, VcpuExitReason::kProcessorIdentity);
   testState();
   testMove();
   testCalls();
   testPreemption();
   testEnd();
-  measure();
+  measureExits();
+  measureMemory();
+  measureInterrupts();
 
   // A process ends with a guest running, which nothing but its thread's end would stop.
   std::atomic<uint64_t> *count = nullptr;

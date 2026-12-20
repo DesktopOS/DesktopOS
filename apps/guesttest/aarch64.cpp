@@ -302,6 +302,24 @@ guestWrite:
     str x2, [x20, #0x40]
     b 1b
 
+// Adds up the first byte of each page from 4 MB to 8 MB, leaving a one in each, and starts again
+// once the monitor has looked (checkLargePages).
+.global guestPages
+guestPages:
+    hvc #0
+    mov x20, #0xa000
+    mov x1, #0x400000
+    mov x2, #0
+    mov w4, #1
+1:  ldrb w3, [x1]
+    add x2, x2, x3
+    strb w4, [x1]
+    add x1, x1, #4096
+    cmp x1, #0x800, lsl #12
+    b.lo 1b
+    str x2, [x20, #0x40]
+    b guestPages
+
 // Cleans and invalidates the page at 2 MB, then calls.
 .global guestInvalidate
 guestInvalidate:
@@ -354,7 +372,7 @@ guestCodeEnd:
 
 extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRead[],
     guestDeviceWrite[], guestDeviceSigned[], guestSpin[], guestAnswer[], guestAsk[], guestRead[],
-    guestWrite[], guestInvalidate[], guestCall[], guestFault[], guestSleep[];
+    guestWrite[], guestInvalidate[], guestCall[], guestFault[], guestSleep[], guestPages[];
 
 namespace {
 using namespace desktop;
@@ -363,7 +381,7 @@ using namespace std::chrono_literals;
 
 // Where things are in every guest's memory. Its first 16 MB are mapped as normal memory and the
 // rest of the first gigabyte as a device's, in 2 MB blocks, though only the first 2 MB are
-// memory.
+// memory, but for guests made with more.
 constexpr size_t kMemory = 2 << 20;
 constexpr uint64_t kTables = 0x1000;
 constexpr uint64_t kStack = 0x9000;
@@ -436,20 +454,19 @@ struct Machine {
   uintptr_t mapped = 0;
   VmarHandle window;
 
-  Machine() {
+  explicit Machine(size_t size = kMemory) {
     if (!expect("guestCreate", createGuest(guest, memory)) ||
-        !expect("pagesetCreate", base::pagesetCreate(kMemory, 0, &pages)) ||
-        !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, kMemory)) ||
-        !expect("mapping a guest's memory",
-                map(0, kMemory, MemoryPermissions::kReadWriteExecute))) {
+        !expect("pagesetCreate", base::pagesetCreate(size, 0, &pages)) ||
+        !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, size)) ||
+        !expect("mapping a guest's memory", map(0, size, MemoryPermissions::kReadWriteExecute))) {
       return;
     }
 
-    expect("vmarReserve", base::vmarReserve(kCurrentAddressSpace, kMemory, 0, &mapped, &window));
+    expect("vmarReserve", base::vmarReserve(kCurrentAddressSpace, size, 0, &mapped, &window));
     VmarMapRequest request = {};
     request.vmar = window;
     request.requestedStart = mapped;
-    request.size = kMemory;
+    request.size = size;
     request.protection = request.maximumProtection = MemoryPermissions::kReadWrite;
     request.cache = MemoryCache::kWriteBack;
     request.pageset = pages;
@@ -467,7 +484,8 @@ struct Machine {
     (void)base::handleClose(guest);
   }
 
-  SystemCallError map(uint64_t address, size_t size, MemoryPermissions protection) {
+  SystemCallError map(uint64_t address, size_t size, MemoryPermissions protection,
+                      uint64_t offset = 0) {
     VmarMapRequest request = {};
     request.vmar = memory;
     request.requestedStart = address;
@@ -475,6 +493,7 @@ struct Machine {
     request.protection = request.maximumProtection = protection;
     request.cache = MemoryCache::kWriteBack;
     request.pageset = pages;
+    request.pagesetOffset = offset;
     uintptr_t start = ~uintptr_t{0};
     auto error = base::vmarMap(&request, &start);
     if ((error == SystemCallError::kSuccess) && (start != address)) {
@@ -1076,6 +1095,7 @@ int main(int argc, char **argv) {
   testOtherThreads();
   testTwoProcessors();
   testMemory();
+  checkLargePages<Machine, Processor>(guestPages, VcpuExitReason::kHypervisorCall);
   testState();
   testMove();
   measure();

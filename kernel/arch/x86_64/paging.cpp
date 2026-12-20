@@ -20,6 +20,7 @@
 #include <kernel/runtime.h>
 
 #include <kernel/address_space.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/user_tables.h>
 #include <kernel/user_walk.h>
 
@@ -336,7 +337,7 @@ Pte *findUserPte(physaddr_t root, const void *address) {
   auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
   for (int level = 4; level > 1; --level) {
     auto entry = &table[tableIndex(address, level)];
-    if (!entry->present()) {
+    if (!entry->table()) {
       return nullptr;
     }
 
@@ -384,17 +385,15 @@ static Pte userLeaf(const UserTables &tables, physaddr_t physical, MemoryPermiss
   return Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true);
 }
 
-PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
-                            MemoryPermissions permissions, MemoryCache cache) {
+// The entry at `target`, the level of a leaf, covering `address`, creating the missing tables above
+// it and counting them in `built`. Intermediate entries are permissive: the leaf restricts access,
+// and an intermediate entry can only remove permissions.
+static Pte *buildUserEntry(const UserTables &tables, const void *address, int target,
+                           uint64_t &built) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
-  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
 
-  uint64_t built = 0;
   auto table = reinterpret_cast<Pte *>(physicalAddressToVirtual(tables.root));
-
-  // Walk down to the level 1 table, creating missing tables. Intermediate entries are permissive:
-  // the leaf restricts access, and an intermediate entry can only remove permissions.
-  for (int level = 4; level > 1; --level) {
+  for (int level = 4; level > target; --level) {
     auto entry = &table[tableIndex(address, level)];
 
     if (!entry->present()) {
@@ -404,17 +403,38 @@ PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t 
       ++built;
     }
 
-    assert(entry->user());
+    assert(entry->table() && entry->user());
     table = tableBelow(entry);
   }
 
-  auto pte = &table[tableIndex(address, 1)];
+  return &table[tableIndex(address, target)];
+}
+
+PageTableChange mapUserPage(const UserTables &tables, void *address, physaddr_t physical,
+                            MemoryPermissions permissions, MemoryCache cache) {
+  assert(reinterpret_cast<uintptr_t>(address) % kPageSize == 0);
+
+  uint64_t built = 0;
+  auto pte = buildUserEntry(tables, address, 1, built);
 
   // Must be invalid, not just non-present: protected and compressed pages are both invalid to the
   // hardware but still refer to something the kernel owns, and mapping over them would lose it.
   assert(pte->invalid());
   pte->update(userLeaf(tables, physical, permissions, cache));
   return {1, built};
+}
+
+PageTableChange mapGuestBlock(const UserTables &tables, uintptr_t address, physaddr_t physical,
+                              MemoryPermissions permissions, MemoryCache cache) {
+  assert(tables.guest && !(address % kMediumPageSize));
+
+  uint64_t built = 0;
+  auto entry = buildUserEntry(tables, reinterpret_cast<void *>(address), 2, built);
+  assert(entry->invalid());
+  entry->update((guestExtension() == GuestExtension::kVmx)
+                    ? Pte::eptMediumPage(physical, permissions, cache)
+                    : Pte::mediumPage(physical, permissions, cache).user(true));
+  return {kBlockPages, built};
 }
 
 void remapCopiedUserPage(UserTables &tables, void *address, physaddr_t physical,
@@ -714,7 +734,7 @@ uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit) {
 
     for (int level = 4; level > 1; --level) {
       auto entry = &table[tableIndex(address, level)];
-      if (!entry->present()) {
+      if (!entry->table()) {
         // Skip everything this entry could cover: 512^(level - 1) pages.
         auto span = uintptr_t{kPageSize} << (9 * (level - 1));
         at = alignUp(at + 1, span);
@@ -968,24 +988,25 @@ PageRelease dropLazyUserPages(UserTables &tables, void *address, size_t size, si
 }
 
 // Frees an address space: every user page, every table leading to one, and the level 4 table. Only
-// the lower half is walked; the upper half is the kernel's and is shared.
+// the lower half is walked; the upper half is the kernel's and is shared. A guest's has no pages
+// left by now, in blocks or otherwise, since all it had were pagesets'.
 void destroyUserAddressSpace(physaddr_t root) {
   auto level4 = reinterpret_cast<Pte *>(physicalAddressToVirtual(root));
 
   for (unsigned i4 = 0; i4 < 256; ++i4) {
-    if (!level4[i4].present()) {
+    if (!level4[i4].table()) {
       continue;
     }
 
     auto level3 = tableBelow(&level4[i4]);
     for (unsigned i3 = 0; i3 < 512; ++i3) {
-      if (!level3[i3].present()) {
+      if (!level3[i3].table()) {
         continue;
       }
 
       auto level2 = tableBelow(&level3[i3]);
       for (unsigned i2 = 0; i2 < 512; ++i2) {
-        if (!level2[i2].present()) {
+        if (!level2[i2].table()) {
           continue;
         }
 

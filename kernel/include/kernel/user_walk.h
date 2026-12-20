@@ -76,7 +76,9 @@ bool walkUserTable(Pte *table, int level, uintptr_t base, uintptr_t start, uintp
 // leaves whose table lies entirely inside the range, after that table's own entries have been
 // visited, so a table's children are offered before the table itself.
 //
-// User tables never hold large pages, so every present entry above the leaves is a table.
+// A guest's blocks (kernel/guest_blocks.h), which are leaves above level 1, are not visited: the
+// callers that unmap a guest's pages or change them take its blocks away first. No other user
+// tables hold large pages.
 template <typename Leaf, typename Covered>
 void walkUserRange(physaddr_t root, uintptr_t start, uintptr_t end, Leaf &&leaf,
                    Covered &&covered) {

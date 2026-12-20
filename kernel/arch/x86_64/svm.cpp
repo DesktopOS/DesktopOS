@@ -12,6 +12,7 @@
 #include <arch/svm.h>
 #include <atomic>
 #include <cstring>
+#include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -66,6 +67,7 @@ constexpr uint16_t kAllRegisters = 0xffff;
 bool HasNextInstruction;
 bool HasTimeStampAux;
 bool HasPauseFilter;
+bool HasBlocks;
 
 // What a guest may reach without an exit: no port, and of the model-specific registers those that
 // VMLOAD and VMSAVE switch. The same for every guest. A set bit is an exit.
@@ -123,6 +125,8 @@ const char *missing(uint32_t &asids) {
 constexpr uint32_t intercept(Svm::Exit exit) { return 1u << (exit & 0x1f); }
 } // namespace
 
+bool Svm::hasBlocks() { return HasBlocks; }
+
 bool Svm::present() {
   constexpr uint32_t kSvm = 1u << 2;
   return (cpuid(0x80000000).eax >= kSvmFeatures) && (cpuid(0x80000001).ecx & kSvm);
@@ -144,8 +148,10 @@ bool Svm::initializeProcessor() {
     HasNextInstruction = cpuid(0x8000000a).edx & kNextInstruction;
     HasTimeStampAux = cpuid(0x80000001).edx & kRdtscp;
     HasPauseFilter = (cpuid(0x8000000a).edx & kPauseFilter) == kPauseFilter;
+    HasBlocks = commandLineNumber("guestlarge", 1);
     createPermissions();
-    reportPrintf("Guests: SVM, %u address space identifiers", asids);
+    reportPrintf("Guests: SVM, %u address space identifiers, 2 MB pages %s", asids,
+                 HasBlocks ? "on" : "off");
   }
 
   auto &processor = Processor::All[number];

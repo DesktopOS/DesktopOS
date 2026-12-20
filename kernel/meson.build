@@ -75,6 +75,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'memory/address_space.cpp',
   'memory/compress.cpp',
   'memory/compress_test.cpp',
+  'memory/guest_blocks.cpp',
   'memory/init.cpp',
   'memory/interop.cpp',
   'memory/pageset.cpp',

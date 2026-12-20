@@ -9,7 +9,10 @@
 #pragma once
 #include <atomic>
 #include <base/log.h>
+#include <base/system/guest.h>
 #include <base/system/handle.h>
+#include <base/system/pageset.h>
+#include <base/system/vmar.h>
 #include <chrono>
 #include <stdint.h>
 #include <thread>
@@ -53,6 +56,86 @@ template <typename Condition> bool waitFor(const char *what, Condition reached) 
 // Has TestService create a guest that this process pays for, as a monitor is given one by the
 // service that may create them. The error is guestCreate's, or that of reaching the service.
 SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory);
+
+// Memory the kernel can map in pages of 2 MB, with single pages of them emptied, taken away and
+// made read-only: the guest loses those and nothing beside them. `code` adds up the first byte of
+// each page from kLargeFirst to kLargeEnd, leaving a one in each, and stops for `done` before each
+// pass. The Machine and Processor are the architecture's.
+constexpr uint64_t kLargeFirst = 4 << 20;
+constexpr uint64_t kLargeEnd = 8 << 20;
+
+template <typename Machine, typename Processor>
+void checkLargePages(const uint8_t *code, VcpuExitReason done) {
+  constexpr uint64_t kPage = 0x1000;
+  constexpr uint64_t kPages = (kLargeEnd - kLargeFirst) / kPage;
+  constexpr uint64_t kTaken = kLargeFirst + 700 * kPage;
+  Machine machine(kLargeEnd);
+  Processor processor(machine, 0, code);
+  if (failures || !processor.runTo("the start", done)) {
+    return;
+  }
+  auto &exit = processor.exit;
+  auto &count = machine.results().count;
+
+  // What the pages held before, added up, and that each now holds a one.
+  auto pass = [&](const char *what, uint64_t wanted) {
+    processor.finish();
+    if (!processor.runTo(what, done)) {
+      return false;
+    }
+    auto held = true;
+    for (auto page = kLargeFirst; page < kLargeEnd; page += kPage) {
+      held = held && (machine.bytes[page] == 1);
+    }
+    return check(what, (count == wanted) && held);
+  };
+  if (!pass("new memory is not zeroes", 0) || !pass("the guest lost a page", kPages)) {
+    return;
+  }
+
+  // Emptied, from this side of it.
+  auto emptied = kLargeFirst + 5 * kPage;
+  expect("pagesetDiscard", base::pagesetDiscard(machine.pages, emptied, kPage));
+  check("an emptied page is not zeroes", !machine.bytes[emptied]);
+  if (!pass("another page than the one emptied was lost", kPages - 1)) {
+    return;
+  }
+
+  // A whole 2 MB emptied is new memory again.
+  expect("pagesetDiscard", base::pagesetDiscard(machine.pages, kLargeFirst, 2 << 20));
+  if (!pass("other memory than the 2 MB emptied was lost", kPages / 2) ||
+      !pass("the guest lost a page", kPages)) {
+    return;
+  }
+
+  // Taken out of the guest, and put back with what it held.
+  expect("vmarFree", base::vmarFree(machine.memory, kTaken, kPage));
+  processor.finish();
+  if (!processor.runTo("a read of a page taken away", VcpuExitReason::kMemoryAccess) ||
+      !check("the page is not the one taken away", exit.address == kTaken)) {
+    return;
+  }
+  expect("mapping a page",
+         machine.map(kTaken, kPage, MemoryPermissions::kReadWriteExecute, kTaken));
+  if (!processor.runTo("the page back", done)) {
+    return;
+  }
+  check("the page taken away lost what it held", count == kPages);
+
+  // Read-only, and writable again.
+  expect("vmarProtect", base::vmarProtect(machine.memory, kTaken, kPage, MemoryPermissions::kRead));
+  processor.finish();
+  if (!processor.runTo("a write to a read-only page", VcpuExitReason::kMemoryAccess) ||
+      !check("the write is not to the read-only page",
+             (exit.address == kTaken) && (exit.error == SystemCallError::kAccessDenied))) {
+    return;
+  }
+  expect("vmarProtect",
+         base::vmarProtect(machine.memory, kTaken, kPage, MemoryPermissions::kReadWriteExecute));
+  if (processor.runTo("the page writable", done)) {
+    check("the read-only page lost what it held", count == kPages);
+  }
+}
 
 #if defined(__x86_64__)
 // Whether QEMU emulates this processor. It has bugs that a guest can set off, which end QEMU or

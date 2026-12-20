@@ -94,9 +94,20 @@ private:
   friend class AddressSpace;
 
   struct FaultAnswer {
-    enum class Kind { kResolved, kRejected, kWait } kind;
+    enum class Kind {
+      kResolved,
+      kRejected,
+
+      // `request` has to be answered first.
+      kWait,
+
+      // The block at `offset` of `pageset` is to be produced first, with no lock held.
+      kBlock
+    } kind;
     PagerRequestRef request;
     SystemCallError error = SystemCallError::kFault;
+    PagesetRef pageset;
+    size_t offset = 0;
   };
 
   // One span of a range being made local, and its new record. Computed before anything is written,
@@ -246,8 +257,16 @@ private:
   // the pages are freed depends on the span's kind, and a range can cross several.
   void unmap(const Mapping &mapping, uintptr_t start, size_t size);
 
-  // Backs the page, unless no span covers it or the span forbids the access.
-  FaultAnswer fault(uintptr_t page, bool write, bool fetch, bool allowPager);
+  // Backs the page, unless no span covers it or the span forbids the access. With `blocks`, answers
+  // kBlock where the pageset wants a block produced first (Pageset::wantsBlock); the caller asks
+  // again without it once it has tried.
+  FaultAnswer fault(uintptr_t page, bool write, bool fetch, bool allowPager, bool blocks);
+
+  // Maps the whole block `page` is in with one entry, in a guest's tables, and returns whether it
+  // is mapped so. It is not where the block reaches outside `span`, sits differently in the
+  // pageset, or is not contiguous in physical memory (Pageset::block). Pages of it mapped one by
+  // one before give way to the entry.
+  bool mapBlock(const RangeAllocator<Mapping, SpanCharge>::Span &span, uintptr_t page);
 
   // Whether the kernel may write the present page at `page` through the direct map on a debugger's
   // behalf, giving the reservation its own copy first if it shows a copy-on-write span's shared

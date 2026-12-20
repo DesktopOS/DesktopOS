@@ -164,6 +164,10 @@ public:
   // Whether this processor has VMX, which is all the boot processor asks before choosing it.
   static bool present();
 
+  // Whether the processor maps guests' memory in 2 MB pages, once the boot processor's
+  // initializeProcessor has run.
+  static bool hasBlocks();
+
   // Readies this processor for guests, or says why it cannot and returns false. The boot
   // processor's turn also says what it has.
   static bool initializeProcessor();

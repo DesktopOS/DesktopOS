@@ -321,6 +321,16 @@ public:
     return pte;
   }
 
+  // guestPage for a level 2 block descriptor mapping kMediumPageSize bytes.
+  static constexpr Pte guestMediumPage(physaddr_t address, MemoryPermissions permissions,
+                                       MemoryCache cache = MemoryCache::kWriteBack) {
+    assert(address % kMediumPageSize == 0);
+
+    auto pte = guestPage(address, permissions, cache);
+    pte.hardware.mNotBlock = 0;
+    return pte;
+  }
+
   constexpr bool reserved() const {
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }

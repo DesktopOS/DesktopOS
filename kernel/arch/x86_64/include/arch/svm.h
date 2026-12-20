@@ -189,6 +189,10 @@ public:
   // Whether this processor has SVM, which is all the boot processor asks before choosing it.
   static bool present();
 
+  // Whether guests' memory is mapped in 2 MB pages, which every processor with nested paging can,
+  // once the boot processor's initializeProcessor has run.
+  static bool hasBlocks();
+
   // Readies this processor for guests, or says why it cannot and returns false. The boot
   // processor's turn also says what it has. resumeProcessor gives SVM its registers again after
   // power took them.

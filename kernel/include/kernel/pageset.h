@@ -301,8 +301,34 @@ public:
   // The page at `offset` for a mapping to show before anything touches it, as Vmar::mapAhead does:
   // fault() for a read without the pager, except that a compressed page, or one being compressed,
   // is left as it is and reported kAbsent. Restoring it would undo the sweep for a page nobody
-  // asked for, and every fault in front of it would do so again.
+  // asked for, and every fault in front of it would do so again. So is a page of a block
+  // wantsBlock() would have produced whole.
   PagesetFault faultAhead(size_t offset);
+
+  // Has the pageset's pages produced in blocks where it can: a first touch of 2 MB nobody has
+  // touched, aligned to its size in the pageset, produces all of it, physically contiguous, for a
+  // guest's tables to map with one entry (kernel/guest_blocks.h). Set when a guest first maps the
+  // pageset and never cleared. It changes nothing for a pageset whose pages are not produced on
+  // touch.
+  void preferBlocks() { prefersBlocks_.store(true, std::memory_order_relaxed); }
+
+  // Whether the block holding `offset` is one a fault there should have produced whole first, with
+  // produceBlock: nothing in it has been touched, and memory is not short, when the pages of it
+  // that are never used would cost too much.
+  bool wantsBlock(size_t offset) {
+    return prefersBlocks_.load(std::memory_order_relaxed) && blockWanted(offset);
+  }
+
+  // Produces the block holding `offset`, zeroed, unless something in it has been produced by then
+  // or no block is free, when faults produce its pages one by one. Called without locks, as
+  // clearing 2 MB takes too long to hold one.
+  void produceBlock(size_t offset);
+
+  // The physical address of the block at `offset`, which is aligned to its size, if every page of
+  // it is present and they are contiguous and aligned, so that one entry can map it; zero
+  // otherwise. Always zero for a pageset a pager fills, whose pages are written with its leave one
+  // at a time.
+  physaddr_t block(size_t offset);
 
   // Copies `length` bytes of kernel memory into the page at `offset`, which they must not run past,
   // as a store through a writable mapping would: a page the pager has not supplied is asked for,
@@ -672,6 +698,14 @@ private:
   // wants and tells fault() to create one.
   PagesetFault produce(size_t index, bool write);
 
+  // wantsBlock() for a pageset that prefers them, and for a slot with pagesLock_ held.
+  bool blockWanted(size_t offset);
+  bool wantsBlockLocked(size_t index) const;
+
+  // Whether the block of slots from `first` is inside the pageset, claimed, and untouched, in which
+  // case one entry of the slot table stands for all of it. Called with pagesLock_ held.
+  bool blockBlank(size_t first) const;
+
   // Restores a compressed or compressing slot to a page, and returns whether the slot now holds
   // one. Other slots are left alone.
   //
@@ -742,6 +776,9 @@ private:
   // Set at creation for kernel-filled pages that must stay where they are; see pinned(). Fixed
   // pagesets are pinned by their source and do not set this.
   bool pinned_ = false;
+
+  // See preferBlocks().
+  std::atomic<bool> prefersBlocks_ = false;
 
   // The device holding this pageset's memory, if any, and for a device an IOMMU translates, where
   // the memory starts in its translation. Written under that device's memoryLock_.

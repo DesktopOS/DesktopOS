@@ -15,6 +15,7 @@
 #include <atomic>
 #include <kernel/debug.h>
 #include <kernel/guest.h>
+#include <kernel/guest_blocks.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -765,6 +766,14 @@ SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state
 GuestExtension guestExtension() { return Extension.load(std::memory_order_relaxed); }
 
 bool guestsSupported() { return guestExtension() != GuestExtension::kNone; }
+
+// AMD's nested tables have a process's format, in which a block cannot be write-combining
+// (Pte::mediumPage).
+bool guestBlocksSupported(MemoryCache cache) {
+  return (guestExtension() == GuestExtension::kVmx)
+             ? Vmx::hasBlocks()
+             : (Svm::hasBlocks() && (cache != MemoryCache::kWriteCombining));
+}
 
 void initializeGuests() {
   if (currentPcb()->number == 0) {
