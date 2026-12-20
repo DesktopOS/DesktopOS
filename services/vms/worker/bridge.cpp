@@ -1139,7 +1139,23 @@ private:
   void sendInput(const Shown &shown, uint32_t kind, uint32_t code = 0, bool on = false,
                  int32_t x = 0, int32_t y = 0) {
     desktop_bridge_input input = {
-        shown.id, kind, code, on, x, y, capsLock_ ? DESKTOP_BRIDGE_CAPS_LOCK : 0};
+        shown.id, kind, code, on, x, y, capsLock_ ? DESKTOP_BRIDGE_CAPS_LOCK : 0, 0, 0};
+    send(DESKTOP_BRIDGE_INPUT, input);
+  }
+
+  // The same, at the pointer's position.
+  void sendPointer(const Shown &shown, uint32_t kind, const window::Event &event, uint32_t code = 0,
+                   bool on = false) {
+    auto scale = shown.window.configuration().scale;
+    desktop_bridge_input input = {shown.id,
+                                  kind,
+                                  code,
+                                  on,
+                                  event.x,
+                                  event.y,
+                                  capsLock_ ? DESKTOP_BRIDGE_CAPS_LOCK : 0,
+                                  window::pixelsAt(event.x, scale) + event.pastX,
+                                  window::pixelsAt(event.y, scale) + event.pastY};
     send(DESKTOP_BRIDGE_INPUT, input);
   }
 
@@ -1201,16 +1217,15 @@ private:
     }
     case window::Input::kEnter:
     case window::Input::kMotion:
-      sendInput(*shown, DESKTOP_BRIDGE_MOTION, 0, false, event.x, event.y);
+      sendPointer(*shown, DESKTOP_BRIDGE_MOTION, event);
       break;
     case window::Input::kLeave:
       sendInput(*shown, DESKTOP_BRIDGE_LEAVE);
       break;
     case window::Input::kButton:
       if (auto code = linuxButton(static_cast<::Button>(event.button))) {
-        sendInput(*shown, DESKTOP_BRIDGE_BUTTON, code,
-                  static_cast<::ButtonAction>(event.buttonAction) == ::ButtonAction::PRESS, event.x,
-                  event.y);
+        sendPointer(*shown, DESKTOP_BRIDGE_BUTTON, event, code,
+                    static_cast<::ButtonAction>(event.buttonAction) == ::ButtonAction::PRESS);
       }
       break;
     case window::Input::kScroll:
@@ -1269,7 +1284,7 @@ private:
       sendFormats(DESKTOP_BRIDGE_DRAGGED, event.formats);
       [[fallthrough]];
     case window::Input::kDragMotion:
-      sendInput(*shown, DESKTOP_BRIDGE_DRAG_MOTION, event.dragActions, false, event.x, event.y);
+      sendPointer(*shown, DESKTOP_BRIDGE_DRAG_MOTION, event, event.dragActions);
       break;
     case window::Input::kDragLeave:
       sendInput(*shown, DESKTOP_BRIDGE_DRAG_LEAVE);

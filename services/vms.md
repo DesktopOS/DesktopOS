@@ -925,9 +925,10 @@ Steam is then in the launcher. What games need beyond what any program does:
 - **Waits as Windows does them.** Linux's kernel has `ntsync`, which Wine uses in place of slower
   waits of its own, and has Wine answer the system calls of programs that make them without
   Windows' libraries (`SYSCALL_USER_DISPATCH`).
-- **The whole display**, which a game that asks for it covers. Games are X11's programs, which on a
-  scaled display [draw at 1 and are enlarged](vms/bridge.md#windows): at 200%, a game has half the
-  display's width and height to draw.
+- **The whole display**, which a game that asks for it covers, and [draws each pixel
+  of](vms/bridge.md#x11-programs-that-cover-the-display) whatever the display's scale. A GPU too slow
+  for that many takes a lower resolution from the game's own settings. A game in a tile is enlarged
+  on a scaled display.
 - **User namespaces**, which Steam's containers are made of, are any user's to make.
 
 ### What runs in a guest
@@ -1177,8 +1178,9 @@ On x86_64 under KVM on a Core i9-9980XE (2026-12-19), with GE-Proton 11-19 in De
 both covered the display at about 115 frames a second drawn on the processor, with input and rumble
 of a simulated Xbox controller over Bluetooth and DualSense over USB, each unplugged and plugged in
 again as the game ran. With [TestGpu](#testing-the-gpu) as either GPU, both found the GPU's driver in
-Proton's container. Steam was run as far as its sign-in window. None of its games has been run, nor
-any game on a GPU that draws.
+Proton's container. On a display of 2560x1600 at 167% (2026-12-20), both drew all of its pixels, at
+about 25 frames a second on the processor. Steam was run as far as its sign-in window. None of its
+games has been run, nor any game on a GPU that draws.
 
 ## Limitations
 

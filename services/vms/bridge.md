@@ -50,16 +50,34 @@ were.
 - **A popup** is a popup of the host's, beside the rectangle it is anchored to. One that does not
   take the keyboard, such as a tooltip, takes no input.
 - **An X11 window** is one of these by its type, its transience and whether it is override-redirect.
-  X11 has no scale, so on a scaled display its windows are drawn at 1 and enlarged. Every toplevel
-  is at the top left of X's screen, and a popup's place there is taken as one in its window. A menu
-  beside an open one of the same window is its submenu, which opens on the menu's other side where
-  the display has no room, and X is told where each popup went.
+  X11 has no scale, so on a scaled display its windows are drawn at 1 and enlarged, but for those
+  that [cover the display](#x11-programs-that-cover-the-display). Every toplevel is at the top left
+  of X's screen, and a popup's place there is taken as one in its window. A menu beside an open one
+  of the same window is its submenu, which opens on the menu's other side where the display has no
+  room, and X is told where each popup went.
 - **Fullscreen** works from either side: a program may ask, and Super+Enter tells it.
 - **Closing** a window, or stopping the computer, asks the program, which may first ask a person.
 
 A program draws at the scale of its window's display. A picture drawn for a size the window no longer
 has is not shown: the bridge waits for the program to draw the new one, up to 200 ms, after which it
 shows what there is at the new size.
+
+### X11 programs that cover the display
+
+An X11 program that asks to cover the display, as a game or a video player does, draws each of its
+pixels, whatever the display's scale. X's screen is the display's size in pixels, so a game finds
+that resolution, and the lower ones X offers with it.
+
+- **Which windows.** Those whose own program has asked, for as long as they cover the display. One
+  that a person covers it with, by Super+Enter, is enlarged as it was in its tile, so that its text
+  stays the size it was, unless its program has asked before.
+- **Cursors and popups** of such a window are in pixels as it is, and so is the pointer's position.
+  What a program draws at a fixed number of pixels is small on a dense display.
+- **A lower resolution** that the program sets, as a game's settings do, is that of its window, which
+  X enlarges to the display. Only that program sees it, and only for windows it made before it set it:
+  one made after is the display's size.
+- **On another display** than the one X's screen was, X's screen becomes that display as the window
+  covers it.
 
 ### Pictures
 
@@ -160,6 +178,9 @@ Keys are sent by their place on the keyboard, and Linux's layout is the US one. 
 
 The chords for copying are the older ones because a terminal in Linux takes Control+C for its own.
 
+The pointer's position is its pixel in the window, which a Wayland program on a scaled display is
+given as a fraction of a unit.
+
 A wheel's click is one in Linux too. Fingers on a touchpad scroll by a distance, which each of Linux's
 toolkits multiplies by a factor of its own, whatever the display's scale. The bridge sends a distance
 between them: where the host's own programs move 40 units, Chromium's and Electron's move about 60,
@@ -204,6 +225,8 @@ name, so the agent writes one that is its own dark style and has `XDG_DATA_DIRS`
 - X11's programs are not told of the color scheme.
 - An icon that is an XPM image is not shown.
 - Applications that run in a terminal are not in the launcher.
-- The screen programs are told of is the first display as it was when the bridge connected.
+- The screen programs are told of is the first display as it was when the bridge connected, until an
+  X11 program [covers another](#x11-programs-that-cover-the-display).
+- An X11 program in a tile, a game among them, is enlarged on a scaled display.
 - D-Bus services an environment installs are not started on demand: the message bus is one for all
   environments, and does not see their files.

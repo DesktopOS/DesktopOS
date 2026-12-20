@@ -345,6 +345,9 @@ typedef struct desktop_bridge_input {
   int32_t x;
   int32_t y;
   uint32_t flags;
+  // Where `x`, `y` is the pointer's position, its pixel in the window.
+  int32_t pixel_x;
+  int32_t pixel_y;
 } desktop_bridge_input;
 
 // The actions of a drag, as window/drag.h's bits.
