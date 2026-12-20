@@ -351,32 +351,35 @@ std::optional<bool> guestPaused() {
   return seen ? std::optional<bool>(seen->paused) : std::nullopt;
 }
 
-// Linux grows as it runs short of memory: dd, filling one buffer 256 MB larger than the memory
-// Linux has, has Linux plug more in. Only where the guest may grow, as it may not on a machine of
-// 2 GB or less: run with --memory 4G.
+// Linux grows as fast as a program fills memory: dd, filling one buffer nearly as large as the
+// memory Linux may have, has it plug more in several times over within a second or two, and is not
+// killed meanwhile. Only where the guest may grow by as much, as it may not on a machine of 2 GB or
+// less: run with --memory 4G.
 int testLinuxGrowth() {
   auto seen = guestSeen(false);
   if (!seen || !seen->total) {
     base::logError("Linux: VmManager.guests gave no memory figures for the guest.");
     return 1;
   }
-  if (seen->most <= seen->bytes) {
-    base::logInfo("Linux growing: skipped. The guest may not grow past %llu MB.",
-                  static_cast<unsigned long long>(seen->bytes >> 20));
+  // Nearly 2 GB at most, which is all one read gives.
+  constexpr uint64_t kLeast = uint64_t{256} << 20;
+  auto bytes = std::min(seen->most - kLeast, uint64_t{1792} << 20);
+  if (bytes < seen->bytes + kLeast) {
+    base::logInfo("Linux growing: skipped. The guest has %llu MB and may have %llu.",
+                  static_cast<unsigned long long>(seen->bytes >> 20),
+                  static_cast<unsigned long long>(seen->most >> 20));
     return 0;
   }
-  auto bytes = seen->total + (uint64_t{256} << 20);
   std::string output, errors;
-  auto status = runLinux(
-      {"sh", "-c", "dd if=/dev/zero bs=" + std::to_string(bytes) + " count=1 2>/dev/null | wc -c"},
-      output, 120, nullptr, &errors);
+  auto status =
+      runLinux({"dd", "if=/dev/zero", "of=/dev/null", "bs=" + std::to_string(bytes), "count=1"},
+               output, 120, nullptr, &errors);
   auto grown = guestSeen(false);
-  if ((status != 0) || (strtoull(output.c_str(), nullptr, 10) != bytes) || !grown ||
-      (grown->bytes <= seen->bytes)) {
-    base::logError("Linux: filling %llu MB exited with %d, printing \"%s\" and \"%s\", and the "
-                   "guest went from %llu MB to %llu.",
-                   static_cast<unsigned long long>(bytes >> 20), status, output.c_str(),
-                   errors.c_str(), static_cast<unsigned long long>(seen->bytes >> 20),
+  if ((status != 0) || !grown || (grown->bytes <= seen->bytes)) {
+    base::logError("Linux: filling %llu MB exited with %d, printing \"%s\", and the guest went "
+                   "from %llu MB to %llu.",
+                   static_cast<unsigned long long>(bytes >> 20), status, errors.c_str(),
+                   static_cast<unsigned long long>(seen->bytes >> 20),
                    static_cast<unsigned long long>(grown ? grown->bytes >> 20 : 0));
     return 1;
   }

@@ -20,17 +20,26 @@ inline constexpr uint32_t kHotplugMemory = 24;
 // nothing until Linux touches it, and one unplugged is discarded. See
 // services/vms.md#memory.
 //
+// Linux as the port builds it says when it has run out of memory, before it kills a process for
+// want of it: a feature and a field of the configuration that are DesktopOS's own.
+//
 // The calls below are made under the machine's lock, as the device's registers are.
 class HotplugMemory : public Device {
 public:
-  // The device's block. Linux plugs and unplugs whole page blocks, of 4 MB as the port builds it,
-  // two of these.
+  // The device's block, and the whole page blocks, of 4 MB as the port builds it, that Linux plugs
+  // and unplugs.
   static constexpr uint64_t kBlock = uint64_t{2} << 20;
+  static constexpr uint64_t kPageBlock = uint64_t{4} << 20;
 
   // `address` and `size` are the region's, which Memory maps (Memory::pluggable).
   HotplugMemory(Memory &memory, std::function<void()> raise, uint64_t address, uint64_t size);
 
-  // Asks Linux to have `bytes` plugged, a multiple of kBlock no more than the region's size.
+  // Called when Linux has run out of memory, to request more if it may have it. The processor that
+  // found none waits for the call, and then reads what was requested.
+  std::function<void()> exhausted;
+
+  // Asks Linux to have `bytes` plugged, down to a multiple of kPageBlock and no more than the
+  // region's size.
   void request(uint64_t bytes);
   uint64_t requested() const { return requested_; }
 
@@ -46,6 +55,7 @@ protected:
   void notified(unsigned queue) override;
   void reset() override;
   uint32_t configuration(uint64_t offset, unsigned size) override;
+  void configure(uint64_t offset, unsigned size, uint32_t value) override;
 
 private:
   // Carries out a request, writing the response into the chain, and says how many bytes it wrote.

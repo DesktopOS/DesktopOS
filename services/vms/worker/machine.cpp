@@ -15,6 +15,7 @@
 #include "sound.h"
 #include <algorithm>
 #include <base/log.h>
+#include <base/system/system.h>
 #include <chrono>
 #include <time.h>
 #include <unistd.h>
@@ -113,6 +114,7 @@ bool Machine::start(SavedGuest *saved) {
     auto hotplug = std::make_unique<virtio::HotplugMemory>(
         memory_, line(static_cast<unsigned>(devices_.size())), pluggableAddress, pluggable);
     hotplug_ = hotplug.get();
+    hotplug_->exhausted = [this] { exhausted(); };
     devices_.push_back(std::move(hotplug));
   }
   if (aperture_) {
@@ -435,6 +437,26 @@ void Machine::grow() {
   }
 }
 
+void Machine::exhausted() {
+  // It waits for what it is still plugging in.
+  if (hotplug_->requested() > hotplug_->plugged()) {
+    return;
+  }
+  // Linux kills a process if it is let have no more. Where the host has none to spare, that is
+  // better than the host ending the worker, and all of Linux with it.
+  SystemMemoryInfo host = {};
+  if ((base::systemMemoryInfo(&host) == SystemCallError::kSuccess) &&
+      (host.pressure == MemoryPressure::kCritical)) {
+    base::logDebug("Linux ran out of memory, and the computer has none to spare.");
+    return;
+  }
+  // What it was unplugging is wanted after all.
+  if (hotplug_->requested() < hotplug_->plugged()) {
+    hotplug_->request(hotplug_->plugged());
+  }
+  grow();
+}
+
 bool Machine::shrink() {
   // What Linux keeps free of what it plugged in, for what it does next.
   constexpr uint64_t kKeep = uint64_t{128} << 20;
@@ -458,7 +480,8 @@ bool Machine::shrinking() {
 
 void Machine::settle() {
   std::lock_guard guard(lock_);
-  if (hotplug_) {
+  // Linux may have run out of memory meanwhile, and be plugging in more.
+  if (hotplug_ && (hotplug_->requested() < hotplug_->plugged())) {
     hotplug_->request(hotplug_->plugged());
   }
 }

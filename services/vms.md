@@ -953,10 +953,21 @@ virtio-mem:
   ([agent.md](vms/agent.md)), and the worker asks for a quarter more than Linux has, and at
   least 256 MB, up to the region's size. Linux takes on any allocation (`vm.overcommit_memory=1`),
   however much larger than the memory it has, and grows as the program touches it.
-  Nothing slows the program meanwhile, so one that fills memory faster than Linux plugs it in is
-  killed for want of it. On x86_64 under KVM on a Core i9-9980XE (2026-12-17), `dd` filling one
-  buffer of 1,248 MB in a guest that started with 1 GB was killed in four runs of four, with 128 to
-  896 MB plugged in, so the suite's growth check fails there.
+- **Running out.** A program can fill memory faster than the agent says it is short. So Linux tells
+  the memory device before it kills a process for want of memory, and also once an allocation has
+  waited 100 ms for Linux to reclaim some, since reclaiming can go on for minutes, freeing a few
+  pages of files that are wanted back at once. The worker then asks for more as it does for
+  Pressure, and whatever was allocating waits until the first of it is there, for up to 10 s. This
+  is the [port](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/README.md)'s own
+  change to Linux, with a feature and a configuration field of the device's that virtio does not
+  have. Linux kills a process once it has all it may have, and when the host's [memory
+  pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) is critical: the worker then
+  asks for no more, since the host would end the worker, and all of Linux with it. A container's own
+  memory limit is not Linux running out.
+- **What describes the memory.** Linux needs 2 MB for its record of each 128 MB before it can use
+  them, in memory for itself rather than memory it can unplug. The driver sets 4 MB aside for that,
+  and may use Linux's last reserve as well. While Linux has less than 32 MB free for itself, it
+  keeps the next 128 MB it plugs in for itself.
 - **Unplugging.** As the guest pauses, once it has reclaimed, the worker asks Linux to unplug all
   it plugged in but 128 MB of what it has free, and gives it 5 s. Linux unplugs only the blocks it
   can move every page off; the rest stays plugged.
@@ -1003,17 +1014,17 @@ folder approved while the guest runs, and in Linux's home when run in `/Volumes/
 home directory is there, where the host reads a file, a link and a 300 KB file Linux made, Linux
 reads as the user's a file and a 200 KB one the host writes, and sees the host's rename and
 removals, and a directory the host watches tells it of a file Linux adds, that memory a command
-filled comes back once it ends, that Linux grows to fill one buffer 256 MB larger than the memory it
-has, that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM
-and Linux hangs up on its command, that a server in Linux is reached at its port on the host's
-loopback, both ways and with each end ending its sending in turn, and by a program in another
-sandbox with `network:local`, and that `VmManager.guests` lists the agent but not Linux's kernel
-threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image made in `system`
-of its BusyBox and musl, and runs a container from it that serves a shared folder at the port it
-publishes on the host's loopback, and one that looks a name up and writes to a shared folder, that a
-container binding a declined folder is refused with a message naming it, and that `exec` carries
-input and output on its upgraded connection, with each end's end of sending. `linux` also runs a
-program that [uses the GPU](#testing-the-gpu), and
+filled comes back once it ends, that Linux grows as fast as a command fills one buffer nearly as
+large as the memory it may have, that a busy command on a busy host has stolen time, that `linux`
+with no input ends on SIGTERM and Linux hangs up on its command, that a server in Linux is reached
+at its port on the host's loopback, both ways and with each end ending its sending in turn, and by a
+program in another sandbox with `network:local`, and that `VmManager.guests` lists the agent but not
+Linux's kernel threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image
+made in `system` of its BusyBox and musl, and runs a container from it that serves a shared folder
+at the port it publishes on the host's loopback, and one that looks a name up and writes to a shared
+folder, that a container binding a declined folder is refused with a message naming it, and that
+`exec` carries input and output on its upgraded connection, with each end's end of sending. `linux`
+also runs a program that [uses the GPU](#testing-the-gpu), and
 [windowtest](../apps/testsuite/linux/windowtest.c), one like it that draws in shared memory, whose
 window `linux` finds on the desktop as Linux's and has closed. Where the run attaches a network,
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page

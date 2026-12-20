@@ -15,6 +15,9 @@
 namespace desktop::vms::worker::virtio {
 namespace {
 
+// DesktopOS's own feature, with which the driver writes to the configuration's `exhausted`.
+constexpr uint64_t kExhaustedFeature = uint64_t{1} << 23;
+
 // Requests (virtio 1.3, 5.15.6), each a type, padding, and for all but UnplugAll an address and a
 // count of blocks.
 constexpr uint16_t kPlug = 0;
@@ -53,16 +56,17 @@ struct Configuration {
   uint64_t usableRegionSize;
   uint64_t pluggedSize;
   uint64_t requestedSize;
+  uint32_t exhausted;
 };
 } // namespace
 
 HotplugMemory::HotplugMemory(Memory &memory, std::function<void()> raise, uint64_t address,
                              uint64_t size)
-    : Device(kHotplugMemory, 0, 1, memory, std::move(raise)), address_(address), size_(size),
-      plugged_(size / kBlock, false) {}
+    : Device(kHotplugMemory, kExhaustedFeature, 1, memory, std::move(raise)), address_(address),
+      size_(size), plugged_(size / kBlock, false) {}
 
 void HotplugMemory::request(uint64_t bytes) {
-  bytes = std::min(bytes, size_) & ~(kBlock - 1);
+  bytes = std::min(bytes, size_) & ~(kPageBlock - 1);
   if (bytes == requested_) {
     return;
   }
@@ -116,6 +120,12 @@ uint32_t HotplugMemory::configuration(uint64_t offset, unsigned size) {
   configuration.pluggedSize = plugged();
   configuration.requestedSize = requested_;
   return field(&configuration, sizeof(configuration), offset, size);
+}
+
+void HotplugMemory::configure(uint64_t offset, unsigned size, uint32_t) {
+  if ((offset == offsetof(Configuration, exhausted)) && (size == 4) && exhausted) {
+    exhausted();
+  }
 }
 
 void HotplugMemory::notified(unsigned index) {

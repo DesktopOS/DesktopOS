@@ -261,8 +261,9 @@ private:
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
   // Asks Linux to plug in more memory, up to the most it may have, as the agent says it runs
-  // short; under lock_.
+  // short, or as Linux says it has run out, before it kills a process for want of it; under lock_.
   void grow();
+  void exhausted();
 
 #if defined(__x86_64__)
   // The thread of a processor: the first enters Linux, and the others start in real mode at the
