@@ -835,6 +835,12 @@ private:
                                                       : window::Presentation::kNormal;
       opened = co_await window.open(title.c_str(), window::Role::kTiled, presentation, 0,
                                     std::move(entry));
+      // The host has a window be as its program's last was left, and a game leaves fullscreen as it
+      // ends, so its next start would be in a tile.
+      if (opened && (presentation == window::Presentation::kFullscreen) &&
+          !window.configuration().fullscreen) {
+        (void)(co_await window.setFullscreen(true) && co_await window.refreshConfiguration());
+      }
       if (opened && (presentation == window::Presentation::kFloating) && message.width &&
           message.height) {
         (void)(co_await window.setSize(message.width, message.height) &&

@@ -55,7 +55,9 @@ were.
   of X's screen, and a popup's place there is taken as one in its window. A menu beside an open one
   of the same window is its submenu, which opens on the menu's other side where the display has no
   room, and X is told where each popup went.
-- **Fullscreen** works from either side: a program may ask, and Super+Enter tells it.
+- **Fullscreen** works from either side: a program may ask, and Super+Enter tells it. One that asks as
+  it opens gets it even where the host [remembers](../windows.md#where-windows-go-back-to) its last
+  window in a tile, as it does a game that leaves fullscreen before it ends.
 - **Closing** a window, or stopping the computer, asks the program, which may first ask a person.
 
 A program draws at the scale of its window's display. A picture drawn for a size the window no longer
