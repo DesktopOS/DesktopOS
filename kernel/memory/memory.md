@@ -387,7 +387,8 @@ pageset's [charge](#pageset-charges) at once.
 `pagesetPresence` says which of a range's pages hold contents: a bit for each page in memory or
 compressed. The rest read as zeroes, or come from the pager. A program that saves an anonymous
 pageset, such as a guest's memory, reads only those pages. A page can be added or taken as soon as
-the call returns.
+the call returns. `objectInfo` says how many pages of an anonymous pageset are in memory and how many
+are compressed, at no cost for its size.
 
 Pressure uses free, cached and [lazily freed](#lazily-freed-memory) pages relative to
 total memory. It therefore also includes dirty cache pages that are not immediately

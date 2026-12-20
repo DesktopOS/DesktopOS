@@ -233,14 +233,19 @@ void Pageset::fillInfo(ObjectInfo &info) {
   }
   into.cache = requiredCache_;
 
-  // The size grows and the volatile flag changes under this lock, so both are read as of one
-  // moment.
+  // The size grows, the volatile flag changes and pages come and go under this lock, so all are
+  // read as of one moment.
   Spinlock::Region lock(pagesLock_);
   into.size = size_;
   if (volatile_) {
     flags |= kPagesetVolatile;
   }
   into.flags = flags;
+  if ((into.source == PagesetSource::kAnonymous) &&
+      hasRights(info.rights.as<PagesetRights>(), PagesetRights::kRead)) {
+    into.residentPages = chargedPages_;
+    into.compressedPages = chargedCompressed_;
+  }
 }
 
 uint64_t Pageset::tablePages() {

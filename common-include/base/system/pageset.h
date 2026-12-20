@@ -76,6 +76,13 @@ struct PagesetInfo {
   // other modes may then be requested too.
   MemoryCache cache;
   uint32_t reserved;
+
+  // The pages an anonymous pageset holds in memory, and those it holds compressed. The rest of its
+  // size cost nothing so far. Zero for any other source, and for a handle without kRead, which may
+  // not ask which pages hold anything either (pagesetPresence). Out of date as soon as they are
+  // read: a page can be touched, compressed or discarded at any time.
+  uint64_t residentPages;
+  uint64_t compressedPages;
 };
 } // namespace desktop
 

@@ -748,6 +748,17 @@ static int discardsPagesetPages() {
     ++failures;
   }
 
+  // Nothing touches the pages between, so the pageset holds exactly what was not discarded,
+  // compressed or not.
+  desktop::ObjectInfo info;
+  failures += desktop::base::objectInfo(pages, &info) != desktop::SystemCallError::kSuccess;
+  if (info.pageset.residentPages + info.pageset.compressedPages != kPages - 2) {
+    debugf("  the pageset holds %llu page(s) and %llu compressed after the discard, not %zu.\n",
+           static_cast<unsigned long long>(info.pageset.residentPages),
+           static_cast<unsigned long long>(info.pageset.compressedPages), kPages - 2);
+    ++failures;
+  }
+
   auto bytes = reinterpret_cast<volatile char *>(at);
   for (size_t page = 0; page < kPages; ++page) {
     auto wanted = ((page == 1) || (page == 2)) ? char{0} : kPattern;
