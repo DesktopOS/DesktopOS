@@ -701,6 +701,28 @@ int main() {
     checkDelivery("entering", out, 0, 1, Input::kEnter);
     checkValue("forty pixels in at 2.0 is twenty logical", out[0].event.x, 20);
     checkValue("and so is forty down", out[0].event.y, 20);
+    checkValue("on the unit's first pixel", out[0].event.pastX, 0);
+
+    // With the unit, which of its pixels, so a client can find the window's last one.
+    out.clear();
+    seat.pointer(kAbsolute, 119, 138, 0, 0, 0, 0, out);
+    checkDelivery("moving to the right edge", out, 0, 1, Input::kMotion);
+    checkValue("the last pixel is in the last unit", out[0].event.x, 49);
+    checkValue("as its second pixel", out[0].event.pastX, 1);
+    checkValue("the last but one down is in the last unit too", out[0].event.y, 49);
+    checkValue("as its first", out[0].event.pastY, 0);
+
+    // Every pixel comes back from its unit at a scale that does not divide one.
+    seat.place({Placement{1, {20, 40, 100, 100}, {20, 40, 100, 100}, 200}}, out);
+    auto exact = true;
+    for (int32_t pixel = 0; pixel < 100; ++pixel) {
+      out.clear();
+      seat.pointer(kAbsolute, 20 + pixel, 40 + pixel, 0, 0, 0, 0, out);
+      const auto &event = out.back().event;
+      exact = exact && desktop::window::pixelsAt(event.x, 200) + event.pastX == pixel &&
+              desktop::window::pixelsAt(event.y, 200) + event.pastY == pixel;
+    }
+    check("every pixel comes back at 1.67", exact);
   }
 
   // A button event before the pointer has reported a position has nowhere to go.

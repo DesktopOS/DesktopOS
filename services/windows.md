@@ -393,7 +393,8 @@ suite's display test had flushed its test picture, and as soon as `vkpresent` an
 
 Window dimensions and input coordinates use logical units. Scale is an integer in
 120ths: 120 means 1.0, 180 means 1.5 and 240 means 2.0. Buffer dimensions and damage
-use pixels. Use the shared conversion helpers so allocation and rendering agree
+use pixels. An input event also says which of its unit's pixels the pointer is on
+(`pastX` and `pastY`), for a client that needs the pixel. Use the shared conversion helpers so allocation and rendering agree
 on rounding. Placement uses whole logical units, and an output's logical size is
 rounded down, so at a scale that does not divide it, as the system scale or one set by
 hand may not (see the scales offered, below), the output can have up to a unit of pixels

@@ -2438,6 +2438,8 @@ private:
       built.setKind(kindOf(event.kind));
       built.setX(event.x);
       built.setY(event.y);
+      built.setPastX(event.pastX);
+      built.setPastY(event.pastY);
       built.setScrollVertical(event.scrollVertical);
       built.setScrollHorizontal(event.scrollHorizontal);
       built.setScrollPhase(static_cast<::ScrollPhase>(event.scrollPhase));

@@ -253,12 +253,14 @@ uint32_t Seat::insideOf(int32_t x, int32_t y) const {
   return placement->content.meet(point).empty() ? 0 : window;
 }
 
-void Seat::localTo(const Placement &placement, int32_t &x, int32_t &y) const {
+void Seat::localTo(const Placement &placement, Event &event) const {
   auto scale = placement.scale ? placement.scale : kUnitScale;
-  x = static_cast<int32_t>(
-      (static_cast<int64_t>(x - static_cast<int32_t>(placement.content.x)) * kUnitScale) / scale);
-  y = static_cast<int32_t>(
-      (static_cast<int64_t>(y - static_cast<int32_t>(placement.content.y)) * kUnitScale) / scale);
+  auto local = [scale](int32_t pixel, int32_t &unit, int16_t &past) {
+    unit = static_cast<int32_t>((static_cast<int64_t>(pixel) * kUnitScale) / scale);
+    past = static_cast<int16_t>(pixel - window::pixelsAt(unit, scale));
+  };
+  local(x_ - static_cast<int32_t>(placement.content.x), event.x, event.pastX);
+  local(y_ - static_cast<int32_t>(placement.content.y), event.y, event.pastY);
 }
 
 void Seat::leave(std::vector<Delivery> &into) {
@@ -286,10 +288,8 @@ void Seat::enter(uint32_t window, std::vector<Delivery> &into) {
 
   Event event;
   event.kind = Input::kEnter;
-  event.x = x_;
-  event.y = y_;
   if (const auto *placement = placementOf(window)) {
-    localTo(*placement, event.x, event.y);
+    localTo(*placement, event);
   }
 
   into.push_back({window, event});
@@ -586,9 +586,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       if (const auto *placement = placementOf(drag_.target)) {
         Event event;
         event.kind = Input::kScroll;
-        event.x = x_;
-        event.y = y_;
-        localTo(*placement, event.x, event.y);
+        localTo(*placement, event);
         event.scrollVertical = scrollVertical;
         event.scrollHorizontal = scrollHorizontal;
         event.scrollPhase = scrollPhase;
@@ -601,9 +599,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       if (placement && drag_.accepted) {
         Event event;
         event.kind = Input::kDrop;
-        event.x = x_;
-        event.y = y_;
-        localTo(*placement, event.x, event.y);
+        localTo(*placement, event);
         event.dragAction = drag_.accepted;
         into.push_back({drag_.target, event});
         gesture.dropTarget = drag_.target;
@@ -799,9 +795,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     if (const auto *latched = placementOf(scrolling_)) {
       Event event;
       event.kind = Input::kScroll;
-      event.x = x_;
-      event.y = y_;
-      localTo(*latched, event.x, event.y);
+      localTo(*latched, event);
       event.scrollVertical = scrollVertical;
       event.scrollHorizontal = scrollHorizontal;
       event.scrollPhase = scrollPhase;
@@ -818,24 +812,18 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     return gesture;
   }
 
-  auto localX = x_;
-  auto localY = y_;
-  localTo(*placement, localX, localY);
-
   // Motion first, so a button event reaches a window that already knows where the pointer is.
   if (x_ != was || y_ != wasY) {
     Event event;
     event.kind = Input::kMotion;
-    event.x = localX;
-    event.y = localY;
+    localTo(*placement, event);
     into.push_back({over_, event});
   }
 
   if (button) {
     Event event;
     event.kind = Input::kButton;
-    event.x = localX;
-    event.y = localY;
+    localTo(*placement, event);
     event.code = button;
     event.action = action;
     event.dismissedPopup = dismissedPopup;
@@ -845,8 +833,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   if (scrolls) {
     Event event;
     event.kind = Input::kScroll;
-    event.x = localX;
-    event.y = localY;
+    localTo(*placement, event);
     event.scrollVertical = scrollVertical;
     event.scrollHorizontal = scrollHorizontal;
     event.scrollPhase = scrollPhase;
@@ -905,9 +892,7 @@ void Seat::retarget(bool moved, std::vector<Delivery> &into) {
     if (placement) {
       Event event;
       event.kind = Input::kDragEnter;
-      event.x = x_;
-      event.y = y_;
-      localTo(*placement, event.x, event.y);
+      localTo(*placement, event);
       event.dragActions = drag_.actions;
       event.formats = drag_.formats;
       into.push_back({window, event});
@@ -918,9 +903,7 @@ void Seat::retarget(bool moved, std::vector<Delivery> &into) {
   if (moved && placement) {
     Event event;
     event.kind = Input::kDragMotion;
-    event.x = x_;
-    event.y = y_;
-    localTo(*placement, event.x, event.y);
+    localTo(*placement, event);
     event.dragActions = drag_.actions;
     into.push_back({window, event});
   }
@@ -955,9 +938,7 @@ void Seat::dragModifiers(bool shift, bool control, std::vector<Delivery> &into) 
   if (const auto *placement = drag_.target ? placementOf(drag_.target) : nullptr) {
     Event event;
     event.kind = Input::kDragMotion;
-    event.x = x_;
-    event.y = y_;
-    localTo(*placement, event.x, event.y);
+    localTo(*placement, event);
     event.dragActions = actions;
     into.push_back({drag_.target, event});
   }

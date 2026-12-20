@@ -1451,6 +1451,8 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.kind = kindOf(event.getKind());
     carried.x = event.getX();
     carried.y = event.getY();
+    carried.pastX = event.getPastX();
+    carried.pastY = event.getPastY();
     carried.key = static_cast<uint16_t>(event.getKey());
     carried.keyAction = static_cast<uint8_t>(event.getKeyAction());
     carried.button = static_cast<uint16_t>(event.getButton());

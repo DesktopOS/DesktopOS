@@ -213,6 +213,10 @@ struct Event {
   // kClose: the computer is stopping, and ends this program in a few seconds, so there is no time
   // to ask a person anything.
   bool stopping = false;
+  // How many pixels past those of `x` and `y` the pointer is: its pixel in the window is
+  // pixelsAt(x, scale) + pastX.
+  int16_t pastX = 0;
+  int16_t pastY = 0;
   // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
   std::string text;
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero

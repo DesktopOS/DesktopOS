@@ -244,10 +244,8 @@ struct InputEvent {
 
   # The pointer position in this window's logical units. Logical rather than buffer pixels, since
   # the client lays out in the units `configure` gave it and hit-tests against that layout. Damage
-  # is in pixels because it describes memory.
-  #
-  # Sub-unit positions are not carried, so at a scale of 2.0 two adjacent pixels map to one
-  # position. Fixed-point coordinates would fix that; nothing needs it yet.
+  # is in pixels because it describes memory. `pastX` and `pastY` say which of a unit's pixels the
+  # pointer is on.
   x @1 :Int32;
   y @2 :Int32;
 
@@ -321,6 +319,11 @@ struct InputEvent {
   # For `close`, the computer is stopping (Compositor.closeAll), and ends the program in a few
   # seconds whatever it does with its window, so a question would not be answered in time.
   stopping @22 :Bool;
+
+  # How many pixels past those of `x` and `y` the pointer is, for a client that needs its exact
+  # pixel, which is window::pixelsAt(x, scale) + pastX. Zero at a scale of 1.0; at 2.0, zero or one.
+  pastX @23 :Int16;
+  pastY @24 :Int16;
 }
 
 # The kind of window, which determines its placement and decoration.

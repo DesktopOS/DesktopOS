@@ -101,7 +101,8 @@ enum class Input {
   kChord,
 };
 
-// Pointer positions are local logical units; relative motion is in device counts.
+// Pointer positions are local logical units; relative motion is in device counts. `pastX` and
+// `pastY` are how many pixels past the position's the pointer is; see window.capnp's InputEvent.
 //
 // `code` is the ordinal of the device class's Key or Button, carried as a number so this file needs
 // neither enum. The compositor converts it back when sending.
@@ -109,6 +110,8 @@ struct Event {
   Input kind = Input::kMotion;
   int32_t x = 0;
   int32_t y = 0;
+  int16_t pastX = 0;
+  int16_t pastY = 0;
   uint16_t code = 0;
 
   // The ordinal of the KeyAction or ButtonAction. Not a flag, since keys have three actions
@@ -482,9 +485,10 @@ private:
   // the window and hover state fixed, since a drag belongs to where it started.
   void repoint();
 
-  // Converts a point to a window's logical units, which the window measures itself in. Damage is in
-  // pixels because it describes memory; this describes a position in the layout.
-  void localTo(const Placement &placement, int32_t &x, int32_t &y) const;
+  // Gives an event the pointer's position in a window's logical units, which the window measures
+  // itself in, and how many pixels past it the pointer is. Damage is in pixels because it describes
+  // memory; this describes a position in the layout.
+  void localTo(const Placement &placement, Event &event) const;
 
   void enter(uint32_t window, std::vector<Delivery> &into);
   void leave(std::vector<Delivery> &into);
