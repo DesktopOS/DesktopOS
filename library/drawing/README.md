@@ -57,11 +57,13 @@ one with an emoji presentation selector (U+FE0F) even when the requested font ha
 character. Emoji are drawn in color from `Noto Color Emoji`, a COLRv1 font that Skia renders through
 FreeType at any size ([fonts](../../fonts/README.md)).
 
-Glyphs are rendered with grayscale antialiasing and FreeType's light hinting, which fits them to
-the pixel grid only vertically, so baselines, x-heights and cap heights are crisp. Advances are the
+Glyphs are rendered with grayscale antialiasing and FreeType's light hinting, which fits them to the
+pixel grid only vertically, so baselines, x-heights and cap heights are crisp. Advances are the
 font's own, unrounded, and glyphs are placed at quarter-pixel positions along the line, so a line's
-width follows its size at every size and scale and only its end is rounded. Skia keeps rasterized glyphs in its own cache, so recorded
-pictures and blobs keep what they draw with after the `Text` is gone.
+width follows its size at every size and scale and only its end is rounded. Coverage is [corrected
+for the text's color](../../ports/skia/README.md#coverage), which keeps light text on a dark
+background from coming out thin. Skia keeps rasterized glyphs in its own cache, so recorded pictures
+and blobs keep what they draw with after the `Text` is gone.
 
 ### Where fonts are found
 

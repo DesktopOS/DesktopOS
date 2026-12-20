@@ -57,7 +57,8 @@ blocks only.
      cannot, the compositor folds this into the first conversion.
 - **Blending stays in the composition space's encoding,** on sRGB-encoded values, as it is today,
   so antialiased text and translucent surfaces look as they do now. Blending in linear light would
-  change both and is not proposed.
+  change both and is not proposed. Text's coverage is
+  [corrected for its color](../ports/skia/README.md#coverage) instead.
 - **Colors outside the destination's gamut are clipped** (relative colorimetric, each channel
   clamped after the conversion matrix), as Skia and skcms do. A perceptual mapping for content
   much wider than its destination is [later work](#gamut).

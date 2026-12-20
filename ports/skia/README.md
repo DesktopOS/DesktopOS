@@ -158,3 +158,26 @@ fallback by script and language, and painting.
 See the [drawing demo](../../apps/ui-demo/README.md) for tests, measurements,
 and limits. The [native UI document](../../library/ui.md#rendering-and-text)
 describes the GPU direction and remaining framework work.
+
+### Coverage
+
+Glyphs are blended on sRGB-encoded values, as everything is
+([color](../../services/color-proposal.md)), which puts down too much of dark text's edges and too
+little of light text's. Skia corrects for that by adjusting each glyph's coverage for the
+luminance of the text's color as it rasterizes the glyph, on the CPU whether the CPU or Graphite
+then draws it, and keeps one rasterization of a glyph for each of eight levels of luminance it is
+drawn in. The correction looks only at the text's color and assumes a background that contrasts
+with it. [meson.build](meson.build) sets it up:
+
+- `SK_GAMMA_APPLY_TO_A8` applies it to text antialiased in gray, which Skia's FreeType typeface
+  otherwise leaves uncorrected.
+- `SK_GAMMA_EXPONENT` is 1.8, the gamma DirectWrite corrects for by default. Skia's own default,
+  sRGB's transfer function, makes light text heavier than DirectWrite does.
+- `SK_GAMMA_CONTRAST` is 1, the most Skia takes, which adds coverage back to dark text. Without it
+  the correction leaves small dark text looking washed out.
+
+Compared on the build machine on 2026-12-20, by a scratch program over the host build of Skia, with
+Noto Sans at 13 pixels, as the light a line puts down or takes away relative to the same line drawn
+8 times larger, black on white comes to 124% and the Ember scheme's light text on its dark window to
+99%. Uncorrected they are 121% and 77%, and with DirectWrite's grayscale blend and its default
+parameters, over the same glyphs, 119% and 94%.

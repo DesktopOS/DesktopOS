@@ -7,6 +7,7 @@
 // unshaped single characters a terminal draws and their fallback, and metrics. See README.md#text.
 #include "include/core/SkSurface.h"
 #include <cstdio>
+#include <cstdlib>
 #include <drawing/text.h>
 
 namespace {
@@ -54,6 +55,24 @@ template <typename Draw> int inked(Draw draw) {
   }
   return count;
 }
+
+// How far `draw` takes a canvas of `behind` from it, summed over the green channel.
+template <typename Draw> int changed(SkColor behind, Draw draw) {
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(200, 40));
+  surface->getCanvas()->clear(behind);
+  draw(*surface->getCanvas());
+  SkPixmap pixels;
+  int sum = 0;
+  if (surface->peekPixels(&pixels)) {
+    for (int y = 0; y < 40; ++y) {
+      for (int x = 0; x < 200; ++x) {
+        sum += std::abs(static_cast<int>(SkColorGetG(pixels.getColor(x, y))) -
+                        static_cast<int>(SkColorGetG(behind)));
+      }
+    }
+  }
+  return sum;
+}
 } // namespace
 
 int main() {
@@ -78,6 +97,16 @@ int main() {
   check("drawing returns where measuring ends", pen == 3 + sans->measure("Hello"));
   check("text inks pixels",
         inked([&](SkCanvas &canvas) { sans->draw(canvas, "Hello", 0, 30, SK_ColorBLACK); }) > 50);
+
+  // Glyphs' coverage is corrected for the text's color. Without that, white on black and black on
+  // white would change their canvases by the same amount.
+  auto small = Text::open("Noto Sans", false, 13);
+  auto line = [&](SkColor color) {
+    return [&, color](SkCanvas &canvas) { small->draw(canvas, "Hello, World", 0, 30, color); };
+  };
+  check("light text is given more coverage than dark",
+        small && changed(SK_ColorBLACK, line(SK_ColorWHITE)) >
+                     changed(SK_ColorWHITE, line(SK_ColorBLACK)) * 21 / 20);
 
   // Tabular figures share one width: Caladea's own from its tnum feature, and Arimo's, which has no
   // tnum, by its 1s not being kerned together. Letters are still kerned.

@@ -46,10 +46,9 @@
  *                                           that move a stem onto the pixel grid vertically and
  *                                           ignores the ones that distort it horizontally. What
  *                                           every system shipping FreeType renders with.
- *   FT_CONFIG_OPTION_SUBPIXEL_RENDERING     off. LCD filtering needs the order the panel's red,
- *                                           green and blue subpixels are in, and virtio-gpu
- *                                           negotiates no EDID -- there is nothing to ask. The
- *                                           scanout format is B8G8R8X8 and coverage is grey.
+ *   FT_CONFIG_OPTION_SUBPIXEL_RENDERING     off. Text is antialiased in gray. LCD filtering needs
+ *                                           the order the panel's red, green and blue subpixels
+ *                                           are in, which an EDID's base block does not give.
  *   FT_CONFIG_OPTION_ERROR_STRINGS          off. An error is a number this tree logs; the table of
  *                                           names for them is several kilobytes of strings.
  */

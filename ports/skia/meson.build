@@ -51,6 +51,10 @@ skia_public_flags = [
   '-DSKCMS_DLL',
   '-DSK_CODEC_DECODES_BMP',
   '-DSK_CODEC_DECODES_WBMP',
+  # Glyphs' coverage is corrected for the text's color; see README.md, Coverage.
+  '-DSK_GAMMA_APPLY_TO_A8',
+  '-DSK_GAMMA_EXPONENT=1.8',
+  '-DSK_GAMMA_CONTRAST=1.0',
   '-DSK_GRAPHITE',
   '-DSK_VULKAN',
   '-I' + skia_root,
