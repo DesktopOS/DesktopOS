@@ -1017,7 +1017,8 @@ The worker asks for reclaim as it pauses the guest, and when the host's
 [memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) rises to warning. At
 critical, it also asks the balloon for all Linux has available beyond 128 MB, and gives it back
 when pressure returns to normal. A paused guest is asked nothing: it gave back what it could as it
-paused.
+paused. Once memory runs short, the host compresses a paused guest's memory as it does a program's,
+which it does not do while the guest runs ([compression.md](../kernel/memory/compression.md#guests)).
 
 On an M4 Mac mini under HVF (aarch64, a 1 GB guest, 2026-12-12), 256 MB a command filled came
 back between 0.8 and 1.8 s after the command ended, in eight runs of the suite's `linux`, which

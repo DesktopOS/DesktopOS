@@ -438,6 +438,14 @@ public:
   // reclaim.cpp uses it first.
   size_t compressSome(size_t wanted);
 
+  // Consecutive pages compressSome takes at once: unmapped from every mapping with one
+  // invalidation each, then compressed one by one.
+  static constexpr size_t kCompressRun = 8;
+
+  // How long none of a guest's processors must have entered it before compressSome takes memory
+  // the guest maps, in microseconds. See kernel/memory/compression.md#guests.
+  static constexpr uint64_t kGuestIdle = 10000000;
+
   // Whether a sweep may compress this pageset. Kept separate from reclaimable(), since the two
   // operations differ and happen at different steps of reclaim.
   bool compressible() const { return (source_ == Source::kZero) && !pinned_; }
@@ -718,6 +726,9 @@ private:
   // Collects a reference to every reservation that maps this, under mappingsLock_, so the caller
   // can then take region locks.
   void mappers(std::vector<VmarRef> &into);
+
+  // Whether a guest that one of its processors has entered in the last kGuestIdle maps this.
+  bool mappedByRunningGuest();
 
   // Collects a reference to every view made of this, under mappingsLock_, so the caller can revoke
   // them without holding it.

@@ -714,6 +714,28 @@ void Pageset::mappers(std::vector<VmarRef> &into) {
   }
 }
 
+bool Pageset::mappedByRunningGuest() {
+  Spinlock::Region lock(mappingsLock_);
+  for (auto &mapping : mappings_) {
+    // The reservation and its address space are alive while the entry is listed: ~Vmar takes its
+    // entries off before its members go.
+    auto &space = mapping.vmar->space();
+    if (!space.isGuest()) {
+      continue;
+    }
+
+    // The clock is read only here: the boot's compression self test runs before it is set up, and
+    // no guest exists then. The stamp is read first, and is added to rather than subtracted from,
+    // since another processor may stamp a later time meanwhile.
+    auto entered = space.guestEntered();
+    if (entered + kGuestIdle > getMonotonicTicks()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 void Pageset::views(std::vector<PagesetRef> &into) {
   // Sized outside the lock and retried if views were made in between, as mappers() does.
   for (;;) {
@@ -1373,70 +1395,109 @@ size_t Pageset::compressSome(size_t wanted) {
     return 0;
   }
 
+  // A running guest's memory is left to the guest, which the host asks to give memory back. Each
+  // page taken from it would interrupt every processor running it and drop the cached
+  // translations of all its memory. See kernel/memory/compression.md#guests.
+  if (mappedByRunningGuest()) {
+    return 0;
+  }
+
   size_t freed = 0;
   size_t looked = 0;
   while (freed < wanted) {
-    size_t index = 0;
-    physaddr_t frame = 0;
+    // A run of consecutive pages from the next stored slot. A page in it that is not present is
+    // left alone, with a zero frame, which revokeRun skips.
+    size_t first = 0;
+    size_t count = 0;
+    size_t marked = 0;
+    physaddr_t frames[kCompressRun] = {};
 
     {
       Spinlock::Region lock(pagesLock_);
-      if (!advance(compressCursor_, looked, index)) {
+      if (!advance(compressCursor_, looked, first)) {
         break;
       }
 
-      auto slot = slots_.get(index);
-      if (!present(slot)) {
-        continue;
+      count = std::min(kCompressRun, size_ / kPageSize - first);
+      for (size_t i = 0; (i < count) && (marked < wanted - freed); ++i) {
+        auto slot = slots_.get(first + i);
+        if (!present(slot)) {
+          continue;
+        }
+
+        // Mark the slot before reading the page, so the frame cannot be reused. The frame stays in
+        // the slot since it still holds the page.
+        frames[i] = frameOf(slot);
+        writeSlot(first + i, frames[i] | kCompressing);
+        ++marked;
       }
 
-      // Mark the slot before reading the page, so the frame cannot be reused. The frame stays in
-      // the slot since it still holds the page.
-      frame = frameOf(slot);
-      writeSlot(index, frame | kCompressing);
+      // advance() counted and passed the first page; the rest of the run is examined too.
+      compressCursor_ = first + count;
+      looked += count - 1;
     }
 
-    // Unmap the page everywhere before reading it, so that from here on every access faults into
+    if (!marked) {
+      continue;
+    }
+
+    // Unmap the run everywhere before reading it, so that from here on every access faults into
     // produce(), which writes the frame back and so cancels the compression. A write to a present,
     // writable page does not fault, so a page left mapped could be stored torn. A page left mapped
     // read-only is no better: once the slot holds a handle, a write fault restores the page into a
     // new frame, and every mapping still showing the old one would read it stale, or lose stores
     // made through it, until the frame was unmapped and freed.
-    revoke(index * kPageSize, frame);
+    revokeRun(first * kPageSize, frames, count);
 
-    physaddr_t handle = 0;
+    CompressedHandle handles[kCompressRun] = {};
     {
       KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
-      handle = compressPage(physicalAddressToVirtual(frame));
+      for (size_t i = 0; i < count; ++i) {
+        if (frames[i]) {
+          handles[i] = compressPage(physicalAddressToVirtual(frames[i]));
+        }
+      }
     }
 
     {
       Spinlock::Region lock(pagesLock_);
 
-      if (slots_.get(index) != (frame | kCompressing)) {
-        // Cancelled: the page was written while being compressed, so the output is stale and the
-        // slot holds the frame again.
-        if (handle) {
-          releaseCompressedPage(handle);
+      for (size_t i = 0; i < count; ++i) {
+        if (!frames[i]) {
+          continue;
         }
 
-        continue;
-      }
+        if (slots_.get(first + i) != (frames[i] | kCompressing)) {
+          // Cancelled: the page was touched while being compressed, so the output is stale and the
+          // slot holds the frame again.
+          if (handles[i]) {
+            releaseCompressedPage(handles[i]);
+          }
 
-      if (!handle) {
-        // The page did not compress well enough, or the store could not grow. Restore the slot;
-        // the next access maps it again, and a later sweep will try again.
-        writeSlot(index, frame);
-        continue;
-      }
+          frames[i] = 0;
+          continue;
+        }
 
-      writeSlot(index, (handle << kHandleShift) | kCompressed);
+        if (!handles[i]) {
+          // The page did not compress well enough, or the store could not grow. Restore the slot;
+          // the next access maps it again, and a later sweep will try again.
+          writeSlot(first + i, frames[i]);
+          frames[i] = 0;
+          continue;
+        }
+
+        writeSlot(first + i, (handles[i] << kHandleShift) | kCompressed);
+      }
     }
 
-    // Nothing maps the frame: the revoke above removed every mapping, and a fault since then would
+    // Nothing maps these frames: revokeRun removed every mapping, and a fault since then would
     // have cancelled the compression rather than mapped the frame again.
-    freePage(frame);
-    ++freed;
+    for (size_t i = 0; i < count; ++i) {
+      if (frames[i]) {
+        freePage(frames[i]);
+        ++freed;
+      }
+    }
   }
 
   return freed;

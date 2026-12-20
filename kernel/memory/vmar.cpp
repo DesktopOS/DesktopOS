@@ -498,106 +498,113 @@ bool Vmar::makePrivate(uintptr_t page) {
   return true;
 }
 
-size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
-  size_t freed = 0;
+size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked) {
+  auto most = std::min(wanted, kCompressRun);
+  auto examining = std::min(looked, kCompressRunLook);
+  if (!most || !examining) {
+    return 0;
+  }
 
   for (const auto &span : mappings_.within(cursor, limit_)) {
-    if (!wanted || (freed >= wanted) || !looked) {
-      break;
-    }
-
     // Pages in a pageset mapping are not this reservation's to compress. Pageset::compressSome
     // handles them through the reverse map.
     if (span.payload.kind == Kind::kPageset) {
+      cursor = span.limit;
       continue;
     }
 
+    physaddr_t frames[kCompressRun];
+    uintptr_t taken[kCompressRun];
+    bool wasCopied[kCompressRun];
+    size_t count = 0;
+
+    // Unmap every entry in the run before reading any page. A write to a present, writable page
+    // does not fault, so reading first could race a writer on another processor and store a torn
+    // page. After the invalidation below, a write faults and blocks on the region lock the caller
+    // holds.
     auto at = std::max(span.start, cursor);
-    while ((at < span.limit) && (freed < wanted) && looked) {
-      physaddr_t frames[kCompressRun];
-      uintptr_t taken[kCompressRun];
-      bool wasCopied[kCompressRun];
-      size_t count = 0;
-
-      // Unmap every entry in the run before reading any page. A write to a present, writable page
-      // does not fault, so reading first could race a writer on another processor and store a torn
-      // page. After the invalidation below, a write faults and blocks on the region lock this walk
-      // holds.
-      while ((count < kCompressRun) && (at < span.limit) && looked) {
-        // Skip straight to the next address with an entry. Reservations are mostly empty, and
-        // stepping a page at a time would spend the whole budget on untouched addresses.
-        at = nextUserPage(space_->root(), at, span.limit);
-        if (at >= span.limit) {
-          break;
-        }
-
-        auto address = reinterpret_cast<void *>(at);
-        auto pte = findUserPte(space_->root(), address);
-        at += kPageSize;
-        --looked;
-
-        // A lazily freed page is left for dropLazy, which frees it without storing anything.
-        if (!pte || !pte->present() || pte->lazy()) {
-          continue;
-        }
-
-        // Only copied pages in a copy-on-write span belong to this address space; the rest are the
-        // pageset's. The entry's copied bit (also read by freeCopiedUserPages) says which.
-        auto copied = pte->copied();
-        if ((span.payload.kind == Kind::kCopyOnWrite) && !copied) {
-          continue;
-        }
-
-        auto frame = pte->physicalAddress();
-        if (!detachUserPage(space_->root(), address, frame)) {
-          continue;
-        }
-
-        frames[count] = frame;
-        taken[count] = at - kPageSize;
-        wasCopied[count] = copied;
-        ++count;
+    while ((count < most) && (at < span.limit) && examining) {
+      // Skip straight to the next address with an entry. Reservations are mostly empty, and
+      // stepping a page at a time would spend the whole budget on untouched addresses.
+      at = nextUserPage(space_->root(), at, span.limit);
+      if (at >= span.limit) {
+        break;
       }
 
-      if (!count) {
+      auto address = reinterpret_cast<void *>(at);
+      auto pte = findUserPte(space_->root(), address);
+      at += kPageSize;
+      --examining;
+      --looked;
+
+      // A lazily freed page is left for dropLazy, which frees it without storing anything.
+      if (!pte || !pte->present() || pte->lazy()) {
         continue;
       }
 
-      // This span is what kCompressRun is sized against: one invalidation and up to eight
-      // compressions, all under the address space's region lock.
-      KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
-
-      // One invalidation for the run, over the addresses actually taken. Since the walk skips whole
-      // tables, the full stepped range could be enormous.
-      invalidateUserTlbRange(space_->tables(), reinterpret_cast<void *>(taken[0]),
-                             (taken[count - 1] - taken[0]) / kPageSize + 1);
-
-      for (size_t i = 0; i < count; ++i) {
-        auto address = reinterpret_cast<void *>(taken[i]);
-        auto handle = compressPage(physicalAddressToVirtual(frames[i]));
-
-        // The page did not compress well enough, or the store could not grow. Put it back
-        // unchanged: compression must never lose a page it could not store.
-        if (!handle) {
-          reattachUserPage(space_->tables(), address, frames[i], span.payload.permissions,
-                           span.payload.cache, wasCopied[i]);
-          continue;
-        }
-
-        compressUserPage(space_->root(), address, handle, wasCopied[i]);
-        space_->compressPage(compressedBlockBytes(handle));
-
-        // Freed after the entry changes and after the invalidation above, so no stale translation
-        // can reach a frame that has been reallocated.
-        freePage(frames[i]);
-        ++freed;
+      // Only copied pages in a copy-on-write span belong to this address space; the rest are the
+      // pageset's. The entry's copied bit (also read by freeCopiedUserPages) says which.
+      auto copied = pte->copied();
+      if ((span.payload.kind == Kind::kCopyOnWrite) && !copied) {
+        continue;
       }
+
+      auto frame = pte->physicalAddress();
+      if (!detachUserPage(space_->root(), address, frame)) {
+        continue;
+      }
+
+      frames[count] = frame;
+      taken[count] = at - kPageSize;
+      wasCopied[count] = copied;
+      ++count;
     }
 
     cursor = at;
+
+    if (!count) {
+      // Out of budget partway, or this span had nothing to take: the next span may.
+      if (!examining) {
+        return 0;
+      }
+      continue;
+    }
+
+    KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
+
+    // One invalidation for the run, over the addresses actually taken. Since the walk skips whole
+    // tables, the full stepped range could be enormous.
+    invalidateUserTlbRange(space_->tables(), reinterpret_cast<void *>(taken[0]),
+                           (taken[count - 1] - taken[0]) / kPageSize + 1);
+
+    size_t freed = 0;
+    for (size_t i = 0; i < count; ++i) {
+      auto address = reinterpret_cast<void *>(taken[i]);
+      auto handle = compressPage(physicalAddressToVirtual(frames[i]));
+
+      // The page did not compress well enough, or the store could not grow. Put it back
+      // unchanged: compression must never lose a page it could not store.
+      if (!handle) {
+        reattachUserPage(space_->tables(), address, frames[i], span.payload.permissions,
+                         span.payload.cache, wasCopied[i]);
+        continue;
+      }
+
+      compressUserPage(space_->root(), address, handle, wasCopied[i]);
+      space_->compressPage(compressedBlockBytes(handle));
+
+      // Freed after the entry changes and after the invalidation above, so no stale translation
+      // can reach a frame that has been reallocated.
+      freePage(frames[i]);
+      ++freed;
+    }
+
+    return freed;
   }
 
-  return freed;
+  // Every span from the cursor on has been examined.
+  cursor = limit_;
+  return 0;
 }
 
 void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit, size_t pages) {

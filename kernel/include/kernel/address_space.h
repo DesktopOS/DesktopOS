@@ -76,6 +76,20 @@ public:
   // addresses in it are never ones a pointer could hold.
   bool isGuest() const { return guest_; }
 
+  // A guest's memory: records that one of its processors is entering it (Vcpu::enterGuest) at
+  // `now`, in microseconds of the monotonic clock. Every entry calls it, from each of the guest's
+  // processors, so it writes only when the time has moved on by kGuestEnteredStep.
+  void enteringGuest(uint64_t now) {
+    if (now - guestEntered_.load(std::memory_order_relaxed) >= kGuestEnteredStep) {
+      guestEntered_.store(now, std::memory_order_relaxed);
+    }
+  }
+
+  // When one of a guest's processors last entered it, to within kGuestEnteredStep, in microseconds
+  // of the monotonic clock. Zero if none has.
+  uint64_t guestEntered() const { return guestEntered_.load(std::memory_order_relaxed); }
+  static constexpr uint64_t kGuestEnteredStep = 100000;
+
   // Physical address of the top-level table.
   physaddr_t root() const;
 
@@ -183,7 +197,8 @@ public:
   size_t dropLazy(size_t wanted);
 
   // Compresses up to `wanted` pages of this address space's own memory and returns how many frames
-  // were freed. Takes regionLock_, so must not be called with it held.
+  // were freed. Takes regionLock_ a run at a time (Vmar::kCompressRun), so must not be called with
+  // it held.
   //
   // Resumes from a cursor so a sweep does not keep compressing the same first pages. This is a
   // simple clock, not an approximation of page age: there is no page aging, and services/files.md
@@ -437,6 +452,9 @@ private:
   // table pages include. The charge changes with regionLock_ held.
   bool guest_ = false;
   KernelCharge tableCharge_;
+
+  // See guestEntered.
+  std::atomic<uint64_t> guestEntered_{0};
 
   // Set once by create() and never changed, so readers need no lock.
   MemoryAccountRef account_;

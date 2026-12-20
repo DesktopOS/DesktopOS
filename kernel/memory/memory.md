@@ -15,8 +15,9 @@ fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tr
 to recover the shortfall:
 
 1. Free [lazily freed pages](#lazily-freed-memory), which nothing needs.
-2. Compress private anonymous pages, then eligible anonymous pagesets. Compression
-   is skipped when free pages are below half the sweep's low-water mark.
+2. Compress private anonymous pages, then eligible anonymous pagesets, which leave
+   out those a [running guest](compression.md#guests) maps. Compression is skipped
+   when free pages are below half the sweep's low-water mark.
 3. Reclaim pages from the reclaim list. Volatile pagesets are inserted at the front;
    pager-backed cache pages are also on this list. A pageset that yields pages moves
    to the back, so subsequent passes do not always select the same one.

@@ -34,20 +34,30 @@ has no dedicated L1TF mitigation.
 ## Compressing safely
 
 Private anonymous and copy-on-write pages belong to one address space and can be
-found by walking its tables. `Vmar::compressSome` holds the region lock, detaches a
-small run of mappings and completes TLB invalidation before reading or freeing the
+found by walking its tables. `Vmar::compressRun` holds the region lock, detaches a
+run of up to eight mappings and completes TLB invalidation before reading or freeing the
 frames. Pages that cannot be stored have their mappings restored. It skips lazily freed
 pages, which the sweep frees before compressing anything; see
 [memory.md](memory.md#lazily-freed-memory).
 
-An anonymous pageset can be mapped by several address spaces. Its compression
-cannot hold the pages lock while acquiring their region locks:
+The region lock is released between runs. Every fault, system call copy and futex of
+the process waits for it, so a run is all one hold covers. A run examines at most 256
+entries, so a stretch of pages the sweep skips does not hold the lock for long either.
+On a Core i9-9980XE under KVM (`tools/run.py test x86_64 --headless --memory 4G --tests
+linux`, with temporary timing around each run, December 20, 2026), the longest hold in
+each sweep was 87 to 274 µs, and 816 µs in one sweep while a program on the host and one
+in Linux each filled memory.
 
-1. Mark the slot `kCompressing`, retaining its frame.
-2. Unmap the page from every mapping through the reverse map.
-3. Attempt compression.
-4. Install the handle only if the slot is still compressing; otherwise discard it.
-5. Free the frame.
+An anonymous pageset can be mapped by several address spaces. Its compression
+cannot hold the pages lock while acquiring their region locks. `Pageset::compressSome`
+takes a run of up to eight consecutive pages at a time:
+
+1. Mark each present slot in the run `kCompressing`, retaining its frame.
+2. Unmap the run from every mapping through the reverse map (`revokeRun`), with one
+   invalidation for each mapping.
+3. Attempt compression of each page.
+4. Install each handle only if its slot is still compressing; otherwise discard it.
+5. Free the frames whose handles were installed.
 
 Any fault on a compressing page, a read as much as a write, cancels compression and
 restores the resident slot, so a mapping shows the frame again only if the
@@ -80,6 +90,21 @@ The sweep uses cursors over processes, address spaces and pageset slots. Table w
 skip absent subtrees rather than spending their budget on uncommitted reservations.
 Selection does not use page age, so actively used pages may be compressed and then
 immediately faulted back in.
+
+## Guests
+
+The sweep does not compress a pageset that a [guest](../guests.md#memory) maps while
+the guest runs: until none of its processors has entered it for 10 s
+(`Pageset::kGuestIdle`). `Vcpu::enterGuest` records the time of each entry in the
+guest's address space, to within 100 ms. A guest a [worker](../../services/vms.md#idle-guests)
+has paused stops entering, so its memory is compressed once the host runs short.
+
+A running guest's memory is left to the guest, which its worker asks to
+[give memory back](../../services/vms.md#giving-memory-back). Taking one of its pages
+would interrupt every processor running the guest and drop what each had cached of
+the guest's memory, and would end the [2 MB block](../guests.md#large-pages) the page
+was in. The host cannot tell which of a guest's pages it uses, so a page it took would
+often be one the guest wanted back at once.
 
 ## Observability and limits
 

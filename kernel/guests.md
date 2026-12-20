@@ -69,9 +69,10 @@ A guest's physical memory is an `AddressSpace` of its own (`AddressSpace::create
 the processor walks a second time, after the guest's own. `guestCreate` returns its one reservation,
 which covers every address from zero, and the monitor maps pagesets into it with `vmarMap` at any
 time. Nothing needs to be pinned or present: an access to a page that is not there leaves the guest
-and is resolved as a program's page fault is, so a guest's memory is compressed, paged in from a
-file and shared like any other. Where nothing is mapped, or the mapping forbids the access, the
-monitor is told. That is how it sees a device.
+and is resolved as a program's page fault is, so a guest's memory is paged in from a file and shared
+like any other, and compressed once the guest has stopped running
+([compression.md](memory/compression.md#guests)). Where nothing is mapped, or the mapping forbids
+the access, the monitor is told. That is how it sees a device.
 
 What differs from a program's address space:
 

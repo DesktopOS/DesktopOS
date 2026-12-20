@@ -124,6 +124,7 @@ void Vcpu::updateStolenTime() {
 }
 
 bool Vcpu::enterGuest() {
+  guest().memory().enteringGuest(getMonotonicTicks());
   processor_.store(static_cast<int>(currentPcb()->number));
   activity_.store(Activity::kInGuest);
   if (wanted()) {

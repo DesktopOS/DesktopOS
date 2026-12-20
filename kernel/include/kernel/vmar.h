@@ -159,21 +159,28 @@ private:
   // fault maps them: an entry there may be the reservation's own copy.
   void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit, size_t pages);
 
-  // Compresses up to `wanted` pages of this reservation's own memory and returns how many frames
-  // were freed. `cursor` is where to start and receives where the walk stopped, so repeated sweeps
-  // do not keep compressing the first pages.
+  // Compresses one run of this reservation's own memory, of up to `wanted` and at most kCompressRun
+  // pages, and returns how many frames were freed. `cursor` is where to start and receives where
+  // the walk stopped, which is limit() once the reservation has nothing more to examine, so
+  // repeated calls do not keep compressing the first pages. `looked` is the sweep's budget of
+  // entries to examine, and goes down by those this call examined. Called with the region lock
+  // held, which the caller releases between runs.
   //
   // Only pages this address space owns: anonymous spans, and copied pages in copy-on-write spans.
   // Pageset mappings are compressed by Pageset::compressSome.
-  size_t compressSome(size_t wanted, uintptr_t &cursor, size_t &looked);
+  size_t compressRun(size_t wanted, uintptr_t &cursor, size_t &looked);
 
   // Pages unmapped per run before invalidating and compressing them.
   //
   // On x86-64 the invalidation is an IPI that busy-waits for every processor, so a run of one would
-  // pay that per page. On the other side, the walk holds the address space's region lock at
-  // dispatch level: eight pages is one interrupt and about 80 us of processor time, and only the
-  // swept process's threads wait on it.
+  // pay that per page. On the other side, a run holds the address space's region lock at dispatch
+  // level, and every thread of the process that faults, copies a system call's memory or waits on
+  // a futex spins until it is released. kernel/memory/compression.md gives measured holds.
   static constexpr size_t kCompressRun = 8;
+
+  // Entries one run examines at most, compressed or not, so a stretch the sweep skips (unwritten
+  // copy-on-write pages, lazily freed or compressed ones) does not hold the lock for long either.
+  static constexpr size_t kCompressRunLook = 256;
 
   // Pages mapped ahead: enough to cover a fault's run, so a run costs one trap rather than one per
   // page.

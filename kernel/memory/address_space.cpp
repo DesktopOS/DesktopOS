@@ -713,35 +713,33 @@ size_t AddressSpace::compressSome(size_t wanted) {
   // walked.
   size_t looked = kCompressLook;
 
-  // Whether the walk reached the end of the reservations. Only then does the cursor wrap; resetting
-  // it whenever the sweep got what it wanted would restart from the same place each time, and a
-  // process's first spans are its image (unwritten copy-on-write pages that belong to the pageset),
-  // so the sweep would keep walking them and never reach the heap.
-  auto wrapped = true;
-
-  {
+  // A run at a time, releasing the lock between runs: every fault, system call copy and futex of
+  // this process waits for it, so holding it across the whole walk would stall them for as long as
+  // compressing thousands of pages takes. The reservation found at the cursor is looked up again
+  // each time, since another thread may change the reservations in between.
+  //
+  // The cursor wraps only once the walk has passed the last reservation. Resetting it whenever the
+  // sweep got what it wanted would restart from the same place each time, and a process's first
+  // spans are its image (unwritten copy-on-write pages that belong to the pageset), so the sweep
+  // would keep walking them and never reach the heap. The same goes for running out of budget on
+  // the last reservation: every process has one reservation (the C library places everything in
+  // the one the Loader provides), so wrapping then would keep the sweep in the first pages of its
+  // heap.
+  while ((freed < wanted) && looked) {
     Spinlock::Region lock(regionLock_);
 
-    for (const auto &region : regions_.within(compressCursor_, regions_.limit())) {
-      if ((freed >= wanted) || !looked) {
-        wrapped = false;
-        break;
-      }
-
-      freed += region.payload->compressSome(wanted - freed, compressCursor_, looked);
+    Vmar *region = nullptr;
+    for (const auto &found : regions_.within(compressCursor_, regions_.limit())) {
+      region = found.payload;
+      break;
     }
 
-    // Running out of budget on the last reservation ends the loop just like running out of
-    // reservations, but means the opposite. Every process has one reservation (the C library places
-    // everything in the one the Loader provides), so without this its cursor would reset every
-    // sweep and never get past the first pages of its heap.
-    if (!looked) {
-      wrapped = false;
-    }
-
-    if (wrapped) {
+    if (!region) {
       compressCursor_ = 0;
+      break;
     }
+
+    freed += region->compressRun(wanted - freed, compressCursor_, looked);
   }
 
   return freed;
