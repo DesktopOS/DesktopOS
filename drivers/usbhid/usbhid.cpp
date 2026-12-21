@@ -58,6 +58,24 @@ struct Device : hid::Transport {
   std::vector<base::Channel> held;
 };
 
+// What the interface says it is to firmware that reads no report descriptors.
+::HidBoot bootOf(const Interface &interface) {
+  constexpr uint8_t kSubclassBoot = 1;
+  constexpr uint8_t kProtocolKeyboard = 1;
+  constexpr uint8_t kProtocolMouse = 2;
+  if (interface.subclass() != kSubclassBoot) {
+    return ::HidBoot::NONE;
+  }
+  switch (interface.protocol()) {
+  case kProtocolKeyboard:
+    return ::HidBoot::KEYBOARD;
+  case kProtocolMouse:
+    return ::HidBoot::MOUSE;
+  default:
+    return ::HidBoot::NONE;
+  }
+}
+
 // Reads the interrupt endpoint into the functions' queues until the device goes.
 base::Task pump(Device &device) {
   while (device.interface.online()) {
@@ -176,6 +194,7 @@ private:
     identity.name = interface.productName();
     identity.serial = interface.serial();
     identity.bus = ::HidBus::USB;
+    identity.boot = bootOf(interface);
     device.functions.start(std::move(identity), interface.descriptor(), interface.reports());
     std::string collections;
     for (const auto &function : device.functions.functions()) {

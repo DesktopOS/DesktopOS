@@ -124,6 +124,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
     if (results.getBus() == ::HidBus::UNKNOWN) {
       fail(name, "its bus is unknown");
     }
+    if ((results.getBoot() == ::HidBoot::UNKNOWN) == (results.getBus() == ::HidBus::USB)) {
+      fail(name, "only a USB interface says whether it is a boot interface");
+    }
     if (results.getWithheld() != expectWithheld) {
       fail(name, expectWithheld ? "it is not withheld" : "it is withheld");
     }
@@ -147,9 +150,13 @@ base::Task exercise(base::Executor &executor, int &failures) {
         fail(name, "a withheld output report was sent");
       }
     }
-    printf("  %s is %s, %s%s.\n", name.c_str(), firmwareName.c_str(),
+    auto boot = results.getBoot();
+    printf("  %s is %s, %s%s%s.\n", name.c_str(), firmwareName.c_str(),
            results.getName().size() ? results.getName().cStr() : "unnamed",
-           results.getWithheld() ? ", withheld" : "");
+           results.getWithheld() ? ", withheld" : "",
+           boot == ::HidBoot::KEYBOARD ? ", a boot keyboard"
+           : boot == ::HidBoot::MOUSE  ? ", a boot mouse"
+                                       : "");
     transport.stop();
     ++checked;
   }

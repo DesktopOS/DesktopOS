@@ -348,14 +348,24 @@ for clicks alone. Each answer to `DeviceProvider.suspend` says whether the devic
 should wake the machine, and the Device Manager passes the answers to the device's bus,
 which is asked after its children ([device.capnp](../services/devicemanager/device.capnp)):
 
-- HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
-  pointer or digitizer application as well, when it answers `never`. For consumer controls without a
-  keyboard it answers `indifferent`. HidPointer, HidTouchpad and HidTouchscreen answer `never`.
-  Ps2Keyboard answers `wake` and Ps2Mouse `never`.
+- HidPointer answers `never`, unless its pointer is one a keyboard's keys move, when it
+  answers `indifferent`: a relative pointer on a USB interface that declares no boot
+  protocol (`boot` in [`HidDevice.describe`](hid.capnp)). Keyboard firmware puts the pointer
+  its mouse keys move on such an interface, as QMK, which Keychron's keyboards run, does
+  beside the media keys. A mouse declares itself a boot mouse so that firmware can use it,
+  and so does a wireless receiver's. A device with a keyboard and a mouse that does not
+  would wake the machine when the mouse moves. The rule is `keysMovePointer` in
+  [hid/wake.h](hid/wake.h).
+- HidKeyboard answers `wake`, unless its interface's report descriptor also has a digitizer
+  application, or a mouse or pointer application that keys do not move by that rule, when
+  it answers `never`. For consumer controls without a keyboard it answers `indifferent`.
+  HidTouchpad and HidTouchscreen answer `never`. Ps2Keyboard answers `wake` and Ps2Mouse
+  `never`.
 - UsbHid passes on the answer of its children, the functions of its interface.
 - xHCI arms each device with an interface that answered `wake` and none that answered
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
-  keyboard and a mouse is not armed, even with only a keyboard paired. It sends
+  keyboard and a mouse is not armed, even with only a keyboard paired, and a keyboard with
+  mouse keys is. It sends
   `SET_FEATURE(DEVICE_REMOTE_WAKEUP)` to the device and to each hub between it and its
   root port. Every device's endpoints are then stopped and every root port with a device
   on it suspended (U3), and the controller is halted 10 ms after the ports say they are
@@ -404,7 +414,10 @@ port, and PciBus declined, since QEMU's xHCI cannot signal a PME from D3. With P
 made to arm it anyway, the function reached `Acpi.suspend`, which found no `_PRW` for
 it or the host bridge in QEMU's namespace, and everything resumed. QEMU's xHCI moves a
 suspended port to Resume on a keypress but never wakes the guest, so the wake itself
-has not run.
+has not run. On 2026-12-21, under QEMU 11.0.3, a `usb-redir` device on x86-64's
+virtio set presented a QMK keyboard's interfaces with mouse keys, from a usbredir
+server written for the run, and `useSuspend` armed it. `usb-redir` clears the remote
+wakeup bit from configuration descriptors unless given `suppress-remote-wake=off`.
 
 ## Keyboard lights
 

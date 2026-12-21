@@ -50,6 +50,7 @@ public:
       collections.set(i, function.applications[i]);
     }
     results.setWithheld(withheld());
+    results.setBoot(identity.boot);
     context.reply();
     co_return;
   }

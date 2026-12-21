@@ -67,6 +67,10 @@ public:
   uint16_t vendor() const { return vendor_; }
   uint16_t product() const { return product_; }
   uint16_t release() const { return release_; }
+  // The interface's subclass and protocol: 1 is the boot subclass, and its protocols 1 a keyboard
+  // and 2 a mouse (HID 1.11, 4.2 and 4.3).
+  uint8_t subclass() const { return subclass_; }
+  uint8_t protocol() const { return protocol_; }
   // What the device calls itself and its serial number string, empty if it has none, for
   // HidDevice.describe; see readStrings.
   const std::string &productName() const { return productName_; }
@@ -132,6 +136,7 @@ private:
   uint16_t release_ = 0;
   uint8_t number_ = 0;
   uint8_t subclass_ = 0;
+  uint8_t protocol_ = 0;
   uint8_t endpoint_ = 0;
   uint16_t packet_ = 0;
 

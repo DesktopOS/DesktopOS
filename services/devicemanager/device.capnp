@@ -194,7 +194,7 @@ enum Wake {
 
   # It must not, even where its bus can only wake for a sibling that should along with it, as a
   # USB device's interfaces share one remote wakeup. A pointer answers this, since a device wakes
-  # for any report and moving a mouse should not wake the machine.
+  # for any report and moving a mouse should not wake the machine, unless a keyboard's keys move it.
   never @2;
 }
 

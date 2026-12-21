@@ -257,6 +257,7 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   release_ = interface.getDeviceRelease();
   number_ = interface.getInterfaceNumber();
   subclass_ = interface.getInterfaceSubclass();
+  protocol_ = interface.getInterfaceProtocol();
   auto classDescriptors = interface.getDescriptors();
   auto described = reportDescriptorLength(classDescriptors.begin(), classDescriptors.size());
 

@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../hid/pointer.h"
+#include "../hid/wake.h"
 
 #include <algorithm>
 #include <base/channel.h>
@@ -105,6 +106,7 @@ struct BoundDevice {
 
   hid::ReportMap reports;
   hid::PointerLayout layout;
+  ::HidBoot boot = ::HidBoot::UNKNOWN;
   std::deque<BufferedEvent> events;
 
   // Reads waiting for an event, woken when one is queued and when the device goes.
@@ -333,10 +335,13 @@ public:
   // A button held as the machine sleeps is released, since the device's power-on state after
   // waking is every button up, and it reports nothing until one changes.
   // A pointer must not wake the machine: a device signals a wakeup for any report, so it would
-  // for a mouse being moved, not only clicked.
+  // for a mouse being moved, not only clicked. One its device's keys move has no say, so the
+  // keyboard decides; keys move a pointer by steps, never to a place.
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_, 0);
-    context.results().setWake(::Wake::NEVER);
+    context.results().setWake(hid::keysMovePointer(device_.boot) && !device_.layout.absolute()
+                                  ? ::Wake::INDIFFERENT
+                                  : ::Wake::NEVER);
     context.reply();
     co_return;
   }
@@ -404,6 +409,7 @@ public:
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
+    device->boot = described.results().getBoot();
     auto vendor = described.results().getVendor();
     auto product = described.results().getProduct();
     char identity[16];

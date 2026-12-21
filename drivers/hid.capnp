@@ -19,6 +19,16 @@ enum HidBus {
   bluetooth @3;
 }
 
+# What a USB HID interface says it is to firmware that reads no report descriptors, by its boot
+# subclass and protocol (HID 1.11, 4.2 and 4.3). `unknown` on a bus with no such declaration: I2C
+# and Bluetooth.
+enum HidBoot {
+  unknown @0;
+  none @1;
+  keyboard @2;
+  mouse @3;
+}
+
 # One function of a HID device, as a HID transport provides it to a class driver and to programs.
 #
 # HID describes itself: the report descriptor says what every report holds, independent of the bus
@@ -44,10 +54,11 @@ interface HidDevice {
   # which a program groups them by. `collections` are this function's application collections, as
   # indexes among the descriptor's top-level application collections in the order the descriptor
   # declares them. `withheld` says this connection is kept from the function's input and output
-  # reports, which a class driver's never is.
+  # reports, which a class driver's never is. `boot` is the boot protocol of the USB interface the
+  # function is on, which each of the interface's functions shares.
   describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data,
                      name :Text, serial :Text, bus :HidBus, device :Text,
-                     collections :List(UInt16), withheld :Bool);
+                     collections :List(UInt16), withheld :Bool, boot :HidBoot);
 
   # Up to `count` of the function's input reports in arrival order. Reads consume the connection's
   # FIFO and stay pending while it is empty, as Pointer.read does. A report the reader is too slow

@@ -55,6 +55,7 @@ struct Identity {
   std::string name;
   std::string serial;
   ::HidBus bus = ::HidBus::UNKNOWN;
+  ::HidBoot boot = ::HidBoot::UNKNOWN;
 };
 
 // One HID device as a transport publishes it: a device of its own for each function, which the

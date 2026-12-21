@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../hid/keyboard.h"
+#include "../hid/wake.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -74,16 +75,18 @@ constexpr uint32_t kUsageVolumeDown = hid::kConsumerKeys + 0xea;
 constexpr uint32_t kUsageLaunchpad = hid::kConsumerKeys + 0x2a0;
 constexpr uint32_t kUsageAllApplications = hid::kConsumerKeys + 0x2a2;
 
-// Whether a HID device's report descriptor has a mouse, pointer or digitizer application beside
-// its keyboard.
-bool reportsPointer(const hid::ReportMap &reports) {
+// Whether a HID device's report descriptor has a pointer beside its keyboard that something other
+// than its keys may move: a digitizer application, or a mouse or pointer application unless its
+// interface, which declares `boot`, is where keys move one (see hid::keysMovePointer).
+bool reportsLoosePointer(const hid::ReportMap &reports, ::HidBoot boot) {
   constexpr uint16_t kGenericDesktop = 0x01;
   constexpr uint16_t kPointer = 0x01;
   constexpr uint16_t kMouse = 0x02;
   constexpr uint16_t kDigitizers = 0x0d;
   for (const auto &application : reports.applications()) {
     if (((application.usagePage == kGenericDesktop) &&
-         ((application.usage == kPointer) || (application.usage == kMouse))) ||
+         ((application.usage == kPointer) || (application.usage == kMouse)) &&
+         !hid::keysMovePointer(boot)) ||
         (application.usagePage == kDigitizers)) {
       return true;
     }
@@ -345,6 +348,7 @@ struct BoundDevice {
   bool online = true;
 
   hid::ReportMap reports;
+  ::HidBoot boot = ::HidBoot::UNKNOWN;
   hid::KeyboardLayout layout;
   std::deque<BufferedEvent> events;
 
@@ -573,13 +577,14 @@ public:
   // waking is every key up, and it reports nothing until one changes.
   //
   // A keypress should wake the machine, but a device that also reports a pointer would wake for
-  // that too, whatever moved it: such a keyboard answers as a pointer does. Consumer controls
-  // alone, as a headset has, have no say; a keyboard's wake the machine if its keys do.
+  // that too, whatever moved it: such a keyboard answers as a pointer does, unless its keys move
+  // the pointer. Consumer controls alone, as a headset has, have no say; a keyboard's wake the
+  // machine if its keys do.
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_);
-    context.results().setWake(reportsPointer(device_.reports) ? ::Wake::NEVER
-                              : device_.layout.typing()       ? ::Wake::WAKE
-                                                              : ::Wake::INDIFFERENT);
+    context.results().setWake(reportsLoosePointer(device_.reports, device_.boot) ? ::Wake::NEVER
+                              : device_.layout.typing() ? ::Wake::WAKE
+                                                        : ::Wake::INDIFFERENT);
     context.reply();
     co_return;
   }
@@ -640,6 +645,7 @@ public:
       co_return;
     }
 
+    device->boot = described.results().getBoot();
     executor_.spawn(pump(executor_, *device));
     servers_.push_back(std::make_unique<KeyboardDeviceServer>(executor_, *device));
     auto pair = base::Channel::create();
