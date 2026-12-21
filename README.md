@@ -228,7 +228,7 @@ allocation.
 
 Each [release](https://github.com/DesktopOS/DesktopOS/releases/latest) has an image for a virtual
 machine on each architecture and one for a PC's USB stick. A release is named by the date it was
-made, such as `2026.12.07`.
+made, such as `2026.12.21`.
 
 | To run it | Download | Needs |
 |---|---|---|
@@ -354,7 +354,7 @@ the ports repository's [releases page](https://github.com/DesktopOS/DesktopOS-Po
 which lists them. One line in a Terminal installs one, here Doom:
 
 ```
-mkdir -p /User/Apps && curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
+curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
 ```
 
 The line asks for the bundle built for the running release, and a bundle runs on no other. An
