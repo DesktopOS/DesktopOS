@@ -264,14 +264,24 @@ private:
   void setCount(Processor &processor);
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
-  // Asks Linux to plug in more memory, up to the most it may have and what the host can spare, as
-  // the agent says it runs short, or as Linux says it has run out, before it kills a process for
-  // want of it; under lock_.
-  void grow();
+  // What the host is left available, as a divisor of the memory it has. An eighth is what it needs
+  // to run well: a sixteenth free, which its kernel keeps, and as much again for the files its
+  // programs run from, which it would otherwise drop and read back over and over. That is also
+  // where its pressure rises to warning; at a sixth it is normal again. See
+  // services/vms.md#what-the-host-can-spare.
+  static constexpr uint64_t kLeastLeft = 8;
+  static constexpr uint64_t kNormalLeft = 6;
+
+  // Asks Linux to plug in more memory, up to the most it may have and what the host can spare,
+  // leaving it `left`: kNormalLeft as the agent says Linux's programs wait for memory, which those
+  // writing many files do however much it has, and kLeastLeft as Linux says it has run out, before
+  // it kills a process for want of it; under lock_.
+  void grow(uint64_t left);
   void exhausted();
-  // The bytes the host would have to spare, were Linux to touch all the memory it has been let
-  // have: what more it can have, or where negative, what it is to give back; under lock_.
-  int64_t margin();
+  // The bytes the host would have to spare beyond what it is left, were Linux to touch all the
+  // memory it has been let have: what more it can have, or where negative, what it is to give
+  // back; under lock_.
+  int64_t margin(uint64_t left);
 
 #if defined(__x86_64__)
   // The thread of a processor: the first enters Linux, and the others start in real mode at the

@@ -983,6 +983,8 @@ virtio-mem:
   once it has plugged it in. When Linux's processes wait for memory, the agent sends Pressure
   ([agent.md](vms/agent.md)), and the worker asks for a quarter more than Linux has, and at
   least 256 MB, up to the region's size and [what the host can spare](#what-the-host-can-spare).
+  Programs that write many files, as an installer does, wait for memory however much Linux has,
+  since its own file cache takes all of it.
   Linux takes on any allocation (`vm.overcommit_memory=1`), however much larger than the memory it
   has, and grows as the program touches it.
 - **Running out.** A program can fill memory faster than the agent says it is short. So Linux tells
@@ -1013,14 +1015,21 @@ own. So a guest may grow to nearly all of the computer's memory, and the worker 
 could fill within what the host has.
 
 What the host can spare (`Machine::margin`) is the memory it has available, as
-[memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) counts it, less a
-sixteenth of the computer's, less what Linux has been let have and not touched, or touched and given
-back, which it may fill without asking. `objectInfo` says how much of the guest's memory is resident.
+[memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) counts it, less what the
+host is left, less what Linux has been let have and not touched, or touched and given back, which it
+may fill without asking. `objectInfo` says how much of the guest's memory is resident.
+
+The host is left an eighth of the computer's memory where Linux has run out, since Linux would
+otherwise kill a process. That is what the host
+[needs to run well](../kernel/memory/memory.md#reclamation): its kernel keeps a sixteenth free, and
+its programs run from files that need about as much. Where Linux's programs only wait for memory,
+the host is left a sixth, at which its pressure is normal.
 
 - **Growing** stops at it. Less than 32 MB more is not given.
 - **Taking back.** Programs on the host can take memory Linux was let have and does not use. Where
-  that leaves the host 32 MB short or more, the worker asks Linux to unplug that much of what it has
-  free beyond 128 MB. It looks every 10 s while the guest runs, and as the host's pressure rises.
+  that leaves the host 32 MB short of an eighth or more, the worker asks Linux to unplug that much
+  of what it has free beyond 128 MB. It looks every 10 s while the guest runs, and as the host's
+  pressure rises.
 
 Linux can still fill memory it was let have in the 10 s before the worker takes it back, and guests
 that grow at once each count the same memory as spare, so the host can still run out and end a

@@ -102,7 +102,7 @@ constexpr auto kLeavingCheck = std::chrono::milliseconds(100);
 
 // The guest's memory: it starts with half the computer's, up to kStartMemory, and may grow to all
 // but an eighth of it, each at least kLeastMemory. Its pages cost nothing until the guest touches
-// them, and its worker lets it grow only as far as the computer can spare then (Machine::spare).
+// them, and its worker lets it grow only as far as the computer can spare then (Machine::margin).
 constexpr uint64_t kLeastMemory = uint64_t{512} << 20;
 constexpr uint64_t kStartMemory = uint64_t{1} << 30;
 

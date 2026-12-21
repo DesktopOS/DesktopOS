@@ -158,7 +158,7 @@ bool Machine::start(SavedGuest *saved) {
       }
     }
     if (type == agent::Type::kPressure) {
-      grow();
+      grow(kNormalLeft);
     }
     if (type == agent::Type::kContainers) {
       auto running = reader.u32();
@@ -418,10 +418,7 @@ uint64_t Machine::most() {
   return memory_.bytes() + (hotplug_ ? hotplug_->size() : 0);
 }
 
-int64_t Machine::margin() {
-  // What the host keeps: at less than this, its pressure stays critical once it is
-  // (kernel/memory/memory.md#volatile-memory-and-pressure).
-  constexpr uint64_t kKept = 16;
+int64_t Machine::margin(uint64_t left) {
   SystemMemoryInfo host = {};
   ObjectInfo held = {};
   if ((base::systemMemoryInfo(&host) != SystemCallError::kSuccess) ||
@@ -434,16 +431,16 @@ int64_t Machine::margin() {
       (memory_.bytes() + std::max(hotplug_->requested(), hotplug_->plugged())) / host.pageSize;
   auto untouched = let - std::min(let, held.pageset.residentPages);
   return (static_cast<int64_t>(available) -
-          static_cast<int64_t>(host.totalPages / kKept + untouched)) *
+          static_cast<int64_t>(host.totalPages / left + untouched)) *
          static_cast<int64_t>(host.pageSize);
 }
 
 uint64_t Machine::excess() {
   std::lock_guard guard(lock_);
-  return hotplug_ ? static_cast<uint64_t>(std::max<int64_t>(-margin(), 0)) : 0;
+  return hotplug_ ? static_cast<uint64_t>(std::max<int64_t>(-margin(kLeastLeft), 0)) : 0;
 }
 
-void Machine::grow() {
+void Machine::grow(uint64_t left) {
   // A quarter more than Linux has, and at least kLeastGrowth, as far as the host can spare it. Less
   // than kWorthwhile would only keep Linux from killing the process that fills its memory.
   constexpr uint64_t kLeastGrowth = uint64_t{256} << 20;
@@ -456,7 +453,7 @@ void Machine::grow() {
     return;
   }
   auto asked = hotplug_->requested();
-  auto spare = static_cast<uint64_t>(std::max<int64_t>(margin(), 0));
+  auto spare = static_cast<uint64_t>(std::max<int64_t>(margin(left), 0));
   auto growth = std::min(std::max(kLeastGrowth, (memory_.bytes() + asked) / 4), spare);
   if (growth < kWorthwhile) {
     base::logDebug("Linux is short of memory, and the computer has none to spare.");
@@ -481,7 +478,7 @@ void Machine::exhausted() {
   }
   // Linux kills a process if it is let have no more. Where the host has none to spare, that is
   // better than the host ending the worker, and all of Linux with it.
-  grow();
+  grow(kLeastLeft);
 }
 
 bool Machine::shrink(uint64_t most) {
