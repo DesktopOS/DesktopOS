@@ -18,7 +18,8 @@ namespace desktop::kernel {
 //
 // Done here rather than in the test suite because testing Process::largest() from user space means
 // exhausting memory, which makes every service's allocations fail at once. This checks that the
-// ranking prefers the process that would free the most, and skips the ones it must.
+// ranking prefers the lowest band and then the process that would free the most, and skips the
+// ones it must.
 //
 // The counters are written directly rather than by mapping memory, so the sizes are the test's own.
 // These processes have no threads, so leaving them at sizes no real process could have is safe.
@@ -82,14 +83,41 @@ void processLargestSelfTest() {
     panic("Victim selection ignored the kernel memory charged to a process");
   }
 
+  smallSpace.account()->kernelBytes_ = 0;
+
+  // A band comes before size: the process a person is using is ended last, and one they have not
+  // looked at for a while first, whatever each holds. The machine's other processes have no band
+  // yet, which ranks between kBackground and kVisible, and hold far less than these.
+  largeSpace.setBand(ProcessBandSource::kWindows, ProcessBand::kFocused);
+  if (Process::largest().get() != small.get()) {
+    panic("Victim selection did not pass over the focused process for one with no band");
+  }
+
+  smallSpace.setBand(ProcessBandSource::kWindows, ProcessBand::kLongHidden);
+  largeSpace.setBand(ProcessBandSource::kWindows, ProcessBand::kBackground);
+  if (Process::largest().get() != small.get()) {
+    panic("Victim selection did not choose the long hidden process first");
+  }
+
+  // The highest band any source gives is the one that counts: with another source's band the
+  // small process is in the background too, and the larger of the two goes first.
+  smallSpace.setBand(ProcessBandSource::kSound, ProcessBand::kBackground);
+  if (Process::largest().get() != large.get()) {
+    panic("Victim selection did not rank by the highest band a process was given");
+  }
+
+  smallSpace.setBand(ProcessBandSource::kWindows, ProcessBand::kNone);
+  smallSpace.setBand(ProcessBandSource::kSound, ProcessBand::kNone);
+  largeSpace.setBand(ProcessBandSource::kWindows, ProcessBand::kNone);
+
   // Reset before the processes are dropped, so nothing reads counters that never described memory,
   // and a real kill in this window does not rank these.
   smallSpace.private_ = 0;
-  smallSpace.account()->kernelBytes_ = 0;
   largeSpace.private_ = 0;
 
-  DbgPrintf("Victim selection ranks by what ending a process returns and passes over one exiting "
-            "or essential");
+  DbgPrintf(
+      "Victim selection ranks by band, then by what ending a process returns, and passes over "
+      "one exiting or essential");
 }
 
 } // namespace desktop::kernel

@@ -426,6 +426,42 @@ SystemCallError processSetEssential(ProcessHandle process, bool essential, Syste
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processSetBand(ProcessHandle process, ProcessBandSource source, ProcessBand band,
+                               SystemHandle system) {
+  if ((static_cast<unsigned>(source) >= kProcessBandSourceCount) ||
+      (static_cast<unsigned>(band) > static_cast<unsigned>(ProcessBand::kFocused))) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+  if (!system.isValid()) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  SystemRights systemRights;
+  if (!caller.handles().lookup<System>(slotOf(system), systemRights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(systemRights, SystemRights::kRankProcesses)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto space = target->addressSpaceRef();
+  if (!space) {
+    return SystemCallError::kPeerClosed;
+  }
+
+  space->setBand(source, band);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processSetAddressSpaceRights(ProcessHandle process, AddressSpaceRights rights) {
   if ((rights & ~AddressSpaceRights::kAll) != AddressSpaceRights::kNone) {
     return SystemCallError::kInvalid;

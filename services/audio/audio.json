@@ -2,5 +2,6 @@
   "program": "Audio",
   "services": ["audio", "bar.volume"],
   "uses": ["devices:audio-output", "power.hold"],
-  "priority": "high"
+  "priority": "high",
+  "system": ["rank-processes"]
 }

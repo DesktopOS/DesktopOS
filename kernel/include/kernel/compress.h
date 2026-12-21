@@ -24,7 +24,8 @@ namespace desktop::kernel {
 //   bit 35: all-zero page, requiring no store block
 //   bits 34..6: store-page frame number
 //   bits 5..0: block index within that page
-// Pageset slots use the same encoding. Zero is invalid.
+// An all-zero page's handle keeps the time it was stored in bits 15..0, as a block keeps it beside
+// its length. Pageset slots use the same encoding. Zero is invalid.
 using CompressedHandle = uint64_t;
 
 constexpr unsigned kCompressedHandleBits = 36;
@@ -35,7 +36,9 @@ constexpr unsigned kCompressedHandleBits = 36;
 // enough, and a store that cannot grow because memory is exhausted, both mean leave the page alone.
 // Compression must never lose a page it could not store. This is also why running out of memory is
 // handled here rather than thrown at a caller partway through unmapping an address space's entries.
-CompressedHandle compressPage(const void *page);
+// `incompressible`, if given, receives whether a refusal was because the page does not compress, so
+// that trying it again soon would be wasted.
+CompressedHandle compressPage(const void *page, bool *incompressible = nullptr);
 
 // Writes the page into the caller's page, which must be a whole page reached through the direct
 // map. The handle remains valid afterwards, since the page must be installed before the block is
@@ -61,9 +64,22 @@ size_t compressedBlockBytes(CompressedHandle handle);
 uint64_t compressedPageCount();
 uint64_t compressedStorePages();
 
+// Pages stored since boot.
+uint64_t compressionCount();
+
 // Pages expanded back out of the store since boot. Like faultReclaimCount, kept because the path
 // otherwise leaves no trace.
 uint64_t decompressionCount();
+
+// Of those, the pages expanded within 10 s of being stored: compressed while in use.
+uint64_t quickDecompressionCount();
+
+// Pages compressPage refused because they did not compress to half a page, since boot.
+uint64_t incompressibleCount();
+
+// Lets the store read the clock, which it needs to time how long pages stay compressed. Called once
+// the clock is calibrated; pages stored before then count as never quick.
+void startCompressionClock();
 
 // The four operations a sweep performs on a page table entry, implemented per architecture.
 //
@@ -86,13 +102,15 @@ uintptr_t nextUserPage(physaddr_t root, uintptr_t from, uintptr_t limit);
 // the page: a write to a present, writable page does not fault, so it could race the reader.
 bool detachUserPage(physaddr_t root, void *address, physaddr_t frame);
 
-// Restores a detached page that could not be stored, exactly as it was.
+// Restores a detached page that could not be stored, as it was but marked `incompressible`
+// (Pte::incompressible).
 //
 // Rebuilt from the mapping rather than a saved entry, which is exact for the only pages a sweep
 // detaches: anonymous pages and copied copy-on-write pages are both mapped with their record's
 // permissions and cache, and the copied bit is carried over.
 void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
-                      MemoryPermissions permissions, MemoryCache cache, bool copied);
+                      MemoryPermissions permissions, MemoryCache cache, bool copied,
+                      bool incompressible);
 
 // Replaces a detached entry with one recording the compressed handle.
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied);

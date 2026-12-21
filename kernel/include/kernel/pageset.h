@@ -23,6 +23,7 @@
 #include <kernel/slot_table.h>
 #include <kernel/spinlock.h>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -431,12 +432,29 @@ public:
   size_t reclaimSome(size_t wanted);
 
   // Compresses pages that cannot be dropped, freeing their frames. Returns how many frames were
-  // freed, resuming where the previous call stopped.
+  // freed, resuming where the previous call stopped. `now` is the time of the sweep, in
+  // microseconds of the monotonic clock, which spent() is told walks by; zero leaves spent() false.
   //
   // Only zero-filled pagesets are compressed: pager pages can be dropped instead, and fixed pages
   // are not the kernel's. Offered volatile memory is skipped because dropping it is free, and
-  // reclaim.cpp uses it first.
-  size_t compressSome(size_t wanted);
+  // reclaim.cpp uses it first. A page that did not compress is marked (kIncompressible) and passed
+  // over until every kRetryWalks walk.
+  size_t compressSome(size_t wanted, uint64_t now = 0);
+
+  // Where the compression sweep puts this pageset: the highest band rank (bandRank) of the address
+  // spaces mapping it and the latest any of them ran, as AddressSpace::lastRan gives it, or `now`
+  // for one loaded on a processor, whose root is in `loaded`. A guest's memory has no band, and ran
+  // when a processor last entered it. A pageset nothing maps ranks as a process with no band that
+  // has never run.
+  void sweepOrder(std::span<const physaddr_t> loaded, uint64_t now, unsigned &rank, uint64_t &ran);
+
+  // Whether compressSome would find nothing to take: its last whole walk took nothing, no page has
+  // been made or written by the kernel since, and nothing mapping it has run since that walk began
+  // (`ran`, as sweepOrder gives it).
+  bool spent(uint64_t ran) const;
+
+  // Walks of a pageset between tries of the pages that did not compress.
+  static constexpr uint32_t kRetryWalks = 8;
 
   // Consecutive pages compressSome takes at once: unmapped from every mapping with one
   // invalidation each, then compressed one by one.
@@ -651,6 +669,10 @@ private:
   static constexpr physaddr_t kBacked = 0x4;
   static constexpr physaddr_t kWriting = 0x8;
 
+  // A flag on a present page of a zero-filled pageset: compressSome tried it and it did not
+  // compress. Anything that writes the slot again clears it.
+  static constexpr physaddr_t kIncompressible = 0x10;
+
   static bool present(physaddr_t slot) { return !(slot & 0x1); }
   static physaddr_t frameOf(physaddr_t slot) { return slot & ~(kPageSize - 1); }
   static physaddr_t flagsOf(physaddr_t slot) { return slot & (kPageSize - 1); }
@@ -753,8 +775,12 @@ private:
 
   // Moves a sweep's cursor to the next stored slot, wrapping at the end, and adds the slots it
   // passed to `looked`. Returns false once a whole lap has been looked at. Slots sharing an entry
-  // hold no page, so a sweep skips them. Called with pagesLock_ held.
-  bool advance(size_t &cursor, size_t &looked, size_t &index) const;
+  // hold no page, so a sweep skips them. `wrapped`, if given, is set if the cursor wrapped. Called
+  // with pagesLock_ held.
+  bool advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapped = nullptr) const;
+
+  // Ends a walk of compressSome's at `now`.
+  void endWalk(uint64_t now);
 
   // Number of pages from `index` that have not been requested from the pager, up to kFaultRun and
   // the end of the pageset. Called with pagesLock_ held.
@@ -869,6 +895,19 @@ private:
   // Where the next compression sweep starts. Separate from the reclaim cursor since the two sweeps
   // look for different pages and a pageset can be on both lists.
   size_t compressCursor_ = 0;
+
+  // The compression sweep's walks of this pageset, as AddressSpace keeps them: when the one in
+  // progress started, how many pages it took, how many walks have ended, and when the last that
+  // took nothing started. Only the sweep uses them.
+  uint64_t walkStarted_ = 0;
+  uint64_t walkTaken_ = 0;
+  uint32_t walks_ = 0;
+  uint64_t spentSince_ = 0;
+
+  // Pages made present, other than by a compression that failed putting one back, and writes by the
+  // kernel, since the pageset was made: what spent() compares with the count at the spent walk.
+  std::atomic<uint64_t> changes_{0};
+  uint64_t spentChanges_ = 0;
 
   bool detached_ = false;
   bool published_ = false;

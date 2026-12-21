@@ -10,6 +10,8 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/object.h>
+#include <base/system/process.h>
 #include <base/system/systemcall.h>
 #include <base/timer.h>
 #include <chrono>
@@ -59,6 +61,33 @@ base::Async<bool> until(base::Executor &executor, rpc::PowerStatus::Client &stat
   auto timer = base::Timer::create();
   for (int attempt = 0; attempt < 100; ++attempt) {
     if (wanted(co_await listed(status, reason))) {
+      co_return true;
+    }
+    timer.setAfter(std::chrono::microseconds(50'000));
+    co_await base::Awaitable(executor, timer.handle());
+  }
+  co_return false;
+}
+
+// This process's band, as the process list gives it.
+ProcessBand ownBand() {
+  ObjectInfo info;
+  ProcessListEntry entry = {};
+  size_t reported = 1;
+  if ((base::objectInfo(kCurrentProcess, &info) != SystemCallError::kSuccess) ||
+      (base::processList(info.id, &entry, &reported) != SystemCallError::kSuccess) || !reported ||
+      (entry.id != info.id)) {
+    return ProcessBand::kNone;
+  }
+  return static_cast<ProcessBand>(entry.band);
+}
+
+// Waits up to ten seconds for this process to be ranked in use, or not: longer than Audio keeps a
+// program it heard ranked. True if it came to be.
+base::Async<bool> rankedInUse(base::Executor &executor, bool wanted) {
+  auto timer = base::Timer::create();
+  for (int attempt = 0; attempt < 200; ++attempt) {
+    if ((ownBand() >= ProcessBand::kVisible) == wanted) {
       co_return true;
     }
     timer.setAfter(std::chrono::microseconds(50'000));
@@ -129,6 +158,10 @@ base::Task exercise(base::Executor &executor, int &failures) {
             std::string_view(found[0].application).ends_with("TestSuite"),
         "the machine hold was not listed as this program's, in effect");
 
+  // A program holding the machine awake is in use (processSetBand).
+  check(co_await rankedInUse(executor, true),
+        "holding the machine did not rank this program in use");
+
   // Reasons are checked.
   check((co_await take(holder, ::HoldKind::MACHINE, "")).first == SystemCallError::kInvalid,
         "an empty reason was not refused");
@@ -197,6 +230,10 @@ base::Task exercise(base::Executor &executor, int &failures) {
                        [](const std::vector<Listed> &found) { return found.empty(); }) &&
             (co_await listed(statusClient, kMachine)).empty(),
         "closing the last holds did not release them");
+  if (!shownBefore) {
+    check(co_await rankedInUse(executor, false),
+          "this program was still ranked in use once its holds and window were gone");
+  }
   executor.stop();
 }
 } // namespace

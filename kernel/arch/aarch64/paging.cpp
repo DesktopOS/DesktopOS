@@ -1000,11 +1000,13 @@ bool detachUserPage(physaddr_t root, void *address, physaddr_t frame) {
 }
 
 void reattachUserPage(const UserTables &tables, void *address, physaddr_t frame,
-                      MemoryPermissions permissions, MemoryCache cache, bool copied) {
+                      MemoryPermissions permissions, MemoryCache cache, bool copied,
+                      bool incompressible) {
   auto pte = findUserPte(tables.root, address);
   assert(pte && pte->invalid());
   prepareUserPage(tables, frame, kPageSize, permissions);
-  pte->update(userLeaf(tables, frame, permissions, cache).copied(copied));
+  pte->update(
+      userLeaf(tables, frame, permissions, cache).copied(copied).incompressible(incompressible));
 }
 
 void compressUserPage(physaddr_t root, void *address, CompressedHandle handle, bool copied) {

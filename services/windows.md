@@ -2800,6 +2800,20 @@ open when the session locks is hidden with the rest. The [Lock service](lock.md)
 screen and asks for the password; the suite's `useLockedSession` checks the hiding, focus and
 refusals.
 
+## Program bands
+
+The compositor gives each program with a window a [band](../kernel/memory/memory.md#process-bands),
+which orders what the kernel takes memory from first ([bands.h](compositor/bands.h)): focused for the
+program whose window has the keyboard focus, visible for one showing a window, background for one
+whose windows are all hidden, and long hidden once none has shown for five minutes. A window shows
+when it is on a workspace a display in use shows, the tab its stack shows, and not behind a
+fullscreen window. While the session is locked only the lock screen shows, so every other program
+is background, and long hidden after five minutes. A program whose last window closes has its band
+taken back. The band goes to the process the program's windows are charged to, through
+`processSetBand` with the `rank-processes` system right. The policy is tested on the build machine
+as `program bands`, and the suite's `useProcessBands` checks that a focused window ranks its
+program focused.
+
 ## Limits
 
 Displays are arranged with the pointer on Settings' Display page only; the keyboard

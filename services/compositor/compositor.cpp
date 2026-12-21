@@ -8,6 +8,7 @@
  **********************************************************/
 #include "activation.h"
 #include "arrangement.h"
+#include "bands.h"
 #include "brightness.h"
 #include "buffers.h"
 #include "clipboard-history.h"
@@ -1216,6 +1217,11 @@ public:
   void holdDisplay(std::vector<uint64_t> sessions, const desktop::base::rpc::Server *from);
   void displayHolders(desktop::rpc::Compositor::DisplayHoldersContext context);
   void followDisplayHolders();
+
+  // Gives each program the band its windows put it in (processSetBand), and wakes itself when a
+  // hidden program is due to be long hidden. See services/windows.md#program-bands.
+  void rankPrograms();
+  desktop::base::Task wakeBands();
   void answerDisplayHolders();
 
   // A trusted window's area for a content size, in logical units, centered on output `key`.
@@ -2643,6 +2649,14 @@ private:
     std::optional<desktop::rpc::Compositor::MediaKeyContext> wait;
   };
   desktop::compositor::MediaPlayers players_;
+
+  // What rankPrograms has given each program, the process it ranked for each, whether ranking was
+  // refused (logged once), and the timer that wakes it when one falls to long hidden.
+  desktop::compositor::Bands bands_;
+  std::map<uint64_t, Payer> rankedPayers_;
+  bool bandRefused_ = false;
+  desktop::base::Timer bandsTimer_;
+  bool bandsArmed_ = false;
   std::map<const desktop::base::rpc::Server *, MediaKeys> mediaKeys_;
   void answerMediaKey(MediaKeys &keys);
 
@@ -8397,6 +8411,83 @@ void Screen::redecorate() {
 
     outputAt(entry.placedOn).scene.decorate(identifier, chrome, now);
   }
+
+  rankPrograms();
+}
+
+void Screen::rankPrograms() {
+  // Each program with a window, once, and the process its windows' buffers are charged to, which
+  // is the one ranked. The compositor's own windows have no session and are not ranked.
+  std::vector<desktop::compositor::Bands::Program> programs;
+  auto active = seat_.active();
+  for (auto &entry : windows_) {
+    if (!entry.session || entry.tooltip || entry.dragIcon) {
+      continue;
+    }
+    auto identifier = entry.service->identifier();
+    auto found =
+        std::ranges::find(programs, entry.session, &desktop::compositor::Bands::Program::session);
+    if (found == programs.end()) {
+      programs.push_back({entry.session, false, false});
+      found = programs.end() - 1;
+    }
+    found->focused |= identifier == active;
+    found->shown |= visible(identifier);
+    if (auto &payer = entry.service->payer(); payer && !rankedPayers_.contains(entry.session)) {
+      rankedPayers_.emplace(entry.session, payer);
+    }
+  }
+
+  auto now = monotonicNow();
+  for (auto [session, band] : bands_.update(programs, now)) {
+    auto payer = rankedPayers_.find(session);
+    if (payer == rankedPayers_.end()) {
+      continue;
+    }
+    auto error = desktop::base::processSetBand(
+        payer->second->handle(), desktop::ProcessBandSource::kWindows,
+        static_cast<desktop::ProcessBand>(band), desktop::base::systemHandle());
+    if ((error != desktop::SystemCallError::kSuccess) &&
+        (error != desktop::SystemCallError::kPeerClosed) && !std::exchange(bandRefused_, true)) {
+      desktop::base::logWarning("Programs could not be ranked for memory: %ld.",
+                                static_cast<long>(error));
+    }
+    if (band == desktop::compositor::Bands::Band::kNone) {
+      rankedPayers_.erase(payer);
+    }
+  }
+
+  if (bands_.nextDue() && !bandsArmed_) {
+    if (!bandsTimer_.valid()) {
+      try {
+        bandsTimer_ = desktop::base::Timer::create();
+      } catch (const std::exception &thrown) {
+        desktop::base::logWarning("Could not make the program band timer (%s); hidden programs "
+                                  "are not marked long hidden.",
+                                  thrown.what());
+        return;
+      }
+    }
+    bandsArmed_ = true;
+    executor_.spawn(wakeBands());
+  }
+}
+
+desktop::base::Task Screen::wakeBands() {
+  // Woken by the earliest program due, or earlier if that one shows again; another hidden since
+  // is due later, so it waits for a later wakeup.
+  while (auto due = bands_.nextDue()) {
+    bandsTimer_.set(desktop::base::Deadline(std::chrono::microseconds(due)),
+                    std::chrono::seconds(1));
+    auto status = co_await desktop::base::Awaitable(executor_, bandsTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logWarning("Waiting to mark hidden programs failed with %ld.",
+                                static_cast<long>(status));
+      break;
+    }
+    rankPrograms();
+  }
+  bandsArmed_ = false;
 }
 
 const std::string &Screen::captionTitle(Entry &entry) {
@@ -10814,6 +10905,7 @@ void Screen::followDisplayHolders() {
     ++displayShowingCount_;
     answerDisplayHolders();
   }
+  rankPrograms();
   if (idle_.hold(!displayShowing_.empty(), monotonicNow())) {
     countDown(true);
   }

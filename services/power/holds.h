@@ -93,6 +93,24 @@ public:
     return std::ranges::any_of(holds_, [](const Hold &hold) { return hold.holder.inEffect; });
   }
 
+  // The programs with a hold in effect, each once and in order: the ones Power ranks as in use.
+  std::vector<uint64_t> effectSessions() const {
+    std::vector<uint64_t> sessions;
+    for (const auto &hold : holds_) {
+      if (hold.holder.inEffect) {
+        sessions.push_back(hold.session);
+      }
+    }
+    std::ranges::sort(sessions);
+    sessions.erase(std::unique(sessions.begin(), sessions.end()), sessions.end());
+    return sessions;
+  }
+
+  // Whether `session` has a hold, in effect or not.
+  bool holds(uint64_t session) const {
+    return std::ranges::contains(holds_, session, &Hold::session);
+  }
+
   // The holds, oldest first.
   std::vector<Holder> holders() const {
     std::vector<Holder> listed;

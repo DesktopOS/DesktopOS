@@ -8,9 +8,11 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <algorithm>
 #include <atomic>
 #include <kernel/address_space.h>
 #include <kernel/compress.h>
+#include <kernel/kernel.h>
 #include <kernel/pageset.h>
 #include <kernel/pressure.h>
 #include <kernel/process.h>
@@ -45,11 +47,11 @@ constexpr uint64_t kLowWaterFraction = 16;
 // under the mark gives back very little.
 uint64_t LowWater = 0;
 
-// The process after which the next anonymous memory sweep starts.
-//
-// No lock: only the sweep thread uses it. If that process exits between sweeps, nextRunning returns
-// the next one above its ID, so the cursor is a position in an ordering rather than a process.
-uint64_t CompressCursor = 0;
+// Page table entries one sweep examines for compression, compressed or not, across every address
+// space it walks. Counts entries, not addresses: the walk skips absent tables whole, so the bound
+// means the same for a process holding 16 MB low in its address space as for one holding it 512 MB
+// up.
+constexpr size_t kSweepLook = 32768;
 
 // Number of faults that had to reclaim from the file cache before they could be satisfied.
 //
@@ -228,6 +230,8 @@ int reclaimThread(void *) {
     // so runs can be compared with --mode compare.
     traceCounter(TraceCategory::kCompress, "compressedPages", compressedPageCount());
     traceCounter(TraceCategory::kCompress, "storePages", compressedStorePages());
+    traceCounter(TraceCategory::kCompress, "quickDecompressions", quickDecompressionCount());
+    traceCounter(TraceCategory::kCompress, "incompressible", incompressibleCount());
 
     auto free = shortOf(freePageCount());
     if (free >= LowWater) {
@@ -241,15 +245,19 @@ int reclaimThread(void *) {
     // free.
     auto dropped = dropLazyPages(wanted);
     size_t shared = 0;
+    auto refused = incompressibleCount();
     auto squeezed = compressPages(wanted - dropped, shared);
+    refused = incompressibleCount() - refused;
     auto freed = reclaimPages(wanted - dropped - squeezed);
-    if (dropped || squeezed || freed) {
+    if (dropped || squeezed || refused || freed) {
       DbgPrintf("Freed %llu lazily freed page(s), compressed %llu anonymous page(s) and %llu "
-                "pageset page(s), reclaimed %llu cache page(s); %llu free, low-water mark %llu",
+                "pageset page(s) (%llu would not compress), reclaimed %llu cache page(s); %llu "
+                "free, low-water mark %llu",
                 static_cast<unsigned long long>(dropped),
                 static_cast<unsigned long long>(squeezed - shared),
-                static_cast<unsigned long long>(shared), static_cast<unsigned long long>(freed),
-                static_cast<unsigned long long>(free), static_cast<unsigned long long>(LowWater));
+                static_cast<unsigned long long>(shared), static_cast<unsigned long long>(refused),
+                static_cast<unsigned long long>(freed), static_cast<unsigned long long>(free),
+                static_cast<unsigned long long>(LowWater));
     }
   }
 }
@@ -406,6 +414,7 @@ size_t dropLazyPages(size_t wanted) {
 }
 
 size_t compressPages(size_t wanted, size_t &fromPagesets) {
+  fromPagesets = 0;
   if (!wanted) {
     return 0;
   }
@@ -416,51 +425,95 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
     return 0;
   }
 
-  size_t freed = 0;
+  auto now = getMonotonicTicks();
 
-  // Compress private address-space pages before shared pagesets. Advance a cursor
-  // through processes for fairness, and bound each sweep even when nothing compresses.
-  constexpr size_t kSweptProcesses = 8;
-
-  for (size_t looked = 0; (looked < kSweptProcesses) && (freed < wanted); ++looked) {
-    uint64_t next = 0;
-    auto space = Process::nextRunningSpace(CompressCursor, next);
-    if (!space) {
-      // Wrap around to the start, once. Otherwise a cursor past the last process would never sweep
-      // anything.
-      if (!CompressCursor) {
-        break;
-      }
-
-      CompressCursor = 0;
-      continue;
-    }
-
-    CompressCursor = next;
-    freed += space->compressSome(wanted - freed);
+  // The address spaces processors have loaded, whose processes count as running now. Read without
+  // a lock: one changing meanwhile only makes the order a moment old.
+  std::vector<physaddr_t> loaded;
+  loaded.reserve(processorCount());
+  for (unsigned number = 0; number < processorCount(); ++number) {
+    loaded.push_back(__atomic_load_n(&pcb(number)->pageDirectory, __ATOMIC_RELAXED));
   }
 
-  // Then the pagesets. The list is copied and its lock released, as in reclaimPages, because
-  // compressSome takes address space locks to write-protect pages.
+  auto running = [&loaded, now](AddressSpace &space) {
+    return (std::ranges::find(loaded, space.root()) != loaded.end()) ? now : space.lastRan();
+  };
+
+  // Every process's private memory and every anonymous pageset, in one order: the lowest band
+  // first, the longest idle within it, and a process's own memory before a pageset ranked the
+  // same. One with nothing new to take is left out. See kernel/memory/memory.md#process-bands.
+  struct Candidate {
+    AddressSpaceRef space;
+    PagesetRef pageset;
+    unsigned rank;
+    uint64_t ran;
+  };
+
+  std::vector<AddressSpaceRef> spaces;
+  Process::sweepSpaces(spaces);
+
+  // Copied and the list's lock released, as in reclaimPages, because compressSome takes address
+  // space locks to unmap pages.
   std::vector<PagesetRef> anonymous;
   compressibleCopy(anonymous);
 
-  auto before = freed;
-  for (const auto &pageset : anonymous) {
+  std::vector<Candidate> order;
+  order.reserve(spaces.size() + anonymous.size());
+  for (auto &space : spaces) {
+    auto ran = running(*space);
+    if (!space->spent(ran)) {
+      auto rank = bandRank(space->band());
+      order.push_back({std::move(space), nullptr, rank, ran});
+    }
+  }
+
+  for (auto &pageset : anonymous) {
+    unsigned rank = 0;
+    uint64_t ran = 0;
+    pageset->sweepOrder(loaded, now, rank, ran);
+    if (!pageset->spent(ran)) {
+      order.push_back({nullptr, std::move(pageset), rank, ran});
+    }
+  }
+
+  std::ranges::stable_sort(order, [](const Candidate &left, const Candidate &right) {
+    if (left.rank != right.rank) {
+      return left.rank < right.rank;
+    }
+
+    if (left.ran != right.ran) {
+      return left.ran < right.ran;
+    }
+
+    return left.space && !right.space;
+  });
+
+  size_t freed = 0;
+  size_t budget = kSweepLook;
+  for (const auto &candidate : order) {
     if (freed >= wanted) {
       break;
     }
 
-    auto took = pageset->compressSome(wanted - freed);
+    if (candidate.space) {
+      if (budget) {
+        freed += candidate.space->compressSome(wanted - freed, budget, now);
+      }
+      continue;
+    }
+
+    auto took = candidate.pageset->compressSome(wanted - freed, now);
     if (!took) {
       continue;
     }
 
     freed += took;
-    compressibleRotate(*pageset);
+    fromPagesets += took;
+
+    // Moved to the back, so that the next sweep starts with another pageset ranked the same.
+    compressibleRotate(*candidate.pageset);
   }
 
-  fromPagesets = freed - before;
   return freed;
 }
 
@@ -496,6 +549,7 @@ size_t reclaimPages(size_t wanted) {
 }
 
 void createReclaimer() {
+  startCompressionClock();
   LowWater = freePageCount() / kLowWaterFraction;
   Shortage = Semaphore::create(0, 1);
 

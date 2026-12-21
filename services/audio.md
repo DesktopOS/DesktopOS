@@ -217,6 +217,13 @@ the build machine (`meson test -C build/aarch64 'audio keeping the machine awake
 and the suite's audio test checks that silence holds nothing, sound holds the machine
 for the suite, and the hold goes after the stream stops.
 
+Each program whose stream sounds is also given the visible
+[band](../kernel/memory/memory.md#process-bands) for the same time, through
+`processSetBand` with the `rank-processes` system right, so the kernel takes memory
+from a program playing in the background after the rest of the background. The band
+goes to the process its streams are charged to, and is taken back once none of them
+has sounded for five seconds, or when the service stops playing.
+
 A hold Power refuses, or one taken while Power cannot be reached, is not asked for
 again until the programs sounding change; the warning is logged. The hold is taken
 through `power.hold`, which the service opens the first time something sounds, and

@@ -15,9 +15,10 @@ fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tr
 to recover the shortfall:
 
 1. Free [lazily freed pages](#lazily-freed-memory), which nothing needs.
-2. Compress private anonymous pages, then eligible anonymous pagesets, which leave
-   out those a [running guest](compression.md#guests) maps. Compression is skipped
-   when free pages are below half the sweep's low-water mark.
+2. Compress private anonymous pages and eligible anonymous pagesets, which leave
+   out those a [running guest](compression.md#guests) maps, in the order of their
+   [bands](#process-bands). Compression is skipped when free pages are below half the
+   sweep's low-water mark.
 3. Reclaim pages from the reclaim list. Volatile pagesets are inserted at the front;
    pager-backed cache pages are also on this list. A pageset that yields pages moves
    to the back, so subsequent passes do not always select the same one.
@@ -65,14 +66,58 @@ would require exhausting memory.
 kernel starts essential, and the services whose manifests say `essential`, which the
 Loader marks with `processSetEssential` before their first thread. Ending one would
 restart the machine rather than make room (see
-[When a service ends](../../library/loader.md#when-a-service-ends)). Otherwise the
-ranking is by size alone, so a restartable service can still be chosen over a smaller
-app.
+[When a service ends](../../library/loader.md#when-a-service-ends)). Of the rest it
+chooses from the lowest [band](#process-bands) first, and the largest within it, so a
+program a person is using is ended only when nothing in a lower band holds memory. A
+process holding nothing is never chosen.
 
 A fault taken by a process that is already exiting does not trigger a kill. The
 process will not use the recovered memory, and `Process::largest()` skips it, so a
 kill from its fault would end an unrelated process (typically a service, since the
 runaway process is already exiting).
+
+## Process bands
+
+A process's band says how much the person at the computer is using it. From the most
+used: focused, visible, background and long hidden
+([process.h](../../common-include/base/system/process.h)). Three services give bands
+with `processSetBand`, each as its own source, and a process ranks by the highest any
+source gave it:
+
+| Source | Band |
+| --- | --- |
+| Compositor | Focused for the program with the keyboard focus, visible for one showing a window, background for one whose windows are all hidden, long hidden once none has shown for five minutes ([windows.md](../../services/windows.md#program-bands)) |
+| Audio | Visible while the program plays sound, and for five seconds after ([audio.md](../../services/audio.md#keeping-the-machine-awake)) |
+| Power | Visible while a hold of the program's is in effect ([power.md](../../services/power.md#holding-the-machine-awake)) |
+
+A process no source ranks, such as a service or a program with no windows, comes
+between background and visible: it may be doing something a person relies on that
+none of the three can see. Each source ranks the process its connection is
+[charged to](#charging-a-services-clients), so a program's other processes, such as
+Chromium's renderers, have no band. The call needs the `rank-processes` system right,
+which only those three services' manifests declare. `processList` reports each
+process's band. A source that restarts does not take back the bands it gave before,
+and they stay until the process ends or the source gives it another.
+
+The scheduler records when each process last ran: a switch away from one of its
+threads stamps its address space, to within 100 ms (`AddressSpace::ran`). A process
+running on a processor when the sweep starts counts as running then.
+
+The [compression sweep](compression.md#restoration-and-selection) orders what it takes
+by both: the lowest band first, and within a band what ran longest ago, so a
+background program untouched for an hour is compressed before one hidden a minute ago.
+A pageset ranks by the highest band of the address spaces mapping it and the latest
+any of them ran; a guest's memory ranks as a process with no band, which ran when a
+processor last entered it, and a pageset nothing maps as a process with no band that
+has never run. A process's own memory goes before a pageset ranked the same. The
+[out-of-memory kill](#reclamation) chooses by band too.
+
+[bands.h](../../services/compositor/bands.h) is the compositor's policy, tested on the
+build machine as `program bands`. The kernel's victim selection is tested by
+[largest_test.cpp](../process/largest_test.cpp). The suite's `useProcessBands` checks
+the call's refusals and that its own window's focus ranks it focused, and
+`usePowerHolds` that a machine hold ranks it visible. Nothing tests the order the sweep
+compresses in.
 
 ## Per-process limits
 

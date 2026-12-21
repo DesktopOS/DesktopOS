@@ -335,6 +335,12 @@ taken.
 The Audio service holds the machine while it plays anything but silence, naming the
 programs playing in its reason; see [audio.md](audio.md#keeping-the-machine-awake).
 
+A program with a hold in effect, a machine hold or a display hold while it shows a
+window, is given the visible [band](../kernel/memory/memory.md#process-bands) through
+`processSetBand` with the `rank-processes` system right, so the kernel takes memory
+from it after the programs a person is not using. Power takes the band back when the
+program's last hold in effect ends.
+
 Holds last only as long as the service. If Power ends, every holder's end sees
 `kSignalPeerClosed`, the compositor drops the display's holders with Power's
 connection, and the restarted service has none; it does not take them again for the

@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <base/system/handle.h>
 #include <base/system/process.h>
@@ -27,6 +28,27 @@ namespace desktop::kernel {
 
 class Vmar;
 typedef boost::intrusive_ptr<Vmar> VmarRef;
+
+// Where a band puts a process in the order memory is taken, from zero, taken first, to
+// kBandRanks - 1. A process no source ranks comes between the background and visible bands: it is
+// a service or a helper whose use the services that rank cannot see. See
+// kernel/memory/memory.md#process-bands.
+constexpr unsigned bandRank(ProcessBand band) {
+  switch (band) {
+  case ProcessBand::kLongHidden:
+    return 0;
+  case ProcessBand::kBackground:
+    return 1;
+  case ProcessBand::kVisible:
+    return 3;
+  case ProcessBand::kFocused:
+    return 4;
+  default:
+    return 2;
+  }
+}
+
+constexpr unsigned kBandRanks = 5;
 
 // What a span table's nodes are charged to: the account of the address space it belongs to, as the
 // kernel memory it makes the kernel hold. No account, for the system address space, charges
@@ -89,6 +111,37 @@ public:
   // of the monotonic clock. Zero if none has.
   uint64_t guestEntered() const { return guestEntered_.load(std::memory_order_relaxed); }
   static constexpr uint64_t kGuestEnteredStep = 100000;
+
+  // Records that a thread of the process stopped running at `now`, in microseconds of the
+  // monotonic clock: each switch away from one of them calls it, so it writes only when the time
+  // has moved on by kRanStep.
+  void ran(uint64_t now) {
+    if (now - lastRan_.load(std::memory_order_relaxed) >= kRanStep) {
+      lastRan_.store(now, std::memory_order_relaxed);
+    }
+  }
+
+  // When a thread of the process last stopped running, to within kRanStep, in microseconds of the
+  // monotonic clock, or zero if none has. A thread running now is not counted until it stops, and
+  // nothing but the process's own threads changes its private memory, so a process that has not run
+  // since a time has touched none of its private pages since then.
+  uint64_t lastRan() const { return lastRan_.load(std::memory_order_relaxed); }
+  static constexpr uint64_t kRanStep = 100000;
+
+  // Each source's band for the process (processSetBand), and the highest of them, kNone if no
+  // source gave one. Kept here rather than on the process so that a pageset's mappings, which reach
+  // address spaces, can be ranked too.
+  void setBand(ProcessBandSource source, ProcessBand band) {
+    bands_[static_cast<unsigned>(source)].store(band, std::memory_order_relaxed);
+  }
+
+  ProcessBand band() const {
+    auto highest = ProcessBand::kNone;
+    for (const auto &band : bands_) {
+      highest = std::max(highest, band.load(std::memory_order_relaxed));
+    }
+    return highest;
+  }
 
   // Physical address of the top-level table.
   physaddr_t root() const;
@@ -197,13 +250,26 @@ public:
   size_t dropLazy(size_t wanted);
 
   // Compresses up to `wanted` pages of this address space's own memory and returns how many frames
-  // were freed. Takes regionLock_ a run at a time (Vmar::kCompressRun), so must not be called with
-  // it held.
+  // were freed, examining at most `budget` entries and taking what it examined from it. `now` is
+  // the time of the sweep, in microseconds of the monotonic clock. Takes regionLock_ a run at a
+  // time (Vmar::kCompressRun), so must not be called with it held. Only the sweep calls it.
   //
   // Resumes from a cursor so a sweep does not keep compressing the same first pages. This is a
   // simple clock, not an approximation of page age: there is no page aging, and services/files.md
-  // explains why there cannot be until a per-page reverse map exists.
-  size_t compressSome(size_t wanted);
+  // explains why there cannot be until a per-page reverse map exists. A page that did not compress
+  // is passed over until every kRetryWalks walk. See kernel/memory/compression.md.
+  size_t compressSome(size_t wanted, size_t &budget, uint64_t now);
+
+  // Whether compressSome would find nothing to take: its last whole walk of this address space took
+  // nothing, and the process has not run since that walk began (`ran`, as lastRan gives it, or
+  // `now` for a process running now).
+  //
+  // lastRan may be up to kRanStep earlier than the last switch, so a process counts as having run
+  // since unless it stopped that long before the walk.
+  bool spent(uint64_t ran) const { return spentSince_ && (ran + kRanStep <= spentSince_); }
+
+  // Walks of an address space between tries of the pages that did not compress.
+  static constexpr uint32_t kRetryWalks = 8;
 
   // Unmaps one pageset page from one reservation, wherever the reservation shows it, if the entry
   // still refers to `frame`. Called from Pageset::revoke with no pageset lock held; this takes
@@ -444,6 +510,18 @@ private:
   // regionLock_.
   uintptr_t compressCursor_ = 0;
   uintptr_t lazyCursor_ = 0;
+
+  // The compression sweep's walks of this address space, each from the lowest address to the
+  // highest: when the one in progress started, how many pages it took, how many walks have ended,
+  // and when the last one that took nothing started (see spent). Only the sweep uses them.
+  uint64_t walkStarted_ = 0;
+  uint64_t walkTaken_ = 0;
+  uint32_t walks_ = 0;
+  uint64_t spentSince_ = 0;
+
+  // See lastRan and band.
+  std::atomic<uint64_t> lastRan_{0};
+  std::atomic<ProcessBand> bands_[kProcessBandSourceCount] = {};
 
   // Whether the destructor frees the tables. The system address space only wraps boot's tables.
   bool owned_;

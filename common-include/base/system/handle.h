@@ -459,9 +459,13 @@ enum class SystemRights : uint64_t {
   // Creating virtual machines. See guestCreate.
   kVms = 1ull << 15,
 
+  // Saying how much a person is using a process, which decides what memory is taken from first.
+  // See processSetBand.
+  kRankProcesses = 1ull << 16,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
       kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
-      kSetClock | kRaisePriority | kMarkEssential | kBootVariables | kVms
+      kSetClock | kRaisePriority | kMarkEssential | kBootVariables | kVms | kRankProcesses
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

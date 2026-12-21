@@ -230,6 +230,16 @@ struct MemoryInfo {
   # Pages programs have lazily freed that the system has not yet taken; see
   # SystemMemoryInfo.lazyPages. Free in all but name: the system takes them before anything else.
   lazyPages @17 :UInt64;
+
+  # Of the decompressions, pages decompressed within 10 s of being compressed: ones the sweep took
+  # while they were in use.
+  quickDecompressions @18 :UInt64;
+
+  # Pages the sweep tried to compress that did not compress to half a page, since boot.
+  incompressiblePages @19 :UInt64;
+
+  # Pages compressed since boot, including pages since decompressed or freed.
+  compressions @20 :UInt64;
 }
 
 enum PressureLevel {

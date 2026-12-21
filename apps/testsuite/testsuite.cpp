@@ -19428,6 +19428,96 @@ static int useClipboard() {
   return failures;
 }
 
+// This process's band, as the process list gives it.
+static desktop::ProcessBand ownBand() {
+  desktop::ProcessListEntry entry = {};
+  return listedProcess(idOf(desktop::kCurrentProcess), entry)
+             ? static_cast<desktop::ProcessBand>(entry.band)
+             : desktop::ProcessBand::kNone;
+}
+
+// Process bands (processSetBand): only a holder of the right ranks a process, and the compositor
+// ranks this program by its windows, focused while one has the keyboard focus. See
+// kernel/memory/memory.md#process-bands. That a band orders what memory is taken from is the
+// kernel's self test's, and the sweep's order is not observable from here.
+static int useProcessBands() {
+  debugf("Ranking processes:\n");
+  int failures = 0;
+  auto expect = [&](const char *check, desktop::SystemCallError actual,
+                    desktop::SystemCallError expected) {
+    if (actual != expected) {
+      debugf("  %s returned %ld, expected %ld.\n", check, static_cast<long>(actual),
+             static_cast<long>(expected));
+      ++failures;
+    }
+  };
+  using desktop::ProcessBand;
+  using desktop::ProcessBandSource;
+  expect("ranking without authority",
+         desktop::base::processSetBand(desktop::kCurrentProcess, ProcessBandSource::kWindows,
+                                       ProcessBand::kFocused, {}),
+         desktop::SystemCallError::kAccessDenied);
+  expect("ranking through a handle that is not a System handle",
+         desktop::base::processSetBand(
+             desktop::kCurrentProcess, ProcessBandSource::kWindows, ProcessBand::kFocused,
+             desktop::SystemHandle(static_cast<uint64_t>(desktop::kCurrentProcess))),
+         desktop::SystemCallError::kBadFile);
+  expect("an unknown source",
+         desktop::base::processSetBand(desktop::kCurrentProcess, static_cast<ProcessBandSource>(9),
+                                       ProcessBand::kFocused, desktop::base::systemHandle()),
+         desktop::SystemCallError::kInvalid);
+  expect("an unknown band",
+         desktop::base::processSetBand(desktop::kCurrentProcess, ProcessBandSource::kWindows,
+                                       static_cast<ProcessBand>(9), desktop::base::systemHandle()),
+         desktop::SystemCallError::kInvalid);
+
+  using desktop::window::Input;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  Window window(executor);
+  executor.spawn(
+      [](desktop::base::Executor &executor, Window &window, int &failures) -> desktop::base::Task {
+        auto check = [&](bool held, const char *what) {
+          if (!held) {
+            desktop::base::logError("Process bands: %s", what);
+            ++failures;
+          }
+        };
+        auto timer = desktop::base::Timer::create();
+        auto bandBecomes = [&](auto wanted) -> desktop::base::Async<bool> {
+          for (int attempt = 0; attempt < 100; ++attempt) {
+            if (wanted(ownBand())) {
+              co_return true;
+            }
+            timer.setAfter(std::chrono::microseconds(50'000));
+            co_await desktop::base::Awaitable(executor, timer.handle());
+          }
+          co_return false;
+        };
+
+        std::vector<desktop::window::Event> events;
+        auto focused = false;
+        if (!co_await window.open("Process bands")) {
+          check(false, "the window did not open");
+          executor.stop();
+          co_return;
+        }
+        while (!focused && co_await window.input(events)) {
+          focused = std::ranges::any_of(
+              events, [](const auto &event) { return event.kind == Input::kFocused; });
+        }
+        check(focused, "the window did not take the focus");
+        check(co_await bandBecomes([](ProcessBand band) { return band == ProcessBand::kFocused; }),
+              "the compositor did not rank this program focused");
+        executor.stop();
+      }(executor, window, failures));
+  executor.run();
+  window.stop();
+  executor.drain();
+  window.close();
+  return failures;
+}
+
 // HUD surfaces: only the panel opens them, the compositor places them, an interactive one takes
 // focus and gives it back to the window that had it, a passive one takes none, and they close with
 // the panel. Drawing over fullscreen windows is the compositor's visible() rule; placement is
@@ -36710,6 +36800,10 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("usePopups", usePopups)) {
     return result;
   }
+  if (auto result = runTest("useProcessBands", useProcessBands)) {
+    return result;
+  }
+
   if (auto result = runTest("useHud", useHud)) {
     return result;
   }

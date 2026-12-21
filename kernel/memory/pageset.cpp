@@ -926,11 +926,12 @@ physaddr_t Pageset::block(size_t offset) {
 
   // Most that are not a block fail at their first page.
   auto base = slots_.get(first);
-  if (!present(base) || (base % kMediumPageSize)) {
+  if (!present(base) || (frameOf(base) % kMediumPageSize)) {
     return 0;
   }
+  base = frameOf(base);
   auto contiguous = slots_.visit(first, kBlockPages, [&](size_t index, size_t, physaddr_t slot) {
-    return slot == base + (index - first) * kPageSize;
+    return present(slot) && (frameOf(slot) == base + (index - first) * kPageSize);
   });
   return contiguous ? base : 0;
 }
@@ -983,6 +984,7 @@ SystemCallError Pageset::write(size_t offset, const void *source, size_t length)
       if (present(slot) && (frameOf(slot) == answer.physical) &&
           (!tracksWrites() || (slot & kDirty))) {
         memcpy(at, source, length);
+        changes_.fetch_add(1, std::memory_order_relaxed);
         return SystemCallError::kSuccess;
       }
       continue;
@@ -1389,10 +1391,14 @@ size_t Pageset::reclaimSome(size_t wanted) {
   return freed;
 }
 
-size_t Pageset::compressSome(size_t wanted) {
+size_t Pageset::compressSome(size_t wanted, uint64_t now) {
   // Offered memory is left to reclaimSome, which can drop it for free.
   if (!compressible() || volatile_ || !wanted) {
     return 0;
+  }
+
+  if (!walkStarted_) {
+    walkStarted_ = now;
   }
 
   // A running guest's memory is left to the guest, which the host asks to give memory back. Each
@@ -1411,10 +1417,19 @@ size_t Pageset::compressSome(size_t wanted) {
     size_t count = 0;
     size_t marked = 0;
     physaddr_t frames[kCompressRun] = {};
+    auto retry = (walks_ % kRetryWalks) == 0;
 
     {
       Spinlock::Region lock(pagesLock_);
-      if (!advance(compressCursor_, looked, first)) {
+      bool wrapped = false;
+      auto found = advance(compressCursor_, looked, first, &wrapped);
+
+      // A walk from the first page to the last has ended.
+      if (wrapped) {
+        endWalk(now);
+      }
+
+      if (!found) {
         break;
       }
 
@@ -1422,6 +1437,11 @@ size_t Pageset::compressSome(size_t wanted) {
       for (size_t i = 0; (i < count) && (marked < wanted - freed); ++i) {
         auto slot = slots_.get(first + i);
         if (!present(slot)) {
+          continue;
+        }
+
+        // A page that did not compress last time most likely still does not.
+        if ((slot & kIncompressible) && !retry) {
           continue;
         }
 
@@ -1450,11 +1470,12 @@ size_t Pageset::compressSome(size_t wanted) {
     revokeRun(first * kPageSize, frames, count);
 
     CompressedHandle handles[kCompressRun] = {};
+    bool refused[kCompressRun] = {};
     {
       KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "compress");
       for (size_t i = 0; i < count; ++i) {
         if (frames[i]) {
-          handles[i] = compressPage(physicalAddressToVirtual(frames[i]));
+          handles[i] = compressPage(physicalAddressToVirtual(frames[i]), &refused[i]);
         }
       }
     }
@@ -1479,9 +1500,10 @@ size_t Pageset::compressSome(size_t wanted) {
         }
 
         if (!handles[i]) {
-          // The page did not compress well enough, or the store could not grow. Restore the slot;
-          // the next access maps it again, and a later sweep will try again.
-          writeSlot(first + i, frames[i]);
+          // The page did not compress well enough, or the store could not grow. Restore the slot,
+          // marked if the page did not compress; the next access maps it again, and a later sweep
+          // will try again.
+          writeSlot(first + i, frames[i] | (refused[i] ? kIncompressible : 0));
           frames[i] = 0;
           continue;
         }
@@ -1496,6 +1518,7 @@ size_t Pageset::compressSome(size_t wanted) {
       if (frames[i]) {
         freePage(frames[i]);
         ++freed;
+        ++walkTaken_;
       }
     }
   }
@@ -1503,17 +1526,60 @@ size_t Pageset::compressSome(size_t wanted) {
   return freed;
 }
 
-bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index) const {
+void Pageset::endWalk(uint64_t now) {
+  // A walk that took nothing found every page compressed, not compressing or not present.
+  spentSince_ = (walkTaken_ || !walkStarted_) ? 0 : walkStarted_;
+  spentChanges_ = changes_.load(std::memory_order_relaxed);
+  walkStarted_ = now;
+  walkTaken_ = 0;
+  ++walks_;
+}
+
+bool Pageset::spent(uint64_t ran) const {
+  return spentSince_ && (ran + AddressSpace::kRanStep <= spentSince_) &&
+         (changes_.load(std::memory_order_relaxed) == spentChanges_);
+}
+
+void Pageset::sweepOrder(std::span<const physaddr_t> loaded, uint64_t now, unsigned &rank,
+                         uint64_t &ran) {
+  rank = bandRank(ProcessBand::kNone);
+  ran = 0;
+
+  bool mapped = false;
+  Spinlock::Region lock(mappingsLock_);
+  for (auto &mapping : mappings_) {
+    // The reservation and its address space are alive while the entry is listed: ~Vmar takes its
+    // entries off before its members go.
+    auto &space = mapping.vmar->space();
+    auto spaceRank = bandRank(space.band());
+    rank = mapped ? std::max(rank, spaceRank) : spaceRank;
+    mapped = true;
+
+    auto spaceRan = space.isGuest() ? space.guestEntered() : space.lastRan();
+    if (std::ranges::find(loaded, space.root()) != loaded.end()) {
+      spaceRan = now;
+    }
+    ran = std::max(ran, spaceRan);
+  }
+}
+
+bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapped) const {
   auto pages = size_ / kPageSize;
   while (looked < pages) {
     if (cursor >= pages) {
       cursor = 0;
+      if (wrapped) {
+        *wrapped = true;
+      }
     }
 
     auto next = slots_.nextStored(cursor, pages);
     if (next == pages) {
       looked += pages - cursor;
       cursor = 0;
+      if (wrapped) {
+        *wrapped = true;
+      }
       continue;
     }
 
@@ -1563,6 +1629,13 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
     if (pages || compressed) {
       countCharge(pages, compressed, block(value) - block(previous));
     }
+  }
+
+  // A page made present is one the compression sweep has not seen, unless compressing it failed
+  // and this puts it back.
+  if (present(value) &&
+      !((tagOf(previous) == kCompressing) && (frameOf(previous) == frameOf(value)))) {
+    changes_.fetch_add(1, std::memory_order_relaxed);
   }
 
   slots_.set(index, value);

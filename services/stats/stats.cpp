@@ -157,6 +157,9 @@ public:
     answer.setCompressedPages(info.compressedPages);
     answer.setStorePages(info.storePages);
     answer.setDecompressions(info.decompressions);
+    answer.setCompressions(info.compressions);
+    answer.setQuickDecompressions(info.quickDecompressions);
+    answer.setIncompressiblePages(info.incompressiblePages);
     answer.setUnattributedPages(info.unattributedPages);
     answer.setKernelHeapPages(info.kernelHeapPages);
     answer.setKernelHeapBytesInUse(info.kernelHeapBytesInUse);

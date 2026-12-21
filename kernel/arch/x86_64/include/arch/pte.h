@@ -231,6 +231,20 @@ public:
     return hardware.mLazy;
   }
 
+  // A page the memory sweep could not compress, which it passes over for a while. Kept in a bit the
+  // processor ignores; anything that rebuilds the entry clears it, which only makes the sweep try
+  // the page sooner. See kernel/memory/compression.md#pages-that-do-not-compress.
+  constexpr Pte &incompressible(bool incompressible) {
+    assert(present());
+    hardware.mIncompressible = incompressible;
+    return *this;
+  }
+
+  constexpr bool incompressible() const {
+    assert(present());
+    return hardware.mIncompressible;
+  }
+
   constexpr bool invalid() const { return software.mType == static_cast<uint64_t>(Type::kInvalid); }
 
   constexpr Pte &permissions(MemoryPermissions permissions) {
@@ -334,7 +348,7 @@ private:
       uint64_t mGlobal : 1;
       uint64_t mCopied : 1;
       uint64_t mLazy : 1;
-      uint64_t mIgnored : 1;
+      uint64_t mIncompressible : 1;
       uint64_t mPfn : 40;
       uint64_t mIgnored2 : 7;
       uint64_t mKey : 4;

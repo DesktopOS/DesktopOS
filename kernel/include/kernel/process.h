@@ -109,9 +109,13 @@ public:
   // to prevent teardown between selection and acquisition.
   static AddressSpaceRef nextRunningSpace(uint64_t after, uint64_t &id);
 
-  // The live process owning the most memory, or null if there is nothing worth killing. Skips the
-  // system process, which has no address space of its own and cannot exit, and processes already
-  // exiting.
+  // Fills `into` with the address space of every running process but the system process, for the
+  // compression sweep to order. Referenced under the live-list lock, as nextRunningSpace does.
+  static void sweepSpaces(std::vector<AddressSpaceRef> &into);
+
+  // The live process in the lowest band (processSetBand) owning the most memory, or null if there
+  // is nothing worth killing. Skips the system process, which has no address space of its own and
+  // cannot exit, processes already exiting, essential ones and ones that hold nothing.
   //
   // Ranked by what ending it would free, not by what it uses: shared pages count in every address
   // space that maps them and ending one frees none of them, while compressed pages are not in use
@@ -431,9 +435,10 @@ public:
   void enterMemoryReserve() { ++memoryReserve_; }
   void leaveMemoryReserve() { --memoryReserve_; }
 
-  // Charges this thread and its process for a quantum that has ended. One method keeps the two
-  // totals from drifting apart, since neither can be derived from the other.
-  void charge(uint64_t microseconds);
+  // Charges this thread and its process for a quantum that has ended at `now`, and records that the
+  // process ran then (AddressSpace::ran). One method keeps the two totals from drifting apart,
+  // since neither can be derived from the other.
+  void charge(uint64_t microseconds, uint64_t now);
 
   // Microseconds this thread has run, excluding the current quantum, which is charged when it gives
   // up the processor.

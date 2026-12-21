@@ -41,21 +41,27 @@ constexpr size_t kMaxClass = (kUsableBytes / 2) / kGranularity;
 constexpr size_t kMaxBlock = kMaxClass * kGranularity;
 static_assert(kMaxBlock == 1984);
 
-// Each block stores its compressed length, since the decompressor cannot use the rounded-up block
-// size.
-constexpr size_t kLengthPrefix = 2;
+// Each block starts with its compressed length, since the decompressor cannot use the rounded-up
+// block size, then when it was stored (see stampNow).
+constexpr size_t kLengthPrefix = 4;
 constexpr size_t kMaxCompressed = kMaxBlock - kLengthPrefix;
 
 // Maximum blocks in a page (the smallest class's count), which sizes the bitmap.
 constexpr size_t kMaxBlocks = kUsableBytes / kGranularity;
 static_assert(kMaxBlocks <= 64);
 
-// Handle field widths.
+// Handle field widths. A page of zeroes has no block, so its handle carries the time it was stored
+// in the bits a block's handle uses for its place.
 constexpr unsigned kIndexBits = 6;
 constexpr CompressedHandle kIndexMask = (CompressedHandle{1} << kIndexBits) - 1;
 constexpr unsigned kZeroBit = 35;
 constexpr CompressedHandle kZeroHandle = CompressedHandle{1} << kZeroBit;
 static_assert(kMaxBlocks <= (kIndexMask + 1));
+
+bool isZero(CompressedHandle handle) { return (handle & kZeroHandle) != 0; }
+
+// How soon after it was stored a page must come back to count as a quick decompression, in seconds.
+constexpr uint16_t kQuickSeconds = 10;
 
 struct StorePage {
   uint8_t sizeClass;
@@ -96,12 +102,47 @@ Scratch Working;
 std::atomic<uint64_t> CompressedPages;
 std::atomic<uint64_t> StorePages;
 
+// Pages stored since boot, the zero ones included.
+std::atomic<uint64_t> Compressions;
+
 // Pages decompressed since boot.
 //
 // Kept for the same reason as faultReclaims: a fault that decompresses and continues looks like one
-// that never lacked memory. It also shows whether the clock is choosing pages that were in use; see
-// kernel/memory/compression.md.
+// that never lacked memory.
 std::atomic<uint64_t> Decompressions;
+
+// Pages decompressed within kQuickSeconds of being stored, which shows whether the sweep chooses
+// pages that are in use. See kernel/memory/compression.md#observability-and-limits.
+std::atomic<uint64_t> QuickDecompressions;
+
+// Pages offered that did not compress to the largest class.
+std::atomic<uint64_t> Incompressible;
+
+// Whether the monotonic clock can be read. The store's self-test runs before the clock is
+// calibrated, and reading it then divides by zero.
+std::atomic_bool ClockRunning;
+
+// Seconds since boot, as the 16 bits a block keeps, or zero before the clock runs. Wraps every 18
+// hours, so a page restored a multiple of that after it was stored can count as quick.
+uint16_t stampNow() {
+  if (!ClockRunning.load(std::memory_order_relaxed)) {
+    return 0;
+  }
+
+  return static_cast<uint16_t>(getMonotonicTicks() / 1000000);
+}
+
+// Counts a decompression, and a quick one if the page was stored with the clock running.
+void countDecompression(uint16_t stamp) {
+  Decompressions.fetch_add(1, std::memory_order_relaxed);
+  if (!ClockRunning.load(std::memory_order_relaxed)) {
+    return;
+  }
+
+  if (static_cast<uint16_t>(stampNow() - stamp) < kQuickSeconds) {
+    QuickDecompressions.fetch_add(1, std::memory_order_relaxed);
+  }
+}
 
 StorePage *headerOf(physaddr_t page) {
   return static_cast<StorePage *>(physicalAddressToVirtual(page));
@@ -192,12 +233,17 @@ bool allZero(const void *page) {
 }
 } // namespace
 
-CompressedHandle compressPage(const void *page) {
+CompressedHandle compressPage(const void *page, bool *incompressible) {
+  if (incompressible) {
+    *incompressible = false;
+  }
+
   if (allZero(page)) {
     // No block at all. Fresh anonymous pages and calloc'd memory are all zeroes, and storing a
     // block to say so would waste space.
     CompressedPages.fetch_add(1, std::memory_order_relaxed);
-    return kZeroHandle;
+    Compressions.fetch_add(1, std::memory_order_relaxed);
+    return kZeroHandle | stampNow();
   }
 
   // All under the lock because the compression buffer is shared. The page is compressed into the
@@ -207,6 +253,10 @@ CompressedHandle compressPage(const void *page) {
   auto length = lz4Compress(static_cast<const uint8_t *>(page), kPageSize, Working.block,
                             sizeof(Working.block), Working.table);
   if (!length) {
+    Incompressible.fetch_add(1, std::memory_order_relaxed);
+    if (incompressible) {
+      *incompressible = true;
+    }
     return 0;
   }
 
@@ -231,18 +281,21 @@ CompressedHandle compressPage(const void *page) {
   }
 
   auto *into = blockAt(store, sizeClass, index);
+  auto stamp = stampNow();
   into[0] = static_cast<uint8_t>(length);
   into[1] = static_cast<uint8_t>(length >> 8);
+  into[2] = static_cast<uint8_t>(stamp);
+  into[3] = static_cast<uint8_t>(stamp >> 8);
   memcpy(into + kLengthPrefix, Working.block, length);
 
   CompressedPages.fetch_add(1, std::memory_order_relaxed);
+  Compressions.fetch_add(1, std::memory_order_relaxed);
   return handleFor(store, index);
 }
 
 void expandCompressedPage(CompressedHandle handle, void *page) {
-  Decompressions.fetch_add(1, std::memory_order_relaxed);
-
-  if (handle == kZeroHandle) {
+  if (isZero(handle)) {
+    countDecompression(static_cast<uint16_t>(handle));
     memset(page, 0, kPageSize);
     return;
   }
@@ -251,6 +304,7 @@ void expandCompressedPage(CompressedHandle handle, void *page) {
   auto *header = headerOf(store);
   auto *from = blockAt(store, header->sizeClass, indexOf(handle));
   size_t length = static_cast<size_t>(from[0]) | (static_cast<size_t>(from[1]) << 8);
+  countDecompression(static_cast<uint16_t>(from[2] | (from[3] << 8)));
 
   // No lock: a block is written once before its handle exists and freed only once nothing refers to
   // it, so its bytes cannot change during expansion. The entry or slot holding the handle
@@ -270,7 +324,7 @@ void releaseCompressedPage(CompressedHandle handle) {
 
   CompressedPages.fetch_sub(1, std::memory_order_relaxed);
 
-  if (handle == kZeroHandle) {
+  if (isZero(handle)) {
     return;
   }
 
@@ -305,7 +359,7 @@ void releaseCompressedPage(CompressedHandle handle) {
 }
 
 size_t compressedBlockBytes(CompressedHandle handle) {
-  if (!handle || (handle == kZeroHandle)) {
+  if (!handle || isZero(handle)) {
     return 0;
   }
 
@@ -318,5 +372,13 @@ uint64_t compressedPageCount() { return CompressedPages.load(std::memory_order_r
 
 uint64_t compressedStorePages() { return StorePages.load(std::memory_order_relaxed); }
 
+uint64_t compressionCount() { return Compressions.load(std::memory_order_relaxed); }
+
 uint64_t decompressionCount() { return Decompressions.load(std::memory_order_relaxed); }
+
+uint64_t quickDecompressionCount() { return QuickDecompressions.load(std::memory_order_relaxed); }
+
+uint64_t incompressibleCount() { return Incompressible.load(std::memory_order_relaxed); }
+
+void startCompressionClock() { ClockRunning.store(true, std::memory_order_relaxed); }
 } // namespace desktop::kernel

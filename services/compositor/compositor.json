@@ -13,5 +13,6 @@
     "open:give"
   ],
   "priority": "above-normal",
-  "essential": true
+  "essential": true,
+  "system": ["rank-processes"]
 }

@@ -116,6 +116,35 @@ enum class ProcessPriority : uint32_t {
   kHigh = 6,
 };
 
+// How much the person at the computer is using a process, which decides the order memory is taken
+// from processes when it runs short: compressed from the lowest band first, and when memory runs
+// out, ended from the lowest band first. See kernel/memory/memory.md#process-bands.
+enum class ProcessBand : uint8_t {
+  // No band. A process no source ranks comes after kBackground and before kVisible.
+  kNone = 0,
+  // Its windows have not been shown for some minutes.
+  kLongHidden = 1,
+  // It has windows, none of them shown.
+  kBackground = 2,
+  // It shows a window, plays sound or holds the machine awake.
+  kVisible = 3,
+  // It has the keyboard focus.
+  kFocused = 4,
+};
+
+// Who gives a process a band. Each source's band is kept apart, and the process ranks by the
+// highest of them, so the services that know each one need not agree.
+enum class ProcessBandSource : uint8_t {
+  // The compositor, from the process's windows.
+  kWindows = 0,
+  // Audio, while the process plays sound.
+  kSound = 1,
+  // Power, while the process holds the machine awake.
+  kHolds = 2,
+};
+
+inline constexpr unsigned kProcessBandSourceCount = 3;
+
 // Lifecycle stage, as recorded by Process::State.
 enum class ProcessListState : uint32_t { kRunning, kExiting, kExited };
 
@@ -245,6 +274,9 @@ struct ProcessListEntry {
   // Whether it is essential: the out-of-memory sweep never ends it. See processSetEssential.
   bool essential;
 
+  // A ProcessBand value, the highest any source gave it.
+  uint8_t band;
+
   // The image name, not NUL-terminated; see nameLength.
   uint8_t nameLength;
   char name[kMaxProcessNameLength];
@@ -368,6 +400,20 @@ SystemCall SystemCallError processSetPriority(ProcessHandle process, ProcessPrio
 // its own.
 SystemCall SystemCallError processSetEssential(ProcessHandle process, bool essential,
                                                SystemHandle system);
+
+// Sets `source`'s band for a process: kNone takes back what that source said. The process ranks
+// by the highest band any source gave it (ProcessBandSource), which orders what the memory sweep
+// compresses first and which process the out-of-memory sweep ends. See
+// kernel/memory/memory.md#process-bands.
+//
+// Needs SystemRights::kRankProcesses on `system`, which the Loader gives the services that know
+// what a person is using. The process handle needs no right of its own: the system right is what
+// allows ranking, and a service's connection to a program carries a handle with only kCharge.
+// An invalid `system` or one without the right is kAccessDenied, a handle that is not a System
+// handle kBadFile, and a band or source the enumerations do not name kInvalid. kPeerClosed once the
+// process has ended and released its memory.
+SystemCall SystemCallError processSetBand(ProcessHandle process, ProcessBandSource source,
+                                          ProcessBand band, SystemHandle system);
 
 // Sets the rights a process's kCurrentAddressSpace resolves with, which are every right but
 // kExecute when it is created. Granting kExecute is what lets a program make memory executable,

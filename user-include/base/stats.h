@@ -61,7 +61,12 @@ struct Memory {
   uint64_t faultReclaims = 0;
   uint64_t compressedPages = 0;
   uint64_t storePages = 0;
+  uint64_t compressions = 0;
   uint64_t decompressions = 0;
+
+  // Of those, within 10 s of being compressed; see services/stats/stats.capnp.
+  uint64_t quickDecompressions = 0;
+  uint64_t incompressiblePages = 0;
   uint64_t unattributedPages = 0;
 
   // Lazily freed by programs and not yet taken; see services/stats/stats.capnp.

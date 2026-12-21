@@ -744,9 +744,15 @@ void Thread::setLatency(Latency latency) {
   // everything else.
 }
 
-void Thread::charge(uint64_t microseconds) {
+void Thread::charge(uint64_t microseconds, uint64_t now) {
   processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
   process_->processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
+
+  // The process's teardown waits for this thread to stop running anywhere, so its address space is
+  // still there.
+  if (auto *space = process_->addressSpace_.get()) {
+    space->ran(now);
+  }
 }
 
 void Thread::runningTotals(uint64_t &thread, uint64_t &process) {
@@ -959,7 +965,7 @@ void Thread::selectThread() {
     if (current == currentPcb()->idleThread.get()) {
       currentPcb()->idleMicroseconds.fetch_add(elapsed, std::memory_order_relaxed);
     } else {
-      current->charge(elapsed);
+      current->charge(elapsed, now);
       chargeFair(*current, elapsed);
       if (topology) {
         chargeUtilization(*current, start, now, topology->share[self]);

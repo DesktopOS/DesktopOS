@@ -595,6 +595,7 @@ public:
   // The client process that pays for this window's buffers; see Compositor.createWindow. Shared by
   // the windows one connection makes, and the dialogs and popups they open.
   void setPayer(std::shared_ptr<const desktop::base::Process> payer) { payer_ = std::move(payer); }
+  const std::shared_ptr<const desktop::base::Process> &payer() const { return payer_; }
 
   // The configuration last sent to this window. The generation changes only when one of the other
   // fields does, so a client passing back the generation it drew for is asking about a real change.

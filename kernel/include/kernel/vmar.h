@@ -166,9 +166,12 @@ private:
   // entries to examine, and goes down by those this call examined. Called with the region lock
   // held, which the caller releases between runs.
   //
+  // A page that did not compress is put back marked (Pte::incompressible), and passed over unless
+  // `retry`.
+  //
   // Only pages this address space owns: anonymous spans, and copied pages in copy-on-write spans.
   // Pageset mappings are compressed by Pageset::compressSome.
-  size_t compressRun(size_t wanted, uintptr_t &cursor, size_t &looked);
+  size_t compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry);
 
   // Pages unmapped per run before invalidating and compressing them.
   //

@@ -87,11 +87,41 @@ AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
   return found;
 }
 
+void Process::sweepSpaces(std::vector<AddressSpaceRef> &into) {
+  into.clear();
+
+  // Sized outside the lock, since a spinlock allows no allocation. A process created in between is
+  // left for the next sweep.
+  size_t count = 0;
+  {
+    Spinlock::Region lock(LiveLock);
+    count = Live.size();
+  }
+  into.reserve(count);
+
+  Spinlock::Region lock(LiveLock);
+  for (auto &process : Live) {
+    if (into.size() == into.capacity()) {
+      break;
+    }
+
+    if (process.state_ != State::kRunning) {
+      continue;
+    }
+
+    auto &space = process.addressSpace_;
+    if (space && !space->isSystem()) {
+      into.push_back(space);
+    }
+  }
+}
+
 ProcessRef Process::largest() {
   // Referenced only once chosen: replacing a referenced candidate would drop a reference under
   // LiveLock, and if it were the last, the destructor would take LiveLock again.
   Process *victim = nullptr;
   uint64_t most = 0;
+  auto lowest = kBandRanks;
 
   Spinlock::Region lock(LiveLock);
   for (auto &process : Live) {
@@ -125,7 +155,12 @@ ProcessRef Process::largest() {
       bytes += account->pagesetCompressedBytes() + account->kernelBytes();
     }
     held += bytes / kPageSize;
-    if (held > most) {
+
+    // The lowest band first, and the most held within it: a person loses least by the end of a
+    // program they are not using. A process holding nothing frees nothing, whatever its band.
+    auto rank = bandRank(space->band());
+    if (held && ((rank < lowest) || ((rank == lowest) && (held > most)))) {
+      lowest = rank;
       most = held;
       victim = &process;
     }
@@ -163,6 +198,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
     into.compressedPages = space->compressedPages();
     into.lazyPages = space->lazyPages();
     into.ownedPages = space->ownedPages();
+    into.band = static_cast<uint8_t>(space->band());
     if (auto *account = space->account()) {
       into.pagesetPages = account->pagesetPages();
       into.pagesetCompressedPages = account->pagesetCompressedPages();

@@ -34,6 +34,7 @@
 #include <loader.rpc.h>
 #include <lock.capnp.h>
 #include <lock.rpc.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <power.capnp.h>
@@ -249,7 +250,8 @@ public:
   // The hold is an event pair: the caller gets one end, and the hold lasts until this end sees it
   // close, which the caller ending does too. See services/power.md#holding-the-machine-awake.
   template <typename Context>
-  base::rpc::Handled holdInto(Context context, uint64_t session, std::string application) {
+  base::rpc::Handled holdInto(Context context, uint64_t session, std::string application,
+                              const base::Process &payer) {
     auto kind = context.params().getKind();
     auto reason = context.params().getReason();
     std::string_view text(reason.cStr(), reason.size());
@@ -276,6 +278,15 @@ public:
     } catch (const std::exception &thrown) {
       context.fail(base::errorOf(thrown));
       co_return;
+    }
+
+    // Kept while the program holds anything, to rank it (rankHolders).
+    if (payer.valid() && !holderPayers_.contains(session)) {
+      try {
+        holderPayers_.emplace(session, payer.duplicate());
+      } catch (const std::exception &thrown) {
+        base::logWarning("%s cannot be ranked as in use: %s.", application.c_str(), thrown.what());
+      }
     }
 
     auto display = kind == ::HoldKind::DISPLAY;
@@ -432,6 +443,36 @@ public:
   }
 
 private:
+  // Ranks each program with a hold in effect as visible (processSetBand): one keeping the machine
+  // awake, or the screen while it shows a window, is in use. Takes that back from the rest.
+  void rankHolders() {
+    auto sessions = holds_.effectSessions();
+    auto rank = [this](uint64_t session, ProcessBand band) {
+      auto payer = holderPayers_.find(session);
+      if (payer == holderPayers_.end()) {
+        return;
+      }
+      auto error = base::processSetBand(payer->second.handle(), ProcessBandSource::kHolds, band,
+                                        base::systemHandle());
+      if ((error != SystemCallError::kSuccess) && (error != SystemCallError::kPeerClosed)) {
+        base::logWarning("A program holding the machine awake could not be ranked for memory: %ld.",
+                         static_cast<long>(error));
+      }
+    };
+    for (auto session : rankedHolders_) {
+      if (!std::ranges::contains(sessions, session)) {
+        rank(session, ProcessBand::kNone);
+      }
+    }
+    for (auto session : sessions) {
+      if (!std::ranges::contains(rankedHolders_, session)) {
+        rank(session, ProcessBand::kVisible);
+      }
+    }
+    rankedHolders_ = std::move(sessions);
+    std::erase_if(holderPayers_, [this](const auto &entry) { return !holds_.holds(entry.first); });
+  }
+
   // Ends a hold once its holder closes its end, or ends.
   base::Task release(uint64_t identifier, base::Event kept) {
     auto status = co_await base::Awaitable(executor_, kept.handle(), kSignalPeerClosed);
@@ -451,6 +492,7 @@ private:
   void holdsChanged() {
     report(::Power::Event::HOLDERS_CHANGED);
     tellCompositor();
+    rankHolders();
 
     auto awake = holds_.awake();
     if (awake != awake_) {
@@ -1393,6 +1435,10 @@ private:
   // The holds, whether any in effect kept the machine awake when they last changed, and what the
   // compositor was last told of those on the display.
   Holds holds_;
+
+  // The process of each program with a hold, and the programs rankHolders last ranked.
+  std::map<uint64_t, base::Process> holderPayers_;
+  std::vector<uint64_t> rankedHolders_;
   bool awake_ = false;
   std::vector<uint64_t> toldCompositor_;
   bool tellingCompositor_ = false;
@@ -1409,8 +1455,10 @@ private:
 // The shared implementation still owns the single stop sequence and the firmware watchers.
 class CallerImplementation : public rpc::Power::Service {
 public:
-  CallerImplementation(PowerImplementation &service, uint64_t session, std::string application)
-      : service_(service), session_(session), application_(std::move(application)) {}
+  CallerImplementation(PowerImplementation &service, uint64_t session, std::string application,
+                       base::Process payer)
+      : service_(service), session_(session), application_(std::move(application)),
+        payer_(std::move(payer)) {}
 
   base::rpc::Handled shutdown(ShutdownContext context) override {
     return service_.request(std::move(context), desktop::SystemPowerAction::kOff, session_);
@@ -1433,7 +1481,7 @@ public:
   }
 
   base::rpc::Handled hold(HoldContext context) override {
-    return service_.holdInto(std::move(context), session_, application_);
+    return service_.holdInto(std::move(context), session_, application_, payer_);
   }
 
   base::rpc::Handled holders(HoldersContext context) override {
@@ -1444,22 +1492,26 @@ private:
   PowerImplementation &service_;
   uint64_t session_;
   std::string application_;
+  base::Process payer_;
 };
 
 // A `power.hold` connection, which holds the machine or the screen awake, and can stop nothing.
 class HolderImplementation : public rpc::PowerHold::Service {
 public:
-  HolderImplementation(PowerImplementation &service, uint64_t session, std::string application)
-      : service_(service), session_(session), application_(std::move(application)) {}
+  HolderImplementation(PowerImplementation &service, uint64_t session, std::string application,
+                       base::Process payer)
+      : service_(service), session_(session), application_(std::move(application)),
+        payer_(std::move(payer)) {}
 
   base::rpc::Handled hold(HoldContext context) override {
-    return service_.holdInto(std::move(context), session_, application_);
+    return service_.holdInto(std::move(context), session_, application_, payer_);
   }
 
 private:
   PowerImplementation &service_;
   uint64_t session_;
   std::string application_;
+  base::Process payer_;
 };
 
 // A `power.status` connection, which reads the status and watches, and can stop nothing.
@@ -1511,16 +1563,16 @@ public:
       co_return;
     }
     if (context.params().getService() == "power.hold") {
-      holders_.push_back(std::make_unique<HoldCaller>(executor_, context.paramHandles.client.take(),
-                                                      service_, context.params().getSession(),
-                                                      context.params().getApplication().cStr()));
+      holders_.push_back(std::make_unique<HoldCaller>(
+          executor_, context.paramHandles.client.take(), service_, context.params().getSession(),
+          context.params().getApplication().cStr(), context.paramHandles.payer.take()));
       context.reply();
       service_.following();
       co_return;
     }
-    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.take(),
-                                                service_, context.params().getSession(),
-                                                context.params().getApplication().cStr()));
+    callers_.push_back(std::make_unique<Caller>(
+        executor_, context.paramHandles.client.take(), service_, context.params().getSession(),
+        context.params().getApplication().cStr(), context.paramHandles.payer.take()));
 
     context.reply();
 
@@ -1532,8 +1584,8 @@ public:
 private:
   struct Caller {
     Caller(base::Executor &executor, base::Channel channel, PowerImplementation &power,
-           uint64_t session, std::string application)
-        : service(power, session, std::move(application)),
+           uint64_t session, std::string application, base::Process payer)
+        : service(power, session, std::move(application), std::move(payer)),
           server(executor, std::move(channel), service) {
       server.start();
     }
@@ -1554,8 +1606,8 @@ private:
 
   struct HoldCaller {
     HoldCaller(base::Executor &executor, base::Channel channel, PowerImplementation &power,
-               uint64_t session, std::string application)
-        : service(power, session, std::move(application)),
+               uint64_t session, std::string application, base::Process payer)
+        : service(power, session, std::move(application), std::move(payer)),
           server(executor, std::move(channel), service) {
       server.start();
     }

@@ -31,6 +31,7 @@
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <playback.capnp.h>
@@ -184,10 +185,26 @@ private:
   struct Caller {
     std::unique_ptr<Stream> stream;
     std::unique_ptr<rpc::Audio::Server> server;
-    // The program it plays for, as the Loader names it.
+    // The program it plays for, as the Loader names it, and its Loader session.
     std::string application;
+    uint64_t session = 0;
   };
   std::vector<std::unique_ptr<Caller>> callers_;
+  // Ranks the program `caller` plays for as visible (processSetBand) at `now`, in microseconds on
+  // the monotonic clock: a program playing from a window it does not show is still in use.
+  void rankSounding(const Caller &caller, uint64_t now);
+  // Takes the band back from each program none of whose streams has sounded for Keeping::kQuiet,
+  // as the hold on the machine goes, or from every program if `all`.
+  void unrankQuiet(uint64_t now, bool all);
+  void setSoundBand(const base::Process &payer, ProcessBand band);
+  // The programs rankSounding ranked, by session: a duplicate of the process their streams are
+  // charged to, and when one of them last sounded.
+  struct Sounded {
+    base::Process payer;
+    uint64_t last = 0;
+  };
+  std::map<uint64_t, Sounded> sounded_;
+  bool bandRefused_ = false;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::vector<std::shared_ptr<Device>> devices_;
@@ -718,6 +735,7 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
   }
   auto caller = std::make_unique<Caller>();
   caller->application = context.params().getApplication().cStr();
+  caller->session = context.params().getSession();
   caller->stream = std::make_unique<Stream>(*this, context.paramHandles.payer.take());
   caller->server =
       std::make_unique<rpc::Audio::Server>(executor, std::move(client), *caller->stream);
@@ -1053,18 +1071,20 @@ base::Async<SystemCallError> Audio::enqueue() {
   }
   auto audible =
       render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, masterGain());
-  // Who sounded, for the hold on the machine; a silent period, as a muted one is, names nobody.
+  // Who sounded, for the hold on the machine and the programs' bands; a silent period, as a muted
+  // one is, names nobody.
+  auto now = static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000);
   sounding_.clear();
   if (audible) {
     for (auto &caller : callers_) {
       if (caller->stream->configured && caller->stream->source->sounded()) {
         sounding_.push_back(caller->application);
+        rankSounding(*caller, now);
       }
     }
   }
-  if (keeping_.period(
-          sounding_,
-          static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000))) {
+  unrankQuiet(now, false);
+  if (keeping_.period(sounding_, now)) {
     rethinkHold();
   }
   std::atomic_thread_fence(std::memory_order_release);
@@ -1187,12 +1207,52 @@ base::Task Audio::pump() {
   }
   rate = 0;
   pumping = false;
+  unrankQuiet(0, true);
   if (keeping_.stopped()) {
     rethinkHold();
   }
   changed.notify();
 }
 
+void Audio::rankSounding(const Caller &caller, uint64_t now) {
+  auto found = sounded_.find(caller.session);
+  if (found == sounded_.end()) {
+    // Kept even when the process cannot be duplicated, so that is not tried every period.
+    Sounded sounded;
+    if (caller.stream->payer.valid()) {
+      try {
+        sounded.payer = caller.stream->payer.duplicate();
+      } catch (const std::exception &thrown) {
+        base::logWarning("%s cannot be ranked as in use: %s.", caller.application.c_str(),
+                         thrown.what());
+      }
+    }
+    setSoundBand(sounded.payer, ProcessBand::kVisible);
+    found = sounded_.emplace(caller.session, std::move(sounded)).first;
+  }
+  found->second.last = now;
+}
+void Audio::unrankQuiet(uint64_t now, bool all) {
+  std::erase_if(sounded_, [this, now, all](auto &entry) {
+    if (!all && (now - entry.second.last < Keeping::kQuiet)) {
+      return false;
+    }
+    setSoundBand(entry.second.payer, ProcessBand::kNone);
+    return true;
+  });
+}
+void Audio::setSoundBand(const base::Process &payer, ProcessBand band) {
+  if (!payer.valid()) {
+    return;
+  }
+  auto error =
+      base::processSetBand(payer.handle(), ProcessBandSource::kSound, band, base::systemHandle());
+  if ((error != SystemCallError::kSuccess) && (error != SystemCallError::kPeerClosed) &&
+      !std::exchange(bandRefused_, true)) {
+    base::logWarning("Programs playing sound could not be ranked for memory: %ld.",
+                     static_cast<long>(error));
+  }
+}
 void Audio::rethinkHold() {
   if (keeping_.reason() == held_) {
     return;

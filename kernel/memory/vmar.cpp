@@ -498,7 +498,7 @@ bool Vmar::makePrivate(uintptr_t page) {
   return true;
 }
 
-size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked) {
+size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry) {
   auto most = std::min(wanted, kCompressRun);
   auto examining = std::min(looked, kCompressRunLook);
   if (!most || !examining) {
@@ -542,6 +542,11 @@ size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked) {
         continue;
       }
 
+      // A page that did not compress last time most likely still does not.
+      if (pte->incompressible() && !retry) {
+        continue;
+      }
+
       // Only copied pages in a copy-on-write span belong to this address space; the rest are the
       // pageset's. The entry's copied bit (also read by freeCopiedUserPages) says which.
       auto copied = pte->copied();
@@ -580,13 +585,15 @@ size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked) {
     size_t freed = 0;
     for (size_t i = 0; i < count; ++i) {
       auto address = reinterpret_cast<void *>(taken[i]);
-      auto handle = compressPage(physicalAddressToVirtual(frames[i]));
+      bool incompressible = false;
+      auto handle = compressPage(physicalAddressToVirtual(frames[i]), &incompressible);
 
       // The page did not compress well enough, or the store could not grow. Put it back
-      // unchanged: compression must never lose a page it could not store.
+      // unchanged, but for the mark that it did not compress: compression must never lose a page
+      // it could not store.
       if (!handle) {
         reattachUserPage(space_->tables(), address, frames[i], span.payload.permissions,
-                         span.payload.cache, wasCopied[i]);
+                         span.payload.cache, wasCopied[i], incompressible);
         continue;
       }
 

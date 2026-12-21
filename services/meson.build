@@ -1452,6 +1452,18 @@ activation_test = executable(
 )
 test('window activation', activation_test)
 
+# Which band each program's windows give it.
+bands_test = executable(
+  'bands-test',
+  files('compositor/bands_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('program bands', bands_test)
+
 # Which program a media key goes to.
 media_players_test = executable(
   'media-players-test',

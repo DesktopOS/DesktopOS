@@ -14,10 +14,13 @@ memory. Allocation faults reclaim or terminate a process; they do not compress.
 [compress.cpp](compress.cpp) stores variable-length blocks in physical pages reached
 through the direct map. Each page has a 64-byte header describing its size class,
 free bitmap, usage count and partial-list links. Blocks contain a two-byte length
-followed by compressed data, with size classes rounded to 64 bytes.
+and a two-byte stamp followed by compressed data, with size classes rounded to 64
+bytes. The stamp is the second since boot the page was stored, modulo 65536, for the
+[quick decompression count](#observability-and-limits).
 
 The largest class is 1984 bytes, allowing at least two blocks in a 4096-byte store
-page. An all-zero page uses a special handle and no block. A storage failure leaves
+page. An all-zero page uses a special handle and no block, keeping its stamp in the
+handle's low 16 bits. A storage failure leaves
 the source page intact. Compression workspace is static and used by the single
 sweep thread, avoiding a large allocation on the kernel stack.
 
@@ -86,10 +89,39 @@ file page. It allocates the replacement frame first and frees the compressed blo
 only after installing the mapping. Allocation failure leaves the stored page
 available for retry. Permissions and the copied bit are restored.
 
-The sweep uses cursors over processes, address spaces and pageset slots. Table walks
-skip absent subtrees rather than spending their budget on uncommitted reservations.
-Selection does not use page age, so actively used pages may be compressed and then
-immediately faulted back in.
+Each sweep orders every process's private memory and every anonymous pageset by
+[band and the last time it ran](memory.md#process-bands), and compresses from the
+front of that order until it has freed what it wanted. Within an address space or a
+pageset it resumes from a cursor, so successive sweeps walk all of it rather than
+compressing the same first pages. Table walks skip absent subtrees rather than spending
+their budget on uncommitted reservations. One sweep examines at most 32768 page table
+entries across every address space it walks (`kSweepLook`).
+
+A walk is a pass of a cursor from the lowest address or page to the highest. When a
+whole walk took nothing, the sweep leaves that address space or pageset out until
+something mapping it runs again. A pageset is also put back when the kernel makes one
+of its pages present or writes one. The time a process last ran is accurate to 100 ms,
+so one that stopped less than that before a walk began counts as having run since.
+
+There is no per-page age. A process that runs has its pages walked in address order
+whatever it used last, so pages in use may be compressed and then immediately faulted
+back in; the [quick decompression count](#observability-and-limits) measures how
+often.
+
+## Pages that do not compress
+
+A page whose compressed form does not fit the largest class is marked where its entry
+is: a software bit of the private page's table entry (bit 11 of an x86_64 entry, bit 58
+of an aarch64 one), or a flag in the present pageset slot. A walk passes over a marked
+page, and every eighth walk (`kRetryWalks`) tries it again. A page that compresses then
+is stored as any other.
+
+The mark stays while the page is used. An entry or slot written again, for a new frame
+or a copy, comes without it, but a program writing through a mapping it already has
+does not clear it, since nothing sees that store. A page that changes from random to
+compressible data is therefore stored at the next retry walk rather than the next walk.
+Typical marked pages hold already-compressed data: media, images, archives and
+compressed memory inside a [guest](#guests).
 
 ## Guests
 
@@ -108,10 +140,24 @@ often be one the guest wanted back at once.
 
 ## Observability and limits
 
-`sysctl` exposes `memory.compressed`, `memory.store` and `memory.decompressions`.
-The first describes the uncompressed size, the second physical store occupancy,
-and the third restorations since boot. Use both size counts when evaluating savings.
-`free` displays compressed storage when present.
+`sysctl` exposes these counts:
+
+| Name | Count |
+| --- | --- |
+| `memory.compressed` | Uncompressed size of the pages stored now |
+| `memory.store` | Physical memory the store occupies |
+| `memory.compressions` | Pages stored since boot |
+| `memory.decompressions` | Pages restored since boot |
+| `memory.decompressions.quick` | Pages restored within 10 s of being stored |
+| `memory.incompressible` | Pages offered since boot that did not compress |
+
+Use both size counts when evaluating savings. Quick decompressions out of
+compressions measures how often the sweep takes pages that are in use. The stamp wraps
+every 18 hours, so a page restored a multiple of that after it was stored counts as
+quick. Pages stored before the monotonic clock runs, which only the boot self-test
+stores, are never counted as quick. `free` displays compressed storage when present.
+The `compress` trace category records `quickDecompressions` and `incompressible` with
+the other store counters each sweep.
 
 ```sh
 tools/run.py test aarch64 --headless --trace=compress
@@ -134,5 +180,5 @@ its memory while the test runs.
 
 The store does not compact partially occupied pages, and a page is released only
 when its last block is freed. There is no boot option to disable compression and no
-page-aging policy to avoid repeated compression of hot memory. These limit both
-long-term packing efficiency and direct enabled/disabled performance comparisons.
+per-page age to avoid repeated compression of hot memory. These limit both long-term
+packing efficiency and direct enabled/disabled performance comparisons.

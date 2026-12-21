@@ -72,10 +72,21 @@ struct SystemMemoryInfo {
   uint64_t compressedPages;
   uint64_t storePages;
 
+  // Pages compressed since boot, including pages that have since been decompressed or freed.
+  uint64_t compressions;
+
   // Pages decompressed since boot. The counterpart of faultReclaims: if pages are rarely
   // decompressed, the sweep is choosing unused pages as intended; decompressing as fast as
   // compressing means paying for the same pages twice.
   uint64_t decompressions;
+
+  // Of those, pages decompressed within 10 s of being compressed: ones the sweep took while they
+  // were in use.
+  uint64_t quickDecompressions;
+
+  // Pages the sweep tried to compress since boot that did not compress to half a page, and so
+  // stayed as they were.
+  uint64_t incompressiblePages;
 
   // Memory pressure level, measured from free memory plus the cache and lazily freed pages. See the
   // enumeration for what programs should do at each level.

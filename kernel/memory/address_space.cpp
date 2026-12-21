@@ -35,13 +35,6 @@ static std::atomic<uint64_t> LazyPages;
 
 uint64_t lazyPageCount() { return LazyPages.load(std::memory_order_relaxed); }
 
-// Pages examined per sweep of one address space, whether or not they are compressed.
-//
-// Counts present pages, not addresses: the walk skips absent tables whole, costing one lookup per 2
-// MB of empty space that does not count against this. So the bound means the same for a process
-// holding 16 MB low in its address space as for one holding it 512 MB up.
-constexpr size_t kCompressLook = 4096;
-
 AddressSpace::AddressSpace(physaddr_t root, bool owned, bool guest)
     : userTables_(root, !owned, guest), owned_(owned) {}
 
@@ -700,7 +693,7 @@ size_t AddressSpace::dropLazy(size_t wanted) {
   return freed;
 }
 
-size_t AddressSpace::compressSome(size_t wanted) {
+size_t AddressSpace::compressSome(size_t wanted, size_t &budget, uint64_t now) {
   // The system address space belongs to the kernel and has nothing a sweep may take.
   if (!owned_) {
     return 0;
@@ -708,10 +701,15 @@ size_t AddressSpace::compressSome(size_t wanted) {
 
   size_t freed = 0;
 
-  // Bounded by pages examined as well as pages freed, since reservations are mostly empty:
+  // Bounded by entries examined as well as pages freed, since reservations are mostly empty:
   // otherwise a process that reserved a gigabyte and touched one page would have the gigabyte
-  // walked.
-  size_t looked = kCompressLook;
+  // walked. The budget counts entries, not addresses: the walk skips absent tables whole, costing
+  // one lookup per 2 MB of empty space that does not count against it.
+  size_t looked = budget;
+  auto examining = looked;
+  if (!walkStarted_) {
+    walkStarted_ = now;
+  }
 
   // A run at a time, releasing the lock between runs: every fault, system call copy and futex of
   // this process waits for it, so holding it across the whole walk would stall them for as long as
@@ -735,13 +733,23 @@ size_t AddressSpace::compressSome(size_t wanted) {
     }
 
     if (!region) {
+      // A walk has ended. One that took nothing found every page compressed, lazily freed, shared
+      // or not compressing, and only the process running again can change that.
       compressCursor_ = 0;
+      spentSince_ = walkTaken_ ? 0 : walkStarted_;
+      walkStarted_ = now;
+      walkTaken_ = 0;
+      ++walks_;
       break;
     }
 
-    freed += region->compressRun(wanted - freed, compressCursor_, looked);
+    auto took =
+        region->compressRun(wanted - freed, compressCursor_, looked, (walks_ % kRetryWalks) == 0);
+    freed += took;
+    walkTaken_ += took;
   }
 
+  budget -= examining - looked;
   return freed;
 }
 
