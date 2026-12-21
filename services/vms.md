@@ -1366,4 +1366,5 @@ games has been run, nor any game on a GPU that draws.
 - **Xbox controllers on USB, and Sony's and Nintendo's over Bluetooth**, are not
   [controllers Linux has](#game-controllers).
 - **What Linux's windows lack** is in [their own list](vms/bridge.md#limitations).
-- **Nothing installs the component** but `ports.py install`.
+- **`linux` does not install the component.** It is installed by hand, as [any port
+  is](../README.md#installing-more-software).

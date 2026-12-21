@@ -2,10 +2,10 @@
 
 DesktopOS is a desktop operating system written from scratch, with its own kernel, drivers, file
 system, window system and UI framework. It supports enough of POSIX to run software such as zsh,
-Python, OpenSSH, Git and Chromium. It runs on 64-bit PCs, including two laptops, and on 64-bit ARM
-in QEMU.
+Python, OpenSSH, Git and Chromium, and it runs Linux in a virtual machine of its own for the rest.
+It runs on supported PCs, and in QEMU on x86-64 and 64-bit ARM.
 
-![Terminal, Files and Settings tiled on one workspace](artwork/screenshot.png)
+![Terminal, Files and Activity tiled on one workspace](artwork/screenshot.png)
 
 Beneath the POSIX layer, the system goes its own way. Permissions belong to applications, and
 there are no user accounts. Drivers and file systems are ordinary user-space programs. The system
@@ -25,12 +25,16 @@ from this repository, so any interface can change from one commit to the next.
 ## Highlights
 
 - Existing software has been ported to it, and the list keeps growing. Examples include zsh,
-  Python, OpenSSH, curl and SQLite, which ship in the system image, and Git, FFmpeg, Chromium,
-  Doom and Quake III Arena, which install as application bundles, along with programs written in
-  Rust and Go ([More software](#more-software)).
-- It has been brought up on two laptops, an AMD-based HP EliteBook and an Intel-based Dell
-  XPS 13, with full GPU acceleration, including Vulkan through Mesa and hardware video decoding,
-  along with Wi-Fi, Ethernet and the touchpad ([Where it runs](#where-it-runs)).
+  Vim, Python, OpenSSH, curl and SQLite, which ship in the system image, and Git, FFmpeg,
+  Chromium, Tailscale, Doom and Quake III Arena, which install as application bundles, along with
+  programs written in Rust and Go ([More software](#more-software)).
+- Linux programs run beside native ones. The system has its own hypervisor, and `linux` runs a
+  command or a shell in Debian or another distribution's image. The windows of Linux's graphical
+  programs are ordinary windows of the desktop, drawn with the computer's own GPU
+  ([Linux programs](#linux-programs)).
+- It runs on supported PCs with full GPU acceleration on AMD and Intel graphics, including Vulkan
+  through Mesa and hardware video decoding, along with Wi-Fi, Ethernet, sound and the touchpad
+  ([Where it runs](#where-it-runs)).
 - The desktop is optimized for a keyboard and mouse, as opposed to touch or other kinds of input.
   Windows tile into stacks on workspaces, and a launcher is one keystroke away. The look is
   modeled on late-1990s desktops and drawn as vectors, and every bundled application uses the
@@ -56,12 +60,13 @@ from this repository, so any interface can change from one commit to the next.
 
 | Area | Highlights | Read more |
 |---|---|---|
-| Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM | [kernel/](kernel) |
-| Boot | Its own UEFI loader on the PC, booting from disk, USB or the network; an installer with A/B system slots | [kernel/boot.md](kernel/boot.md) |
-| Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, I2C touchpads, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
+| Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM, virtual machines on AMD's SVM, Intel's VMX and AArch64's EL2 | [kernel/](kernel) |
+| Boot | Its own UEFI loader on the PC, booting from disk, USB or the network; Setup, which prepares a disk and installs into A/B system slots | [kernel/boot.md](kernel/boot.md), [apps/setup](apps/setup/README.md) |
+| Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, touchpads and touchscreens over I2C, game controllers, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
 | Storage | desktopfs, a copy-on-write file system with snapshots, encryption and a sealed, read-only system volume; FAT; tmpfs; SMB shares | [services/storage.md](services/storage.md), [services/smb.md](services/smb.md) |
-| Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL | [services/network.md](services/network.md) |
+| Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL, VPN clients as installed applications | [services/network.md](services/network.md) |
 | Graphics and UI | A compositor that draws on the GPU where there is a driver for it, a native UI framework that draws with Skia, and text through HarfBuzz and ICU | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
+| Linux | Debian and other distributions' images in a virtual machine, with shared folders, windows, sound, the GPU and Docker's engine; isolated machines with a folder and a list of hosts each | [services/vms.md](services/vms.md) |
 | Media | A media engine for pictures, audio and video, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
 | Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity, Setup and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
@@ -72,10 +77,48 @@ from this repository, so any interface can change from one commit to the next.
 The ports in the table ship in the system image. Other software lives in the separate
 [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports) repository, which builds against
 the [SDK](library/sdk.md) and installs each port as an application bundle on the user volume. So
-far it has Chromium, Git, FFmpeg and a media extension built from it, a VNC client, eza (written
-in Rust), fzf (written in Go), the Quake3e engine for Quake III Arena, and Doom, and more is
-added as it is ported. Each release has a set of them built for it, which a running system
+far it has Chromium, Git, FFmpeg and a media extension built from it, Tailscale and fzf (written
+in Go), eza (written in Rust), a VNC client, the Quake3e engine for Quake III Arena, Doom, and Linux
+itself with Docker's command, and more is added as it is ported. Each release has a set of them built for it, which a running system
 installs with one line ([Installing more software](#installing-more-software)).
+
+### Linux programs
+
+What has not been ported can run in Linux. `linux` starts a virtual machine on the system's own
+hypervisor and runs a command in it, or a shell without one. The Linux it runs, a kernel and a small
+system image, is a port, which one line in a Terminal installs:
+
+```
+curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Linux-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
+```
+
+The first time, `linux` offers to download Debian 13 from Docker Hub, and `--environment` names
+another image as Docker does:
+
+```bash
+linux cat /etc/os-release
+```
+
+![Blender from Debian, with the DesktopOS mark modeled in it, beside a native Terminal and Files, which shows Linux's home directory](artwork/screenshot-linux.png)
+
+- **Files.** The command starts in the folder it was run from, which the system asks you before
+  sharing. Linux's own home directory is on the desktop at `/Volumes/Linux`.
+- **Windows and sound.** Wayland and X11 programs open windows that tile, tab and take the clipboard
+  and dropped files as any other. They are in the launcher once installed, and what they open goes
+  to the desktop's programs.
+- **The GPU.** On a supported PC, Linux's programs draw and decode video with the computer's own
+  GPU, through Mesa's drivers and VA-API. Steam runs, with game controllers.
+- **Servers and Docker.** What listens in Linux is on `localhost`, and Docker's engine is at
+  `/dev/docker`, where the `docker` port finds it.
+- **Isolation.** `linux --isolated NAME` runs a command in a machine of its own, which sees one
+  project folder and, with `--host`, reaches only the hosts you allow.
+- **Idle cost.** An idle Linux pauses after 30 seconds and is saved after five minutes, and a saved
+  one resumes in place of booting.
+
+It needs a processor with SVM or VMX. When DesktopOS is itself in a virtual machine, that has to nest
+others: KVM can on Linux, and on a Mac QEMU can from the M3 with macOS 15, but not UTM.
+[services/vms.md](services/vms.md) describes all of it and
+[what does not work](services/vms.md#limitations).
 
 ### Where it runs
 
@@ -85,11 +128,10 @@ installs with one line ([Installing more software](#installing-more-software)).
   and video decoding, battery, Wi-Fi, Ethernet, audio, Bluetooth, the touchpad and suspend. Most
   of the hardware drivers were written for this machine.
 - **Dell XPS 13 DX13260** (Intel Core 5 320): the panel with variable refresh, the GPU with Vulkan
-  and video decoding, Wi-Fi, USB Ethernet, the touchpad and processor power management.
+  and video decoding, Wi-Fi, USB Ethernet, audio, the touchpad and processor power management.
 
-Other PCs are untested. A PC needs UEFI firmware, a processor with the x86-64-v3 instructions,
-and disk and input devices the system has drivers for. Without a GPU driver, the desktop draws on
-the UEFI framebuffer.
+Any other PC needs UEFI firmware, a processor with the x86-64-v3 instructions, and disk and input
+devices the system has drivers for. Without a GPU driver, the desktop draws on the UEFI framebuffer.
 
 ## Design
 
@@ -110,6 +152,9 @@ Programs get a C library (mlibc), libc++ and enough POSIX to port real software.
 - A file is a pageset that a user-space file system fills on demand, so every file system shares
   the kernel's one page cache. Pipes, window buffers, shared memory and device buffers are the
   same kind of object.
+- The kernel runs a virtual machine's processors and fills in its memory, and emulates no devices.
+  A user-space service has those, so Linux's disk, network, windows and GPU are served by an
+  ordinary program with only the permissions it was given.
 - Memory is charged to the program that causes it to be used. The kernel objects a program
   creates, such as queued messages and handles, count against its own limit. A window's buffers
   are charged to the program drawing it, and GPU memory to the program that asked the driver for
@@ -147,7 +192,13 @@ the rules in full.
   subtrees of the one file namespace at their real paths, and the rest is missing, so a path
   means the same thing in every process and every log.
 - **Network.** A program reaches the internet and the local network only where it was granted
-  each, and reaches other programs' servers on loopback only within its own sandbox.
+  each, and reaches other programs' servers on loopback only within its own sandbox. A manifest can
+  name single hosts in place of the whole internet.
+- **VPN clients.** A VPN client is an installed application that the system starts and gives the
+  packets routed to it. You approve it once and turn it on in Settings.
+- **Linux.** Linux sees only the folders you share with it, and what it may reach is asked as for
+  any application. An isolated machine has a disk of its own, and only the folders and hosts you
+  allow it.
 - **Caller identity.** A service that acts for its callers, such as the Logger or the compositor,
   takes the caller's identity from the connection the Loader set up, never from a message. A
   program cannot log as another or borrow its permissions by claiming to be it.
@@ -223,9 +274,8 @@ as OVMF (`ovmf` on Debian and Ubuntu, `edk2-ovmf` on Fedora and Arch). It uses K
 top say what gives the machine a GPU, through the host's Vulkan driver, and how to ask for one or
 refuse it; without one, the desktop is drawn on the CPU.
 
-On a Mac the script takes the firmware from Homebrew's QEMU. An Intel Mac, where it would use
-the Hypervisor framework, has not been tried; on Apple silicon QEMU has to emulate the processor,
-which is slow, so use the aarch64 machine there.
+On a Mac the script takes the firmware from Homebrew's QEMU. On Apple silicon QEMU has to emulate
+the processor, which is slow, so use the aarch64 machine there.
 
 ### On a PC, from a USB stick
 
@@ -263,7 +313,9 @@ a tab in the focused stack. An application's windows go back where its last ones
 | Super+X, C, V, A, Z or F | Cut, copy, paste, select all, undo or find |
 | Super+W | Close the focused window's tab or document, or the window when it has neither |
 | Super+Q | Close the focused window |
+| Super+Alt+1, 2 or 3 | Save a picture of the screen, of the focused window or of a selection in `~/Screenshots` |
 | Play/Pause, Next, Previous, Stop | Control what the focused window plays, or else what started playing last |
+| Super, held alone | Show the keys that apply |
 
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
 in a Terminal:
@@ -306,7 +358,7 @@ mkdir -p /User/Apps && curl -L https://github.com/DesktopOS/DesktopOS-Ports/rele
 
 The line asks for the bundle built for the running release, and a bundle runs on no other. An
 application such as `Chromium` is in the launcher at once, and a command such as `git` runs by
-name from the next prompt.
+name from the next prompt. Tailscale is turned on in Settings, on the VPN page.
 [DesktopOS-Ports](https://github.com/DesktopOS/DesktopOS-Ports#releases) says what a release
 holds.
 
@@ -432,8 +484,8 @@ Name the architecture of the build machine's processor here too, which is severa
 test. `tools/run.py --help` lists the other options, such as `--hardware`, `--audio`, `--usb-image`,
 `--fresh` and `--trace`, which reports where the time went ([library/trace.md](library/trace.md)).
 [tools/drive.py](tools/drive.py) boots the desktop with no window and drives it from JSON steps
-that wait for the console, type, click, resize the display and take screenshots. The screenshot at
-the top of this page was taken with it. [building.md](building.md) describes the build directories
+that wait for the console, type, click, resize the display and take screenshots. The screenshots on
+this page were taken with it. [building.md](building.md) describes the build directories
 and the two modes.
 
 Some checks need more, and are skipped or refused without it: `samba` for the suite's SMB checks,
@@ -516,6 +568,9 @@ Documentation lives next to the code it describes. Good places to start:
 - [library/loader.md](library/loader.md): starting programs, dynamic linking and declared use
 - [services/storage.md](services/storage.md): desktopfs and the system and user volumes
 - [services/windows.md](services/windows.md): the compositor, the window layout and input
+- [services/network.md](services/network.md): the network service, tunnels and what programs reach
+- [services/vms.md](services/vms.md): running Linux, and [kernel/guests.md](kernel/guests.md): the
+  kernel's part of a virtual machine
 - [library/ui.md](library/ui.md): the UI framework, and [library/ui/style.md](library/ui/style.md)
   for the visual style
 - [library/settings.md](library/settings.md): settings domains, their schemas and their files

@@ -11,7 +11,8 @@ reads the SVGs at run time.
 | [scene.svg](scene.svg) | The splash background and default wallpaper: a sky with a sunrise over layered hills, 1600 × 900 units |
 | [boot/](boot) | The QOI images the EFI loader embeds, rendered from `scene.svg` and `logo.svg` |
 | [wallpapers/](wallpapers) | `Hills.jpg`, the default wallpaper, rendered from `scene.svg` |
-| [screenshot.png](screenshot.png) | The picture at the top of the project's [README](../README.md): Terminal, Files and Settings tiled on one workspace, at 2560 × 1600 and a display scale of 2. It is of the aarch64 production build under QEMU, taken with [tools/drive.py](../tools/drive.py), and is not installed |
+| [screenshot.png](screenshot.png) | The picture at the top of the project's [README](../README.md): Terminal, Files and Activity tiled on one workspace, at 2560 × 1600 and a display scale of 2. It is of the x86_64 production build under QEMU, taken with [tools/drive.py](../tools/drive.py), and is not installed |
+| [screenshot-linux.png](screenshot-linux.png) | The README's picture of [Linux programs](../README.md#linux-programs): Blender in Debian 13, with the mark modeled in it, beside Terminal and Files, taken the same way with the `linux` port installed. It is not installed |
 
 `mark.svg` and `logo.svg` share one definition of the mark; edit both together.
 
