@@ -431,6 +431,13 @@ public:
   // lives in reclaim.cpp.
   size_t reclaimSome(size_t wanted);
 
+  // The pages of the file cache this holds: its part of cachedPageCount. Read without the lock, so
+  // out of date at once.
+  uint64_t cachedPages() const { return cached_.load(std::memory_order_relaxed); }
+
+  // Whether an address space maps any of this.
+  bool mapped();
+
   // Compresses pages that cannot be dropped, freeing their frames. Returns how many frames were
   // freed, resuming where the previous call stopped. `now` is the time of the sweep, in
   // microseconds of the monotonic clock, which spent() is told walks by; zero leaves spent() false.
@@ -579,6 +586,10 @@ public:
 
   // Whether a sweep may reclaim this: pager-backed memory, or memory a program offered as volatile.
   bool reclaimable() const { return (source_ == Source::kPager) || volatile_; }
+
+  // Whether a program offered this as volatile. Read without the lock by the sweep, which only
+  // orders by it.
+  bool offered() const { return volatile_; }
 
   // Whether the memory this holds is charged to an account: memory the kernel allocated for it and
   // that a program controls. Physical pagesets hold no allocated memory, and pager-backed pages are
@@ -933,6 +944,9 @@ private:
   // Pages reclaimSome has emptied from their slots and not yet unmapped. Under pagesLock_; see
   // setVolatile.
   size_t revoking_ = 0;
+
+  // Present pages while this is reclaimable, zero while it is not. Written under pagesLock_.
+  std::atomic<uint64_t> cached_{0};
 
   // The account this is charged to, or null for unattributed memory. Changed under both ChargeLock
   // and pagesLock_, so either lock is enough to read it.

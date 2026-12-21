@@ -22,6 +22,7 @@
 #include <kernel/memory.h>
 #include <kernel/runtime.h>
 #include <kernel/spinlock.h>
+#include <span>
 
 namespace desktop {
 struct SystemRegionInfo;
@@ -164,6 +165,17 @@ size_t regionInfo(desktop::SystemRegionInfo *into, size_t count);
 // is understated by this much.
 uint64_t magazinePageCount();
 
+// A file with pages in the cache, as reclaimPages orders them.
+struct CachedFile {
+  uint64_t pages;
+  Pageset *pageset;
+};
+
+// The most pages to leave each of `files`, which are sorted by the pages they hold, most first, so
+// that taking what each holds beyond it frees `wanted`. The files holding the most are brought
+// level with the next before that gives up any.
+uint64_t cacheLevel(std::span<const CachedFile> files, uint64_t wanted);
+
 #ifdef DBG
 void physicalSelfTest();
 void poolSelfTest();
@@ -172,6 +184,7 @@ void slotTableSelfTest();
 void pagesetSelfTest();
 void pagerSelfTest();
 void compressSelfTest();
+void reclaimSelfTest();
 
 // Unlike the others, this runs on a thread rather than the boot stack: a reserve region belongs to
 // the thread that opened it, and there is no thread to charge until the scheduler has started.

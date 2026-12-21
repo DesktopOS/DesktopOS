@@ -416,6 +416,7 @@ void initializeMemory() {
   // After the physical allocator (the store is made of its pages) and the heap, so a failure here
   // is not the first thing either is tested against.
   compressSelfTest();
+  reclaimSelfTest();
 #endif
 }
 

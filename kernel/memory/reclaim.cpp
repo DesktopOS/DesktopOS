@@ -21,9 +21,10 @@
 #include <kernel/trace.h>
 #include <vector>
 
-// Background pressure handling frees lazily freed pages, then tries compression, then the
-// reclaimable pageset list. Fault-time allocation failure frees lazily freed pages and reclaims,
-// then ends a process. Fixed physical pagesets are excluded. See memory.md and compression.md.
+// Background pressure handling frees lazily freed pages, then drops the file cache down to a floor,
+// then compresses, then drops the rest of the cache. Fault-time allocation failure frees lazily
+// freed pages and drops cache, then ends a process. Fixed physical pagesets are excluded. See
+// memory.md and compression.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header, since only this file should reach pageset.cpp's list.
@@ -46,6 +47,12 @@ constexpr uint64_t kLowWaterFraction = 16;
 // The low-water mark in pages. A sweep asks for the whole shortfall below it, so a machine just
 // under the mark gives back very little.
 uint64_t LowWater = 0;
+
+// The file cache a sweep leaves before it compresses anything, in pages: as much as it keeps free.
+// Beyond this, the cache is mostly files a program read or wrote once, which cost nothing to drop.
+// Within it are the files programs run from, which are read back from the disk as soon as they are
+// dropped, while a compressed page is restored in microseconds. See memory.md#reclamation.
+uint64_t cacheFloor() { return LowWater; }
 
 // Page table entries one sweep examines for compression, compressed or not, across every address
 // space it walks. Counts entries, not addresses: the walk skips absent tables whole, so the bound
@@ -240,15 +247,18 @@ int reclaimThread(void *) {
 
     auto wanted = static_cast<size_t>(LowWater - free);
 
-    // Lazily freed pages first, since nothing needs them; then compress, then ask the cache for
-    // what is left of the shortfall. All share one target rather than each deciding how much to
-    // free.
+    // Lazily freed pages first, since nothing needs them; then the cache beyond its floor, then
+    // compression, then the cache again for what is left of the shortfall. All share one target
+    // rather than each deciding how much to free.
     auto dropped = dropLazyPages(wanted);
+    auto cached = cachedPageCount();
+    auto spare = (cached > cacheFloor()) ? static_cast<size_t>(cached - cacheFloor()) : 0;
+    auto freed = reclaimPages(std::min(wanted - dropped, spare));
     size_t shared = 0;
     auto refused = incompressibleCount();
-    auto squeezed = compressPages(wanted - dropped, shared);
+    auto squeezed = compressPages(wanted - dropped - freed, shared);
     refused = incompressibleCount() - refused;
-    auto freed = reclaimPages(wanted - dropped - squeezed);
+    freed += reclaimPages(wanted - dropped - freed - squeezed);
     if (dropped || squeezed || refused || freed) {
       DbgPrintf("Freed %llu lazily freed page(s), compressed %llu anonymous page(s) and %llu "
                 "pageset page(s) (%llu would not compress), reclaimed %llu cache page(s); %llu "
@@ -517,8 +527,25 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
   return freed;
 }
 
+uint64_t cacheLevel(std::span<const CachedFile> files, uint64_t wanted) {
+  uint64_t total = 0;
+  for (size_t count = 1; count <= files.size(); ++count) {
+    total += files[count - 1].pages;
+    auto next = (count < files.size()) ? files[count].pages : 0;
+    if (total - count * next >= wanted) {
+      return (total - wanted) / count;
+    }
+  }
+
+  return 0;
+}
+
 size_t reclaimPages(size_t wanted) {
-  // The step before killing, so memory is short here too: the vector below is one allocation
+  if (!wanted) {
+    return 0;
+  }
+
+  // The step before killing, so memory is short here too: the vectors below are allocations
   // standing between the machine and a sweep that would free thousands of pages.
   MemoryReserve::Region reserve;
 
@@ -528,21 +555,76 @@ size_t reclaimPages(size_t wanted) {
   reclaimableCopy(cached);
 
   size_t freed = 0;
-  for (const auto &pageset : cached) {
-    if (freed >= wanted) {
-      break;
-    }
-
-    auto took = pageset->reclaimSome(wanted - freed);
+  auto take = [&freed, wanted](Pageset &pageset, uint64_t most) {
+    auto took = pageset.reclaimSome(std::min<uint64_t>(wanted - freed, most));
     if (!took) {
-      continue;
+      return;
     }
 
     freed += took;
 
     // Move it to the back so the next sweep starts elsewhere. A sweep stops once satisfied, so
     // otherwise only the front of the list would ever be reclaimed.
-    reclaimableRotate(*pageset);
+    reclaimableRotate(pageset);
+  };
+
+  // Memory a program offered first, since the program allowed it to be taken, whereas the kernel
+  // filled the file cache on its own. Then files nothing maps, which no program has open.
+  for (const auto &pageset : cached) {
+    if (freed >= wanted) {
+      return freed;
+    }
+
+    if (pageset->offered()) {
+      take(*pageset, wanted);
+    }
+  }
+
+  std::vector<CachedFile> files;
+  files.reserve(cached.size());
+  for (const auto &pageset : cached) {
+    if (freed >= wanted) {
+      return freed;
+    }
+
+    auto pages = pageset->cachedPages();
+    if (pageset->offered() || !pages) {
+      continue;
+    }
+
+    if (pageset->mapped()) {
+      files.push_back({pages, pageset.get()});
+    } else {
+      take(*pageset, wanted);
+    }
+  }
+
+  // Then the files holding the most, brought level with each other. A file read or written once
+  // from end to end, such as one being copied or a virtual machine's disk, soon holds more than any
+  // program or library, so it gives up its pages before they lose the ones they run from. Nothing
+  // here knows which pages were used lately. A heap sort, for its stack; see createScatter.
+  auto more = [](const CachedFile &left, const CachedFile &right) {
+    return left.pages > right.pages;
+  };
+  std::ranges::make_heap(files, more);
+  std::ranges::sort_heap(files, more);
+
+  auto level = cacheLevel(files, wanted - freed);
+  for (const auto &file : files) {
+    if ((freed >= wanted) || (file.pages <= level)) {
+      break;
+    }
+
+    take(*file.pageset, file.pages - level);
+  }
+
+  // Dirty pages count and cannot be taken, so that may have fallen short.
+  for (const auto &file : files) {
+    if (freed >= wanted) {
+      break;
+    }
+
+    take(*file.pageset, wanted);
   }
 
   return freed;

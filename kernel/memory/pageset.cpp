@@ -76,15 +76,8 @@ PagesetFault faultReclaiming(Pageset &pageset, size_t offset, bool write, bool a
 }
 } // namespace
 
-// Where a pageset joins the list decides what a sweep takes first.
-//
-// Memory a program offered goes to the front, ahead of the file cache. The program explicitly
-// allowed it to be taken, whereas the kernel filled the file cache on its own. File pages are also
-// not as cheap to drop as they look: under real pressure they are refetched by a pager that is
-// itself short of memory, and a running program's code page dropped at the wrong moment cannot be
-// brought back.
-//
-// A sweep moves what it took to the back, so this only sets the initial order.
+// Where a pageset joins the list decides which of those reclaimPages ranks the same goes first. A
+// sweep moves what it took to the back, so this only sets the initial order.
 void reclaimableAdd(Pageset &pageset, bool first) {
   Spinlock::Region lock(ReclaimLock);
   if (first) {
@@ -98,9 +91,9 @@ void reclaimableAdd(Pageset &pageset, bool first) {
 
 // Moves a pageset to the back so the next sweep starts elsewhere.
 //
-// Otherwise a sweep would always start at the front and stop once satisfied, repeatedly stripping
-// the first pagesets while the rest kept everything. This is the list-level equivalent of the
-// cursor in Pageset::reclaimSome.
+// Otherwise a sweep would always start with the same one of those ranked the same and stop once
+// satisfied, repeatedly stripping it while the rest kept everything. This is the list-level
+// equivalent of the cursor in Pageset::reclaimSome.
 void reclaimableRotate(Pageset &pageset) {
   Spinlock::Region lock(ReclaimLock);
   if (pageset.ReclaimHook::is_linked()) {
@@ -1563,6 +1556,11 @@ void Pageset::sweepOrder(std::span<const physaddr_t> loaded, uint64_t now, unsig
   }
 }
 
+bool Pageset::mapped() {
+  Spinlock::Region lock(mappingsLock_);
+  return !mappings_.empty();
+}
+
 bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapped) const {
   auto pages = size_ / kPageSize;
   while (looked < pages) {
@@ -1606,8 +1604,10 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
     if (was != present(value)) {
       if (was) {
         CachedPages.fetch_sub(1, std::memory_order_relaxed);
+        cached_.fetch_sub(1, std::memory_order_relaxed);
       } else {
         CachedPages.fetch_add(1, std::memory_order_relaxed);
+        cached_.fetch_add(1, std::memory_order_relaxed);
       }
     }
   }
@@ -2282,8 +2282,10 @@ bool Pageset::setVolatile(bool wanted) {
       purged_ = false;
       retained = true;
       CachedPages.fetch_add(held, std::memory_order_relaxed);
+      cached_.store(held, std::memory_order_relaxed);
     } else {
       CachedPages.fetch_sub(held, std::memory_order_relaxed);
+      cached_.store(0, std::memory_order_relaxed);
     }
   }
 

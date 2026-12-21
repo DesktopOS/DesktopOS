@@ -27,7 +27,7 @@ void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
 
 // Reclaims up to `wanted` pages from eligible pagesets and returns the count.
 // Reclaimed offsets remain claimed and can fault pages back in. Call without holding
-// locks: reclamation acquires address-space locks. See kernel/memory/memory.md.
+// locks: reclamation acquires address-space locks. See kernel/memory/memory.md#the-file-cache.
 size_t reclaimPages(size_t wanted);
 
 // Frees up to `wanted` lazily freed pages, across every process, and returns how many. Tried before
@@ -36,8 +36,8 @@ size_t reclaimPages(size_t wanted);
 size_t dropLazyPages(size_t wanted);
 
 // Compresses up to `wanted` pages of anonymous memory in place and returns how many frames were
-// freed. Tried before reclaiming the file cache, since compressed pages need no pager to bring them
-// back. See kernel/memory/compression.md.
+// freed. Tried before the last of the file cache is dropped, since compressed pages need no pager
+// to bring them back. See kernel/memory/compression.md.
 //
 // `fromPagesets` receives how many came from pagesets rather than address spaces, showing which
 // source is doing the work.

@@ -15,17 +15,19 @@ fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tr
 to recover the shortfall:
 
 1. Free [lazily freed pages](#lazily-freed-memory), which nothing needs.
-2. Compress private anonymous pages and eligible anonymous pagesets, which leave
+2. Drop pages of the [file cache](#the-file-cache) while it holds more than a floor, which is
+   the low-water mark again. Beyond the floor it is mostly files read or written once.
+3. Compress private anonymous pages and eligible anonymous pagesets, which leave
    out those a [running guest](compression.md#guests) maps, in the order of their
    [bands](#process-bands). Compression is skipped when free pages are below half the
    sweep's low-water mark.
-3. Reclaim pages from the reclaim list. Volatile pagesets are inserted at the front;
-   pager-backed cache pages are also on this list. A pageset that yields pages moves
-   to the back, so subsequent passes do not always select the same one.
+4. Drop what is left of the shortfall from the file cache, below its floor.
 
-Thus the background sweep tries compression before traversing the reclaim list;
-volatile pages are not a separate step before compression. Dirty file pages remain
-resident until the pager collects them.
+Within the floor are the files programs run from, which are read back from the disk as
+soon as they are dropped, while a compressed page is restored in microseconds. A machine
+therefore runs well with about an eighth of its memory available: the mark free, and as
+much again in files. With less, the sweep drops those files as fast as they are read back.
+A guest's worker [leaves the host that much](../../services/vms.md#what-the-host-can-spare).
 
 The sweep runs every 250 ms while there is anything for it to do: free pages below
 the mark, a [pressure level](#volatile-memory-and-pressure) other than normal, or the
@@ -75,6 +77,35 @@ A fault taken by a process that is already exiting does not trigger a kill. The
 process will not use the recovered memory, and `Process::largest()` skips it, so a
 kill from its fault would end an unrelated process (typically a service, since the
 runaway process is already exiting).
+
+## The file cache
+
+`reclaimPages` in [reclaim.cpp](reclaim.cpp) drops clean pages of pager-backed pagesets,
+and of [volatile](#volatile-memory-and-pressure) ones, which count as cache too. Dirty file
+pages remain resident until the pager collects them. It takes them in this order:
+
+1. Memory programs offered as volatile, which they allowed to be taken.
+2. Files nothing maps, which no program has open: `read()` copies from a mapping too.
+3. The files holding the most, brought level with each other (`cacheLevel`): the largest gives
+   up pages until it holds no more than the next, then both do, until enough are free.
+4. Any file, where dirty pages left those steps short.
+
+Of two ranked the same in the first two, the one taken from longest ago goes first, and within
+a file a cursor resumes where the last sweep stopped.
+
+A file read or written once from end to end, such as one being copied or a guest's disk, soon
+holds more than any program or library, so it pays for the shortage it makes. The kernel does
+not know which pages were used lately, though: it does not read the accessed bits of page
+tables. With no such file, the largest program loses pages first however much they are in use,
+and many small files a program holds open are kept in preference to a large one it runs from.
+
+On the Core i9-9980XE under KVM (`tools/drive.py start x86_64 --memory 4G`, December 21, 2026),
+with six programs in Linux each writing 300 MB files and checking them while a seventh used
+700 MB, a 10 s `sample -c sample,sched,pager` found no process waiting 5 ms for a page and the
+sweep using 4% of a processor, and nothing was compressed.
+
+`reclaimSelfTest` ([reclaim_test.cpp](reclaim_test.cpp)) checks the level at boot in a test
+build. Nothing tests the order against real files.
 
 ## Process bands
 
