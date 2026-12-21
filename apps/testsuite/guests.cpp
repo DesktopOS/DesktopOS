@@ -386,8 +386,9 @@ ComputerMemory computerMemory() {
 bool roomToGrow() { return computerMemory().total > uint64_t{3} << 30; }
 
 // Linux runs short with the computer: with all but 1 GB of the computer's memory in use by a
-// program outside Linux, dd in Linux asks for more than is left. Linux kills dd, rather than the
-// computer the worker, with every other program in Linux. `when` says what came before.
+// program outside Linux, dd in Linux fills more than is left with what does not compress. Linux
+// kills dd, rather than the computer the worker, with every other program in Linux. `when` says
+// what came before.
 int testLinuxShortage(const char *when) {
   auto computer = computerMemory();
   auto worker = guestWorker();
@@ -453,11 +454,12 @@ int testLinuxShortage(const char *when) {
     seen = guestSeen(false);
   }
 
-  // Nearly 2 GB, which is all one read gives.
+  // Nearly 2 GB, which is all one read gives, of random numbers: Linux would compress zeroes into
+  // zram for nothing.
   std::string output, errors;
   auto started = std::chrono::steady_clock::now();
-  auto status = runLinux({"dd", "if=/dev/zero", "of=/dev/null", "bs=1920M", "count=1"}, output, 120,
-                         nullptr, &errors);
+  auto status = runLinux({"dd", "if=/dev/urandom", "of=/dev/null", "bs=1920M", "count=1"}, output,
+                         120, nullptr, &errors);
   auto waited = std::chrono::steady_clock::now() - started;
   auto available = computerMemory().available;
   auto grown = guestSeen(false);

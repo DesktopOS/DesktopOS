@@ -159,12 +159,15 @@ a list of texts is a 32-bit count and the texts.
   follows.
 - **Reclaim** first has Linux write back what it has not written to the disk (`sync`). It then asks
   Linux, through the root control group's `memory.reclaim`, for 32 MB at a time of the memory it
-  can drop, such as its caches, until a step cannot be had in full, the bytes asked for are reached,
-  or the step made other processes wait more than 10 ms for memory or freed less than 4 MB. Linux
-  counts its record of the pages of files it maps directly as reclaimed, without freeing it, so a
-  step can succeed and free nothing. It then compacts free memory into the blocks the
-  [balloon](../vms.md#memory) reports, and answers with how much free memory grew. Reclaims are
-  answered in the order asked, while Time is still taken.
+  can drop, such as its caches (`swappiness=0`), until a step cannot be had in full, the bytes asked
+  for are reached, or the step made other processes wait more than 10 ms for memory or freed less
+  than 4 MB. Linux counts its record of the pages of files it maps directly as reclaimed, without
+  freeing it, so a step can succeed and free nothing. Then it asks for programs' memory
+  (`swappiness=max`), which Linux [compresses](../vms.md#compressing-linuxs-memory) into zram, until
+  the same, but stopping at the eighth step in a row to free less than 4 MB: a step of pages that do
+  not compress frees nothing, and moves them out of the way of the next. It then compacts free
+  memory into the blocks the [balloon](../vms.md#memory) reports, and answers with how much free
+  memory grew. Reclaims are answered in the order asked, while Time is still taken.
 - **Pressure** is sent when Linux's processes have waited 10 ms for memory within half a second,
   at most once in that time, by a pressure trigger on `/proc/pressure/memory`, but not while Reclaim
   runs. The worker answers by asking Linux to [grow](../vms.md#memory).

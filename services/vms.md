@@ -1009,7 +1009,8 @@ Linux gives memory back through its balloon driver:
 - **Statistics:** Linux says how much of its memory is free, available, and holding its caches as
   it starts, and again when the worker asks: as the guest pauses, when the host's memory is
   critically short, and when its processes are listed.
-- **Reclaim.** The agent has Linux drop the caches and other memory it can do without, stopping when
+- **Reclaim.** The agent has Linux drop the caches and other memory it can do without, then
+  [compress](#compressing-linuxs-memory) the memory its programs used least recently, stopping when
   that makes anything wait for memory, and gather free memory into blocks for Linux to report
   ([agent.md](vms/agent.md)).
 
@@ -1023,6 +1024,29 @@ which it does not do while the guest runs ([compression.md](../kernel/memory/com
 On an M4 Mac mini under HVF (aarch64, a 1 GB guest, 2026-12-12), 256 MB a command filled came
 back between 0.8 and 1.8 s after the command ended, in eight runs of the suite's `linux`, which
 prints it.
+
+### Compressing Linux's memory
+
+Linux compresses its programs' memory itself, in zram: a swap device in memory, whose pages LZ4
+compresses into zsmalloc's. Its multi-gen LRU chooses the pages by when they were last used, which
+the host cannot see of a guest's memory. The agent makes zram Linux's only swap as Linux starts,
+the size of the most memory Linux may grow to, with no limit of its own. zram takes memory for the
+pages it holds, and 16 bytes for each page it could hold, which is 14 MB on a computer of 4 GB.
+Nothing is swapped to a disk.
+
+Linux's own reclaim takes programs' memory only reluctantly (`vm.swappiness` 10), so a guest short
+of memory [grows](#memory) into what the host can spare rather than compressing. The agent's
+[reclaim](#giving-memory-back), as the guest pauses and when the host's pressure rises to warning,
+compresses programs' memory after dropping the caches, and what that frees goes back to the host as
+other free memory does. The oldest pages go first, whatever they hold, and zram keeps a page that
+does not compress as it is, which frees nothing but leaves it out of the way of later steps; reclaim
+stops after 256 MB that freed next to nothing. Once the guest is paused, the host's compression
+fails on zsmalloc's pages, which it then
+[passes over](../kernel/memory/compression.md#pages-that-do-not-compress).
+
+On the build machine under KVM (`tools/drive.py start x86_64 --memory 4G`, December 21, 2026), a
+guest holding 700 MB of random numbers and 900 MB of text in `/dev/shm` moved all of it into zram
+when the host's pressure rose: zram held the 1.68 GB in 1.18 GB, about 500 MB less.
 
 ## Testing
 
