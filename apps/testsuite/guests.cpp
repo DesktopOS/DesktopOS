@@ -1434,7 +1434,8 @@ bool putInRegistry(const std::string &path, const std::string &type, const std::
 // to, nor without the internet. Where a network is attached, an image of two layers, made from
 // Linux's own userland and a second that removes a file and adds one, is pulled from the run's HTTP
 // server, and commands run in it as the user, with what its configuration names and the shared
-// folders, and may make namespaces of their own, as browsers' sandboxes do. One whose layer does
+// folders, may make namespaces of their own, as browsers' sandboxes do, and run programs as root
+// with pkexec where the environment has sudo, which it may not get. One whose layer does
 // not match its digest is not installed. `image` is then the first's name, which isolated guests
 // use. The image's userland, for a layer: what a command in `system` sees but the agent and
 // Docker's engine, as tar's arguments.
@@ -1533,9 +1534,11 @@ int testLinuxEnvironments(std::string &image) {
   status = runLinux({"--environment", image, "sh", "-c",
                      "id -un; id -u; echo $DESKTOP_IMAGE; hostname; test -e /usr/lib/desktop || "
                      "echo inside; test -e /etc/motd || echo removed; cat /dev/fd/0 "
-                     "/Home/LinuxShared/hello.txt </etc/layer; unshare -U -r id -u"},
+                     "/Home/LinuxShared/hello.txt </etc/layer; unshare -U -r id -u; "
+                     "if [ -e /usr/bin/sudo ]; then pkexec id -u; "
+                     "else pkexec id -u 2>&1 | grep -q 'has no sudo' && echo 0; fi"},
                     output, 60, nullptr, &errors);
-  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n0\n";
+  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n0\n0\n";
   if ((status != 0) || (output != expected)) {
     base::logError("Linux: a command in the pulled image exited with %d and printed \"%s%s\", "
                    "expecting 0 and \"%s\".",

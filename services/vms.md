@@ -557,7 +557,11 @@ The first command in an environment after the guest starts mounts `/proc`, `/sys
 [programs with windows](vms/bridge.md) in it, and makes the user in it: in its `passwd`, `group`,
 `shadow` and `gshadow`, in place of any with the same name or ID 1000, with `bash` as its shell
 where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user run anything with
-`sudo` without a password. It also gives the environment the [time zone](#the-time-zone). Commands
+`sudo` without a password. It also gives the environment the [time zone](#the-time-zone), and its own
+`pkexec` at `/usr/local/bin/pkexec` where the environment has nothing there. A distribution's
+`pkexec` asks polkit over a system bus, which environments do not have. The agent's runs the program
+with the environment's `sudo` instead, as `sudo`'s rules allow, in the directory it was run in, and
+with `PKEXEC_UID` set to the user's ID. Commands
 then run in a mount namespace of the environment's, with the environment as its root. They are not
 chrooted, since Linux refuses a chrooted program a user namespace, which the sandboxes of Chromium,
 Electron's programs and Bubblewrap are made of. Environments share the home and Linux itself: their
@@ -918,7 +922,9 @@ echo 'deb [arch=amd64,i386 signed-by=/usr/share/keyrings/steam.gpg]' \
 sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install steam-launcher
 ```
 
-Steam is then in the launcher. What games need beyond what any program does:
+Steam is then in the launcher. Valve's `steam_latest.deb` installs too, with
+`sudo apt install ./steam_latest.deb`: the first time Steam starts, it asks in a terminal to turn on
+32-bit packages and install those it needs. What games need beyond what any program does:
 
 - **32-bit programs.** Steam itself, many games, and parts of Wine are 32-bit. Linux's kernel runs
   them, and the [GPU's drivers](#the-gpu) are there for them.
@@ -1272,6 +1278,8 @@ games has been run, nor any game on a GPU that draws.
   of the home directory, names the host's file, not Linux's.
 - **Only the home directory** is on the host, not the rest of Linux's files or environments'.
 - **`system` has no `sudo`.**
+- **`/usr/bin/pkexec` fails**: a program that runs `pkexec` by that path, rather than finding it
+  on its `PATH`, gets the environment's own, which needs polkit.
 - **An isolated guest given hosts reaches whatever shares their addresses**
   ([hosts](network.md#hosts)), and whatever one of them passes on: a host that stores what anyone
   sends it is a way out for what the guest can read.
