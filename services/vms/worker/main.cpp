@@ -701,8 +701,7 @@ private:
     co_return std::move(answer->channel);
   }
 
-  // Keeps pause_, save_, whether Linux's windows are dark and its time zone as VmHost.rules gives
-  // them.
+  // Keeps pause_, save_, how Linux's programs look and its time zone as VmHost.rules gives them.
   base::Task rules() {
     for (auto had = zone_; co_await nextRules(); had = zone_) {
       if (zone_ != had) {
@@ -722,7 +721,9 @@ private:
     knownRules_ = answer.results().getGeneration();
     pause_ = answer.results().getPause() * 1000000;
     save_ = answer.results().getSave() * 1000000;
-    bridge_.setDark(answer.results().getDark());
+    auto fonts = answer.results().getFonts();
+    bridge_.setAppearance({answer.results().getDark(), fonts.getUi(), fonts.getUiSize(),
+                           fonts.getMonospace(), fonts.getMonospaceSize()});
     zone_ = answer.results().getZone().cStr();
     co_return true;
   }

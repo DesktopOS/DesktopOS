@@ -13,6 +13,7 @@
 #include <base/executor.h>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace desktop::vms::worker {
@@ -55,8 +56,18 @@ public:
   // gone, and its windows with it.
   void connect(base::Channel channel);
 
-  // Whether the host's color scheme is a dark one.
-  void setDark(bool dark);
+  // How the host's programs look, which Linux's are told: services/vms/bridge.md#appearance.
+  struct Appearance {
+    bool dark = false;
+    // The fonts of window text and of terminal text, and their sizes in logical units.
+    std::string ui = "Noto Sans";
+    uint32_t uiSize = 13;
+    std::string monospace = "JetBrainsMono Nerd Font Mono";
+    uint32_t monospaceSize = 13;
+    bool operator==(const Appearance &) const = default;
+  };
+
+  void setAppearance(Appearance appearance);
 
   // The layouts, as DRM format modifiers, of the GPU buffers Linux's programs may have shown as
   // they are, besides linear ones. Until this is called, and without a GPU, they are drawn on the
@@ -69,7 +80,7 @@ private:
   base::Executor &executor_;
   std::shared_ptr<Host> host_;
   std::shared_ptr<Link> link_;
-  bool dark_ = false;
+  Appearance appearance_;
   std::vector<uint64_t> layouts_;
 };
 } // namespace desktop::vms::worker

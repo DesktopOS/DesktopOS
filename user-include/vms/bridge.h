@@ -22,7 +22,7 @@ extern "C" {
 // A message is a header, then its structure, then whatever bytes follow it. Every field is
 // little-endian. Sizes and positions are in logical units unless they say pixels, and a scale is in
 // 120ths.
-#define DESKTOP_BRIDGE_VERSION 1u
+#define DESKTOP_BRIDGE_VERSION 2u
 #define DESKTOP_BRIDGE_PORT 1028u
 
 typedef struct desktop_bridge_header {
@@ -85,21 +85,27 @@ typedef struct desktop_bridge_hello {
   uint32_t flags;
 } desktop_bridge_hello;
 
-// WELCOME: the worker's answer. The screen programs are told they are on, the host's first output,
-// and what APPEARANCE says. `modifiers` DRM format modifiers follow, eight bytes each, the layouts
+// WELCOME: the worker's answer, which APPEARANCE follows. The screen programs are told they are on,
+// the host's first output. `modifiers` DRM format modifiers follow, eight bytes each, the layouts
 // of GPU memory ATTACH may have; with none, the host composes on the CPU, and takes PIXELS only.
 typedef struct desktop_bridge_welcome {
   uint32_t version;
   uint32_t width;
   uint32_t height;
   uint32_t scale;
-  uint32_t dark;
   uint32_t modifiers;
 } desktop_bridge_welcome;
 
-// APPEARANCE: whether the host's color scheme is a dark one, as it changes.
+// APPEARANCE: how the host's programs look, after WELCOME and as it changes: whether the color
+// scheme is a dark one, and the fonts of window text and of terminal text, each with its size.
+// `ui_length` bytes of the window text's family follow, then `monospace_length` of the terminal
+// text's, both UTF-8.
 typedef struct desktop_bridge_appearance {
   uint32_t dark;
+  uint32_t ui_size;
+  uint32_t monospace_size;
+  uint32_t ui_length;
+  uint32_t monospace_length;
 } desktop_bridge_appearance;
 
 // OPEN: makes a host window, which `window`, a number the bridge has not used on this connection,

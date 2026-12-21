@@ -68,7 +68,7 @@ linux --isolated claude --host api.anthropic.com --host platform.claude.com clau
   as the shared guest's are: the git work tree a command runs in, or the folder itself. A command
   run in the home directory itself, or in the shared guest's files, starts in the guest's own home,
   and nothing is asked. A person can also give one a file or folder in a dialog, by a drop or by
-  pasting, as they can give the shared guest one.
+  pasting, as they can give the shared guest one. It has the [fonts](#fonts) to read.
 - **The network.** With `--host`, the person is asked about each host that nothing kept answers, and
   the guest reaches those of the internet alone ([hosts](network.md#hosts)). Up to 12 may be given
   at once, beside those allowed before. A guest never given hosts is asked about the internet and
@@ -530,6 +530,10 @@ much has arrived and then that the environment is being set up, and is cleared o
 one, a line names the download. Control-C stops it, exiting with 130. Input sent before the command
 starts is kept for it.
 
+`linux` says why an environment could not be installed: the registry has no such image or refused
+it, Linux may not use the internet (see [the network](#the-network)), the registry cannot be
+reached, or what failed.
+
 The agent pulls the image ([registry.go](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/agent/registry.go))
 over HTTPS, through [the network](#the-network) as far as Linux may reach it, with the anonymous
 token a registry such as Docker Hub asks for. It picks the image for Linux's architecture, `amd64`
@@ -553,11 +557,12 @@ again, as is what an install that fails leaves. What is mounted in it is unmount
 nothing on another file system is removed.
 
 The first command in an environment after the guest starts mounts `/proc`, `/sys` and `/dev`, a
-`/tmp` and `/run` of its own, `/home`, `/User` and `/Volumes`, and the sockets and the `xdg-open` of
+`/tmp` and `/run` of its own, `/home`, `/Desktop`, `/User` and `/Volumes`, and the sockets and the `xdg-open` of
 [programs with windows](vms/bridge.md) in it, and makes the user in it: in its `passwd`, `group`,
 `shadow` and `gshadow`, in place of any with the same name or ID 1000, with `bash` as its shell
 where the environment has it, and in `/etc/sudoers.d/desktop`, which lets the user run anything with
-`sudo` without a password. It also gives the environment the [time zone](#the-time-zone), and its own
+`sudo` without a password. It also gives the environment the [time zone](#the-time-zone) and the
+desktop's [fonts](#fonts), and its own
 `pkexec` at `/usr/local/bin/pkexec` where the environment has nothing there. A distribution's
 `pkexec` asks polkit over a system bus, which environments do not have. The agent's runs the program
 with the environment's `sudo` instead, as `sudo`'s rules allow, in the directory it was run in, and
@@ -582,9 +587,28 @@ is linked to it, so programs find the zone's name there too. Any other has the r
 as `system` does. `/etc/timezone` names the zone where an environment has that file. A program reads
 the zone as it starts.
 
-`linux` says why an environment could not be installed: the registry has no such image or refused
-it, Linux may not use the internet (see [the network](#the-network)), the registry cannot be
-reached, or what failed.
+### Fonts
+
+Linux's programs have the desktop's fonts. The service shares `/User/Fonts` and `/Desktop/Fonts`
+with every guest but one installing an environment, to read, as every application may read them
+([opened programs](../library/loader.md#opened-programs)). The agent gives each environment
+`/etc/fonts/conf.d/52-desktop.conf`
+([fonts.go](https://github.com/desktopos/DesktopOS-Ports/blob/master/linux/agent/fonts.go)), written
+again by the first command in it after the guest starts, from the folders' `Families.txt` files
+([Text](../ports/skia/README.md#text)):
+
+- fontconfig finds the fonts of both folders, the person's first.
+- A name an `alias` line gives, such as Arial, is its families where no font is installed under
+  that name. A generic family, such as `sans-serif`, `monospace` or `system-ui`, is its families
+  and then the `fallback` families, ahead of the environment's own choices for it.
+- A character the fonts asked for lack is drawn from the `fallback` families, after every other
+  family. Among them, the family a `language` line gives the program's language comes first, so a
+  Han character takes the forms of the program's region.
+
+The file comes after a person's own fontconfig files and `/etc/fonts/local.conf`, which can change
+any of this, and before the distribution's choices of families. A change made to it is lost. The
+fonts Appearance gives window text and terminal text are GTK's, through the [settings
+portal](vms/bridge.md#appearance).
 
 ### Shared folders
 
@@ -607,8 +631,8 @@ Whatever reads a path a caller names does so on a thread of its own: the path ma
 `/Volumes/Linux`, which the service itself serves.
 
 As it starts the worker, the service asks for what is approved (`Policy.guestAccess`) and keeps
-the folders that are directories a file view may hold. The worker's view holds each, writable as
-shared, and `VmHost.start` names them. A folder approved while the guest runs is given to the
+the folders that are directories a file view may hold, and adds the [fonts](#fonts)' folders to
+read. The worker's view holds each, writable as shared, and `VmHost.start` names them. A folder approved while the guest runs is given to the
 worker with [Loader.share](../library/loader.md#sharing-files), and `VmGuest.share` gives it
 every folder shared. A folder taken away on the Privacy page stays shared until the guest stops.
 The worker also shares files and folders a person
@@ -617,9 +641,9 @@ The worker also shares files and folders a person
 The worker gives them to Linux as a virtio file system, tagged `desktop`, and answers Linux's FUSE
 requests from the host's files at the same paths on the device's own thread
 ([files.cpp](vms/worker/files.cpp)). The agent mounts it at `/run/desktop/host` and binds its
-`/User` and `/Volumes` over the image's empty directories of those names. Above the shared folders,
-from `/User` and `/Volumes` down, a directory holds only the names that lead to them and cannot be
-changed, but to make again a file shared by itself to change; `/User` and `/Volumes` are there with
+`/Desktop`, `/User` and `/Volumes` over the image's empty directories of those names. Above the
+shared folders, from those three down, a directory holds only the names that lead to them and
+cannot be changed, but to make again a file shared by itself to change; the three are there with
 nothing shared.
 
 - **Owner and mode.** Every file is the user's, with the mode the host keeps. In a folder shared to

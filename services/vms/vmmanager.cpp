@@ -179,6 +179,10 @@ Place findPlace(const std::string &path, const std::string &home) {
   return found;
 }
 
+// The folders of fonts Linux's programs read, the person's first, as the host's font manager reads
+// them: services/vms.md#fonts.
+constexpr const char *kFontFolders[] = {"/User/Fonts", "/Desktop/Fonts"};
+
 // Whether one of `folders` holds `path`.
 bool holdsPath(const std::vector<std::pair<std::string, bool>> &folders, const std::string &path) {
   return std::ranges::any_of(
@@ -228,16 +232,39 @@ struct Guest {
   base::AsyncMutex deciding;
 };
 
+// A font `system.appearance` names: its family and its size in logical units.
+struct AppearanceFont {
+  std::string family;
+  uint32_t size = 0;
+  bool operator==(const AppearanceFont &) const = default;
+};
+
 // How long a guest goes unused before it is paused and before it is saved, in milliseconds, 0 for
 // never, as `system.linux` has them; whether the color scheme is a dark one; the time zone's name;
-// and how many times they have changed.
+// the fonts of window text and terminal text; and how many times they have changed.
 struct Rules {
   uint64_t generation = 0;
   uint64_t pause = 0;
   uint64_t save = 0;
   bool dark = false;
   std::string zone;
+  AppearanceFont ui;
+  AppearanceFont monospace;
 };
+
+// Answers a worker's wait for the rules with `rules`.
+void setRules(::VmHost::RulesResults::Builder results, const Rules &rules) {
+  results.setGeneration(rules.generation);
+  results.setPause(rules.pause);
+  results.setSave(rules.save);
+  results.setDark(rules.dark);
+  results.setZone(rules.zone);
+  auto fonts = results.initFonts();
+  fonts.setUi(rules.ui.family);
+  fonts.setUiSize(rules.ui.size);
+  fonts.setMonospace(rules.monospace.family);
+  fonts.setMonospaceSize(rules.monospace.size);
+}
 
 // A worker, from its start until it ends, and the sessions given to it.
 class Worker final : public rpc::VmHost::Service {
@@ -479,6 +506,7 @@ private:
   base::Async<bool> begin(Worker *started);
   base::Async<Session> sessionOf(Guest &guest, ::SessionKind kind, uint32_t port, bool ipv6);
   base::Async<Access> approved(const Guest &guest);
+  base::Async<Access> policyAccess(const Guest &guest);
   base::Async<bool> share(Guest &guest, std::string folder, std::vector<std::string> hosts);
   base::Async<bool> allowed(const Guest &guest, std::string folder, bool network,
                             std::vector<std::string> hosts);
@@ -608,6 +636,21 @@ bool isDark(const settings::Store *appearance) {
     return false;
   }
   return red * 299 + green * 587 + blue * 114 < 128 * 1000;
+}
+
+// The font `appearance`, `system.appearance`, gives `key` of its `fonts`, or `fallback` where it
+// cannot be read.
+AppearanceFont fontOf(const settings::Store *appearance, const std::string &key,
+                      AppearanceFont fallback) {
+  const auto *family = appearance ? appearance->get("fonts." + key + ".family") : nullptr;
+  const auto *size = appearance ? appearance->get("fonts." + key + ".size") : nullptr;
+  if (family && family->isString() && !family->asString().empty()) {
+    fallback.family = family->asString();
+  }
+  if (size && size->isInteger() && size->asInteger() > 0) {
+    fallback.size = static_cast<uint32_t>(size->asInteger());
+  }
+  return fallback;
 }
 
 // The pages of a file and its size, or why they could not be had.
@@ -996,12 +1039,7 @@ base::rpc::Handled Worker::rules(RulesContext context) {
     waitingForRules_.emplace(std::move(context));
     co_return;
   }
-  auto results = context.results();
-  results.setGeneration(rules.generation);
-  results.setPause(rules.pause);
-  results.setSave(rules.save);
-  results.setDark(rules.dark);
-  results.setZone(rules.zone);
+  setRules(context.results(), rules);
   context.reply();
   co_return;
 }
@@ -1010,12 +1048,7 @@ void Worker::changed(const Rules &rules) {
   if (!waitingForRules_) {
     return;
   }
-  auto results = waitingForRules_->results();
-  results.setGeneration(rules.generation);
-  results.setPause(rules.pause);
-  results.setSave(rules.save);
-  results.setDark(rules.dark);
-  results.setZone(rules.zone);
+  setRules(waitingForRules_->results(), rules);
   waitingForRules_->reply();
   waitingForRules_.reset();
 }
@@ -1042,7 +1075,7 @@ const Rules &VmManager::rules() {
   }
   appearance_ = settings::domain::open({}, "system.appearance", error);
   if (appearance_) {
-    for (const auto *key : {"scheme", "schemes"}) {
+    for (const auto *key : {"scheme", "schemes", "fonts"}) {
       appearance_->subscribe(key, [this](std::string_view, const settings::Value *,
                                          const settings::Value *) { readRules(); });
     }
@@ -1072,14 +1105,20 @@ void VmManager::readRules() {
     auto amount = (value && value->isNumber()) ? value->asNumber() : fallback;
     return static_cast<uint64_t>(std::llround(std::max(amount, 0.0) * unit));
   };
-  Rules read = {rules_.generation + 1, milliseconds("pauseAfter", 1000, 30),
-                milliseconds("saveAfter", 60000, 5), isDark(appearance_.get()), "UTC"};
+  Rules read = {rules_.generation + 1,
+                milliseconds("pauseAfter", 1000, 30),
+                milliseconds("saveAfter", 60000, 5),
+                isDark(appearance_.get()),
+                "UTC",
+                fontOf(appearance_.get(), "ui", {"Noto Sans", 13}),
+                fontOf(appearance_.get(), "monospace", {"JetBrainsMono Nerd Font Mono", 13})};
   const auto *zone = time_ ? time_->get("zone") : nullptr;
   if (zone && zone->isString()) {
     read.zone = zone->asString();
   }
   if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save) &&
-      (read.dark == rules_.dark) && (read.zone == rules_.zone)) {
+      (read.dark == rules_.dark) && (read.zone == rules_.zone) && (read.ui == rules_.ui) &&
+      (read.monospace == rules_.monospace)) {
     return;
   }
   rules_ = read;
@@ -1996,9 +2035,10 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
 }
 
 // What is kept for a guest that it can be given: the folders a view may hold that are directories,
-// and the network. Nothing if the Policy service cannot say. One an environment is installed in has
-// the internet, as the person asked for what it downloads, and nothing of the host's. One named by
-// http://, which no registry on the internet serves, has the local network too where Linux does.
+// and the network, and the fonts' folders to read. Nothing but the fonts if the Policy service
+// cannot say. One an environment is installed in has the internet, as the person asked for what it
+// downloads, and nothing of the host's. One named by http://, which no registry on the internet
+// serves, has the local network too where Linux does.
 base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
   Access found;
   if (guest.kind == Guest::Kind::kBase) {
@@ -2006,6 +2046,22 @@ base::Async<VmManager::Access> VmManager::approved(const Guest &guest) {
     found.local = guest.name.starts_with("http://") && (co_await approved(shared_)).local;
     co_return found;
   }
+  found = co_await policyAccess(guest);
+  found.folders = co_await apart([folders = std::move(found.folders)]() mutable {
+    for (const auto *fonts : kFontFolders) {
+      struct stat status = {};
+      if (!holdsPath(folders, fonts) && (stat(fonts, &status) == 0) && S_ISDIR(status.st_mode)) {
+        folders.emplace_back(fonts, false);
+      }
+    }
+    return folders;
+  });
+  co_return found;
+}
+
+// What the person has allowed `guest`, which installs no environment, as approved() says.
+base::Async<VmManager::Access> VmManager::policyAccess(const Guest &guest) {
+  Access found;
   auto opened = co_await base::openService(executor_, "policy");
   if (!opened.ok()) {
     base::logWarning("What %s may use could not be read (%d).", guest.name.c_str(),

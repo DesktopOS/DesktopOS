@@ -1097,7 +1097,8 @@ private:
   }
 
   Place place(std::string_view path) const {
-    if (view::same(path, "/") || view::same(path, "/User") || view::same(path, "/Volumes")) {
+    if (view::same(path, "/") || view::same(path, "/Desktop") || view::same(path, "/User") ||
+        view::same(path, "/Volumes")) {
       return {Kind::kAbove, false};
     }
     const SharedFolder *deepest = nullptr;

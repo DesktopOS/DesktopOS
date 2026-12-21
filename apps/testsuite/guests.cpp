@@ -1435,10 +1435,10 @@ bool putInRegistry(const std::string &path, const std::string &type, const std::
 // Linux's own userland and a second that removes a file and adds one, is pulled from the run's HTTP
 // server, and commands run in it as the user, with what its configuration names and the shared
 // folders, may make namespaces of their own, as browsers' sandboxes do, and run programs as root
-// with pkexec where the environment has sudo, which it may not get. One whose layer does
-// not match its digest is not installed. `image` is then the first's name, which isolated guests
-// use. The image's userland, for a layer: what a command in `system` sees but the agent and
-// Docker's engine, as tar's arguments.
+// with pkexec where the environment has sudo, which it may not get. They have the desktop's fonts
+// to read and a fontconfig file that finds them. One whose layer does not match its digest is not
+// installed. `image` is then the first's name, which isolated guests use. The image's userland, for
+// a layer: what a command in `system` sees but the agent and Docker's engine, as tar's arguments.
 constexpr char kUserland[] =
     "--exclude=usr/lib/desktop --exclude=etc/shadow --exclude=usr/bin/dockerd "
     "--exclude=usr/bin/docker-proxy --exclude=usr/bin/docker-init --exclude=usr/bin/containerd "
@@ -1536,9 +1536,12 @@ int testLinuxEnvironments(std::string &image) {
                      "echo inside; test -e /etc/motd || echo removed; cat /dev/fd/0 "
                      "/Home/LinuxShared/hello.txt </etc/layer; unshare -U -r id -u; "
                      "if [ -e /usr/bin/sudo ]; then pkexec id -u; "
-                     "else pkexec id -u 2>&1 | grep -q 'has no sudo' && echo 0; fi"},
+                     "else pkexec id -u 2>&1 | grep -q 'has no sudo' && echo 0; fi; "
+                     "test -r /Desktop/Fonts/Families.txt && grep -q '<dir>/Desktop/Fonts</dir>' "
+                     "/etc/fonts/conf.d/52-desktop.conf && echo fonts"},
                     output, 60, nullptr, &errors);
-  auto expected = name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n0\n0\n";
+  auto expected =
+      name + "\n1000\ntest\nlinux\ninside\nremoved\nsecond\nfrom the host\n0\n0\nfonts\n";
   if ((status != 0) || (output != expected)) {
     base::logError("Linux: a command in the pulled image exited with %d and printed \"%s%s\", "
                    "expecting 0 and \"%s\".",

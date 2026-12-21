@@ -60,7 +60,7 @@ constexpr uint32_t kTenBitPixels = fourLetters("XR30");
 constexpr char kFileList[] = "text/uri-list";
 
 // The screen Linux's programs are told of where the compositor does not say.
-constexpr desktop_bridge_welcome kUnknownScreen = {DESKTOP_BRIDGE_VERSION, 1280, 800, 120, 0, 0};
+constexpr desktop_bridge_welcome kUnknownScreen = {DESKTOP_BRIDGE_VERSION, 1280, 800, 120, 0};
 
 // The keys the host's standard requests are to a program in Linux. Copy, cut and paste are the
 // older pair of chords rather than Control with C, X and V, which a terminal takes for its own.
@@ -167,10 +167,10 @@ void copyArea(const Shown &shown, const window::Surface &surface, const window::
 // once it has, so it lasts as long as any of them.
 class Bridge::Link : public std::enable_shared_from_this<Bridge::Link> {
 public:
-  Link(base::Executor &executor, std::shared_ptr<Host> host, base::Channel channel, bool dark,
-       std::vector<uint64_t> layouts)
-      : executor_(executor), host_(std::move(host)), channel_(std::move(channel)), dark_(dark),
-        layouts_(std::move(layouts)) {}
+  Link(base::Executor &executor, std::shared_ptr<Host> host, base::Channel channel,
+       Appearance appearance, std::vector<uint64_t> layouts)
+      : executor_(executor), host_(std::move(host)), channel_(std::move(channel)),
+        appearance_(std::move(appearance)), layouts_(std::move(layouts)) {}
 
   void start() { executor_.spawn(read(shared_from_this())); }
 
@@ -196,11 +196,10 @@ public:
     }
   }
 
-  void setDark(bool dark) {
-    dark_ = dark;
+  void setAppearance(Appearance appearance) {
+    appearance_ = std::move(appearance);
     if (welcomed_) {
-      desktop_bridge_appearance appearance = {dark};
-      send(DESKTOP_BRIDGE_APPEARANCE, appearance);
+      sendAppearance();
     }
   }
 
@@ -746,7 +745,6 @@ private:
       }
       transport.stop();
     }
-    screen.dark = link->dark_;
     link->welcomed_ = true;
     // Linear buffers are shown wherever others are.
     std::vector<uint64_t> layouts;
@@ -759,6 +757,21 @@ private:
     screen.modifiers = static_cast<uint32_t>(layouts.size());
     link->send(DESKTOP_BRIDGE_WELCOME, screen,
                {reinterpret_cast<const char *>(layouts.data()), layouts.size() * sizeof(uint64_t)});
+    link->sendAppearance();
+  }
+
+  // The longest family name sent; one longer is sent as none, which leaves Linux's own.
+  static constexpr size_t kLongestFamily = 256;
+
+  void sendAppearance() {
+    auto family = [](const std::string &name) {
+      return name.size() <= kLongestFamily ? std::string_view(name) : std::string_view();
+    };
+    auto ui = family(appearance_.ui), monospace = family(appearance_.monospace);
+    desktop_bridge_appearance appearance = {
+        appearance_.dark, appearance_.uiSize, appearance_.monospaceSize,
+        static_cast<uint32_t>(ui.size()), static_cast<uint32_t>(monospace.size())};
+    send(DESKTOP_BRIDGE_APPEARANCE, appearance, std::string(ui) + std::string(monospace));
   }
 
   // Windows.
@@ -1633,7 +1646,7 @@ private:
   bool ended_ = false;
   bool greeted_ = false;
   bool welcomed_ = false;
-  bool dark_ = false;
+  Appearance appearance_;
   std::vector<uint64_t> layouts_;
 
   std::deque<std::string> outgoing_;
@@ -1683,18 +1696,19 @@ void Bridge::connect(base::Channel channel) {
   if (link_) {
     link_->end();
   }
-  link_ = std::make_shared<Link>(executor_, host_, std::move(channel), dark_, layouts_);
+  link_ = std::make_shared<Link>(executor_, host_, std::move(channel), appearance_, layouts_);
   link_->start();
 }
 
 void Bridge::setLayouts(std::vector<uint64_t> layouts) { layouts_ = std::move(layouts); }
 
-void Bridge::setDark(bool dark) {
-  if (std::exchange(dark_, dark) == dark) {
+void Bridge::setAppearance(Appearance appearance) {
+  if (appearance == appearance_) {
     return;
   }
+  appearance_ = std::move(appearance);
   if (link_) {
-    link_->setDark(dark);
+    link_->setAppearance(appearance_);
   }
 }
 } // namespace desktop::vms::worker

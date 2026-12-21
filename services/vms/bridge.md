@@ -216,6 +216,12 @@ window color, through the settings portal and as it changes. The portal also nam
 Adwaita or Adwaita-dark, for the programs that know of no scheme. GTK 3 has no theme by the second
 name, so the agent writes one that is its own dark style and has `XDG_DATA_DIRS` find it.
 
+The portal also names the fonts [Appearance](../../library/ui/style.md#type) gives window text and
+terminal text, as GTK's `font-name` and `monospace-font-name`, in points: 13 units is 9.75 points.
+It asks for grayscale antialiasing and slight hinting at a text scale of 1. GTK under Wayland takes
+these from the portal alone, and draws without antialiasing where it is not told to. Chromium's
+window text follows GTK's. The fonts themselves are the [desktop's](../vms.md#fonts).
+
 ## Limitations
 
 - A process started by root in an environment cannot open X11 windows.
