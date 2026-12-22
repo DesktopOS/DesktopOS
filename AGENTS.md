@@ -3,7 +3,8 @@
 - Keep one authoritative explanation per topic and link to it. Prefer source links over duplicated implementation inventories and counts that change as code grows.
 - Update affected comments and markdown with the implementation. Check for claims that a feature is absent, unfinished, or planned when adding it.
 - Label proposals as proposals. Replace completed phase plans and checklists with the resulting contracts and any still-relevant decisions or limitations; git records the history.
-- Qualify guarantees and performance claims. Distinguish tested behavior from assumptions; give measurements a command, configuration, and date.
+- Qualify guarantees and performance claims; give measurements a command, configuration, and date.
+- Don't note what has not been tried, tested or measured, in documentation, comments or anything a user reads. Say what the code does and what is known not to work, in broad strokes; tell the user in chat what you could not test.
 - Don't explain why something changed from the way it used to be.
 - Fix existing comments when you encounter any that are out of date or need improvement.
 
