@@ -39,6 +39,7 @@
     "bluetooth",
     "bluetooth.passkeys",
     "iommutest",
+    "testbus",
     "open:command",
     "open:give",
     "open:entries",

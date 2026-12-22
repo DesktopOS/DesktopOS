@@ -1,0 +1,8 @@
+{
+  "program": "TestBus",
+  "services": ["driver.testbus", "testbus"],
+  "devices": ["software:testbus", "testbus:child"],
+  "class": "testbus",
+  "bus": true,
+  "dma": 0
+}

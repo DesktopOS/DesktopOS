@@ -161,6 +161,7 @@
 #include <sys/wait.h>
 #include <syslog.h>
 #include <termios.h>
+#include <testbus.rpc.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
 #include <thread>
@@ -16681,6 +16682,67 @@ static int rebindFailedDriver() {
   }
 
   return failures;
+}
+
+// A bus's driver that ends before saying it has published everything does not leave the Device
+// Manager waiting for it, which would hold every later start: the driver is started again and its
+// device bound. Once with the binding pass already waiting for the bus, and once with the driver
+// ending as it answers the bind. The bus is drivers/testbus, so this runs only where a test run
+// named its device. See drivers/README.md#when-a-driver-ends.
+static int endEnumeratingBus() {
+  auto software = desktop::base::commandLineOption("software").value_or("");
+  if (software.find("testbus") == std::string::npos) {
+    return 0;
+  }
+
+  debugf("Ending a bus's driver while the Device Manager waits for it:\n");
+
+  // A connection to the driver that has the test device, or none within ten seconds. The driver's
+  // name reaches a new process until the Device Manager has offered that one the device.
+  auto reach = []() -> std::unique_ptr<desktop::base::rpc::Client> {
+    auto deadline = desktop::base::deadlineAfter(std::chrono::seconds(10));
+    while (desktop::base::MonotonicClock::now() < deadline) {
+      desktop::base::Channel channel;
+      if (openService("testbus", channel) == desktop::SystemCallError::kSuccess) {
+        auto transport = std::make_unique<desktop::base::rpc::Client>(
+            std::move(channel), desktop::rpc::TestBus::kInterfaceId);
+        auto answer = desktop::rpc::TestBus::Client(*transport).boundRequest().send().wait();
+        if (answer.ok() && answer.results().getBound()) {
+          return transport;
+        }
+      }
+      usleep(50000);
+    }
+    return nullptr;
+  };
+
+  for (auto onBind : {false, true}) {
+    auto transport = reach();
+    if (!transport) {
+      debugf("  the test bus is not bound%s.\n", onBind ? " after its driver ended" : "");
+      return 1;
+    }
+
+    desktop::rpc::TestBus::Client bus(*transport);
+    auto request = bus.publishRequest();
+    request.setEnd(onBind);
+    auto published = request.send().wait();
+    if (published.ok() == onBind) {
+      debugf("  publishing a bus %s.\n",
+             onBind ? "returned, where its driver should have ended" : "failed");
+      return 1;
+    }
+    if (!onBind && bus.endRequest().send().wait().ok()) {
+      debugf("  the driver answered the call that ends it.\n");
+      return 1;
+    }
+  }
+
+  if (!reach()) {
+    debugf("  the test bus is not bound after its driver ended as it answered a bind.\n");
+    return 1;
+  }
+  return 0;
 }
 
 // Two opens in flight in one process at once, on different executors, as when a coroutine waits on
@@ -37181,6 +37243,10 @@ int main(int argc, char *argv[], char *[]) {
   // Late, since the simulated radio comes back as another device with another interface, which
   // reorders the network service's interfaces for any test after it.
   if (auto result = runTest("rebindFailedDriver", rebindFailedDriver)) {
+    return result;
+  }
+
+  if (auto result = runTest("endEnumeratingBus", endEnumeratingBus)) {
     return result;
   }
 

@@ -1036,6 +1036,11 @@ the driver took:
 The device comes back under a new name, since class names are not reused, and watchers
 see that as one device leaving and another arriving.
 
+A binding pass waiting for a bus to say it has published everything stops waiting when
+the bus's driver ends, and the ended driver's devices are withdrawn once the pass is
+done. The suite's `endEnumeratingBus` ends the [test bus](testbus/testbus.cpp)'s driver
+while a pass waits for it, and as it answers a bind.
+
 The kept handles go once the device is known to have been reset, which stops whatever
 the ended drivers left it doing:
 

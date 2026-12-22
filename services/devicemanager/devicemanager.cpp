@@ -129,6 +129,9 @@ struct Driver {
   // replaced.
   uint64_t opened = 0;
 
+  // Which of those connections last closed because the program ended.
+  uint64_t ended = 0;
+
   // Held from opening the driver's name through the answer to one bind, so a driver is offered one
   // device at a time while other drivers are offered theirs. Waiters take it in the order they
   // arrive. Held indirectly, since the list of drivers can move.
@@ -255,8 +258,8 @@ struct Bound {
   // Pending::retired.
   desktop::base::Device access;
 
-  // For a bus, whether it has reported publishing everything, shared with its DeviceChannel. A bus
-  // that ends before it does would otherwise leave every later binding pass waiting for it.
+  // For a bus, whether it has reported publishing everything, shared with its DeviceChannel. Set
+  // for a bus whose driver ends first; see Manager::stopEnumerating.
   std::shared_ptr<bool> enumerated;
 
   // Whether the device can reach memory, being a PCI function or given a DMA pool, and whether an
@@ -1094,6 +1097,11 @@ public:
       bound->accepting = false;
     }
 
+    // A driver can end once it has answered and before its answer is read here.
+    if (driver.ended == driver.opened) {
+      stopEnumerating(*bound);
+    }
+
     bound_.push_back(std::move(bound));
     queue_[at].taken = true;
     queue_[at].line.reset();
@@ -1326,6 +1334,15 @@ public:
       co_return;
     }
 
+    // Before driverEnded waits for the binding lock, since the pass holding it may be waiting for
+    // this driver to say a bus is enumerated.
+    drivers_[which].ended = opened;
+    for (auto &bound : bound_) {
+      if (bound->active && (bound->driver == drivers_[which].service)) {
+        stopEnumerating(*bound);
+      }
+    }
+
     (void)co_await driverEnded(which);
     if (bootComplete_) {
       (void)co_await bindPass(false);
@@ -1356,10 +1373,6 @@ public:
       bound->active = false;
       bound->connect.reset();
       bound->transport.reset();
-      if (bound->enumerated && !*bound->enumerated) {
-        *bound->enumerated = true;
-        busFinished();
-      }
 
       auto pending = std::find_if(queue_.begin(), queue_.end(), [&](const auto &candidate) {
         return candidate.id == bound->deviceId;
@@ -1429,6 +1442,14 @@ public:
                              count, bus.c_str(), shared.c_str());
     } else if (!groups.empty()) {
       desktop::base::logDebug("Every function on %s is alone in its isolation group.", bus.c_str());
+    }
+  }
+
+  // Stops waiting for a bus whose driver ended to say it has published everything.
+  void stopEnumerating(Bound &bound) {
+    if (bound.enumerated && !*bound.enumerated) {
+      *bound.enumerated = true;
+      busFinished();
     }
   }
 

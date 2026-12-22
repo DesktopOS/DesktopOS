@@ -688,6 +688,14 @@ program_schemas += {'IommuTest': ['device', 'iommutest', 'service_registry', 'lo
 test_service_programs += ['IommuTest']
 test_package_manifests += files('iommutest/iommutest.json')
 
+# A bus with no hardware, whose driver the suite ends before it has published everything. Installed
+# only in the test media, where tools/run.py names software:testbus on the boot command line.
+capnp_schemas += {'testbus': 'drivers/testbus/testbus.capnp'}
+program_sources += {'TestBus': files('testbus/testbus.cpp')}
+program_schemas += {'TestBus': ['device', 'testbus', 'service_registry', 'logger']}
+test_service_programs += ['TestBus']
+test_package_manifests += files('testbus/testbus.json')
+
 # A GPU with no hardware, for Linux in a virtual machine to reach on a test machine: the native GPU
 # service and the AMD and Intel drivers' descriptions of a device, over memory. Installed only in the
 # test media, where tools/run.py names software:testgpu on the boot command line. See

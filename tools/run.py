@@ -2345,8 +2345,11 @@ def main() -> int:
             if len(controllers) > 1:
                 line = (line + f" audiodevices={len(controllers)}").strip()
         # Devices with no hardware, whose drivers are in the test media: a GPU for Linux in a virtual machine
-        # (drivers/testgpu), and with the network a radio.
+        # (drivers/testgpu), with the network a radio, and for its one test, since the line has little room, a bus
+        # (drivers/testbus).
         software = [] if arguments.lockup else ["testgpu"]
+        if software and (not arguments.tests or "endEnumeratingBus" in arguments.tests):
+            software.append("testbus")
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
         # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
         # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach. A lockup run runs no test
