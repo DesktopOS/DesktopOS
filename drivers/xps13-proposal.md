@@ -9,8 +9,8 @@ driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, H
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
 the GPU (G7), video decoding through Intel's media driver (G8), the speakers through the
-audio DSP (A1-A5), and suspend to idle (S1, S2a). P1, P5, Bluetooth (B1-B3) and the
-touchscreen are built; the rest is a plan.
+audio DSP (A1-A5), suspend to idle (S1, S2a), Bluetooth (B1-B3) and the touchscreen. P1 and
+P5 are built; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -329,7 +329,7 @@ On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, Inte
 five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
 I2cHid claiming pin 18, and HidTouchpad taking the pad.
 
-The touchscreen is built: [HidTouchscreen](i2c.md#touchscreens) and
+The touchscreen works on the laptop: [HidTouchscreen](i2c.md#touchscreens) and
 the compositor's [touchscreen gestures](../services/windows.md#touchscreens). The log should show
 LpssI2c taking 00:19.0 and publishing `\_SB_.PC00.I2C4.TPL1`, I2cHid claiming pin 44,
 HidTouchscreen taking the screen, and the compositor reading it as a touchscreen.
@@ -421,8 +421,8 @@ so its layouts and sequences are taken from them, and none of their code. The ho
 
 | Phase | Work | Size |
 |---|---|---|
-| B1 | Built 2026-12-10: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
-| B2 | Built 2026-12-10: the PCIe transport ([The PCIe transport](bluetooth.md#the-pcie-transport)) | M-L |
+| B1 | Works on the laptop: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
+| B2 | Works on the laptop: the PCIe transport ([The PCIe transport](bluetooth.md#the-pcie-transport)) | M-L |
 | B3 | Built 2026-12-10: D3hot through a suspend to idle, the firmware loaded again after a suspend to RAM and after a fault, one recovery in 5 s. Not built: the product reset through ACPI (`_DSM`, `_PRR` and `_RST`), which resets Wi-Fi too | M |
 
 Wi-Fi and Bluetooth probe independently, but either one's product reset kills the
@@ -468,7 +468,7 @@ USB-C adapter on both laptops in the meantime.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5).
 8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
-9. **The touchscreen**, built.
+9. **The touchscreen**, working on the laptop.
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The
 Intel display work should be similar; the GT is larger, because the GuC's protocol lives

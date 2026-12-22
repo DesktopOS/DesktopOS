@@ -128,7 +128,8 @@ others: KVM can on Linux, and on a Mac QEMU can from the M3 with macOS 15, but n
   and video decoding, battery, Wi-Fi, Ethernet, audio, Bluetooth, the touchpad and suspend. Most
   of the hardware drivers were written for this machine.
 - **Dell XPS 13 DX13260** (Intel Core 5 320): the panel with variable refresh, the GPU with Vulkan
-  and video decoding, Wi-Fi, USB Ethernet, audio, the touchpad and processor power management.
+  and video decoding, Wi-Fi, USB Ethernet, audio, Bluetooth, the touchpad and touchscreen, and
+  processor power management.
 
 Any other PC needs UEFI firmware, a processor with the x86-64-v3 instructions, and disk and input
 devices the system has drivers for. Without a GPU driver, the desktop draws on the UEFI framebuffer.

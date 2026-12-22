@@ -16,7 +16,7 @@ the bond and hands it back; a simulated keyboard pairs by a passkey shown on the
 ([Pairing](#pairing)); and a simulated phone's broadcasts reach programs as
 [passkeys from a phone](#passkeys-from-a-phone) do. On the laptop, the driver loads the Intel controller's firmware and the
 MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). The XPS
-13's controller, integrated in its chipset, has a [PCIe transport](#the-pcie-transport).
+13's controller, integrated in its chipset, works through a [PCIe transport](#the-pcie-transport).
 The rest is under [Later](#later) or marked proposed.
 
 ## The hardware
