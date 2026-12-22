@@ -3293,8 +3293,10 @@ private:
     }
     if (!restricted_) {
       auto made = co_await real_->restrictRequest().send();
-      if (!made.ok()) {
-        co_return nullptr;
+
+      // Another call may have made one meanwhile, and calls may be waiting on it.
+      if (!made.ok() || restricted_) {
+        co_return restricted_.get();
       }
       restrictedTransport_ = std::make_unique<base::rpc::Client>(
           owner_.executor(), made.handles.directory.take(), rpc::Directory::kInterfaceId);
