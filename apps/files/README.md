@@ -7,8 +7,8 @@ unset; a relative folder is taken from the working directory, and a file it is o
 selected in its folder. It opens as a tiled window titled with the folder's name.
 
 The window is a [Browser](../../library/ui/files.md): Back, Forward and Up beside an address bar
-showing the folder's path, the folder's contents in a table with Name, Size and Modified columns,
-and a status line counting them. Each folder in the table has a triangle that shows its contents
+showing the folder's path, the folder's contents in a table with Name, Size, Type and Modified
+columns, and a status line counting them. Each folder in the table has a triangle that shows its contents
 beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
 the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),

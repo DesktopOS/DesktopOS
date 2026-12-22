@@ -116,6 +116,18 @@ void installed(const Types &types) {
          "A leading dot, a trailing one or none is no extension.");
   expect(types.byExtension("dir.png/notes").empty(), "A folder's extension is not the file's.");
 
+  expect(types.describe("Picture.PNG") == types.find("image/png")->description,
+         "A name is described as the type its extension names.");
+  expect(types.describe("pictures.png", true) == types.find(kFolderType)->description,
+         "A folder is a folder whatever its name.");
+  expect(types.describe("save.Xyz7") == "XYZ7 file",
+         "An extension no type has describes the file itself.");
+  expect(types.describe("notes") == "File" && types.describe(".zshrc") == "File" &&
+             types.describe("libz.so.1") == "File" && types.describe("notes.txt~") == "File",
+         "A name with no extension of letters is a file.");
+  expect(Types().describe("picture.png") == "PNG file" && Types().describe("a", true) == "Folder",
+         "Without a registry, files are described by their extensions.");
+
   const std::string png("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16);
   expect(types.identify(bytes(png), "picture.png") == "image/png", "A PNG is a PNG.");
   expect(types.identify(bytes(png), "picture.txt") == "image/png",

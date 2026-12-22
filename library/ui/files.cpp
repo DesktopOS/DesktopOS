@@ -12,6 +12,9 @@
 // library/ui/files.md.
 namespace desktop::ui::files {
 namespace {
+// As narrow as the Name column gets in a narrow window, where the others shrink instead.
+constexpr float kLeastName = 140;
+
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
 // Orders names by the locale's collation, digits by value, then by their bytes where the collation
@@ -114,7 +117,10 @@ void sort(std::vector<Entry> &entries, const TableSort &by, const locale::Locale
       order = left.size < right.size ? -1 : 1;
     } else if (column == kModified && left.modified != right.modified) {
       order = left.modified < right.modified ? -1 : 1;
-    } else {
+    } else if (column == kType) {
+      order = compareNames(left.type, right.type, locale);
+    }
+    if (order == 0) {
       order = compareNames(left.name, right.name, locale);
     }
     return by.descending ? order > 0 : order < 0;
@@ -825,8 +831,9 @@ Icon Browser::iconOf(const Item &item) const {
 
 Element Browser::table(std::string key, const Lifetime &owner) {
   Table table;
-  table.columns = {{std::string(kName), "Name"},
+  table.columns = {{std::string(kName), "Name", fill().atLeast(kLeastName)},
                    {std::string(kSize), "Size", fixed(80), true, true},
+                   {std::string(kType), "Type", fixed(140)},
                    {std::string(kModified), "Modified", fixed(150), false, true}};
   table.count = shown_.size();
   table.row = [this](size_t index) {
@@ -840,7 +847,7 @@ Element Browser::table(std::string key, const Lifetime &owner) {
     return TableRow{iconOf(item),
                     {item.name,
                      item.folder ? std::string() : formatSize(item.size, options_.locale),
-                     formatTime(item.modified, options_.locale)},
+                     item.type, formatTime(item.modified, options_.locale)},
                     item.depth,
                     disclosure,
                     dimmed_.contains(item.path),

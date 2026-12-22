@@ -34,20 +34,28 @@ Alt+Up and F5, each enabled while the browser can do it. Alt+Left and Alt+Right 
 too ([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word. Backspace when focus is not in a text field
 goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
 
-The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see
-[tables](README.md#tables)). Each row shows a folder or a page, or the picture `Options::icon` gives
-it, as Files gives a share's mount point a network drive; `columnWidths` gives the widths and takes them back, so an owner can
-keep them, and `Options::resized` says when dragging changed them. Folders always come before files, whichever column
-the table is sorted by and whichever way; within each, names compare by the locale's collation, with
-runs of digits by their value (`file2` before `file10`) and then by their bytes, so the order is the
-same every time, and ties in size or time go by name; descending turns all of that around. The table
-starts sorted by name, A to Z, and pressing a column's header sorts by it or turns the order around.
+The table has Name, Size, Type and Modified columns, whose dividers can be dragged to resize them
+(see [tables](README.md#tables)). In a narrow window the others shrink to leave Name some room. Each
+row shows a folder or a page, or the picture `Options::icon` gives it, as Files gives a share's mount
+point a network drive; `columnWidths` gives the widths and takes them back, so an owner can keep
+them, and `Options::resized` says when dragging changed them. Folders always come before files,
+whichever column the table is sorted by and whichever way; within each, names and types compare by
+the locale's collation, with runs of digits by their value (`file2` before `file10`) and then by
+their bytes, so the order is the same every time, and ties in size, type or time go by name;
+descending turns all of that around. The table starts sorted by name, A to Z, and pressing a column's
+header sorts by it or turns the order around.
 Sorting keeps the selected entry selected. Sizes are in units of 1024 with one decimal below ten
 (`1.5 KB`, `12 KB`), and times are the locale's short local date and time, both in the locale's
 numbers. The locale is `Options::locale`, en-US unless the owner gives another, and
 `conventions` changes it: the Files window follows the [region settings](../locale.md), and the Open
 service gives a dialog them as they are when it opens. Opening a folder, by
 double-clicking it or pressing Enter, shows it; opening a file goes to the owner's `opened`.
+
+The type is what the [registry of file types](../../services/open.md#file-types) calls the type a
+name's extension names, as `PNG picture` for `photo.png` (`Types::describe`). An extension no type
+has shows as itself, as `XYZ file`, a name without an extension of letters and digits as `File`, and
+a folder as `Folder`. The files themselves are not read, so one whose name does not fit its contents
+shows the type its name gives it, while opening it goes by its contents.
 
 ### Folders within folders
 

@@ -258,10 +258,11 @@ context menu opened on the rows. The element's action opens the selected row.
 Inside a one-unit rule, the header is 20 units tall and the rows 18, with the first column's
 picture 16 units square, 4 in. A column is fixed or shares by weight what the fixed ones leave of
 the width, less the 15-unit scroll bar's room, which is always kept so columns do not move when the
-bar appears; a column whose cells line up at their end, as sizes do, has its title there too. A
-`numeric` column, such as the file browser's sizes and dates, draws its cells with tabular figures,
-so numbers written alike line up from row to row. A cell's text is cut off at its column's edge,
-and pointing at a cell cut off so shows its text whole in place ([tooltips](#tooltips)). The
+bar appears. Fixed columns that leave the others less than their least widths (`Length::atLeast`)
+shrink in proportion. A column whose cells line up at their end, as sizes do, has its title there
+too. A `numeric` column, such as the file browser's sizes and dates, draws its cells with tabular
+figures, so numbers written alike line up from row to row. A cell's text is cut off at its column's
+edge, and pointing at a cell cut off so shows its text whole in place ([tooltips](#tooltips)). The
 rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
 does, and the wheel scrolls them.
 
@@ -287,7 +288,8 @@ A table with a `widths` binding has a divider at the right edge of each header, 
 within three units of takes hold of, showing the two-headed cursor, instead of pressing the header.
 Dragging it gives the column the width that keeps the divider under the pointer, in whole units,
 no narrower than `TableGeometry::kNarrowest` and no wider than leaves each other column its width,
-or the narrowest for a fill. The width goes into the binding by column key, where it replaces the
+or the least for a fill. Fixed columns shrunk to fit keep the widths they are shown at once one is
+dragged. The width goes into the binding by column key, where it replaces the
 column's declared width with a fixed one, so the application can keep it between runs and give it
 back; fills share what the columns given widths leave, and once no fill is left the rows end at the
 last column. `resized` runs when a drag that changed a width ends.

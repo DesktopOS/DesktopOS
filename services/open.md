@@ -582,7 +582,8 @@ hand.
 - **One application per request.** `Open.files` opens files of different types together only with
   an application that opens them all.
 - **A helper per request.** Each type lookup starts a process, so nothing finds the type of every
-  file a folder lists, and Files shows none.
+  file a folder lists by its contents. The type Files shows for each goes by the name alone
+  ([browsing](../library/ui/files.md#browsing)).
 - **Taking part is the program's.** A program on the window library joins as its first window
   opens; one that opens none, or draws without the library, joins only if it asks, and one started
   where it may not reach the Open service, as under a sandbox profile without `open`, runs on its

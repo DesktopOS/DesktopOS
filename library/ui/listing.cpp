@@ -1,3 +1,4 @@
+#include "filetypes.h"
 #include <algorithm>
 #include <base/log.h>
 #include <base/registry.h>
@@ -31,6 +32,18 @@ base::Async<bool> listInto(base::Executor &executor, Browser *browser, std::weak
   co_return true;
 }
 } // namespace
+
+const applications::Types &fileTypes() {
+  static const auto types = [] {
+    applications::Types read;
+    std::string error;
+    if (!read.read(applications::kTypesPath, error)) {
+      base::logWarning("The registry of file types could not be read: %s", error.c_str());
+    }
+    return read;
+  }();
+  return types;
+}
 
 base::Async<Listing> list(base::Executor &executor, std::string path) {
   Listing result;
@@ -97,6 +110,10 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
     auto &entry = result.entries[index];
     auto target = co_await vfs::openPath(executor, root, join(path, entry.name), device);
     entry.folder = target.ok() && target.directory.valid();
+  }
+  const auto &types = fileTypes();
+  for (auto &entry : result.entries) {
+    entry.type = types.describe(entry.name, entry.folder);
   }
   if (transport) {
     transport->close();

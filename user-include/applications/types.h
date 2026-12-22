@@ -91,6 +91,12 @@ public:
   // begins it, such as .zshrc, has no extension.
   std::string byExtension(std::string_view name) const;
 
+  // What a person is shown for the type of a file known only by its name, as a folder's listing
+  // knows it: the description of the type its extension names, or "XYZ file" for an extension no
+  // type has, or "File" without one of letters and digits. `folder` is for a folder, whatever its
+  // name. The contents may be of another type (identify).
+  std::string describe(std::string_view name, bool folder = false) const;
+
   // The type of a file named `name` whose first bytes are `head`, at most kHead of them: the type
   // its contents are marked as, or text, or data, made more specific by its extension where the
   // extension names a type that conforms to it. A file with no contents is the type of its

@@ -1,7 +1,7 @@
+#include "filetypes.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
 #include <algorithm>
-#include <applications/types.h>
 #include <base/channel.h>
 #include <base/clock.h>
 #include <base/log.h>
@@ -54,21 +54,8 @@ constexpr uint32_t kUnknownScreenWidth = 3840, kUnknownScreenHeight = 2160;
 // (library/media-proposal.md#security), so that what a file shown for any other reason does to its
 // helper cannot reach the GPU, and a film's or recording's, media extensions
 // (library/media/extensions.md). A film named otherwise is decoded on the processor, and only with
-// the system's own decoders. The registry is read once, the first time a preview asks.
-std::string typeNamed(std::string_view path) {
-  static const auto types = [] {
-    auto read = std::make_unique<applications::Types>();
-    std::string why;
-    if (!read->read(applications::kTypesPath, why)) {
-      base::logWarning("The registry of file types could not be read: %s", why.c_str());
-      read.reset();
-    }
-    return read;
-  }();
-  auto slash = path.rfind('/');
-  auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-  return types ? std::string(types->byExtension(name)) : std::string();
-}
+// the system's own decoders.
+std::string typeNamed(std::string_view path) { return fileTypes().byExtension(path); }
 
 Preview::Status statusOf(::PreviewStatus status) {
   switch (status) {

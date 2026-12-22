@@ -29,6 +29,9 @@ struct Entry {
   // Bytes of the volume it takes, less than `size` for a file with holes.
   uint64_t allocated = 0;
 
+  // What its type is called, such as "PNG picture" or "Folder".
+  std::string type;
+
   // Hidden by the Unix convention: its name begins with a dot. No volume here records a hidden
   // attribute.
   bool hidden() const { return name.starts_with('.'); }
@@ -64,11 +67,12 @@ Export std::string join(std::string_view folder, std::string_view name);
 // The columns a browser's table shows, by the keys its sort names.
 inline constexpr std::string_view kName = "name";
 inline constexpr std::string_view kSize = "size";
+inline constexpr std::string_view kType = "type";
 inline constexpr std::string_view kModified = "modified";
 
 // Sorts entries by a column: folders before files, whichever way, and within each the column's
-// order. Names go by the locale's collation, with runs of digits by their value, so file2 comes
-// before file10; ties go by name. Descending turns each group's order around, ties included.
+// order. Names and types go by the locale's collation, with runs of digits by their value, so file2
+// comes before file10; ties go by name. Descending turns each group's order around, ties included.
 Export void sort(std::vector<Entry> &entries, const TableSort &by, const locale::Locale &locale);
 
 // A file's size as a person reads it, in the locale's numbers: "512 bytes", "1.5 KB", "12 KB",
@@ -285,7 +289,7 @@ public:
   // Paths whose rows are dimmed, as files cut and not yet pasted are.
   void dim(std::set<std::string> paths) { dimmed_ = std::move(paths); }
 
-  // The widths the columns have been dragged to, by column key (kName, kSize, kModified), as an
+  // The widths the columns have been dragged to, by column key (kName and the others), as an
   // owner keeps them between runs and gives them back.
   const TableWidths &columnWidths() const { return widths_.get(); }
   void columnWidths(TableWidths widths) { widths_.set(std::move(widths)); }

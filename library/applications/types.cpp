@@ -221,6 +221,25 @@ bool holds(std::span<const unsigned char> head, const Condition &condition) {
   return true;
 }
 
+// A file name's extension in lower case, from its last dot on, or empty: a name whose only dot
+// begins it has none, nor has one with more after the dot than an extension may be.
+std::string extensionOf(std::string_view name) {
+  auto slash = name.rfind('/');
+  if (slash != std::string_view::npos) {
+    name.remove_prefix(slash + 1);
+  }
+  auto dot = name.rfind('.');
+  if ((dot == std::string_view::npos) || (dot == 0) || (dot + 1 == name.size()) ||
+      (name.size() - dot - 1 > Type::kMaximumExtension)) {
+    return {};
+  }
+  std::string extension;
+  for (auto character : name.substr(dot + 1)) {
+    extension.push_back(lowered(character));
+  }
+  return extension;
+}
+
 bool marked(std::span<const unsigned char> head, const Type &type) {
   return std::ranges::any_of(type.magic, [&](const std::vector<Condition> &conditions) {
     return std::ranges::all_of(conditions,
@@ -449,18 +468,9 @@ std::vector<std::string> Types::lineage(std::string_view type) const {
 }
 
 std::string Types::byExtension(std::string_view name) const {
-  auto slash = name.rfind('/');
-  if (slash != std::string_view::npos) {
-    name.remove_prefix(slash + 1);
-  }
-  auto dot = name.rfind('.');
-  if ((dot == std::string_view::npos) || (dot == 0) || (dot + 1 == name.size()) ||
-      (name.size() - dot - 1 > Type::kMaximumExtension)) {
+  auto extension = extensionOf(name);
+  if (extension.empty()) {
     return {};
-  }
-  std::string extension;
-  for (auto character : name.substr(dot + 1)) {
-    extension.push_back(lowered(character));
   }
   for (const auto &type : types_) {
     if (std::ranges::find(type.extensions, extension) != type.extensions.end()) {
@@ -468,6 +478,29 @@ std::string Types::byExtension(std::string_view name) const {
     }
   }
   return {};
+}
+
+std::string Types::describe(std::string_view name, bool folder) const {
+  if (const auto *type = find(folder ? std::string(kFolderType) : byExtension(name))) {
+    return type->description;
+  }
+  if (folder) {
+    return "Folder";
+  }
+  // Digits alone are a version or a date more often than a format, as in libz.so.1.
+  auto extension = extensionOf(name);
+  if (!std::ranges::any_of(extension, isLowerAscii) ||
+      !std::ranges::all_of(extension, [](char character) {
+        return isLowerAscii(character) || isDigit(character);
+      })) {
+    return "File";
+  }
+  for (auto &character : extension) {
+    if (isLowerAscii(character)) {
+      character = static_cast<char>(character - ('a' - 'A'));
+    }
+  }
+  return extension + " file";
 }
 
 std::string Types::identify(std::span<const unsigned char> head, std::string_view name,

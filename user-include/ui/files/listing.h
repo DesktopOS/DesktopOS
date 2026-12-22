@@ -30,7 +30,8 @@ class WindowHost;
 
 namespace desktop::ui::files {
 
-// Lists a folder from this process's root. A symbolic link to a folder is listed as a folder.
+// Lists a folder from this process's root. A symbolic link to a folder is listed as a folder. Each
+// entry's type is the one its name gives it (applications::Types::describe); no file is read.
 Export base::Async<Listing> list(base::Executor &executor, std::string path);
 
 // Lists `path` as a host's asynchronous work, so the host draws the listing when it arrives, and

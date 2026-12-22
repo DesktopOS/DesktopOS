@@ -4136,6 +4136,14 @@ void browsing() {
   files::sort(sorted, {"modified", true}, american);
   check(names(sorted) == "Alpha,zed,.hidden,beta.txt,alpha.txt,Gamma.txt,",
         "times sort newest first when descending");
+  std::vector<files::Entry> typed = {{.name = "b.txt", .type = "Text"},
+                                     {.name = "c.png", .type = "PNG picture"},
+                                     {.name = "Folder", .folder = true, .type = "Folder"},
+                                     {.name = "a.txt", .type = "Text"},
+                                     {.name = "d", .type = "File"}};
+  files::sort(typed, {"type", false}, american);
+  check(names(typed) == "Folder,d,c.png,a.txt,b.txt,",
+        "types sort by what they are called, and files of one type by name");
   std::vector<files::Entry> numbered = {{"file10", false, 1, 1},
                                         {"\u00c9t\u00e9", false, 1, 1},
                                         {"file2", false, 1, 1},
@@ -4173,6 +4181,37 @@ void browsing() {
   tree.layout(400, 300, 0);
   check(!tree.find("back")->element.enabled && tree.find("up")->element.enabled,
         "Back waits for history and Up for a parent");
+
+  // In a narrow window the other columns shrink so that names keep some room, all within the table.
+  auto columns = ui::TableGeometry::of(*tree.find("files")).columns;
+  tree.layout(900, 300, 0);
+  auto wide = ui::TableGeometry::of(*tree.find("files")).columns;
+  check(columns[0].width >= 100 && columns[2].width < wide[2].width &&
+            columns.back().x + columns.back().width <= 400 && wide[0].width > columns[0].width,
+        "names keep room in a narrow window");
+
+  // Dragging a divider there starts from the widths the columns are shown at.
+  tree.layout(400, 300, 0);
+  auto drag = [&](size_t column, float by) {
+    auto geometry = ui::TableGeometry::of(*tree.find("files"));
+    float x = geometry.columns[column].x + geometry.columns[column].width;
+    float y = geometry.header.y + 10;
+    tree.press(x, y);
+    tree.hover(x + by, y);
+    tree.release(x + by, y);
+    tree.layout(400, 300, 0);
+    return ui::TableGeometry::of(*tree.find("files")).columns;
+  };
+  auto near = [](float left, float right) { return std::abs(left - right) <= 1.5f; };
+  auto held = drag(1, 30);
+  check(near(held[1].width, columns[1].width) && near(held[2].width, columns[2].width) &&
+            near(held[3].width, columns[3].width),
+        "a column widened where there is no room keeps its width");
+  auto narrowed = drag(2, -20);
+  check(near(narrowed[2].width, columns[2].width - 20) &&
+            near(narrowed[1].width, columns[1].width) && narrowed[0].width > columns[0].width,
+        "a column narrowed there follows the pointer, and the names take the room");
+  browser.columnWidths({});
 
   // Opening a folder, then going up and back.
   browser.select("Alpha");

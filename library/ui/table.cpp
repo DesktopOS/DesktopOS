@@ -697,19 +697,21 @@ public:
     result.bar = ScrollBar::in(result.body, content, result.offset);
 
     // The fixed columns first, then what is left shared among the fills by weight. Fixed columns
-    // that overflow are shrunk in proportion, and leave nothing to the fills.
+    // that overflow what the fills' least widths leave are shrunk in proportion.
     float available = std::max(0.0f, inner.width - (scrollRoom(result) ? ScrollBar::kWidth : 0));
-    float fixed = 0, weights = 0;
+    float fixed = 0, weights = 0, least = 0;
     auto lengths = this->lengths();
     for (const auto &column : lengths) {
       if (column.width.kind == Length::Kind::Fixed) {
         fixed += column.width.clamp(column.width.value);
       } else {
         weights += column.width.kind == Length::Kind::Fill ? std::max(0.0f, column.width.value) : 1;
+        least += column.width.minimum;
       }
     }
-    float squeeze = fixed > available && fixed > 0 ? available / fixed : 1;
-    float share = weights > 0 ? std::max(0.0f, available - fixed) / weights : 0;
+    float room = std::max(0.0f, available - least);
+    float squeeze = fixed > room ? room / fixed : 1;
+    float share = weights > 0 ? std::max(0.0f, available - fixed * squeeze) / weights : 0;
     float x = inner.x;
     for (const auto &column : lengths) {
       float width = 0;
@@ -718,7 +720,7 @@ public:
       } else {
         float weight =
             column.width.kind == Length::Kind::Fill ? std::max(0.0f, column.width.value) : 1;
-        width = column.width.clamp(share * weight);
+        width = std::min(column.width.clamp(share * weight), available);
       }
       result.columns.push_back({x, inner.y, width, inner.height});
       x += width;
@@ -859,38 +861,47 @@ private:
     auto widths = table_.widths.get();
     for (auto &column : result) {
       if (auto found = widths.find(column.key); found != widths.end()) {
-        column.width.kind = Length::Kind::Fixed;
-        column.width.value = std::max(TableGeometry::kNarrowest, found->second);
+        column.width = fixed(std::max(TableGeometry::kNarrowest, found->second));
       }
     }
     return result;
   }
 
   // Gives the held divider's column the width that puts the divider under the pointer, leaving
-  // every other column at least kNarrowest or its own width, so the columns still fit.
+  // every other column at least kNarrowest or its own width, so the columns still fit. Fixed
+  // columns shrunk to fit are given the widths they are shown at first, which the drag starts from.
   bool resize(Tree &tree, Node &node, TableState &state, const TableGeometry &geometry,
               float x) const {
     auto index = *state.divider;
     const auto &column = table_.columns[index];
     auto lengths = this->lengths();
+    auto before = table_.widths.get();
+    auto widths = before;
     float others = 0;
     for (size_t i = 0; i < lengths.size(); ++i) {
-      if (i != index) {
-        const auto &width = lengths[i].width;
-        others += width.kind == Length::Kind::Fixed
-                      ? width.clamp(width.value)
-                      : std::max(width.minimum, TableGeometry::kNarrowest);
+      if (i == index) {
+        continue;
       }
+      const auto &width = lengths[i].width;
+      if (width.kind != Length::Kind::Fixed) {
+        others += std::max(width.minimum, TableGeometry::kNarrowest);
+        continue;
+      }
+      auto own = width.clamp(width.value);
+      if (auto shown = std::floor(geometry.columns[i].width); shown < std::floor(own)) {
+        own = std::max(TableGeometry::kNarrowest, shown);
+        widths[table_.columns[i].key] = own;
+      }
+      others += own;
     }
     float available = std::max(0.0f, geometry.header.width - ScrollBar::kWidth);
     float widest = std::max(TableGeometry::kNarrowest, available - others);
     float width = std::round(std::clamp(x - state.dividerGrab - geometry.columns[index].x,
                                         TableGeometry::kNarrowest, widest));
-    auto widths = table_.widths.get();
-    if (auto found = widths.find(column.key); found != widths.end() && found->second == width) {
+    widths[column.key] = width;
+    if (widths == before) {
       return false;
     }
-    widths[column.key] = width;
     table_.widths.set(std::move(widths));
     state.resized = true;
     tree.relayout();
