@@ -101,6 +101,9 @@ base::Task check(base::Executor &executor, bar::Publisher &publisher, Recorder &
     auto channel = next.handles.item.take();
     if (std::string(next.results().getApplication().cStr()) == "TestSuite") {
       taken = std::move(channel);
+      if (!next.results().getSession()) {
+        fail("the suite's item did not name the suite's session");
+      }
     }
   }
   if (!taken.valid()) {

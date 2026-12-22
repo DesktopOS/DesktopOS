@@ -795,8 +795,8 @@ struct WorkspaceTarget {
 # `windows:displays` is what arranges the displays (placeOutput), as Settings does. `windows:trusted`
 # is what makes a trusted window, which only the Policy service is given, and `windows:automate`
 # what lists the windows and reaches their controls (windows and automate). `windows:activate`, which
-# only the Open service is given, lets a program bring one of its windows forward
-# (allowActivation). `windows:screenshots`, which only the Shell is given, reads what the screen
+# the Open service, VmManager and the Shell are given, lets a program bring one of its windows
+# forward (allowActivation). `windows:screenshots`, which only the Shell is given, reads what the screen
 # shows (screenshot). Who a caller is comes from its connection (Provider.connect), never from a
 # message.
 interface Compositor {
@@ -998,7 +998,8 @@ interface Compositor {
   # forward, once, within the next ten seconds: with Window.activate, or by opening a window, which
   # then takes the focus. The Open service asks as it opens a program, or gives a running single
   # instance an opening (services/open.md#single-instances), for `asker`, the program that asked it
-  # to, or zero for the caller itself. A window of `session`'s that opened without the focus within
+  # to, or zero for the caller itself, as the Shell asks when a person chooses an action of an
+  # application's item on the bar. A window of `session`'s that opened without the focus within
   # the ten seconds before comes forward at once instead. Allowing it again replaces what it was
   # allowed. kAccessDenied without `windows:activate`, and kNotReady for an `asker` a person is not
   # using: one that neither has the focus nor had it within the ten seconds, which allows nothing.
@@ -1108,10 +1109,12 @@ interface Compositor {
   addBarItem @39 (item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem")) -> ();
 
   # The next item an application put on the bar, waiting until there is one: the application as the
-  # Loader names it (services/windows.md), and the channel to follow it on. One call waits at a time;
-  # another fails with kNotReady. kAccessDenied without `windows:desktop`.
+  # Loader names it (services/windows.md), the channel to follow it on, and the session of the program
+  # that put it there, for allowActivation when a person chooses something of the item's. One call
+  # waits at a time; another fails with kNotReady. kAccessDenied without `windows:desktop`.
   nextBarItem @40 ()
-      -> (application :Text, item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"));
+      -> (application :Text, item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"),
+          session :UInt64);
 
   # Says whether the caller has something to play and whether it plays now, so the keyboard's media
   # keys reach it: until it says otherwise or this connection closes. A program that plays several

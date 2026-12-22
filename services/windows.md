@@ -1643,13 +1643,15 @@ tablet. Key repeats are forwarded from the device.
 `Window.activate` brings a window forward as a person choosing it would: the workspace it is on is
 shown, it becomes the tab its stack shows, it is raised if it floats, another window's fullscreen
 there ends, and it takes focus. A program may do it only just after a person has opened it: the
-Open service, which alone declares `windows:activate`, calls `Compositor.allowActivation` with the
+Open service calls `Compositor.allowActivation`, which needs `windows:activate`, with the
 program's session as it starts a program or gives a running [single
 instance](open.md#single-instances) an opening, naming the program that asked it, and the program
 may then activate one window, or open one that takes the focus, once, within ten seconds
 ([activation.h](compositor/activation.h), tested on the build machine as `window activation`). A
 window of the program that opened without focus in the ten seconds before comes forward at once
-instead, as when a program opens its window before the Open service has asked. The program that
+instead, as when a program opens its window before the Open service has asked. The Shell calls it
+too, for an application whose [item on the bar](#items-on-the-bar) a person chose an action of, and
+VmManager for Linux's windows. The program that
 asked must be one a person is using, one that has focus or had it in the last ten seconds, as the
 launcher has as it closes, or one it launched, or one allowed to come forward itself, which passes
 that on; so a program cannot pull the screen to itself by asking the Open service
@@ -2697,9 +2699,11 @@ The compositor carries installed applications' [bar items](../library/bar/README
 to the desktop, since a bundle provides no service the Shell could open. `Compositor.addBarItem`
 takes the end of a channel the caller serves BarItem on and needs `windows:bar`, which a bundle may
 declare. The compositor holds each until the desktop takes it with `Compositor.nextBarItem`, which
-needs `windows:desktop` and answers with the item and the application as the Loader names it, so
-the Shell knows whose it is from the compositor rather than from the item. At most 16 wait to be
-taken; another is refused with kOutOfBounds. One `nextBarItem` call waits at a time.
+needs `windows:desktop` and answers with the item, the application as the Loader names it and the
+session of the program that put it there, so the Shell knows whose it is from the compositor rather
+than from the item, and can let that program [come forward](#activation) when a person chooses one
+of its actions. At most 16 wait to be taken; another is refused with kOutOfBounds. One `nextBarItem`
+call waits at a time.
 
 ## The guide to the keys
 

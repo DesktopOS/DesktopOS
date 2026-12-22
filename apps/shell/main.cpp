@@ -1174,6 +1174,7 @@ private:
         co_return;
       }
       auto &item = applicationItem(answered.results().getApplication().cStr());
+      item.session = answered.results().getSession();
       auto connection = std::make_shared<Connection>(executor_, answered.handles.item.take());
       connections_[item.service] = connection;
       executor_.spawn(followApplicationItem(item, std::move(connection)));
@@ -1353,6 +1354,20 @@ private:
     auto connection = connectionOf(item);
     if (!connection) {
       co_return;
+    }
+    // A window an application opens for what was chosen, such as a file dialog, takes the focus, as
+    // one the launcher opens does (services/windows.md, Activation).
+    if (item.session) {
+      auto allowing = compositorClient_->allowActivationRequest();
+      allowing.setSession(item.session);
+      auto allowed = co_await allowing.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!allowed.ok()) {
+        base::logWarning("%s may not bring a window forward for its bar item: %ld.",
+                         item.application.c_str(), static_cast<long>(allowed.status()));
+      }
     }
     auto request = connection->client.activateRequest();
     request.setEntry(entry.c_str());

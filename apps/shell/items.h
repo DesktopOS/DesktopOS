@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <bar/item.h>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -47,6 +48,9 @@ struct Item {
   std::string application;
   std::string label;
   std::string bundle;
+  // The session of the program that put an application's item there, which may bring a window
+  // forward once a person chooses one of its actions; zero for a service's item.
+  uint64_t session = 0;
   bar::State state;
   // Whether the service has answered; until it has, the item is not on the bar.
   bool reported = false;

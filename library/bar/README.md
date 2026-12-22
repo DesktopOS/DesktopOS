@@ -126,7 +126,10 @@ bar. The Shell shows it so that it cannot pass for the system's
   ([Bar items](../../apps/shell/README.md#bar-items)). Its own entries whose identifiers start with
   `#shell:` are dropped, since the Shell's are named so.
 - A dialog it answers with is not shown, so it cannot ask for a password on the bar, and it shows
-  no notice.
+  no notice. It can open a window of its own instead: before the Shell sends it an action a person
+  chose, it lets the program bring one window forward
+  ([activation](../../services/windows.md#activation)), so a file dialog opened for an entry has the
+  focus.
 
 The suite's `useApplicationItems` checks that the compositor hands the suite's item over as the
 suite's and that it reads as published, its copy and link entries included, and `useDeclaredUse`

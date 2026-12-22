@@ -1772,7 +1772,7 @@ public:
 
   // An item an application put on the bar (Compositor.addBarItem), held until the desktop takes it
   // with Compositor.nextBarItem. False while kMostOfferedItems wait.
-  bool offerBarItem(std::string application, desktop::base::Channel item);
+  bool offerBarItem(std::string application, uint64_t session, desktop::base::Channel item);
   void nextBarItem(desktop::rpc::Compositor::NextBarItemContext context);
   void answerBarItem();
 
@@ -2637,6 +2637,7 @@ private:
   static constexpr size_t kMostOfferedItems = 16;
   struct OfferedItem {
     std::string application;
+    uint64_t session;
     desktop::base::Channel item;
   };
   std::deque<OfferedItem> offeredItems_;
@@ -10929,11 +10930,11 @@ void Screen::answerDisplayHolders() {
   });
 }
 
-bool Screen::offerBarItem(std::string application, desktop::base::Channel item) {
+bool Screen::offerBarItem(std::string application, uint64_t session, desktop::base::Channel item) {
   if (offeredItems_.size() >= kMostOfferedItems) {
     return false;
   }
-  offeredItems_.push_back({std::move(application), std::move(item)});
+  offeredItems_.push_back({std::move(application), session, std::move(item)});
   answerBarItem();
   return true;
 }
@@ -10955,6 +10956,7 @@ void Screen::answerBarItem() {
   offeredItems_.pop_front();
   auto &context = *barItemWait_;
   context.results().setApplication(offered.application.c_str());
+  context.results().setSession(offered.session);
   context.handles.item = std::move(offered.item);
   context.reply();
   barItemWait_.reset();
@@ -11681,7 +11683,7 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (!screen_.offerBarItem(application_, context.paramHandles.item.take())) {
+    if (!screen_.offerBarItem(application_, session_, context.paramHandles.item.take())) {
       context.fail(desktop::SystemCallError::kOutOfBounds);
       co_return;
     }
