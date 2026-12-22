@@ -20977,9 +20977,10 @@ static int useOutputs() {
       }
     }
 
-    // Each output takes the scale its EDID's size gives where no scale was chosen for it: QEMU
-    // says its displays have 100 pixels to the inch, which is 100%. Each is as large in logical
-    // units as its pixels at its scale, and lists the modes its display offers.
+    // Each output takes the scale its pixels give where no scale was chosen for it, since QEMU's
+    // displays are windows on a host, whose size is not known: 200% where that leaves it 1280x800
+    // logical units, and 100% otherwise. Each is as large in logical units as its pixels at its
+    // scale, and lists the modes its display offers.
     {
       auto request = compositor.outputsRequest();
       request.setSince(0);
@@ -20994,17 +20995,19 @@ static int useOutputs() {
                  output.getConnector().cStr(), output.getX(), output.getY(), output.getWidth(),
                  output.getHeight(), output.getScale());
         }
-        if ((outputs[0].getScale() != 120) || (outputs[1].getScale() != 120)) {
-          fail("the outputs are not at the 100% their EDIDs' sizes give");
+        for (auto output : outputs) {
+          auto roomy = (output.getPixelWidth() >= 2560) && (output.getPixelHeight() >= 1600);
+          if (output.getScale() != (roomy ? 240 : 120)) {
+            fail("an output is not at the scale its pixels give");
+          }
         }
         if (!outputs[0].getModes().size()) {
           fail("the first output lists no modes");
         }
-        // Its EDID's size, and the scales offered it: 100% among them, and each making its
-        // pixels whole logical units.
-        if (!outputs[0].getWidthMillimeters() || !outputs[0].getHeightMillimeters()) {
-          fail("the first output reports no size from its EDID");
+        if (outputs[0].getWidthMillimeters() || outputs[0].getHeightMillimeters()) {
+          fail("the first output reports the size QEMU made up as its own");
         }
+        // The scales offered it: 100% among them, and each making its pixels whole logical units.
         auto scales = outputs[0].getScales();
         if (!scales.size() || scales[0] != 120) {
           fail("the first output is not offered 100%");
@@ -21031,7 +21034,8 @@ static int useOutputs() {
           fail("a panel could not be opened on the second output");
         } else {
           const auto &configuration = panel.configuration();
-          if (configuration.width != outputs[1].getWidth() || configuration.scale != 120) {
+          if (configuration.width != outputs[1].getWidth() ||
+              configuration.scale != outputs[1].getScale()) {
             debugf("  the second output's panel is %u wide at %u/120.\n", configuration.width,
                    configuration.scale);
             fail("the second output's panel is not across it at its scale");
@@ -21045,7 +21049,7 @@ static int useOutputs() {
     }
 
     // A scale saved for the second display alone, as Settings' Display page saves it,
-    // reaches that output and no other; removing it gives back what its EDID's size gives.
+    // reaches that output and no other; removing it gives back what its pixels give.
     {
       auto scaleOf = [&compositor](uint32_t index) -> desktop::base::Async<uint32_t> {
         auto request = compositor.outputsRequest();
@@ -21083,13 +21087,15 @@ static int useOutputs() {
         }
         co_return false;
       };
-      if (identity.empty() || !save(2.0)) {
+      auto firstScale = co_await scaleOf(0);
+      auto secondScale = co_await scaleOf(1);
+      if (identity.empty() || !save(1.5)) {
         fail("a scale could not be saved for the second display");
-      } else if (!co_await settled(120, 240)) {
+      } else if (!co_await settled(firstScale, 180)) {
         fail("the scale saved for the second display did not reach it alone");
       }
-      if (!save(std::nullopt) || !co_await settled(120, 120)) {
-        fail("removing the second display's scale did not give back its EDID's");
+      if (!save(std::nullopt) || !co_await settled(firstScale, secondScale)) {
+        fail("removing the second display's scale did not give back its own");
       }
     }
 

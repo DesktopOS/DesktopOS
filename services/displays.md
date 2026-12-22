@@ -40,7 +40,8 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
   ([apps/settings/README.md](../apps/settings/README.md#display)): each display's place, touching
   another along an edge, through `Compositor.placeOutput`; its scale and mode in
   `system.display.displays`, by the identity its EDID gives it. A display without a scale of its
-  own takes one from its EDID's size ([Coordinates and scaling](windows.md#coordinates-and-scaling)).
+  own takes one from its size, or from its pixels where its size is not known
+  ([Coordinates and scaling](windows.md#coordinates-and-scaling)).
   What each display is taken to show is what its EDID says, or a standard space chosen for it in
   the same setting ([color-proposal.md](color-proposal.md#characterizing-a-display)). The
   brightness, `system.display.brightness`, is the built-in display's.

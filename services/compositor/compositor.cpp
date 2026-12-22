@@ -171,8 +171,9 @@ public:
     }
   }
 
-  // The system scale in 120ths: the shared space's, and a display's with none of its own and no
-  // size. See services/windows.md, Coordinates and scaling.
+  // The system scale in 120ths: the shared space's, and that of a display with none of its own and
+  // no known size, where it leaves the display room. See services/windows.md, Coordinates and
+  // scaling.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
 
   // The scale a person chose for the display with `identity` (Compositor.outputs' identity) in
@@ -3072,8 +3073,8 @@ private:
     std::optional<std::pair<desktop::display::color::Characterization, double>> colorSent;
     // The space the CPU surface composes in (compositionSpaceOf).
     sk_sp<SkColorSpace> composing;
-    // The picture's size its EDID gives, zero where it gives none, which gives its scale with the
-    // mode (scaleFor); the modes it offers, preferred first, and the one it is lit at, as
+    // The picture's size its EDID gives, zero where none is known (sizeOf), which gives its scale
+    // with the mode (scaleFor); the modes it offers, preferred first, and the one it is lit at, as
     // Display.outputs last listed them.
     uint32_t widthMillimeters = 0;
     uint32_t heightMillimeters = 0;
@@ -8865,7 +8866,9 @@ uint32_t Screen::scaleFor(const Output &output) const {
   if (chosenScale_ && !output.identity.empty()) {
     facts.chosen = chosenScale_(output.identity);
   }
-  return desktop::compositor::displayScale(facts, scale_);
+  facts.fromPixels =
+      desktop::compositor::scaleFromPixels(output.mode.width, output.mode.height, scale_);
+  return desktop::compositor::displayScale(facts);
 }
 
 namespace {
@@ -12740,8 +12743,13 @@ std::optional<desktop::display::EdidColor> edidColorOf(::OutputInfo::Reader desc
   return edid ? std::optional(edid->color) : std::nullopt;
 }
 
-// The picture's size a display's EDID gives, in millimeters, zero where it gives none.
+// The picture's size a display's EDID gives, in millimeters, zero where it gives none, and for a
+// window on a host, whose EDID describes no display: QEMU makes its size up from its pixels, at 100
+// to the inch.
 std::pair<uint32_t, uint32_t> sizeOf(::OutputInfo::Reader described) {
+  if (described.getEmulated()) {
+    return {0, 0};
+  }
   auto bytes = described.getEdid();
   auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
   return edid ? std::pair(edid->widthMillimeters, edid->heightMillimeters) : std::pair(0u, 0u);

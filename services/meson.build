@@ -219,9 +219,7 @@ program_schemas += {
 program_generated_headers += {'Compositor': icon_headers}
 
 program_extra_flags += {
-  # scene.h, layout.h and frame.h are beside the compositor. The screen density comes from
-  # system.display.scale at startup, since there is no EDID or other way to learn it. See
-  # library/settings.md.
+  # scene.h, layout.h and frame.h are beside the compositor.
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
   ] + skia_public_flags + icon_include_flags,

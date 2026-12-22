@@ -8,7 +8,7 @@
     "scale": {
       "type": "number",
       "title": "Display scaling",
-      "description": "The scale of a display that reports no size and has none set. 2.0 doubles everything.",
+      "description": "The scale of a display whose size is unknown. Applies only where it leaves at least 1280x800. 2.0 doubles everything.",
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,

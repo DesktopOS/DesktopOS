@@ -67,8 +67,8 @@ struct OutputInfo {
   mode @7 :OutputMode;
 
   # Whether the output is a window on a host, as a virtual machine's display is, so its EDID
-  # describes no display and its colors are what the host makes of sRGB. See
-  # services/color-proposal.md.
+  # describes no display: its colors are what the host makes of sRGB, and its size is not known. See
+  # services/color-proposal.md and services/windows.md, Coordinates and scaling.
   emulated @8 :Bool;
 
   # Whether its display engine converts what it shows, so Output.setColor takes a transform.

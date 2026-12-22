@@ -7,6 +7,7 @@
  *   Desktop Compositor
  **********************************************************/
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -93,22 +94,44 @@ inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heig
   return best;
 }
 
+// The logical units, along the longer side and the shorter, a display of unknown size is left when
+// it is drawn above 100%.
+inline constexpr uint32_t kRoomLong = 1280;
+inline constexpr uint32_t kRoomShort = 800;
+
+// The scale of a display whose size is not known, from its pixels alone: `wanted`,
+// system.display.scale, unless that is above 100% and leaves fewer logical units than those, and
+// then 100%. At 200%, 2560x1600 is drawn at 200%, and 1920x1080 and 1280x800 at 100%. `wanted` for
+// a display with no pixels yet.
+inline uint32_t scaleFromPixels(uint32_t widthPixels, uint32_t heightPixels, uint32_t wanted) {
+  if (!widthPixels || !heightPixels || (wanted <= kFewestScale)) {
+    return wanted;
+  }
+  auto [shorter, longer] = std::minmax(widthPixels, heightPixels);
+  auto fits = [wanted](uint32_t pixels, uint32_t units) {
+    return uint64_t{pixels} * window::kUnitScale >= uint64_t{units} * wanted;
+  };
+  return (fits(longer, kRoomLong) && fits(shorter, kRoomShort)) ? wanted : kFewestScale;
+}
+
 // What decides a display's scale.
 struct DisplayFacts {
   // Its system.display.displays scale, where a person has set one.
   std::optional<uint32_t> chosen;
-  // What its EDID's size gives (scaleFromSize).
+  // What its size gives, where that is known (scaleFromSize).
   std::optional<uint32_t> fromSize;
+  // What its pixels give (scaleFromPixels).
+  uint32_t fromPixels = kFewestScale;
 };
 
-// A display takes its own setting, then what its size gives, then `fallback`, system.display.scale,
-// as a display without an EDID does.
-inline uint32_t displayScale(const DisplayFacts &facts, uint32_t fallback) {
+// A display takes its own setting, then what its size gives, then what its pixels give.
+inline uint32_t displayScale(const DisplayFacts &facts) {
   if (facts.chosen) {
     return *facts.chosen;
   }
-  return facts.fromSize ? *facts.fromSize : fallback;
+  return facts.fromSize ? *facts.fromSize : facts.fromPixels;
 }
+
 // A mode a display offers, as Display.outputs lists it. Whether its color is subsampled describes
 // it, and does not tell it from another of the same size and refresh rate. Its minimum refresh rate
 // is the variable refresh the mode offers, or that an output is lit with, zero for fixed refresh;

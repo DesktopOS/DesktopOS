@@ -419,12 +419,19 @@ compositor converts to the 120ths everything below it counts in
 - otherwise the one its EDID's size gives: of the scales offered it (below), the one
   whose logical units per inch, along the diagonal, are nearest 127 for a built-in
   panel, which is seen from nearer, and 109 for any other display. The laptop's
-  25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
-  say 100 pixels per inch; the XPS 13's 2560x1600 panel, 226 per inch, at 166⅔%;
-- otherwise, for a display whose EDID gives no size or that has none, as the laptop's
-  panel would where its EDID could not be read over AUX, `system.display.scale`, whose
-  schema declares a default of 2.0. The key is not on Settings' Display page;
+  25-inch 2560x1440 monitor comes out at 100%, and the XPS 13's 2560x1600 panel, 226 per
+  inch, at 166⅔%;
+- otherwise, where its size is not known, `system.display.scale`, 2.0 by default, if that
+  leaves it at least 1280x800 logical units (either way up), and 100% if not
+  (`scaleFromPixels`). So a 2560x1600 display is drawn at 200%, and 1920x1080 and 1280x800
+  ones at 100%. The key is not on Settings' Display page;
   `Settings set system.display.scale 1.5` changes it.
+
+A display's size is not known where its EDID gives none, where it has no EDID, as the
+firmware's framebuffer has none, and where the output is a window on a host
+(`OutputInfo.emulated` in [display.capnp](../drivers/display.capnp)), as a virtual
+machine's is. QEMU gives such a window an EDID, but with nothing from the host to go by it
+makes the size up, at 100 pixels per inch whatever the host's screen.
 
 The scales offered a display, which Settings' Display page lists and a size picks from,
 depend on its mode (`offeredScales` in [display-scale.h](compositor/display-scale.h)):

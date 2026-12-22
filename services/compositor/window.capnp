@@ -654,8 +654,8 @@ struct OutputUse {
   height @8 :UInt32;
 
   # How many of its pixels make a logical unit, in 120ths, which its windows are configured with:
-  # its own (system.display.displays), or else what its EDID's size gives, or else the system
-  # scale. See services/windows.md, Coordinates and scaling.
+  # its own (system.display.displays), or else what its EDID's size gives, or else what its pixels
+  # give. See services/windows.md, Coordinates and scaling.
   scale @9 :UInt32;
 
   # The name its EDID gives the display, such as "DELL U2515H", or empty where it gives none, and
@@ -674,7 +674,8 @@ struct OutputUse {
   color @15 :DisplayColor;
 
   # The picture's size its EDID gives, in millimeters, zero where it gives none, as a projector's
-  # does not; and while it is in use, the scales offered it at its mode, smallest first, in 120ths.
+  # does not, and for a window on a host, whose EDID describes no display; and while it is in use,
+  # the scales offered it at its mode, smallest first, in 120ths.
   # See services/windows.md, Coordinates and scaling.
   widthMillimeters @16 :UInt32;
   heightMillimeters @17 :UInt32;

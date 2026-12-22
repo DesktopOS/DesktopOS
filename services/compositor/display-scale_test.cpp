@@ -33,9 +33,6 @@ int main() {
         scaleFromSize(2560, 1440, 597, 336, false) == 120);
   check("a 27-inch 3840x2160 monitor is drawn at 150%",
         scaleFromSize(3840, 2160, 597, 336, false) == 180);
-  // QEMU's displays say 100 per inch.
-  check("QEMU's 2560x1920 display is drawn at 100%",
-        scaleFromSize(2560, 1920, 650, 488, false) == 120);
   check("a coarse display is never drawn below 100%",
         scaleFromSize(1024, 768, 400, 300, false) == 120);
   check("a display without a size gives none", !scaleFromSize(1920, 1080, 0, 0, false));
@@ -49,6 +46,19 @@ int main() {
   check("a 16-inch 3456x2234 panel (254 per inch), which divides only at 100% and 200%, is drawn "
         "at 200%",
         scaleFromSize(3456, 2234, 345, 223, true) == 240);
+
+  // A display of unknown size is drawn at the system scale where that leaves it 1280x800 units.
+  check("2560x1600 pixels of unknown size are drawn at 200%",
+        scaleFromPixels(2560, 1600, 240) == 240);
+  check("so are 2560x1920", scaleFromPixels(2560, 1920, 240) == 240);
+  check("and 1600x2560, on its side", scaleFromPixels(1600, 2560, 240) == 240);
+  check("2560x1440 leaves too few lines, and is drawn at 100%",
+        scaleFromPixels(2560, 1440, 240) == 120);
+  check("1920x1080 is drawn at 100%", scaleFromPixels(1920, 1080, 240) == 120);
+  check("1280x800 is drawn at 100%", scaleFromPixels(1280, 800, 240) == 120);
+  check("a system scale of 150% fits 1920x1200", scaleFromPixels(1920, 1200, 180) == 180);
+  check("a system scale below 100% is always taken", scaleFromPixels(1024, 768, 60) == 60);
+  check("a display with no pixels yet takes the system scale", scaleFromPixels(0, 0, 240) == 240);
 
   // The scales offered divide the display into whole units and meet whole pixels at least every
   // five units.
@@ -64,12 +74,11 @@ int main() {
   check("a display's density comes from its diagonal",
         std::lround(*pixelsPerInch(3840, 2160, 597, 336)) == 163);
 
-  constexpr uint32_t kSystem = 150;
   check("a display takes its own setting",
-        displayScale({.chosen = 240, .fromSize = 120}, kSystem) == 240);
+        displayScale({.chosen = 240, .fromSize = 120, .fromPixels = 150}) == 240);
   check("a display without a setting takes its size's",
-        displayScale({.fromSize = 180}, kSystem) == 180);
-  check("and without a size the fallback", displayScale({}, kSystem) == kSystem);
+        displayScale({.fromSize = 180, .fromPixels = 150}) == 180);
+  check("and without a size its pixels'", displayScale({.fromPixels = 150}) == 150);
 
   // The Dell's modes, preferred first, and a person's choice among them.
   const DisplayMode dell[] = {{2560, 1440, 59950}, {1920, 1080, 60000}, {1920, 1080, 50000}};
