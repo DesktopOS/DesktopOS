@@ -48,7 +48,7 @@ std::vector<uint64_t> AmdBackend::presentModifiers() const {
     return {};
   }
   // The compressed layout first, as Linux offers it: DCC is meant to save memory traffic in drawing
-  // and in scanning out, which has not been measured here.
+  // and in scanning out.
   const auto &facts = device_.info.facts();
   TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
   if (compressedScanout()) {

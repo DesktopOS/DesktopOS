@@ -185,7 +185,7 @@ std::vector<sensors::Reading> readSensors();
 // Finds the Embedded Controller and installs the handler for the regions AML uses to reach it.
 //
 // Must run after AcpiEnableSubsystem and before AcpiInitializeObjects, since an _INI method may
-// access the controller. The QEMU machines have no controller, so this is untested; see acpi.md.
+// access the controller. The QEMU machines have no controller. See acpi.md.
 void installEmbeddedController();
 
 // Every namespace device with an identifier. Must run after AcpiInitializeObjects, since _STA has
