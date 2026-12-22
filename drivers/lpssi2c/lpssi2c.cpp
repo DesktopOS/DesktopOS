@@ -687,7 +687,7 @@ private:
 
 class LpssI2c : public rpc::DriverProvider::Service {
 public:
-  explicit LpssI2c(base::Executor &executor) : executor_(executor) {}
+  explicit LpssI2c(base::Executor &executor) : executor_(executor), firmwareLock_(executor) {}
 
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
@@ -771,16 +771,22 @@ private:
   }
 
   base::Async<bool> publish(Bus &bus) {
-    if (!firmware_) {
-      auto channel = co_await drivers::openFirmware(executor_);
-      if (!channel.valid()) {
-        base::logError("%s's devices cannot be found without the ACPI service.", bus.name.c_str());
-        co_return false;
+    {
+      // Opened once, by whichever controller is described first; the others wait for it here, since
+      // a client replaced while calls wait on it is freed under them.
+      auto held = co_await firmwareLock_.lock();
+      if (!firmware_) {
+        auto channel = co_await drivers::openFirmware(executor_);
+        if (!channel.valid()) {
+          base::logError("%s's devices cannot be found without the ACPI service.",
+                         bus.name.c_str());
+          co_return false;
+        }
+        firmwareTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(channel),
+                                                                 rpc::Acpi::kInterfaceId);
+        firmware_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
+        firmwareTransport_->start();
       }
-      firmwareTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(channel),
-                                                               rpc::Acpi::kInterfaceId);
-      firmware_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
-      firmwareTransport_->start();
     }
     auto &acpi = *firmware_;
 
@@ -875,6 +881,7 @@ private:
   }
 
   base::Executor &executor_;
+  base::AsyncMutex firmwareLock_;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;
   std::unique_ptr<rpc::Acpi::Client> firmware_;
   std::vector<std::unique_ptr<Bus>> buses_;
