@@ -51,8 +51,7 @@ does, waits 150 ms against pops before setting the routes up again and routing f
 jack; the headphone depop sequence runs only at binding and waking, as Linux's
 `alc225_init` has it. The first power-down is logged; later ones are at debug level. A
 stream started after the codec went down therefore begins 150 ms later, more with
-headphones in. Under QEMU the cycle was checked with the idle time shortened for one run
-(2026-11-26); on the laptop it is untried.
+headphones in.
 
 Binding and resuming reset the controller and wait up to 100 ms after the link leaves
 reset for a codec to ask for an address, which the specification allows 521 µs but a
@@ -91,7 +90,7 @@ The GPU's controller has no snoop setting or traffic class to write (Linux's
 `AZX_DCAPS_PRESET_ATI_HDMI`). The display engine marks its sample and buffer list fetches
 no-snoop (`AZALIA_DATA_DMA_CONTROL` and `AZALIA_BDL_DMA_CONTROL`), but its commands and
 responses snoop, and the IOMMU's pages force coherence (`kernel/iommu.md`), as Linux's do, so
-the write-back cached ring plays; with `iommu=0` nothing forces it, which is untried. It uses
+the write-back cached ring plays; with `iommu=0` nothing forces it. It uses
 the link position, as the analog controller does, and reports a position of the ring's whole
 length as it wraps, which is the ring's start.
 

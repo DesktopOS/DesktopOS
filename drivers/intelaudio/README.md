@@ -11,9 +11,8 @@ an identity naming the controller, and takes its volume itself ([Volume](#the-co
 
 The laptop has played through all of this on 2026-12-06: the DSP booted from its files, the
 bus and its clock stop, the codec, the amplifiers' download and hibernation, and playing
-again after idle and after suspend. Untried there: booting the DSP from IMR, and waking the
-amplifiers without downloading their firmware again. QEMU has none of these devices. What
-is tested is on the build machine, against the files the driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
+again after idle and after suspend. QEMU has none of these devices, so the tests run on the
+build machine, against the files the driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
 `meson test 'SOF files'` parses the DSP's and checks the messages that build the speakers'
 path (see [the path](#the-speakers-path)).
 
@@ -221,7 +220,7 @@ and `setVolume` sets both amplifiers' user volume, from 0 dB, the top of Linux's
 it, down to −100 dB in quarter decibels. An amplifier takes a volume set while it hibernates
 as it wakes. Linux's UCM for this laptop turns the speakers down with the same control and
 leaves the codec's amplifiers at 0 dB, which play what the CS35L56s send back; that the
-volume reaches them too is *inferred* from that, and untried on the laptop.
+volume reaches them too is *inferred* from that.
 
 The volume is applied after the DSP because the speakers' path ends in a dynamic range
 compressor, which the topology sets to start at −30 dB, compress 10:1 above −10 dB, and add

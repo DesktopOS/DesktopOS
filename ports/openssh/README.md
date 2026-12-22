@@ -36,13 +36,12 @@ the user volume's label, so name the remote account (`user@host` or `-l`) only w
 The system has no `fork` or asynchronous signals, so everything built on them is missing or
 fails when used. It has [pseudoterminals](../../services/terminal.md#pseudoterminals), though
 nothing here uses one yet. It has [local sockets](../../services/local-sockets.md),
-so `ssh` can forward Unix-domain sockets named under `/tmp`, which has not been tried.
+so `ssh` can forward Unix-domain sockets named under `/tmp`.
 
 - **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; `sshd` forks for privilege
   separation and for each session, and starts a session's shell with `forkpty`.
 - **No `ssh-agent`.** The system's [key agent](../../services/keys.md) takes its place, on
   `/dev/ssh-agent`, which the desktop's `SSH_AUTH_SOCK` names; `ssh-add` adds keys to it.
-  Agent forwarding (`ssh -A`) has not been tried.
 - **Anything that forks**: `ProxyCommand` and `ProxyJump`, `LocalCommand`, `ssh -f`, and the
   askpass helper.
 - **No connection sharing** (`ControlMaster`): a client sharing a connection passes its

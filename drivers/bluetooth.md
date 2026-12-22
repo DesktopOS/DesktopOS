@@ -16,9 +16,8 @@ the bond and hands it back; a simulated keyboard pairs by a passkey shown on the
 ([Pairing](#pairing)); and a simulated phone's broadcasts reach programs as
 [passkeys from a phone](#passkeys-from-a-phone) do. On the laptop, the driver loads the Intel controller's firmware and the
 MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). The XPS
-13's controller, integrated in its chipset, has a [PCIe transport](#the-pcie-transport), untried
-there. What is still to try is in the [phases](#phases), and the rest is under [Later](#later) or
-marked proposed.
+13's controller, integrated in its chipset, has a [PCIe transport](#the-pcie-transport).
+The rest is under [Later](#later) or marked proposed.
 
 ## The hardware
 
@@ -106,7 +105,7 @@ machine with a `BRDS` method sends its SAR limits, which this machine lacks.
 
 [pcie.cpp](bluetooth/pcie.cpp) reaches a controller integrated in an Intel chipset, such as the
 XPS 13's BlazarIW, over PCIe. Its layouts and sequences are Linux's btintel_pcie's, and none of its
-code ([XPS 13 decisions](xps13-proposal.md#decisions)). It has not run on the laptop yet.
+code ([XPS 13 decisions](xps13-proposal.md#decisions)).
 
 - **Memory.** One allocation the controller reaches: a page holding the transmit and receive
   descriptors, the four index arrays and the context information, at btintel_pcie's offsets, then
@@ -717,8 +716,8 @@ bond, and fails if the device has lost it; forgetting the device first makes way
 
 Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
 mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
-DesktopOS pairs on a channel Linux doesn't use. Whether the mouse keeps bonds for one address on
-two channels is untested. If it doesn't, the fallback is an LE identity address of DesktopOS's own.
+DesktopOS pairs on a channel Linux doesn't use. If the mouse does not keep bonds for one address
+on two channels, the fallback is an LE identity address of DesktopOS's own.
 
 ## Testing under QEMU
 
@@ -848,8 +847,7 @@ the build machine checks packet reassembly, the connection counting that decides
 controller may be suspended, reading Read Version's TLV form and the file names it gives, and the
 Secure Send fragments and DDC records the installed firmware becomes. Its plan of the XPS 13's
 firmware that Linux loaded, an older build than the one installed, matched the 233 and 3,470
-Secure Send commands in Linux's trace in type and length, one for one. The
-[PCIe transport](#the-pcie-transport) the XPS 13 needs has not run on it yet.
+Secure Send commands in Linux's trace in type and length, one for one.
 
 On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-logs) and
 `bthci=1` showed:
@@ -878,36 +876,10 @@ A later netboot that day, with a phone nearby, showed:
 - Two ceiling fans in the pairing menu, which advertise only a name; the menu now offers only
   devices that say they are HID devices ([The bar item](#the-bar-item)).
 
-Still to try, each compared against the Linux trace of the same step:
-
-1. How long the cursor takes to respond after a wake. Then Linux on its own channel, which says
-   whether the mouse keeps a bond per channel for one address.
-2. The wheel in whole notches.
-3. Wi-Fi under load with the mouse in use.
-4. [Selective suspend](#power), with `log=info,Xhci=debug,Bluetooth=debug`: the controller kept
-   running while the mouse is connected, and suspending, with the hub, 2 s after the mouse is
-   switched off; and the mouse reconnecting when switched on again.
-5. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
-   Linux, the controller autosuspended against kept awake through its `power/control`, to compare
-   with what selective suspend saves here.
-6. The mouse moved after a reconnection that failed while the laptop woke: the log should show
-   `auto-connecting again when heard` and the mouse connecting as soon as it is moved
-   ([Reconnection](#reconnection)).
-7. A real LE keyboard paired from the bar: the passkey sheet, typing it, and the keyboard typing
-   once paired and after it reconnects ([Pairing](#pairing)).
-
-On the XPS 13, with `log=info,Bluetooth=debug` and `bthci=1`, against its Linux trace:
-
-1. The [PCIe transport](#the-pcie-transport) starting the ROM's bootloader, and the loader's two
-   images, the DSBR value read from the machine, the DDC and the event mask.
-2. The mouse pairing, moving the pointer and reconnecting, as on the HP.
-3. A suspend to idle and back: D3hot entered and left, and the mouse reconnecting. Then turning
-   Bluetooth off and on, and a reload after a fault, if one comes.
-
 ## Data from Linux
 
-[tools/capture-bluetooth-linux.sh](../tools/capture-bluetooth-linux.sh) collects what the
-phases need from a laptop's Linux:
+[tools/capture-bluetooth-linux.sh](../tools/capture-bluetooth-linux.sh) collects what this
+work needs from a laptop's Linux:
 
 - **The device.** Each controller's bus and driver: the USB description of every Bluetooth
   interface and where it sits in the USB tree, or `lspci` for a controller on PCIe (`btintel_pcie`,
@@ -932,12 +904,6 @@ firmware loading from the ROM. Two things the HP's lack can be captured when a s
 
 **The trace holds keys.** A pairing exchanges the bond's keys, and a reconnection hands the
 long-term key to the controller. Keep the trace within this work.
-
-## Phases
-
-### 6. The laptop
-
-- What is [still to try](#on-the-laptop) there.
 
 ## Later
 

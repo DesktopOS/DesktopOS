@@ -284,7 +284,7 @@ The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMak
 `pkg_check_modules` configured and linked, with the expected sonames and `DT_NEEDED`
 entries. On 2026-10-09, with CMake 4.4.3 and both production SDKs, the ports
 repository's LibVNCServer build found the SDK's zlib, libjpeg-turbo and OpenSSL through
-`FindZLIB`, `FindJPEG` and `FindOpenSSL`. Autotools and plain Makefiles have not been tried.
+`FindZLIB`, `FindJPEG` and `FindOpenSSL`.
 
 ## Bundle icons
 

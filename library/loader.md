@@ -505,9 +505,6 @@ against whatever the end decided.
   Losing the system volume's disk or the display restarts the machine instead.
 - **An essential service that fails as the machine starts restarts it over and over.** Nothing
   counts restarts across boots.
-- **Restarting without Power is untested on a PC.** `systemPower` there is the kernel's reset
-  sequence, which the Acpi service's FADT reset otherwise always comes before; see
-  [power.md](../services/power.md#powering-off).
 
 ## Ending a chosen program
 

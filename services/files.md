@@ -1252,7 +1252,7 @@ the reference reached 3.07x and file reads 2.29x. Stats and device writes scale
 because each thread mostly waits for a service and the waits overlap. A spin lock
 in place of the table mutex measured the same on aarch64, where nothing CPU-bound
 scales, so whether the table lock taken once per read accounts for the x86_64 gap
-is unmeasured. Scaling on real processors has not been measured.
+is not known.
 
 The descriptor table answers `/dev/tty` and `/dev/console` itself, before walking:
 they open the terminal the process was started with, as a stream descriptor like

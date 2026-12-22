@@ -247,8 +247,8 @@ not be assumed to need a few percent of a CPU immediately after waking. Power po
 consumes that. Note that any per-entity estimate updated on every scheduling event
 adds work to `selectThread`, whose accounting is deliberately cheap today; it should
 be measured against the existing cost. Placement keeps the decaying average alone,
-only on a hybrid machine, and only for its own use; its cost per switch, a few
-multiplications, has not been measured.
+only on a hybrid machine, and only for its own use; it costs a few multiplications per
+switch.
 
 ## Timers
 

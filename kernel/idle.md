@@ -80,7 +80,7 @@ handling those interrupts idle alternately for about 1.2 and 5.3 ms (traced
 2026-12-02). Every period is long enough for 0x21 and only half for 0x60, so
 they stay in 0x21 while the finger rests there. Entering 0x60 for each long
 period, about 140 times a second, made the machine whine, as `idledepth=0` did
-not; that 0x21 alone is quiet is untested.
+not.
 
 When only the history rules out the deepest state the timer leaves time for,
 the processor also asks to be woken after twice that state's target residency

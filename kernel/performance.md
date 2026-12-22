@@ -55,8 +55,7 @@ idle thread. The scheduler reports each switch between idle and busy
 - A wake that follows a window older than 20 ms starts a new window. Otherwise
   the idle time before the wake would make new work look light.
 
-Those numbers follow Linux's `ondemand` governor in spirit and have not been
-tuned against measurements here. The frequency matters only while the processor
+Those numbers follow Linux's `ondemand` governor in spirit. The frequency matters only while the processor
 runs: in C2 the core is powered down whatever its state.
 
 ## Interactive threads

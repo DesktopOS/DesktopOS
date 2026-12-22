@@ -370,8 +370,8 @@ kernel's own parser as well as `iasl`:
   device stays on virtio-mmio, keeping that transport and the untranslated path covered. The xHCI
   controllers, and the hardware set's AHCI and NVMe, are on PCIe already. `tools/run.py test aarch64
   --headless --iommu` passes the whole suite under HVF with every PCI device translated
-  (2026-11-10, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, and a
-  TCG run with `msi=its` would cover interrupt isolation, which is untried. `--iommu` stays opt-in:
+  (2026-11-10, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, so
+  covering interrupt isolation takes a TCG run with `msi=its`. `--iommu` stays opt-in:
   it is measurably slower in one workload (below), and it cannot be combined with `--graphics
   vulkan`, whose UTM machine has neither the test device nor message interrupts for virtio-pci.
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
@@ -408,10 +408,7 @@ kernel's own parser as well as `iasl`:
   bind that did not reset it, and is refused after a later one that did.
 - **The laptop.** Translation without interrupt remapping ran there in ordinary use on 2026-11-10
   without anything failing that its user saw, the desktop drawing through the translated GPU, and
-  with every entry passing interrupts unremapped. Still to try there: interrupt remapping, and the
-  suite and ordinary use with the event log empty, across every device that does DMA (the GPU's
-  graphics, compute, SDMA, VCN, display and the PSP's firmware loads, Wi-Fi, Ethernet, NVMe, HDA,
-  xHCI and the MP2), and through suspend and resume.
+  with every entry passing interrupts unremapped.
 - **Cost under HVF.** On 2026-11-09, on an M4 Mac mini under HVF with QEMU 11.1.2, comparing
   `tools/run.py test aarch64 --headless --fresh` with and without `--iommu`:
   - The whole suite took 104.3 s without and 104.3 and 104.5 s with, over two runs each.

@@ -11,8 +11,7 @@ decoder gives. Chromium's part, phase 4, plays H.264, HEVC and VP9 on the laptop
 engine; HEVC has also frozen on its first frame, for reasons not yet found.
 The system's own playback, in Files' preview and the [Viewer](../apps/viewer/README.md), decodes
 H.264, HEVC and VP9 through this engine too, with Chromium's decoders
-([decoding on the GPU](../library/media/README.md#decoding-on-the-gpu)), which has yet to be run on
-the laptop.
+([decoding on the GPU](../library/media/README.md#decoding-on-the-gpu)).
 
 ## What the engine can do
 
@@ -194,7 +193,7 @@ XPS 13, vainfo succeeds with the media driver, and Chromium decodes through it w
 compressed (2026-12-02). Panther Lake's engine also decodes AV1, 8 and 10-bit
 ([codecs](../external/media-driver/README.md#decodingencoding-features)), for which the system's own
 [media engine](../library/media/README.md#decoding-on-the-gpu) uses it as it does for H.264, HEVC
-and VP9; that has yet to be run on the laptop.
+and VP9.
 
 ## Gaps this exposes
 

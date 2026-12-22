@@ -119,8 +119,7 @@ workspace's button from one bar to the other moved the workspace.
 ## Limitations
 
 - **One monitor on the laptop.** The AMD driver lights a connector's display on its second pipe
-  only, so one is lit at a time beside the panel, over HDMI or DisplayPort, as on the USB-C port;
-  a DisplayPort monitor there has been lit in RGB, and in YCbCr 4:2:2 is untried
+  only, so one is lit at a time beside the panel, over HDMI or DisplayPort, as on the USB-C port
   ([Limitations](../drivers/amdgpu/README.md#limitations)).
 - **The panel has one mode,** firmware's, or its EDID's preferred one after starting with the lid
   closed.

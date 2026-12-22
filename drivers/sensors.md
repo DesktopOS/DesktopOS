@@ -25,9 +25,8 @@ The class is presented beside a device's own
 
 A driver serves the class with `sensors::Provider` ([sensors/sensors.h](sensors/sensors.h)),
 which takes the connections and asks the driver for its readings on each call. The
-virtual machines here have no sensors but the QEMU NVMe controller's, so the rest are
-untried: the Acpi service's have read a made-up ACPI table, and the GPUs' and the Wi-Fi
-cards' need the laptops.
+virtual machines here have no sensors but the QEMU NVMe controller's, so the rest need
+real hardware.
 
 ## Reading costs something
 

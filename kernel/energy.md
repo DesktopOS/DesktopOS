@@ -100,10 +100,8 @@ tools/run.py production x86_64 --trace=power,sched
 - AMD, Hygon and Intel only; aarch64 has no counters.
 - The package is the processor alone. It leaves out the display, Wi-Fi,
   storage, memory and the rest of the board, which the fuel gauge's figures
-  include; only Intel's platform domain covers them. Whether a Picasso APU, such as the Ryzen 5 3500U, counts its
-  integrated GPU in the package has not been checked. Comparing package power
-  with the GPU idle and then busy with work that leaves the cores idle would
-  show it.
+  include; only Intel's platform domain covers them. Whether a Picasso APU, such as
+  the Ryzen 5 3500U, counts its integrated GPU in the package is not known.
 - A single package is assumed. The core ID comes from leaf `0x8000001e`, which
   repeats in a second socket, and Intel's registers are read from whichever
   processor is at hand.

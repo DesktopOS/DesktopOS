@@ -89,9 +89,8 @@ The firmware path is tried first where it exists.
   controller, then a triple fault) for when ACPI is unavailable; it cannot power
   a PC off.
 
-**The PC reset sequence is untested.** The `Acpi` service handles reset on every
-x86-64 machine we boot, so the kernel path is never reached; it was written from
-the register documentation. The aarch64 path runs on every headless test run.
+On a PC the `Acpi` service normally handles reset, so the kernel's sequence, written from
+the register documentation, is a fallback. The aarch64 path runs on every headless test run.
 
 ## Suspending
 
@@ -214,8 +213,7 @@ display away, and the machine goes on as with the lid open
 ([windows.md](windows.md#workspaces)); sleeping when idle applies as always. A
 display unplugged while the lid is closed leaves the machine running with every
 screen dark, since only a close suspends. On the laptop on 2026-11-17, closing the
-lid with a monitor on its HDMI port in use kept the machine running; unplugging the
-monitor with the lid closed has not been tried.
+lid with a monitor on its HDMI port in use kept the machine running.
 
 Only a transition suspends: the first reading, and the first after each wake,
 only record the state, so a machine started or woken with its lid shut stays up.

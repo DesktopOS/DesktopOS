@@ -142,7 +142,7 @@ decodes ([video.md](../drivers/video.md#what-the-engine-can-do)) have a hardware
 | Codec | Software decoder | On the laptop's engine |
 |---|---|---|
 | H.264 | [libavc](https://android.googlesource.com/platform/external/libavc/) (Apache-2.0, Android's) | Yes |
-| HEVC | [libhevc](https://android.googlesource.com/platform/external/libhevc/) (Apache-2.0, Android's); Main 10 to be confirmed | Main and Main 10 |
+| HEVC | [libhevc](https://android.googlesource.com/platform/external/libhevc/) (Apache-2.0, Android's) | Main and Main 10 |
 | VP9 | [libvpx](https://chromium.googlesource.com/webm/libvpx) (BSD) | Profiles 0 and 2 |
 | VP8 | libvpx | No |
 | AV1 | [dav1d](../external/dav1d), already a system library (BSD) | No; the XPS 13's decodes the Main profile |

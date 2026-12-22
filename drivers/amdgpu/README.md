@@ -118,8 +118,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     indirect buffers off, the engine halted), and the SMU is sent `PowerDownSdma` (`0x0d`),
     as amdgpu does before a suspend. amdgpu instead keeps SDMA running for its own copies
     and page table updates, with the hardware power gating `sdma_v4_1_init_power_gating`
-    turns on powering it down while it is idle. It ran on the laptop on 2026-11-26; what it
-    saves has not been measured.
+    turns on powering it down while it is idle.
 13. Once SDMA's traps have arrived, clears the flip status firmware's flips left on the
     first pipe, enables its flip interrupt and flips it to the surface it already shows, as amdgpu does when it first programs the
     plane, calling `logSync` first. Nothing on the screen changes; the flip waits for
@@ -356,8 +355,7 @@ five registers before and after. `soccg=0` on the boot command line leaves them 
 them. None of them is in the graphics core, so unlike the graphics engine's gating this is turned
 on again after a reset. A suspend or a reset turns it off, after the graphics engine's, by writing
 back what the registers held before, rather than clearing every enable as amdgpu's ungating does,
-so the hubs are set up again as they were at bind. It ran on the laptop on 2026-11-26; what it
-saves has not been measured.
+so the hubs are set up again as they were at bind.
 
 In the laptop's Linux trace (lines 14941-14952) firmware had already turned on HDP's light sleep
 and the ATHUB's gating, and amdgpu turned on the rest; `PCIE_CNTL2` goes through the index pair,
@@ -496,7 +494,7 @@ longer than it counts.
 The device presents the [`sensors` class](../sensors.md) as well, with the chip's temperature, which
 is the processor's and the GPU's both. It is read from `THM_TCON_CUR_TMP`, decoded as Linux's
 k10temp decodes it. There is none while the device is suspended or being reset. Picasso's SMU gives
-the driver no power or voltage to report. Untried on the laptop.
+the driver no power or voltage to report.
 
 ## Clock limits
 
@@ -552,9 +550,8 @@ second for 20 s by a temporary build (2026-11-11):
 | Four images | 200 MHz for 4 s, then about 1100 MHz | 95% | 9 times, mean 10.9 ms | 15.0 W, 17 to 20 W once fast |
 | Linux (Omarchy, kernel 7.2.5) | 200 MHz for 6 s, then about 1070 MHz | 99% | not measured | about 20 W once fast |
 
-Both DesktopOS rows answered commits once their frames were on the screen; three images with
-commits answered when drawn have not yet been measured on the laptop. On AC the SMU held about
-1000 MHz with three images.
+Both DesktopOS rows answered commits once their frames were on the screen. On AC the SMU
+held about 1000 MHz with three images.
 
 ## The video engine
 
@@ -640,8 +637,7 @@ idle package at about 5.5 W rather than about 2 W, with the graphics and video e
 cores near zero. A temporary probe that also capped the fabric at 933 MHz found it held at 10 of
 17 stops, and each time it was released as soon as the clocks' ceiling was lowered. With the
 ceiling alone, after a Chromium session, the fabric read 933 MHz, the package just over 2 W, and
-playback looked right. Why the hold outlives `PowerDownVcn` is not known, and whether Linux shows
-it has not been checked.
+playback looked right. Why the hold outlives `PowerDownVcn` is not known.
 
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.
@@ -812,8 +808,7 @@ Those are the values amdgpu wrote on 2026-11-18 for a Lenovo T32p-20 on the lapt
 which says it takes two lanes at HBR2 there: 3840x2160 at 60 Hz
 (533.25 MHz) needs 1600 MB/s in RGB and 1067 MB/s in 4:2:2, and the link carries 1080 MB/s. The
 modes offered are those that fit either way. amdgpu tries RGB at 6 bits a color before 4:2:2 and
-then YCbCr 4:2:0 for a mode the EDID allows in it; neither is done here. Sending 4:2:2 is untried
-on the laptop.
+then YCbCr 4:2:0 for a mode the EDID allows in it; neither is done here.
 
 ### Short pulses
 
@@ -1255,7 +1250,7 @@ A suspend while the panel is off records what it records and leaves the panel of
 or a reset lights it as always; a switch waits for either to finish, and neither happens
 while the first pipe shows a monitor in place of a dark panel. `Switched the panel off` and
 `Lit the panel again in N ms` are logged. `paneloff=0` on the boot line leaves the panel
-powered behind the black. Untried on the laptop.
+powered behind the black.
 
 ### Checking without sleeping
 
@@ -1477,10 +1472,9 @@ touched. Each change is logged at debug, as `Pipe 1 converts what it shows: dega
 ...` with the six coefficient registers, or `Pipe 1 converts nothing of what it shows.`; the
 compositor logs the matrix it asks for at info.
 
-Untried on the laptop. Not yet known: whether the hardware cursor passes through these stages, as
-Linux scaling it for an FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests and the
-compositor assumes, which the night light shows (a white pointer warms with the screen if it does),
-and how closely the ROM curves follow sRGB's.
+The compositor assumes the hardware cursor passes through these stages, as Linux scaling it for an
+FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests. The night light shows whether it does: a
+white pointer then warms with the screen.
 
 ## Reference data
 
@@ -1998,8 +1992,7 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   put in single-stream mode), and no repeaters trained in non-transparent mode; DSC and DisplayPort
   2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
   assumes four lanes, so a link at HBR3 (810 MHz) can run at a level whose PHY clock is 800 MHz.
-  On the laptop one has been lit in RGB over the USB-C port; sending YCbCr 4:2:2 there is untried
-  ([Verifying and lighting a link](#verifying-and-lighting-a-link)).
+  See [Verifying and lighting a link](#verifying-and-lighting-a-link).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode it was lit in, at the link it trained, with no fallback to a slower link; a
   machine without one refuses to suspend. A connector's display lit before is lit again

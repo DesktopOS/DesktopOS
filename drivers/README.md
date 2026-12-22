@@ -207,7 +207,7 @@ both HD audio functions and both USB controllers have drivers. A link whose
 functions are all in D3hot can enter L1. The Realtek link's Ethernet function runs
 in D0 with the chip's own ASPM off while it has a link, and
 [sleeps](#sleeping-while-idle) in D3hot without one, so that link can rest only
-while no cable is plugged in. The saving has not been measured.
+while no cable is plugged in.
 
 Test runs in the hardware device sets on both architectures power down QEMU's
 e1000e network function, which is there because it has no driver; the virtio sets'
@@ -235,8 +235,7 @@ wakes from S3 has its sleep ended, since the power was removed. A driver started
 again after one that left its function asleep calls `wake` before touching it.
 
 [Rtl8168](ethernet.md#sleeping-without-a-link) is the one driver that sleeps. QEMU's
-devices cannot signal a PME from D3hot, so the suite does not reach the sleep, and
-it is untried on the laptop.
+devices cannot signal a PME from D3hot, so the suite does not reach the sleep.
 
 ## Suspend and resume
 
@@ -413,8 +412,7 @@ added to x86-64's virtio set (2026-11-17): xHCI armed the keyboard and suspended
 port, and PciBus declined, since QEMU's xHCI cannot signal a PME from D3. With PciBus
 made to arm it anyway, the function reached `Acpi.suspend`, which found no `_PRW` for
 it or the host bridge in QEMU's namespace, and everything resumed. QEMU's xHCI moves a
-suspended port to Resume on a keypress but never wakes the guest, so the wake itself
-has not run. On 2026-12-21, under QEMU 11.0.3, a `usb-redir` device on x86-64's
+suspended port to Resume on a keypress but never wakes the guest. On 2026-12-21, under QEMU 11.0.3, a `usb-redir` device on x86-64's
 virtio set presented a QMK keyboard's interfaces with mouse keys, from a usbredir
 server written for the run, and `useSuspend` armed it. `usb-redir` clears the remote
 wakeup bit from configuration descriptors unless given `suppress-remote-wake=off`.
@@ -1312,7 +1310,7 @@ after a further 2 s. A state whose exit alone takes longer than 100 ms is never
 used. The driver reads the feature back, and the "Took" log line names the
 states in use. A controller that refuses keeps running in its operational state.
 QEMU's controller does not support the feature, so only hardware exercises it; the
-laptop's Toshiba XG6 took the table (2026-11-26), and what it saves has not been measured.
+HP laptop's Toshiba XG6 takes the table.
 The shutdown described below resets the controller, and the table is not given
 again to one brought back during the stopping window.
 

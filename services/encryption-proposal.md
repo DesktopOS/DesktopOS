@@ -568,7 +568,7 @@ lays out the key area and the pointers' key generations.
    comparing with a check kept in memory rather than asking the TPM, a password chosen again after
    the recovery key, `tools/run.py --tpm` and `tools/drive.py --tpm`, and the suite's `useTpm`. Not
    built: the CRB interface, the Settings page saying whether a TPM is used, and setting the TPM's
-   lockout, which is left as its owner set it. The laptop has not run it.
+   lockout, which is left as its owner set it.
 7. **Other volumes**: slots under U, asking when one is attached, and `lock unlock`.
 
 ## Later

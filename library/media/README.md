@@ -188,7 +188,7 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 - Only H.264, HEVC, VP9 and AV1 decode on the GPU, and only where its VA-API driver does (radeonsi
   for AMD's and Intel's media driver for Intel's, on x86-64): the XPS 13's engine decodes AV1
   ([video.md](../../drivers/video.md#intel-gpus)) and the HP laptop's does not. VP8 decodes on the
-  processor alone. AV1 on the GPU has yet to be run on the XPS 13.
+  processor alone.
 - A picture decoded on the processor is copied to the window's
   [embedded surface](../../services/windows.md#embedded-surfaces) as its samples
   ([`copySamples`](../../user-include/media/media.h)) twice: by the decoding thread into memory of

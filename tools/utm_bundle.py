@@ -20,7 +20,7 @@ runtime's (tools/utm/README.md), which runs UTM's QEMU without UTM.app.
 On 2026-12-05 UTM 5.0.8's QEMU, on an Apple M4 with macOS 27.2, booted a bundle to the desktop given the arguments UTM
 makes of its configuration (Configuration/UTMQemuConfiguration+Arguments.swift at v5.0.8), with user networking in place
 of the shared network's vmnet, which needs UTM's entitlement. The display was 2560x1600, and the desktop a 1280x800
-screen at twice the scale. UTM.app itself has not yet opened one, so how its window shows that is untried."""
+screen at twice the scale."""
 
 from __future__ import annotations
 

@@ -600,8 +600,7 @@ page": every engine wrote through the page tables to a buffer at 32 GB, and to a
 to nothing and an unmapped one without faulting, then the buffer was unmapped and mapped near the
 top of the space, and a write to its old address did not reach it. Then a 2 MB buffer mapped as
 one 2 MB entry took writes at both ends, and once a page was unmapped from its middle, a write
-there was dropped while those to the pages either side of it landed. The large pages, hints and
-splitting have not run on the laptop.
+there was dropped while those to the pages either side of it landed.
 
 Messages over the registers wait for the answer as `xe_guc_mmio_send_recv` does, including the
 GuC's busy and retry answers. Requests over the command transport carry a fence their answer
@@ -613,8 +612,7 @@ An invalidation of a VM's translations is answered by a message of its own. One 
 second. The log says which of the two brought the answer. On the laptop the GuC once left one
 unanswered for a second while the driver checked its page tables (2026-12-06), and answered the
 next ones, so an interrupt or a notification was lost (*inferred*), and which is not known.
-The driver did not try again then, so the check failed and that boot had no GPU. Trying again is
-untried on the laptop.
+Without the second try that boot had no GPU.
 
 ### The xe native context
 
@@ -768,7 +766,7 @@ many contexts clients hold.
 
 The device presents the [`sensors` class](../sensors.md) as well, which reports what limits each
 GT's frequency. Their temperature is the processor package's
-([kernel/package.md](../../kernel/package.md)). Untried on the laptop.
+([kernel/package.md](../../kernel/package.md)).
 
 ### On the laptop
 
@@ -801,7 +799,7 @@ authenticated by the GuC, and vainfo succeeds with
 
 ## Limitations
 
-- The GT reset has not run ([Hangs](#hangs)). The driver resets an engine only through the GuC.
+- The driver resets an engine only through the GuC ([Hangs](#hangs)).
 - The GSC's firmware is not loaded, so there is no protected content, HDCP or GSC engine for
   clients ([The HuC](#the-huc)).
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the

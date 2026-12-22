@@ -69,8 +69,7 @@ Host-visible memory, and any allocation the guest asks to export, is POSIX share
 imported into the host driver. A `SET_SCANOUT_BLOB` naming such a blob reaches
 `virgl_renderer_create_handle_for_scanout`, which wraps that memory as a linear Metal
 texture, and UTM's QEMU (`v10.0.12-utm`) hands the texture to the SPICE GL display. An
-older UTM emulates no dma-buf export, so the swapchain's images cannot be made; that case
-has not been tried.
+older UTM emulates no dma-buf export, so the swapchain's images cannot be made.
 
 On 2026-10-22 the aarch64 suite with `--graphics vulkan` passed with `vkpresent` and
 `graphitepresent` presenting every frame. The host accepted each blob for scanout, since a

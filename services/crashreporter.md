@@ -198,7 +198,7 @@ suite's crash on both architectures: every thread's backtrace with functions, so
 inlined frames, the faulting thread's registers, its locals on the stack, and the objects loaded.
 It names the stop `Exception 0x0000000b encountered at address 0x0`, since only for systems it
 knows does it read the exception code as a signal. The toolchain's lldb, which knows DesktopOS
-live, reads the platform as generic Unix too, and was not tried.
+live, reads the platform as generic Unix too.
 
 ## On the desktop
 

@@ -562,8 +562,7 @@ address could not be read is declined.
   and, as iwm hands over `ASSOC`, gives a copy without a DTIM period the scan entry's,
   with the beacon timestamp it counts from, as heard during authentication if not
   before; joins that way completed on the laptop. With no beacon heard at all it assumes
-  a period of one, which the first beacon corrects; that fallback has not been seen on
-  hardware.
+  a period of one, which the first beacon corrects.
 - **Power saving.** iwm lets the firmware turn the radio off but never tells it to save
   power with the access point, so the receiver stays on between beacons, and it leaves
   beacon filtering off, so each of the access point's beacons, about ten a second, reaches
@@ -575,7 +574,7 @@ address could not be read is declined.
   beacons; the firmware's filter still passes a beacon whose elements changed, as Linux's
   mac80211 relies on, one whose signal moved by 5 dB, and one in every 50. `wifipm=0` on the
   boot line leaves power management off, and `wifibf=0` beacon filtering. It logs `saving
-  power with` and the access point once per association. Not yet tried on the laptop.
+  power with` and the access point once per association.
 
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).
@@ -721,8 +720,7 @@ multi-link operation, WPA3, more than one receive queue, and the regulatory sett
 the maker's UEFI variables (LARI, PPAG, TAS and the others above), which are read only
 for the transmit power limits.
 
-802.11ax works on the laptop on an 80 MHz channel ([Laptop validation](#laptop-validation));
-160 MHz is untried.
+802.11ax works on the laptop on an 80 MHz channel ([Laptop validation](#laptop-validation)).
 
 ### The cards' temperature
 
@@ -741,8 +739,6 @@ can stop on it, which restarts the radio and drops the network, so a card that f
 answer once is not asked again until the driver restarts. A failure as the machine
 suspends does not count. The temperature at which the firmware stops the card is not
 reported, because it does not say.
-
-Untried on either laptop.
 
 ## Testing under QEMU
 

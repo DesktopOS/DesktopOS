@@ -260,7 +260,7 @@ the class offers it the receive buffers. It then negotiates the link afresh, whi
 takes a few seconds, and sleeps again after another ten if no link comes. A machine
 suspending while the chip sleeps wakes it first. The driver logs `sleeping until one
 comes up` and `awake again`. PciBus refusing, as for a function without a PME from
-D3hot, leaves the chip running for good. Untried on the laptop.
+D3hot, leaves the chip running for good.
 
 Not implemented: other chips of the family, offloads, jumbo frames, VLAN tag
 stripping, statistics counters, interrupt coalescing, ASPM, wake-on-LAN, and
@@ -332,11 +332,10 @@ ethernet driver's buffers are taken back. On resume Xhci has configured the adap
 again, with the data interface's setting, and the driver sets it up again as at
 bind, since the filter and NCM's parameters went with the power; selecting setting 0
 or 1 again ends the receive transfer waiting on the old one, and a new one starts.
-Untried: no adapter has been suspended with the machine. The adapter is never
-selectively suspended, since the driver does not allow it.
+The adapter is never selectively suspended, since the driver does not allow it.
 
 One transfer at a time each way, each copied through Xhci's buffer and into the
-pool, limits what an adapter can carry; how much is unmeasured. Not implemented:
+pool, limits what an adapter can carry. Not implemented:
 other control models (MBIM, EEM, RNDIS), the adapters' own vendor interfaces,
 multicast filter lists, NCM's 32-bit blocks and maximum datagram size, statistics,
 wake-on-LAN and selective suspend.

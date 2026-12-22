@@ -8,8 +8,8 @@ and warms it for the [night light](#night-light); a wide display composes in its
 composition converts to the display; and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
-in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)). What runs only on the laptop is
-untried there. [Not built](#not-built) lists what is left, and sections label what is proposed.
+in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)).
+[Not built](#not-built) lists what is left, and sections label what is proposed.
 
 This covers color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -193,7 +193,6 @@ a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a 
 no ROM curves, so the driver works sRGB's into the LUTs. The LUTs and the CSC are double-buffered
 and change together at the frame after the driver arms them ([The pipe's color in the Intel
 README](../drivers/intelgpu/README.md#the-pipes-color)). The link carries ten bits a component.
-Untried on the XPS 13.
 
 VirtioGpu and FirmwareFb have no such engine, nor has the Intel driver while it keeps firmware's
 lighting.
@@ -291,8 +290,7 @@ Display P3 numbers; and the golden images were unchanged with neither.
   decoded again when that changes.
 - **A wide output** composes into an A2R10G10B10 swapchain, the same size as an 8-bit one, and
   converts every window that does not draw in its space: decoding sRGB, a matrix, encoding again,
-  per pixel. That is arithmetic in a pass whose cost is mostly memory traffic, but it is not
-  measured. Whether compression (DCC) takes 10-bit images on the display is untried.
+  per pixel. That is arithmetic in a pass whose cost is mostly memory traffic.
 - **On the CPU path,** which QEMU, UTM and FirmwareFb use, the raster surface is tagged with the
   display's characterization itself, so the first conversion does the second's work too, without
   calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
@@ -345,8 +343,7 @@ and converts it from its description as any window, and a buffer the display cou
 ([Composition](#composition)) is presented as ARGB2101010, whether the output composes in eight
 bits or ten. Mesa's window surface makes a swapchain in `A2R10G10B10_UNORM_PACK32` one
 ([Vulkan](#vulkan)). The suite's window test checks that `attach` takes the format and `acquire`
-refuses it, with a stand-in for the GPU's buffers; nothing has yet drawn into one on the laptop,
-and whether the display takes DCC with them is untried.
+refuses it, with a stand-in for the GPU's buffers.
 
 What it leaves out, and why:
 

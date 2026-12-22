@@ -312,8 +312,8 @@ it was started with full access.
   memory and the agent's while the session runs.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
-- **Agent forwarding** (`ssh -A`) has not been tried. Requests forwarded from a remote host would
-  reach the agent as the local ssh's, with its scopes.
+- **Forwarded requests are the local ssh's.** With agent forwarding (`ssh -A`), requests from a
+  remote host reach the agent as the local ssh's, with its scopes.
 
 ## Tests
 

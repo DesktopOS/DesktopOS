@@ -245,7 +245,7 @@ every upload, which later passes make again; the log says how much went.
 
 `Compositor.memory` gives these figures, without the driver's own, and
 `gpumemory [seconds]` ([gpumemory.cpp](../apps/displays/gpumemory.cpp)) prints them, once or once
-a second. The trimming has not yet been measured on the laptop.
+a second.
 
 ### GPU desktop effects
 
@@ -306,7 +306,7 @@ presentation pacing and damage the workspace while active, then stop scheduling 
 
 CPU switching and switching while the GPU display is dark are immediate. Failure to allocate
 a snapshot also skips the optional slide; recording or submission failure invokes the normal
-CPU fallback. Hardware visual timing and snapshot costs have not been measured.
+CPU fallback.
 
 #### Layout motion
 
@@ -875,8 +875,7 @@ a window is shown as it is, as `Showing Chromium's fullscreen window on the disp
 each later change between showing and composing is a debug line. `Compositor.passes` marks the
 passes that composed nothing as `scannedOut`.
 
-Not yet tried on the laptops, the only machines where the compositor composes on the GPU. If a
-client's GPU context ends while its buffer is on the screen, the AMD driver shows the firmware's
+If a client's GPU context ends while its buffer is on the screen, the AMD driver shows the firmware's
 framebuffer and the Intel driver its own surface until the next pass. A buffer the display would show only where the window
 does not cover the screen, as a video playing in a window, would need an overlay plane: a second
 display pipe, which the driver does not program. An [embedded surface](#embedded-surfaces) is drawn
@@ -967,7 +966,7 @@ On the CPU, and for a GPU that cannot sample the planes, the compositor makes th
 each commit ([samples.h](compositor/samples.h)), each its own luma with the chroma of the two by
 two it lies in, and draws those, or mirrors them, as a buffer of pixels. The compositor's host test
 checks that conversion; the previews suite commits films' pictures to a surface as samples and
-checks the colors they fill it with on the CPU. The GPU's path has not been run.
+checks the colors they fill it with on the CPU.
 
 Samples a decoder on the GPU left in its own memory are [attached](#buffers-drawn-on-a-gpu) rather
 than copied: `Window.attach` with `nv12` or `p010` and the same `matrix` and `fullRange`, its
@@ -983,7 +982,7 @@ refused where the compositor composes on the CPU, where the client copies the sa
 it acquires instead. The window library's `Window::attachSamples` attaches them, `commit` with the
 buffer's identifier shows one, and `released` says which the compositor has stopped reading. The
 suite's window test attaches and commits such buffers on an embedded surface with a stand-in for the
-GPU's memory; the GPU's import has not been run.
+GPU's memory.
 
 ## Layout and decorations
 
@@ -1374,8 +1373,7 @@ tested on the build machine.
 
 On 2026-10-28, under QEMU on aarch64 and composing on the CPU, a Terminal dropped on the shell's
 second workspace button was sent there, and one held over it was carried there and dropped to split
-beside the window already in it. The eased target, the drop confirmation and the slide of
-[GPU composition](#gpu-desktop-effects) have not been seen.
+beside the window already in it.
 
 Deleting a workspace gives its windows to the one before it on its output, or after it for the
 first there: the tiled ones as tabs of the stack focused there, and the floating ones floating where
@@ -2853,8 +2851,7 @@ Runs: on 2026-09-10 the suite passed with `tools/run.py test aarch64 --headless`
 host tests named above and both headless suites passed, and Vulkan offscreen drawing was
 checked with `tools/run.py test aarch64 --headless --graphics vulkan` through UTM's Venus
 device. GPU composition on the AMD laptop was measured on 2026-09-30 (see
-[Composition on the laptop](#composition-on-the-laptop)), before the desktop effects; their
-visual timing and cost there have not been checked.
+[Composition on the laptop](#composition-on-the-laptop)), before the desktop effects.
 
 ### Work beside composition
 

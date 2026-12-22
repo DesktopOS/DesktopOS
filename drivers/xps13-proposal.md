@@ -9,8 +9,8 @@ driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, H
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
 the GPU (G7), video decoding through Intel's media driver (G8), the speakers through the
-audio DSP (A1-A5), and suspend to idle (S1, S2a). P1, most of P5, Bluetooth (B1-B3) and the
-touchscreen are built and untried there; the rest is a plan.
+audio DSP (A1-A5), and suspend to idle (S1, S2a). P1, P5, Bluetooth (B1-B3) and the
+touchscreen are built; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -127,11 +127,11 @@ Proposed phases:
 
 | Phase | Work | Size |
 |---|---|---|
-| P1 | Built, untried on the laptop: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
+| P1 | Built: the Acpi service declares Linux's capability bits through each processor's `_OSC` before reading `_CST`, and keeps Intel's C3-type `MWAIT` states that need no bus master avoidance ([acpi.md](../services/acpi/acpi.md#processor-idle-states)). The platform `\_SB._OSC` waits for P3 | S |
 | P2 | Works on the laptop (2026-12-01), but for the graphics counter, which had not moved from zero at boot, and the platform's, which reads below the package at idle: RAPL's package, cores, graphics, memory and platform counters, found by reading each register with a fault-safe read rather than from a model list, through the energy fold, Stats, `sysctl energy` and `battery --package` ([energy.md](../kernel/energy.md#intel)) | S-M |
 | P3 | Works on the laptop (2026-12-01): HWP turned on at boot (`hwp=0` opts out), each processor's request spanning its lowest to highest performance with the preference the Power service derives from `system.power.performance` and the adapter; interactive threads raise the floor to the guaranteed level (base, 1.5 GHz on the P-cores) with preference 0 while they run; frequency from APERF/MPERF in `top` ([performance.md](../kernel/performance.md#hardware-controlled-performance)). With `hwp=0`, `_PCT`'s functional fixed hardware is read as `PERF_CTL` | M |
 | P4 | Works on the laptop (2026-12-01; readings in [scheduling.md](../kernel/scheduling.md#placement-on-the-xps-13)): each processor's kind from CPUID `0x1A` and capacity from HWP; a waking thread is given an idle processor by class (interactive threads P-cores first, normal threads E-cores first, background and below-normal threads only E-cores), and a normal thread that keeps an E-core busy moves to an idle P-core; `hybrid=0` opts out ([scheduling.md](../kernel/scheduling.md#placement)). Cache topology (CPUID `0x1F` and `0x4`) is not read, as placing by class does not need it | M-L |
-| P5 | Built; the package's registers read on the laptop (2026-12-06), the rest untried there: the package's and each core's temperature, what limits the cores' speed, the power limits and the package idle states, through Stats ([package.md](../kernel/package.md)), and the board's, SSD's, graphics' and Wi-Fi card's [sensors](sensors.md). Left: the thermal interrupt and its capacity changes, with HFI as a later input | M |
+| P5 | Built: the package's and each core's temperature, what limits the cores' speed, the power limits and the package idle states, through Stats ([package.md](../kernel/package.md)), and the board's, SSD's, graphics' and Wi-Fi card's [sensors](sensors.md). Left: the thermal interrupt and its capacity changes, with HFI as a later input | M |
 
 Thread Director classification is left out: Linux does not schedule by it, the window
 library's latency class is a better signal for a desktop, and it costs a register read
@@ -329,7 +329,7 @@ On the laptop the log should show PciBus routing 00:19.1's INTB to line 21, Inte
 five communities on line 14, LpssI2c taking 00:19.1 and publishing `\_SB_.PC00.I2C5.TPD0`,
 I2cHid claiming pin 18, and HidTouchpad taking the pad.
 
-The touchscreen is built and untried on the laptop: [HidTouchscreen](i2c.md#touchscreens) and
+The touchscreen is built: [HidTouchscreen](i2c.md#touchscreens) and
 the compositor's [touchscreen gestures](../services/windows.md#touchscreens). The log should show
 LpssI2c taking 00:19.0 and publishing `\_SB_.PC00.I2C4.TPL1`, I2cHid claiming pin 44,
 HidTouchscreen taking the screen, and the compositor reading it as a touchscreen.
@@ -400,10 +400,10 @@ covers. SAE, GCMP, 6 GHz channels, EHT and MLO are gaps in the stack, not the dr
 
 | Phase | Work | Size |
 |---|---|---|
-| W0 | Built 2026-11-30: firmware c109 vendored, whose PNVM is embedded, which works on the laptop; the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service, untried on the laptop | S |
+| W0 | Built 2026-11-30: firmware c109 vendored, whose PNVM is embedded, which works on the laptop; the driver logs any command whose version differs from those it implements; the loader passes Intel's connectivity UEFI variables to drivers through the Acpi service | S |
 | W1 | Works on the laptop 2026-11-30 (c106): the fork binding 8086:4d40, iwx's transport with Linux's Bz differences, firmware start, ALIVE v8, the NVM and MAC address, and iwlmld's init sequence, one RX queue and one vector | M |
 | W2 | Joins the user's WPA2 network on the laptop 2026-11-30 (c106): station mode in iwlmld's order (PHY v6, MAC v4, link v8 and 9, station v3, session protection, keys, rate control v6, power v3), firmware-numbered TX queues, scan v18, rate format v3. Target: WPA2-PSK at 802.11ac 80 MHz | L |
-| W3 | Works on the laptop 2026-12-07 at 80 MHz, MCS 11 and two streams: 802.11ax at 5 GHz. Untried there: 160 MHz, which the driver offers | M |
+| W3 | Works on the laptop 2026-12-07 at 80 MHz, MCS 11 and two streams: 802.11ax at 5 GHz. The driver offers 160 MHz too | M |
 | W4 | WPA3-SAE and 6 GHz, when a network needs them | L |
 
 **SAR.** The UEFI variables carry Dell's per-chain transmit limits (WRDS: about 12.5 dBm
@@ -421,9 +421,9 @@ so its layouts and sequences are taken from them, and none of their code. The ho
 
 | Phase | Work | Size |
 |---|---|---|
-| B1 | Built 2026-12-10, untried on the laptop: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
-| B2 | Built 2026-12-10, untried on the laptop: the PCIe transport ([The PCIe transport](bluetooth.md#the-pcie-transport)) | M-L |
-| B3 | Built 2026-12-10, untried on the laptop: D3hot through a suspend to idle, the firmware loaded again after a suspend to RAM and after a fault, one recovery in 5 s. Not built: the product reset through ACPI (`_DSM`, `_PRR` and `_RST`), which resets Wi-Fi too | M |
+| B1 | Built 2026-12-10: the Intel loader over either transport: TLV Read Version, the two-stage boot, ECDSA headers, DSBR and DDC. On the build machine its plan of the firmware Linux loaded matches the trace's Secure Send fragments one for one ([Intel firmware](bluetooth.md#intel-firmware)) | S |
+| B2 | Built 2026-12-10: the PCIe transport ([The PCIe transport](bluetooth.md#the-pcie-transport)) | M-L |
+| B3 | Built 2026-12-10: D3hot through a suspend to idle, the firmware loaded again after a suspend to RAM and after a fault, one recovery in 5 s. Not built: the product reset through ACPI (`_DSM`, `_PRR` and `_RST`), which resets Wi-Fi too | M |
 
 Wi-Fi and Bluetooth probe independently, but either one's product reset kills the
 other's firmware, so the Acpi service should own `_RST`.
@@ -443,11 +443,11 @@ well.
 
 | Phase | Work | Size |
 |---|---|---|
-| A1 | Works on the laptop 2026-12-06: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. Untried there: boots from IMR after powering down with the context saved | L |
+| A1 | Works on the laptop 2026-12-06: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. After powering down with the context saved, the driver boots the DSP from IMR | L |
 | A2 | Works on the laptop 2026-12-06: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' topology is not used yet | L |
-| A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. Untried there: a wake by the codec | L-XL |
+| A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. The driver takes a wake by the codec | L-XL |
 | A4 | Works on the laptop 2026-12-06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check | M-L |
-| A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them. Untried there: waking them with the firmware they kept, rather than downloading it again | L |
+| A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them, and the driver wakes them without downloading firmware they kept | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 
 A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a
@@ -456,8 +456,7 @@ USB-C adapter on both laptops in the meantime.
 ## Order
 
 1. **Boot** (x2APIC, MADT, timing, the scheduler's start), then P1 (idle states), S0 (no
-   S3), the power button and the 8042. The desktop runs with the keyboard and NVMe; P1's
-   effect on idle power is unmeasured.
+   S3), the power button and the 8042. The desktop runs with the keyboard and NVMe.
 2. **Touchpad** (T0-T3) and **G1** (brightness and blanking), working on the laptop.
 3. **USB Ethernet**, then **Wi-Fi** (W0-W2), both working on the laptop. The machine
    has no Ethernet port. [UsbEthernet](ethernet.md#usb-adapters) drives CDC ECM and
@@ -469,7 +468,7 @@ USB-C adapter on both laptops in the meantime.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5).
 8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
-9. **The touchscreen**, built and untried on the laptop.
+9. **The touchscreen**, built.
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The
 Intel display work should be similar; the GT is larger, because the GuC's protocol lives

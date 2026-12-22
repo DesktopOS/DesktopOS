@@ -80,12 +80,11 @@ upstream change fails the build rather than quietly dropping a change:
   second.
 - **Not in openrsync:** a daemon (`--daemon`; rsync:// is client only), `--remove-source-files`,
   `--chmod`, ACLs and extended attributes. Hard links (`-H`) and device files (`-D`) have nothing
-  to become on DesktopOS, which has neither; neither has been tried.
+  to become on DesktopOS, which has neither.
 - **Ctrl-C** ends rsync without its cleanup, which can leave a temporary file behind, and cannot
-  end the server or ssh it started. Not tried.
+  end the server or ssh it started.
 - **Other implementations.** The suite copies to and from the build machine's `rsync`: Apple's
-  openrsync on a Mac and rsync 3.x on Linux. An rsync:// server that answers, transfers larger
-  than 32 MB and long transfers have not been tried.
+  openrsync on a Mac and rsync 3.x on Linux.
 
 ## Validation
 

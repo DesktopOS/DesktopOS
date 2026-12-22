@@ -378,9 +378,9 @@ A USB stick has no update yet: write the new image to it, which replaces what wa
 ## Build it
 
 The system builds on macOS on Apple silicon (currently macOS 27 and Xcode 27, on Macs with 16 GB of
-memory) and on x86_64 Linux (Ubuntu 26.10). On a Mac it assumes Xcode and Homebrew, and has not been
-tried with only Xcode's Command Line Tools. On another Linux distribution, the packages have other
-names. Either builds both architectures, and runs at full speed the one its own processor has.
+memory) and on x86_64 Linux (Ubuntu 26.10). On a Mac it needs Xcode and Homebrew. On another Linux
+distribution, the packages have other names. Either builds both architectures, and runs at full
+speed the one its own processor has.
 
 The first build takes a while, because it compiles its own LLVM, Rust and Go before it compiles
 the system. Allow about 40 GB of disk for one architecture, half of it for the toolchain. Building

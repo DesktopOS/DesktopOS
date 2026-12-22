@@ -251,4 +251,4 @@ TPM, which `mkdesktopfs.py --check` then refused for the password; the next boot
 password ("Wrong password. 2 more and the TPM locks out.") and then the right one through the TPM; Super+L
 and a wrong password at the lock screen said only that it was wrong. Booted without a TPM, the
 password was refused for want of one, the recovery key opened the volume, and the password set
-again then was sealed to the TPM at the next boot that had one. The laptop has not run it.
+again then was sealed to the TPM at the next boot that had one.

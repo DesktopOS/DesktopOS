@@ -363,8 +363,8 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
 - An exit the kernel does not expect, or a refusal it does not take, is reported in the log, at most
   16 times after boot, and ends the run with `kInvalidState`.
 
-QEMU's emulator has no VMX, so `guests` and `linux` test this only on a real machine
-([Testing](#testing)). `linux` runs on an Intel laptop, and `guests` has not been run on one.
+QEMU's emulator has no VMX, so `guests` and `linux` test this only on a real Intel processor
+([Testing](#testing)).
 
 ## aarch64
 

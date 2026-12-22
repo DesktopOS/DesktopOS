@@ -676,7 +676,7 @@ firmware nothing. Its
 namespace gives its xHCI and host bridge no `_PRW`, so a function asked to wake would
 only be logged, though PciBus asks for none: QEMU's xHCI cannot signal a PME from D3. On the HP
 EliteBook 745 G6 the DSDT has `\_S3_`, and Linux reported S0, S3, S4 and S5
-supported; whether its lid's `_PRW` wakes it has not been tried.
+supported.
 
 ## Not implemented
 

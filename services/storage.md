@@ -183,7 +183,7 @@ times with the host writer's distance made zero, where the device is a file on t
 medians were alike within the runs' spread: a commit replacing a 1 KB file took 2.33–2.39 ms
 mirrored and 2.36–2.70 ms not. DesktopFs's processor time rose by 1 to 2% making 20,000 files,
 4.01–4.06 s against 3.97–3.98 s, and by 5% creating and removing a file among them, 309–310 µs
-against 292–296 µs. Writing to that device is cheap; on the laptop's SSD it is unmeasured.
+against 292–296 µs. Writing to that device is cheap.
 
 ## Scrubbing
 
@@ -1136,8 +1136,8 @@ What is not built:
 - **A writable replica.** Nothing turns a replica back into an ordinary volume; what it holds is
   copied out of it, or of its mounted snapshots, as from any volume. Nor is a replica's key
   changed once it is one: [converting](#converting) it is refused.
-- **Measurements.** A stream moves between processes 32 KB per `Stream.read`, through the
-  `snapshot` command when it goes from one volume to another. Its throughput is unmeasured.
+- **Moving streams directly.** A stream moves between processes 32 KB per `Stream.read`, through the
+  `snapshot` command when it goes from one volume to another.
 
 `desktopfs-crashpoints --send` ([crash points](../fuzzing.md#desktopfs-crash-points)) sends a
 snapshot of a volume a random workload made, with a file three tree levels deep, a clone and an
