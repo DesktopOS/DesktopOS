@@ -338,7 +338,9 @@ void AudioPeer::detach() {
     (void)opening->offer({});
   }
   ++signalingUse_;
-  drop(std::exchange(signaling_, {}));
+  if (auto channel = std::exchange(signaling_, {}); channel.is_alive()) {
+    channel->Deactivate();
+  }
   for (auto &[label, reply] : std::exchange(replies_, {})) {
     reply->offer(std::nullopt);
   }
@@ -400,7 +402,8 @@ void AudioPeer::reap() {
   });
 }
 
-// Closes a channel this has no use for. Sapphire closes only one that was activated.
+// Closes a channel this has no use for and never activated. Sapphire closes only one that was, and
+// stops the driver if one is activated twice.
 void AudioPeer::drop(const Channel &channel) {
   if (channel.is_alive()) {
     (void)channel->Activate([](bt::ByteBufferPtr) {}, [] {});
