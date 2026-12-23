@@ -405,29 +405,25 @@ NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size, uint
   return claimed;
 }
 
-NativeContext::Object *NativeContext::attach(const gpuservice::BackendContext &backendOwner,
-                                             const gpuservice::BackendObject &backendForeign,
-                                             uint32_t resourceId) {
+std::shared_ptr<gpuservice::BackendMemory>
+NativeContext::memory(const gpuservice::BackendObject &backendObject) {
+  const auto &object = static_cast<const Object &>(backendObject);
+  auto memory = std::make_shared<Memory>();
+  static_cast<Description &>(*memory) = object;
+  memory->buffer = context_->share(object.buffer);
+  return memory->buffer ? memory : nullptr;
+}
+
+NativeContext::Object *
+NativeContext::attach(const std::shared_ptr<gpuservice::BackendMemory> &backendMemory,
+                      uint32_t resourceId) {
   // Every context of the service is one of this driver's.
-  const auto &owner = static_cast<const NativeContext &>(backendOwner);
-  const auto &foreign = static_cast<const Object &>(backendForeign);
-  auto buffer = owner.context_->share(foreign.buffer);
-  if (!buffer) {
-    return nullptr;
-  }
+  const auto &memory = static_cast<const Memory &>(*backendMemory);
   auto object = std::make_unique<Object>();
+  static_cast<Description &>(*object) = memory;
   object->resourceId = resourceId;
   object->mapper = nextMapper_++;
-  object->buffer = context_->adopt(std::move(buffer));
-  object->attached = true;
-  object->allocSize = foreign.allocSize;
-  object->alignment = foreign.alignment;
-  object->preferredHeap = foreign.preferredHeap;
-  object->flags = foreign.flags;
-  object->metadataFlags = foreign.metadataFlags;
-  object->tilingInfo = foreign.tilingInfo;
-  object->metadataSize = foreign.metadataSize;
-  memcpy(object->metadata, foreign.metadata, sizeof(object->metadata));
+  object->buffer = context_->adopt(memory.buffer);
   auto *attached = object.get();
   objects_[attached->resourceId] = std::move(object);
   return attached;

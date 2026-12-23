@@ -20,7 +20,9 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
 - **Contexts and resources** ([server.cpp](server.cpp)). `Server` makes a context for each
   `createContext`, within a limit per client, and serves its blobs, channels,
   `share`, `adopt`, `attach`, `map` and `present` on the backend's objects, numbering them
-  where the client does not. It runs a
+  where the client does not. It keeps a buffer's memory for the channels `share` and `adopt` gave
+  once its context has released it
+  ([Sharing memory between contexts](../gpu.md#sharing-memory-between-contexts)). It runs a
   context's calls one at a time, waits while the device is held (suspended or being reset),
   checks submissions' dependencies against the progress page, and encodes completion tokens.
   It counts the hangs the driver blames on each client and stops serving a program, or a virtual
@@ -48,8 +50,9 @@ with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
 A driver derives from `Backend` ([backend.h](backend.h)): the protocol and capset, the
 aperture, the timelines a context may have, the present modifiers, a `BackendContext` for each
 client, and presenting a buffer. A `BackendContext` runs the client's commands, usually by
-deriving from `VdrmContext` and supplying each command's size and handler, claims and attaches
-buffers (`BackendObject`), gives the client's view of their memory and releases them, and
+deriving from `VdrmContext` and supplying each command's size and handler, claims buffers
+(`BackendObject`), gives their memory apart from the context (`BackendMemory`) and attaches
+another's, gives the client's view of their memory and releases them, and
 exposes its `Progress`. The driver's own description of the device extends `Device`, which holds
 the executor and whether the device can be reached.
 

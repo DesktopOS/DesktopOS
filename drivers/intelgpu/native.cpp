@@ -352,33 +352,9 @@ XeContext::XeContext(XeBackend &backend, gpuservice::Client client)
   });
 }
 
-XeContext::~XeContext() { disown(); }
-
-void XeContext::disown() {
-  // Attached resources and mappings may hold another context's memory, which still counts there.
-  auto disown = [this](ClientMemory &memory) {
-    if (memory.owner == this) {
-      memory.owner = nullptr;
-    }
-  };
-  for (auto &[id, object] : objects_) {
-    disown(*object->memory);
-  }
-  for (auto &[id, memory] : unclaimed_) {
-    disown(*memory);
-  }
-  for (auto &[id, entry] : vms_) {
-    for (auto &[start, mapping] : entry.mappings) {
-      if (mapping.memory) {
-        disown(*mapping.memory);
-      }
-    }
-  }
-}
-
 XeContext::ClientMemory::~ClientMemory() {
-  if (owner && buffer) {
-    owner->used_ -= buffer->size();
+  if (counted && buffer) {
+    *counted -= buffer->size();
   }
   if (scanout) {
     ggtt->unmap(scanout, buffer->size());
@@ -498,7 +474,7 @@ xe::Description XeContext::description() const {
     }
   }
   description.memoryTotal = backend_.memoryLimit();
-  description.memoryUsed = used_;
+  description.memoryUsed = *used_;
   description.hwconfig = gpu_.hwconfig();
   description.submissionVersion = gpu_.submissionVersion();
   description.maxPriority = client_.display ? kPriorityHigh : kPriorityNormal;
@@ -610,12 +586,13 @@ int XeContext::gemCreate(const uint8_t *command) {
     return 0;
   }
   auto limit = backend_.memoryLimit();
-  if ((size > limit) || (used_ > limit - size)) {
-    base::logWarning(
-        "No %llu KB GPU buffer for %s: it holds %llu of the %llu MB of system memory "
-        "it may.",
-        static_cast<unsigned long long>(size >> 10), owner_.empty() ? "a client" : owner_.c_str(),
-        static_cast<unsigned long long>(used_ >> 20), static_cast<unsigned long long>(limit >> 20));
+  if ((size > limit) || (*used_ > limit - size)) {
+    base::logWarning("No %llu KB GPU buffer for %s: it holds %llu of the %llu MB of system memory "
+                     "it may.",
+                     static_cast<unsigned long long>(size >> 10),
+                     owner_.empty() ? "a client" : owner_.c_str(),
+                     static_cast<unsigned long long>(*used_ >> 20),
+                     static_cast<unsigned long long>(limit >> 20));
     response.ret = -ENOMEM;
     return 0;
   }
@@ -627,9 +604,9 @@ int XeContext::gemCreate(const uint8_t *command) {
   auto memory = std::make_shared<ClientMemory>();
   memory->buffer = std::move(buffer);
   memory->vm = request.vm_id;
-  memory->owner = this;
+  memory->counted = used_;
   memory->compressible = !(request.flags & DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION);
-  used_ += size;
+  *used_ += size;
   unclaimed_[request.blob_id] = std::move(memory);
   response.size = size;
   return 0;
@@ -652,17 +629,18 @@ gpuservice::BackendObject *XeContext::claim(uint64_t blobId, uint64_t size, uint
   return claimed;
 }
 
-gpuservice::BackendObject *XeContext::attach(const gpuservice::BackendContext &,
-                                             const gpuservice::BackendObject &foreign,
-                                             uint32_t resourceId) {
-  // Every context of the service is one of this backend's.
-  const auto &object = static_cast<const Object &>(foreign);
+std::shared_ptr<gpuservice::BackendMemory>
+XeContext::memory(const gpuservice::BackendObject &object) {
   // A buffer private to a VM is never shared.
-  if (!object.memory || object.memory->vm) {
-    return nullptr;
-  }
+  const auto &memory = static_cast<const Object &>(object).memory;
+  return memory->vm ? nullptr : memory;
+}
+
+gpuservice::BackendObject *
+XeContext::attach(const std::shared_ptr<gpuservice::BackendMemory> &memory, uint32_t resourceId) {
   auto attached = std::make_unique<Object>();
-  attached->memory = object.memory;
+  // Every context of the service is one of this backend's.
+  attached->memory = std::static_pointer_cast<ClientMemory>(memory);
   attached->resourceId = resourceId;
   auto *result = attached.get();
   objects_[result->resourceId] = std::move(attached);
@@ -678,8 +656,8 @@ const base::Pageset *XeContext::view(gpuservice::BackendObject &backendObject, M
   return &object.memory->buffer->pages();
 }
 
-// The memory goes once no mapping holds it either; mappings last until unmapped, after the jobs
-// that may use them.
+// The memory goes once no mapping or channel holds it either; mappings last until unmapped, after
+// the jobs that may use them.
 void XeContext::release(uint32_t resourceId) { objects_.erase(resourceId); }
 
 int XeContext::vmCreate(const uint8_t *command) {
@@ -1082,7 +1060,6 @@ base::Async<bool> XeContext::close() {
     (void)co_await retireQueue(entry);
   }
   queues_.clear();
-  disown();
   // No context runs in the VMs now.
   vms_.clear();
   objects_.clear();

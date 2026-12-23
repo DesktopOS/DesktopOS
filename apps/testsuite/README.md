@@ -158,7 +158,9 @@ Otherwise they require each to report no device cleanly.
 Where the device gives and takes semaphores as sync files, as RADV does and Venus does not,
 vkinfo also hands one from a submission on one device to a submission on another, which must
 both complete. The [GPU sync files test](gpu.cpp) checks libgpu's sync files on whichever GPU
-libgpu opens, without submitting anything.
+libgpu opens, without submitting anything. The [GPU memory sharing test](gpusharing.cpp) runs the
+[service the AMD and Intel drivers share](../../drivers/gpuservice/README.md) in the suite's own
+process, over a backend that only counts buffers, and checks when each is freed.
 
 `useVaapi` loads radeonsi's VA driver on x86-64, the only architecture that installs it, and
 runs [vainfo](../video/vainfo.cpp), which must set up decoding with each profile the driver

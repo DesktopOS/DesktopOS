@@ -127,8 +127,9 @@ public:
                                      std::string &why, desktop::SystemCallError &error);
 
   // A buffer another device attached, imported into this one as attach imports it, for the Screen
-  // to draw after it opened this device; nothing, with `why`, where this device cannot, as when
-  // the client's context has gone. Never with a Scanout: the buffer's own goes on serving.
+  // to draw after it opened this device; nothing, with `why`, where this device cannot. The
+  // source's descriptors keep the memory, so the client's context may have gone. Never with a
+  // Scanout: the buffer's own goes on serving.
   std::optional<WindowMemory> reimport(const GpuSource &source, std::string &why,
                                        desktop::SystemCallError &error);
 

@@ -296,7 +296,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       `BO_VA_OP` then maps into this context's space and `BO_QUERY_INFO` describes with what
       the owner's `GEM_NEW` and `SET_METADATA` said. The memory is shared, not copied: each
       context that holds it releases it as it releases its own buffers, unmapping it and
-      waiting for its own submissions, and the memory is freed when the last lets go,
+      waiting for its own submissions, and the memory is freed when the last context or
+      [channel that keeps it](../gpu.md#sharing-memory-between-contexts) lets go,
       whether or not the context that made it still exists. It stops counting against
       that context's limits once that context releases it, and its system memory stays charged
       to that context's payer until it is freed.

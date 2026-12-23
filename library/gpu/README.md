@@ -42,6 +42,8 @@ destroying the import closes only its channel. Every driver shares resources thi
 `desktop_gpu_resource_attach` opens one from such a descriptor as a resource of a context,
 with `GpuContext.attach`, so its command ID names it in that context's command streams,
 where the driver allows it, as the AMD and Intel drivers do; see [Sharing memory between contexts](../../drivers/gpu.md#sharing-memory-between-contexts).
+With those drivers a descriptor keeps the memory after the resource or its context is destroyed, and
+can still be attached; closing the last descriptor and import lets it go.
 `desktop_gpu_resource_size` is a resource's size as its driver gives it, which is what a
 caller checks a layout against. `desktop_gpu_resource_pages` gives the
 pageset behind a mappable resource as a handle the caller owns, with its size and cache mode,
@@ -70,8 +72,8 @@ flat CCS outside the resource.
 
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to
-revoke and recycle the aperture range. Closing a context closes its remaining
-resource capabilities.
+revoke and recycle the aperture range. Closing a context destroys its remaining
+resources.
 
 The interface contains no Vulkan or Skia types. Mesa's Venus backend and RADV's transport own
 the translation from Vulkan allocations, submissions and synchronization to these

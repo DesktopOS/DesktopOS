@@ -77,8 +77,8 @@ struct WindowMemory {
   // For a buffer the client drew on the GPU: what it was attached from, and its import into the
   // device the Screen composes on now where that is not the one that made `texture`, as after the
   // compositor falls back to the CPU and opens another device to compose on the GPU again. Made
-  // the first time that device draws it, and tried once there (`reimportTried`), so a buffer whose
-  // client's context has gone is not tried at every pass. Mutable, as `mirror` is.
+  // the first time that device draws it, and tried once there (`reimportTried`), so a buffer it
+  // cannot import is not tried at every pass. Mutable, as `mirror` is.
   std::shared_ptr<GpuSource> source;
   mutable std::shared_ptr<WindowMemory> reimported;
   mutable std::weak_ptr<void> reimportTried;

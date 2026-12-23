@@ -245,6 +245,7 @@ bool sharesImages();
 int testGpuDevices(bool accelerated);
 int testGpuThreads(bool accelerated);
 int testGpuSyncFiles();
+int testGpuMemorySharing();
 int testAmdGpuNative();
 int testAmdGpuPresentation(uint32_t width, uint32_t height);
 } // namespace desktop
@@ -36626,6 +36627,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("GPU sync files", desktop::testGpuSyncFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("GPU memory sharing", desktop::testGpuMemorySharing)) {
     return result;
   }
 

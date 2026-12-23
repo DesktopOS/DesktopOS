@@ -577,6 +577,27 @@ int testAmdGpuNative() {
     failures += checkVideo(client, amdgpuContext, vram, gtt);
 
     check(!mapBuffer(client, gtt, kHighAddress, AMDGPU_VA_OP_UNMAP), "BO_VA_OP could not unmap");
+
+    // A descriptor keeps the memory once the resource it was exported from is destroyed, as a
+    // dma-buf does, and what is attached from it then is described as the buffer was.
+    int descriptor = -1;
+    if (check(!desktop_gpu_resource_export(vram.resource, &descriptor),
+              "a buffer could not be exported")) {
+      desktop_gpu_resource_destroy(vram.resource);
+      vram = {};
+      auto *attached = desktop_gpu_resource_attach(context, descriptor);
+      close(descriptor);
+      if (check(attached != nullptr, "a destroyed buffer's descriptor could not be attached")) {
+        query.res_id = desktop_gpu_resource_command_id(attached);
+        info = reinterpret_cast<amdgpu_ccmd_bo_query_info_rsp *>(
+            client.answer(query.hdr, sizeof(amdgpu_ccmd_bo_query_info_rsp)));
+        check(client.send(query.hdr, sizeof(query)) && !info->hdr.ret &&
+                  (info->info.alloc_size == kBufferSize) &&
+                  (info->info.metadata.tiling_info == 0x1234),
+              "BO_QUERY_INFO does not report the attached buffer");
+        desktop_gpu_resource_destroy(attached);
+      }
+    }
   }
 
   desktop_gpu_resource_destroy(vram.resource);

@@ -191,23 +191,26 @@ Export int desktop_gpu_resource_pages(desktop_gpu_resource *resource, uint64_t *
 
 // A descriptor standing for the resource, the DesktopOS form of a dma-buf: another channel to it,
 // which the C library holds (see <base/files.h>'s wrapHandle). Whoever it reaches can do everything
-// with the resource this process can. -1 where the driver cannot share resources.
+// with the resource this process can. Where the driver can attach resources, the descriptor keeps
+// the memory once the resource or its context is destroyed, and can still be attached. -1 where the
+// driver cannot share resources.
 Export int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor);
 
 // The resource a descriptor from desktop_gpu_resource_export stands for, driven through `gpu`,
 // which must be a connection to the driver that made it, and able to do what resources made
 // through `gpu` can: be presented, if `gpu` is a display's. Its command ID names it only in command
 // streams of the context that made it. The descriptor is left open. Destroying the import closes
-// only its own channel: the resource lasts while any other channel to it, or descriptor for it,
-// does. Null if it holds no GPU resource.
+// only its own channel, and an import keeps the memory as a descriptor does. Null if it holds no
+// GPU resource.
 Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int descriptor);
 
 // The resource a descriptor from desktop_gpu_resource_export stands for, made a resource of
 // `context` too, so its command ID names it in that context's command streams and they can use its
 // memory, as a dma-buf imported into another process's GPU address space. The descriptor is left
-// open. The memory lasts until every context holding it has destroyed its resource, and counts
-// against the memory of the context that made it. The result cannot be mapped. Null if the
-// descriptor holds no resource of this context's driver, or the driver cannot share resources.
+// open. The memory lasts until every context holding it has destroyed its resource and every
+// descriptor for it is closed, and does not count against `context`'s. The result cannot be mapped.
+// Null if the descriptor holds no resource of this context's driver, or the driver cannot share
+// resources.
 Export desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *context,
                                                          int descriptor);
 

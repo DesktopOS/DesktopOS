@@ -62,11 +62,24 @@ this way. Mesa's import path reaches it through `vdrm`'s `dmabuf_to_handle` in t
 [port](../ports/mesa/README.md#radv).
 
 The memory lasts until every context holding it has let it go, so a client that exits does
-not free memory the compositor's submissions still read, and counts against the memory of
-the context that made it until that context releases its own resource. An attached
+not free memory the compositor's submissions still read. A channel from `share` or `adopt`
+holds it too, as a dma-buf's descriptor does: destroying the resource, or closing the context
+that made it, takes it from that context, and whoever has such a channel can still attach the
+memory, share it again and read its size. It can no longer be mapped or presented, and has no
+command ID until it is attached. The memory is freed when the last of those channels closes and
+no context has it. A program can therefore import a buffer whenever it first needs to: Chromium
+imports a video frame when it is first drawn, which can be after the frame's decoder has closed.
+The context's own channel, the one `createBlob` or `attach` answered with, does not keep the
+memory once the resource is destroyed.
+
+System memory stays charged to the program that made it until it is freed. The AMD driver counts
+memory against the limits of the context that made it until that context releases it, and the
+Intel driver until it is freed. An attached
 resource cannot be mapped by the CPU. The AMD and Intel drivers attach their buffers; VirtioGpu
 answers `kNoCall`: another connection can present its resources, but only the context that
-made one names it in commands.
+made one names it in commands, and destroying one ends it for every channel. The suite's
+[GPU memory sharing test](../apps/testsuite/gpusharing.cpp) checks these lifetimes in the service
+the AMD and Intel drivers share.
 
 A context's caller may choose a resource's command ID when it creates or attaches it, as long as
 no other resource of the context has that ID, since a virtual machine's kernel numbers its

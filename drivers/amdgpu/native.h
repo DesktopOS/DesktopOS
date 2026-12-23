@@ -101,39 +101,48 @@ public:
   base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes,
                                                uint32_t timeline) override;
 
+  // What BO_QUERY_INFO reports of a buffer: GEM_NEW's request, and what SET_METADATA gave since.
+  struct Description {
+    uint64_t allocSize = 0;
+    uint64_t alignment = 0;
+    uint32_t preferredHeap = 0;
+    uint64_t flags = 0;
+    uint64_t metadataFlags = 0;
+    uint64_t tilingInfo = 0;
+    uint32_t metadataSize = 0;
+    uint32_t metadata[64] = {};
+  };
+
   // A buffer GEM_NEW made and createBlob has claimed, or another context's buffer attached here.
-  struct Object : gpuservice::BackendObject {
+  struct Object : gpuservice::BackendObject, Description {
     uint64_t size() const override { return buffer->size(); }
     uint32_t blobId = 0;
     // What its mappings are made as (Context::map's owner), which no other object of the context
     // ever has, while a resource ID may be another's once this is released.
     uint32_t mapper = 0;
     Buffer *buffer = nullptr;
-    // Attached from another context, which allocated it. The client cannot map it.
-    bool attached = false;
-    // GEM_NEW's request, which BO_QUERY_INFO reports.
-    uint64_t allocSize = 0;
-    uint64_t alignment = 0;
-    uint32_t preferredHeap = 0;
-    uint64_t flags = 0;
-    // SET_METADATA's, likewise.
-    uint64_t metadataFlags = 0;
-    uint64_t tilingInfo = 0;
-    uint32_t metadataSize = 0;
-    uint32_t metadata[64] = {};
     // The client's mapping of frame buffer memory, which is revoked when the object goes.
     base::Pageset view;
+  };
+
+  // A buffer apart from any context, described as it was when its memory was asked for.
+  struct Memory : gpuservice::BackendMemory, Description {
+    std::shared_ptr<Buffer> buffer;
   };
 
   // Makes the buffer GEM_NEW made under `blobId` the resource `resourceId`. Null if there is none,
   // or it is smaller than `size`.
   Object *claim(uint64_t blobId, uint64_t size, uint32_t resourceId) override;
 
-  // Makes `foreign`, a buffer of `owner`'s, the resource `resourceId` of this context too, so
-  // commands here can map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another
-  // process's address space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory
-  // lasts until both contexts have released it, and counts against the owner's limits.
-  Object *attach(const gpuservice::BackendContext &owner, const gpuservice::BackendObject &foreign,
+  // `object`'s memory, which is freed once every context has released it and this is let go. It
+  // stops counting against this context's limits once this context releases it.
+  std::shared_ptr<gpuservice::BackendMemory>
+  memory(const gpuservice::BackendObject &object) override;
+
+  // Makes `memory` the resource `resourceId` of this context, so commands here can map it and name
+  // it, as amdgpu_bo_import makes a dma-buf a buffer of another process's address space. It reports
+  // what the GEM_NEW and SET_METADATA of the context that gave it said. The client cannot map it.
+  Object *attach(const std::shared_ptr<gpuservice::BackendMemory> &memory,
                  uint32_t resourceId) override;
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory

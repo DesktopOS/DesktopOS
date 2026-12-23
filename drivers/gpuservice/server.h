@@ -75,8 +75,8 @@ public:
   static constexpr size_t kHangsPerGuest = 5;
   static constexpr auto kHangWindow = std::chrono::seconds(60);
 
-  // How many contexts clients hold.
-  size_t contextCount() const { return contexts_.size(); }
+  // How many contexts clients hold that have not closed.
+  size_t contextCount() const;
 
   // Calls `visit` with each context a client holds that has not closed, and that client, as a
   // backend finds the contexts a fault or a failed ring loses.

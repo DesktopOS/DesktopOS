@@ -49,6 +49,14 @@ struct Device {
   }
 };
 
+// A buffer's memory apart from the contexts it is a resource of, with whatever the backend tells a
+// context that attaches it. The memory lasts while this is held, whether or not any context still
+// has it, as a dma-buf's does.
+class BackendMemory {
+public:
+  virtual ~BackendMemory() = default;
+};
+
 // A buffer of a context's that the service serves as a resource: one createBlob claimed, or one
 // attached from another context.
 class BackendObject {
@@ -96,22 +104,24 @@ public:
   // none, or it is smaller than `size`.
   virtual BackendObject *claim(uint64_t blobId, uint64_t size, uint32_t resourceId) = 0;
 
-  // Makes `foreign`, a buffer of `owner`'s, the resource `resourceId` of this context too, so
-  // commands here can name it. `owner` is another context of the same backend. The memory lasts
-  // until both contexts have released it, and counts against the owner's limits. Null if the owner
-  // no longer holds it.
-  virtual BackendObject *attach(const BackendContext &owner, const BackendObject &foreign,
+  // The memory of `object`, a buffer of this context's, for another context to attach now or once
+  // this one has released it. Null if it may not be shared.
+  virtual std::shared_ptr<BackendMemory> memory(const BackendObject &object) = 0;
+
+  // Makes `memory`, which a context of the same backend gave, the resource `resourceId` of this
+  // context, so commands here can name it. It does not count against this context's limits.
+  virtual BackendObject *attach(const std::shared_ptr<BackendMemory> &memory,
                                 uint32_t resourceId) = 0;
 
   // The client's view of `object`'s memory, which it maps with `cache`. Null if there is no memory
   // for the view.
   virtual const base::Pageset *view(BackendObject &object, MemoryCache &cache) = 0;
 
-  // Frees the resource once the GPU is done with it, revoking the client's view. Another may have
-  // its ID at once.
+  // Lets the resource go once the GPU is done with it, revoking the client's view, and with it the
+  // memory unless something else holds that. Another resource may have its ID at once.
   virtual void release(uint32_t resourceId) = 0;
 
-  // Waits for every submission so far to complete, then frees every resource. Nothing may be
+  // Waits for every submission so far to complete, then lets every resource go. Nothing may be
   // submitted after it starts. Always true.
   virtual base::Async<bool> close() = 0;
 

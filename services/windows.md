@@ -810,7 +810,7 @@ this memory, unlike every other buffer, which the compositor mints:
 
 The compositor's Vulkan driver imports the memory, which attaches the client's buffer to the
 compositor's own GPU context (`GpuContext.attach`, [drivers/gpu.md](../drivers/gpu.md#sharing-memory-between-contexts)).
-That attachment, not the client, keeps the memory alive, so a client that exits mid-frame
+That attachment keeps the memory alive whatever the client does, so a client that exits mid-frame
 cannot pull it out from under a pass. Graphite samples it as a texture, as it does a shared
 image, and [buffer ages](#client-frames) stay sound because the compositor only ever samples a
 client buffer. After a fall back to the CPU these buffers have no raster image, so their
@@ -818,9 +818,9 @@ windows show nothing until their clients commit buffers of pages. A return to th
 another device, since a GPU reset may have lost the last one, and a swapchain goes on committing
 the buffers it attached rather than attaching them again. So the compositor keeps a descriptor
 for each buffer's resource while the buffer lasts, and imports it into that device the first
-time the device draws it, and the window shows again with nothing asked of its client. A buffer
-the new device cannot import, as when its client's GPU context has gone, is logged and shows
-nothing until its client attaches another.
+time the device draws it, and the window shows again with nothing asked of its client, even one
+whose GPU context has gone, since the descriptor keeps the memory. A buffer
+the new device cannot import is logged and shows nothing until its client attaches another.
 
 A client commits a GPU buffer as any other, once the GPU has finished drawing it, or with a
 [ready fence](#ready-fences) a producer sets when it has. Its damage is what Vulkan's

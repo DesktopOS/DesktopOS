@@ -121,6 +121,12 @@ struct Object : gpuservice::BackendObject {
   std::vector<uint32_t> metadata;
 };
 
+// A buffer apart from any context, as the context that gave it described it.
+struct SharedObject : gpuservice::BackendMemory {
+  explicit SharedObject(const Object &from) : object(from) {}
+  const Object object;
+};
+
 // A part of the address space, by where it starts.
 struct Mapping {
   std::shared_ptr<Memory> memory;
@@ -187,10 +193,15 @@ public:
     return keep(std::move(object), resourceId);
   }
 
-  gpuservice::BackendObject *attach(const gpuservice::BackendContext &,
-                                    const gpuservice::BackendObject &foreign,
+  std::shared_ptr<gpuservice::BackendMemory>
+  memory(const gpuservice::BackendObject &object) override {
+    return std::make_shared<SharedObject>(static_cast<const Object &>(object));
+  }
+
+  gpuservice::BackendObject *attach(const std::shared_ptr<gpuservice::BackendMemory> &memory,
                                     uint32_t resourceId) override {
-    return keep(std::make_unique<Object>(static_cast<const Object &>(foreign)), resourceId);
+    return keep(std::make_unique<Object>(static_cast<const SharedObject &>(*memory).object),
+                resourceId);
   }
 
   const base::Pageset *view(gpuservice::BackendObject &object, MemoryCache &cache) override {

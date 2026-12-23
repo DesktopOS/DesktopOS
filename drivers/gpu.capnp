@@ -120,17 +120,18 @@ interface GpuContext {
   submit @1 (command :Data, timeline :UInt8, dependencies :List(UInt64))
              -> (completion :UInt64);
 
-  # Permanently closes the context and every resource made through it. Closing the channel has the
-  # same effect.
+  # Permanently closes the context, destroying every resource made through it. Closing the channel
+  # has the same effect.
   destroy @2 () -> ();
 
   # Makes a resource of another context one of this context's too, so this context's command streams
   # can name it by the new channel's commandId and use its memory: how a compositor samples what a
   # client drew. `resource` is a channel to it made through any connection to this driver, and is
-  # consumed. The memory lasts until every context holding it has let it go, whatever becomes of
-  # the context that made it, and counts against that context's memory only. The new channel cannot
-  # map the memory. kNotFound if `resource` does not lead to one of this driver's buffers, and
-  # kNoCall where the driver cannot share resources. `commandId` is as createBlob's.
+  # consumed. One from share or adopt can be attached after the resource has been destroyed. The
+  # memory lasts until every context holding it has let it go, whatever becomes of the context that
+  # made it, and never counts against this context's. The new channel cannot map the memory.
+  # kNotFound if `resource` does not lead to one of this driver's buffers, and kNoCall where the
+  # driver cannot share resources. `commandId` is as createBlob's.
   attach @3 (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"),
              commandId :UInt32)
       -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
@@ -175,12 +176,16 @@ interface GpuResource {
               metaOffset :UInt32, metaPitch :UInt32)
           -> (completion :UInt64, timeline :UInt32);
 
-  # Permanently closes the resource, for every channel to it. Closing the last channel has the same
-  # effect.
+  # Takes the resource from its context for good, whichever channel asks. Closing the last channel
+  # has the same effect. Where the driver can attach resources, channels from share and adopt keep
+  # the memory until the last of them closes: it can still be attached and shared through them, and
+  # `info` gives its size and a commandId of zero, while map and present answer kCanceled. Elsewhere
+  # it ends for every channel.
   destroy @4 () -> ();
 
   # Another channel to the same resource, which may be given to someone else: whoever holds it can
-  # do everything this one can. The resource lasts until destroy or until its last channel closes.
+  # do everything this one can. The resource lasts until destroy or until its last channel closes,
+  # and its memory, where the driver can attach it, for as long as the new channel is open.
   # kNoCall where the driver cannot share resources.
   share @5 () -> (resource :UInt32 $Rpc.handle(channel) $Rpc.speaks("GpuResource"));
 }

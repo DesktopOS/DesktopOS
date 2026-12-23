@@ -84,7 +84,6 @@ private:
 class XeContext final : public gpuservice::VdrmContext {
 public:
   XeContext(XeBackend &backend, gpuservice::Client client);
-  ~XeContext() override;
 
   bool start(const char *&reason) { return progress_.allocatePage(reason); }
 
@@ -94,8 +93,9 @@ public:
   base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes,
                                                uint32_t timeline) override;
   gpuservice::BackendObject *claim(uint64_t blobId, uint64_t size, uint32_t resourceId) override;
-  gpuservice::BackendObject *attach(const gpuservice::BackendContext &owner,
-                                    const gpuservice::BackendObject &foreign,
+  std::shared_ptr<gpuservice::BackendMemory>
+  memory(const gpuservice::BackendObject &object) override;
+  gpuservice::BackendObject *attach(const std::shared_ptr<gpuservice::BackendMemory> &memory,
                                     uint32_t resourceId) override;
   const base::Pageset *view(gpuservice::BackendObject &object, MemoryCache &cache) override;
   void release(uint32_t resourceId) override;
@@ -113,14 +113,16 @@ protected:
 
 private:
   // A buffer's memory, shared by the resources naming it (the one createBlob claimed and any
-  // attached elsewhere) and the mappings that keep it until they are unmapped. `vm` is the VM it
-  // is private to, if any, which keeps it from being shared.
-  struct ClientMemory {
-    ~ClientMemory();
+  // attached elsewhere), the channels that keep it once those are gone, and the mappings that keep
+  // it until they are unmapped. `vm` is the VM it is private to, if any, which keeps it from being
+  // shared.
+  struct ClientMemory : gpuservice::BackendMemory {
+    ~ClientMemory() override;
     std::unique_ptr<Buffer> buffer;
     uint32_t vm = 0;
-    // The context whose limits it counts against, while that context lives.
-    XeContext *owner = nullptr;
+    // What the context that made it holds, which it counts in until it is freed. The context may be
+    // gone by then.
+    std::shared_ptr<uint64_t> counted;
     // Where the display reads it through the GGTT, once it has been presented linear, until it
     // goes.
     Ggtt *ggtt = nullptr;
@@ -159,8 +161,6 @@ private:
   };
 
   desktop_xe_shared *shared() const;
-  // Memory another context or the display still holds no longer counts against this one.
-  void disown();
   void ban(QueueEntry &entry);
   xe::Description description() const;
   std::optional<std::pair<unsigned, const gt::Engine *>>
@@ -196,7 +196,8 @@ private:
   std::map<uint32_t, QueueEntry> queues_;
   uint32_t nextVm_ = 1;
   uint32_t nextQueue_ = 1;
-  uint64_t used_ = 0;
+  // How much memory the context made that is not yet freed, which memoryLimit bounds.
+  std::shared_ptr<uint64_t> used_ = std::make_shared<uint64_t>(0);
   bool closing_ = false;
   bool lost_ = false;
 

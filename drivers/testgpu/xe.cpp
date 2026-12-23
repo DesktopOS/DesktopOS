@@ -138,10 +138,14 @@ public:
     return keep(std::move(memory), resourceId);
   }
 
-  gpuservice::BackendObject *attach(const gpuservice::BackendContext &,
-                                    const gpuservice::BackendObject &foreign,
+  std::shared_ptr<gpuservice::BackendMemory>
+  memory(const gpuservice::BackendObject &object) override {
+    return static_cast<const Object &>(object).memory;
+  }
+
+  gpuservice::BackendObject *attach(const std::shared_ptr<gpuservice::BackendMemory> &memory,
                                     uint32_t resourceId) override {
-    return keep(static_cast<const Object &>(foreign).memory, resourceId);
+    return keep(std::static_pointer_cast<Memory>(memory), resourceId);
   }
 
   const base::Pageset *view(gpuservice::BackendObject &object, MemoryCache &cache) override {

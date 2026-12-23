@@ -116,42 +116,39 @@ private:
 };
 
 // One blob: the response memory (blob ID 0) or a buffer a command made, served on each channel it
-// has been given on: the one createBlob answered with, and any share or adopt made since. It is
-// released when the last closes, or at once by destroy. Each channel may present or not, as the
-// connection it was made or adopted through could; a share is like the channel it came from.
+// has been given on: the context's own, which createBlob or attach answered with, and any share or
+// adopt made since. The context releases it when the last closes, or at once by destroy or the
+// context's closing. A buffer released while a share or adoption is open keeps its memory until the
+// last of those closes, and can still be attached through them. Each channel may present or not, as
+// the connection it was made or adopted through could; a share is like the channel it came from.
 class ResourceService : public rpc::GpuResource::Service {
 public:
   ResourceService(ContextService &owner, BackendObject *object, uint64_t blobId, uint64_t size,
                   uint32_t flags)
       : owner_(owner), object_(object), blobId_(blobId), size_(size), flags_(flags) {}
 
-  // Serves the resource on another channel, which may present if `presents`.
-  void serve(base::Channel channel, bool presents) {
+  // Serves the resource on another channel, which may present if `presents`: the context's own, or,
+  // if `shared`, one that keeps the memory once the context has released it.
+  void serve(base::Channel channel, bool presents, bool shared) {
     auto id = channel.id();
     auto server =
         std::make_unique<rpc::GpuResource::Server>(owner_.executor(), std::move(channel), *this);
-    server->onEnded(
-        [](void *opaque) {
-          auto &service = *static_cast<ResourceService *>(opaque);
-          if (!--service.channels_) {
-            service.close();
-          }
-        },
-        this);
+    server->onEnded([](void *opaque) { static_cast<ResourceService *>(opaque)->ended(); }, this);
     server->start();
     ++channels_;
-    servers_.push_back({std::move(server), id, presents});
+    servers_.push_back({std::move(server), id, presents, shared});
   }
 
-  ContextService &owner() { return owner_; }
-
-  // The buffer, or null for the response memory.
-  BackendObject *object() { return object_; }
+  // The buffer's memory, for a context to attach. Null for the response memory, for a buffer that
+  // may not be shared, and once nothing here holds it.
+  std::shared_ptr<BackendMemory> memory() const {
+    return object_ ? owner_.native()->memory(*object_) : memory_;
+  }
 
   // Whether this resource is served on the channel whose object ID is `channel`, and can still be
   // served on another.
   bool serves(uint64_t channel) const {
-    return !closed_ && owner_.native() &&
+    return available() &&
            std::any_of(servers_.begin(), servers_.end(), [channel](const auto &served) {
              return (served.channel == channel) && !served.server->finished();
            });
@@ -160,10 +157,13 @@ public:
   // Whether it has been released, and nothing uses this service any more.
   bool reclaimable() const { return closed_ && finished(); }
 
-  // Stops serving every channel, as when the context closes.
-  void stop() {
+  // Closes every channel but those that keep the memory, as when the context closes, so a call on
+  // one fails rather than waiting for an answer.
+  void hangUp() {
     for (auto &served : servers_) {
-      served.server->stop();
+      if (!memory_ || !served.shared) {
+        served.server->close();
+      }
     }
   }
 
@@ -176,19 +176,19 @@ public:
   }
 
   base::rpc::Handled share(ShareContext context) override {
-    if (closed_ || !owner_.native()) {
+    if (!available()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
     auto presents = presentsFor(context.replyTarget());
     auto pair = base::Channel::create();
-    serve(std::move(pair.first), presents);
+    serve(std::move(pair.first), presents, true);
     context.handles.resource = std::move(pair.second);
     context.reply();
   }
 
   base::rpc::Handled info(InfoContext context) override {
-    if (closed_ || !owner_.native()) {
+    if (!available()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -297,11 +297,14 @@ public:
     context.reply();
   }
 
-  // Frees the buffer once the GPU is done with it, or the response memory, which the context can
-  // then make again.
+  // Releases the buffer once the GPU is done with it, or the response memory, which the context can
+  // then make again. The buffer's memory stays while a channel that keeps it is open.
   void close() {
     if (closed_) {
       return;
+    }
+    if (object_ && kept()) {
+      memory_ = memory();
     }
     closed_ = true;
     if (object_) {
@@ -321,7 +324,35 @@ private:
     // The object ID of the end served, which Gpu.adopt finds the resource by.
     uint64_t channel;
     bool presents;
+    // Whether it was given by share or adopt, so it keeps the memory, rather than the context's
+    // own.
+    bool shared;
   };
+
+  // Whether there is still something here: the context's resource, or memory kept since.
+  bool available() const { return !closed_ || memory_; }
+
+  // Whether a channel that keeps the memory is open.
+  bool kept() const {
+    return std::any_of(servers_.begin(), servers_.end(), [](const auto &served) {
+      return served.shared && !served.server->finished();
+    });
+  }
+
+  // A channel closed.
+  void ended() {
+    if (!--channels_) {
+      close();
+    }
+    if (memory_ && !kept()) {
+      // Freed once the device can be reached, as a buffer is.
+      owner_.executor().spawn(
+          [](Device &device, std::shared_ptr<BackendMemory> memory) -> base::Task {
+            co_await device.untilAwake();
+            memory.reset();
+          }(owner_.device(), std::move(memory_)));
+    }
+  }
 
   // Whether the channel a call arrived on may present.
   bool presentsFor(const base::rpc::ReplyTarget &target) const {
@@ -335,7 +366,10 @@ private:
   uint64_t blobId_;
   uint64_t size_;
   uint32_t flags_;
+  // Whether the context has released it, so object_ is gone.
   bool closed_ = false;
+  // The buffer's memory since then, for the channels that keep it.
+  std::shared_ptr<BackendMemory> memory_;
   unsigned channels_ = 0;
   std::vector<Served> servers_;
 };
@@ -362,7 +396,7 @@ base::Channel ContextService::serve(BackendObject *object, uint64_t blobId, uint
   std::erase_if(resources_, [](const Entry &entry) { return entry.service->reclaimable(); });
   auto pair = base::Channel::create();
   auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
-  service->serve(std::move(pair.first), presents_);
+  service->serve(std::move(pair.first), presents_, false);
   resources_.push_back({std::move(service)});
   return std::move(pair.second);
 }
@@ -427,8 +461,8 @@ base::rpc::Handled ContextService::attach(AttachContext context) {
     co_return;
   }
 
-  // Found with the lock held, and attached without suspending, so the owner cannot release the
-  // buffer in between.
+  // Found with the lock held, and attached without suspending, so its holders cannot let the memory
+  // go in between.
   co_await device().untilAwake();
   auto held = co_await lock_.lock();
   if (closing_ || !native_) {
@@ -436,9 +470,8 @@ base::rpc::Handled ContextService::attach(AttachContext context) {
     co_return;
   }
   auto *resource = peer ? server_.serving(peer) : nullptr;
-  auto *foreign = resource ? resource->object() : nullptr;
-  auto *owner = resource ? resource->owner().native() : nullptr;
-  if (!foreign || !owner) {
+  auto memory = resource ? resource->memory() : nullptr;
+  if (!memory) {
     context.fail(SystemCallError::kNotFound);
     co_return;
   }
@@ -447,7 +480,7 @@ base::rpc::Handled ContextService::attach(AttachContext context) {
     context.fail(SystemCallError::kExists);
     co_return;
   }
-  auto *object = native_->attach(*owner, *foreign, *id);
+  auto *object = native_->attach(memory, *id);
   if (!object) {
     context.fail(SystemCallError::kNotFound);
     co_return;
@@ -505,7 +538,7 @@ base::Async<bool> ContextService::close() {
   auto held = co_await lock_.lock();
   for (auto &resource : resources_) {
     resource.service->close();
-    resource.service->stop();
+    resource.service->hangUp();
   }
   co_await native_->close();
   native_.reset();
@@ -653,7 +686,7 @@ base::rpc::Handled Server::adopt(AdoptContext context, bool presents) {
   // Served on the new channel before the given one closes, which would release the resource if
   // it were its last.
   auto pair = base::Channel::create();
-  resource->serve(std::move(pair.first), presents);
+  resource->serve(std::move(pair.first), presents, true);
   context.handles.resource = std::move(pair.second);
   context.reply();
 }
@@ -682,6 +715,12 @@ base::rpc::Handled Server::powerSample(PowerSampleContext context) {
   powerSample_(context.results());
   context.reply();
   co_return;
+}
+
+size_t Server::contextCount() const {
+  return static_cast<size_t>(
+      std::count_if(contexts_.begin(), contexts_.end(),
+                    [](const Entry &entry) { return entry.service->native() != nullptr; }));
 }
 
 void Server::visit(const std::function<void(BackendContext &, const Client &)> &visit) {
