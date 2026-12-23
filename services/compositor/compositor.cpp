@@ -1788,6 +1788,12 @@ public:
   // Gives every player that plays its play/pause key (Compositor.pausePlayback).
   void pausePlayback();
 
+  // A remote control's button (Compositor.pressRemote).
+  void pressRemote(::RemoteButton button);
+
+  // Whether anything plays (Compositor.playing), and the calls waiting for that to change.
+  void playing(desktop::rpc::Compositor::PlayingContext context);
+
   // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
   void keepWorkspaces();
@@ -2653,6 +2659,12 @@ private:
     std::optional<desktop::rpc::Compositor::MediaKeyContext> wait;
   };
   desktop::compositor::MediaPlayers players_;
+  struct PlayingWait {
+    desktop::rpc::Compositor::PlayingContext context;
+  };
+  bool playing_ = false;
+  uint32_t playingGeneration_ = 1;
+  std::vector<PlayingWait> playingWaits_;
 
   // What rankPrograms has given each program, the process it ranked for each, whether ranking was
   // refused (logged once), and the timer that wakes it when one falls to long hidden.
@@ -2663,6 +2675,8 @@ private:
   bool bandsArmed_ = false;
   std::map<const desktop::base::rpc::Server *, MediaKeys> mediaKeys_;
   void giveMediaKey(const desktop::base::rpc::Server *player, ::MediaKey key);
+  void playersChanged();
+  void answerPlaying(PlayingWait &wait);
   void dropEndedPlayers();
   void answerMediaKey(MediaKeys &keys);
 
@@ -9838,7 +9852,11 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   if (barItemWait_ && barItemWait_->replyTarget().server == &caller) {
     barItemWait_.reset();
   }
+  std::erase_if(playingWaits_, [&caller](const PlayingWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
   players_.gone(&caller);
+  playersChanged();
   mediaKeys_.erase(&caller);
   std::erase_if(displayHoldersWaits_, [&caller](const DisplayHoldersWait &wait) {
     return wait.context.replyTarget().server == &caller;
@@ -10973,6 +10991,7 @@ void Screen::setPlayback(const desktop::base::rpc::Server *from, uint64_t progra
     keys.pressed.clear();
   }
   players_.report(from, program, playback);
+  playersChanged();
 }
 
 void Screen::mediaKey(desktop::rpc::Compositor::MediaKeyContext context) {
@@ -10996,6 +11015,7 @@ void Screen::dropEndedPlayers() {
   for (const auto *server : ended) {
     players_.gone(server);
   }
+  playersChanged();
 }
 
 void Screen::pressMediaKey(::MediaKey key) {
@@ -11009,6 +11029,58 @@ void Screen::pausePlayback() {
   dropEndedPlayers();
   for (const auto *player : players_.playing()) {
     giveMediaKey(static_cast<const desktop::base::rpc::Server *>(player), ::MediaKey::PLAY_PAUSE);
+  }
+}
+
+void Screen::pressRemote(::RemoteButton button) {
+  switch (button) {
+  case ::RemoteButton::PLAY:
+    dropEndedPlayers();
+    if (players_.playing().empty()) {
+      pressMediaKey(::MediaKey::PLAY_PAUSE);
+    }
+    break;
+  case ::RemoteButton::PAUSE:
+    pausePlayback();
+    break;
+  case ::RemoteButton::STOP:
+    pressMediaKey(::MediaKey::STOP);
+    break;
+  case ::RemoteButton::NEXT:
+    pressMediaKey(::MediaKey::NEXT);
+    break;
+  case ::RemoteButton::PREVIOUS:
+    pressMediaKey(::MediaKey::PREVIOUS);
+    break;
+  }
+}
+
+void Screen::playing(desktop::rpc::Compositor::PlayingContext context) {
+  auto waits = context.params().getSince() == playingGeneration_;
+  PlayingWait wait{std::move(context)};
+  if (waits) {
+    playingWaits_.push_back(std::move(wait));
+  } else {
+    answerPlaying(wait);
+  }
+}
+
+void Screen::answerPlaying(PlayingWait &wait) {
+  wait.context.results().setPlaying(playing_);
+  wait.context.results().setGeneration(playingGeneration_);
+  wait.context.reply();
+}
+
+// What the players say has changed, or one is gone.
+void Screen::playersChanged() {
+  if (std::exchange(playing_, !players_.playing().empty()) == playing_) {
+    return;
+  }
+  if (!++playingGeneration_) {
+    ++playingGeneration_;
+  }
+  for (auto &wait : std::exchange(playingWaits_, {})) {
+    answerPlaying(wait);
   }
 }
 
@@ -11745,15 +11817,41 @@ public:
   }
 
   desktop::base::rpc::Handled pausePlayback(PausePlaybackContext context) override {
-    if (!media_) {
-      desktop::base::logWarning("%s may not pause what plays: it was not given windows:media.",
-                                application_.c_str());
+    if (!mayControlMedia()) {
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
     screen_.pausePlayback();
     context.reply();
     co_return;
+  }
+
+  desktop::base::rpc::Handled pressRemote(PressRemoteContext context) override {
+    if (!mayControlMedia()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.pressRemote(context.params().getButton());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled playing(PlayingContext context) override {
+    if (!mayControlMedia()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.playing(std::move(context));
+    co_return;
+  }
+
+  // Whether the caller may control what other programs play, logged where it may not.
+  bool mayControlMedia() const {
+    if (!media_) {
+      desktop::base::logWarning("%s may not control what plays: it was not given windows:media.",
+                                application_.c_str());
+    }
+    return media_;
   }
 
   // Before a caller's server is destroyed. See Screen::forget.
@@ -11835,7 +11933,7 @@ private:
   // `windows:bar`: items of the program's own on the desktop's bar.
   bool bar_ = false;
 
-  // `windows:media`: pausing what other programs play.
+  // `windows:media`: controlling what other programs play, and hearing whether they do.
   bool media_ = false;
 };
 

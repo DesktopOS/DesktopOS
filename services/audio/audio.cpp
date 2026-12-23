@@ -7,6 +7,7 @@
  **********************************************************/
 #include "choice.h"
 #include "keeping.h"
+#include "levels.h"
 #include "mixer.h"
 #include <algorithm>
 #include <array>
@@ -88,8 +89,9 @@ struct Device {
   struct Output {
     std::string identifier, name, identity;
     Choice::Kind kind = Choice::Kind::kBuiltIn;
-    // Whether it takes the master volume itself.
+    // Whether it takes the master volume itself, and keeps one of its own (Levels).
     bool volume = false;
+    bool own = false;
   };
   std::string name;
   std::unique_ptr<base::rpc::Client> transport;
@@ -98,6 +100,9 @@ struct Device {
   // Whether it has listed its outputs once, and whether its connection or its playback failed,
   // after which its outputs are not offered.
   bool listed = false, failed = false;
+  // The volume an output of its own keeps, and whether changes to it are followed.
+  double level = 100;
+  bool following = false;
 };
 
 // An output the service offers: a device's, under a label no other offered output has.
@@ -105,6 +110,7 @@ struct Offered {
   std::shared_ptr<Device> device;
   std::string identifier, identity, label;
   Choice::Kind kind = Choice::Kind::kBuiltIn;
+  bool own = false;
 };
 
 // The service, which also serves the bar's volume (library/bar/README.md): the speaker, its
@@ -125,6 +131,8 @@ public:
   base::Task pump();
   size_t streamCount() const;
   void setVolume(double percent);
+  // The master volume is `levels_`' now.
+  void volumeChanged();
   void setMuted(bool muted);
   // Sets and unmutes, saving what changed, as the RPC controls do.
   void adjustVolume(double percent);
@@ -163,6 +171,12 @@ private:
   void setPreferred(std::string identity);
   base::Task followDevices();
   base::Task followOutputs(std::shared_ptr<Device> device);
+  // Follows the volume a device's output keeps as it is changed there, until it lists none.
+  base::Task followLevel(std::shared_ptr<Device> device, uint32_t since);
+  // The output wanted, or the volume it keeps, may have changed.
+  void useLevel();
+  // Whether the session plays through the output wanted.
+  bool current() const;
   // Whether every device listed so far has listed its outputs, so the wanted output is known.
   bool settled() const;
   // Configures `target`'s device to play through it and maps its pool.
@@ -193,6 +207,10 @@ private:
   // has the latest. An output that refuses it has the volume applied to the samples instead.
   base::Async<bool> giveVolume();
   base::Task followVolume();
+  Levels levels_;
+  // The master volume the session plays at: `volume`, until another output is wanted, which may
+  // keep a volume of its own.
+  double sessionVolume_ = 100;
   // Holds the machine awake while sound plays, as keeping_ says: takes a hold through `power.hold`,
   // swaps it for another when the reason changes, and closes it when nothing sounds. See
   // services/audio.md#keeping-the-machine-awake.
@@ -640,10 +658,14 @@ Audio::Audio(base::Executor &executor, base::Channel registry)
   executor.spawn(followDevices());
 }
 void Audio::setVolume(double percent) {
-  if (volume == percent) {
+  levels_.share(percent);
+  volumeChanged();
+}
+void Audio::volumeChanged() {
+  if (volume == levels_.volume()) {
     return;
   }
-  volume = percent;
+  volume = levels_.volume();
   advance();
 }
 void Audio::setMuted(bool now) {
@@ -655,8 +677,12 @@ void Audio::setMuted(bool now) {
 }
 void Audio::adjustVolume(double percent) {
   if (percent != volume) {
-    setVolume(percent);
-    keep("volume", settings::Value(percent));
+    if (levels_.set(percent)) {
+      keep("volume", settings::Value(percent));
+    } else {
+      wanted()->device->level = percent;
+    }
+    volumeChanged();
   }
   if (muted) {
     setMuted(false);
@@ -672,9 +698,22 @@ void Audio::advance() {
     caller->stream->volumeChanged.notify();
   }
   showVolume();
-  if (playing_ && outputVolume_ && !givingVolume_) {
+  if (!current()) {
+    return;
+  }
+  sessionVolume_ = volume;
+  if (outputVolume_ && !givingVolume_) {
     executor.spawn(followVolume());
   }
+}
+bool Audio::current() const {
+  auto target = playing_ ? wanted() : std::nullopt;
+  return target && (target->device == playing_) && (target->identifier == playingOutput_);
+}
+void Audio::useLevel() {
+  auto target = wanted();
+  levels_.use(target && target->own ? std::optional(target->device->level) : std::nullopt);
+  volumeChanged();
 }
 void Audio::showVolume() {
   // Shown once the service runs, whether or not there is an output device. Muting keeps the
@@ -782,6 +821,7 @@ void Audio::setPreferred(std::string identity) {
   }
 }
 void Audio::outputsChanged() {
+  useLevel();
   // Keep zero reserved for an immediate read, including after generation wraparound.
   if (!++outputsGeneration) {
     ++outputsGeneration;
@@ -799,7 +839,8 @@ std::vector<Offered> Audio::offered() const {
       continue;
     }
     for (const auto &output : device->outputs) {
-      outputs.push_back({device, output.identifier, output.identity, output.name, output.kind});
+      outputs.push_back(
+          {device, output.identifier, output.identity, output.name, output.kind, output.own});
     }
   }
   // Outputs of the same name, as two identical monitors, are numbered after the first.
@@ -916,6 +957,21 @@ base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
       break;
     }
     since = answered.results().getGeneration();
+    // Headphones' own volume is known before they can be played through, so what plays is as loud
+    // as they were left.
+    auto own = false;
+    for (auto output : answered.results().getOutputs()) {
+      if ((output.getKind() == ::AudioOutput::OutputKind::BLUETOOTH) && output.getVolume()) {
+        auto level = co_await device->client->volumeRequest().send();
+        own = level.ok();
+        if (own) {
+          device->level = percentOf(level.results().getDecibels());
+          if (!std::exchange(device->following, true)) {
+            executor.spawn(followLevel(device, level.results().getGeneration()));
+          }
+        }
+      }
+    }
     auto before = std::exchange(device->outputs, {});
     for (auto output : answered.results().getOutputs()) {
       auto kind = output.getKind() == ::AudioOutput::OutputKind::DISPLAY ? Choice::Kind::kDisplay
@@ -923,7 +979,9 @@ base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
                       ? Choice::Kind::kBluetooth
                       : Choice::Kind::kBuiltIn;
       device->outputs.push_back({output.getIdentifier().cStr(), output.getName().cStr(),
-                                 output.getIdentity().cStr(), kind, output.getVolume()});
+                                 output.getIdentity().cStr(), kind,
+                                 output.getVolume() && ((kind != Choice::Kind::kBluetooth) || own),
+                                 (kind == Choice::Kind::kBluetooth) && own});
       const auto &listed = device->outputs.back();
       if ((kind == Choice::Kind::kBluetooth) &&
           (std::ranges::find(before, listed.identity, &Device::Output::identity) == before.end())) {
@@ -1030,6 +1088,7 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   deviceFrames_ = latencyFrames_ = configured.results().getLatencyFrames();
   playing_ = device;
   playingOutput_ = target.identifier;
+  sessionVolume_ = volume;
   playingBluetooth_ = target.kind == Choice::Kind::kBluetooth;
   base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
                 target.identifier.c_str(), device->name.c_str(), selected);
@@ -1047,10 +1106,10 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   co_return SystemCallError::kSuccess;
 }
 uint32_t Audio::masterGain() const {
-  if (muted || !(volume > 0)) {
+  if (muted || !(sessionVolume_ > 0)) {
     return 0;
   }
-  return outputVolume_ ? 65536 : gainOf(volume);
+  return outputVolume_ ? 65536 : gainOf(sessionVolume_);
 }
 base::Async<bool> Audio::giveVolume() {
   if (givingVolume_) {
@@ -1058,9 +1117,9 @@ base::Async<bool> Audio::giveVolume() {
   }
   givingVolume_ = true;
   // Zero mixes silence, so the output keeps the volume it had.
-  while (playing_ && outputVolume_ && volume > 0 && volume != givenVolume_) {
+  while (playing_ && outputVolume_ && sessionVolume_ > 0 && sessionVolume_ != givenVolume_) {
     auto device = playing_;
-    auto percent = volume;
+    auto percent = sessionVolume_;
     auto request = device->client->setVolumeRequest();
     request.setDecibels(static_cast<float>(decibelsOf(percent)));
     auto given = co_await request.send();
@@ -1080,6 +1139,24 @@ base::Async<bool> Audio::giveVolume() {
   co_return true;
 }
 base::Task Audio::followVolume() { co_await giveVolume(); }
+base::Task Audio::followLevel(std::shared_ptr<Device> device, uint32_t since) {
+  for (;;) {
+    auto request = device->client->volumeRequest();
+    request.setSince(since);
+    auto told = co_await request.send();
+    if (!told.ok()) {
+      break;
+    }
+    since = told.results().getGeneration();
+    device->level = percentOf(told.results().getDecibels());
+    // The output has it already.
+    if (current() && (wanted()->device == device)) {
+      givenVolume_ = sessionVolume_ = device->level;
+    }
+    useLevel();
+  }
+  device->following = false;
+}
 base::Async<SystemCallError> Audio::enqueue() {
   auto &output = *playing_->client;
   auto acquired = co_await output.acquireRequest().send();

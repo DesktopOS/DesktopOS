@@ -14,6 +14,7 @@
 #include <base/log.h>
 #include <base/system/process.h>
 #include <base/timer.h>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -37,6 +38,9 @@ constexpr int kTries = 3;
 // again.
 constexpr auto kRest = std::chrono::seconds(5);
 constexpr auto kRestartWait = std::chrono::seconds(2);
+
+// How long a peer has to say what volume it keeps before its output is listed without.
+constexpr auto kVolumeWait = std::chrono::seconds(2);
 
 // A session further behind its clock than this goes on from now, dropping nothing.
 constexpr auto kLate = std::chrono::milliseconds(200);
@@ -246,6 +250,46 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setVolume(SetVolumeContext context) override {
+    auto decibels = context.params().getDecibels();
+    if (auto error = held(); error != SystemCallError::kSuccess) {
+      context.fail(error);
+    } else if (std::isnan(decibels)) {
+      context.fail(SystemCallError::kInvalid);
+    } else if (!peer_.remote_.volume()) {
+      context.fail(SystemCallError::kNotFound);
+    } else {
+      peer_.remote_.setVolume(avrcp::volumeOf(decibels));
+      context.reply();
+    }
+    co_return;
+  }
+
+  base::rpc::Handled volume(VolumeContext context) override {
+    auto since = context.params().getSince();
+    if (since == peer_.volumeGeneration_) {
+      if (volumeWaiting_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      volumeWaiting_ = true;
+      while (!gone_ && !peer_.ended_ && peer_.volumeListed_ && (since == peer_.volumeGeneration_)) {
+        co_await peer_.volumeChanged_;
+      }
+      volumeWaiting_ = false;
+    }
+    if (gone_ || peer_.ended_) {
+      context.fail(SystemCallError::kCanceled);
+    } else if (!peer_.volumeListed_ || !peer_.remote_.volume()) {
+      context.fail(SystemCallError::kNotFound);
+    } else {
+      context.results().setDecibels(avrcp::decibelsOf(*peer_.remote_.volume()));
+      context.results().setGeneration(peer_.volumeGeneration_);
+      context.reply();
+    }
+    co_return;
+  }
+
   base::rpc::Handled outputs(OutputsContext context) override {
     auto since = context.params().getSince();
     if (since == peer_.outputsGeneration_) {
@@ -270,6 +314,7 @@ public:
       output.setName(peer_.label_.empty() ? peer_.name_.c_str() : peer_.label_.c_str());
       output.setIdentity(("bluetooth:" + peer_.name_).c_str());
       output.setKind(::AudioOutput::OutputKind::BLUETOOTH);
+      output.setVolume(peer_.volumeListed_);
     }
     context.results().setGeneration(peer_.outputsGeneration_);
     context.reply();
@@ -283,6 +328,7 @@ public:
       output.peer_.release();
     }
     output.peer_.outputsChanged_.notify();
+    output.peer_.volumeChanged_.notify();
   }
 
 private:
@@ -303,6 +349,7 @@ private:
   AudioPeer &peer_;
   bool gone_ = false;
   bool waiting_ = false;
+  bool volumeWaiting_ = false;
 };
 
 struct AudioPeer::Caller {
@@ -311,9 +358,19 @@ struct AudioPeer::Caller {
   std::unique_ptr<rpc::AudioOutput::Server> server;
 };
 
-AudioPeer::AudioPeer(base::Executor &executor, std::string name, Opener open)
+AudioPeer::AudioPeer(base::Executor &executor, std::string name, Opener open, Opener openControl,
+                     std::function<void(avrcp::Button)> pressed)
     : executor_(executor), name_(std::move(name)), open_(std::move(open)), events_(executor),
-      outputsChanged_(executor), submitted_(executor), completed_(executor) {}
+      remote_(std::move(openControl), std::move(pressed),
+              [this] {
+                if (!++volumeGeneration_) {
+                  ++volumeGeneration_;
+                }
+                volumeChanged_.notify();
+                events_.notify();
+              }),
+      volumeChanged_(executor), outputsChanged_(executor), submitted_(executor),
+      completed_(executor) {}
 
 AudioPeer::~AudioPeer() = default;
 
@@ -323,6 +380,7 @@ void AudioPeer::attach(bool ours) {
   }
   attached_ = true;
   tries_ = 0;
+  remote_.attach();
   for (auto &channel : std::exchange(early_, {})) {
     accept(std::move(channel));
   }
@@ -347,6 +405,8 @@ void AudioPeer::detach() {
   }
   source_.reset();
   dropMedia();
+  remote_.detach();
+  volumeAsked_ = volumeKnown_ = false;
   reconsider();
 }
 
@@ -389,6 +449,7 @@ void AudioPeer::end() {
     caller->server->close();
   }
   outputsChanged_.notify();
+  volumeChanged_.notify();
 }
 
 bool AudioPeer::finished() const {
@@ -715,10 +776,20 @@ void AudioPeer::dropMedia() {
 
 void AudioPeer::reconsider() {
   events_.notify();
-  if (ready() == listed_) {
+  auto up = ready();
+  if (std::exchange(wasReady_, up) && !up && attached_) {
+    // The peer ended the stream but not the link.
+    executor_.spawn(establish(link_, true));
+  }
+  if (up && !std::exchange(volumeAsked_, true)) {
+    executor_.spawn(askVolume(link_));
+  }
+  if ((up && volumeKnown_) == listed_) {
     return;
   }
-  listed_ = ready();
+  listed_ = !listed_;
+  volumeListed_ = listed_ && remote_.volume();
+  volumeChanged_.notify();
   // Zero stays an immediate read.
   if (!++outputsGeneration_) {
     ++outputsGeneration_;
@@ -727,9 +798,16 @@ void AudioPeer::reconsider() {
   if (listed_) {
     base::logInfo("%s plays SBC with a bitpool of %u, %zu frames to a packet.", name_.c_str(),
                   source_.codec().bitpool, framesPerPacket_);
-  } else if (attached_) {
-    // The peer ended the stream but not the link.
-    executor_.spawn(establish(link_, true));
+  }
+}
+
+base::Task AudioPeer::askVolume(uint64_t link) {
+  Working working(*this);
+  remote_.open();
+  (void)co_await until(kVolumeWait, [this, link] { return (link != link_) || remote_.settled(); });
+  if (link == link_) {
+    volumeKnown_ = true;
+    reconsider();
   }
 }
 

@@ -146,6 +146,14 @@ to periods the device already has as well. Zero and mute still mix silence, and 
 keeps the volume it had. An output that refuses the call has the volume applied to the
 samples for the rest of the session.
 
+Bluetooth headphones that [keep a volume of their own](../drivers/bluetooth.md#buttons-and-volume)
+take the master volume too, and theirs is the master volume while they are the output wanted: the
+percentage becomes the one they were left at, follows their own controls, and changes them alone.
+It is not saved. The volume the other outputs share is as it was once they go, so connecting
+headphones neither turns them up to the speakers' volume nor leaves the speakers at theirs
+([levels.h](audio/levels.h)). Until sound moves, what still plays through the old output keeps its
+loudness.
+
 Mute is separate from the percentage: muted output mixes at zero gain and keeps
 the percentage, so unmuting restores the level that was playing. Muted and
 silent output still consume input. `setMasterMuted(muted)` mutes or unmutes;

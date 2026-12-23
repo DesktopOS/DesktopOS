@@ -1132,6 +1132,16 @@ interface Compositor {
   # Pauses everything that plays, as headphones disconnecting does: each player that said it plays
   # is given its play/pause key. kAccessDenied without `windows:media`.
   pausePlayback @43 () -> ();
+
+  # A button pressed on a remote control of the person's, such as headphones. Play goes, when
+  # nothing plays, to the player a media key would, and pause to everything that plays; the rest go
+  # where the media keys do. kAccessDenied without `windows:media`.
+  pressRemote @44 (button :RemoteButton) -> ();
+
+  # Whether anything that takes the media keys plays, which a remote control may show. Generations
+  # start at 1 and move when that changes; 0 reads now, and a matching generation waits for a
+  # change. kAccessDenied without `windows:media`.
+  playing @45 (since :UInt32) -> (playing :Bool, generation :UInt32);
 }
 
 # What Compositor.setPlayback says.
@@ -1151,6 +1161,15 @@ enum MediaKey {
   previous @2;
   # Stop playing and go back to the start.
   stop @3;
+}
+
+# What a remote control has a button for, which unlike a keyboard may tell play from pause.
+enum RemoteButton {
+  play @0;
+  pause @1;
+  stop @2;
+  next @3;
+  previous @4;
 }
 
 # What Compositor.screenshot takes a picture of.

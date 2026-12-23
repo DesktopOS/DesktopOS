@@ -1678,6 +1678,8 @@ program_schemas += {
     'bluetoothpasskeys',
     'baritem',
     'bluetooth',
+    'playback',
+    'window',
     'keys',
     'policy',
     'open',
@@ -1737,3 +1739,11 @@ choice_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('audio output choice', choice_test)
+
+levels_test = executable(
+  'audio-levels-test',
+  files('audio/levels_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('audio volumes', levels_test)

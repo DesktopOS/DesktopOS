@@ -30,6 +30,7 @@
 #include <bluetoothpasskeys.capnp.h>
 #include <bluetoothpasskeys.rpc.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -895,12 +896,35 @@ Heard heardBy(Peripheral &headphones) {
   return heard;
 }
 
+// What the headphones say of their volume and of what they were told plays.
+struct Told {
+  unsigned volume = 0;
+  std::string playing;
+};
+Told toldTo(Peripheral &headphones) {
+  Told told;
+  char playing[16] = {};
+  auto said = headphones.ask("remote");
+  if (sscanf(said.c_str(), "ok volume=%u playing=%15s", &told.volume, playing) == 2) {
+    told.playing = playing;
+  }
+  return told;
+}
+
+// The master volume, or a negative number.
+base::Async<double> masterVolume(rpc::Audio::Client &audio) {
+  auto told = co_await audio.masterVolumeRequest().send();
+  co_return told.ok() ? told.results().getPercent() : -1;
+}
+
 // Sound through the connected headphones, by the audio service: it plays there from when they
 // connect, as SBC they can read with nothing missing; headphones switched off pause what plays; and
 // it plays there again once they are back, over a stream they set up themselves. What rests longer
-// than the driver waits is suspended.
+// than the driver waits is suspended. Meanwhile the master volume is the one the headphones keep,
+// changed on either side, and `speakers`, what it was before them, again when they are gone; and
+// their buttons control what plays.
 base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headphones,
-                                   const std::function<void(const char *)> &fail) {
+                                   double speakers, const std::function<void(const char *)> &fail) {
   auto opened = co_await base::openService(executor, "audio");
   if (!opened.ok()) {
     fail("the audio service did not open");
@@ -925,9 +949,22 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
   }
 
   auto before = co_await audio.masterVolumeRequest().send();
-  auto loud = audio.setMasterVolumeRequest();
-  loud.setPercent(100);
-  (void)co_await loud.send();
+  auto setVolume = [&](double percent) -> base::Async<bool> {
+    auto request = audio.setMasterVolumeRequest();
+    request.setPercent(percent);
+    co_return (co_await request.send()).ok();
+  };
+  auto follows = [&](double percent) -> base::Async<bool> {
+    co_return co_await until(executor, 50, [&, percent]() -> base::Async<bool> {
+      co_return std::abs((co_await masterVolume(audio)) - percent) < 0.5;
+    });
+  };
+  // They are switched on at 50 of 127.
+  if (!(co_await follows(100.0 * 50 / 127))) {
+    base::logError("The master volume is %.1f%%.", co_await masterVolume(audio));
+    fail("the master volume is not the one the headphones keep");
+  }
+  (void)co_await setVolume(100);
 
   // Plays a square wave for `buffers` buffers, keeping as many ahead as the service takes, and
   // answers whether all of it was taken. `latency` is the least it was told of.
@@ -1016,6 +1053,16 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     co_return true;
   };
   auto good = co_await heard("what played did not reach the headphones whole");
+  if (auto told = toldTo(headphones); told.volume != 127) {
+    base::logError("The headphones' volume is %u.", told.volume);
+    fail("the headphones were not given the master volume");
+    good = false;
+  }
+  if ((headphones.ask("volume 32") != "ok") || !(co_await follows(100.0 * 32 / 127))) {
+    base::logError("The master volume is %.1f%%.", co_await masterVolume(audio));
+    fail("the master volume did not follow the headphones' own");
+    good = false;
+  }
 
   // Switched off while it plays, once some of it was heard, by when the compositor knows of it.
   (void)headphones.ask("listen");
@@ -1024,11 +1071,43 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
   player.report(window::MediaPlayback::kPlaying);
   auto playing = std::make_shared<int>(-1);
   executor.spawn([](auto play, std::shared_ptr<int> playing) -> base::Task {
-    *playing = co_await play(kBuffers);
+    // Long enough to go on past the buttons.
+    *playing = co_await play(kBuffers * 3);
   }(play, playing));
   (void)co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
     co_return heardBy(headphones).sounding >= 100;
   });
+
+  // Their buttons, told apart by whether something plays, which they are told of.
+  auto told = [&](const char *playing) -> base::Async<bool> {
+    co_return co_await until(executor, 50, [&, playing]() -> base::Async<bool> {
+      co_return toldTo(headphones).playing == playing;
+    });
+  };
+  auto pressed = [&](const char *button, window::MediaKey key) -> base::Async<bool> {
+    keys.clear();
+    auto said = headphones.ask(std::string("press ") + button);
+    co_return (said == "ok") &&
+        (co_await until(executor, 50, [&]() -> base::Async<bool> { co_return !keys.empty(); })) &&
+        (keys == std::vector{key});
+  };
+  auto buttons = co_await told("playing");
+  buttons = (co_await pressed("pause", window::MediaKey::kPlayPause)) && buttons;
+  player.report(window::MediaPlayback::kPaused);
+  buttons = (co_await told("paused")) && buttons;
+  buttons = (co_await pressed("next", window::MediaKey::kNext)) && buttons;
+  buttons = (co_await pressed("play", window::MediaKey::kPlayPause)) && buttons;
+  player.report(window::MediaPlayback::kPlaying);
+  buttons = (co_await told("playing")) && buttons;
+  keys.clear();
+  if (buttons) {
+    printf("  The headphones' buttons paused, skipped and played, and their volume is the "
+           "computer's.\n");
+  } else {
+    base::logError("The headphones say: %s", headphones.ask("remote").c_str());
+    fail("the headphones' buttons did not control what plays");
+    good = false;
+  }
   if (headphones.ask("sleep") != "ok") {
     fail("the headphones did not switch off");
   }
@@ -1046,6 +1125,12 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     printf("  Switched off, the headphones paused what played.\n");
   }
   player.stop();
+  if (!(co_await follows(speakers))) {
+    base::logError("The master volume is %.1f%% and was %.1f%%.", co_await masterVolume(audio),
+                   speakers);
+    fail("the speakers' volume did not come back when the headphones were gone");
+    good = false;
+  }
   // The stream ends well where another output takes it, and is canceled where there is none.
   if (!(co_await until(executor, kReadyAttempts,
                        [&]() -> base::Async<bool> { co_return *playing >= 0; }))) {
@@ -1072,10 +1157,8 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     good = false;
   }
 
+  // The volume that was changed is the headphones' own.
   if (before.ok()) {
-    auto put = audio.setMasterVolumeRequest();
-    put.setPercent(before.results().getPercent());
-    (void)co_await put.send();
     auto mute = audio.setMasterMutedRequest();
     mute.setMuted(before.results().getMuted());
     (void)co_await mute.send();
@@ -1104,6 +1187,14 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
   };
   if (auto stale = co_await listed(bluetooth, name, kHeadphonesName); stale.found) {
     (void)co_await forget(stale);
+  }
+  double speakers = -1;
+  if (auto opened = co_await base::openService(executor, "audio"); opened.ok()) {
+    base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+    rpc::Audio::Client audio(transport);
+    transport.start();
+    speakers = co_await masterVolume(audio);
+    transport.close();
   }
 
   std::vector<uint8_t> address;
@@ -1160,7 +1251,7 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
     fail("the controller holds no link key for the headphones");
   }
   printf("  Found the headphones by inquiry and paired with them.\n");
-  (void)co_await playToHeadphones(executor, headphones, fail);
+  (void)co_await playToHeadphones(executor, headphones, speakers, fail);
 
   // Switched off they disconnect; switched on they connect by themselves.
   auto cycle = [&](const char *what) -> base::Async<bool> {

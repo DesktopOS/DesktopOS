@@ -32,8 +32,15 @@ interface AudioOutput {
   # The volume of the output the caller's session plays through, for an output whose `volume` is
   # true: decibels below its loudest, which is 0, applied after the device's own processing. Above 0
   # is 0, and below the output's range its quietest; NaN returns kInvalid. The output keeps it
-  # across sessions until it is set again, and plays at 0 dB until it first is.
+  # across sessions until it is set again, and plays at 0 dB until it first is, or at the volume it
+  # keeps itself (`volume`).
   setVolume @8 (decibels :Float32) -> ();
+  # The volume of an output whose `volume` is true and which keeps one itself, as Bluetooth
+  # headphones do, whether or not anything plays: negative infinity for silence. Generations start
+  # at 1, move when the volume is changed on the device rather than through setVolume, and 0 reads
+  # now; a matching generation waits for a change. One wait per connection; a second returns
+  # kNotReady. kNotFound while the device lists no such output, which ends a wait too.
+  volume @9 (since :UInt32) -> (decibels :Float32, generation :UInt32);
 
   struct Output {
     # Names the output to configure while the device is bound.

@@ -19,6 +19,11 @@ inline double decibelsOf(double percent) {
   return (std::min(percent, 100.0) - 100) * kVolumeRange / 100;
 }
 
+// The volume percentage that many decibels below unity are.
+inline double percentOf(double decibels) {
+  return std::clamp(100 + decibels * 100 / kVolumeRange, 0.0, 100.0);
+}
+
 // The Q16 gain for a volume percentage, as the master volume and a player's own volume are set.
 inline uint32_t gainOf(double percent) {
   if (!(percent > 0)) {

@@ -11,6 +11,7 @@
 #include "avdtp.h"
 #include "libsbc.h"
 #include "pw_bluetooth_sapphire/internal/host/l2cap/channel.h"
+#include "remote.h"
 
 #include <array>
 #include <audio.capnp.h>
@@ -47,8 +48,10 @@ public:
   // Asks for a new AVDTP channel to the peer, and answers with a dead one if it does not open.
   using Opener = std::function<void(bt::l2cap::ChannelCallback)>;
 
-  // `name` names it in the log and across restarts.
-  AudioPeer(base::Executor &executor, std::string name, Opener open);
+  // `name` names it in the log and across restarts. `openControl` asks for its control channel, and
+  // `pressed` hears its buttons.
+  AudioPeer(base::Executor &executor, std::string name, Opener open, Opener openControl,
+            std::function<void(avrcp::Button)> pressed);
   ~AudioPeer();
   AudioPeer(const AudioPeer &) = delete;
   AudioPeer &operator=(const AudioPeer &) = delete;
@@ -66,6 +69,9 @@ public:
   // The peer opened an AVDTP channel: for signaling first, then for the stream's media. One that
   // comes before attach waits for it.
   void take(bt::l2cap::Channel::WeakPtr channel);
+
+  // Its buttons and volume, whose control channel the peer may open too.
+  RemotePeer &remote() { return remote_; }
 
   // Closes a channel nothing here uses.
   static void drop(const bt::l2cap::Channel::WeakPtr &channel);
@@ -121,6 +127,8 @@ private:
   bool ready() const { return source_.open() && media_.is_alive() && framesPerPacket_; }
   // The stream may have become ready, or ceased to be.
   void reconsider();
+  // Gives the peer a while to say what volume it keeps before its output is listed.
+  base::Task askVolume(uint64_t link);
   // Waits until `done`, for at most `most`, and answers whether it is.
   template <typename Done> base::Async<bool> until(std::chrono::nanoseconds most, Done done);
   base::Task wakeAfter(std::chrono::nanoseconds delay);
@@ -170,8 +178,18 @@ private:
   uint64_t mediaUse_ = 0;
   size_t framesPerPacket_ = 0;
 
-  // What `outputs` last listed, and when it changed.
+  RemotePeer remote_;
+  // Whether the peer was asked for its volume on this link, and has had its while to answer.
+  bool volumeAsked_ = false;
+  bool volumeKnown_ = false;
+  uint32_t volumeGeneration_ = 1;
+  base::Waiters volumeChanged_;
+
+  // Whether the stream was ready, what `outputs` last listed, whether with the peer's own volume,
+  // and when it changed.
+  bool wasReady_ = false;
   bool listed_ = false;
+  bool volumeListed_ = false;
   uint32_t outputsGeneration_ = 1;
   base::Waiters outputsChanged_;
 

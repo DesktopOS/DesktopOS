@@ -5,7 +5,8 @@ They run on Bumble as a controller of RootCanal of their own, as the mouse does 
 guest finds them by inquiry, pairs with them by secure simple pairing and reaches them over a
 simulated radio. No real headphones' data is behind them: a class of device and an extended inquiry
 response that say headphones, an SDP record for an A2DP sink, and an endpoint that takes SBC and
-reports its delay. They pair as Just Works, having neither a display nor keys.
+reports its delay. They have buttons and keep a volume, through AVRCP. They pair as Just Works,
+having neither a display nor keys.
 
 The suite steers them over TCP, one command a line, each answered by one line starting "ok" or
 "error":
@@ -21,6 +22,10 @@ The suite steers them over TCP, one command a line, each answered by one line st
     listen                 counts from zero
     lead on|off            sets the stream up themselves when they next connect to the host, as some
                            headphones do, rather than leaving it to the host
+    remote                 the volume they keep, from 0 to 127, and whether the host last said that
+                           something is playing or paused
+    press BUTTON           presses play, pause, next, previous, volume-up or volume-down
+    volume N               changes their volume, as their own control does
     close                  ends the stream and keeps the connection
 
     tools/bluetooth/headphones.py --controller tcp-client:127.0.0.1:PORT --control PORT
@@ -36,7 +41,7 @@ import logging
 import struct
 import sys
 
-from bumble import a2dp, avdtp, hci, keys
+from bumble import a2dp, avc, avdtp, avrcp, hci, keys
 from bumble.core import AdvertisingData, PhysicalTransport
 from bumble.device import Connection, Device, DeviceConfiguration
 from bumble.pairing import PairingConfig, PairingDelegate
@@ -49,6 +54,21 @@ NAME = "Test Headphones"
 CLASS_OF_DEVICE = 0x240418
 AUDIO_SINK = 0x110B
 SINK_RECORD = 0x00010001
+TARGET_RECORD = 0x00010002
+CONTROLLER_RECORD = 0x00010003
+
+# The volume they are switched on with, of 127.
+VOLUME = 50
+
+Button = avc.PassThroughFrame.OperationId
+BUTTONS = {
+    "play": Button.PLAY,
+    "pause": Button.PAUSE,
+    "next": Button.FORWARD,
+    "previous": Button.BACKWARD,
+    "volume-up": Button.VOLUME_UP,
+    "volume-down": Button.VOLUME_DOWN,
+}
 
 # What they say sound takes to be heard once it arrives, in tenths of a millisecond.
 DELAY = 1800
@@ -87,12 +107,25 @@ class Sound:
                 self.sounding += 1
 
 
+class Remote(avrcp.Delegate):
+    """The volume the headphones keep, and what they were told of what plays."""
+
+    def __init__(self) -> None:
+        super().__init__([avrcp.EventId.VOLUME_CHANGED])
+        self.volume = VOLUME
+        self.playing = "unknown"
+
+
 class Headphones:
     def __init__(self, device: Device) -> None:
         self.device = device
         self.connection: Connection | None = None
         self.host: hci.Address | None = None
-        device.sdp_service_records = {SINK_RECORD: a2dp.make_audio_sink_service_sdp_records(SINK_RECORD)}
+        device.sdp_service_records = {
+            SINK_RECORD: a2dp.make_audio_sink_service_sdp_records(SINK_RECORD),
+            TARGET_RECORD: avrcp.TargetServiceSdpRecord(TARGET_RECORD).to_service_attributes(),
+            CONTROLLER_RECORD: avrcp.ControllerServiceSdpRecord(CONTROLLER_RECORD).to_service_attributes(),
+        }
         device.inquiry_response = bytes(
             AdvertisingData(
                 [
@@ -113,6 +146,10 @@ class Headphones:
         self.lead = False
         self.listener = avdtp.Listener.for_device(device)
         self.listener.on("connection", self.offer)
+        self.remote = Remote()
+        self.buttons = avrcp.Protocol(self.remote)
+        self.buttons.on("start", lambda: asyncio.create_task(self.watch()))
+        self.buttons.listen(device)
 
     def offer(self, protocol: avdtp.Protocol) -> None:
         """The endpoint, for a signaling channel that opened."""
@@ -149,6 +186,14 @@ class Headphones:
     def disconnected(self) -> None:
         self.connection = None
         self.sink = None
+
+    async def watch(self) -> None:
+        self.remote.playing = "unknown"
+        try:
+            async for status in self.buttons.monitor_playback_status():
+                self.remote.playing = status.name.lower()
+        except Exception as error:
+            logging.warning("the host stopped saying what plays: %r", error)
 
     def streaming(self) -> str:
         stream = self.sink.stream if self.sink else None
@@ -233,6 +278,16 @@ class Headphones:
             return "ok"
         if words in (["lead", "on"], ["lead", "off"]):
             self.lead = words[1] == "on"
+            return "ok"
+        if words == ["remote"]:
+            return f"ok volume={self.remote.volume} playing={self.remote.playing}"
+        if len(words) == 2 and words[0] == "press":
+            await self.buttons.send_key_event(BUTTONS[words[1]], True)
+            await self.buttons.send_key_event(BUTTONS[words[1]], False)
+            return "ok"
+        if len(words) == 2 and words[0] == "volume":
+            self.remote.volume = int(words[1])
+            self.buttons.notify_volume_changed(self.remote.volume)
             return "ok"
         if words == ["close"]:
             await self.sink.stream.close()

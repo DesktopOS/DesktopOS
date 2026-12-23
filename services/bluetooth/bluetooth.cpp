@@ -18,6 +18,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/waiters.h>
 #include <bluetooth.capnp.h>
 #include <bluetooth.rpc.h>
@@ -38,6 +39,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
 #include <policy.capnp.h>
 #include <policy.rpc.h>
 #include <service_registry.capnp.h>
@@ -48,6 +51,8 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include <window.capnp.h>
+#include <window.rpc.h>
 
 // The devices each Bluetooth controller pairs with, kept across boots: the policy over the
 // controllers' Bluetooth interfaces. Controllers are found by following the bluetooth class. A
@@ -359,11 +364,17 @@ public:
   // channel closes.
   static base::Task prompt(std::shared_ptr<Adapter> self);
 
+  // Follows the buttons pressed on its audio devices, until its channel closes.
+  static base::Task buttons(std::shared_ptr<Adapter> self);
+
   // Turns it on or off. On, once it is up, it is given its bonds.
   base::Async<bool> power(bool on);
 
   // Hands it the bonds kept for it that it does not hold.
   base::Async<bool> restore();
+
+  // Tells its audio devices whether something plays.
+  static base::Task tell(std::shared_ptr<Adapter> self, bool playing);
 
   const std::string &name() const { return name_; }
   bool ended() const { return ended_; }
@@ -398,11 +409,115 @@ private:
   std::vector<std::shared_ptr<PromptSheet>> sheets_;
 };
 
+// What audio devices' buttons control: the players the compositor knows, and the volume of a device
+// that keeps none itself. It also follows whether anything plays, which devices are told. Each
+// service is opened when it is first needed, and again if it ends. See
+// drivers/bluetooth.md#buttons-and-volume.
+class Playback {
+public:
+  Playback(base::Executor &executor, std::function<void()> changed)
+      : executor_(executor), changed_(std::move(changed)) {}
+
+  bool playing() const { return playing_; }
+
+  // Follows what plays, from the first audio device on.
+  void follow() {
+    if (!std::exchange(following_, true)) {
+      executor_.spawn(run());
+    }
+  }
+
+  base::Async<bool> press(::BluetoothButton button) {
+    if ((button == ::BluetoothButton::VOLUME_UP) || (button == ::BluetoothButton::VOLUME_DOWN)) {
+      auto opened = co_await base::openService(executor_, "audio");
+      if (!opened.ok()) {
+        co_return false;
+      }
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Audio::kInterfaceId);
+      rpc::Audio::Client audio(transport);
+      transport.start();
+      auto step = audio.stepMasterVolumeRequest();
+      step.setUp(button == ::BluetoothButton::VOLUME_UP);
+      auto stepped = (co_await step.send()).ok();
+      transport.stop();
+      co_return stepped;
+    }
+    auto opened = co_await base::openService(executor_, "windows");
+    if (!opened.ok()) {
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client compositor(transport);
+    transport.start();
+    auto request = compositor.pressRemoteRequest();
+    request.setButton(remoteOf(button));
+    auto pressed = (co_await request.send()).ok();
+    transport.stop();
+    co_return pressed;
+  }
+
+private:
+  static ::RemoteButton remoteOf(::BluetoothButton button) {
+    switch (button) {
+    case ::BluetoothButton::PLAY:
+      return ::RemoteButton::PLAY;
+    case ::BluetoothButton::PAUSE:
+      return ::RemoteButton::PAUSE;
+    case ::BluetoothButton::NEXT:
+      return ::RemoteButton::NEXT;
+    case ::BluetoothButton::PREVIOUS:
+      return ::RemoteButton::PREVIOUS;
+    default:
+      return ::RemoteButton::STOP;
+    }
+  }
+
+  base::Task run() {
+    auto timer = base::Timer::create();
+    for (;;) {
+      auto opened = co_await base::openService(executor_, "windows");
+      if (opened.ok()) {
+        base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                    rpc::Compositor::kInterfaceId);
+        rpc::Compositor::Client compositor(transport);
+        transport.start();
+        uint32_t generation = 0;
+        for (;;) {
+          auto request = compositor.playingRequest();
+          request.setSince(generation);
+          auto told = co_await request.send();
+          if (!told.ok()) {
+            break;
+          }
+          generation = told.results().getGeneration();
+          if (std::exchange(playing_, told.results().getPlaying()) != playing_) {
+            changed_();
+          }
+        }
+        transport.stop();
+      }
+      timer.setAfter(kReopen);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+  }
+
+  // How long after the compositor ended it is opened again.
+  static constexpr auto kReopen = std::chrono::seconds(5);
+
+  base::Executor &executor_;
+  std::function<void()> changed_;
+  bool following_ = false;
+  bool playing_ = false;
+};
+
 // Every controller, the settings, the bonds the key agent keeps, and the generation callers follow.
 class Manager {
 public:
   explicit Manager(base::Executor &executor)
-      : executor_(executor), settings_(executor, [this] { settingsChanged(); }), changes_(executor),
+      : executor_(executor), settings_(executor, [this] { settingsChanged(); }),
+        playback_(executor, [this] { playbackChanged(); }), changes_(executor),
         keepDone_(executor) {
     off_ = settings_.off();
     if (off_) {
@@ -412,6 +527,7 @@ public:
 
   base::Executor &executor() { return executor_; }
   Settings &settings() { return settings_; }
+  Playback &playback() { return playback_; }
   bool off() const { return off_; }
 
   uint64_t generation() const { return generation_; }
@@ -648,6 +764,13 @@ public:
     changed();
   }
 
+  // Tells every controller's audio devices whether something plays.
+  void playbackChanged() {
+    for (const auto &adapter : adapters()) {
+      executor_.spawn(Adapter::tell(adapter, playback_.playing()));
+    }
+  }
+
   // Follows the bluetooth class, giving each controller an Adapter. Controllers withdrawn end
   // theirs, when their channels close.
   base::Task follow() {
@@ -757,6 +880,7 @@ private:
 
   base::Executor &executor_;
   Settings settings_;
+  Playback playback_;
   bool off_ = false;
   uint64_t generation_ = 1;
   base::Waiters changes_;
@@ -832,6 +956,30 @@ base::Async<bool> Adapter::restore() {
     co_return false;
   }
   co_return true;
+}
+
+base::Task Adapter::buttons(std::shared_ptr<Adapter> self) {
+  uint64_t generation = 0;
+  for (;;) {
+    auto request = self->client_.buttonsRequest();
+    request.setSince(generation);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      break;
+    }
+    generation = answered.results().getGeneration();
+    for (auto button : answered.results().getButtons()) {
+      if (!(co_await self->manager_.playback().press(button))) {
+        base::logWarning("A button pressed on an audio device did nothing.");
+      }
+    }
+  }
+}
+
+base::Task Adapter::tell(std::shared_ptr<Adapter> self, bool playing) {
+  auto request = self->client_.setPlayingRequest();
+  request.setPlaying(playing);
+  (void)co_await request.send();
 }
 
 base::Async<bool> Adapter::keepBonds() {
@@ -944,6 +1092,8 @@ base::Task Adapter::close(std::shared_ptr<PromptSheet> sheet) {
 
 base::Task Adapter::run(std::shared_ptr<Adapter> self) {
   self->manager_.executor().spawn(prompt(self));
+  self->manager_.executor().spawn(buttons(self));
+  self->manager_.executor().spawn(tell(self, self->manager_.playback().playing()));
   if (co_await self->describe()) {
     base::logInfo("Found %s, controller %s.", self->name_.c_str(), text(*self->address_).c_str());
   }
@@ -970,6 +1120,9 @@ base::Task Adapter::run(std::shared_ptr<Adapter> self) {
       seen.device = device.getDevice().cStr();
       seen.battery = device.getBattery();
       seen.audio = device.getAudio();
+      if (seen.audio) {
+        self->manager_.playback().follow();
+      }
       self->devices_.push_back(std::move(seen));
     }
     (void)co_await self->keepBonds();

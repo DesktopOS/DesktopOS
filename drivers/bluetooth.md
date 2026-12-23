@@ -593,7 +593,8 @@ Headphones, headsets and speakers are Classic (BR/EDR) devices. The driver pairs
 connected, and publishes it as an [`audio-output` device](audio.md) that plays through it as an A2DP
 source. Sapphire stops at L2CAP and SDP; the rest is [a2dp.cpp](bluetooth/a2dp.cpp), which runs the
 stream, and [avdtp.h](bluetooth/avdtp.h), which holds AVDTP's messages and this side's endpoint apart
-from any channel, so the build machine tests them.
+from any channel, so the build machine tests them. Its [buttons and volume](#buttons-and-volume) are a
+channel of their own.
 
 - **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
   device. A peer whose major class is audio/video is an audio device.
@@ -625,7 +626,7 @@ from any channel, so the build machine tests them.
   whole frames as fit the device's packets and one of the radio's longest, eight at most.
 - **The audio device** is published once, when the device is paired with or its bond restored, and
   stays through disconnections, as a mouse's HID device does. It lists its output, by the name the
-  device gives itself, only while the stream is set up, which is how the
+  device gives itself, only while the stream is set up and once its volume is known, which is how the
   [Audio service](../services/audio.md#choosing-the-output) follows it.
 - **Pacing.** The driver takes each period as it falls due by the computer's clock, encodes it and
   sends it, and the headphones follow with their own. When the radio falls behind, at most 14 packets
@@ -636,6 +637,31 @@ from any channel, so the build machine tests them.
 - **Latency.** Headphones that say how long they take to play what arrives, through AVDTP's delay
   reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds what
   the driver still holds, and [players](../services/audio.md#latency) time their pictures by it.
+
+### Buttons and volume
+
+An audio device's own controls reach the computer through AVRCP 1.6, on a control channel beside the
+stream. [avrcp.h](bluetooth/avrcp.h) holds the protocol apart from any channel, and
+[remote.cpp](bluetooth/remote.cpp) carries it. Whichever side opens the channel first is taken; the
+driver opens it once the stream is set up.
+
+- **Buttons.** Play, pause, stop, next and previous go from the driver to the bluetooth service
+  (`Bluetooth.buttons`), which gives them to the compositor (`Compositor.pressRemote`,
+  [Media keys](../services/windows.md#media-keys)). Volume buttons, which a device that keeps no
+  volume sends, step the master volume.
+- **What plays.** The service follows whether anything plays (`Compositor.playing`) and tells every
+  controller, which tells its devices, since headphones with one button choose by it whether they
+  send play or pause. Titles are not sent: a device that asks is given an empty one.
+- **Volume.** A device that says it tells of its volume keeps one, from 0 to 127, and the master volume
+  is that one while it is the output ([Audio](../services/audio.md#master-volume)). The computer
+  sets it, one command at a time, and hears of changes made on the device. The driver gives a device
+  two seconds to say what its volume is before it lists the output, so that sound does not start
+  at another loudness. A device that keeps none is played to at full volume or lower, as the
+  speakers are.
+- **Percentages** are places on the device's scale: 50% is 64 of 127, whatever loudness it makes of
+  that.
+
+A message the device split over several packets is ignored; none of these is long enough to be.
 
 ### Passkeys from a phone
 
@@ -882,8 +908,11 @@ the bluetooth service and the driver beneath it:
   ended: a new one holds nothing of the phone's.
 - An inquiry finds the headphones by their class of device, and pairing with them through the
   service gives a bond with a link key. The Audio service then plays through them, and two seconds
-  of sound arrive as SBC frames with none missing. Switched off while they play, they pause the
-  suite's player and sound moves elsewhere; switched on, they set the stream up themselves and sound
+  of sound arrive as SBC frames with none missing. The master volume is the one they keep, sets it,
+  and follows it when it is changed on them. They are told whether something plays, and their pause,
+  next and play buttons reach the suite's player. Switched off while they play, they pause the
+  suite's player, sound moves elsewhere and the speakers' volume is what it was; switched on, they set
+  the stream up themselves and sound
   comes back; and once nothing plays the stream is suspended. Switched off, the service lists them
   disconnected; switched on, they connect by themselves, encrypted, and do so again after Bluetooth
   is turned off and on, with the bond the service kept. `bt disconnect` disconnects them while they
@@ -988,8 +1017,7 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - AVRCP, for [audio devices'](#audio-devices) buttons and volume, and FDK AAC's encoder for
-    AAC-LC.
+  - AAC-LC for [audio devices](#audio-devices), with FDK AAC's encoder.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.

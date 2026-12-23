@@ -137,6 +137,18 @@ struct BluetoothPrompt {
   compare @3 :Bool;
 }
 
+# What a button of an audio device's asks for.
+enum BluetoothButton {
+  play @0;
+  pause @1;
+  stop @2;
+  next @3;
+  previous @4;
+  # From a device that leaves its volume to the computer.
+  volumeUp @5;
+  volumeDown @6;
+}
+
 interface Bluetooth {
   # The controller's own address and Bluetooth version (the HCI version number: 10 is 5.1), and
   # which transports it supports. Waits while the controller is coming up or being turned on or
@@ -226,6 +238,15 @@ interface Bluetooth {
   # Disconnects an audio device and keeps its bond, so it may connect again. kNotFound and kNotReady
   # as for `connect`.
   disconnect @13 (address :BluetoothAddress) -> ();
+
+  # The buttons pressed on connected audio devices since `since`, in order, at most the last 16.
+  # Generations start at 1 and count presses; 0 reads now and gives none, and a matching generation
+  # waits for a press.
+  buttons @14 (since :UInt64) -> (generation :UInt64, buttons :List(BluetoothButton));
+
+  # Tells every audio device whether something plays, now and as each connects, by which some choose
+  # whether their button says play or pause.
+  setPlaying @15 (playing :Bool) -> ();
 
   enum Suspend {
     # While the controller has no connection and nothing has crossed the bus for two seconds, as

@@ -2351,7 +2351,13 @@ routing`.
 
 `Compositor.pausePlayback` gives every player that says it plays its play/pause key, and leaves one
 that is paused alone. The [Audio service](audio.md#choosing-the-output) calls it when headphones
-disconnect. It needs `windows:media`, which only the system's manifests grant.
+disconnect.
+
+A remote control, such as [headphones' buttons](../drivers/bluetooth.md#buttons-and-volume), tells
+play from pause, and its buttons come through `Compositor.pressRemote`. Pause pauses everything that
+plays. Play does nothing while something plays, and otherwise goes where a play/pause key would.
+Stop, next and previous go where those keys do. `Compositor.playing` says whether anything plays, for
+the remote to show. These three calls need `windows:media`, which only the system's manifests grant.
 
 The keys work while the session is locked and during [keyboard capture](#keyboard-capture). At most
 16 presses wait for a program that has not asked for them.

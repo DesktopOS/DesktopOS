@@ -85,6 +85,11 @@ constexpr auto kServicesWait = std::chrono::seconds(10);
 // What the computer says it is to Classic peers: a laptop, with audio.
 constexpr uint32_t kLaptopClass = 0x20010c;
 
+// The buttons kept for `buttons`, and the attribute of an SDP record that says what a remote
+// control does.
+constexpr size_t kMostButtons = 16;
+constexpr bt::sdp::AttributeId kRemoteFeatures = 0x0311;
+
 // How long a paired sink has to answer when this side connects to it. Sapphire goes on paging it
 // for half a minute, and a sink that answers then is taken as one that connected by itself.
 constexpr auto kConnectWait = std::chrono::seconds(10);
@@ -107,8 +112,8 @@ constexpr const char *kDsbrVendor = "e65d8884-d4af-4b20-8d03-772ecc3da531";
 // the last time, when it is left off, as Linux allows one recovery in five seconds.
 constexpr auto kRecoveryWindow = std::chrono::seconds(5);
 
-// The channels an audio stream takes, both of its signaling and its media: this side receives
-// little on either, and sends what the peer's own limit allows.
+// The channels an audio device takes, of its stream's signaling and its media, and of its buttons
+// and volume: this side receives little on any, and sends what the peer's own limit allows.
 const bt::l2cap::ChannelParameters kStreamChannel{
     bt::l2cap::RetransmissionAndFlowControlMode::kBasic, std::nullopt, std::nullopt};
 
@@ -331,8 +336,8 @@ struct Sink {
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        changes(executor), agent(*this), prompts(executor), services(executor), published(executor),
-        hearing(executor) {}
+        changes(executor), agent(*this), buttonPressed(executor), prompts(executor),
+        services(executor), published(executor), hearing(executor) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -396,6 +401,13 @@ struct Controller {
 
   // Suspended, or about to be, when no sink is to connect.
   bool suspended = false;
+
+  // The last buttons pressed on its audio devices, the generation the presses so far make, and
+  // whether something plays, as `setPlaying` last said.
+  std::deque<avrcp::Button> buttons;
+  uint64_t pressed = 1;
+  base::Waiters buttonPressed;
+  bool playing = false;
 
   // Counts prompts appearing and going, for `prompts`.
   uint64_t prompted = 1;
@@ -990,13 +1002,18 @@ base::Async<bool> offersSink(Controller &controller, bt::PeerId id) {
   }
 }
 
+avrcp::Playback playbackOf(const Controller &controller) {
+  return controller.playing ? avrcp::Playback::kPlaying : avrcp::Playback::kPaused;
+}
+
 // Makes the sink a Classic peer is served as, or gives the one it has.
 Sink &sinkFor(Controller &controller, bt::PeerId id, const std::string &name) {
   auto &sink = controller.sinks[id.value()];
   if (!sink.audio) {
     sink.name = name;
     sink.audio = std::make_shared<AudioPeer>(
-        controller.executor, name, [&controller, id](bt::l2cap::ChannelCallback opened) {
+        controller.executor, name,
+        [&controller, id](bt::l2cap::ChannelCallback opened) {
           if (!controller.initialized) {
             opened({});
             return;
@@ -1004,7 +1021,25 @@ Sink &sinkFor(Controller &controller, bt::PeerId id, const std::string &name) {
           controller.adapter->bredr()->OpenL2capChannel(id, bt::l2cap::kAVDTP,
                                                         bt::gap::kNoSecurityRequirements,
                                                         kStreamChannel, std::move(opened));
+        },
+        [&controller, id](bt::l2cap::ChannelCallback opened) {
+          if (!controller.initialized) {
+            opened({});
+            return;
+          }
+          controller.adapter->bredr()->OpenL2capChannel(id, bt::l2cap::kAVCTP,
+                                                        bt::gap::kNoSecurityRequirements,
+                                                        kStreamChannel, std::move(opened));
+        },
+        [&controller](avrcp::Button button) {
+          if (controller.buttons.size() == kMostButtons) {
+            controller.buttons.pop_front();
+          }
+          controller.buttons.push_back(button);
+          ++controller.pressed;
+          controller.buttonPressed.notify();
         });
+    sink.audio->remote().setPlayback(playbackOf(controller));
     if (auto *peer = controller.adapter->peer_cache()->FindById(id); peer && peer->name()) {
       sink.audio->setLabel(*peer->name());
     }
@@ -1058,17 +1093,17 @@ base::Async<bool> withdraw(Controller &controller, Sink sink) {
   co_return true;
 }
 
-// A Classic peer opened an AVDTP channel to this side's audio source.
-void streamOpened(Controller &controller, bt::l2cap::Channel::WeakPtr channel) {
+// The sink a Classic peer that opened `channel` to this side is, or null, having closed it.
+AudioPeer *openedBy(Controller &controller, const bt::l2cap::Channel::WeakPtr &channel) {
   if (!controller.initialized || !channel.is_alive()) {
-    return;
+    return nullptr;
   }
   auto id = controller.adapter->bredr()->GetPeerId(channel->link_handle());
   if (auto found = controller.sinks.find(id.value()); found != controller.sinks.end()) {
-    found->second.audio->take(std::move(channel));
-  } else {
-    AudioPeer::drop(channel);
+    return found->second.audio.get();
   }
+  AudioPeer::drop(channel);
+  return nullptr;
 }
 
 // The record headphones find this side's audio source by, when they connect by themselves.
@@ -1084,6 +1119,29 @@ bt::sdp::ServiceRecord sourceRecord() {
   record.AddProfile(bt::sdp::profile::kAdvancedAudioDistribution, 1, 3);
   // A player.
   record.SetAttribute(bt::sdp::kA2DP_SupportedFeatures, DataElement(uint16_t{0x0001}));
+  return record;
+}
+
+// The records headphones find this side's buttons and volume by: the player their buttons control,
+// and the controller of the volume they keep.
+bt::sdp::ServiceRecord remoteRecord(bool target) {
+  using bt::sdp::DataElement;
+  using bt::sdp::ServiceRecord;
+  bt::sdp::ServiceRecord record;
+  if (target) {
+    record.SetServiceClassUUIDs({bt::sdp::profile::kAVRemoteControlTarget});
+  } else {
+    record.SetServiceClassUUIDs(
+        {bt::sdp::profile::kAVRemoteControl, bt::sdp::profile::kAVRemoteControlController});
+  }
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kL2CAP,
+                               DataElement(bt::l2cap::kAVCTP));
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kAVCTP,
+                               DataElement(uint16_t{0x0104}));
+  record.AddProfile(bt::sdp::profile::kAVRemoteControl, 1, 6);
+  // Category 1, a player, and as a controller category 2, an amplifier's volume, too.
+  record.SetAttribute(kRemoteFeatures,
+                      DataElement(static_cast<uint16_t>(target ? 0x0001 : 0x0003)));
   return record;
 }
 
@@ -1393,11 +1451,26 @@ base::Async<bool> bringUp(Controller &controller) {
           records.push_back(sourceRecord());
           if (!classic->RegisterService(std::move(records), kStreamChannel,
                                         [bound](bt::l2cap::Channel::WeakPtr channel, const auto &) {
-                                          streamOpened(*bound, std::move(channel));
+                                          if (auto *audio = openedBy(*bound, channel)) {
+                                            audio->take(std::move(channel));
+                                          }
                                         })) {
             base::logWarning("%s cannot offer its audio source; headphones that connect by "
                              "themselves may not find it.",
                              bound->name.c_str());
+          }
+          records.clear();
+          records.push_back(remoteRecord(/*target=*/true));
+          records.push_back(remoteRecord(/*target=*/false));
+          if (!classic->RegisterService(std::move(records), kStreamChannel,
+                                        [bound](bt::l2cap::Channel::WeakPtr channel, const auto &) {
+                                          if (auto *audio = openedBy(*bound, channel)) {
+                                            audio->remote().take(std::move(channel));
+                                          }
+                                        })) {
+            base::logWarning(
+                "%s cannot offer its remote control; headphones' buttons may not work.",
+                bound->name.c_str());
           }
         }
         const auto &state = bound->adapter->state();
@@ -1958,6 +2031,33 @@ public:
       error = SystemCallError::kTimedOut;
     }
     context.fail(error);
+  }
+
+  base::rpc::Handled buttons(ButtonsContext context) override {
+    auto since = context.params().getSince();
+    while (since == controller_.pressed) {
+      co_await controller_.buttonPressed;
+    }
+    auto now = controller_.pressed;
+    auto count =
+        since && (since < now) ? std::min<uint64_t>(now - since, controller_.buttons.size()) : 0;
+    context.results().setGeneration(now);
+    auto list = context.results().initButtons(static_cast<unsigned>(count));
+    for (unsigned i = 0; i < count; ++i) {
+      // In the order of BluetoothButton.
+      list.set(i, static_cast<::BluetoothButton>(
+                      controller_.buttons[controller_.buttons.size() - count + i]));
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled setPlaying(SetPlayingContext context) override {
+    controller_.playing = context.params().getPlaying();
+    for (auto &[identifier, sink] : controller_.sinks) {
+      sink.audio->remote().setPlayback(playbackOf(controller_));
+    }
+    context.reply();
+    co_return;
   }
 
   base::rpc::Handled setPowered(SetPoweredContext context) override {

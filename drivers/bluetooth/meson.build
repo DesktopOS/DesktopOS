@@ -5,6 +5,9 @@ capnp_schemas += {'bluetooth': 'drivers/bluetooth.capnp'}
 
 program_sources += {
   'Bluetooth': files(
+    '../firmware/firmware.cpp',
+    '../hid/functions.cpp',
+    '../hid/report.cpp',
     'a2dp.cpp',
     'bluetooth.cpp',
     'dispatcher.cpp',
@@ -12,10 +15,8 @@ program_sources += {
     'hogp.cpp',
     'intel.cpp',
     'pcie.cpp',
+    'remote.cpp',
     'usb.cpp',
-    '../firmware/firmware.cpp',
-    '../hid/report.cpp',
-    '../hid/functions.cpp',
   ) + sapphire_patched_headers,
 }
 # Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
@@ -76,3 +77,12 @@ bluetooth_audio_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags + libsbc_include,
 )
 test('bluetooth audio stream', bluetooth_audio_test)
+
+# The audio device's remote control: its buttons, what it is told of what plays, and its volume.
+bluetooth_remote_test = executable(
+  'bluetooth-remote-test',
+  files('avrcp_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('bluetooth remote control', bluetooth_remote_test)
