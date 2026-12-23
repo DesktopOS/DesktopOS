@@ -33,6 +33,8 @@ public:
     bool random = false;
     // Its battery's charge in percent, or -1 while not connected or for one that does not say.
     int battery = -1;
+    // Whether it is an audio device its controller, being up, can connect to.
+    bool audio = false;
   };
 
   // A peer a scan heard.
@@ -55,10 +57,11 @@ public:
   std::vector<Device> devices;
 
   // The picker's own: what the last scan heard that can be paired with, whether a scan or a
-  // command is under way, the device being paired with, and what the last command left to say,
-  // which both menus show until the next.
+  // command is under way, the device being paired with, the address of the one being connected to,
+  // and what the last command left to say, which the menus show until the next.
   std::vector<Found> found;
   std::string pairing;
+  std::string connecting;
   std::string message;
   bool busy = false, scanning = false, scanned = false;
 
@@ -277,18 +280,31 @@ public:
     return menu;
   }
 
-  // A paired device: its address, whether it is connected, and forgetting it, which closes the
+  // A paired device: its address, whether it is connected, connecting to an audio device or
+  // disconnecting it, whose row stays to show what came of it, and forgetting it, which closes the
   // menu, since the device leaves it.
   bar::Menu deviceDetails(size_t index, const Device &device) const {
     bar::Menu menu{deviceMenu(index), {}, kWidth, 0};
     menu.entries.push_back(bar::Entry::note("device-name", nameOf(device)));
     menu.entries.push_back(bar::Entry::note("device-address", "Address " + device.address));
-    menu.entries.push_back(
-        bar::Entry::note("device-state", device.connected ? "Connected" : "Not connected"));
+    menu.entries.push_back(bar::Entry::note("device-state", device.address == connecting
+                                                                ? "Connecting…"
+                                                            : device.connected ? "Connected"
+                                                                               : "Not connected"));
     if (device.connected && (device.battery >= 0)) {
       menu.entries.push_back(bar::Entry::note("device-battery", "Battery " + charge(device)));
     }
+    if (!message.empty()) {
+      menu.entries.push_back(bar::Entry::note("device-message", message));
+    }
     menu.entries.push_back(bar::Entry::separator("device-actions"));
+    if (device.audio) {
+      auto number = std::to_string(index);
+      menu.entries.push_back(device.connected
+                                 ? bar::Entry::action("disconnect-" + number, "Disconnect", !busy)
+                                 : bar::Entry::action("connect-" + number, "Connect", !busy));
+      menu.entries.back().stays = true;
+    }
     menu.entries.push_back(
         bar::Entry::action("forget-" + std::to_string(index), "Forget This Device", !busy));
     return menu;

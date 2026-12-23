@@ -513,13 +513,9 @@ follows the `bluetooth` class, as the wireless service follows radios:
 - **The `bt` command** ([bt.cpp](../apps/bluetooth/bt.cpp)) speaks to the service: on its own it
   lists the controllers and the paired devices, whether each is connected, as what device and with
   what battery; `bt scan` lists what a controller hears, the strongest first, with each device's
-  address as `bt pair` takes it, which pairs with it, showing a passkey as the bar does; `bt forget`
-  forgets a device; and `bt off` and `bt on` turn Bluetooth off and on.
-
-Still proposed:
-
-- **Connecting and disconnecting** a paired device by hand, with `bt connect` and
-  `bt disconnect`, and from the bar item.
+  address as `bt pair` takes it, which pairs with it, showing a passkey as the bar does;
+  `bt connect` and `bt disconnect` [connect to an audio device](#audio-devices) and disconnect it;
+  `bt forget` forgets a device; and `bt off` and `bt on` turn Bluetooth off and on.
 
 ### The bar item
 
@@ -531,8 +527,9 @@ The service publishes Bluetooth on the bar as `bar.bluetooth`, a
   says why there are none.
 - **Its menu** turns Bluetooth off and on, and lists the paired devices, each saying whether it is
   connected, with its battery's charge when it is and gives one, and opening a menu of its own with
-  its address, its battery and Forget This Device. The tooltip gives each connected device's
-  battery too.
+  its address, its battery and Forget This Device, and for an [audio device](#audio-devices)
+  Connect or Disconnect. That menu stays open to say what came of either. The tooltip gives each
+  connected device's battery too.
 - **Pair a Device…** opens the pairing menu, which scans for six seconds each time it is shown
   (the Shell tells the item which menu it shows) and lists what the driver can pair with, strongest
   first: devices that accept a connection, give a name, and say they are HID devices, by their
@@ -608,6 +605,11 @@ from any channel, so the build machine tests them.
 - **Reconnecting.** Headphones switched on page the computer they last used, so the controller
   answers pages while a paired audio device is disconnected, and only then. The driver encrypts the
   link with the bond's key and then counts the device connected.
+- **Connecting by hand.** Headphones that a phone used last do not page the computer, so the driver
+  pages them when `Bluetooth.connect` asks, for up to ten seconds, and then sets the stream up
+  itself. `disconnect` keeps the bond, and Sapphire refuses the device's own connections for the
+  next 30 s, so that it stays disconnected. A mouse or keyboard has neither: it connects when it is
+  used.
 - **Strangers.** While the controller answers pages, any device in range can connect. The driver
   disconnects one it is not paired with, and the pairing delegate refuses it a pairing.
 - **What the computer says it is.** Its name to Classic peers is the host name, and its class of
@@ -713,6 +715,12 @@ and handed over four queued reports within a millisecond. Through a hub still aw
 show; that happened when the mouse moved 2 to 4 s after stopping, while hubs suspended 2 s after
 their last device, which is why a hub suspends along with its last device
 ([Selective suspend](README.md#selective-suspend)). Some lag remained noticeable even then.
+
+Audio devices are disconnected before the computer sleeps, and none can connect until it wakes, so
+that headphones are free for a phone meanwhile. Waking does not connect to them again, since they
+may be playing for the phone. They connect if they page the computer, or
+[by hand](#audio-devices). A controller that faulted while awake and was brought up again does
+connect again to those it had.
 
 ### Pairing
 
@@ -878,7 +886,10 @@ the bluetooth service and the driver beneath it:
   suite's player and sound moves elsewhere; switched on, they set the stream up themselves and sound
   comes back; and once nothing plays the stream is suspended. Switched off, the service lists them
   disconnected; switched on, they connect by themselves, encrypted, and do so again after Bluetooth
-  is turned off and on, with the bond the service kept. Forgotten, they are disconnected.
+  is turned off and on, with the bond the service kept. `bt disconnect` disconnects them while they
+  are on, and `bt connect` connects to them and sets the stream up. On x86_64 the computer sleeps and
+  wakes: they are let go, and `bt connect` gets them back. Forgotten, they are disconnected, and the
+  service refuses to connect to them.
 
 A mouse, keyboard or headphones an earlier run left in the service, since the test media's data volume outlasts
 a run, is forgotten first. The suite reads the passkey from the driver, as the service does, and the

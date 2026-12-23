@@ -35625,14 +35625,21 @@ static int watchAcpiPowerButton() {
   // event that already happened, but it is the order a caller would use.
   executor.spawn([](desktop::rpc::Acpi::Client &firmware, bool &answered, int &failures,
                     std::function<void()> finish) -> desktop::base::Task {
-    auto request = firmware.watchRequest();
-    request.setSeen(0);
+    // An earlier test may have suspended the machine, whose waking is then the latest event.
+    auto before = firmware.watchRequest();
+    before.setSeen(0);
+    auto waiting = before.send();
 
     // Only now, since the harness presses the button when it reads this, and nothing should be
     // pressed before a listener is waiting.
     desktop::base::logInfo("ACPI-EVENT power-button");
 
-    auto told = co_await request.send();
+    auto told = co_await waiting;
+    if (told.ok() && (told.results().getEvent() == ::Event::RESUMED)) {
+      auto request = firmware.watchRequest();
+      request.setSeen(told.results().getCount());
+      told = co_await request.send();
+    }
     answered = true;
 
     if (!told.ok()) {

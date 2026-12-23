@@ -115,6 +115,9 @@ struct BluetoothDevice {
   # Its battery's charge in percent, from its Battery service, or -1 while it is disconnected or
   # has no Battery service.
   battery @6 :Int8 = -1;
+
+  # Whether it is an audio device, which `connect` can connect to.
+  audio @7 :Bool;
 }
 
 # A pairing `pair` is making that waits for the person: a passkey they type on the peer, as a
@@ -213,6 +216,16 @@ interface Bluetooth {
   # drivers/bluetooth.md#service-data.
   serviceData @11 (uuids :List(UInt16), since :UInt64, milliseconds :UInt32)
       -> (generation :UInt64, heard :List(BluetoothServiceData));
+
+  # Connects to an audio device the controller holds the bond of, for one that does not connect by
+  # itself, as headphones a phone used last do not. Replies once it is connected, at once if it was.
+  # kNotFound for an address that is not such a device's, kTimedOut if it does not answer or would
+  # not encrypt, and kNotReady while the controller is off.
+  connect @12 (address :BluetoothAddress) -> ();
+
+  # Disconnects an audio device and keeps its bond, so it may connect again. kNotFound and kNotReady
+  # as for `connect`.
+  disconnect @13 (address :BluetoothAddress) -> ();
 
   enum Suspend {
     # While the controller has no connection and nothing has crossed the bus for two seconds, as

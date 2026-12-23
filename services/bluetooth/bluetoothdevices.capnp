@@ -35,6 +35,9 @@ interface BluetoothDevices {
 
     # Its battery's charge in percent, or -1 while it is not connected or does not say.
     battery @6 :Int8 = -1;
+
+    # Whether it is an audio device its controller holds, which `connect` can connect to.
+    audio @7 :Bool;
   }
 
   # Generations start at 1; 0 reads now, and a matching generation waits for a change: a controller
@@ -60,4 +63,10 @@ interface BluetoothDevices {
   # on, when each controller comes up and is given its bonds again. Kept in the system.bluetooth
   # settings, so it lasts across restarts.
   setOff @4 (off :Bool) -> ();
+
+  # Connects to an audio device paired with, or disconnects it and keeps it paired, as
+  # Bluetooth.connect and disconnect do. kNotFound when no controller that is up holds it, and
+  # otherwise their errors.
+  connect @5 (address :Bluetooth.BluetoothAddress) -> ();
+  disconnect @6 (address :Bluetooth.BluetoothAddress) -> ();
 }

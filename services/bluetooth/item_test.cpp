@@ -91,6 +91,36 @@ int main() {
   check(entry(state, "device-0")->detail == "Not connected" && !entry(state, "device-battery"),
         "a disconnected device gives no battery");
   picker.devices.front() = {"c0:de:5c:00:00:01", "MX Master 3S", true};
+  check(!entry(state, "connect-0") && !entry(state, "disconnect-0"),
+        "a mouse, which connects by itself, has neither Connect nor Disconnect");
+
+  // An audio device is connected to and disconnected from its menu, which stays to say what came
+  // of it.
+  Picker headphones;
+  headphones.controller = true;
+  headphones.up = true;
+  headphones.devices = {{"c0:de:5c:00:00:05", "Headphones", true}};
+  headphones.devices.front().audio = true;
+  state = headphones.state();
+  check(entry(state, "disconnect-0") && entry(state, "disconnect-0")->enabled &&
+            entry(state, "disconnect-0")->stays && !entry(state, "connect-0"),
+        "connected headphones can be disconnected");
+  headphones.devices.front().connected = false;
+  state = headphones.state();
+  check(entry(state, "connect-0") && entry(state, "connect-0")->enabled &&
+            entry(state, "connect-0")->stays && !entry(state, "disconnect-0"),
+        "disconnected headphones can be connected to");
+  headphones.busy = true;
+  headphones.connecting = "c0:de:5c:00:00:05";
+  state = headphones.state();
+  check(entry(state, "device-state")->label == "Connecting…" && !entry(state, "connect-0")->enabled,
+        "headphones being connected to say so");
+  headphones.busy = false;
+  headphones.connecting.clear();
+  headphones.message = "Could not connect to Headphones";
+  check(entry(headphones.state(), "device-message") &&
+            entry(headphones.state(), "device-message")->label == headphones.message,
+        "a connection that failed says so in the device's menu");
 
   // A scan's devices: those that cannot be served, say nothing of what they are, as a ceiling fan
   // with only a name, or are paired already are left out, and the rest are listed strongest first.

@@ -17,6 +17,7 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/pageset.h>
+#include <base/power.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -46,6 +47,7 @@
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -67,10 +69,9 @@
 // mutes the computer. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
 // service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. The
 // simulated headphones (tools/bluetooth/headphones.py) are Classic: an inquiry finds them, they
-// pair without a passkey, sound plays through them, and they connect again by themselves, also with
-// the bond the service kept. Runs where tools/run.py started them and named their control ports in
-// btports=.
-// See drivers/bluetooth.md.
+// pair without a passkey, sound plays through them, `bt` disconnects and connects them, and they
+// connect again by themselves, also with the bond the service kept. Runs where tools/run.py started
+// them and named their control ports in btports=. See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -1046,9 +1047,11 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
         co_await heard("what played over the stream the headphones set up did not arrive") && good;
   }
   (void)headphones.ask("lead off");
-  if (!(co_await until(executor, 50, [&]() -> base::Async<bool> {
+  // The driver suspends it five seconds after the session ends, half of what this waits.
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
         co_return heardBy(headphones).state == "open";
       }))) {
+    base::logError("The headphones say: %s", headphones.ask("stream").c_str());
     fail("the headphones' stream was not suspended once nothing played");
     good = false;
   }
@@ -1167,7 +1170,53 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
   }
   auto again = co_await cycle("the headphones did not connect again once they woke");
 
-  // Off and on, the service hands back the bond it kept, which the headphones connect with.
+  // Disconnected and connected to by hand, with headphones that leave the stream to the computer.
+  // They stay switched on meanwhile, as when a phone has them.
+  auto [disconnectedBy, parted] = bt({"disconnect", addressText(address)});
+  if ((disconnectedBy != 0) || !(co_await until(executor, kReadyAttempts, gone))) {
+    base::logError("bt disconnect exited with %d and printed: %s", disconnectedBy, parted.c_str());
+    fail("bt disconnect did not disconnect the headphones");
+  }
+  auto join = [&](const char *what) -> base::Async<bool> {
+    auto [connectedBy, joined] = bt({"connect", addressText(address)});
+    if ((connectedBy != 0) || !(co_await until(executor, kReadyAttempts, connected)) ||
+        !(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+          co_return heardBy(headphones).state == "open";
+        }))) {
+      base::logError("bt connect exited with %d and printed: %s", connectedBy, joined.c_str());
+      base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+      fail(what);
+      co_return false;
+    }
+    co_return true;
+  };
+  if (co_await join("bt connect did not connect to the headphones and set their stream up")) {
+    printf("  Disconnected and connected to the headphones by hand.\n");
+  }
+
+#ifdef __x86_64__
+  // Asleep, the computer lets them go, and waking does not take them back. The harness, which its
+  // USB disk tells apart, wakes it; a display that cannot be suspended refuses.
+  struct stat harness = {};
+  long refused = 0;
+  if (!stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
+    base::logInfo("SUSPEND requested");
+    if (power::suspend("the suite's Bluetooth test", refused)) {
+      if (!(co_await until(executor, kReadyAttempts, gone))) {
+        base::logError("The headphones say: %s", headphones.ask("state").c_str());
+        fail("the headphones stayed connected to a computer that slept");
+      } else if (co_await join("the headphones could not be connected to after a sleep")) {
+        printf("  Asleep, the computer let the headphones go, and connected to them once awake.\n");
+      }
+    } else if (refused != static_cast<long>(SystemCallError::kNoCall)) {
+      base::logError("Suspending gave %ld.", refused);
+      fail("the computer would not sleep with headphones connected");
+    }
+  }
+#endif
+
+  // Off and on, with their stream set up, the service hands back the bond it kept, which the
+  // headphones connect with.
   for (auto off : {true, false}) {
     auto request = bluetooth.setOffRequest();
     request.setOff(off);
@@ -1193,6 +1242,11 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
         co_return headphones.ask("state").starts_with("ok connected=0");
       }))) {
     fail("the headphones were not forgotten and disconnected");
+  }
+  auto stranger = bluetooth.connectRequest();
+  stranger.initAddress().setBytes(capnp::Data::Reader(address.data(), address.size()));
+  if ((co_await stranger.send()).status() != SystemCallError::kNotFound) {
+    fail("the service would connect to headphones it is not paired with");
   }
   (void)headphones.ask("unbond");
   co_return true;
@@ -1574,7 +1628,15 @@ base::Task exercise(base::Executor &executor, int &failures) {
     fail("the service still lists the forgotten mouse");
   }
   auto remaining = co_await controller.bondsRequest().send();
-  if (!remaining.ok() || remaining.results().getBonds().size()) {
+  auto kept = !remaining.ok();
+  if (remaining.ok()) {
+    // Headphones an interrupted run left paired are forgotten later.
+    for (auto bond : remaining.results().getBonds()) {
+      auto bytes = bond.getAddress().getBytes();
+      kept = kept || std::ranges::equal(bytes, mouseAddress);
+    }
+  }
+  if (kept) {
     fail("the controller kept the forgotten mouse's bond");
   }
   if (!(co_await until(executor, kReadyAttempts, [&]() { return mouseSays("ok connected=0"); }))) {

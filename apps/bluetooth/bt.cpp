@@ -26,8 +26,9 @@
 
 // Shows and changes what the bluetooth service keeps: each controller, the devices paired with and
 // whether they are connected. `bt scan` lists the devices a controller hears, `bt pair` pairs
-// with one and keeps its bond, `bt forget` forgets one, and `bt off` and `bt on` turn Bluetooth off
-// and on. See drivers/bluetooth.md.
+// with one and keeps its bond, `bt connect` and `bt disconnect` connect to an audio device and
+// disconnect it, `bt forget` forgets a device, and `bt off` and `bt on` turn Bluetooth off and on.
+// See drivers/bluetooth.md.
 namespace {
 using namespace desktop;
 
@@ -39,6 +40,7 @@ int usage(int status) {
   fprintf(out, "usage: bt [status]\n");
   fprintf(out, "       bt scan [SECONDS] [--controller NAME]\n");
   fprintf(out, "       bt pair ADDRESS [random | public] [--controller NAME]\n");
+  fprintf(out, "       bt connect | disconnect ADDRESS\n");
   fprintf(out, "       bt forget ADDRESS\n");
   fprintf(out, "       bt on | off\n");
   fprintf(out, "  status   show the controllers and paired devices (the default)\n");
@@ -48,6 +50,8 @@ int usage(int status) {
   fprintf(out, "  pair     pair with a device at an address scan shows. A keyboard's\n");
   fprintf(out, "           passkey appears on screen to type on the keyboard. Without random or\n");
   fprintf(out, "           public, an address with its two highest bits set is random.\n");
+  fprintf(out, "  connect, disconnect\n");
+  fprintf(out, "           connect to a paired audio device, or disconnect it\n");
   fprintf(out, "  forget   remove a paired device\n");
   fprintf(out, "  on, off  turn Bluetooth on or off; this persists across restarts\n");
   fprintf(out,
@@ -309,7 +313,8 @@ base::Async<int> run(base::Executor &executor, std::vector<std::string> argument
     } else {
       printf("Paired with %s.\n", arguments[1].c_str());
     }
-  } else if ((command == "forget") && (arguments.size() == 2)) {
+  } else if (((command == "forget") || (command == "connect") || (command == "disconnect")) &&
+             (arguments.size() == 2)) {
     auto bytes = parse(arguments[1]);
     if (!bytes) {
       transport.stop();
@@ -327,18 +332,38 @@ base::Async<int> run(base::Executor &executor, std::vector<std::string> argument
       }
     }
     if (!type) {
-      fprintf(stderr, "bt: forget: %s is not paired.\n", arguments[1].c_str());
+      fprintf(stderr, "bt: %s: %s is not paired.\n", command.c_str(), arguments[1].c_str());
       status = 1;
     } else {
-      auto request = bluetooth.forgetRequest();
-      auto address = request.initAddress();
-      address.setBytes(capnp::Data::Reader(bytes->data(), bytes->size()));
-      address.setType(*type);
-      auto answered = co_await request.send();
-      if (!answered.ok()) {
-        status = fail("forget", answered.status());
+      auto fill = [&](::BluetoothAddress::Builder address) {
+        address.setBytes(capnp::Data::Reader(bytes->data(), bytes->size()));
+        address.setType(*type);
+      };
+      auto ended = SystemCallError::kSuccess;
+      const char *said = "Forgot";
+      if (command == "forget") {
+        auto request = bluetooth.forgetRequest();
+        fill(request.initAddress());
+        ended = (co_await request.send()).status();
+      } else if (command == "connect") {
+        auto request = bluetooth.connectRequest();
+        fill(request.initAddress());
+        ended = (co_await request.send()).status();
+        said = "Connected to";
       } else {
-        printf("Forgot %s.\n", arguments[1].c_str());
+        auto request = bluetooth.disconnectRequest();
+        fill(request.initAddress());
+        ended = (co_await request.send()).status();
+        said = "Disconnected";
+      }
+      if (ended == SystemCallError::kNotFound) {
+        fprintf(stderr, "bt: %s: %s is not an audio device, or Bluetooth is off.\n",
+                command.c_str(), arguments[1].c_str());
+        status = 1;
+      } else if (ended != SystemCallError::kSuccess) {
+        status = fail(command.c_str(), ended);
+      } else {
+        printf("%s %s.\n", said, arguments[1].c_str());
       }
     }
   } else if (((command == "on") || (command == "off")) && (arguments.size() == 1)) {

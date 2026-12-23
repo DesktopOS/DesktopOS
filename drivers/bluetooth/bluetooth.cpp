@@ -85,6 +85,13 @@ constexpr auto kServicesWait = std::chrono::seconds(10);
 // What the computer says it is to Classic peers: a laptop, with audio.
 constexpr uint32_t kLaptopClass = 0x20010c;
 
+// How long a paired sink has to answer when this side connects to it. Sapphire goes on paging it
+// for half a minute, and a sink that answers then is taken as one that connected by itself.
+constexpr auto kConnectWait = std::chrono::seconds(10);
+
+// How long a sink has to disconnect when it is asked to.
+constexpr auto kDisconnectWait = std::chrono::seconds(2);
+
 // How long turning a controller off waits for it to answer its reset.
 constexpr auto kResetWait = std::chrono::seconds(2);
 
@@ -386,6 +393,9 @@ struct Controller {
   std::vector<std::shared_ptr<AudioPeer>> retiredSinks;
   bool connectable = false;
   bool connectableChanging = false;
+
+  // Suspended, or about to be, when no sink is to connect.
+  bool suspended = false;
 
   // Counts prompts appearing and going, for `prompts`.
   uint64_t prompted = 1;
@@ -755,8 +765,9 @@ void keepConnectable(Controller &controller) {
   if (!controller.initialized || controller.connectableChanging || !controller.adapter->bredr()) {
     return;
   }
-  auto want = std::ranges::any_of(controller.sinks,
-                                  [](const auto &entry) { return !entry.second.connected; });
+  auto want = !controller.suspended && std::ranges::any_of(controller.sinks, [](const auto &entry) {
+    return !entry.second.connected;
+  });
   if (want == controller.connectable) {
     return;
   }
@@ -764,6 +775,7 @@ void keepConnectable(Controller &controller) {
   controller.adapter->bredr()->SetConnectable(
       want, [&controller, want](const bt::hci::Result<> &status) {
         controller.connectableChanging = false;
+        controller.changes.notify();
         if (status.is_error()) {
           base::logWarning("%s could not %s listening for its audio devices.",
                            controller.name.c_str(), want ? "start" : "stop");
@@ -774,18 +786,32 @@ void keepConnectable(Controller &controller) {
       });
 }
 
-// Encrypts a Classic peer's link, connecting first if it is not connected: with the bond's link
-// key, or by pairing if `pair` asked for that. Sapphire confirms a pairing by itself only on a link
-// this side made, and the agent refuses any nothing asked for.
-base::Async<bool> connectClassic(Controller &controller, bt::PeerId id) {
+// Answers false after `delay`, unless something answered before.
+base::Task giveUp(base::Executor &executor, std::shared_ptr<Answer<bool>> answer,
+                  std::chrono::nanoseconds delay) {
+  auto timer = base::Timer::create();
+  timer.setAfter(delay);
+  (void)co_await base::Awaitable(executor, timer.handle());
+  answer->offer(false);
+}
+
+// Connects to a Classic peer, waiting for as long as Sapphire tries, or for `limit`.
+base::Async<bool> connectClassic(Controller &controller, bt::PeerId id,
+                                 std::optional<std::chrono::nanoseconds> limit = std::nullopt) {
   auto connected = std::make_shared<Answer<bool>>(controller.executor);
   if (!controller.adapter->bredr()->Connect(
           id, [connected](auto status, auto) { connected->offer(status.is_ok()); })) {
     co_return false;
   }
+  if (limit) {
+    controller.executor.spawn(giveUp(controller.executor, connected, *limit));
+  }
   co_return co_await connected->wait();
 }
 
+// Encrypts a connected Classic peer's link, with the bond's link key, or by pairing if `pair` asked
+// for that. Sapphire confirms a pairing by itself only on a link this side made, and the agent
+// refuses any nothing asked for.
 base::Async<bool> encryptClassic(Controller &controller, bt::PeerId id) {
   auto secured = std::make_shared<Answer<bool>>(controller.executor);
   controller.adapter->bredr()->Pair(
@@ -794,31 +820,118 @@ base::Async<bool> encryptClassic(Controller &controller, bt::PeerId id) {
   co_return co_await secured->wait();
 }
 
-// A sink that connected by itself: once its link is encrypted with its bond, it is connected.
-base::Task welcome(Controller &controller, bt::PeerId id) {
+// Sets `expired`, which it gives, after `delay`, and wakes `waiters` to see it.
+std::shared_ptr<bool> expireAfter(Controller &controller, base::Waiters &waiters,
+                                  std::chrono::nanoseconds delay) {
+  auto expired = std::make_shared<bool>(false);
+  controller.executor.spawn([](Controller &controller, base::Waiters &waiters,
+                               std::chrono::nanoseconds delay,
+                               std::shared_ptr<bool> expired) -> base::Task {
+    auto timer = base::Timer::create();
+    timer.setAfter(delay);
+    (void)co_await base::Awaitable(controller.executor, timer.handle());
+    *expired = true;
+    waiters.notify();
+  }(controller, waiters, delay, expired));
+  return expired;
+}
+
+// Connects a sink, answering whether it is: one that connected by itself, or, as `ours` says, one
+// this side connects to. It is connected once its link is encrypted with its bond.
+base::Async<bool> join(Controller &controller, bt::PeerId id, bool ours) {
   Busy busy(controller);
-  auto secured =
-      (co_await connectClassic(controller, id)) && (co_await encryptClassic(controller, id));
+  if (ours) {
+    for (;;) {
+      auto held = controller.sinks.find(id.value());
+      if (!controller.initialized || controller.suspended || (held == controller.sinks.end())) {
+        co_return false;
+      }
+      if (held->second.connected) {
+        co_return true;
+      }
+      if (!std::exchange(held->second.securing, true)) {
+        break;
+      }
+      // It is connecting already.
+      co_await controller.changes;
+    }
+  }
+  auto secured = (co_await connectClassic(controller, id, kConnectWait)) &&
+                 (co_await encryptClassic(controller, id));
   auto found = controller.sinks.find(id.value());
   if (found == controller.sinks.end()) {
-    co_return;
+    co_return false;
   }
   auto &sink = found->second;
   sink.securing = false;
   auto *peer = controller.adapter->peer_cache()->FindById(id);
-  if (secured && peer && peer->bredr() && peer->bredr()->connected()) {
+  if (secured && !controller.suspended && peer && peer->bredr() && peer->bredr()->connected()) {
     sink.connected = true;
     base::logInfo("%s: %s connected again.", controller.name.c_str(), sink.name.c_str());
     if (auto name = peer->name()) {
       sink.audio->setLabel(*name);
     }
-    sink.audio->attach(/*ours=*/false);
-    controller.changed();
+    sink.audio->attach(ours);
   } else {
-    base::logWarning("%s: %s connected, but would not encrypt with its bond.",
-                     controller.name.c_str(), sink.name.c_str());
+    base::logWarning("%s: %s %s.", controller.name.c_str(), sink.name.c_str(),
+                     ours ? "did not connect, or would not encrypt with its bond"
+                          : "connected, but would not encrypt with its bond");
     (void)controller.adapter->bredr()->Disconnect(id, bt::gap::DisconnectReason::kPairingFailed);
   }
+  controller.changed();
+  co_return sink.connected;
+}
+
+base::Task welcome(Controller &controller, bt::PeerId id) {
+  (void)co_await join(controller, id, /*ours=*/false);
+}
+
+// Connects again to the sinks a controller had before it was brought up afresh.
+base::Task rejoin(Controller &controller, std::vector<bt::PeerId> ids) {
+  for (auto id : ids) {
+    (void)co_await join(controller, id, /*ours=*/true);
+  }
+}
+
+// Waits until `settled`, which a change of the controller's may bring about, for as long as a
+// disconnection may take, and answers whether it is.
+base::Async<bool> settle(Controller &controller, std::function<bool()> settled) {
+  if (settled()) {
+    co_return true;
+  }
+  auto expired = expireAfter(controller, controller.changes, kDisconnectWait);
+  while (!settled() && !*expired) {
+    co_await controller.changes;
+  }
+  co_return settled();
+}
+
+// Disconnects a sink, keeping its bond, and answers whether it went.
+base::Async<bool> part(Controller &controller, bt::PeerId id) {
+  Busy busy(controller);
+  (void)controller.adapter->bredr()->Disconnect(id, bt::gap::DisconnectReason::kApiRequest);
+  co_return co_await settle(controller, [&controller, id] {
+    auto held = controller.sinks.find(id.value());
+    return (held == controller.sinks.end()) || !held->second.connected;
+  });
+}
+
+// Disconnects every sink and stops answering pages, before the computer sleeps.
+base::Async<bool> release(Controller &controller) {
+  Busy busy(controller);
+  controller.suspended = true;
+  keepConnectable(controller);
+  for (const auto &[identifier, sink] : controller.sinks) {
+    if (sink.connected) {
+      (void)controller.adapter->bredr()->Disconnect(bt::PeerId(identifier),
+                                                    bt::gap::DisconnectReason::kApiRequest);
+    }
+  }
+  co_return co_await settle(controller, [&controller] {
+    return !controller.connectableChanging &&
+           std::ranges::none_of(controller.sinks,
+                                [](const auto &entry) { return entry.second.connected; });
+  });
 }
 
 // Drops the link of a Classic peer that is not paired, which any device in range can make while the
@@ -861,15 +974,7 @@ void classicChanged(Controller &controller, const bt::gap::Peer &peer) {
 
 // Waits for a connected Classic peer's services, answering whether it offers an A2DP sink.
 base::Async<bool> offersSink(Controller &controller, bt::PeerId id) {
-  auto expired = std::make_shared<bool>(false);
-  controller.executor.spawn(
-      [](Controller &controller, std::shared_ptr<bool> expired) -> base::Task {
-        auto timer = base::Timer::create();
-        timer.setAfter(kServicesWait);
-        (void)co_await base::Awaitable(controller.executor, timer.handle());
-        *expired = true;
-        controller.services.notify();
-      }(controller, expired));
+  auto expired = expireAfter(controller, controller.services, kServicesWait);
   for (;;) {
     auto *peer = controller.initialized ? controller.adapter->peer_cache()->FindById(id) : nullptr;
     if (!peer || !peer->bredr()) {
@@ -1350,13 +1455,7 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
             bt::hci_spec::kReset),
         [reset](auto, const bt::hci::EventPacket &) { reset->offer(true); });
     if (sent.ok()) {
-      controller.executor.spawn(
-          [](base::Executor &executor, std::shared_ptr<Answer<bool>> reset) -> base::Task {
-            auto timer = base::Timer::create();
-            timer.setAfter(kResetWait);
-            (void)co_await base::Awaitable(executor, timer.handle());
-            reset->offer(false);
-          }(controller.executor, reset));
+      controller.executor.spawn(giveUp(controller.executor, reset, kResetWait));
       if (!co_await reset->wait()) {
         base::logWarning("%s did not answer its reset.", controller.name.c_str());
       }
@@ -1387,7 +1486,13 @@ base::Task bringUpAgain(Controller &controller, const char *why) {
     co_return;
   }
   std::vector<bt::gap::BondingData> bonds;
+  std::vector<bt::PeerId> joined;
   if (controller.initialized) {
+    for (const auto &[identifier, sink] : controller.sinks) {
+      if (sink.connected) {
+        joined.push_back(bt::PeerId(identifier));
+      }
+    }
     controller.adapter->peer_cache()->ForEach([&bonds](const bt::gap::Peer &peer) {
       if (hasLinkKey(peer) || hasLongTermBond(peer)) {
         bt::gap::BondingData data;
@@ -1414,6 +1519,7 @@ base::Task bringUpAgain(Controller &controller, const char *why) {
   (void)co_await bringDown(controller, /*reset=*/false);
   if (co_await bringUp(controller)) {
     (void)restoreBonds(controller, std::move(bonds));
+    controller.executor.spawn(rejoin(controller, std::move(joined)));
   }
   controller.changing = false;
   controller.ready.notify();
@@ -1444,7 +1550,11 @@ void faulted(Controller &controller) {
 
 // Answers whether a PCIe controller came back from a suspend, or else brings it up again.
 base::Task wakePcie(Controller &controller) {
-  if (!(co_await controller.pcie->wake())) {
+  auto woke = co_await controller.pcie->wake();
+  controller.suspended = false;
+  if (woke) {
+    keepConnectable(controller);
+  } else {
     controller.executor.spawn(bringUpAgain(controller, "did not come back from the suspend"));
   }
 }
@@ -1715,6 +1825,7 @@ public:
       }
       entry.setConnected(sink.connected);
       entry.setDevice(sink.device.c_str());
+      entry.setAudio(true);
     }
     for (const auto &[identifier, hid] : controller_.peers) {
       auto entry = list[i++];
@@ -1823,6 +1934,30 @@ public:
     controller_.reap();
     context.reply();
     co_return;
+  }
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto error = SystemCallError::kSuccess;
+    if (auto id = sinkNamed(context.params().getAddress(), error)) {
+      if (co_await join(controller_, *id, /*ours=*/true)) {
+        context.reply();
+        co_return;
+      }
+      error = SystemCallError::kTimedOut;
+    }
+    context.fail(error);
+  }
+
+  base::rpc::Handled disconnect(DisconnectContext context) override {
+    auto error = SystemCallError::kSuccess;
+    if (auto id = sinkNamed(context.params().getAddress(), error)) {
+      if (co_await part(controller_, *id)) {
+        context.reply();
+        co_return;
+      }
+      error = SystemCallError::kTimedOut;
+    }
+    context.fail(error);
   }
 
   base::rpc::Handled setPowered(SetPoweredContext context) override {
@@ -1982,6 +2117,25 @@ public:
   }
 
 private:
+  // The sink a caller names by its address, or why there is none.
+  std::optional<bt::PeerId> sinkNamed(::BluetoothAddress::Reader named, SystemCallError &error) {
+    if (!controller_.initialized) {
+      error = SystemCallError::kNotReady;
+      return std::nullopt;
+    }
+    auto address = peerAddress(named);
+    if (!address) {
+      error = SystemCallError::kInvalid;
+      return std::nullopt;
+    }
+    auto *peer = controller_.adapter->peer_cache()->FindByAddress(*address);
+    if (!peer || !controller_.sinks.contains(peer->identifier().value())) {
+      error = SystemCallError::kNotFound;
+      return std::nullopt;
+    }
+    return peer->identifier();
+  }
+
   void disconnect(bt::PeerId id) {
     controller_.adapter->le()->Disconnect(id);
     if (auto *classic = controller_.adapter->bredr()) {
@@ -2089,11 +2243,18 @@ public:
   // holds its packets. Waking resets a USB controller, though, so resume brings it up again. A PCIe
   // controller is asked into D3 and back, and brought up again if it does not come back, as after
   // a suspend to RAM, which takes its power.
+  //
+  // Sinks are disconnected first, so headphones are free for another device while the computer
+  // sleeps. They are not connected to again on waking, since they may be playing for it.
   base::rpc::Handled suspend(SuspendContext context) override {
+    while (controller_.changing) {
+      co_await controller_.ready;
+    }
+    if (controller_.initialized && !(co_await release(controller_))) {
+      base::logWarning("%s: an audio device did not disconnect before the suspend.",
+                       controller_.name.c_str());
+    }
     if (controller_.pcie) {
-      while (controller_.changing) {
-        co_await controller_.ready;
-      }
       (void)co_await controller_.pcie->sleep(context.params().getIdle());
     }
     context.reply();
@@ -2102,10 +2263,15 @@ public:
 
   base::rpc::Handled resume(ResumeContext context) override {
     context.reply();
+    if (controller_.pcie) {
+      controller_.executor.spawn(wakePcie(controller_));
+      co_return;
+    }
+    controller_.suspended = false;
     if (controller_.usb) {
       controller_.executor.spawn(bringUpAgain(controller_, "was reset by the resume"));
-    } else if (controller_.pcie) {
-      controller_.executor.spawn(wakePcie(controller_));
+    } else {
+      keepConnectable(controller_);
     }
     co_return;
   }

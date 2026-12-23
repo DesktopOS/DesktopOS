@@ -345,6 +345,7 @@ public:
     bool connected = false;
     std::string device;
     int battery = -1;
+    bool audio = false;
   };
 
   Adapter(Manager &manager, std::string name, base::Channel channel);
@@ -543,6 +544,27 @@ public:
     }
     changed();
     co_return SystemCallError::kSuccess;
+  }
+
+  // Connects to an audio device, or disconnects it, through the controller that holds it.
+  base::Async<SystemCallError> link(Address address, bool on) {
+    for (const auto &adapter : adapters()) {
+      auto held = std::ranges::any_of(adapter->devices(), [&address](const auto &device) {
+        return device.audio && (device.address == address);
+      });
+      if (!adapter->up() || !held) {
+        continue;
+      }
+      if (on) {
+        auto request = adapter->client().connectRequest();
+        fill(request.initAddress(), address.bytes, address.random);
+        co_return (co_await request.send()).status();
+      }
+      auto request = adapter->client().disconnectRequest();
+      fill(request.initAddress(), address.bytes, address.random);
+      co_return (co_await request.send()).status();
+    }
+    co_return SystemCallError::kNotFound;
   }
 
   // Forgets a device: its controller forgets it, and its keys and settings go. kNotFound if nothing
@@ -947,6 +969,7 @@ base::Task Adapter::run(std::shared_ptr<Adapter> self) {
       seen.connected = device.getConnected();
       seen.device = device.getDevice().cStr();
       seen.battery = device.getBattery();
+      seen.audio = device.getAudio();
       self->devices_.push_back(std::move(seen));
     }
     (void)co_await self->keepBonds();
@@ -997,6 +1020,7 @@ public:
             entry.setConnected(seen.connected);
             entry.setDevice(seen.device.c_str());
             entry.setBattery(static_cast<int8_t>(seen.battery));
+            entry.setAudio(seen.audio);
           }
         }
       }
@@ -1056,6 +1080,28 @@ public:
     }
     context.reply();
     co_return;
+  }
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto address = addressOf(context.params().getAddress());
+    auto error =
+        address ? co_await manager_.link(*address, /*on=*/true) : SystemCallError::kInvalid;
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled disconnect(DisconnectContext context) override {
+    auto address = addressOf(context.params().getAddress());
+    auto error =
+        address ? co_await manager_.link(*address, /*on=*/false) : SystemCallError::kInvalid;
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    context.reply();
   }
 
   base::rpc::Handled setOff(SetOffContext context) override {
@@ -1189,6 +1235,10 @@ public:
       manager_.executor().spawn(scan());
     } else if (auto index = numbered(entry, "pair-", picker.found.size())) {
       manager_.executor().spawn(pair(picker.found[*index]));
+    } else if (auto index = numbered(entry, "connect-", picker.devices.size())) {
+      manager_.executor().spawn(link(picker.devices[*index], /*on=*/true));
+    } else if (auto index = numbered(entry, "disconnect-", picker.devices.size())) {
+      manager_.executor().spawn(link(picker.devices[*index], /*on=*/false));
     } else if (auto index = numbered(entry, "forget-", picker.devices.size())) {
       auto device = picker.devices[*index];
       auto address = parse(device.address);
@@ -1243,6 +1293,7 @@ private:
         for (const auto &seen : adapter->devices()) {
           if (seen.address == paired.address) {
             device.connected = device.connected || seen.connected;
+            device.audio = device.audio || (adapter->up() && seen.audio);
             if (seen.connected) {
               device.battery = seen.battery;
             }
@@ -1319,6 +1370,24 @@ private:
                     [&](const Picker::Found &each) { return each.address == peer.address; });
     } else {
       picker.message = pairFailure(status, name);
+    }
+    end();
+  }
+
+  // Connects to an audio device, or disconnects it.
+  base::Task link(Picker::Device device, bool on) {
+    begin();
+    if (on) {
+      picker_.connecting = device.address;
+      publisher_.publish(picker_.state());
+    }
+    auto address = parse(device.address);
+    auto status = address ? co_await manager_.link(Address{*address, device.random}, on)
+                          : SystemCallError::kInvalid;
+    picker_.connecting.clear();
+    if (status != SystemCallError::kSuccess) {
+      picker_.message = std::string(on ? "Could not connect to " : "Could not disconnect ") +
+                        Picker::nameOf(device);
     }
     end();
   }
