@@ -15,10 +15,10 @@ publishes its HID device and connects to it again when it wakes, and the service
 hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
 ([Pairing](#pairing)); a simulated phone's broadcasts reach programs as [passkeys from a
 phone](#passkeys-from-a-phone) do; and simulated headphones pair and reconnect over Classic and play
-what the computer plays, as SBC ([Audio devices](#audio-devices)). On the laptop, the driver loads
-the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects ([On
-the laptop](#on-the-laptop)). The XPS 13's controller, integrated in its chipset, works through a
-[PCIe transport](#the-pcie-transport). The rest is under [Later](#later) or marked proposed.
+what the computer plays, as AAC or SBC ([Audio devices](#audio-devices)). On the laptop, the driver
+loads the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects
+([On the laptop](#on-the-laptop)). The XPS 13's controller, integrated in its chipset, works through
+a [PCIe transport](#the-pcie-transport). The rest is under [Later](#later) or marked proposed.
 
 ## The hardware
 
@@ -592,9 +592,10 @@ it is noticeable.
 Headphones, headsets and speakers are Classic (BR/EDR) devices. The driver pairs with one, keeps it
 connected, and publishes it as an [`audio-output` device](audio.md) that plays through it as an A2DP
 source. Sapphire stops at L2CAP and SDP; the rest is [a2dp.cpp](bluetooth/a2dp.cpp), which runs the
-stream, and [avdtp.h](bluetooth/avdtp.h), which holds AVDTP's messages and this side's endpoint apart
-from any channel, so the build machine tests them. Its [buttons and volume](#buttons-and-volume) are a
-channel of their own.
+stream, [avdtp.h](bluetooth/avdtp.h), which holds AVDTP's messages and this side's endpoints, and
+[encoder.cpp](bluetooth/encoder.cpp), which makes the stream's packets. The last two hold no channel,
+so the build machine tests them. Its [buttons and volume](#buttons-and-volume) are a channel of their
+own.
 
 - **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
   device. A peer whose major class is audio/video is an audio device.
@@ -617,13 +618,20 @@ channel of their own.
   device a laptop's. Its SDP record offers an A2DP source, for headphones that look for one.
 - **Setting the stream up.** Either side may. The driver does at once with a device it just paired
   with, and gives one that connected by itself two seconds to start first, since both starting
-  together is refused by some. It reads the device's endpoints, configures the first free one that
-  takes SBC, and opens it, trying three times.
-- **The codec** is SBC through Google's [libsbc](https://github.com/google/libsbc) (Apache-2.0),
-  unmodified in `external/libsbc` and compiled into the driver, at 48 kHz in joint stereo with 16
-  blocks, 8 subbands and a bitpool of 51, or the device's highest if that is lower: 345 kbit/s.
-  Every device must take SBC at 48 kHz, so no other rate is offered. An RTP packet holds as many
-  whole frames as fit the device's packets and one of the radio's longest, eight at most.
+  together is refused by some. It reads the device's endpoints and configures and opens a free one,
+  trying three times: one for AAC if there is one, or one for SBC if the device refuses AAC or two
+  tries at it came to nothing. A device that sets the stream up chooses between this side's two
+  endpoints.
+- **AAC** is AAC-LC through [FDK AAC](../ports/fdk-aac/README.md)'s encoder, in stereo at 48 kHz and
+  a constant 256 kbit/s, or the device's highest rate if that is lower, down to 128. A device that
+  takes AAC only at 44.1 kHz is sent SBC, so nothing is resampled for it. Each frame of 1,024
+  samples is an RTP packet of its own, and is kept short enough for one of the device's, which
+  lowers the rate for a device whose packets are short.
+- **SBC** is through Google's [libsbc](https://github.com/google/libsbc) (Apache-2.0), unmodified in
+  `external/libsbc` and compiled into the driver, at 48 kHz in joint stereo with 16 blocks, 8
+  subbands and a bitpool of 51, or the device's highest if that is lower: 345 kbit/s. Every device
+  must take SBC at 48 kHz. An RTP packet holds as many whole frames as fit the device's packets and
+  one of the radio's longest, eight at most.
 - **The audio device** is published once, when the device is paired with or its bond restored, and
   stays through disconnections, as a mouse's HID device does. It lists its output, by the name the
   device gives itself, only while the stream is set up and once its volume is known, which is how the
@@ -633,10 +641,13 @@ channel of their own.
   wait and the oldest is dropped. A session goes on to nobody while the device is disconnected, until
   the Audio service moves it.
 - **Suspending.** The stream starts with a session and is suspended five seconds after the last one
-  ends, so a pause between tracks does not stop the headphones' amplifier.
+  ends, so a pause between tracks does not stop the headphones' amplifier. A session that ends has
+  what its codec still holds sent after it, so the end of a sound is heard.
 - **Latency.** Headphones that say how long they take to play what arrives, through AVDTP's delay
-  reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds what
-  the driver still holds, and [players](../services/audio.md#latency) time their pictures by it.
+  reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds the
+  periods still queued, the codec's own delay, which is 33 ms for AAC and 1.5 ms for SBC, and the
+  wait for the first packet to fill. [Players](../services/audio.md#latency) time their pictures by
+  it.
 
 ### Buttons and volume
 
@@ -908,15 +919,15 @@ the bluetooth service and the driver beneath it:
   ended: a new one holds nothing of the phone's.
 - An inquiry finds the headphones by their class of device, and pairing with them through the
   service gives a bond with a link key. The Audio service then plays through them, and two seconds
-  of sound arrive as SBC frames with none missing. The master volume is the one they keep, sets it,
+  of sound arrive as AAC with none of it missing. The master volume is the one they keep, sets it,
   and follows it when it is changed on them. They are told whether something plays, and their pause,
   next and play buttons reach the suite's player. Switched off while they play, they pause the
-  suite's player, sound moves elsewhere and the speakers' volume is what it was; switched on, they set
-  the stream up themselves and sound
-  comes back; and once nothing plays the stream is suspended. Switched off, the service lists them
-  disconnected; switched on, they connect by themselves, encrypted, and do so again after Bluetooth
-  is turned off and on, with the bond the service kept. `bt disconnect` disconnects them while they
-  are on, and `bt connect` connects to them and sets the stream up. On x86_64 the computer sleeps and
+  suite's player, sound moves elsewhere and the speakers' volume is what it was; switched on, they
+  set the stream up themselves, as SBC, and sound comes back; and once nothing plays the stream is
+  suspended. Switched off, the service lists them disconnected; switched on, they connect by
+  themselves, encrypted, and do so again after Bluetooth is turned off and on, with the bond the
+  service kept. `bt disconnect` disconnects them while they are on, and `bt connect` connects to
+  them and sets the stream up, as SBC since they then refuse AAC. On x86_64 the computer sleeps and
   wakes: they are let go, and `bt connect` gets them back. Forgotten, they are disconnected, and the
   service refuses to connect to them.
 
@@ -1017,7 +1028,6 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - AAC-LC for [audio devices](#audio-devices), with FDK AAC's encoder.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.

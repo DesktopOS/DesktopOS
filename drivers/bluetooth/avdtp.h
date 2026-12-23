@@ -14,12 +14,14 @@
 #include <optional>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
-// AVDTP 1.3, the protocol A2DP sets up and controls an audio stream with, and A2DP's SBC codec
-// parameters: messages and their fragments, what an endpoint says it can do, and this side's one
-// endpoint, a source. It holds no channel and no clock, so the build machine tests it; a2dp.h
-// carries it over L2CAP. See drivers/bluetooth.md#audio-devices.
+// AVDTP 1.3, the protocol A2DP sets up and controls an audio stream with, and the parameters of the
+// codecs A2DP carries: messages and their fragments, what an endpoint says it can do, this side's
+// endpoints, which are sources, and the headers of the stream's packets. It holds no channel and no
+// clock, so the build machine tests it; encoder.h fills the packets, and a2dp.h carries it all over
+// L2CAP. See drivers/bluetooth.md#audio-devices.
 namespace desktop::bluetooth::avdtp {
 using Bytes = std::vector<uint8_t>;
 
@@ -160,7 +162,7 @@ enum class Category : uint8_t {
 };
 
 struct Codec {
-  static constexpr uint8_t kSbc = 0;
+  static constexpr uint8_t kSbc = 0, kAac = 2;
 
   uint8_t type = 0xff;
   Bytes information;
@@ -227,11 +229,13 @@ inline Bytes writeCapabilities(const Capabilities &capabilities) {
   return body;
 }
 
-// SBC as this side sends it: 48 kHz, which every sink takes, in joint stereo with 16 blocks, 8
-// subbands and loudness allocation. The bitpool, which sets the quality, is as high as the sink
-// takes, up to what A2DP recommends for high quality at that rate: 345 kbit/s.
+// The rate of everything this side sends, which every sink takes as SBC.
+inline constexpr uint32_t kRate = 48000;
+
+// SBC as this side sends it: in joint stereo with 16 blocks, 8 subbands and loudness
+// allocation. The bitpool, which sets the quality, is as high as the sink takes, up to what A2DP
+// recommends for high quality at that rate: 345 kbit/s.
 struct Sbc {
-  static constexpr uint32_t kRate = 48000;
   static constexpr unsigned kFrameSamples = 128;
   static constexpr uint8_t kRateBit = 0x10, kJointStereoBit = 0x01;
   static constexpr uint8_t kParameters = 0x10 | 0x04 | 0x01;
@@ -290,73 +294,114 @@ struct Sbc {
   }
 };
 
-// Lays SBC frames out in RTP packets, each as many whole frames as fit in one packet of the media
-// channel. The timestamp counts samples and the sequence number packets, both across packets that
-// were never sent, so the sink sees what it missed.
-class Packer {
+// AAC-LC as this side sends it, in stereo, at a constant rate as high as the sink takes, up to 256
+// kbit/s. A sink need take only 44.1 kHz, and one that does not take 48 is sent SBC.
+struct Aac {
+  static constexpr unsigned kFrameSamples = 1024;
+  static constexpr uint8_t kMpeg2Lc = 0x80, kRateBit = 0x80, kStereoBit = 0x04, kVariableBit = 0x80;
+
+  // SBC sounds better than AAC below the least.
+  static constexpr uint32_t kLeastBitRate = 128'000, kMostBitRate = 256'000;
+
+  // In bits per second, as configured, where zero leaves it open; and whether the sink was told it
+  // may vary, which a constant one also satisfies.
+  uint32_t bitRate = kMostBitRate;
+  bool variable = false;
+
+  // The rate to encode at.
+  uint32_t rate() const { return bitRate ? std::min(bitRate, kMostBitRate) : kMostBitRate; }
+
+  static Codec offered() { return Aac{}.configured(); }
+
+  static std::optional<Aac> choose(const Codec &codec) {
+    const auto &can = codec.information;
+    if ((codec.type != Codec::kAac) || (can.size() < 6) || !(can[0] & kMpeg2Lc) ||
+        !(can[2] & kRateBit) || !(can[2] & kStereoBit)) {
+      return std::nullopt;
+    }
+    Aac chosen{Aac{bitRateIn(can)}.rate()};
+    return chosen.bitRate < kLeastBitRate ? std::nullopt : std::optional(chosen);
+  }
+
+  Codec configured() const {
+    return {Codec::kAac,
+            {kMpeg2Lc, 0, kRateBit | kStereoBit,
+             static_cast<uint8_t>((variable ? kVariableBit : 0) | (bitRate >> 16)),
+             static_cast<uint8_t>(bitRate >> 8), static_cast<uint8_t>(bitRate)}};
+  }
+
+  static std::pair<std::optional<Aac>, Error> read(const Codec &codec) {
+    if ((codec.type != Codec::kAac) || (codec.information.size() < 6)) {
+      return {std::nullopt, Error::kUnsupportedCodec};
+    }
+    const auto &set = codec.information;
+    if (set[1] || ((set[2] & 0xf0) != kRateBit)) {
+      return {std::nullopt, Error::kUnsupportedRate};
+    }
+    if ((set[2] & 0x0c) != kStereoBit) {
+      return {std::nullopt, Error::kUnsupportedChannelMode};
+    }
+    Aac read{bitRateIn(set), (set[3] & kVariableBit) != 0};
+    if ((set[0] != kMpeg2Lc) || (read.rate() < kLeastBitRate)) {
+      return {std::nullopt, Error::kUnsupportedConfiguration};
+    }
+    return {read, Error{}};
+  }
+
+private:
+  static uint32_t bitRateIn(const Bytes &information) {
+    return (uint32_t{information[3] & 0x7fu} << 16) | (uint32_t{information[4]} << 8) |
+           information[5];
+  }
+};
+
+// How a stream carries its sound.
+using Format = std::variant<Sbc, Aac>;
+
+// The parameters to configure a sink with these capabilities to, or nothing for one this side has
+// no codec for.
+inline std::optional<Format> choose(const Codec &codec) {
+  if (auto aac = Aac::choose(codec)) {
+    return *aac;
+  }
+  if (auto sbc = Sbc::choose(codec)) {
+    return *sbc;
+  }
+  return std::nullopt;
+}
+
+// The headers of a stream's RTP packets. The timestamp counts samples and the sequence number
+// packets, both across packets that were never sent, so the sink sees what it missed.
+class Rtp {
 public:
-  static constexpr size_t kHeader = 12 + 1;
+  static constexpr size_t kHeader = 12;
 
-  // The count's field in the payload header is four bits.
-  static constexpr size_t kMostFrames = 15;
-
-  static size_t framesPerPacket(size_t most, size_t frameSize) {
-    if (!frameSize || (most < kHeader + frameSize)) {
-      return 0;
-    }
-    return std::min(kMostFrames, (most - kHeader) / frameSize);
-  }
-
-  // Room for one more frame in the packet being filled.
-  std::span<uint8_t> frame(size_t frameSize) {
-    if (packet_.empty()) {
-      packet_.resize(kHeader);
-    }
-    auto at = packet_.size();
-    packet_.resize(at + frameSize);
-    ++frames_;
-    return std::span(packet_).subspan(at);
-  }
-
-  size_t frames() const { return frames_; }
-
-  // The packet filled so far, starting the next.
-  Bytes take() {
-    auto packet = std::exchange(packet_, {});
+  // Fills in the header a packet of `frames` samples begins with. `marked` says that it ends a
+  // unit that could have been split over several, as AAC's payload format asks.
+  void stamp(std::span<uint8_t> packet, unsigned frames, bool marked) {
     packet[0] = 0x80;
-    packet[1] = 96;
+    packet[1] = static_cast<uint8_t>((marked ? 0x80 : 0) | 96);
     packet[2] = static_cast<uint8_t>(sequence_ >> 8);
     packet[3] = static_cast<uint8_t>(sequence_);
     for (unsigned byte = 0; byte < 4; ++byte) {
       packet[4 + byte] = static_cast<uint8_t>(timestamp_ >> (24 - 8 * byte));
+      packet[8 + byte] = byte == 3;
     }
-    packet[11] = 1;
-    packet[12] = static_cast<uint8_t>(frames_);
     ++sequence_;
-    timestamp_ += static_cast<uint32_t>(frames_ * Sbc::kFrameSamples);
-    frames_ = 0;
-    return packet;
-  }
-
-  // Drops what is not in a packet yet, as a stream that stops does.
-  void clear() {
-    packet_.clear();
-    frames_ = 0;
+    timestamp_ += frames;
   }
 
 private:
-  Bytes packet_;
-  size_t frames_ = 0;
   uint16_t sequence_ = 0;
   uint32_t timestamp_ = 0;
 };
 
-// This side's endpoint, a source of SBC audio, which plays to one sink at a time. Either side may
-// set the stream up and control it: `answer` replies to what the peer asks, and the `set`, `opened`
-// and other calls record what the peer accepted.
+// This side's endpoints, a source of AAC and one of SBC, of which one at a time plays to one sink.
+// Either side may set the stream up and control it: `answer` replies to what the peer asks, and the
+// `set`, `opened` and other calls record what the peer accepted.
 class Source {
 public:
-  static constexpr uint8_t kId = 1;
+  static constexpr uint8_t kSbcId = 1, kAacId = 2;
 
   enum class State : uint8_t { kIdle, kConfigured, kOpen, kStreaming };
 
@@ -366,7 +411,10 @@ public:
   bool open() const { return state_ >= State::kOpen; }
   bool streaming() const { return state_ == State::kStreaming; }
   uint8_t peer() const { return peer_; }
-  const Sbc &codec() const { return codec_; }
+  const Format &codec() const { return codec_; }
+
+  // This side's endpoint for that codec.
+  uint8_t id() const { return std::holds_alternative<Aac>(codec_) ? kAacId : kSbcId; }
 
   // How long the peer said its sound takes from arriving to being heard, in tenths of a
   // millisecond, if it did.
@@ -376,7 +424,7 @@ public:
   bool suspendedByPeer() const { return suspendedByPeer_; }
 
   // What the peer accepted of this side's commands.
-  void set(uint8_t peer, Sbc codec, bool delayReporting) {
+  void set(uint8_t peer, Format codec, bool delayReporting) {
     state_ = State::kConfigured;
     peer_ = peer;
     codec_ = codec;
@@ -398,16 +446,19 @@ public:
   // The configuration as SetConfiguration carries it.
   Bytes configuration() const {
     Capabilities set{.transport = true, .delayReporting = delayReporting_};
-    set.codec = codec_.configured();
+    set.codec = std::visit([](const auto &codec) { return codec.configured(); }, codec_);
     return writeCapabilities(set);
   }
 
   // Answers a command of the peer's, changing the stream as it asks.
   Message answer(const Message &command) {
     switch (command.signal) {
-    case Signal::kDiscover:
-      return accept(command,
-                    {static_cast<uint8_t>((kId << 2) | (state_ != State::kIdle ? 2 : 0)), 0});
+    case Signal::kDiscover: {
+      // Both are in use when either is. A sink that chooses for itself may take the first.
+      auto used = state_ != State::kIdle ? 2 : 0;
+      return accept(command, {static_cast<uint8_t>((kAacId << 2) | used), 0,
+                              static_cast<uint8_t>((kSbcId << 2) | used), 0});
+    }
     case Signal::kGetCapabilities:
     case Signal::kGetAllCapabilities: {
       if (auto error = wrong(command); error) {
@@ -416,20 +467,20 @@ public:
       // Only the later command may list delay reporting.
       Capabilities can{.transport = true,
                        .delayReporting = command.signal == Signal::kGetAllCapabilities};
-      can.codec = Sbc::offered();
+      can.codec = (command.body[0] >> 2) == kAacId ? Aac::offered() : Sbc::offered();
       return accept(command, writeCapabilities(can));
     }
     case Signal::kSetConfiguration:
       return configure(command);
     case Signal::kGetConfiguration:
-      if (auto error = wrong(command); error || (state_ == State::kIdle)) {
+      if (auto error = wrongStream(command); error || (state_ == State::kIdle)) {
         return reject(command, {code(error.value_or(Error::kEndpointNotInUse))});
       }
       return accept(command, configuration());
     case Signal::kReconfigure:
       return reconfigure(command);
     case Signal::kOpen:
-      if (auto error = wrong(command); error || (state_ != State::kConfigured)) {
+      if (auto error = wrongStream(command); error || (state_ != State::kConfigured)) {
         return reject(command, {code(error.value_or(Error::kBadState))});
       }
       opened();
@@ -437,7 +488,7 @@ public:
     case Signal::kStart:
     case Signal::kSuspend: {
       auto start = command.signal == Signal::kStart;
-      auto error = wrong(command);
+      auto error = wrongStream(command);
       if (error || (state_ != (start ? State::kOpen : State::kStreaming))) {
         // These name the endpoint that failed, since they can carry several.
         auto endpoint = command.body.empty() ? uint8_t{0} : command.body[0];
@@ -452,13 +503,13 @@ public:
       return accept(command);
     }
     case Signal::kClose:
-      if (auto error = wrong(command); error || !open()) {
+      if (auto error = wrongStream(command); error || !open()) {
         return reject(command, {code(error.value_or(Error::kBadState))});
       }
       reset();
       return accept(command);
     case Signal::kAbort:
-      if (!wrong(command)) {
+      if (!wrongStream(command)) {
         reset();
       }
       return accept(command);
@@ -466,7 +517,7 @@ public:
       if (command.body.size() != 3) {
         return reject(command, {code(Error::kBadLength)});
       }
-      if (auto error = named(command); error || (state_ == State::kIdle)) {
+      if (auto error = namedStream(command); error || (state_ == State::kIdle)) {
         return reject(command, {code(error.value_or(Error::kBadState))});
       }
       delay_ = static_cast<uint16_t>((command.body[1] << 8) | command.body[2]);
@@ -486,16 +537,37 @@ private:
     return {command.label, Kind::kReject, command.signal, std::move(body)};
   }
 
-  // Why the endpoint a command starts with is not this one, and for `wrong`, or it is not all the
-  // command carries.
+  // Why the endpoint a command starts with is not one of this side's, and for `wrong`, or it is not
+  // all the command carries. The other two are for a command about the stream, which must name the
+  // endpoint it uses.
   static std::optional<Error> named(const Message &command) {
     if (command.body.empty()) {
       return Error::kBadLength;
     }
-    return (command.body[0] >> 2) == kId ? std::nullopt : std::optional(Error::kBadEndpoint);
+    auto id = command.body[0] >> 2;
+    return (id == kSbcId) || (id == kAacId) ? std::nullopt : std::optional(Error::kBadEndpoint);
   }
   static std::optional<Error> wrong(const Message &command) {
     return command.body.size() == 1 ? named(command) : std::optional(Error::kBadLength);
+  }
+  std::optional<Error> namedStream(const Message &command) const {
+    if (auto error = named(command)) {
+      return error;
+    }
+    return (state_ == State::kIdle) || ((command.body[0] >> 2) == id())
+               ? std::nullopt
+               : std::optional(Error::kBadEndpoint);
+  }
+  std::optional<Error> wrongStream(const Message &command) const {
+    return command.body.size() == 1 ? namedStream(command) : std::optional(Error::kBadLength);
+  }
+
+  // The configuration the endpoint `id` is given, or why it is refused.
+  static std::pair<std::optional<Format>, Error> read(uint8_t id, const Codec &codec) {
+    auto as = [](const auto &read) -> std::pair<std::optional<Format>, Error> {
+      return {read.first ? std::optional<Format>(*read.first) : std::nullopt, read.second};
+    };
+    return id == kAacId ? as(Aac::read(codec)) : as(Sbc::read(codec));
   }
 
   // A refused configuration names the category at fault.
@@ -517,7 +589,7 @@ private:
     if (wanted->other || !wanted->transport || !wanted->codec) {
       return refuse(command, wanted->other, Error::kUnsupportedConfiguration);
     }
-    auto [codec, error] = Sbc::read(*wanted->codec);
+    auto [codec, error] = read(static_cast<uint8_t>(command.body[0] >> 2), *wanted->codec);
     if (!codec) {
       return refuse(command, static_cast<uint8_t>(Category::kMediaCodec), error);
     }
@@ -527,7 +599,7 @@ private:
 
   // Only the codec's parameters may change, and only while the stream is open and not playing.
   Message reconfigure(const Message &command) {
-    auto error = named(command);
+    auto error = namedStream(command);
     if (error || (state_ != State::kOpen)) {
       return refuse(command, 0, error.value_or(Error::kBadState));
     }
@@ -535,7 +607,7 @@ private:
     if (!wanted || !wanted->codec || wanted->other || wanted->transport) {
       return refuse(command, wanted ? wanted->other : 0, Error::kUnsupportedConfiguration);
     }
-    auto [codec, why] = Sbc::read(*wanted->codec);
+    auto [codec, why] = read(id(), *wanted->codec);
     if (!codec) {
       return refuse(command, static_cast<uint8_t>(Category::kMediaCodec), why);
     }
@@ -545,7 +617,7 @@ private:
 
   State state_ = State::kIdle;
   uint8_t peer_ = 0;
-  Sbc codec_;
+  Format codec_;
   bool delayReporting_ = false;
   bool suspendedByPeer_ = false;
   std::optional<uint16_t> delay_;

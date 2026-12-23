@@ -1,17 +1,17 @@
 # FDK AAC
 
-DesktopOS builds the decoder of the unmodified [fdk-aac source](../../external/fdk-aac), the
-standalone release of Fraunhofer's AAC codec from Android, pinned to release 3.0.0
+DesktopOS builds the unmodified [fdk-aac source](../../external/fdk-aac), the standalone release of
+Fraunhofer's AAC codec from Android, pinned to release 3.0.0
 (`a68a51aa45d86a43c7b228e3d45624af09dcdd8d`), into `/Desktop/Libraries/libfdk-aac.so` in test and
 production system images. The [media engine](../../library/media/README.md) decodes AAC with it:
 AAC-LC, HE-AAC with SBR and parametric stereo, and the other profiles the library decodes, from
-MP4 files and ADTS streams.
+MP4 files and ADTS streams. The [Bluetooth driver](../../drivers/bluetooth.md#audio-devices)
+encodes AAC-LC with it for headphones.
 
-[The port build](meson.build) compiles the decoder's parts of the sources upstream's CMake build
-names for `libfdk-aac`: the AAC decoder, SBR, MPEG Surround, USAC's arithmetic coding, DRC, the
-transport decoder, PCM handling, and the FDK and system libraries under them. The encoder and the
-separate xHE-AAC encoder library are not built. The library exports every external name, as
-upstream's builds do.
+[The port build](meson.build) compiles the sources upstream's CMake build names for `libfdk-aac`:
+the AAC decoder and encoder, SBR, MPEG Surround, USAC's arithmetic coding, DRC, the transport layer,
+PCM handling, and the FDK and system libraries under them. The separate xHE-AAC encoder library is
+not built. The library exports every external name, as upstream's builds do.
 
 The SDK does not export it.
 

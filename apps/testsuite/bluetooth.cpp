@@ -878,20 +878,21 @@ base::Async<bool> hearPhone(base::Executor &executor, rpc::Bluetooth::Client &co
   co_return true;
 }
 
-// What the headphones say of their stream: its state, then what they heard since they last counted
-// from zero.
+// What the headphones say of their stream: its state and codec, then what they heard since they
+// last counted from zero, in samples and those of frames with sound in them, packets and frames.
 struct Heard {
-  std::string state;
-  unsigned frames = 0, sounding = 0, missing = 0, wrong = 0;
+  std::string state, codec;
+  unsigned samples = 0, sounding = 0, missing = 0, wrong = 0;
 };
 
 Heard heardBy(Peripheral &headphones) {
   Heard heard;
-  char state[16] = {};
+  char state[16] = {}, codec[16] = {};
   auto said = headphones.ask("stream");
-  if (sscanf(said.c_str(), "ok %15s frames=%u sounding=%u missing=%u wrong=%u", state,
-             &heard.frames, &heard.sounding, &heard.missing, &heard.wrong) == 5) {
+  if (sscanf(said.c_str(), "ok %15s %15s samples=%u sounding=%u missing=%u wrong=%u", state, codec,
+             &heard.samples, &heard.sounding, &heard.missing, &heard.wrong) == 6) {
     heard.state = state;
+    heard.codec = codec;
   }
   return heard;
 }
@@ -918,11 +919,11 @@ base::Async<double> masterVolume(rpc::Audio::Client &audio) {
 }
 
 // Sound through the connected headphones, by the audio service: it plays there from when they
-// connect, as SBC they can read with nothing missing; headphones switched off pause what plays; and
-// it plays there again once they are back, over a stream they set up themselves. What rests longer
-// than the driver waits is suspended. Meanwhile the master volume is the one the headphones keep,
-// changed on either side, and `speakers`, what it was before them, again when they are gone; and
-// their buttons control what plays.
+// connect, as AAC they can read with nothing missing; headphones switched off pause what plays; and
+// it plays there again once they are back, as SBC, over a stream they set up themselves. What rests
+// longer than the driver waits is suspended. Meanwhile the master volume is the one the headphones
+// keep, changed on either side, and `speakers`, what it was before them, again when they are gone;
+// and their buttons control what plays.
 base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headphones,
                                    double speakers, const std::function<void(const char *)> &fail) {
   auto opened = co_await base::openService(executor, "audio");
@@ -967,8 +968,10 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
   (void)co_await setVolume(100);
 
   // Plays a square wave for `buffers` buffers, keeping as many ahead as the service takes, and
-  // answers whether all of it was taken. `latency` is the least it was told of.
+  // answers whether all of it was taken. `latency` is the least it was told of, and `played` how
+  // many frames that was.
   auto latency = std::make_shared<uint32_t>(0);
+  auto played = std::make_shared<uint32_t>(0);
   auto play = [&](unsigned buffers) -> base::Async<bool> {
     auto configure = audio.configureRequest();
     configure.setSampleRate(48000);
@@ -984,6 +987,7 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     auto *pcm = reinterpret_cast<uint8_t *>(
         mapping.map(pages, pages.size(), MemoryPermissions::kReadWrite));
     auto frames = configured.results().getMaxFrames();
+    *played = buffers * frames;
     *latency = configured.results().getLatency();
     std::deque<rpc::Audio::SubmitSend> sent;
     bool taken = true;
@@ -1023,21 +1027,23 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     co_return taken;
   };
 
-  // Two seconds are 750 SBC frames, of which the last packet may be short of leaving.
-  static constexpr unsigned kBuffers = 94, kExpected = 700;
-  auto heard = [&](const char *what) -> base::Async<bool> {
+  // Two seconds, of which the end reaches the headphones too.
+  static constexpr unsigned kBuffers = 94;
+  auto heard = [&](const char *codec, const char *what) -> base::Async<bool> {
     if (headphones.ask("listen") != "ok") {
       fail("the headphones do not count what they hear");
       co_return false;
     }
-    auto played = co_await play(kBuffers);
+    auto taken = co_await play(kBuffers);
     auto good = co_await until(executor, 10, [&]() -> base::Async<bool> {
       auto counted = heardBy(headphones);
-      co_return (counted.sounding >= kExpected) && !counted.missing && !counted.wrong;
+      co_return (counted.sounding >= *played) && (counted.codec == codec) && !counted.missing &&
+          !counted.wrong;
     });
     auto counted = heardBy(headphones);
-    if (!played || !good) {
-      base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+    if (!taken || !good) {
+      base::logError("Of %u frames, the headphones say: %s", *played,
+                     headphones.ask("stream").c_str());
       fail(what);
       co_return false;
     }
@@ -1047,12 +1053,11 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
       fail("what plays through the headphones is not told how late it is heard");
       co_return false;
     }
-    printf("  The headphones heard %u SBC frames, %u with sound in them and none missing, at least "
-           "%u ms late.\n",
-           counted.frames, counted.sounding, *latency / 1000);
+    printf("  The headphones heard all %u samples as %s, none missing, at least %u ms late.\n",
+           *played, codec, *latency / 1000);
     co_return true;
   };
-  auto good = co_await heard("what played did not reach the headphones whole");
+  auto good = co_await heard("aac", "what played did not reach the headphones whole");
   if (auto told = toldTo(headphones); told.volume != 127) {
     base::logError("The headphones' volume is %u.", told.volume);
     fail("the headphones were not given the master volume");
@@ -1075,7 +1080,7 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     *playing = co_await play(kBuffers * 3);
   }(play, playing));
   (void)co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
-    co_return heardBy(headphones).sounding >= 100;
+    co_return heardBy(headphones).sounding >= 12'800;
   });
 
   // Their buttons, told apart by whether something plays, which they are told of.
@@ -1145,7 +1150,8 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     good = false;
   } else {
     good =
-        co_await heard("what played over the stream the headphones set up did not arrive") && good;
+        co_await heard("sbc", "what played over the stream the headphones set up did not arrive") &&
+        good;
   }
   (void)headphones.ask("lead off");
   // The driver suspends it five seconds after the session ends, half of what this waits.
@@ -1278,17 +1284,19 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
   auto again = co_await cycle("the headphones did not connect again once they woke");
 
   // Disconnected and connected to by hand, with headphones that leave the stream to the computer.
-  // They stay switched on meanwhile, as when a phone has them.
+  // They stay switched on meanwhile, as when a phone has them, and then refuse AAC, so the stream
+  // is SBC.
   auto [disconnectedBy, parted] = bt({"disconnect", addressText(address)});
   if ((disconnectedBy != 0) || !(co_await until(executor, kReadyAttempts, gone))) {
     base::logError("bt disconnect exited with %d and printed: %s", disconnectedBy, parted.c_str());
     fail("bt disconnect did not disconnect the headphones");
   }
-  auto join = [&](const char *what) -> base::Async<bool> {
+  auto join = [&](const char *codec, const char *what) -> base::Async<bool> {
     auto [connectedBy, joined] = bt({"connect", addressText(address)});
     if ((connectedBy != 0) || !(co_await until(executor, kReadyAttempts, connected)) ||
         !(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
-          co_return heardBy(headphones).state == "open";
+          auto heard = heardBy(headphones);
+          co_return (heard.state == "open") && (heard.codec == codec);
         }))) {
       base::logError("bt connect exited with %d and printed: %s", connectedBy, joined.c_str());
       base::logError("The headphones say: %s", headphones.ask("stream").c_str());
@@ -1297,9 +1305,12 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
     }
     co_return true;
   };
-  if (co_await join("bt connect did not connect to the headphones and set their stream up")) {
+  (void)headphones.ask("refuse on");
+  if (co_await join("sbc",
+                    "bt connect did not connect to the headphones and set their stream up")) {
     printf("  Disconnected and connected to the headphones by hand.\n");
   }
+  (void)headphones.ask("refuse off");
 
 #ifdef __x86_64__
   // Asleep, the computer lets them go, and waking does not take them back. The harness, which its
@@ -1312,7 +1323,7 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
       if (!(co_await until(executor, kReadyAttempts, gone))) {
         base::logError("The headphones say: %s", headphones.ask("state").c_str());
         fail("the headphones stayed connected to a computer that slept");
-      } else if (co_await join("the headphones could not be connected to after a sleep")) {
+      } else if (co_await join("aac", "the headphones could not be connected to after a sleep")) {
         printf("  Asleep, the computer let the headphones go, and connected to them once awake.\n");
       }
     } else if (refused != static_cast<long>(SystemCallError::kNoCall)) {

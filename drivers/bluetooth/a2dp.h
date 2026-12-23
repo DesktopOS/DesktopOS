@@ -9,7 +9,7 @@
 #pragma once
 
 #include "avdtp.h"
-#include "libsbc.h"
+#include "encoder.h"
 #include "pw_bluetooth_sapphire/internal/host/l2cap/channel.h"
 #include "remote.h"
 
@@ -40,8 +40,8 @@ template <typename T> class Answer;
 // plays through. It keeps its device while it is disconnected, and lists an output only while its
 // stream is set up. See drivers/bluetooth.md#audio-devices.
 //
-// A session plays by this side's clock, a period at a time, encoded as SBC and sent as the period
-// falls due. While the stream cannot take it, as when the headphones are switched off, a session
+// A session plays by this side's clock, a period at a time, encoded and sent as the period falls
+// due. While the stream cannot take it, as when the headphones are switched off, a session
 // goes on to nobody, until its owner follows the output list elsewhere.
 class AudioPeer {
 public:
@@ -123,8 +123,10 @@ private:
   base::Async<bool> setUp(uint64_t link);
   base::Async<bool> tearDown();
   void useMedia(Channel channel);
+  // Encodes for the media channel in the codec the stream is configured for.
+  void useCodec();
   void dropMedia();
-  bool ready() const { return source_.open() && media_.is_alive() && framesPerPacket_; }
+  bool ready() const { return source_.open() && media_.is_alive() && encoder_; }
   // The stream may have become ready, or ceased to be.
   void reconsider();
   // Gives the peer a while to say what volume it keeps before its output is listed.
@@ -139,9 +141,11 @@ private:
   base::Task pace(uint64_t run);
   base::Task rest(uint64_t run);
   void encode(const uint8_t *samples, uint32_t frames);
+  void sendMedia(const avdtp::Bytes &packet);
+  // How long the last frame queued takes to be heard, in frames.
   uint32_t latency() const;
-  // How long the peer takes to play what reaches it, in frames.
-  uint32_t delay() const;
+  // How long after its time by this side's clock a frame is heard, played in periods of `period`.
+  uint32_t delay(uint32_t period) const;
   // Ends the session `owner_` holds, canceling what it submitted.
   void release();
   void reap();
@@ -176,7 +180,7 @@ private:
   avdtp::Source source_;
   Channel media_;
   uint64_t mediaUse_ = 0;
-  size_t framesPerPacket_ = 0;
+  std::unique_ptr<Encoder> encoder_;
 
   RemotePeer remote_;
   // Whether the peer was asked for its volume on this link, and has had its while to answer.
@@ -217,12 +221,6 @@ private:
   uint64_t run_ = 0;
   bool running_ = false;
   bool restarting_ = false;
-
-  // The encoder, the samples short of its next frame, and the packet being filled.
-  sbc_t encoder_{};
-  std::array<int16_t, 2 * avdtp::Sbc::kFrameSamples> block_{};
-  uint32_t blockFrames_ = 0;
-  avdtp::Packer packer_;
 
   std::vector<std::unique_ptr<Caller>> callers_;
 };

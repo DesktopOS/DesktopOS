@@ -46,10 +46,10 @@ constexpr auto kVolumeWait = std::chrono::seconds(2);
 constexpr auto kLate = std::chrono::milliseconds(200);
 
 // How long headphones take from a sample arriving to its being heard, until they say.
-constexpr uint32_t kAssumedDelayFrames = avdtp::Sbc::kRate * 150 / 1000;
+constexpr uint32_t kAssumedDelayFrames = avdtp::kRate * 150 / 1000;
 
 // The media packets that wait for the radio before the oldest is dropped, about a quarter of a
-// second at seven frames each, and the most a packet carries: what is left of the longest one the
+// second of either codec, and the most a packet carries: what is left of the longest one the
 // radio sends at once, after L2CAP's header.
 constexpr uint16_t kMostWaiting = 14;
 constexpr size_t kMostPacket = 1021 - 4;
@@ -71,18 +71,7 @@ base::Task expire(base::Executor &executor,
 }
 
 base::MonotonicClock::duration timeOf(uint64_t frames) {
-  return std::chrono::nanoseconds(frames * 1'000'000'000 / avdtp::Sbc::kRate);
-}
-
-sbc_frame frameOf(const avdtp::Sbc &codec) {
-  sbc_frame frame{};
-  frame.freq = SBC_FREQ_48K;
-  frame.mode = SBC_MODE_JOINT_STEREO;
-  frame.bam = SBC_BAM_LOUDNESS;
-  frame.nblocks = 16;
-  frame.nsubbands = 8;
-  frame.bitpool = codec.bitpool;
-  return frame;
+  return std::chrono::nanoseconds(frames * 1'000'000'000 / avdtp::kRate);
 }
 } // namespace
 
@@ -92,7 +81,7 @@ public:
   explicit Output(AudioPeer &peer) : peer_(peer) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    context.results().initSampleRates(1).set(0, avdtp::Sbc::kRate);
+    context.results().initSampleRates(1).set(0, avdtp::kRate);
     context.results().setMinPeriodFrames(kMinFrames);
     context.results().setMaxPeriodFrames(kMaxFrames);
     context.results().setQueuePeriods(kSlots);
@@ -116,7 +105,7 @@ public:
     }
     auto frames = context.params().getPeriodFrames();
     if ((frames < kMinFrames) || (frames > kMaxFrames) ||
-        (context.params().getSampleRate() != avdtp::Sbc::kRate)) {
+        (context.params().getSampleRate() != avdtp::kRate)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -132,7 +121,7 @@ public:
       peer_.pages_ = std::move(pages);
       peer_.mapping_ = std::move(mapping);
       peer_.samples_ = reinterpret_cast<const uint8_t *>(samples);
-      context.results().setLatencyFrames(peer_.delay());
+      context.results().setLatencyFrames(peer_.delay(frames));
     } catch (const std::exception &error) {
       context.fail(base::errorOf(error));
       co_return;
@@ -519,6 +508,9 @@ void AudioPeer::received(const bt::ByteBuffer &packet) {
                   static_cast<unsigned>(message->signal), message->body.size());
   } else if (message->signal == Signal::kAbort) {
     dropMedia();
+  } else if ((message->signal == Signal::kReconfigure) && media_.is_alive()) {
+    useCodec();
+    reconsider();
   } else if (message->signal == Signal::kDelayReport) {
     base::logInfo("%s takes %u ms to play what it receives.", name_.c_str(),
                   source_.delay().value_or(0) / 10u);
@@ -674,8 +666,12 @@ base::Async<bool> AudioPeer::setUp(uint64_t link) {
   if (link != link_ || !accepted(found)) {
     co_return false;
   }
-  std::optional<std::pair<uint8_t, avdtp::Sbc>> chosen;
-  bool delayReporting = false;
+  struct Choice {
+    uint8_t peer = 0;
+    avdtp::Format codec;
+    bool delayReporting = false;
+  };
+  std::optional<Choice> aac, sbc;
   for (const auto &candidate : avdtp::readEndpoints(found->body)) {
     if (!candidate.audio || !candidate.sink || candidate.inUse) {
       continue;
@@ -692,31 +688,50 @@ base::Async<bool> AudioPeer::setUp(uint64_t link) {
     if (!read || !read->transport || !read->codec) {
       continue;
     }
-    if (auto codec = avdtp::Sbc::choose(*read->codec)) {
-      chosen = {candidate.id, *codec};
-      delayReporting = read->delayReporting;
-      break;
+    if (auto codec = avdtp::choose(*read->codec)) {
+      auto &choice = std::holds_alternative<avdtp::Aac>(*codec) ? aac : sbc;
+      if (!choice) {
+        choice = {candidate.id, *codec, read->delayReporting};
+      }
+      if (aac && sbc) {
+        break;
+      }
     }
   }
   if (theirs()) {
     co_return co_await yield();
   }
-  if (!chosen) {
-    base::logWarning("%s offers no free endpoint that takes SBC at 48 kHz.", name_.c_str());
+  if (!aac && !sbc) {
+    base::logWarning("%s offers no free endpoint that takes AAC or SBC at 48 kHz.", name_.c_str());
     co_return false;
   }
 
-  // Taken before the peer answers, so it cannot configure this side's endpoint at the same time.
-  auto peer = chosen->first;
-  source_.set(peer, chosen->second, delayReporting);
-  avdtp::Bytes set{endpoint(peer), endpoint(avdtp::Source::kId)};
-  auto configuration = source_.configuration();
-  set.insert(set.end(), configuration.begin(), configuration.end());
-  auto configured = co_await command(Signal::kSetConfiguration, std::move(set));
-  if (link != link_ || !accepted(configured)) {
+  // AAC first, and SBC for a peer that refuses it, or with which two tries at it came to nothing.
+  if (sbc && (tries_ >= kTries)) {
+    aac.reset();
+  }
+  for (const auto &choice : {aac, sbc}) {
+    if (!choice) {
+      continue;
+    }
+    // Taken before the peer answers, so it cannot configure this side's endpoints at the same time.
+    source_.set(choice->peer, choice->codec, choice->delayReporting);
+    avdtp::Bytes set{endpoint(choice->peer), endpoint(source_.id())};
+    auto configuration = source_.configuration();
+    set.insert(set.end(), configuration.begin(), configuration.end());
+    auto configured = co_await command(Signal::kSetConfiguration, std::move(set));
+    if (link != link_ || !configured) {
+      co_return false;
+    }
+    if (accepted(configured)) {
+      break;
+    }
+    source_.reset();
+  }
+  if (!theirs()) {
     co_return false;
   }
-  auto opened = co_await command(Signal::kOpen, {endpoint(peer)});
+  auto opened = co_await command(Signal::kOpen, {endpoint(source_.peer())});
   if (link != link_ || !accepted(opened) || !theirs()) {
     co_return false;
   }
@@ -752,8 +767,7 @@ void AudioPeer::useMedia(Channel channel) {
   auto use = ++mediaUse_;
   media_ = channel;
   channel->set_max_tx_queued(kMostWaiting);
-  framesPerPacket_ = avdtp::Packer::framesPerPacket(
-      std::min<size_t>(channel->max_tx_sdu_size(), kMostPacket), source_.codec().frameSize());
+  useCodec();
   if (!channel->Activate([](bt::ByteBufferPtr) {},
                          [this, use] {
                            if (use == mediaUse_) {
@@ -766,9 +780,17 @@ void AudioPeer::useMedia(Channel channel) {
   }
 }
 
+void AudioPeer::useCodec() {
+  encoder_ =
+      Encoder::create(source_.codec(), std::min<size_t>(media_->max_tx_sdu_size(), kMostPacket));
+  if (!encoder_) {
+    base::logWarning("%s takes packets too short for its codec.", name_.c_str());
+  }
+}
+
 void AudioPeer::dropMedia() {
   ++mediaUse_;
-  framesPerPacket_ = 0;
+  encoder_ = nullptr;
   if (auto channel = std::exchange(media_, {}); channel.is_alive()) {
     channel->Deactivate();
   }
@@ -796,8 +818,7 @@ void AudioPeer::reconsider() {
   }
   outputsChanged_.notify();
   if (listed_) {
-    base::logInfo("%s plays SBC with a bitpool of %u, %zu frames to a packet.", name_.c_str(),
-                  source_.codec().bitpool, framesPerPacket_);
+    base::logInfo("%s plays %s.", name_.c_str(), encoder_->describe().c_str());
   }
 }
 
@@ -844,9 +865,9 @@ base::Task AudioPeer::restart() {
 // Plays what the session submits, each period as it falls due by this side's clock.
 base::Task AudioPeer::pace(uint64_t run) {
   Working working(*this);
-  sbc_reset(&encoder_);
-  packer_.clear();
-  blockFrames_ = 0;
+  if (encoder_) {
+    encoder_->reset();
+  }
   auto timer = base::Timer::create();
   auto origin = base::MonotonicClock::now();
   auto retry = origin + kRestartWait;
@@ -887,49 +908,48 @@ base::Task AudioPeer::pace(uint64_t run) {
 }
 
 void AudioPeer::encode(const uint8_t *samples, uint32_t frames) {
-  if (!source_.streaming() || !ready()) {
-    packer_.clear();
-    blockFrames_ = 0;
+  if (!ready()) {
     return;
   }
-  auto frame = frameOf(source_.codec());
-  auto size = source_.codec().frameSize();
-  while (frames) {
-    auto count = std::min(avdtp::Sbc::kFrameSamples - blockFrames_, frames);
-    memcpy(block_.data() + size_t{2} * blockFrames_, samples, size_t{4} * count);
-    samples += size_t{4} * count;
-    frames -= count;
-    blockFrames_ += count;
-    if (blockFrames_ < avdtp::Sbc::kFrameSamples) {
-      break;
-    }
-    blockFrames_ = 0;
-    auto out = packer_.frame(size);
-    (void)sbc_encode(&encoder_, block_.data(), 2, block_.data() + 1, 2, &frame, out.data(),
-                     static_cast<unsigned>(out.size()));
-    if (packer_.frames() >= framesPerPacket_) {
-      auto packet = packer_.take();
-      // A stream that plays may be set up again as often as a new one.
-      tries_ = 0;
-      (void)media_->Send(
-          std::make_unique<bt::DynamicByteBuffer>(bt::BufferView(packet.data(), packet.size())));
-    }
+  if (!source_.streaming()) {
+    encoder_->reset();
+    return;
+  }
+  encoder_->encode({reinterpret_cast<const int16_t *>(samples), size_t{2} * frames},
+                   [this](avdtp::Bytes packet) { sendMedia(packet); });
+}
+
+void AudioPeer::sendMedia(const avdtp::Bytes &packet) {
+  // A stream that plays may be set up again as often as a new one.
+  tries_ = 0;
+  if (media_.is_alive()) {
+    (void)media_->Send(
+        std::make_unique<bt::DynamicByteBuffer>(bt::BufferView(packet.data(), packet.size())));
   }
 }
 
+// The period just taken has all of its time still to go.
 uint32_t AudioPeer::latency() const {
-  return static_cast<uint32_t>(queue_.size()) * periodFrames_ + blockFrames_ +
-         static_cast<uint32_t>(packer_.frames()) * avdtp::Sbc::kFrameSamples + delay();
+  return static_cast<uint32_t>(queue_.size() + 1) * periodFrames_ + delay(periodFrames_);
 }
 
-uint32_t AudioPeer::delay() const {
+// The peer plays at a steady rate from when the first packet reaches it, so this does not depend on
+// how full the next one is. The first leaves with the period that fills it, each of which is
+// encoded whole as it falls due.
+uint32_t AudioPeer::delay(uint32_t period) const {
   auto told = source_.delay();
-  return told ? *told * (avdtp::Sbc::kRate / 1000) / 10 : kAssumedDelayFrames;
+  auto device = told ? *told * (avdtp::kRate / 1000) / 10 : kAssumedDelayFrames;
+  return encoder_ ? (encoder_->packetFrames() - 1) / period * period + encoder_->delay() + device
+                  : device;
 }
 
 void AudioPeer::release() {
   if (!owner_) {
     return;
+  }
+  // What was taken counts as played, so the end of it leaves too.
+  if (running_ && ready() && source_.streaming()) {
+    encoder_->finish([this](avdtp::Bytes packet) { sendMedia(packet); });
   }
   owner_ = nullptr;
   running_ = false;

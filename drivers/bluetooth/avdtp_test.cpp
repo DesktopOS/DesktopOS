@@ -7,12 +7,9 @@
  *   Desktop Drivers
  **********************************************************/
 #include "avdtp.h"
-#include "libsbc.h"
 
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <numbers>
 
 using namespace desktop::bluetooth::avdtp;
 
@@ -99,14 +96,19 @@ void capabilities() {
 void peerSetsUp() {
   using State = Source::State;
   Source source;
-  check(ask(source, Signal::kDiscover).body == Bytes({0x04, 0x00}), "the source is free");
+  check(ask(source, Signal::kDiscover).body == Bytes({0x08, 0x00, 0x04, 0x00}),
+        "the sources are free, AAC's first");
   auto can = ask(source, Signal::kGetCapabilities, {0x04});
   auto all = ask(source, Signal::kGetAllCapabilities, {0x04});
   check((can.kind == Kind::kAccept) && (can.label == 5) &&
             !readCapabilities(can.body)->delayReporting &&
             readCapabilities(all.body)->delayReporting,
         "only the later command lists delay reporting");
-  check(ask(source, Signal::kGetCapabilities, {0x08}).body == Bytes({0x12}) &&
+  check(readCapabilities(ask(source, Signal::kGetCapabilities, {0x08}).body)->codec->type ==
+                Codec::kAac &&
+            readCapabilities(can.body)->codec->type == Codec::kSbc,
+        "each source has its codec");
+  check(ask(source, Signal::kGetCapabilities, {0x0c}).body == Bytes({0x12}) &&
             ask(source, Signal::kGetCapabilities).body == Bytes({0x11}),
         "another endpoint is refused");
   check(ask(source, Signal::kOpen, {0x04}).kind == Kind::kReject, "nothing opens unconfigured");
@@ -122,7 +124,8 @@ void peerSetsUp() {
         "stereo is refused");
   wrong = set;
   wrong[7] = 2;
-  check(ask(source, Signal::kSetConfiguration, wrong).body == Bytes({7, 0xc2}), "AAC is refused");
+  check(ask(source, Signal::kSetConfiguration, wrong).body == Bytes({7, 0xc2}),
+        "AAC is refused where SBC is sent");
   wrong = set;
   wrong.insert(wrong.end(), {4, 2, 2, 0});
   check(ask(source, Signal::kSetConfiguration, wrong).body == Bytes({4, 0x29}),
@@ -131,11 +134,15 @@ void peerSetsUp() {
 
   check((ask(source, Signal::kSetConfiguration, set).kind == Kind::kAccept) &&
             (source.state() == State::kConfigured) && (source.peer() == 7) &&
-            (source.codec().bitpool == 51),
+            (std::get<Sbc>(source.codec()).bitpool == 51),
         "a configuration is taken");
   check(ask(source, Signal::kSetConfiguration, set).body == Bytes({0, 0x13}) &&
-            ask(source, Signal::kDiscover).body == Bytes({0x06, 0x00}),
-        "the source is then in use");
+            ask(source, Signal::kDiscover).body == Bytes({0x0a, 0x00, 0x06, 0x00}),
+        "the sources are then in use");
+  check(ask(source, Signal::kGetConfiguration, {0x08}).body == Bytes({0x12}) &&
+            ask(source, Signal::kOpen, {0x08}).body == Bytes({0x12}) &&
+            ask(source, Signal::kDelayReport, {0x08, 0, 1}).body == Bytes({0x12}),
+        "the stream is not the other source's");
   check(ask(source, Signal::kGetConfiguration, {0x04}).body == Bytes(set.begin() + 2, set.end()),
         "the configuration reads back");
   check((ask(source, Signal::kDelayReport, {0x04, 0x07, 0xd0}).kind == Kind::kAccept) &&
@@ -156,7 +163,7 @@ void peerSetsUp() {
         "it suspends");
   check((ask(source, Signal::kReconfigure, {0x04, 7, 6, 0, 0, 0x11, 0x15, 2, 35}).kind ==
          Kind::kAccept) &&
-            (source.codec().bitpool == 35),
+            (std::get<Sbc>(source.codec()).bitpool == 35),
         "a suspended stream is reconfigured");
   check((ask(source, Signal::kClose, {0x04}).kind == Kind::kAccept) &&
             (source.state() == State::kIdle) && !source.delay(),
@@ -174,9 +181,61 @@ void peerSetsUp() {
         "content protection is not controlled");
 }
 
+// The same with AAC, whose parameters a sink sets.
+void peerSetsUpAac() {
+  Source source;
+  Bytes set{0x08, 0x1c, 1, 0, 7, 8, 0, 2, 0x80, 0, 0x84, 0x84, 0xe2, 0};
+  auto refused = [&](size_t at, uint8_t value) {
+    auto wrong = set;
+    wrong[at] = value;
+    return ask(source, Signal::kSetConfiguration, wrong).body;
+  };
+  check(refused(7, 0) == Bytes({7, 0xc2}), "SBC is refused where AAC is sent");
+  check(refused(8, 0x40) == Bytes({7, 0x29}), "another object type is refused");
+  check((refused(9, 1) == Bytes({7, 0xc4})) && (refused(10, 0x44) == Bytes({7, 0xc4})),
+        "another rate is refused");
+  check(refused(10, 0x88) == Bytes({7, 0xc6}), "mono is refused");
+  check(refused(11, 0x80) == Bytes({7, 0x29}), "a bit rate SBC betters is refused");
+  check((ask(source, Signal::kSetConfiguration, set).kind == Kind::kAccept) && (source.id() == 2) &&
+            (std::get<Aac>(source.codec()).bitRate == 320'000) &&
+            (std::get<Aac>(source.codec()).rate() == Aac::kMostBitRate),
+        "a configuration is taken, and its rate to at most this side's");
+  check(ask(source, Signal::kGetConfiguration, {0x08}).body == Bytes(set.begin() + 2, set.end()),
+        "the configuration reads back as it was set");
+  check(ask(source, Signal::kGetConfiguration, {0x04}).body == Bytes({0x12}),
+        "the stream is not SBC's");
+}
+
+void chosenHere() {
+  auto aac = [](Bytes information) { return choose({Codec::kAac, std::move(information)}); };
+  auto rate = [](const std::optional<Format> &format) {
+    return format && std::holds_alternative<Aac>(*format) ? std::get<Aac>(*format).bitRate : 0;
+  };
+  check(rate(aac({0x80, 0x01, 0x8c, 0x84, 0xe2, 0x00})) == 256'000, "AAC is chosen");
+  check(rate(aac({0xc0, 0xff, 0xfc, 0x02, 0xee, 0x00})) == 192'000,
+        "at no more than the sink takes");
+  check(rate(aac({0x80, 0x01, 0x8c, 0x00, 0x00, 0x00})) == 256'000,
+        "or at the most if it leaves it");
+  check(!aac({0x80, 0x01, 0x0c, 0x84, 0xe2, 0x00}) && !aac({0x80, 0x01, 0x88, 0x84, 0xe2, 0x00}) &&
+            !aac({0x40, 0x01, 0x8c, 0x84, 0xe2, 0x00}) &&
+            !aac({0x80, 0x01, 0x8c, 0x01, 0x00, 0x00}) && !aac({0x80, 0x01, 0x8c}),
+        "AAC without 48 kHz, stereo, MPEG-2 or a rate worth having is not");
+  auto sbc = choose({Codec::kSbc, {0x3f, 0xff, 2, 53}});
+  check(sbc && std::holds_alternative<Sbc>(*sbc) && (std::get<Sbc>(*sbc).bitpool == 51),
+        "SBC is chosen");
+  check(!choose({0xff, {0, 0, 0, 0, 0, 0}}), "another codec is not");
+
+  Source source;
+  source.set(3, *aac({0x80, 0x01, 0x8c, 0x84, 0xe2, 0x00}), false);
+  check((source.id() == Source::kAacId) &&
+            (source.configuration() == Bytes({1, 0, 7, 8, 0, 2, 0x80, 0, 0x84, 0x03, 0xe8, 0x00})),
+        "AAC is configured at a constant rate from its own source");
+}
+
 void setUpHere() {
   Source source;
   source.set(3, Sbc{35, 10}, true);
+  check(source.id() == Source::kSbcId, "SBC has its own source");
   check(source.configuration() == Bytes({1, 0, 7, 6, 0, 0, 0x11, 0x15, 10, 35, 8, 0}),
         "the configuration names the sink's limits");
   source.opened();
@@ -185,96 +244,15 @@ void setUpHere() {
   source.suspended();
   check(source.open() && !source.streaming(), "an accepted suspend rests");
 }
-
-// A tone through the encoder and packets comes back out of the decoder.
-void sound() {
-  constexpr unsigned kFrames = 70, kSamples = Sbc::kFrameSamples;
-  Sbc codec;
-  sbc_frame frame{};
-  frame.freq = SBC_FREQ_48K;
-  frame.mode = SBC_MODE_JOINT_STEREO;
-  frame.bam = SBC_BAM_LOUDNESS;
-  frame.nblocks = 16;
-  frame.nsubbands = 8;
-  frame.bitpool = codec.bitpool;
-  check(sbc_get_frame_size(&frame) == codec.frameSize(), "the frame size agrees with libsbc");
-
-  check(Packer::framesPerPacket(672, 115) == 5 && Packer::framesPerPacket(1017, 115) == 8 &&
-            Packer::framesPerPacket(100, 115) == 0 && Packer::framesPerPacket(65535, 115) == 15,
-        "packets hold whole frames");
-  auto tone = [](unsigned sample, unsigned channel) {
-    auto hertz = channel ? 1000.0 : 440.0;
-    return std::sin(2 * std::numbers::pi * hertz * sample / Sbc::kRate);
-  };
-  sbc_t encoder, decoder;
-  sbc_reset(&encoder);
-  sbc_reset(&decoder);
-  Packer packer;
-  std::vector<int16_t> heard;
-  uint16_t packets = 0;
-  for (unsigned at = 0; at < kFrames; ++at) {
-    std::array<int16_t, 2 * kSamples> block;
-    for (unsigned i = 0; i < kSamples; ++i) {
-      for (unsigned channel = 0; channel < 2; ++channel) {
-        block[2 * i + channel] = static_cast<int16_t>(12000 * tone(at * kSamples + i, channel));
-      }
-    }
-    auto out = packer.frame(codec.frameSize());
-    check(!sbc_encode(&encoder, block.data(), 2, block.data() + 1, 2, &frame, out.data(),
-                      static_cast<unsigned>(out.size())),
-          "a frame encodes");
-    if (packer.frames() < 7) {
-      continue;
-    }
-    auto packet = packer.take();
-    auto timestamp = (uint32_t{packet[4]} << 24) | (uint32_t{packet[5]} << 16) |
-                     (uint32_t{packet[6]} << 8) | packet[7];
-    check((packet.size() == 13 + 7 * codec.frameSize()) && (packet[0] == 0x80) &&
-              (((packet[2] << 8) | packet[3]) == packets) &&
-              (timestamp == packets * 7u * kSamples) && (packet[12] == 7),
-          "a packet says what it holds");
-    ++packets;
-    for (unsigned i = 0; i < 7; ++i) {
-      std::array<int16_t, 2 * kSamples> decoded;
-      sbc_frame described{};
-      check(!sbc_decode(&decoder, packet.data() + 13 + i * codec.frameSize(),
-                        static_cast<unsigned>(codec.frameSize()), &described, decoded.data(), 2,
-                        decoded.data() + 1, 2) &&
-                (described.mode == SBC_MODE_JOINT_STEREO) && (described.bitpool == 51),
-            "a frame decodes");
-      heard.insert(heard.end(), decoded.begin(), decoded.end());
-    }
-  }
-  check(packets == 10, "every frame left in a packet");
-
-  // Against the tone, at the delay that fits it best, once the codec has settled.
-  double best = -100;
-  unsigned delay = 0;
-  for (unsigned lag = 0; lag < 200; ++lag) {
-    double error = 0, power = 0;
-    for (unsigned i = 1000; i < heard.size() / 2; ++i) {
-      for (unsigned channel = 0; channel < 2; ++channel) {
-        auto sent = 12000 * tone(i - lag, channel);
-        error += std::pow(heard[2 * i + channel] - sent, 2);
-        power += sent * sent;
-      }
-    }
-    if (auto ratio = 10 * std::log10(power / error); ratio > best) {
-      best = ratio;
-      delay = lag;
-    }
-  }
-  printf("signal to noise through SBC: %.1f dB, %u samples late\n", best, delay);
-  check(best > 30, "the tone survives the codec");
-}
 } // namespace
 
 int main() {
   messages();
   capabilities();
   peerSetsUp();
+  peerSetsUpAac();
   setUpHere();
-  sound();
+  chosenHere();
   if (!failures) {
     printf("bluetooth audio stream: all passed\n");
   }

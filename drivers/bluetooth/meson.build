@@ -11,6 +11,7 @@ program_sources += {
     'a2dp.cpp',
     'bluetooth.cpp',
     'dispatcher.cpp',
+    'encoder.cpp',
     'h4.cpp',
     'hogp.cpp',
     'intel.cpp',
@@ -21,7 +22,7 @@ program_sources += {
 }
 # Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
 # over libcrypto, and the task the driver's dispatcher runs (sapphire/system). Then libsbc, the codec
-# every Bluetooth audio device takes.
+# every Bluetooth audio device takes. AAC, which many take too, is libfdk-aac's.
 libsbc_root = src_root / 'external' / 'libsbc'
 libsbc_include = ['-I' + libsbc_root / 'include']
 program_upstream_sources += {
@@ -33,9 +34,9 @@ program_upstream_sources += {
 }
 program_extra_c_flags += {'Bluetooth': libsbc_include}
 program_extra_flags += {
-  'Bluetooth': ['-I' + meson.current_source_dir() / 'sapphire' / 'system'] + sapphire_common_flags + openssl_include + libsbc_include,
+  'Bluetooth': ['-I' + meson.current_source_dir() / 'sapphire' / 'system'] + sapphire_common_flags + openssl_include + libsbc_include + fdk_aac_encoder_include,
 }
-program_libraries += {'Bluetooth': ['libcrypto', 'pci']}
+program_libraries += {'Bluetooth': ['libcrypto', 'fdk-aac', 'pci']}
 program_schemas += {
   'Bluetooth': ['device', 'serial', 'usb', 'hid', 'audio', 'bluetooth', 'acpi', 'service_registry', 'logger'],
 }
@@ -63,20 +64,36 @@ test(
   ),
 )
 
-# The audio stream's protocol: messages and their fragments, the endpoint a peer sets up and
-# controls, and SBC in RTP packets, decoded again with libsbc.
+# The audio stream's protocol: messages and their fragments, and the endpoints a peer sets up and
+# controls.
 bluetooth_audio_test = executable(
   'bluetooth-audio-test',
+  files('avdtp_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('bluetooth audio stream', bluetooth_audio_test)
+
+# The audio stream's packets in each codec, decoded again with libsbc and libfdk-aac.
+bluetooth_encoder_test = executable(
+  'bluetooth-encoder-test',
   files(
     '../../external/libsbc/src/bits.c',
     '../../external/libsbc/src/sbc.c',
-    'avdtp_test.cpp',
+    'encoder.cpp',
+    'encoder_test.cpp',
   ),
   native: true,
+  link_with: static_library(
+    'fdk-aac-native',
+    fdk_aac_sources,
+    native: true,
+    cpp_args: fdk_aac_upstream_flags + fdk_aac_quiet_flags,
+  ),
   c_args: libsbc_include,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags + libsbc_include,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags + libsbc_include + fdk_aac_encoder_include + fdk_aac_include,
 )
-test('bluetooth audio stream', bluetooth_audio_test)
+test('bluetooth audio encoders', bluetooth_encoder_test)
 
 # The audio device's remote control: its buttons, what it is told of what plays, and its volume.
 bluetooth_remote_test = executable(
