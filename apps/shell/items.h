@@ -327,8 +327,7 @@ inline ui::Element levelView(Item &item, std::weak_ptr<bool> owner, std::functio
                                {.gap = 0}));
   }
   if (!level.choices.empty()) {
-    children.push_back(
-        ui::row("choices", {ui::label("heading", level.choicesName), ui::spacer("after")}));
+    children.push_back(ui::label("choices", level.choicesName));
     for (const auto &each : level.choices) {
       auto button = ui::radioButton(keyOf(each.identifier), each.label, each.identifier,
                                     item.chosen.bind(), {owner, [chose] {

@@ -15,6 +15,7 @@
 #include <icons/cursors.h>
 #include <iterator>
 #include <sys/stat.h>
+#include <tuple>
 #include <ui/appearance.h>
 #include <ui/editor/editor.h>
 #include <ui/files/dialog.h>
@@ -6060,6 +6061,21 @@ int tests(const char *output) {
     state.announced = 1;
     check(item.receive(state) && item.level.get() == 30 && !item.toggle("mute").get(),
           "after sending, a report moves the controls, and an announcement shows the notice");
+
+    // With choices, as volume's outputs, in a surface no wider than its longest row needs.
+    state.level.choicesName = "Outputs";
+    state.level.choices = {{"a", "One"}, {"b", "Two"}};
+    state.level.chosen = "a";
+    item.receive(state);
+    std::tie(width, height) = shell::levelSize(item.state.level, measure, 0);
+    tree.update(shell::levelView(item, owner.token(), {}, {}, {}, measure));
+    tree.layout(width, height, shell::kPadding);
+    check(tree.find("choices")->bounds.width >= measure("Outputs"),
+          "the choices' heading has room for its text");
+    for (const auto &choice : state.level.choices) {
+      check(tree.find(choice.identifier)->bounds.width >= measure(choice.label) + 22,
+            "each choice has room for its label");
+    }
   }
   {
     ui::Lifetime owner;
