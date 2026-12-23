@@ -1,0 +1,19 @@
+Gives the error an event reports though its other fields are not valid, since those of an operation
+that failed may hold anything. Sapphire took such an event as malformed, and lost why the operation
+failed, on which retrying a connection depends.
+
+--- a/pw_bluetooth_sapphire/host/transport/public/pw_bluetooth_sapphire/internal/host/transport/control_packets.h
++++ b/pw_bluetooth_sapphire/host/transport/public/pw_bluetooth_sapphire/internal/host/transport/control_packets.h
+@@ -223,6 +223,12 @@
+     // Don't use view(), which asserts on IsComplete().
+     T packet_view(data().data(), size());
+     if (!packet_view.Ok()) {
++      // The other fields of an event that reports a failure may hold anything.
++      if (packet_view.status().Ok() &&
++          packet_view.status().UncheckedRead() !=
++              pw::bluetooth::emboss::StatusCode::SUCCESS) {
++        return packet_view.status().UncheckedRead();
++      }
+       return std::nullopt;
+     }
+     return packet_view.status().UncheckedRead();

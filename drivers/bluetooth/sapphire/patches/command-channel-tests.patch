@@ -1,0 +1,199 @@
+Tests inquiry-cancel-complete.patch and connect-before-names.patch: what a canceled inquiry
+completes with, and the order of a connection and the name requests around it.
+
+--- a/pw_bluetooth_sapphire/host/transport/command_channel_test.cc
++++ b/pw_bluetooth_sapphire/host/transport/command_channel_test.cc
+@@ -1913,6 +1913,193 @@
+   EXPECT_EQ(3u, nonexclusive_cb_count);
+ }
+ 
++// The controller sends no Inquiry Complete for an inquiry that was canceled, so
++// the channel completes it.
++TEST_F(CommandChannelTest, InquiryCancelCompletesInquiry) {
++  const auto inquiry_status = bt::testing::CommandStatusPacket(
++      hci_spec::kInquiry, pw::bluetooth::emboss::StatusCode::SUCCESS);
++  const StaticByteBuffer cancel(LowerBits(hci_spec::kInquiryCancel),
++                                UpperBits(hci_spec::kInquiryCancel),
++                                0x00);
++  const auto cancel_complete = bt::testing::CommandCompletePacket(
++      hci_spec::kInquiryCancel, pw::bluetooth::emboss::StatusCode::SUCCESS);
++
++  std::vector<hci_spec::EventCode> events;
++  const auto send_inquiry = [&] {
++    auto packet =
++        CommandPacket::New<pw::bluetooth::emboss::InquiryCommandWriter>(
++            hci_spec::kInquiry);
++    auto view = packet.view_t();
++    view.lap().Write(pw::bluetooth::emboss::InquiryAccessCode::GIAC);
++    view.inquiry_length().Write(gap::kInquiryLengthDefault);
++    view.num_responses().Write(0);
++    cmd_channel()
++        ->SendExclusiveCommand(
++            std::move(packet),
++            [&events](auto, const EventPacket& event) {
++              EXPECT_EQ(fit::ok(), event.ToResult());
++              events.push_back(event.event_code());
++            },
++            hci_spec::kInquiryCompleteEventCode)
++        .IgnoreError();
++  };
++  const auto send_cancel = [&] {
++    cmd_channel()
++        ->SendCommand(
++            CommandPacket::New<pw::bluetooth::emboss::InquiryCancelCommandView>(
++                hci_spec::kInquiryCancel),
++            nullptr)
++        .IgnoreError();
++  };
++
++  EXPECT_CMD_PACKET_OUT(
++      test_device(), bt::testing::InquiryCommandPacket(), &inquiry_status);
++  send_inquiry();
++  RunUntilIdle();
++  EXPECT_EQ(std::vector{hci_spec::kCommandStatusEventCode}, events);
++
++  EXPECT_CMD_PACKET_OUT(test_device(), cancel, &cancel_complete);
++  send_cancel();
++  RunUntilIdle();
++  EXPECT_EQ((std::vector{hci_spec::kCommandStatusEventCode,
++                         hci_spec::kInquiryCompleteEventCode}),
++            events);
++
++  // One that ended before it could be canceled completes once, and the refusal
++  // completes nothing.
++  events.clear();
++  EXPECT_CMD_PACKET_OUT(
++      test_device(), bt::testing::InquiryCommandPacket(), &inquiry_status);
++  send_inquiry();
++  RunUntilIdle();
++  const auto cancel_refused = bt::testing::CommandCompletePacket(
++      hci_spec::kInquiryCancel,
++      pw::bluetooth::emboss::StatusCode::COMMAND_DISALLOWED);
++  EXPECT_CMD_PACKET_OUT(test_device(), cancel, &cancel_refused);
++  send_cancel();
++  RunUntilIdle();
++  EXPECT_EQ(std::vector{hci_spec::kCommandStatusEventCode}, events);
++  test_device()->SendCommandChannelPacket(
++      StaticByteBuffer(hci_spec::kInquiryCompleteEventCode,
++                       0x01,
++                       pw::bluetooth::emboss::StatusCode::SUCCESS));
++  RunUntilIdle();
++  EXPECT_EQ((std::vector{hci_spec::kCommandStatusEventCode,
++                         hci_spec::kInquiryCompleteEventCode}),
++            events);
++}
++
++// A connection goes ahead of the names waiting to be asked for, after the one
++// being asked for, and the rest wait until it has been made or has failed.
++TEST_F(CommandChannelTest, ConnectionGoesAheadOfNameRequests) {
++  const DeviceAddress kPeer(DeviceAddress::Type::kBREDR, {1});
++  const DeviceAddress kNamed1(DeviceAddress::Type::kBREDR, {2});
++  const DeviceAddress kNamed2(DeviceAddress::Type::kBREDR, {3});
++  const auto name_status = bt::testing::CommandStatusPacket(
++      hci_spec::kRemoteNameRequest, pw::bluetooth::emboss::StatusCode::SUCCESS);
++  const auto name1_complete =
++      bt::testing::RemoteNameRequestCompletePacket(kNamed1);
++  const auto name2_complete =
++      bt::testing::RemoteNameRequestCompletePacket(kNamed2);
++  const auto connect_status = bt::testing::CommandStatusPacket(
++      hci_spec::kCreateConnection, pw::bluetooth::emboss::StatusCode::SUCCESS);
++  const auto connect_refused = bt::testing::CommandStatusPacket(
++      hci_spec::kCreateConnection,
++      pw::bluetooth::emboss::StatusCode::COMMAND_DISALLOWED);
++  const auto connect_failed = bt::testing::ConnectionCompletePacket(
++      kPeer, 0x000, pw::bluetooth::emboss::StatusCode::PAGE_TIMEOUT);
++
++  const auto request_name = [&](const DeviceAddress& address) {
++    auto packet = CommandPacket::New<
++        pw::bluetooth::emboss::RemoteNameRequestCommandWriter>(
++        hci_spec::kRemoteNameRequest);
++    auto view = packet.view_t();
++    view.bd_addr().CopyFrom(address.value().view());
++    view.page_scan_repetition_mode().Write(
++        pw::bluetooth::emboss::PageScanRepetitionMode::R0_);
++    cmd_channel()
++        ->SendExclusiveCommand(std::move(packet),
++                               [](auto, const EventPacket&) {},
++                               hci_spec::kRemoteNameRequestCompleteEventCode,
++                               {hci_spec::kInquiry})
++        .IgnoreError();
++  };
++  const auto connect = [&] {
++    auto packet = CommandPacket::New<
++        pw::bluetooth::emboss::CreateConnectionCommandWriter>(
++        hci_spec::kCreateConnection);
++    auto view = packet.view_t();
++    view.bd_addr().CopyFrom(kPeer.value().view());
++    view.packet_type().BackingStorage().WriteUInt(
++        hci_spec::kEnableAllPacketTypes);
++    view.page_scan_repetition_mode().Write(
++        pw::bluetooth::emboss::PageScanRepetitionMode::R2_);
++    cmd_channel()
++        ->SendExclusiveCommand(
++            std::move(packet),
++            nullptr,
++            hci_spec::kCommandStatusEventCode,
++            {hci_spec::kInquiry, hci_spec::kRemoteNameRequest})
++        .IgnoreError();
++  };
++
++  // The handler tries once more, as the connection manager does.
++  size_t failures = 0;
++  cmd_channel()->AddEventHandler(hci_spec::kConnectionCompleteEventCode,
++                                 [&](const EventPacket&) {
++                                   if (++failures == 1) {
++                                     connect();
++                                   }
++                                   return EventCallbackResult::kContinue;
++                                 });
++
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::RemoteNameRequestPacket(kNamed1),
++                        &name_status);
++  request_name(kNamed1);
++  request_name(kNamed2);
++  connect();
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::CreateConnectionPacket(kPeer),
++                        &connect_status);
++  test_device()->SendCommandChannelPacket(name1_complete);
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::CreateConnectionPacket(kPeer),
++                        &connect_status);
++  test_device()->SendCommandChannelPacket(connect_failed);
++  RunUntilIdle();
++  EXPECT_EQ(1u, failures);
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::RemoteNameRequestPacket(kNamed2),
++                        &name_status);
++  test_device()->SendCommandChannelPacket(connect_failed);
++  RunUntilIdle();
++  EXPECT_EQ(2u, failures);
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  // A connection the controller refuses outright holds back nothing.
++  request_name(kNamed1);
++  connect();
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::CreateConnectionPacket(kPeer),
++                        &connect_refused);
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        bt::testing::RemoteNameRequestPacket(kNamed1),
++                        &name_status,
++                        &name1_complete);
++  test_device()->SendCommandChannelPacket(name2_complete);
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++}
++
+ TEST_F(CommandChannelTest, SendCommandFailsIfEventHandlerInstalled) {
+   constexpr hci_spec::EventCode kTestEventCode0 = 0xFE;
+ 

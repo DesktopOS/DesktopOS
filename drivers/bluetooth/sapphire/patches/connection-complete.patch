@@ -1,0 +1,23 @@
+Takes a Classic connection that failed as a failure whatever its Connection Complete event gives as
+its handle. A handle means something only for a connection that was made, and a controller may give
+one that is out of range, 0x0F00 and above, for one that was not. Sapphire read it regardless, and
+the check on reading it ended the driver. event-status-header.patch keeps the error the event
+reports.
+
+--- a/pw_bluetooth_sapphire/host/gap/bredr_connection_manager.cc
++++ b/pw_bluetooth_sapphire/host/gap/bredr_connection_manager.cc
+@@ -1210,10 +1210,13 @@
+                      DeviceAddressBytes(params.bd_addr()));
+   auto peer = FindOrInitPeer(addr);
+ 
++  // The handle means something only if the connection was made, and a controller
++  // may give one that is out of range when it was not. ToResult() refuses such a
++  // handle from one that was.
+   CompleteRequest(peer->identifier(),
+                   addr,
+                   event.ToResult(),
+-                  params.connection_handle().Read());
++                  params.connection_handle().UncheckedRead());
+   return hci::CommandChannel::EventCallbackResult::kContinue;
+ }
+ 

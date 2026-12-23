@@ -1,0 +1,86 @@
+Sends Create Connection ahead of the Remote Name Requests waiting to be sent, and holds those until
+the connection has been made or has failed. A scan's end sends one for each device that did not give
+its name, each may take as long as the page timeout, and connect-alone.patch waits for one that is
+running.
+
+--- a/pw_bluetooth_sapphire/host/transport/command_channel.cc
++++ b/pw_bluetooth_sapphire/host/transport/command_channel.cc
+@@ -312,7 +312,18 @@
+     MaybeAddTransactionHandler(command.data.get());
+   }
+ 
+-  send_queue_.push_back(std::move(command));
++  // A connection goes ahead of the names waiting to be asked for, each of which
++  // may take as long as the page timeout.
++  auto position = send_queue_.end();
++  if (opcode == hci_spec::kCreateConnection) {
++    position = std::find_if(send_queue_.begin(),
++                            send_queue_.end(),
++                            [](const QueuedCommand& queued) {
++                              return queued.data->opcode() ==
++                                     hci_spec::kRemoteNameRequest;
++                            });
++  }
++  send_queue_.insert(position, std::move(command));
+   TrySendQueuedCommands();
+ 
+   return transaction_id;
+@@ -527,6 +538,11 @@
+         break;
+       }
+     }
++    // Asking for a name pages the device, as connecting does, and controllers
++    // may refuse to do both at once.
++    if (connecting_ && data.opcode() == hci_spec::kRemoteNameRequest) {
++      excluded = true;
++    }
+     if (excluded) {
+       ++it;
+       continue;
+@@ -565,6 +581,9 @@
+   std::unique_ptr<TransactionData>& transaction = cmd.data;
+ 
+   transaction->StartTimer();
++  if (transaction->opcode() == hci_spec::kCreateConnection) {
++    connecting_ = true;
++  }
+ 
+   MaybeAddTransactionHandler(transaction.get());
+ 
+@@ -684,6 +703,10 @@
+         command_status_view.num_hci_command_packets().Read());
+     unregister_async_handler = command_status_view.status().Read() !=
+                                pw::bluetooth::emboss::StatusCode::SUCCESS;
++    if (unregister_async_handler &&
++        matching_opcode == hci_spec::kCreateConnection) {
++      connecting_ = false;
++    }
+   }
+   bt_log(TRACE,
+          "hci",
+@@ -819,6 +842,11 @@
+   // Process queue so callbacks can't add a handler if another queued command
+   // finishes on the same event.
+   TrySendQueuedCommands();
++  if (event->event_code() == hci_spec::kConnectionCompleteEventCode) {
++    // Only now, so that another attempt a callback makes still goes ahead of
++    // the name requests held back.
++    connecting_ = false;
++  }
+ 
+   EventPacket& event_packet = *event;
+   for (auto it = pending_callbacks.begin(); it != pending_callbacks.end();
+@@ -915,7 +943,13 @@
+     }
+     TrySendQueuedCommands();
+   } else {
++    const bool was_connecting = connecting_;
++    auto self = AsWeakPtr();
+     NotifyEventHandler(std::move(event));
++    // Sends the name requests a connection held back.
++    if (self.is_alive() && was_connecting && !connecting_) {
++      TrySendQueuedCommands();
++    }
+   }
+ }
+ 

@@ -1,0 +1,19 @@
+Declares what connect-before-names.patch adds to the command channel.
+
+--- a/pw_bluetooth_sapphire/host/transport/public/pw_bluetooth_sapphire/internal/host/transport/command_channel.h
++++ b/pw_bluetooth_sapphire/host/transport/public/pw_bluetooth_sapphire/internal/host/transport/command_channel.h
+@@ -483,8 +483,14 @@
+   // The HCI command queue. This queue is not necessarily sent in order, but
+   // commands with the same opcode or that wait on the same completion event
+   // code are sent first-in, first-out.
++  // Create Connection goes ahead of the Remote Name Requests in it.
+   std::list<QueuedCommand> send_queue_;
+ 
++  // Whether the controller is making a Classic connection: from Create
++  // Connection, whose transaction ends at its Command Status, to Connection
++  // Complete.
++  bool connecting_ = false;
++
+   // Contains the current count of commands we ae allowed to send to the
+   // controller.  This is decremented when we send a command and updated when we
+   // receive a CommandStatus or CommandComplete event with the Num HCI Command

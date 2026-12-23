@@ -1,0 +1,35 @@
+Cancels the inquiry once nothing wants its results. Sapphire let it run on, for up to 10 s, and a
+connection begun meanwhile, as when a person picks a device as soon as a scan has listed it, asks
+the controller to page while it inquires, which many refuse.
+
+--- a/pw_bluetooth_sapphire/host/gap/bredr_discovery_manager.cc
++++ b/pw_bluetooth_sapphire/host/gap/bredr_discovery_manager.cc
+@@ -218,6 +218,12 @@
+             // to happen here and remove handling for it.
+             if (event.event_code() == hci_spec::kCommandStatusEventCode ||
+                 event.event_code() == hci_spec::kCommandCompleteEventCode) {
++              // One that waited to start may find that nothing wants it now.
++              if (status.is_ok() && self->pending_discovery_.empty() &&
++                  self->discovering_.empty()) {
++                self->StopInquiry();
++                return;
++              }
+               // Inquiry started, make sessions for our waiting callbacks.
+               while (!self->pending_discovery_.empty()) {
+                 auto callback = std::move(self->pending_discovery_.front());
+@@ -743,10 +749,13 @@
+   bt_log(TRACE, "gap-bredr", "removing discovery session");
+ 
+   auto removed = discovering_.erase(session);
+-  // TODO(fxbug.dev/42145646): Cancel the running inquiry with StopInquiry()
+-  // instead.
+   if (removed) {
++    // Holds a place for the inquiry until it completes, so that a session asked
++    // for meanwhile joins it, and restarts it then.
+     zombie_discovering_.insert(session);
++    if (discovering_.empty() && pending_discovery_.empty()) {
++      StopInquiry();
++    }
+   }
+   UpdateInspectProperties();
+ }

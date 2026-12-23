@@ -328,6 +328,16 @@ otherwise keep objects built against the header it shadows.
   to a bonded peer whose connection failed, after a delay ([Reconnection](#reconnection)).
   `auto-connect-retry-tests.patch` and `auto-connect-retry-adapter-tests.patch` test it, the
   second through the background scan.
+- `connection-complete.patch` takes a Classic connection that failed as a failure when its event
+  gives a handle that is out of range, which ended the driver, and `event-status-header.patch`
+  keeps the error such an event reports, on which Sapphire's retries depend. A handle means
+  something only on success. `connection-complete-tests.patch` tests both.
+- `inquiry-cancel.patch` cancels the inquiry once no scan wants it, where Sapphire let it run for
+  up to 10 s, and `inquiry-cancel-complete.patch` completes the Inquiry command then, since the
+  controller sends no event for it. `connect-alone.patch` and `connect-before-names.patch`, with
+  `command-channel-header.patch`, keep a Classic connection apart from inquiries and name requests
+  ([Audio devices](#audio-devices)). `inquiry-cancel-tests.patch` and
+  `command-channel-tests.patch` test them.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -598,7 +608,11 @@ so the build machine tests them. Its [buttons and volume](#buttons-and-volume) a
 own.
 
 - **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
-  device. A peer whose major class is audio/video is an audio device.
+  device. A peer whose major class is audio/video is an audio device. The inquiry is canceled when
+  the scan ends, and each device that did not give its name is then asked for it.
+- **Paging alone.** A controller may refuse to connect to a Classic device while it inquires or asks
+  another for its name. A connection therefore waits for either to end, goes ahead of the names not
+  yet asked for, and holds those back until it is made or has failed.
 - **Pairing.** `pair` with an audio device connects over Classic and pairs by secure simple pairing,
   as Just Works with a device that has neither a display nor keys. Sapphire asks each Classic peer
   it connects to for its A2DP sink record, and a device without one is refused and its bond dropped.

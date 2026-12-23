@@ -1,0 +1,47 @@
+Completes the pending Inquiry command when Inquiry Cancel has ended it, for which the controller
+sends no Inquiry Complete event. Sapphire itself never cancels one (inquiry-cancel.patch does), and
+one left pending would hold back every later inquiry, name request and connection.
+
+--- a/pw_bluetooth_sapphire/host/transport/command_channel.cc
++++ b/pw_bluetooth_sapphire/host/transport/command_channel.cc
+@@ -832,6 +832,22 @@
+   }
+ }
+ 
++namespace {
++// Whether |event| says that HCI_Inquiry_Cancel ended an inquiry, for which the
++// controller then sends no Inquiry Complete event (Core Spec v5.4, Vol 4, Part
++// E, Section 7.1.2).
++bool CancelsInquiry(const EventPacket& event) {
++  if (event.event_code() != hci_spec::kCommandCompleteEventCode) {
++    return false;
++  }
++  auto view =
++      event.unchecked_view<pw::bluetooth::emboss::CommandCompleteEventView>();
++  return view.IsComplete() &&
++         view.command_opcode_uint().Read() == hci_spec::kInquiryCancel &&
++         event.ToResult().is_ok();
++}
++}  // namespace
++
+ void CommandChannel::OnEvent(pw::multibuf::v2::MultiBuf::Instance&& buffer) {
+   std::unique_ptr<EventPacket> event =
+       std::make_unique<EventPacket>(EventPacket::New(std::move(buffer)));
+@@ -886,7 +902,17 @@
+ 
+   if (event->event_code() == hci_spec::kCommandStatusEventCode ||
+       event->event_code() == hci_spec::kCommandCompleteEventCode) {
++    const bool inquiry_canceled = CancelsInquiry(*event);
+     UpdateTransaction(std::move(event));
++    if (inquiry_canceled &&
++        pending_transactions_.count(hci_spec::kInquiry) != 0) {
++      auto complete =
++          EventPacket::New<pw::bluetooth::emboss::InquiryCompleteEventWriter>(
++              hci_spec::kInquiryCompleteEventCode);
++      complete.view_t().status().Write(
++          pw::bluetooth::emboss::StatusCode::SUCCESS);
++      NotifyEventHandler(std::make_unique<EventPacket>(std::move(complete)));
++    }
+     TrySendQueuedCommands();
+   } else {
+     NotifyEventHandler(std::move(event));

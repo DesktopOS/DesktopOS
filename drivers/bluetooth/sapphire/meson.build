@@ -200,6 +200,10 @@ sapphire_patches = {
     'patches/accept-list-adapter-tests.patch',
     'patches/auto-connect-retry-adapter-tests.patch',
   ),
+  'gap/bredr_connection_manager.cc': files('patches/connection-complete.patch'),
+  'gap/bredr_connection_manager_test.cc': files('patches/connection-complete-tests.patch'),
+  'gap/bredr_discovery_manager.cc': files('patches/inquiry-cancel.patch'),
+  'gap/bredr_discovery_manager_test.cc': files('patches/inquiry-cancel-tests.patch'),
   'gap/low_energy_connection.cc': files('patches/connection-updates.patch'),
   'gap/low_energy_connection_manager.cc': files('patches/auto-connect-retry.patch'),
   'gap/low_energy_connection_manager_test.cc': files(
@@ -208,7 +212,13 @@ sapphire_patches = {
   ),
   'gap/low_energy_discovery_manager.cc': files('patches/accept-list.patch'),
   'gap/low_energy_discovery_manager_test.cc': files('patches/accept-list-tests.patch'),
+  'hci/bredr_connection_request.cc': files('patches/connect-alone.patch'),
   'testing/fake_controller.cc': files('patches/fake-controller-accept-list.patch'),
+  'transport/command_channel.cc': files(
+    'patches/inquiry-cancel-complete.patch',
+    'patches/connect-before-names.patch',
+  ),
+  'transport/command_channel_test.cc': files('patches/command-channel-tests.patch'),
 }
 patch_program = find_program('patch')
 
@@ -246,6 +256,12 @@ sapphire_header_patches = {
   ),
   'testing/public/pw_bluetooth_sapphire/internal/host/testing/fake_controller.h': files(
     'patches/fake-controller-header.patch',
+  ),
+  'transport/public/pw_bluetooth_sapphire/internal/host/transport/command_channel.h': files(
+    'patches/command-channel-header.patch',
+  ),
+  'transport/public/pw_bluetooth_sapphire/internal/host/transport/control_packets.h': files(
+    'patches/event-status-header.patch',
   ),
 }
 # A header newly patched shadows Sapphire's without ninja noticing, since what it recorded of each

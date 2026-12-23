@@ -1,0 +1,116 @@
+Tests connection-complete.patch, event-status-header.patch and connect-alone.patch: a
+connection that failed with an invalid handle, one said to have been made with one, and one asked
+for during an inquiry.
+
+--- a/pw_bluetooth_sapphire/host/gap/bredr_connection_manager_test.cc
++++ b/pw_bluetooth_sapphire/host/gap/bredr_connection_manager_test.cc
+@@ -4717,6 +4717,109 @@
+   EXPECT_TRUE(IsNotConnected(peer));
+ }
+ 
++// A Connection Complete event whose handle is out of range, as a controller may
++// give for a connection that was not made.
++StaticByteBuffer<13> ConnectionCompleteWithInvalidHandle(
++    pw::bluetooth::emboss::StatusCode status) {
++  return StaticByteBuffer(hci_spec::kConnectionCompleteEventCode,
++                          0x0B,  // parameter_total_size (11 bytes)
++                          status,
++                          0xFF,  // connection_handle (0xFFFF)
++                          0xFF,
++                          0x01,  // bd_addr (kTestDevAddr)
++                          0x00,
++                          0x00,
++                          0x00,
++                          0x00,
++                          0x00,
++                          0x01,   // link_type (ACL)
++                          0x00);  // encryption not enabled
++}
++
++// The error of a connection that failed is reported whatever its handle is.
++TEST_F(BrEdrConnectionManagerTest, ConnectSinglePeerFailureInvalidHandle) {
++  auto* peer = peer_cache()->NewPeer(kTestDevAddr, /*connectable=*/true);
++  const auto connection_complete = ConnectionCompleteWithInvalidHandle(
++      pw::bluetooth::emboss::StatusCode::CONNECTION_FAILED_TO_BE_ESTABLISHED);
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        kCreateConnection,
++                        &kCreateConnectionRsp,
++                        &connection_complete);
++
++  hci::Result<> status = fit::ok();
++  EXPECT_TRUE(
++      connmgr()->Connect(peer->identifier(), CALLBACK_EXPECT_FAILURE(status)));
++  RunUntilIdle();
++
++  EXPECT_EQ(ToResult(pw::bluetooth::emboss::StatusCode::
++                         CONNECTION_FAILED_TO_BE_ESTABLISHED),
++            status);
++  EXPECT_TRUE(IsNotConnected(peer));
++}
++
++// A connection said to have been made has to have a handle.
++TEST_F(BrEdrConnectionManagerTest, ConnectSinglePeerSuccessInvalidHandle) {
++  auto* peer = peer_cache()->NewPeer(kTestDevAddr, /*connectable=*/true);
++  const auto connection_complete = ConnectionCompleteWithInvalidHandle(
++      pw::bluetooth::emboss::StatusCode::SUCCESS);
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        kCreateConnection,
++                        &kCreateConnectionRsp,
++                        &connection_complete);
++
++  hci::Result<> status = fit::ok();
++  EXPECT_TRUE(
++      connmgr()->Connect(peer->identifier(), CALLBACK_EXPECT_FAILURE(status)));
++  RunUntilIdle();
++
++  EXPECT_EQ(ToResult(HostError::kPacketMalformed), status);
++  EXPECT_TRUE(IsNotConnected(peer));
++}
++
++// A connection waits for an inquiry to complete.
++TEST_F(BrEdrConnectionManagerTest, ConnectWaitsForInquiry) {
++  auto* peer = peer_cache()->NewPeer(kTestDevAddr, /*connectable=*/true);
++
++  const auto inquiry_packet = testing::InquiryCommandPacket();
++  const auto inquiry_status = testing::CommandStatusPacket(
++      hci_spec::kInquiry, pw::bluetooth::emboss::StatusCode::SUCCESS);
++  EXPECT_CMD_PACKET_OUT(test_device(), inquiry_packet, &inquiry_status);
++  auto inquiry =
++      hci::CommandPacket::New<pw::bluetooth::emboss::InquiryCommandWriter>(
++          hci_spec::kInquiry);
++  inquiry.view_t().lap().Write(
++      pw::bluetooth::emboss::InquiryAccessCode::GIAC);
++  inquiry.view_t().inquiry_length().Write(kInquiryLengthDefault);
++  inquiry.view_t().num_responses().Write(0);
++  cmd_channel()
++      ->SendCommand(
++          std::move(inquiry),
++          [](auto, const auto&) {},
++          hci_spec::kInquiryCompleteEventCode)
++      .IgnoreError();
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  hci::Result<> status = fit::ok();
++  EXPECT_TRUE(
++      connmgr()->Connect(peer->identifier(), CALLBACK_EXPECT_FAILURE(status)));
++  // The controller would report a command nothing expects.
++  RunUntilIdle();
++  EXPECT_TRUE(IsInitializing(peer));
++
++  EXPECT_CMD_PACKET_OUT(test_device(),
++                        kCreateConnection,
++                        &kCreateConnectionRsp,
++                        &kConnectionCompleteError);
++  test_device()->SendCommandChannelPacket(
++      StaticByteBuffer(hci_spec::kInquiryCompleteEventCode,
++                       0x01,
++                       pw::bluetooth::emboss::StatusCode::SUCCESS));
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++  EXPECT_TRUE(status.is_error());
++}
++
+ TEST_F(BrEdrConnectionManagerTest, ConnectSinglePeerTimeout) {
+   auto* peer = peer_cache()->NewPeer(kTestDevAddr, /*connectable=*/true);
+ 

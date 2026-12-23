@@ -1,0 +1,235 @@
+Tests inquiry-cancel.patch: the last session's end cancels the inquiry, or one waiting to restart
+once it has, and a session asked for before the controller has canceled it starts another.
+
+--- a/pw_bluetooth_sapphire/host/gap/bredr_discovery_manager_test.cc
++++ b/pw_bluetooth_sapphire/host/gap/bredr_discovery_manager_test.cc
+@@ -138,6 +138,17 @@
+ const auto kInquiryRspError = testing::CommandStatusPacket(
+     hci_spec::kInquiry, pw::bluetooth::emboss::StatusCode::HARDWARE_FAILURE);
+ 
++const StaticByteBuffer kInquiryCancel(LowerBits(hci_spec::kInquiryCancel),
++                                      UpperBits(hci_spec::kInquiryCancel),
++                                      0x00);
++
++const auto kInquiryCancelRsp = testing::CommandCompletePacket(
++    hci_spec::kInquiryCancel, pw::bluetooth::emboss::StatusCode::SUCCESS);
++
++const auto kInquiryCancelRspError = testing::CommandCompletePacket(
++    hci_spec::kInquiryCancel,
++    pw::bluetooth::emboss::StatusCode::COMMAND_DISALLOWED);
++
+ const StaticByteBuffer kInquiryComplete(
+     hci_spec::kInquiryCompleteEventCode,
+     0x01,  // parameter_total_size (1 bytes)
+@@ -425,6 +436,9 @@
+     EXPECT_DEATH_IF_SUPPORTED(
+         (test_device()->SendCommandChannelPacket(event), RunUntilIdle()), ".*");
+   }
++
++  // The sessions end here.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel);
+ }
+ 
+ // Test: discovering() answers correctly
+@@ -477,8 +491,7 @@
+ 
+   EXPECT_EQ(2u, peers_found);
+ 
+-  // TODO(fxbug.dev/42145646): test InquiryCancel when it is implemented
+-
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   session = nullptr;
+   test_device()->SendCommandChannelPacket(kInquiryResult);
+ 
+@@ -498,6 +511,7 @@
+ TEST_F(BrEdrDiscoveryManagerTest, MultipleRequests) {
+   EXPECT_CMD_PACKET_OUT(
+       test_device(), hci_spec::kInquiry, &kInquiryRsp, &kInquiryResult);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   EXPECT_CMD_PACKET_OUT(test_device(),
+                         kRemoteNameRequest1,
+                         &kRemoteNameRequestRsp,
+@@ -558,8 +572,6 @@
+   EXPECT_EQ(2u, peers_found1);
+   EXPECT_EQ(2u, peers_found2);
+ 
+-  // TODO(fxbug.dev/42145646): test InquiryCancel when it is implemented
+-
+   session2 = nullptr;
+ 
+   test_device()->SendCommandChannelPacket(kInquiryResult);
+@@ -584,6 +596,7 @@
+ // encounter it.
+ TEST_F(BrEdrDiscoveryManagerTest, RequestDiscoveryWhileStop) {
+   EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp, &kInquiryResult);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel);
+   EXPECT_CMD_PACKET_OUT(test_device(),
+                         kRemoteNameRequest1,
+                         &kRemoteNameRequestRsp,
+@@ -631,11 +644,10 @@
+ 
+   EXPECT_EQ(1u, peers_found2);
+ 
+-  // Inquiry should be restarted when the Complete comes in because an active
+-  // session2 still exists.
+-  // TODO(fxbug.dev/42145646): test InquiryCancel when it is implemented
++  // Inquiry should be restarted once the controller has canceled it because an
++  // active session2 still exists.
+   EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp, &kInquiryResult);
+-  test_device()->SendCommandChannelPacket(kInquiryComplete);
++  test_device()->SendCommandChannelPacket(kInquiryCancelRsp);
+ 
+   RunUntilIdle();
+ 
+@@ -650,7 +662,7 @@
+   EXPECT_EQ(1u, peers_found1);
+   EXPECT_EQ(3u, peers_found2);
+ 
+-  // TODO(fxbug.dev/42145646): test InquiryCancel when it is implemented
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   session2 = nullptr;
+ 
+   // After the session is dropped, even if another result comes in, no results
+@@ -663,6 +675,54 @@
+   EXPECT_EQ(3u, peers_found2);
+ }
+ 
++// Test: an inquiry whose sessions all end while it waits to restart is canceled
++// once it has started.
++TEST_F(BrEdrDiscoveryManagerTest, InquiryWaitingToRestartIsCanceled) {
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp, &kInquiryResult);
++  EXPECT_CMD_PACKET_OUT(
++      test_device(), kRemoteNameRequest1, &kRemoteNameRequestRsp);
++
++  std::unique_ptr<BrEdrDiscoverySession> session;
++  discovery_manager()->RequestDiscovery(
++      [&session](auto status, auto cb_session) {
++        EXPECT_EQ(fit::ok(), status);
++        session = std::move(cb_session);
++      });
++  RunUntilIdle();
++  ASSERT_TRUE(session);
++
++  // The name request holds back the inquiry that would follow.
++  test_device()->SendCommandChannelPacket(kInquiryComplete);
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  EXPECT_CMD_PACKET_OUT(
++      test_device(), kInquiryCancel, &kInquiryCancelRspError);
++  session = nullptr;
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
++  test_device()->SendCommandChannelPacket(kRemoteNameRequestComplete1);
++  RunUntilIdle();
++  EXPECT_TRUE(test_device()->AllExpectedCommandPacketsSent());
++  EXPECT_FALSE(discovery_manager()->discovering());
++
++  // Nothing was left pending that would hold back the next.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp);
++  discovery_manager()->RequestDiscovery(
++      [&session](auto status, auto cb_session) {
++        EXPECT_EQ(fit::ok(), status);
++        session = std::move(cb_session);
++      });
++  RunUntilIdle();
++  EXPECT_TRUE(session);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
++  session = nullptr;
++  RunUntilIdle();
++}
++
+ // Test: When Inquiry Fails to start, we report this back to the requester.
+ TEST_F(BrEdrDiscoveryManagerTest, RequestDiscoveryError) {
+   EXPECT_CMD_PACKET_OUT(
+@@ -778,6 +838,9 @@
+   EXPECT_EQ(1u, peers_found2);
+   EXPECT_TRUE(discovery_manager()->discovering());
+ 
++  // The last session's end cancels the inquiry, though it is over here.
++  EXPECT_CMD_PACKET_OUT(
++      test_device(), kInquiryCancel, &kInquiryCancelRspError);
+   test_device()->SendCommandChannelPacket(kInquiryCompleteError);
+ 
+   RunUntilIdle();
+@@ -904,6 +967,9 @@
+   // The peer is reported to only one session before it's removed.
+   EXPECT_EQ(1u, peers_found1 + peers_found2);
+   EXPECT_EQ(0u, peer_cache()->count());
++
++  // The sessions end here.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel);
+ }
+ 
+ // Test: removing other peers inside a discovery result callback doesn't cause
+@@ -943,6 +1009,9 @@
+ 
+   EXPECT_EQ(1u, peers_found);
+   EXPECT_EQ(0u, peer_cache()->count());
++
++  // The sessions end here.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel);
+ }
+ 
+ // clang-format off
+@@ -1302,6 +1371,7 @@
+                         &kInquiryRsp,
+                         &kExtendedInquiryResult,
+                         &kRSSIInquiryResult);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   EXPECT_CMD_PACKET_OUT(test_device(),
+                         kRemoteNameRequest2,
+                         &kRemoteNameRequestRsp,
+@@ -1353,6 +1423,7 @@
+   ASSERT_EQ(TechnologyType::kLowEnergy, peer->technology());
+ 
+   EXPECT_CMD_PACKET_OUT(test_device(), kInquiry, &kInquiryRsp, &kInquiryResult);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   EXPECT_CMD_PACKET_OUT(test_device(),
+                         kRemoteNameRequest1,
+                         &kRemoteNameRequestRsp,
+@@ -1406,6 +1477,7 @@
+     session = std::move(cb_session);
+   });
+   RunUntilIdle();
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   session = nullptr;
+ 
+   EXPECT_EQ(1u, peers_found);
+@@ -1432,6 +1504,7 @@
+   EXPECT_CMD_PACKET_OUT(test_device(), kSetExtendedMode, &kSetExtendedModeRsp);
+   EXPECT_CMD_PACKET_OUT(
+       test_device(), kInquiry, &kInquiryRsp, &kRSSIInquiryResult);
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   EXPECT_CMD_PACKET_OUT(test_device(),
+                         kRemoteNameRequest2,
+                         &kRemoteNameRequestRsp,
+@@ -1540,6 +1613,7 @@
+                                UintIs("last_discovery_length_sec", 7)});
+ 
+   RunFor(std::chrono::seconds(7));
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   discovery_session = nullptr;
+   RunUntilIdle();
+   test_device()->SendCommandChannelPacket(kInquiryComplete);
+@@ -1606,6 +1680,9 @@
+   EXPECT_EQ(kFloodCount, flood_peers);
+   EXPECT_EQ(kFloodCount, peers_found);
+   EXPECT_EQ(kMaxPendingNameRequests, flood_leases);
++
++  // The sessions end here.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel);
+ }
+ 
+ TEST_F(BrEdrDiscoveryManagerTest, PendingNameRequestsResumeAfterCompletion) {
+@@ -1656,6 +1733,7 @@
+   // Drop the session and complete Inquiry so the first queued
+   // Remote_Name_Request is sent and completes, freeing one slot while the
+   // second Remote_Name_Request remains in flight awaiting CommandStatus.
++  EXPECT_CMD_PACKET_OUT(test_device(), kInquiryCancel, &kInquiryCancelRsp);
+   session = nullptr;
+   const DeviceAddress peer0_addr(DeviceAddress::Type::kBREDR,
+                                  {0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF});

@@ -1,0 +1,23 @@
+Asks the controller to connect to a Classic device only once no inquiry and no name request is
+running, since controllers may refuse to page while they do either. inquiry-cancel.patch ends an
+inquiry nothing wants, so this waits for the controller to have done so.
+
+--- a/pw_bluetooth_sapphire/host/hci/bredr_connection_request.cc
++++ b/pw_bluetooth_sapphire/host/hci/bredr_connection_request.cc
+@@ -101,10 +101,13 @@
+          "hci-bredr",
+          "initiating connection request (peer: %s)",
+          bt_str(peer_id_));
++  // Many controllers do not connect while they inquire or ask for a name, so
++  // this waits for either to complete.
+   command_channel
+-      ->SendCommand(std::move(packet),
+-                    std::move(complete_cb),
+-                    hci_spec::kCommandStatusEventCode)
++      ->SendExclusiveCommand(std::move(packet),
++                             std::move(complete_cb),
++                             hci_spec::kCommandStatusEventCode,
++                             {hci_spec::kInquiry, hci_spec::kRemoteNameRequest})
+       .IgnoreError();
+ }
+ 
