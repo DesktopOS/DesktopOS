@@ -787,9 +787,9 @@ private:
   static ui::Element headed(std::string key, std::string heading, std::string reading) {
     auto now = ui::label("now", std::move(reading), ui::LabelStyle::Tabular);
     now.width = ui::content();
-    return ui::row(std::move(key),
-                   {ui::label("heading", std::move(heading), ui::LabelStyle::Heading),
-                    ui::spacer("gap"), std::move(now)});
+    return ui::row(
+        std::move(key),
+        {ui::label("heading", std::move(heading), ui::LabelStyle::Heading), std::move(now)});
   }
 
   // How wide a meter in a grid of figures is, with its reading after it.
@@ -869,8 +869,8 @@ private:
         reading.width = ui::content();
         cells.push_back(ui::column(
             "cell" + number(index),
-            {ui::row("caption", {ui::label("name", caption, ui::LabelStyle::Secondary),
-                                 ui::spacer("gap"), std::move(reading)}),
+            {ui::row("caption",
+                     {ui::label("name", caption, ui::LabelStyle::Secondary), std::move(reading)}),
              history("graph", title, processor.history, 80, 1, percent(processor.busy))}));
       }
       rows.push_back(ui::row("row" + number(first / kAcross), std::move(cells), {.gap = 8}));
