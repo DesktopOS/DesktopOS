@@ -132,6 +132,8 @@ private:
   base::Task rest(uint64_t run);
   void encode(const uint8_t *samples, uint32_t frames);
   uint32_t latency() const;
+  // How long the peer takes to play what reaches it, in frames.
+  uint32_t delay() const;
   // Ends the session `owner_` holds, canceling what it submitted.
   void release();
   void reap();

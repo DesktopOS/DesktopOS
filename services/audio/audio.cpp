@@ -147,6 +147,12 @@ public:
   base::AsyncMutex controls;
   Changed changed;
   uint32_t rate = 0, frames = 0, depth = 0;
+  // How long the last period mixed takes to be heard, in microseconds, and how long one mixed now
+  // would, with as many ahead of it as the service keeps.
+  uint32_t latency() const { return microseconds(latencyFrames_); }
+  uint32_t latencyAtDepth() const {
+    return microseconds(std::max(latencyFrames_, deviceFrames_ + depth * frames));
+  }
   uint64_t queued = 0, consumed = 0;
   bool pumping = false;
 
@@ -167,6 +173,9 @@ private:
   // Stops the session's device and awaits every period it was given.
   base::Async<bool> endSession();
   base::Async<SystemCallError> enqueue();
+  uint32_t microseconds(uint32_t count) const {
+    return rate ? static_cast<uint32_t>(uint64_t{count} * 1'000'000 / rate) : 0;
+  }
   // Mixes the next period into `pcm`, which the caller plays or not.
   void mix(std::span<uint8_t> pcm);
   // Tells callers which of their buffers the periods mixed so far have finished with.
@@ -235,6 +244,9 @@ private:
   std::shared_ptr<Device> playing_;
   std::string playingOutput_;
   bool playingBluetooth_ = false;
+  // How many of the output's frames lie between what was mixed last and what is heard, and how many
+  // of them the device adds to what is queued for it.
+  uint32_t latencyFrames_ = 0, deviceFrames_ = 0;
   // Whether the session's output takes the master volume itself, the percentage it was last
   // given, and whether a call giving it one is under way.
   bool outputVolume_ = false;
@@ -338,6 +350,7 @@ public:
       context.results().setQueueBuffers(kBuffers);
       context.results().setOutputRate(audio.rate);
       context.results().setOutputPeriodFrames(audio.frames);
+      context.results().setLatency(audio.latencyAtDepth());
       if (context.reply() != SystemCallError::kSuccess) {
         cancel();
       }
@@ -418,6 +431,7 @@ public:
     if (!configured) {
       context.fail(SystemCallError::kCanceled);
     } else {
+      context.results().setLatency(audio.latency());
       context.reply();
     }
   }
@@ -1013,6 +1027,7 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   rate = selected;
   frames = periodFrames;
   depth = periods;
+  deviceFrames_ = latencyFrames_ = configured.results().getLatencyFrames();
   playing_ = device;
   playingOutput_ = target.identifier;
   playingBluetooth_ = target.kind == Choice::Kind::kBluetooth;
@@ -1084,6 +1099,7 @@ base::Async<SystemCallError> Audio::enqueue() {
   submit.setLease(lease.getLease());
   submit.setFrames(frames);
   pending_.push_back(submit.send());
+  latencyFrames_ += frames;
   finishMixed();
   co_return SystemCallError::kSuccess;
 }
@@ -1210,6 +1226,9 @@ base::Async<SystemCallError> Audio::play(bool &failed) {
         failed = true;
         co_return reply.status();
       }
+      // A device may count only what it has taken, so what is queued for it is the least it can be.
+      latencyFrames_ = std::max(reply.results().getLatencyFrames(),
+                                static_cast<uint32_t>(pending_.size()) * frames);
       if (streamCount() && !moved()) {
         status = co_await enqueue();
         if (status != SystemCallError::kSuccess) {
@@ -1239,6 +1258,7 @@ base::Async<bool> Audio::endSession() {
   outputMapping_ = {};
   outputPages_ = {};
   pcm_ = nullptr;
+  latencyFrames_ = deviceFrames_ = 0;
   auto device = std::exchange(playing_, nullptr);
   playingOutput_.clear();
   // A device that went away while playing lets its connection go once the session has.

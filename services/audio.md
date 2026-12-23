@@ -14,7 +14,8 @@ conversion and summation.
 `configure(sampleRate, channels)` accepts integer rates from 8,000 through 192,000
 Hz and one or two interleaved channels of signed 16-bit little-endian PCM. It
 returns a shared pageset, `maxFrames`, `queueBuffers`, the chosen
-`outputRate`, and `outputPeriodFrames` (the device period at that rate).
+`outputRate`, `outputPeriodFrames` (the device period at that rate), and the
+[latency](#latency) input submitted at once would have.
 Map the pageset once with read/write permissions and write-back
 caching. There are eight input buffers, each holding up to 1,024 frames, in a
 32 KB pool. Use `acquire`'s offset and capacity rather than deriving their layout.
@@ -77,8 +78,7 @@ Its cutoff is 90% of the lower Nyquist frequency; frequencies near that limit
 are intentionally attenuated. The deterministic tests check less than 0.5%
 amplitude error at selected passband tones and more than 60 dB suppression at
 selected stopband/image tones and rate pairs. These are tested points, not a
-guarantee across every frequency and accepted rate. No end-to-end latency has
-been measured. Audio and the audio drivers run at high priority
+guarantee across every frequency and accepted rate. Audio and the audio drivers run at high priority
 ([scheduling.md](../kernel/scheduling.md#who-runs-above-normal)), above every
 program, which is still not a real-time guarantee: they share that level with the
 input drivers, and nothing reserves processor time for a period.
@@ -100,6 +100,21 @@ final saturation to S16; clipping therefore does not depend on stream order.
 The master volume is applied to the summed samples before final saturation, unless
 the output takes it itself ([Master volume](#master-volume)). There is no limiter,
 channel routing, recording, or output per application.
+
+## Latency
+
+Each `submit` answers how long from then the last of its frames takes to be heard, in
+microseconds, and `configure` how long a buffer submitted at once would. It is an
+estimate, made of the mixed periods the device still holds and what the device says it
+adds (`latencyFrames` in [AudioOutput](../drivers/audio.capnp)): up to four periods,
+about 85 ms, through a sound device, and through Bluetooth headphones also
+[the time they take](../drivers/bluetooth.md#audio-devices) to play what reaches them,
+often 150 ms or more. It changes when streams move to another output.
+
+A player with pictures to match shows each when its sound is heard, not when it is
+submitted. The [Viewer's films](../library/ui/files.md#films) follow it
+([soundclock.h](../apps/previewer/soundclock.h)), and
+[Linux](vms.md#sound) is given it as its sound card's delay.
 
 ## Master volume
 

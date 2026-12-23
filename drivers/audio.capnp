@@ -10,11 +10,13 @@ interface AudioOutput {
                  minPeriodFrames :UInt32);
   # A session's PCM-only pool, playing through the output `output` names, or the device's first
   # with an empty name; kNotFound for an output the device does not list. Map once with write-back
-  # caching; stop revokes the pageset.
+  # caching; stop revokes the pageset. latencyFrames estimates how long a frame with nothing queued
+  # before it takes to be heard, such as what Bluetooth headphones hold, or is 0.
   configure @1 (sampleRate :UInt32, periodFrames :UInt32, output :Text)
-    -> (pages :UInt32 $Rpc.handle(pageset));
+    -> (pages :UInt32 $Rpc.handle(pageset), latencyFrames :UInt32);
   # Consumes a writable lease. The buffer becomes available again when this call finishes.
-  # latencyFrames estimates remaining playback latency, not an audible fence.
+  # latencyFrames estimates how long the last frame queued takes to be heard; it is not an audible
+  # fence.
   submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32) -> (latencyFrames :UInt32);
   start @3 () -> ();
   # Discards queued playback and relinquishes ownership. Configure again before writing.

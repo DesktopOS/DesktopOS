@@ -101,10 +101,6 @@ struct Played {
   uint32_t latency;
 };
 
-// How many periods of its output the Audio service mixes ahead of what is heard
-// (services/audio.md#mixing-and-pacing).
-constexpr uint64_t kPeriodsAhead = 4;
-
 // How often the service is tried again while it cannot play.
 constexpr auto kRetry = std::chrono::seconds(2);
 
@@ -391,9 +387,6 @@ base::Async<bool> Sound::sound(uint64_t turn, Format format) {
     co_return false;
   }
   auto depth = std::max<uint32_t>(configured.results().getQueueBuffers(), 1);
-  auto outputRate = std::max<uint32_t>(configured.results().getOutputRate(), 1);
-  auto ahead = static_cast<uint32_t>(kPeriodsAhead * configured.results().getOutputPeriodFrames() *
-                                     format.rate / outputRate * format.frame());
   auto pages = configured.handles.pages.take();
   base::Vmar mapping;
   uint8_t *samples = nullptr;
@@ -450,7 +443,9 @@ base::Async<bool> Sound::sound(uint64_t turn, Format format) {
     if (!played.ok()) {
       co_return false;
     }
-    finish(queued.front().taken, ahead);
+    // What is still to be heard, which Linux tells programs as the card's delay.
+    finish(queued.front().taken, static_cast<uint32_t>(uint64_t{played.results().getLatency()} *
+                                                       format.rate / 1'000'000 * format.frame()));
     queued.pop_front();
   }
   co_return true;

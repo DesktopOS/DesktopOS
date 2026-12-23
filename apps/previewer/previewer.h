@@ -10,6 +10,7 @@
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkRefCnt.h"
+#include "soundclock.h"
 #include <algorithm>
 #include <base/async.h>
 #include <base/clock.h>
@@ -227,9 +228,8 @@ public:
   uint64_t milliseconds(uint64_t frames) const;
   const Decoder &decoder() const { return *decoder_; }
 
-  // Where playing has got to, in microseconds: the frames the audio service has taken, and the
-  // time since it last took a buffer while it plays, which a film's pictures are timed by. Nothing
-  // while it is not playing, or a seek waits for what was queued before it.
+  // Where the sound being heard is, in microseconds, which a film's pictures are timed by
+  // (soundclock.h). Nothing while it is not playing, or a seek waits for what was queued before it.
   std::optional<int64_t> position() const;
   bool ended() const { return ended_; }
 
@@ -238,6 +238,7 @@ private:
   base::Task pump();
   void changed();
   void answer(rpc::Preview::PlaybackContext &context);
+  int64_t microseconds(uint64_t frames) const;
 
   base::Executor &executor_;
   std::unique_ptr<Decoder> decoder_;
@@ -255,8 +256,7 @@ private:
   // once what it queued has played.
   uint64_t played_ = 0, shown_ = 0;
   std::optional<uint64_t> seeking_;
-  // When the audio service last took a buffer.
-  base::Deadline taken_{};
+  SoundClock clock_;
 
   uint64_t generation_ = 1;
   std::vector<rpc::Preview::PlaybackContext> waiting_;

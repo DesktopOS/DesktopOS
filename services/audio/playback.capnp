@@ -8,11 +8,13 @@ interface Audio {
   configure @0 (sampleRate :UInt32, channels :UInt32)
     -> (pages :UInt32 $Rpc.handle(pageset),
         maxFrames :UInt32, queueBuffers :UInt32, outputRate :UInt32,
-        outputPeriodFrames :UInt32);
+        outputPeriodFrames :UInt32, latency :UInt32);
   acquire @1 () -> (buffer :UInt32, lease :UInt64, offset :UInt64, capacityFrames :UInt32);
   # Consumes the lease. Completion means the mixer has finished reading this input range;
-  # private resampler history may still contribute to future output.
-  submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32) -> ();
+  # private resampler history may still contribute to future output. `latency` estimates how long
+  # from then the last of these frames takes to be heard, in microseconds, and configure's how long
+  # one submitted at once would. See services/audio.md#latency.
+  submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32) -> (latency :UInt32);
   discard @3 (buffer :UInt32, lease :UInt64) -> ();
   # Linear gain in Q16: 0 is mute, 65536 is unity. Applies to samples mixed after the call.
   volume @4 (gain :UInt32) -> ();

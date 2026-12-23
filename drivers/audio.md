@@ -55,7 +55,8 @@ Prebuffer several submissions before calling `start`, without awaiting their
 consumption replies. Calls on a connection are delivered in order; awaiting
 consumption before START would leave playback waiting. After START, maintain
 several outstanding submissions and acquire replacement buffers as completions
-arrive. `latencyFrames` is the device's reported remaining latency in stereo frames;
+arrive. `latencyFrames` is the device's reported remaining latency in stereo frames,
+and `configure`'s what it adds to whatever is queued, as Bluetooth headphones do;
 consumption is not a guarantee that sound has reached the host speakers.
 
 `stop` sends STOP when running, then RELEASE, cancels pending playback and outstanding

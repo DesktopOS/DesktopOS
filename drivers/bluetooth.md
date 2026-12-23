@@ -635,7 +635,7 @@ from any channel, so the build machine tests them.
   ends, so a pause between tracks does not stop the headphones' amplifier.
 - **Latency.** Headphones that say how long they take to play what arrives, through AVDTP's delay
   reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds what
-  the driver still holds.
+  the driver still holds, and [players](../services/audio.md#latency) time their pictures by it.
 
 ### Passkeys from a phone
 

@@ -930,7 +930,8 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
   (void)co_await loud.send();
 
   // Plays a square wave for `buffers` buffers, keeping as many ahead as the service takes, and
-  // answers whether all of it was taken.
+  // answers whether all of it was taken. `latency` is the least it was told of.
+  auto latency = std::make_shared<uint32_t>(0);
   auto play = [&](unsigned buffers) -> base::Async<bool> {
     auto configure = audio.configureRequest();
     configure.setSampleRate(48000);
@@ -946,12 +947,20 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     auto *pcm = reinterpret_cast<uint8_t *>(
         mapping.map(pages, pages.size(), MemoryPermissions::kReadWrite));
     auto frames = configured.results().getMaxFrames();
+    *latency = configured.results().getLatency();
     std::deque<rpc::Audio::SubmitSend> sent;
     bool taken = true;
+    auto finished = [&]() -> base::Async<bool> {
+      auto reply = co_await sent.front();
+      sent.pop_front();
+      if (reply.ok()) {
+        *latency = std::min(*latency, reply.results().getLatency());
+      }
+      co_return reply.ok();
+    };
     for (unsigned index = 0; taken && (index < buffers); ++index) {
       if (sent.size() == configured.results().getQueueBuffers()) {
-        taken = (co_await sent.front()).ok();
-        sent.pop_front();
+        taken = co_await finished();
       }
       auto acquired = co_await audio.acquireRequest().send();
       if (!acquired.ok()) {
@@ -969,8 +978,8 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
       submit.setFrames(frames);
       sent.push_back(submit.send());
     }
-    for (auto &each : sent) {
-      taken = (co_await each).ok() && taken;
+    while (!sent.empty()) {
+      taken = (co_await finished()) && taken;
     }
     taken = (co_await audio.drainRequest().send()).ok() && taken;
     taken = (co_await audio.stopRequest().send()).ok() && taken;
@@ -995,8 +1004,15 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
       fail(what);
       co_return false;
     }
-    printf("  The headphones heard %u SBC frames, %u with sound in them and none missing.\n",
-           counted.frames, counted.sounding);
+    // They say they take 180 ms to play what reaches them.
+    if ((*latency < 180'000) || (*latency > 600'000)) {
+      base::logError("The least latency was %u us.", *latency);
+      fail("what plays through the headphones is not told how late it is heard");
+      co_return false;
+    }
+    printf("  The headphones heard %u SBC frames, %u with sound in them and none missing, at least "
+           "%u ms late.\n",
+           counted.frames, counted.sounding, *latency / 1000);
     co_return true;
   };
   auto good = co_await heard("what played did not reach the headphones whole");

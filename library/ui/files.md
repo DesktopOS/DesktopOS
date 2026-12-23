@@ -610,8 +610,10 @@ into pixels: on the processor at its own size, which takes no scaling arithmetic
 the surface's size, or its own where that is smaller, the GPU scaling it as it makes its colors. A
 picture the clock has passed so far that the next is due too is decoded but not drawn, so decoding
 that falls behind catches up by drawing less, still drawing one at least every quarter of a second,
-and a film paused or ended stops at the picture where its clock stands. The clock is the sound's
-position while it plays, as the audio service takes it, and the system's clock otherwise: before
+and a film paused or ended stops at the picture where its clock stands. The clock is the position of
+the sound being heard while it plays, by the [latency](../../services/audio.md#latency) the audio
+service gives ([soundclock.h](../../apps/previewer/soundclock.h)), and the system's clock otherwise:
+before
 the sound has caught up with a seek, after it has ended, and where there is no audio output, where
 the film plays silently. The sound plays as a recording's does. `seek` goes to the last picture
 decoding can begin with, shows it at once, decodes on to the time asked for, and shows that picture

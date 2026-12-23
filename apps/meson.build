@@ -1443,6 +1443,15 @@ viewer_playlist_test = executable(
 )
 test('viewer playlist', viewer_playlist_test)
 
+# The clock a film's pictures follow.
+sound_clock_test = executable(
+  'sound-clock-test',
+  files('previewer/soundclock_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('film clock', sound_clock_test)
+
 # Browses folders in a window, and connects shares other machines serve, for which it takes the SMB
 # client's URLs and status codes; see apps/files/README.md.
 program_sources += {

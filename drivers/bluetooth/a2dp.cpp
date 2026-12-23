@@ -128,6 +128,7 @@ public:
       peer_.pages_ = std::move(pages);
       peer_.mapping_ = std::move(mapping);
       peer_.samples_ = reinterpret_cast<const uint8_t *>(samples);
+      context.results().setLatencyFrames(peer_.delay());
     } catch (const std::exception &error) {
       context.fail(base::errorOf(error));
       co_return;
@@ -839,10 +840,13 @@ void AudioPeer::encode(const uint8_t *samples, uint32_t frames) {
 }
 
 uint32_t AudioPeer::latency() const {
-  auto delay = source_.delay();
   return static_cast<uint32_t>(queue_.size()) * periodFrames_ + blockFrames_ +
-         static_cast<uint32_t>(packer_.frames()) * avdtp::Sbc::kFrameSamples +
-         (delay ? *delay * (avdtp::Sbc::kRate / 1000) / 10 : kAssumedDelayFrames);
+         static_cast<uint32_t>(packer_.frames()) * avdtp::Sbc::kFrameSamples + delay();
+}
+
+uint32_t AudioPeer::delay() const {
+  auto told = source_.delay();
+  return told ? *told * (avdtp::Sbc::kRate / 1000) / 10 : kAssumedDelayFrames;
 }
 
 void AudioPeer::release() {
