@@ -124,7 +124,8 @@ public:
   void setLevel(double percent) override;
   void setToggle(std::string toggle, bool on) override;
   void choose(std::string identity) override;
-  // Shows on the bar what the keys left: stepMasterVolume and toggleMasterMuted are theirs.
+  // Shows on the bar what the keys left, stepMasterVolume and toggleMasterMuted being theirs, or
+  // what the controls of the headphones playing did.
   void announce() { volumeItem_.announce(); }
   void showVolume();
   base::Async<SystemCallError> prepare();
@@ -1149,11 +1150,17 @@ base::Task Audio::followLevel(std::shared_ptr<Device> device, uint32_t since) {
     }
     since = told.results().getGeneration();
     device->level = percentOf(told.results().getDecibels());
+    auto target = wanted();
+    auto used = target && target->own && (target->device == device);
     // The output has it already.
-    if (current() && (wanted()->device == device)) {
+    if (used && current()) {
       givenVolume_ = sessionVolume_ = device->level;
     }
     useLevel();
+    // It was changed on the device, as a key changes it here.
+    if (used) {
+      announce();
+    }
   }
   device->following = false;
 }

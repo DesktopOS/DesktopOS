@@ -912,6 +912,23 @@ Told toldTo(Peripheral &headphones) {
   return told;
 }
 
+// How many times the volume on the bar was announced, or nothing if it cannot be read.
+base::Async<std::optional<uint32_t>> volumeAnnounced(base::Executor &executor) {
+  auto opened = co_await base::openService(executor, "bar.volume");
+  if (!opened.ok()) {
+    co_return std::nullopt;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::BarItem::kInterfaceId);
+  rpc::BarItem::Client item(transport);
+  transport.start();
+  std::optional<uint32_t> announced;
+  if (auto told = co_await item.stateRequest().send(); told.ok()) {
+    announced = told.results().getState().getAnnounced();
+  }
+  transport.close();
+  co_return announced;
+}
+
 // The master volume, or a negative number.
 base::Async<double> masterVolume(rpc::Audio::Client &audio) {
   auto told = co_await audio.masterVolumeRequest().send();
@@ -922,8 +939,9 @@ base::Async<double> masterVolume(rpc::Audio::Client &audio) {
 // connect, as AAC they can read with nothing missing; headphones switched off pause what plays; and
 // it plays there again once they are back, as SBC, over a stream they set up themselves. What rests
 // longer than the driver waits is suspended. Meanwhile the master volume is the one the headphones
-// keep, changed on either side, and `speakers`, what it was before them, again when they are gone;
-// and their buttons control what plays.
+// keep, changed on either side and announced on the bar when it is changed on theirs, and
+// `speakers`, what it was before them, again when they are gone; and their buttons control what
+// plays.
 base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headphones,
                                    double speakers, const std::function<void(const char *)> &fail) {
   auto opened = co_await base::openService(executor, "audio");
@@ -965,6 +983,7 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     base::logError("The master volume is %.1f%%.", co_await masterVolume(audio));
     fail("the master volume is not the one the headphones keep");
   }
+  auto quiet = co_await volumeAnnounced(executor);
   (void)co_await setVolume(100);
 
   // Plays a square wave for `buffers` buffers, keeping as many ahead as the service takes, and
@@ -1063,9 +1082,17 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     fail("the headphones were not given the master volume");
     good = false;
   }
+  if (!quiet || ((co_await volumeAnnounced(executor)) != quiet)) {
+    fail("the bar announced a volume set on the computer");
+    good = false;
+  }
   if ((headphones.ask("volume 32") != "ok") || !(co_await follows(100.0 * 32 / 127))) {
     base::logError("The master volume is %.1f%%.", co_await masterVolume(audio));
     fail("the master volume did not follow the headphones' own");
+    good = false;
+  }
+  if (auto announced = co_await volumeAnnounced(executor); !announced || (announced == quiet)) {
+    fail("the bar did not announce a volume set on the headphones");
     good = false;
   }
 

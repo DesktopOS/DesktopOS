@@ -43,10 +43,11 @@ An item's state is what the bar shows of it:
 - **What pressing it does**: nothing, as for a reading; `activate` with no entry; open its first
   menu; or open its level's slider.
 - **A notice**: a meter and a line of text, which the bar shows under itself for a moment, with the
-  item's icon, whenever the item announces. The keys that change a level announce, so the bar shows
-  what they did; see [Notifications](../../apps/shell/README.md#notifications). A notice can have
-  actions instead of the meter, buttons that act as its menu's actions do, as a crash's notice
-  offers Details and Restart.
+  item's icon, whenever the item announces. The keys that change a level announce, as do
+  headphones' own volume controls, so the bar shows what they did; see
+  [Notifications](../../apps/shell/README.md#notifications). A notice can have actions instead of
+  the meter, buttons that act as its menu's actions do, as a crash's notice offers Details and
+  Restart.
 - **Whether it is shown**: an item can be absent, as the battery is on a machine without one.
 
 A menu's entries are actions, separators, entries that open another of the item's menus in its

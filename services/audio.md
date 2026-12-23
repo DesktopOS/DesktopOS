@@ -194,8 +194,9 @@ unmuting restores.
 
 `stepMasterVolume` and `toggleMasterMuted`, the keys' calls, announce the item, so
 the bar shows the level they left under itself for a moment: the percentage, or
-"Muted" with an empty meter. Nothing else does, so the slider and Settings show no
-notice.
+"Muted" with an empty meter. So does a change made on Bluetooth headphones that keep
+a volume of their own, while they are the output wanted; it leaves the mute alone.
+Nothing else does, so the slider and Settings show no notice.
 
 ## Choosing the output
 

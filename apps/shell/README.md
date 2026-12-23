@@ -222,7 +222,8 @@ it started. [items.h](items.h) draws them; its views are tested on the build mac
 
 ## Notifications
 
-An item that announces, as the brightness and volume do for their keys, shows its notice in a
+An item that announces, as the brightness and volume do for their keys and the volume for
+headphones' own controls, shows its notice in a
 passive [HUD surface](../../services/windows.md#hud-surfaces) at the right under the bar: the
 item's picture, a meter and its text, in the HUD's colors ([notice.h](notice.h)). It stays for
 1.5 seconds after the last announcement, so a key held down keeps it up, following the level as the
