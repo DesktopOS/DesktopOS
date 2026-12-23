@@ -1689,10 +1689,11 @@ static int purgesVolatileUnderPressure() {
 //
 // Writer threads each own a word on every page of a hot run, and check before each store that their
 // previous one is still there, while a simulated shortage holds free memory where the sweep
-// compresses: below its low-water mark and above half of it. A compression that leaves the page's
-// old frame mapped anywhere loses whatever is stored through that mapping when the frame is
-// unmapped and freed, and a writer then reads an older value. Every process's first stack is such a
-// pageset, so a lost store there sends a service back to a stale frame of its own stack.
+// compresses pages in use: below half its low-water mark and above a quarter of it. A compression
+// that leaves the page's old frame mapped anywhere loses whatever is stored through that mapping
+// when the frame is unmapped and freed, and a writer then reads an older value. Every process's
+// first stack is such a pageset, so a lost store there sends a service back to a stale frame of its
+// own stack.
 //
 // The pageset's other pages are written once and left, so the sweep compresses them and they stay
 // compressed. Reading them back at the end, with nothing else in the process running, restores
@@ -1708,10 +1709,11 @@ static int compressionStoresChild() {
   constexpr char kPattern = 0x11;
   constexpr uint64_t kFilled = 0x11;
 
-  // The sweep runs every 250 ms while memory is short, and a store is lost on the first sweep that
-  // reaches the pageset if it is lost at all, so about four sweeps past that one are enough. The
-  // bound only matters if no sweep ever does.
-  constexpr int kTicks = 200;
+  // The sweep runs at least every 250 ms while it finds pages to take, and a store is lost on the
+  // first sweep that reaches the pageset if it is lost at all, so about four sweeps past that one
+  // are enough. The bound only matters if no sweep ever does: an emulated processor takes tens of
+  // seconds to compress all that other programs have not used for longer, which goes first.
+  constexpr int kTicks = 1200;
   constexpr int kTicksOnceReached = 20;
   constexpr long kTick = 50 * 1000 * 1000;
 
@@ -1766,9 +1768,9 @@ static int compressionStoresChild() {
   }
 
   // The low-water mark is a sixteenth of what was free when the sweep started, which is most of
-  // memory, so six tenths of a sixteenth of all of it is inside the band whatever was free then.
+  // memory, so four tenths of a sixteenth of all of it is inside the band whatever was free then.
   // Recomputed every tick, since compression frees pages and would lift the machine out of it.
-  auto target = before.totalPages * 6 / (16 * 10);
+  auto target = before.totalPages * 4 / (16 * 10);
   int ticks = 0;
   int reached = -1;
   for (; (ticks < kTicks) && !lost.load(); ++ticks) {
@@ -1856,15 +1858,92 @@ static int compressionStoresChild() {
   return failures;
 }
 
-// Runs compressionStoresChild and gives the shortage back however it ended.
-static int keepsStoresThroughCompression() {
+#ifdef __x86_64__
+// The sweep compresses the pages a program leaves alone and not those it uses.
+//
+// Uses a hot run of pages every tick, while a simulated shortage holds free memory where the sweep
+// takes only pages not in use: between half and three quarters of its low-water mark. Using a
+// compressed page restores it, so this process's compressed pageset pages fall by one for each hot
+// page the sweep took since the last tick. Only for a processor that always records which pages are
+// used (kernel/memory/memory.md#pages-in-use). Run in a child, as compressionStoresChild is.
+static int pagesInUseChild() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kHotPages = 64;
+  constexpr size_t kColdPages = 64;
+
+  // Between two passes of the same pages the sweep leaves a second or more, so this is three passes
+  // after the first that found the cold pages unused.
+  constexpr int kTicks = 1000;
+  constexpr int kTicksOnceReached = 150;
+  constexpr long kTick = 20 * 1000 * 1000;
+
+  desktop::SystemMemoryInfo before = {};
+  desktop::PagesetHandle pages;
+  desktop::VmarHandle vmar;
+  uintptr_t at = 0;
+  if ((desktop::base::systemMemoryInfo(&before) != desktop::SystemCallError::kSuccess) ||
+      (makeFilledPageset(kHotPages + kColdPages, 0x11, &pages, &vmar, &at) !=
+       desktop::SystemCallError::kSuccess)) {
+    desktop::base::logError("Building the pageset failed.");
+    return 1;
+  }
+
+  auto compressed = [] {
+    desktop::ProcessMemoryInfo mine = {};
+    desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine);
+    return mine.pagesetCompressedPages;
+  };
+
+  auto target = before.totalPages * 6 / (16 * 10);
+  auto held = compressed();
+  uint64_t restored = 0;
+  int ticks = 0;
+  int reached = -1;
+  for (; (ticks < kTicks) && ((reached < 0) || (ticks - reached < kTicksOnceReached)); ++ticks) {
+    desktop::SystemMemoryInfo now = {};
+    uint64_t previous = 0;
+    if ((desktop::base::systemMemoryInfo(&now) != desktop::SystemCallError::kSuccess) ||
+        (desktop::base::systemSimulateShortage((now.freePages > target) ? now.freePages - target
+                                                                        : 0,
+                                               &previous) != desktop::SystemCallError::kSuccess)) {
+      desktop::base::logError("Simulating a shortage failed.");
+      return 1;
+    }
+
+    auto unused = compressed();
+    for (size_t page = 0; page < kHotPages; ++page) {
+      auto *word = reinterpret_cast<volatile uint64_t *>(at + page * kPageSize);
+      *word = *word + 1;
+    }
+    auto used = compressed();
+    restored += (unused > used) ? unused - used : 0;
+    if ((reached < 0) && (used >= held + kColdPages)) {
+      reached = ticks;
+    }
+
+    timespec pause = {0, kTick};
+    nanosleep(&pause, nullptr);
+  }
+
+  desktop::base::logInfo(
+      "Used %zu page(s) for %d tick(s), and restored %llu; %zu left alone were %s.", kHotPages,
+      ticks, static_cast<unsigned long long>(restored), kColdPages,
+      (reached < 0) ? "not all compressed" : "compressed");
+
+  // Memory free can dip to where pages in use are taken too, while something else allocates.
+  return ((reached < 0) || (restored > kHotPages)) ? 1 : 0;
+}
+#endif
+
+// Runs a child that holds memory where the sweep runs, and gives the shortage back however it
+// ended.
+static int runBesideSweeps(const char *mode) {
   constexpr int kSettleAttempts = 200;
   constexpr long kSettlePause = 50 * 1000 * 1000;
 
-  debugf("Storing through memory being compressed:\n");
   int failures = 0;
 
-  const char *arguments[] = {"TestSuite", "--compression-stores"};
+  const char *arguments[] = {"TestSuite", mode};
   desktop::base::SpawnRequest request;
   request.name = "TestSuite";
   request.arguments = arguments;
@@ -1910,6 +1989,18 @@ static int keepsStoresThroughCompression() {
 
   return failures;
 }
+
+static int keepsStoresThroughCompression() {
+  debugf("Storing through memory being compressed:\n");
+  return runBesideSweeps("--compression-stores");
+}
+
+#ifdef __x86_64__
+static int leavesPagesInUse() {
+  debugf("Using some of the memory a sweep passes:\n");
+  return runBesideSweeps("--pages-in-use");
+}
+#endif
 
 // A persistent edge binding on the pressure levels gets one packet per change and none while the
 // level stays put.
@@ -35909,6 +36000,11 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--compression-stores")) {
     return compressionStoresChild();
   }
+#ifdef __x86_64__
+  if ((argc == 2) && !strcmp(argv[1], "--pages-in-use")) {
+    return pagesInUseChild();
+  }
+#endif
   if ((argc == 2) && !strcmp(argv[1], "--opened-object-fault")) {
     return openedObjectFaultChild();
   }
@@ -37244,6 +37340,12 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("keepsStoresThroughCompression", keepsStoresThroughCompression)) {
     return result;
   }
+
+#ifdef __x86_64__
+  if (auto result = runTest("leavesPagesInUse", leavesPagesInUse)) {
+    return result;
+  }
+#endif
 
   if (auto result = runTest("reportsEachPressureChangeOnce", reportsEachPressureChangeOnce)) {
     return result;

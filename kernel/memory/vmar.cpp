@@ -498,8 +498,9 @@ bool Vmar::makePrivate(uintptr_t page) {
   return true;
 }
 
-size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry) {
-  auto most = std::min(wanted, kCompressRun);
+size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry, Take take,
+                         size_t &left) {
+  auto most = (take == Take::kNone) ? kCompressRun : std::min(wanted, kCompressRun);
   auto examining = std::min(looked, kCompressRunLook);
   if (!most || !examining) {
     return 0;
@@ -523,22 +524,30 @@ size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool 
     // page. After the invalidation below, a write faults and blocks on the region lock the caller
     // holds.
     auto at = std::max(span.start, cursor);
+
+    // The entry for `at`, or null where its table has yet to be found. Stepping along a table costs
+    // far less than walking to each entry, and most of a pass only reads entries.
+    Pte *entry = nullptr;
     while ((count < most) && (at < span.limit) && examining) {
       // Skip straight to the next address with an entry. Reservations are mostly empty, and
       // stepping a page at a time would spend the whole budget on untouched addresses.
-      at = nextUserPage(space_->root(), at, span.limit);
-      if (at >= span.limit) {
-        break;
+      if (!entry || entry->invalid()) {
+        at = nextUserPage(space_->root(), at, span.limit);
+        if (at >= span.limit) {
+          break;
+        }
+        entry = findUserPte(space_->root(), reinterpret_cast<void *>(at));
       }
 
+      auto *pte = entry;
       auto address = reinterpret_cast<void *>(at);
-      auto pte = findUserPte(space_->root(), address);
       at += kPageSize;
+      entry = (at % kMediumPageSize) ? pte + 1 : nullptr;
       --examining;
       --looked;
 
       // A lazily freed page is left for dropLazy, which frees it without storing anything.
-      if (!pte || !pte->present() || pte->lazy()) {
+      if (!pte->present() || pte->lazy()) {
         continue;
       }
 
@@ -551,6 +560,11 @@ size_t Vmar::compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool 
       // pageset's. The entry's copied bit (also read by freeCopiedUserPages) says which.
       auto copied = pte->copied();
       if ((span.payload.kind == Kind::kCopyOnWrite) && !copied) {
+        continue;
+      }
+
+      if ((take != Take::kAny) && (pte->takeAccessed() || (take == Take::kNone))) {
+        ++left;
         continue;
       }
 
@@ -769,6 +783,51 @@ void Vmar::revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *fr
       space_->removePages({removed, 0});
     }
   }
+}
+
+uint64_t Vmar::takeAccesses(const Pageset &pageset, size_t offset, const physaddr_t *frames,
+                            size_t count) {
+  assert(!space_->isGuest() && (count <= 64));
+
+  uint64_t used = 0;
+  for (const auto &span : mappings_) {
+    const auto &record = span.payload;
+    if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
+      continue;
+    }
+
+    // Where this span shows the run, found and clipped as in revokeRun.
+    auto first = offset - record.base;
+    auto last = first + count * kPageSize;
+    if (last < first) {
+      continue;
+    }
+
+    auto end = std::min<uintptr_t>(last, span.limit);
+    Pte *entry = nullptr;
+    for (auto at = std::max<uintptr_t>(first, span.start); at < end; at += kPageSize) {
+      if (!entry || !(at % kMediumPageSize)) {
+        entry = findUserPte(space_->root(), reinterpret_cast<void *>(at));
+
+        // No table, so nothing up to the next one either.
+        if (!entry) {
+          at = alignUp(at + 1, kMediumPageSize) - kPageSize;
+          continue;
+        }
+      } else {
+        ++entry;
+      }
+
+      // By frame, as revokeRun matches: a copy-on-write page already copied is not the pageset's.
+      auto index = (at - first) / kPageSize;
+      if (frames[index] && entry->present() && (entry->physicalAddress() == frames[index]) &&
+          entry->takeAccessed()) {
+        used |= uint64_t{1} << index;
+      }
+    }
+  }
+
+  return used;
 }
 
 void Vmar::revokeAll(const Pageset &pageset) {

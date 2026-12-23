@@ -429,14 +429,29 @@ public:
   // Only pager-backed (and offered volatile) pages can be reclaimed, since the pager can supply
   // them again. Zero-filled pages cannot be recreated, and fixed pages are not the kernel's. Policy
   // lives in reclaim.cpp.
-  size_t reclaimSome(size_t wanted);
+  //
+  // With Take::kSeldomUsed, leaves a file's pages found in use on kKeptUses laps (keepsInUse). With
+  // Take::kUnused, leaves those in use, and stops where a lap of the pages ends, whatever is still
+  // wanted, or takes nothing if another would start less than `rest` after the last did. `now` is
+  // the time in microseconds of the monotonic clock. Examines at most `budget` pages and takes
+  // those it examined from it.
+  size_t reclaimSome(size_t wanted, Take take, uint64_t rest, uint64_t now, size_t &budget);
+  size_t reclaimSome(size_t wanted) {
+    size_t budget = SIZE_MAX;
+    return reclaimSome(wanted, Take::kAny, 0, 0, budget);
+  }
+
+  // Pages reclaimSome examines at once: looked up in each mapping, and unmapped from it, with one
+  // hold of its address space's region lock and one invalidation each. One bit each in a uint64_t.
+  static constexpr size_t kReclaimRun = 64;
+
+  // Whether something maps this, or did less than `within` microseconds before `now`: a file in use
+  // is one a program has open, or that one opens again and again.
+  bool mappedSince(uint64_t now, uint64_t within);
 
   // The pages of the file cache this holds: its part of cachedPageCount. Read without the lock, so
   // out of date at once.
   uint64_t cachedPages() const { return cached_.load(std::memory_order_relaxed); }
-
-  // Whether an address space maps any of this.
-  bool mapped();
 
   // Compresses pages that cannot be dropped, freeing their frames. Returns how many frames were
   // freed, resuming where the previous call stopped. `now` is the time of the sweep, in
@@ -445,8 +460,14 @@ public:
   // Only zero-filled pagesets are compressed: pager pages can be dropped instead, and fixed pages
   // are not the kernel's. Offered volatile memory is skipped because dropping it is free, and
   // reclaim.cpp uses it first. A page that did not compress is marked (kIncompressible) and passed
-  // over until every kRetryWalks walk.
-  size_t compressSome(size_t wanted, uint64_t now = 0);
+  // over until every kRetryWalks walk. With Take::kUnused, passes over pages in use too, and
+  // returns where a walk ends, as AddressSpace::compressSome does.
+  size_t compressSome(size_t wanted, uint64_t now = 0, Take take = Take::kAny);
+
+  // As AddressSpace::rested, for this pageset's walks.
+  bool rested(uint64_t now, uint64_t rest) const {
+    return !walkEnded_ || (now - walkEnded_ >= rest);
+  }
 
   // Where the compression sweep puts this pageset: the highest band rank (bandRank) of the address
   // spaces mapping it and the latest any of them ran, as AddressSpace::lastRan gives it, or `now`
@@ -455,9 +476,9 @@ public:
   // has never run.
   void sweepOrder(std::span<const physaddr_t> loaded, uint64_t now, unsigned &rank, uint64_t &ran);
 
-  // Whether compressSome would find nothing to take: its last whole walk took nothing, no page has
-  // been made or written by the kernel since, and nothing mapping it has run since that walk began
-  // (`ran`, as sweepOrder gives it).
+  // Whether compressSome would find nothing to take: its last whole walk took nothing and found
+  // nothing in use, no page has been made or written by the kernel since, and nothing mapping it
+  // has run since that walk began (`ran`, as sweepOrder gives it).
   bool spent(uint64_t ran) const;
 
   // Walks of a pageset between tries of the pages that did not compress.
@@ -684,7 +705,21 @@ private:
   // compress. Anything that writes the slot again clears it.
   static constexpr physaddr_t kIncompressible = 0x10;
 
+  // How often reclaimSome has lately found a present page of a pager-backed pageset in use, from
+  // zero to kMostUses, in two bits. See keepsInUse.
+  static constexpr unsigned kUsesShift = 5;
+  static constexpr physaddr_t kUsesMask = 0x3 << kUsesShift;
+  static constexpr physaddr_t kMostUses = 3;
+  static constexpr physaddr_t kKeptUses = 2;
+  static bool usedOften(physaddr_t slot) { return ((slot & kUsesMask) >> kUsesShift) >= kKeptUses; }
+
   static bool present(physaddr_t slot) { return !(slot & 0x1); }
+
+  // Whether reclaim may drop a slot's page. Not a dirty one or one with a write outstanding:
+  // dropping a dirty page would lose the write, and the kernel cannot push writeback. The pager
+  // pulls it, since pushing would mean allocating a request exactly when memory is short, and its
+  // flush makes the page droppable again. See services/files.md.
+  static bool droppable(physaddr_t slot) { return present(slot) && !(slot & (kDirty | kWriting)); }
   static physaddr_t frameOf(physaddr_t slot) { return slot & ~(kPageSize - 1); }
   static physaddr_t flagsOf(physaddr_t slot) { return slot & (kPageSize - 1); }
   static physaddr_t tagOf(physaddr_t slot) { return slot & kTagMask; }
@@ -760,8 +795,28 @@ private:
   // can then take region locks.
   void mappers(std::vector<VmarRef> &into);
 
-  // Whether a guest that one of its processors has entered in the last kGuestIdle maps this.
-  bool mappedByRunningGuest();
+  // Whether a guest maps this, and one of its processors has entered it in the last kGuestIdle.
+  enum class GuestUse : uint8_t { kNone, kIdle, kRunning };
+  GuestUse guestUse();
+
+  // Clears the records that anything used a run of pages, at most 64 from `first`, one frame each,
+  // zero for a page to leave. Returns a bit for each page that had one. Skips an address space that
+  // has not run since `since`, when an earlier call cleared its records, and a guest, whose entries
+  // keep none. Called with no lock held.
+  uint64_t takeAccesses(size_t first, const physaddr_t *frames, size_t count, uint64_t since);
+
+  // Whether reclaimSome leaves a file's page that is in use, given whether it was `used` since the
+  // last lap, and updates the slot's count of uses.
+  //
+  // A page used since the last lap stays for one more, which tells a page that is used again from
+  // one read once. One found used on kKeptUses laps, or on one if it is of a program's `image`,
+  // stays until it has gone unused for longer: its count goes down only on a lap that decays them.
+  // So does one read back soon after it was dropped (supply), since it was in use then, on laps too
+  // close together to show it. Called with pagesLock_ held.
+  bool keepsInUse(size_t index, bool used, bool image);
+
+  // Ends a lap of reclaimSome's at `now` and starts another.
+  void endLap(uint64_t now);
 
   // Collects a reference to every view made of this, under mappingsLock_, so the caller can revoke
   // them without holding it.
@@ -903,15 +958,36 @@ private:
   // same pages.
   size_t reclaimCursor_ = 0;
 
+  // reclaimSome's laps with Take::kUnused: when the one in progress started, and the one
+  // before; when the last ended; how many pages the one in progress examined for use, and left as
+  // used often; whether the last left too many to be worth another soon; and whether the one in
+  // progress lowers counts of uses (keepsInUse), and when one last did. Changed under pagesLock_: a
+  // fault short of memory reclaims too.
+  uint64_t lapStarted_ = 0;
+  uint64_t lapBefore_ = 0;
+  uint64_t lapEnded_ = 0;
+  size_t lapExamined_ = 0;
+  size_t lapOften_ = 0;
+  uint64_t decayed_ = 0;
+  bool lapPoor_ = false;
+  bool lapDecays_ = false;
+
+  // When the last mapping went, in microseconds of the monotonic clock. Under mappingsLock_.
+  uint64_t unmapped_ = 0;
+
   // Where the next compression sweep starts. Separate from the reclaim cursor since the two sweeps
   // look for different pages and a pageset can be on both lists.
   size_t compressCursor_ = 0;
 
   // The compression sweep's walks of this pageset, as AddressSpace keeps them: when the one in
-  // progress started, how many pages it took, how many walks have ended, and when the last that
-  // took nothing started. Only the sweep uses them.
+  // progress started, and the one before, how many pages it took, how many it left that a later one
+  // may take, how many walks have ended and when the last did, and when the last that took nothing
+  // started. Only the sweep uses them.
   uint64_t walkStarted_ = 0;
+  uint64_t walkBefore_ = 0;
+  uint64_t walkEnded_ = 0;
   uint64_t walkTaken_ = 0;
+  size_t walkLeft_ = 0;
   uint32_t walks_ = 0;
   uint64_t spentSince_ = 0;
 

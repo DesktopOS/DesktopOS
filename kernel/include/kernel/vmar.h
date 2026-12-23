@@ -167,11 +167,13 @@ private:
   // held, which the caller releases between runs.
   //
   // A page that did not compress is put back marked (Pte::incompressible), and passed over unless
-  // `retry`.
+  // `retry`. With Take::kUnused, one used since the last pass is passed over too, and its record of
+  // that cleared; with Take::kNone, every page is. `left` goes up by those passed over so.
   //
   // Only pages this address space owns: anonymous spans, and copied pages in copy-on-write spans.
   // Pageset mappings are compressed by Pageset::compressSome.
-  size_t compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry);
+  size_t compressRun(size_t wanted, uintptr_t &cursor, size_t &looked, bool retry, Take take,
+                     size_t &left);
 
   // Pages unmapped per run before invalidating and compressing them.
   //
@@ -217,6 +219,12 @@ private:
   void revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *frames, size_t count);
 
   void revokeAll(const Pageset &pageset);
+
+  // Clears the records of use (Pte::takeAccessed) of a run of `count` pages, at most 64, from
+  // `offset`, wherever this reservation shows the frames given, zero for a page to leave. Returns a
+  // bit for each page that had one. Not for a guest's memory, whose entries keep none.
+  uint64_t takeAccesses(const Pageset &pageset, size_t offset, const physaddr_t *frames,
+                        size_t count);
 
   // Like revoke, but makes each matching entry read-only instead of removing it.
   void writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame);

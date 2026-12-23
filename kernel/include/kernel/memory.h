@@ -25,23 +25,34 @@ typedef boost::intrusive_ptr<AddressSpace> AddressSpaceRef;
 void *mapIoSpace(physaddr_t address, size_t size, MemoryPermissions permissions,
                  MemoryCache cache = MemoryCache::kWriteBack);
 
-// Reclaims up to `wanted` pages from eligible pagesets and returns the count.
-// Reclaimed offsets remain claimed and can fault pages back in. Call without holding
-// locks: reclamation acquires address-space locks. See kernel/memory/memory.md#the-file-cache.
-size_t reclaimPages(size_t wanted);
+// Which pages may be taken to make room; see kernel/memory/memory.md#pages-in-use.
+enum class Take : uint8_t {
+  // None: passes them as kUnused does, only to tell later which are in use.
+  kNone,
+
+  // Those not used since they were last passed. Passing one that was clears the record of it, so
+  // that the next pass can tell. Only where recordsAccesses().
+  kUnused,
+
+  // Pages of the file cache other than those found in use again and again: ones used once, however
+  // lately.
+  kSeldomUsed,
+
+  // Any, in use or not.
+  kAny,
+};
+
+// Reclaims up to `wanted` pages from eligible pagesets and returns the count, examining at most
+// `budget` pages and taking those it examined from it. With Take::kUnused, passes each pageset no
+// more often than every `rest` microseconds. Reclaimed offsets remain claimed and can
+// fault pages back in. Call without holding locks: reclamation acquires address-space locks. See
+// kernel/memory/memory.md#the-file-cache.
+size_t reclaimPages(size_t wanted, Take take, uint64_t rest, size_t &budget);
 
 // Frees up to `wanted` lazily freed pages, across every process, and returns how many. Tried before
 // anything else, since nothing needs what they hold. Call without holding locks: it takes address
 // space locks. See "Lazily freed memory" in kernel/memory/memory.md.
 size_t dropLazyPages(size_t wanted);
-
-// Compresses up to `wanted` pages of anonymous memory in place and returns how many frames were
-// freed. Tried before the last of the file cache is dropped, since compressed pages need no pager
-// to bring them back. See kernel/memory/compression.md.
-//
-// `fromPagesets` receives how many came from pagesets rather than address spaces, showing which
-// source is doing the work.
-size_t compressPages(size_t wanted, size_t &fromPagesets);
 
 // Ends the process that owns the most memory and waits for it to exit.
 //

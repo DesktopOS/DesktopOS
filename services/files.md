@@ -976,9 +976,10 @@ have installed a different frame at the same offset. Reclamation removes the old
 frame from its slot before revoking translations and freeing it. A concurrent fault
 can fetch a replacement; there is no separate reclaim-wait state.
 
-The reclaim cursor rotates through slots without page-age information. Ordinary
-anonymous contents cannot be discarded; volatile contents can be, and other
-anonymous pages can be compressed. See [memory.md](../kernel/memory/memory.md).
+The reclaim cursor rotates through slots and passes over pages
+[in use](../kernel/memory/memory.md#pages-in-use) while it can. Ordinary anonymous contents
+cannot be discarded; volatile contents can be, and other anonymous pages can be compressed.
+See [memory.md](../kernel/memory/memory.md).
 
 ## Writes and durability
 

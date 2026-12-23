@@ -22,9 +22,9 @@
 #include <vector>
 
 // Background pressure handling frees lazily freed pages, then drops the file cache down to a floor,
-// then compresses, then drops the rest of the cache. Fault-time allocation failure frees lazily
-// freed pages and drops cache, then ends a process. Fixed physical pagesets are excluded. See
-// memory.md and compression.md.
+// then compresses, then drops the rest of the cache, and does so first with the pages not in use.
+// Fault-time allocation failure frees lazily freed pages and drops cache, then ends a process.
+// Fixed physical pagesets are excluded. See memory.md and compression.md.
 namespace desktop::kernel {
 
 // Declared here rather than in a header, since only this file should reach pageset.cpp's list.
@@ -38,6 +38,11 @@ namespace {
 // Sweep interval while memory is short, in microseconds. While it is plentiful the sweep waits for
 // the allocator to say otherwise instead; see waitForShortage.
 constexpr uint64_t kSweepInterval = 250000;
+
+// The interval while less than half the mark is free, and the longest, reached by doubling while
+// sweeps find nothing to take.
+constexpr uint64_t kUrgentInterval = 50000;
+constexpr uint64_t kLongestInterval = 4000000;
 
 // The low-water mark is 1/16 of the memory free when the sweep starts, about 128 MB of a 2 GB QEMU
 // guest: enough for the sweep to act before allocations fail, but low enough that a machine with
@@ -54,11 +59,45 @@ uint64_t LowWater = 0;
 // dropped, while a compressed page is restored in microseconds. See memory.md#reclamation.
 uint64_t cacheFloor() { return LowWater; }
 
-// Page table entries one sweep examines for compression, compressed or not, across every address
-// space it walks. Counts entries, not addresses: the walk skips absent tables whole, so the bound
-// means the same for a process holding 16 MB low in its address space as for one holding it 512 MB
-// up.
-constexpr size_t kSweepLook = 32768;
+// Free pages below which nothing is compressed.
+uint64_t compressionFloor() { return LowWater / 4; }
+
+// What a sweep may take, from the least short of memory to the most: a stage each, tried until
+// there is as much free as that stage is for. See memory.md#pages-in-use.
+enum class Depth : uint8_t {
+  // Pages unused for a while: a program's memory for kHiddenRest where nobody can see the program,
+  // and kShownRest otherwise, and the file cache for kFileRest. Up to the low-water mark.
+  kRested,
+
+  // Pages unused since they were last passed, however lately. Up to three quarters of the mark.
+  kUnused,
+
+  // Any page, those of files in regular use last. Up to half the mark, or up to the mark where the
+  // processor does not record which pages are used.
+  kAny,
+};
+
+constexpr uint64_t kHiddenRest = 5000000;
+constexpr uint64_t kShownRest = 15000000;
+constexpr uint64_t kFileRest = 2000000;
+
+// The least time between two walks of the same memory that look for unused pages, so that one
+// passed has had time to be used again.
+constexpr uint64_t kShortestRest = 1000000;
+
+// Page table entries one stage of a sweep examines for compression, compressed or not, across every
+// address space it walks, and pages of the file cache. Counts entries, not addresses: the walk
+// skips absent tables whole, so the bound means the same for a process holding 16 MB low in its
+// address space as for one holding it 512 MB up.
+constexpr size_t kSweepLook = 262144;
+
+// Pages of the file cache a thread short of memory examines for ones not in use, and then for ones
+// seldom used, before it takes any.
+constexpr size_t kFaultLook = 8192;
+
+// The least time between its passes of the same file, which are quick, since a program reading a
+// large file fills memory this way.
+constexpr uint64_t kFaultRest = 200000;
 
 // Number of faults that had to reclaim from the file cache before they could be satisfied.
 //
@@ -116,6 +155,9 @@ std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
 // Whether the sweep is waiting for memory to run short. Whoever clears it owns the wake: the
 // allocator, which then releases Shortage, or the sweep itself, which then does not wait.
 std::atomic_bool Waiting;
+
+// Free pages below which the allocator wakes the waiting sweep.
+std::atomic<uint64_t> WakeBelow;
 
 // Released once for each wake the allocator owns.
 SemaphoreRef Shortage;
@@ -184,26 +226,38 @@ MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t tot
   return MemoryPressure::kNormal;
 }
 
-// Whether the sweep has work: free pages below the low-water mark, or what is available below
-// where the level would leave normal.
+// Whether the waiting sweep has work: free pages below what it waits for, or what is available
+// below where the level would leave normal.
 bool memoryShort() {
-  return (shortOf(freePageCount()) < LowWater) ||
+  return (shortOf(freePageCount()) < WakeBelow.load(std::memory_order_relaxed)) ||
          (shortOf(availablePages()) < totalPageCount() / kWarningEnter);
 }
 
-// Waits until memory is short, or returns at once if it already is.
+// Waits until fewer than `below` pages are free or the level would change, or for `timeout`
+// microseconds if it is not negative. Returns at once if memory is already that short, and whether
+// it was.
 //
 // The flag is set before memory is checked, and the allocator checks the flag after changing the
 // free count, each with a full barrier between, so at least one of them sees the other's change and
 // a shortage arriving now is not missed.
-void waitForShortage() {
+bool waitForShortage(uint64_t below, int64_t timeout) {
+  WakeBelow.store(below, std::memory_order_relaxed);
   Waiting.store(true, std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (memoryShort() && Waiting.exchange(false, std::memory_order_relaxed)) {
-    return;
+    return true;
   }
 
+  if (Shortage->wait(timeout)) {
+    return true;
+  }
+
+  // Timed out. If the allocator has taken the wake meanwhile, it releases the semaphore for it.
+  if (Waiting.exchange(false, std::memory_order_relaxed)) {
+    return false;
+  }
   Shortage->wait();
+  return true;
 }
 
 // Updates the level if it changed, and reports it once.
@@ -233,6 +287,79 @@ void evaluatePressure() {
   }
 }
 
+size_t compressPages(size_t wanted, Depth depth, size_t &budget, size_t &fromPagesets);
+
+// Takes pages until as many are free as the shortage calls for, and returns how many it freed.
+size_t sweep() {
+  size_t lazy = 0;
+  size_t files = 0;
+  size_t compressed = 0;
+  size_t shared = 0;
+  auto refused = incompressibleCount();
+  auto before = shortOf(freePageCount());
+
+  // Lazily freed pages first, since nothing needs them; then the cache beyond its floor, then
+  // compression, then the cache again for what is left of the shortfall. All share one target
+  // rather than each deciding how much to free.
+  auto stage = [&](Depth depth, uint64_t target) {
+    auto free = shortOf(freePageCount());
+    if (free >= target) {
+      return;
+    }
+
+    auto wanted = static_cast<size_t>(target - free);
+    auto dropped = dropLazyPages(wanted);
+    lazy += dropped;
+    wanted -= std::min(wanted, dropped);
+
+    auto take = (depth == Depth::kAny) ? Take::kSeldomUsed : Take::kUnused;
+    size_t budget = kSweepLook;
+    auto dropFiles = [&](size_t most) {
+      auto took = reclaimPages(std::min(wanted, most), take,
+                               (depth == Depth::kRested) ? kFileRest : kShortestRest, budget);
+      files += took;
+      wanted -= took;
+    };
+
+    auto cached = cachedPageCount();
+    dropFiles((cached > cacheFloor()) ? static_cast<size_t>(cached - cacheFloor()) : 0);
+
+    size_t fromPagesets = 0;
+    size_t look = kSweepLook;
+    auto squeezed = compressPages(wanted, depth, look, fromPagesets);
+    compressed += squeezed - fromPagesets;
+    shared += fromPagesets;
+    wanted -= std::min(wanted, squeezed);
+
+    dropFiles(wanted);
+    if (depth == Depth::kAny) {
+      take = Take::kAny;
+      dropFiles(wanted);
+    }
+  };
+
+  if (recordsAccesses()) {
+    stage(Depth::kRested, LowWater);
+    stage(Depth::kUnused, LowWater / 4 * 3);
+    stage(Depth::kAny, LowWater / 2);
+  } else {
+    stage(Depth::kAny, LowWater);
+  }
+
+  refused = incompressibleCount() - refused;
+  if (lazy || compressed || shared || refused || files) {
+    DbgPrintf("Freed %llu lazily freed page(s), compressed %llu anonymous page(s) and %llu "
+              "pageset page(s) (%llu would not compress), reclaimed %llu cache page(s); %llu "
+              "free, low-water mark %llu",
+              static_cast<unsigned long long>(lazy), static_cast<unsigned long long>(compressed),
+              static_cast<unsigned long long>(shared), static_cast<unsigned long long>(refused),
+              static_cast<unsigned long long>(files), static_cast<unsigned long long>(before),
+              static_cast<unsigned long long>(LowWater));
+  }
+
+  return lazy + files + compressed + shared;
+}
+
 int reclaimThread(void *) {
 #ifdef DBG
   memoryReserveSelfTest();
@@ -240,23 +367,31 @@ int reclaimThread(void *) {
   // Runs here because this thread uses the answer, and early so it is the largest thing on the
   // machine while it checks.
   processLargestSelfTest();
+  pagesInUseSelfTest();
 #endif
 
   // Whether the last wait was for a shortage. The sweep then runs at its interval at least once
   // before waiting for another, so allocations that keep crossing the mark wake it no more often
   // than polling would.
   bool woken = false;
+  auto interval = kSweepInterval;
 
   for (;;) {
     // Waits only while nothing needs doing: the level is normal and the free pages are above the
     // mark. The level falls back only when a sweep reevaluates it, so a raised one keeps the
     // interval. So does tracing compression, whose counters are written every sweep.
-    if (!woken && (Level.load(std::memory_order_relaxed) == MemoryPressure::kNormal) &&
-        (shortOf(freePageCount()) >= LowWater) && !traceEnabled(TraceCategory::kCompress)) {
-      waitForShortage();
-      woken = true;
+    //
+    // Below the mark, sweeps that find every page in use come further apart, unless memory falls to
+    // where the next stage takes over.
+    auto free = shortOf(freePageCount());
+    auto watching = !woken && (Level.load(std::memory_order_relaxed) == MemoryPressure::kNormal) &&
+                    !traceEnabled(TraceCategory::kCompress);
+    if (watching && (free >= LowWater)) {
+      woken = waitForShortage(LowWater, -1);
+    } else if (watching && (interval > kSweepInterval)) {
+      woken = waitForShortage(LowWater / 4 * 3, static_cast<int64_t>(interval));
     } else {
-      sleep(kSweepInterval);
+      sleep((free < LowWater / 2) ? kUrgentInterval : kSweepInterval);
       woken = false;
     }
 
@@ -271,35 +406,13 @@ int reclaimThread(void *) {
     traceCounter(TraceCategory::kCompress, "drops", dropCount());
     traceCounter(TraceCategory::kCompress, "quickRefetches", quickRefetchCount());
 
-    auto free = shortOf(freePageCount());
-    if (free >= LowWater) {
+    if (shortOf(freePageCount()) >= LowWater) {
+      interval = kSweepInterval;
       continue;
     }
 
-    auto wanted = static_cast<size_t>(LowWater - free);
-
-    // Lazily freed pages first, since nothing needs them; then the cache beyond its floor, then
-    // compression, then the cache again for what is left of the shortfall. All share one target
-    // rather than each deciding how much to free.
-    auto dropped = dropLazyPages(wanted);
-    auto cached = cachedPageCount();
-    auto spare = (cached > cacheFloor()) ? static_cast<size_t>(cached - cacheFloor()) : 0;
-    auto freed = reclaimPages(std::min(wanted - dropped, spare));
-    size_t shared = 0;
-    auto refused = incompressibleCount();
-    auto squeezed = compressPages(wanted - dropped - freed, shared);
-    refused = incompressibleCount() - refused;
-    freed += reclaimPages(wanted - dropped - freed - squeezed);
-    if (dropped || squeezed || refused || freed) {
-      DbgPrintf("Freed %llu lazily freed page(s), compressed %llu anonymous page(s) and %llu "
-                "pageset page(s) (%llu would not compress), reclaimed %llu cache page(s); %llu "
-                "free, low-water mark %llu",
-                static_cast<unsigned long long>(dropped),
-                static_cast<unsigned long long>(squeezed - shared),
-                static_cast<unsigned long long>(shared), static_cast<unsigned long long>(refused),
-                static_cast<unsigned long long>(freed), static_cast<unsigned long long>(free),
-                static_cast<unsigned long long>(LowWater));
-    }
+    KERNEL_TRACE_SCOPE(TraceCategory::kCompress, "sweep");
+    interval = sweep() ? kSweepInterval : std::min(interval * 2, kLongestInterval);
   }
 }
 } // namespace
@@ -316,8 +429,15 @@ std::atomic_bool RoomShort;
 
 static bool reclaimNow(size_t wanted) {
   auto freed = dropLazyPages(wanted);
+  if (recordsAccesses()) {
+    for (auto take : {Take::kUnused, Take::kSeldomUsed}) {
+      size_t budget = kFaultLook;
+      freed += reclaimPages(wanted - std::min(wanted, freed), take, kFaultRest, budget);
+    }
+  }
   if (freed < wanted) {
-    freed += reclaimPages(wanted - freed);
+    size_t budget = SIZE_MAX;
+    freed += reclaimPages(wanted - freed, Take::kAny, 0, budget);
   }
   if (!freed) {
     return false;
@@ -385,6 +505,16 @@ void countRefetch(const Pageset &pageset, size_t index) {
   if (droppedLately(dropKey(pageset, index))) {
     QuickRefetches.fetch_add(1, std::memory_order_relaxed);
   }
+}
+
+bool takeDropped(const Pageset &pageset, size_t index) {
+  auto key = dropKey(pageset, index);
+  if (!droppedLately(key)) {
+    return false;
+  }
+
+  RecentDrops[key.at].store(0, std::memory_order_relaxed);
+  return true;
 }
 
 uint64_t faultReclaimCount() { return FaultReclaims.load(std::memory_order_relaxed); }
@@ -493,15 +623,20 @@ size_t dropLazyPages(size_t wanted) {
   return freed;
 }
 
-size_t compressPages(size_t wanted, size_t &fromPagesets) {
+namespace {
+// Compresses up to `wanted` pages of anonymous memory in place and returns how many frames were
+// freed, examining at most `budget` entries of address spaces. Tried before the last of the file
+// cache is dropped, since compressed pages need no pager to bring them back. See
+// kernel/memory/compression.md.
+//
+// `fromPagesets` receives how many came from pagesets rather than address spaces, showing which
+// source is doing the work.
+size_t compressPages(size_t wanted, Depth depth, size_t &budget, size_t &fromPagesets) {
   fromPagesets = 0;
-  if (!wanted) {
-    return 0;
-  }
-
-  // Keep headroom for allocating compression-store pages and restoring compressed pages.
-  // Severe shortages must use reclamation or process termination.
-  if (shortOf(freePageCount()) < (LowWater / 2)) {
+  // Keep headroom for allocating compression-store pages and restoring compressed pages. A run
+  // frees more than storing it takes, so a little is enough. Severe shortages must use reclamation
+  // or process termination.
+  if (shortOf(freePageCount()) < compressionFloor()) {
     return 0;
   }
 
@@ -569,20 +704,37 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
   });
 
   size_t freed = 0;
-  size_t budget = kSweepLook;
   for (const auto &candidate : order) {
-    if (freed >= wanted) {
+    // Once nothing more is wanted, walks that are due still pass their pages, so that which are in
+    // use is known by the time some are wanted. A shortage drops files for a while first.
+    auto enough = freed >= wanted;
+    if (enough && (depth != Depth::kRested)) {
       break;
+    }
+
+    // Memory of programs that have not run for long enough is all unused for that long, whatever
+    // its records say. Of the others, the pages a walk finds unused have been so since the last.
+    auto rest = (candidate.rank <= bandRank(ProcessBand::kBackground)) ? kHiddenRest : kShownRest;
+    auto take = Take::kAny;
+    if ((depth != Depth::kAny) && (candidate.ran + rest > now)) {
+      take = enough ? Take::kNone : Take::kUnused;
+      auto least = (depth == Depth::kRested) ? rest : kShortestRest;
+      if (!(candidate.space ? candidate.space->rested(now, least)
+                            : candidate.pageset->rested(now, least))) {
+        continue;
+      }
+    } else if (enough) {
+      continue;
     }
 
     if (candidate.space) {
       if (budget) {
-        freed += candidate.space->compressSome(wanted - freed, budget, now);
+        freed += candidate.space->compressSome(wanted - freed, budget, now, take);
       }
       continue;
     }
 
-    auto took = candidate.pageset->compressSome(wanted - freed, now);
+    auto took = candidate.pageset->compressSome(wanted - freed, now, take);
     if (!took) {
       continue;
     }
@@ -596,6 +748,7 @@ size_t compressPages(size_t wanted, size_t &fromPagesets) {
 
   return freed;
 }
+} // namespace
 
 uint64_t cacheLevel(std::span<const CachedFile> files, uint64_t wanted) {
   uint64_t total = 0;
@@ -612,7 +765,11 @@ uint64_t cacheLevel(std::span<const CachedFile> files, uint64_t wanted) {
 
 uint64_t sweepClock() { return LowWater ? getMonotonicTicks() : 0; }
 
-size_t reclaimPages(size_t wanted) {
+size_t reclaimPages(size_t wanted, Take take, uint64_t rest, size_t &budget) {
+  // How long after its last mapping goes a file counts as one a program has open, in microseconds,
+  // so that the programs a script runs over and over are not read from the disk each time.
+  constexpr uint64_t kClosedRest = 10000000;
+
   if (!wanted) {
     return 0;
   }
@@ -626,9 +783,11 @@ size_t reclaimPages(size_t wanted) {
   std::vector<PagesetRef> cached;
   reclaimableCopy(cached);
 
+  auto now = sweepClock();
   size_t freed = 0;
-  auto take = [&freed, wanted](Pageset &pageset, uint64_t most) {
-    auto took = pageset.reclaimSome(std::min<uint64_t>(wanted - freed, most));
+  auto takeFrom = [&](Pageset &pageset, uint64_t most, Take which) {
+    auto took =
+        pageset.reclaimSome(std::min<uint64_t>(wanted - freed, most), which, rest, now, budget);
     if (!took) {
       return;
     }
@@ -648,7 +807,7 @@ size_t reclaimPages(size_t wanted) {
     }
 
     if (pageset->offered()) {
-      take(*pageset, wanted);
+      takeFrom(*pageset, wanted, Take::kAny);
     }
   }
 
@@ -664,17 +823,17 @@ size_t reclaimPages(size_t wanted) {
       continue;
     }
 
-    if (pageset->mapped()) {
+    if (pageset->mappedSince(now, kClosedRest)) {
       files.push_back({pages, pageset.get()});
     } else {
-      take(*pageset, wanted);
+      takeFrom(*pageset, wanted, Take::kAny);
     }
   }
 
   // Then the files holding the most, brought level with each other. A file read or written once
   // from end to end, such as one being copied or a virtual machine's disk, soon holds more than any
-  // program or library, so it gives up its pages before they lose the ones they run from. Nothing
-  // here knows which pages were used lately. A heap sort, for its stack; see createScatter.
+  // program or library, so it gives up its pages before they lose the ones they run from. A heap
+  // sort, for its stack; see createScatter.
   auto more = [](const CachedFile &left, const CachedFile &right) {
     return left.pages > right.pages;
   };
@@ -687,16 +846,16 @@ size_t reclaimPages(size_t wanted) {
       break;
     }
 
-    take(*file.pageset, file.pages - level);
+    takeFrom(*file.pageset, file.pages - level, take);
   }
 
-  // Dirty pages count and cannot be taken, so that may have fallen short.
+  // Dirty pages and those in use count and are not taken, so that may have fallen short.
   for (const auto &file : files) {
     if (freed >= wanted) {
       break;
     }
 
-    take(*file.pageset, wanted);
+    takeFrom(*file.pageset, wanted, take);
   }
 
   return freed;

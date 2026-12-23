@@ -629,6 +629,9 @@ void Pageset::detachMapping(PagesetMapping &mapping) {
       mappings_.erase(mappings_.iterator_to(mapping));
       --mappingCount_;
       attached = true;
+      if (pager_ && mappings_.empty()) {
+        unmapped_ = sweepClock();
+      }
     }
   }
 
@@ -707,7 +710,8 @@ void Pageset::mappers(std::vector<VmarRef> &into) {
   }
 }
 
-bool Pageset::mappedByRunningGuest() {
+Pageset::GuestUse Pageset::guestUse() {
+  auto use = GuestUse::kNone;
   Spinlock::Region lock(mappingsLock_);
   for (auto &mapping : mappings_) {
     // The reservation and its address space are alive while the entry is listed: ~Vmar takes its
@@ -722,11 +726,28 @@ bool Pageset::mappedByRunningGuest() {
     // since another processor may stamp a later time meanwhile.
     auto entered = space.guestEntered();
     if (entered + kGuestIdle > getMonotonicTicks()) {
-      return true;
+      return GuestUse::kRunning;
+    }
+    use = GuestUse::kIdle;
+  }
+
+  return use;
+}
+
+uint64_t Pageset::takeAccesses(size_t first, const physaddr_t *frames, size_t count,
+                               uint64_t since) {
+  std::vector<VmarRef> walking;
+  mappers(walking);
+
+  uint64_t used = 0;
+  for (const auto &vmar : walking) {
+    auto &space = vmar->space();
+    if (!space.isGuest() && space.ranSince(since)) {
+      used |= space.takeAccessesIn(*vmar, *this, first * kPageSize, frames, count);
     }
   }
 
-  return false;
+  return used;
 }
 
 void Pageset::views(std::vector<PagesetRef> &into) {
@@ -1320,80 +1341,207 @@ bool Pageset::copyPage(size_t offset, void *destination) {
   return true;
 }
 
-size_t Pageset::reclaimSome(size_t wanted) {
+bool Pageset::keepsInUse(size_t index, bool used, bool image) {
+  auto slot = slots_.get(index);
+  auto uses = (slot & kUsesMask) >> kUsesShift;
+
+  // Straight to the table, since writeSlot's counts are of pages coming and going.
+  auto count = [&](physaddr_t to) {
+    if (to != uses) {
+      slots_.set(index, (slot & ~kUsesMask) | (to << kUsesShift));
+    }
+  };
+
+  if (used) {
+    count(image ? kMostUses : std::min(uses + 1, kMostUses));
+    return true;
+  }
+
+  if (!usedOften(slot)) {
+    return false;
+  }
+
+  if (lapDecays_) {
+    count(uses - 1);
+  }
+  return true;
+}
+
+void Pageset::endLap(uint64_t now) {
+  // How often the counts of uses go down, in microseconds: a page of a program's stays for between
+  // one and two of these once it is no longer used.
+  constexpr uint64_t kDecay = 10000000;
+
+  lapPoor_ = lapOften_ > lapExamined_ / 8 * 7;
+  lapExamined_ = 0;
+  lapOften_ = 0;
+  lapBefore_ = lapStarted_;
+  lapStarted_ = now;
+  lapEnded_ = now;
+  lapDecays_ = now - decayed_ >= kDecay;
+  if (lapDecays_) {
+    decayed_ = now;
+  }
+}
+
+size_t Pageset::reclaimSome(size_t wanted, Take take, uint64_t rest, uint64_t now, size_t &budget) {
+  // The time to leave a pageset whose last lap found nearly everything in regular use, in
+  // microseconds.
+  constexpr uint64_t kPoorRest = 5000000;
+
   if (!reclaimable() || !wanted) {
     return 0;
   }
 
+  // Memory a program offered is taken whatever the program does with it.
+  auto keeping = (take == Take::kUnused) && pager_;
+  auto seldom = (take == Take::kSeldomUsed) && pager_;
+  auto image = false;
+  if (keeping) {
+    Spinlock::Region lock(mappingsLock_);
+    image = imageMappings_ != 0;
+  }
+
   size_t freed = 0;
   size_t looked = 0;
-  while (freed < wanted) {
-    size_t index = 0;
-    physaddr_t frame = 0;
+  while ((freed < wanted) && budget) {
+    // A run of consecutive pages from the next stored slot, with a zero frame for each to leave.
+    physaddr_t frames[kReclaimRun] = {};
+    size_t first = 0;
+    size_t count = 0;
+    uint64_t since = 0;
 
     {
       Spinlock::Region lock(pagesLock_);
 
       // An offer withdrawn since the check above. Its pages are the program's again, so the rest of
-      // this pass must leave them alone.
-      if (!reclaimable()) {
+      // this pass must leave them alone. A detached pageset has no pager, so a dropped page could
+      // never be fetched again.
+      if (!reclaimable() || detached_) {
         break;
       }
 
-      // A detached pageset has no pager, so a dropped page could never be fetched again.
-      if (detached_ || !advance(reclaimCursor_, looked, index)) {
+      // Between laps, which only calls that look for pages in use make. The times are compared by
+      // adding, since faults on other processors that reclaim here have each read the clock for
+      // themselves.
+      if (keeping && !lapStarted_) {
+        lapStarted_ = now;
+      }
+      if (keeping && !reclaimCursor_ && lapEnded_ &&
+          ((lapBefore_ + rest > now) || (lapPoor_ && (lapEnded_ + kPoorRest > now)))) {
         break;
       }
 
-      // An offered volatile page that was compressed before it was offered. Free its block as its
-      // frame would be; otherwise compression would make volatile memory unreclaimable.
-      auto slot = slots_.get(index);
-      if (tagOf(slot) == kCompressed) {
-        writeSlot(index, kAllocated);
-        purged_ = true;
-        releaseCompressedPage(slot >> kHandleShift);
-
-        // Not counted: freeing a block only frees a page once the page's last block goes, so
-        // counting it could tell the sweep it succeeded when it recovered nothing.
-        continue;
+      bool wrapped = false;
+      auto found = advance(reclaimCursor_, looked, first, &wrapped);
+      if (wrapped && keeping) {
+        endLap(now);
+        reclaimCursor_ = 0;
+        break;
+      }
+      if (!found) {
+        break;
       }
 
-      // Skip dirty pages and pages with a write outstanding. Dropping a dirty page would lose the
-      // write, and the kernel cannot push writeback: the pager pulls it, since pushing would mean
-      // allocating a request exactly when memory is short. The pager's flush makes the page
-      // reclaimable again. See services/files.md.
-      if (!present(slot) || (slot & (kDirty | kWriting))) {
-        continue;
+      count = std::min(kReclaimRun, size_ / kPageSize - first);
+      if (!keeping && !seldom) {
+        count = std::min(count, wanted - freed);
       }
 
-      // Empty the slot before unmapping. A fault in between asks the pager and gets a new page, and
-      // the revoke below cannot touch it because it matches this frame. So no waiting is needed.
-      frame = frameOf(slot);
-      writeSlot(index, kAllocated);
-      purged_ = true;
-      ++revoking_;
+      for (size_t i = 0; i < count; ++i) {
+        // An offered volatile page that was compressed before it was offered. Free its block as its
+        // frame would be; otherwise compression would make volatile memory unreclaimable.
+        auto slot = slots_.get(first + i);
+        if (tagOf(slot) == kCompressed) {
+          writeSlot(first + i, kAllocated);
+          purged_ = true;
+          releaseCompressedPage(slot >> kHandleShift);
+
+          // Not counted: freeing a block only frees a page once the page's last block goes, so
+          // counting it could tell the sweep it succeeded when it recovered nothing.
+          continue;
+        }
+
+        if (droppable(slot) && !(seldom && usedOften(slot))) {
+          frames[i] = frameOf(slot);
+        }
+      }
+
+      // advance() counted and passed the first page; the rest of the run is examined too.
+      reclaimCursor_ = first + count;
+      looked += count - 1;
+      budget -= std::min(budget, count);
+      since = lapBefore_;
     }
 
-    revoke(index * kPageSize, frame);
+    auto used = keeping ? takeAccesses(first, frames, count, since) : 0;
+
+    size_t taken = 0;
+    {
+      Spinlock::Region lock(pagesLock_);
+      if (!reclaimable() || detached_) {
+        break;
+      }
+
+      for (size_t i = 0; i < count; ++i) {
+        if (!frames[i]) {
+          continue;
+        }
+
+        auto slot = slots_.get(first + i);
+        auto leave = !droppable(slot) || (frameOf(slot) != frames[i]);
+        if (!leave && keeping) {
+          ++lapExamined_;
+          leave = keepsInUse(first + i, (used >> i) & 1, image);
+          lapOften_ += (leave && usedOften(slots_.get(first + i))) ? 1 : 0;
+        }
+
+        if (leave || (freed + taken == wanted)) {
+          frames[i] = 0;
+          continue;
+        }
+
+        // Empty the slot before unmapping. A fault in between asks the pager and gets a new page,
+        // and the revoke below cannot touch it because it matches this frame. So no waiting is
+        // needed.
+        writeSlot(first + i, kAllocated);
+        ++taken;
+      }
+
+      if (taken) {
+        purged_ = true;
+        revoking_ += taken;
+      }
+    }
+
+    if (!taken) {
+      continue;
+    }
+
+    revokeRun(first * kPageSize, frames, count);
 
     {
       Spinlock::Region lock(pagesLock_);
-      --revoking_;
+      revoking_ -= taken;
     }
 
-    freePage(frame);
-    if (pager_) {
-      countDrop(*this, index);
+    for (size_t i = 0; i < count; ++i) {
+      if (frames[i]) {
+        freePage(frames[i]);
+        if (pager_) {
+          countDrop(*this, first + i);
+        }
+      }
     }
-    ++freed;
+    freed += taken;
   }
 
   return freed;
 }
 
-size_t Pageset::compressSome(size_t wanted, uint64_t now) {
+size_t Pageset::compressSome(size_t wanted, uint64_t now, Take take) {
   // Offered memory is left to reclaimSome, which can drop it for free.
-  if (!compressible() || volatile_ || !wanted) {
+  if (!compressible() || volatile_ || (!wanted && (take != Take::kNone))) {
     return 0;
   }
 
@@ -1404,13 +1552,25 @@ size_t Pageset::compressSome(size_t wanted, uint64_t now) {
   // A running guest's memory is left to the guest, which the host asks to give memory back. Each
   // page taken from it would interrupt every processor running it and drop the cached
   // translations of all its memory. See kernel/memory/compression.md#guests.
-  if (mappedByRunningGuest()) {
+  switch (guestUse()) {
+  case GuestUse::kNone:
+    break;
+  case GuestUse::kIdle:
+    // Unused for kGuestIdle, which the guest's entries would not say.
+    take = Take::kAny;
+    break;
+  case GuestUse::kRunning:
     return 0;
   }
 
   size_t freed = 0;
   size_t looked = 0;
-  while (freed < wanted) {
+
+  // Unless any page may go, the pages last looked up in every mapping, and which were in use.
+  size_t knownFrom = 0;
+  size_t knownTo = 0;
+  uint64_t used = 0;
+  while ((freed < wanted) || (take == Take::kNone)) {
     // A run of consecutive pages from the next stored slot. A page in it that is not present is
     // left alone, with a zero frame, which revokeRun skips.
     size_t first = 0;
@@ -1419,14 +1579,39 @@ size_t Pageset::compressSome(size_t wanted, uint64_t now) {
     physaddr_t frames[kCompressRun] = {};
     auto retry = (walks_ % kRetryWalks) == 0;
 
+    // Before the slots are changed, since looking a page up takes its mappings' region locks. Only
+    // the sweep moves the cursor.
+    if ((take != Take::kAny) && (compressCursor_ >= knownTo)) {
+      physaddr_t known[kReclaimRun] = {};
+      {
+        Spinlock::Region lock(pagesLock_);
+        auto pages = size_ / kPageSize;
+        knownFrom = slots_.nextStored(std::min(compressCursor_, pages), pages);
+        knownTo = std::min(knownFrom + kReclaimRun, pages);
+        for (auto i = knownFrom; i < knownTo; ++i) {
+          auto slot = slots_.get(i);
+          known[i - knownFrom] = present(slot) ? frameOf(slot) : 0;
+        }
+      }
+
+      used = (knownFrom < knownTo)
+                 ? takeAccesses(knownFrom, known, knownTo - knownFrom, walkBefore_)
+                 : 0;
+    }
+
     {
       Spinlock::Region lock(pagesLock_);
       bool wrapped = false;
       auto found = advance(compressCursor_, looked, first, &wrapped);
 
-      // A walk from the first page to the last has ended.
+      // A walk from the first page to the last has ended. Another to find what is not in use has to
+      // wait until the pages have had time to be used.
       if (wrapped) {
         endWalk(now);
+        if (take != Take::kAny) {
+          compressCursor_ = 0;
+          break;
+        }
       }
 
       if (!found) {
@@ -1434,7 +1619,13 @@ size_t Pageset::compressSome(size_t wanted, uint64_t now) {
       }
 
       count = std::min(kCompressRun, size_ / kPageSize - first);
-      for (size_t i = 0; (i < count) && (marked < wanted - freed); ++i) {
+      if (take != Take::kAny) {
+        // Past what was looked up only if every page there has gone since. None is taken, and those
+        // from here on are looked up next.
+        count = (first < knownTo) ? std::min(count, knownTo - first) : 0;
+      }
+
+      for (size_t i = 0; (i < count) && ((take == Take::kNone) || (marked < wanted - freed)); ++i) {
         auto slot = slots_.get(first + i);
         if (!present(slot)) {
           continue;
@@ -1442,6 +1633,12 @@ size_t Pageset::compressSome(size_t wanted, uint64_t now) {
 
         // A page that did not compress last time most likely still does not.
         if ((slot & kIncompressible) && !retry) {
+          continue;
+        }
+
+        if ((take == Take::kNone) ||
+            ((take == Take::kUnused) && ((used >> (first + i - knownFrom)) & 1))) {
+          ++walkLeft_;
           continue;
         }
 
@@ -1527,11 +1724,15 @@ size_t Pageset::compressSome(size_t wanted, uint64_t now) {
 }
 
 void Pageset::endWalk(uint64_t now) {
-  // A walk that took nothing found every page compressed, not compressing or not present.
-  spentSince_ = (walkTaken_ || !walkStarted_) ? 0 : walkStarted_;
+  // A walk that took nothing and passed nothing in use found every page compressed, not compressing
+  // or not present.
+  spentSince_ = (walkTaken_ || walkLeft_ || !walkStarted_) ? 0 : walkStarted_;
   spentChanges_ = changes_.load(std::memory_order_relaxed);
+  walkBefore_ = walkStarted_;
   walkStarted_ = now;
+  walkEnded_ = now;
   walkTaken_ = 0;
+  walkLeft_ = 0;
   ++walks_;
 }
 
@@ -1563,9 +1764,9 @@ void Pageset::sweepOrder(std::span<const physaddr_t> loaded, uint64_t now, unsig
   }
 }
 
-bool Pageset::mapped() {
+bool Pageset::mappedSince(uint64_t now, uint64_t within) {
   Spinlock::Region lock(mappingsLock_);
-  return !mappings_.empty();
+  return !mappings_.empty() || (unmapped_ && (unmapped_ + within > now));
 }
 
 bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapped) const {
@@ -1592,6 +1793,14 @@ bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapp
     index = next;
     cursor = next + 1;
     return true;
+  }
+
+  // A pass that began at the first page has ended at the last one.
+  if (cursor >= pages) {
+    cursor = 0;
+    if (wrapped) {
+      *wrapped = true;
+    }
   }
 
   return false;
@@ -1862,7 +2071,10 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
     // A page answered since it was looked at keeps that answer, and its frame is freed below.
     for (size_t i = 0; i < count; ++i) {
       if (arrived[i] && !answered(slots_.get(first + i))) {
-        settle(first + i, arrived[i], PagerCommand::kRead, finished);
+        // Counted only where laps can lower the count again.
+        auto again = recordsAccesses() && takeDropped(*this, first + i);
+        auto uses = again ? kKeptUses << kUsesShift : 0;
+        settle(first + i, arrived[i] | uses, PagerCommand::kRead, finished);
         arrived[i] = 0;
       }
     }
@@ -2060,7 +2272,7 @@ void Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t si
       // re-dirties the page. kBacked is cleared with kDirty so that granted-and-uncollected equals
       // possibly-dirty.
       frame = frameOf(slot);
-      writeSlot(first + i, frame);
+      writeSlot(first + i, frame | (slot & kUsesMask));
     }
 
     writeProtect((first + i) * kPageSize, frame);

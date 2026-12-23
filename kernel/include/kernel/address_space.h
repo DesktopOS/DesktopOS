@@ -128,6 +128,10 @@ public:
   uint64_t lastRan() const { return lastRan_.load(std::memory_order_relaxed); }
   static constexpr uint64_t kRanStep = 100000;
 
+  // Whether a thread of the process may have run since `when`, one running now included. If not,
+  // the process has used no page since then either.
+  bool ranSince(uint64_t when) const;
+
   // Each source's band for the process (processSetBand), and the highest of them, kNone if no
   // source gave one. Kept here rather than on the process so that a pageset's mappings, which reach
   // address spaces, can be ranked too.
@@ -254,15 +258,22 @@ public:
   // the time of the sweep, in microseconds of the monotonic clock. Takes regionLock_ a run at a
   // time (Vmar::kCompressRun), so must not be called with it held. Only the sweep calls it.
   //
-  // Resumes from a cursor so a sweep does not keep compressing the same first pages. This is a
-  // simple clock, not an approximation of page age: there is no page aging, and services/files.md
-  // explains why there cannot be until a per-page reverse map exists. A page that did not compress
-  // is passed over until every kRetryWalks walk. See kernel/memory/compression.md.
-  size_t compressSome(size_t wanted, size_t &budget, uint64_t now);
+  // Resumes from a cursor so a sweep does not keep compressing the same first pages, and returns
+  // where a walk ends, whatever is still wanted. `take` says whether pages in use may go. A page
+  // that did not compress is passed over until every kRetryWalks walk. See
+  // kernel/memory/compression.md.
+  size_t compressSome(size_t wanted, size_t &budget, uint64_t now, Take take);
+
+  // Whether a page that Take::kUnused finds unused has been so for `rest` microseconds: the last
+  // walk to clear the records of use ended that long before `now`, or none has, in which case the
+  // page has not been used since it was mapped.
+  bool rested(uint64_t now, uint64_t rest) const {
+    return !walkEnded_ || (now - walkEnded_ >= rest);
+  }
 
   // Whether compressSome would find nothing to take: its last whole walk of this address space took
-  // nothing, and the process has not run since that walk began (`ran`, as lastRan gives it, or
-  // `now` for a process running now).
+  // nothing and found nothing in use, and the process has not run since that walk began (`ran`, as
+  // lastRan gives it, or `now` for a process running now).
   //
   // lastRan may be up to kRanStep earlier than the last switch, so a process counts as having run
   // since unless it stopped that long before the walk.
@@ -283,6 +294,11 @@ public:
   // Removes every present page of this pageset from one reservation. The mapping records stay, so a
   // later access reaches the pageset and sees that it is revoked.
   void revokeAllIn(Vmar &vmar, const Pageset &pageset);
+
+  // Clears the records that this address space used a run of a pageset's pages, and returns those
+  // that had one (Vmar::takeAccesses).
+  uint64_t takeAccessesIn(Vmar &vmar, const Pageset &pageset, size_t offset,
+                          const physaddr_t *frames, size_t count);
 
   // Like revokeIn, but leaves the page mapped read-only, so a written-back page faults on its next
   // write.
@@ -512,10 +528,13 @@ private:
   uintptr_t lazyCursor_ = 0;
 
   // The compression sweep's walks of this address space, each from the lowest address to the
-  // highest: when the one in progress started, how many pages it took, how many walks have ended,
-  // and when the last one that took nothing started (see spent). Only the sweep uses them.
+  // highest: when the one in progress started, how many pages it took, how many it left that a
+  // later one may take, how many walks have ended and when the last did, and when the last one that
+  // took nothing started (see spent). Only the sweep uses them.
   uint64_t walkStarted_ = 0;
+  uint64_t walkEnded_ = 0;
   uint64_t walkTaken_ = 0;
+  size_t walkLeft_ = 0;
   uint32_t walks_ = 0;
   uint64_t spentSince_ = 0;
 

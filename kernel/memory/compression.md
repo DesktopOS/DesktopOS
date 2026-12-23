@@ -5,8 +5,8 @@ frames to the physical allocator. A subsequent fault expands the page into a new
 frame. Incompressible pages remain resident. This uses RAM only; there is no swap
 I/O or user-space pager involved.
 
-See [memory.md](memory.md) for reclaim ordering. Compression is skipped below half
-the sweep's low-water mark because storing and restoring pages both require free
+See [memory.md](memory.md) for reclaim ordering. Compression is skipped below a quarter
+of the sweep's low-water mark because storing and restoring pages both require free
 memory. Allocation faults reclaim or terminate a process; they do not compress.
 
 ## Storage and handles
@@ -94,19 +94,20 @@ Each sweep orders every process's private memory and every anonymous pageset by
 front of that order until it has freed what it wanted. Within an address space or a
 pageset it resumes from a cursor, so successive sweeps walk all of it rather than
 compressing the same first pages. Table walks skip absent subtrees rather than spending
-their budget on uncommitted reservations. One sweep examines at most 32768 page table
-entries across every address space it walks (`kSweepLook`).
+their budget on uncommitted reservations. Each stage of a sweep examines at most 262,144
+page table entries across every address space it walks (`kSweepLook`).
 
 A walk is a pass of a cursor from the lowest address or page to the highest. When a
-whole walk took nothing, the sweep leaves that address space or pageset out until
+whole walk took nothing and found nothing in use, the sweep leaves that address space or
+pageset out until
 something mapping it runs again. A pageset is also put back when the kernel makes one
 of its pages present or writes one. The time a process last ran is accurate to 100 ms,
 so one that stopped less than that before a walk began counts as having run since.
 
-There is no per-page age. A process that runs has its pages walked in address order
-whatever it used last, so pages in use may be compressed and then immediately faulted
-back in; the [quick decompression count](#observability-and-limits) measures how
-often.
+A process that runs has its pages walked in address order, and those
+[in use](memory.md#pages-in-use) are passed over until memory is too short to be
+particular. The [quick decompression count](#observability-and-limits) measures how often
+one in use is compressed.
 
 ## Pages that do not compress
 
@@ -175,15 +176,14 @@ capacity. Compare timings only under equivalent workloads and QEMU settings.
 `compressSelfTest` runs from `initializeMemory` on every boot and covers the entry
 encoding, the codec and store accounting, including that the store returns every
 page it took. `keepsStoresThroughCompression` in the test suite drives the sweep
-itself. It holds a simulated shortage (`systemSimulateShortage`) between `LowWater`
-and the `LowWater / 2` floor below which `compressPages` does not run, adjusting it
-as compression frees memory, while threads store into an anonymous pageset and check
+itself. It holds a simulated shortage (`systemSimulateShortage`) between half of
+`LowWater`, where the sweep starts to take pages in use, and the quarter below which
+`compressPages` does not run, adjusting it as compression frees memory, while threads store into an anonymous pageset and check
 that none of their stores is lost, and it reads the pageset's untouched pages back to
 confirm the sweep compressed them. Only the pageset protocol is checked directly;
 private pages are covered only in that every process survives the sweep compressing
 its memory while the test runs.
 
 The store does not compact partially occupied pages, and a page is released only
-when its last block is freed. There is no boot option to disable compression and no
-per-page age to avoid repeated compression of hot memory. These limit both long-term
-packing efficiency and direct enabled/disabled performance comparisons.
+when its last block is freed, which limits long-term packing efficiency. There is no
+boot option to disable compression.

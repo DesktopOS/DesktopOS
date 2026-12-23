@@ -19,9 +19,12 @@ to recover the shortfall:
    the low-water mark again. Beyond the floor it is mostly files read or written once.
 3. Compress private anonymous pages and eligible anonymous pagesets, which leave
    out those a [running guest](compression.md#guests) maps, in the order of their
-   [bands](#process-bands). Compression is skipped when free pages are below half the
-   sweep's low-water mark.
+   [bands](#process-bands). Compression is skipped when free pages are below a quarter of
+   the sweep's low-water mark.
 4. Drop what is left of the shortfall from the file cache, below its floor.
+
+It goes through these up to three times, each taking pages more lately used than the one
+before and stopping at fewer free pages; see [Pages in use](#pages-in-use).
 
 Within the floor are the files programs run from, which are read back from the disk as
 soon as they are dropped, while a compressed page is restored in microseconds. A machine
@@ -31,11 +34,13 @@ A guest's worker [leaves the host that much](../../services/vms.md#what-the-host
 
 The sweep runs every 250 ms while there is anything for it to do: free pages below
 the mark, a [pressure level](#volatile-memory-and-pressure) other than normal, or the
-`compress` trace category on, whose counters it writes. Otherwise it waits, so an
-idle machine with memory to spare never wakes for it. The allocator wakes it when
+`compress` trace category on, whose counters it writes. Below half the mark it runs every
+50 ms. Sweeps that free nothing, because every page is in use, come twice as far apart each
+time, up to 4 s, until free pages fall below three quarters of the mark. Otherwise it waits,
+so an idle machine with memory to spare never wakes for it. The allocator wakes it when
 memory runs short: each time the free count falls, or an allocation is refused, it
-checks whether free pages are below the mark, or free pages and the cache below
-where the level would leave normal. So does withdrawing a volatile offer, which
+checks whether free pages are below what the sweep waits for, or free pages and the cache
+below where the level would leave normal. So does withdrawing a volatile offer, which
 takes pages out of the cache without freeing any. Each wakes the sweep through a
 deferred call, since the allocator may run under the scheduler's locks. After a wake the sweep
 runs at its interval at least once before it waits again, so allocations that keep
@@ -43,8 +48,10 @@ crossing the mark wake it no more often than the interval.
 
 The fault path in [address_space.cpp](address_space.cpp) differs: after allocation
 failure it frees lazily freed pages and reclaims, and retries, for as long as that frees
-any (`reclaimForAllocation`), then ends a process once. It does not compress. Both run
-after releasing the region lock because they can acquire locks in other address spaces.
+any (`reclaimForAllocation`), then ends a process once. It does not compress. Of the file
+cache it takes pages not in use, then those seldom used, then any, and examines at most 8192
+pages for each of the first two. Both run after releasing the region lock because they can
+acquire locks in other address spaces.
 
 A system call that runs out of memory fails with `kNoMemory`, since it cannot be tried
 again part way, and some callers have nothing to fall back on: a page the filesystem
@@ -85,19 +92,18 @@ and of [volatile](#volatile-memory-and-pressure) ones, which count as cache too.
 pages remain resident until the pager collects them. It takes them in this order:
 
 1. Memory programs offered as volatile, which they allowed to be taken.
-2. Files nothing maps, which no program has open: `read()` copies from a mapping too.
+2. Files nothing has mapped for 10 s, which no program has open: `read()` copies from a mapping
+   too. The programs a script runs over and over are mapped only while each runs.
 3. The files holding the most, brought level with each other (`cacheLevel`): the largest gives
    up pages until it holds no more than the next, then both do, until enough are free.
 4. Any file, where dirty pages left those steps short.
 
 Of two ranked the same in the first two, the one taken from longest ago goes first, and within
-a file a cursor resumes where the last sweep stopped.
+a file a cursor resumes where the last sweep stopped. In the last two, pages
+[in use](#pages-in-use) are passed over while there is enough else to take.
 
 A file read or written once from end to end, such as one being copied or a guest's disk, soon
-holds more than any program or library, so it pays for the shortage it makes. The kernel does
-not know which pages were used lately, though: it does not read the accessed bits of page
-tables. With no such file, the largest program loses pages first however much they are in use,
-and many small files a program holds open are kept in preference to a large one it runs from.
+holds more than any program or library, so it pays for the shortage it makes.
 
 On the Core i9-9980XE under KVM (`tools/drive.py start x86_64 --memory 4G`, December 21, 2026),
 with six programs in Linux each writing 300 MB files and checking them while a seventh used
@@ -106,6 +112,86 @@ sweep using 4% of a processor, and nothing was compressed.
 
 `reclaimSelfTest` ([reclaim_test.cpp](reclaim_test.cpp)) checks the level at boot in a test
 build. Nothing tests the order against real files.
+
+## Pages in use
+
+A processor records that it used a page by setting a bit in the page's table entry: the
+accessed bit on x86_64, and the access flag on an aarch64 processor that sets it itself
+(FEAT_HAFDBS). The sweep reads and clears that bit (`Pte::takeAccessed`) as it passes a page it
+could take, so a page whose bit is clear at the next pass was not used in between. Nothing else
+looks for pages in use: there is no thread for it and no list of pages by age, and a machine
+with memory to spare never reads a bit.
+
+- **No TLB invalidation.** Clearing a bit leaves cached translations alone. A page used only
+  through a translation the TLB holds sets no bit until the TLB lets go of it, so it can be taken
+  for unused. The next use of a page whose bit was cleared costs the processor a write to the entry.
+- **aarch64 without FEAT_HAFDBS.** The first use of a page whose flag is clear would fault, so the
+  flags are left set. The sweep then has one stage, which takes any page up to the mark.
+- **Guests.** A guest's entries are never read, since Intel's hold the memory type in that bit. A
+  file page a guest maps counts as unused by the guest.
+
+### Stages
+
+Each sweep runs these in turn, and each works only while fewer pages are free than it is for:
+
+| Stage | Takes | Up to |
+| --- | --- | --- |
+| Rested | Pages unused for a while | The mark |
+| Unused | Pages unused since they were last passed, at least 1 s ago | 3/4 of the mark |
+| Any | Files' pages seldom used, any anonymous page, then any file's | 1/2 of the mark |
+
+A while is 5 s for a program whose [band](#process-bands) is background or long hidden, 15 s
+for any other and 2 s for files. So a shortage is met from memory nobody uses, whichever kind it
+is, before it costs a program anything, and the last half of the mark is kept however busy
+the programs are.
+
+- **A program that has not run for that long** has used none of its pages, so all of them can go
+  and their bits are not read.
+- **One that has** is walked no more often than that, and gives up the pages the walk finds
+  unused. Its walks go on while the file cache alone meets the shortage, taking nothing, so which
+  of its pages are in use is known by the time some are wanted.
+
+### Files
+
+A page read once and a page of a program look alike at first. Two bits in a file page's slot
+count the passes that found it used (`Pageset::keepsInUse`):
+
+- A page used since the last pass stays for one more. If it was not used again, it goes.
+- A page found used on two passes, or on one if it is part of a program's image, is in regular
+  use. It stays for up to 20 s after its last use, while its count goes down one every 10 s.
+- A page read back within 10 s of being dropped was in use, so it returns as one in regular use.
+  This is also what limits it: only the last 65,536 pages dropped are remembered, so a file read
+  over and over that is far larger than memory does not hold on to its pages.
+- A file whose last pass found more than seven eighths of its pages in regular use is left alone
+  for 5 s.
+
+### What it costs and saves
+
+On the Core i9-9980XE under KVM (`tools/drive.py start x86_64 --memory 2G`, or `3G` in the last
+row, December 23, 2026), against a sweep without stages or accessed bits, each pair of machines
+run side by side. A program touched 60 MB of its own memory
+and 80 MB of a mapped file once a second. The times are what those touches took over 28 s, or 46 s
+in the last row. Quick returns are pages wanted back within 10 s of being taken.
+
+| Beside it | Touches, ms | Quick decompressions | Quick refetches |
+| --- | --- | --- | --- |
+| 1.5 GB filled and left, of 2 GB | 528 → 90 | 16,709 → 698 | 461 → 30 |
+| 1.3 GB, and a file read at 60 MB/s | 980 → 60 | 20 → 458 | 804 → 70 |
+| 1.1 GB, and a file written at 60 MB/s | 777 → 63 | 12 → 104 | 921 → 115 |
+| 1.1 GB, and a 1 GB file read over and over | 216 → 233 | 0 → 1,635 | 1,200 → 15,677 |
+| Seven Chromium tabs, 1.1 GB in Linux and 500 MB, of 3 GB | 52 → 52 | 4,455 → 519 | 3,031 → 236 |
+
+In the fourth row the file is read again every second or two, so its pages count as in use, and
+900 MB of memory untouched for 15 s is compressed to keep them.
+
+A pass of 262,144 entries, the most one stage examines, took 6 to 12 ms. A page whose bit was
+cleared took 0.3 to 0.4 µs more to use next, so a program going through all of 60 MB again
+spent 5 ms on it.
+
+`pagesInUseSelfTest` ([use_test.cpp](use_test.cpp)) checks at boot in a test build what a pass
+takes and leaves of private memory, an anonymous pageset and a file. The suite's
+`leavesPagesInUse` holds a simulated shortage on x86_64 and checks that the pages it uses are not
+compressed while those beside them are.
 
 ## Process bands
 

@@ -693,7 +693,23 @@ size_t AddressSpace::dropLazy(size_t wanted) {
   return freed;
 }
 
-size_t AddressSpace::compressSome(size_t wanted, size_t &budget, uint64_t now) {
+bool AddressSpace::ranSince(uint64_t when) const {
+  if (lastRan() + kRanStep >= when) {
+    return true;
+  }
+
+  // Read without a lock, as compressPages reads them: a thread that starts running meanwhile makes
+  // the answer a moment old.
+  for (unsigned number = 0; number < processorCount(); ++number) {
+    if (__atomic_load_n(&pcb(number)->pageDirectory, __ATOMIC_RELAXED) == root()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+size_t AddressSpace::compressSome(size_t wanted, size_t &budget, uint64_t now, Take take) {
   // The system address space belongs to the kernel and has nothing a sweep may take.
   if (!owned_) {
     return 0;
@@ -723,7 +739,7 @@ size_t AddressSpace::compressSome(size_t wanted, size_t &budget, uint64_t now) {
   // the last reservation: every process has one reservation (the C library places everything in
   // the one the Loader provides), so wrapping then would keep the sweep in the first pages of its
   // heap.
-  while ((freed < wanted) && looked) {
+  while (((freed < wanted) || (take == Take::kNone)) && looked) {
     Spinlock::Region lock(regionLock_);
 
     Vmar *region = nullptr;
@@ -733,18 +749,21 @@ size_t AddressSpace::compressSome(size_t wanted, size_t &budget, uint64_t now) {
     }
 
     if (!region) {
-      // A walk has ended. One that took nothing found every page compressed, lazily freed, shared
-      // or not compressing, and only the process running again can change that.
+      // A walk has ended. One that took nothing and left nothing in use found every page
+      // compressed, lazily freed, shared or not compressing, and only the process running again can
+      // change that.
       compressCursor_ = 0;
-      spentSince_ = walkTaken_ ? 0 : walkStarted_;
+      spentSince_ = (walkTaken_ || walkLeft_) ? 0 : walkStarted_;
       walkStarted_ = now;
+      walkEnded_ = now;
       walkTaken_ = 0;
+      walkLeft_ = 0;
       ++walks_;
       break;
     }
 
-    auto took =
-        region->compressRun(wanted - freed, compressCursor_, looked, (walks_ % kRetryWalks) == 0);
+    auto took = region->compressRun(wanted - freed, compressCursor_, looked,
+                                    (walks_ % kRetryWalks) == 0, take, walkLeft_);
     freed += took;
     walkTaken_ += took;
   }
@@ -767,6 +786,12 @@ void AddressSpace::revokeRunIn(Vmar &vmar, const Pageset &pageset, size_t offset
 void AddressSpace::revokeAllIn(Vmar &vmar, const Pageset &pageset) {
   Spinlock::Region lock(regionLock_);
   vmar.revokeAll(pageset);
+}
+
+uint64_t AddressSpace::takeAccessesIn(Vmar &vmar, const Pageset &pageset, size_t offset,
+                                      const physaddr_t *frames, size_t count) {
+  Spinlock::Region lock(regionLock_);
+  return vmar.takeAccesses(pageset, offset, frames, count);
 }
 
 void AddressSpace::writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset,

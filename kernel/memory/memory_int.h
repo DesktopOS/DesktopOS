@@ -178,9 +178,11 @@ uint64_t sweepClock();
 // Counts a file page dropped to make room, and remembers it for a while.
 void countDrop(const Pageset &pageset, size_t index);
 
-// Counts a program's wait for a file page if it was dropped within the last 10 s, so while it was
-// in use. Lock free, since the caller holds the pageset's lock.
+// Whether a file page about to be read was dropped within the last 10 s, so while it was in use.
+// Lock free, since both callers hold the pageset's lock. The first counts a program's wait for one,
+// and the second forgets the page as it arrives.
 void countRefetch(const Pageset &pageset, size_t index);
+bool takeDropped(const Pageset &pageset, size_t index);
 
 // The most pages to leave each of `files`, which are sorted by the pages they hold, most first, so
 // that taking what each holds beyond it frees `wanted`. The files holding the most are brought
@@ -201,6 +203,9 @@ void reclaimSelfTest();
 // the thread that opened it, and there is no thread to charge until the scheduler has started.
 // reclaimThread runs it before its first sweep.
 void memoryReserveSelfTest();
+
+// So does this, which needs a process and the clock.
+void pagesInUseSelfTest();
 #endif
 
 // The pool's largest block is the whole pool, so its orders go higher than the physical
