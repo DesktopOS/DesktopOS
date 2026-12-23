@@ -1,26 +1,43 @@
 # DesktopOS
 
-DesktopOS is a desktop operating system written from scratch, with its own kernel, drivers, file
-system, window system and UI framework. It supports enough of POSIX to run software such as zsh,
-Python, OpenSSH, Git and Chromium, and it runs Linux in a virtual machine of its own for the rest.
-It runs on supported PCs, and in QEMU on x86-64 and 64-bit ARM.
+DesktopOS is a desktop operating system written from scratch, with its own microkernel, drivers,
+file system, window system and UI framework. It has enough POSIX compatibility to run software such
+as zsh, Python, and Chromium while still having its own bespoke async API underneath. Linux (in a
+virtual machine) is integrated for easy use of everything that hasn't been ported. It runs on
+supported PCs and in QEMU: ARM and x86.
 
 ![Terminal, Files and Activity tiled on one workspace](artwork/screenshot.png)
 
-Beneath the POSIX layer, the system goes its own way. Permissions belong to applications, and
-there are no user accounts. Drivers and file systems are ordinary user-space programs. The system
-itself is a single sealed, read-only image, kept apart from your data.
+Beneath the POSIX layer, DesktopOS has its own stance and is not a Linux/UNIX clone. Permissions
+are fully application-oriented (there are no user accounts), drivers and file systems are ordinary
+user-space programs, and the system itself is a sealed, read-only image. User volumes containing
+personal files, apps, and settings, can be located anywhere and selected during boot, allowing for
+a multi-user system without the traditional permission boundaries and headaches.
 
 DesktopOS is a personal project that I have worked on, off and on, for more than twenty years.
-AI-assisted development has recently let me take it much further, and much faster, than I ever
-could on my own ([Background](#background)). Nothing in it is stable: the whole system is built
-from this repository, so any interface can change from one commit to the next.
+Operating systems have been a lifelong interest of mine, and DesktopOS has been my outlet for
+learning by doing, and trying out ideas. It has been written and rewritten many times as I've
+learned new things and as hardware has advanced.
+
+When AI came along, I felt the same loss I believe many other programmers felt, and that my passion
+for coding had been taken away and ruined. However, over time I shifted my thinking and accepted
+that not only is this the way things are now, whether I like it or not, but there are benefits to
+be had by embracing it.
+
+In this project, there were multi-year stretches where nothing happened at all, as other hobbies,
+work and family came first. Even if I'd had the time and energy, building an operating system with
+power management, 3D acceleration, the ability to run real web browsers, and all the rest was
+basically an insurmountable task in the old world.
+
+With AI, my interest in working on this was reinvigorated and now I am able to step back and guide
+the architecture, user interface, make key decisions, and ask questions when something doesn't add
+up, and make vastly more progress than I'd ever dreamed. The last thing the world needs is Yet
+Another Operating System, but I decided that I'm having fun with it and might as well share it with
+the world on the off chance anyone finds it to be interesting.
 
 > [!WARNING]
-> DesktopOS is experimental and makes no security guarantees. Its file system is young, and its
-> on-disk formats change without migration. Don't rely on it for anything that matters, and don't
-> trust it with data you can't afford to lose. Back up anything you put on it, and any disk you
-> install it on alongside another system.
+> DesktopOS is experimental and makes no security, data integrity, or other guarantees. On-disk
+> formats change without migration. Don't trust it with data you can't afford to lose.
 
 ## Highlights
 
@@ -30,27 +47,25 @@ from this repository, so any interface can change from one commit to the next.
   programs written in Rust and Go ([More software](#more-software)).
 - Linux programs run beside native ones. The system has its own hypervisor, and `linux` runs a
   command or a shell in Debian or another distribution's image. The windows of Linux's graphical
-  programs are ordinary windows of the desktop, drawn with the computer's own GPU
+  programs show up along side native windows, including GPU acceleration.
   ([Linux programs](#linux-programs)).
 - It runs on supported PCs with full GPU acceleration on AMD and Intel graphics, including Vulkan
   through Mesa and hardware video decoding, along with Wi-Fi, Ethernet, sound and the touchpad
   ([Where it runs](#where-it-runs)).
-- The desktop is optimized for a keyboard and mouse, as opposed to touch or other kinds of input.
-  Windows tile into stacks on workspaces, and a launcher is one keystroke away. The look is
-  modeled on late-1990s desktops and drawn as vectors, and every bundled application uses the
-  same UI framework, so controls look and behave the same everywhere.
-- Settings are consistent whichever way you reach them. Every setting is described by a JSON
-  Schema, which says what it is and what values it takes. The Settings window is generated from
-  the schemas, the `Settings` command reads and writes the same keys, and the values are JSON
-  files you can edit by hand. A change made any of those ways takes effect in running programs as
-  soon as it is saved.
+- Windows can tile, stack or float in workspaces, and a launcher is one keystroke away. The look
+  harkens back to late 90s/early 2000s UI, optimized for keyboard and mouse, but with modern 
+  improvements like scaling for high resolution displays, VRR, and wide color gamut support.
+- Every setting is described by a JSON Schema. The Settings window is generated from the schemas,
+  the Settings command reads and writes the same keys, and the values are JSON files under
+  `/User/Settings` that you can edit by hand. A change made any of those ways takes effect in
+  running programs as soon as it is saved.
 - Security boundaries and file sandboxing are built in, without the usual friction. An
   application reaches only its own data and the files and folders you give it, and a key agent
   holds your keys and passwords so that no program reads them. You approve an application once,
   prompts after that are rare, and there is no administrator password to type. The terminal is
   still a full shell, and `sandbox Agent <command>` confines a program such as a coding agent to
   one project folder ([Security](#security)).
-- The kernel, the drivers, the desktop and the patched LLVM that compiles them all live in this
+- The kernel, the drivers, the desktop and the patched LLVM toolchain all live in this
   repository, with the design documented in Markdown next to the code
   ([Documentation](#documentation)).
 - Each release has images that run in UTM or QEMU and boot a PC from a USB stick
@@ -61,7 +76,7 @@ from this repository, so any interface can change from one commit to the next.
 | Area | Highlights | Read more |
 |---|---|---|
 | Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM, virtual machines on AMD's SVM, Intel's VMX and AArch64's EL2 | [kernel/](kernel) |
-| Boot | Its own UEFI loader on the PC, booting from disk, USB or the network; Setup, which prepares a disk and installs into A/B system slots | [kernel/boot.md](kernel/boot.md), [apps/setup](apps/setup/README.md) |
+| Boot | UEFI loader on the PC, booting from disk, USB or the network; Setup, which prepares a disk and installs into A/B system slots | [kernel/boot.md](kernel/boot.md), [apps/setup](apps/setup/README.md) |
 | Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, touchpads and touchscreens over I2C, game controllers, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
 | Storage | desktopfs, a copy-on-write file system with snapshots, encryption and a sealed, read-only system volume; FAT; tmpfs; SMB shares | [services/storage.md](services/storage.md), [services/smb.md](services/smb.md) |
 | Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL, VPN clients as installed applications | [services/network.md](services/network.md) |
@@ -84,16 +99,20 @@ installs with one line ([Installing more software](#installing-more-software)).
 
 ### Linux programs
 
-What has not been ported can run in Linux. `linux` starts a virtual machine on the system's own
-hypervisor and runs a command in it, or a shell without one. The Linux it runs, a kernel and a small
-system image, is a port, which one line in a Terminal installs:
+Seamless Linux virtualization allows running practically any Linux program, whether it's a CLI
+utility or a game delivered via Steam. Whether it's clipboard integration or 3D acceleration, the
+experience of running Linux apps is made as transparent and easy as possible. The broader OS
+security principles still apply; for instance, Linux only sees the parts of the file system you
+share with it, and most apps use the native file open/save dialogs to facility making this easy.
+The `linux` starts a virtual machine and launches an application or shell. The environment can be
+installed via:
 
 ```
 curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Linux-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
 ```
 
-The first time, `linux` offers to download Debian 13 from Docker Hub, and `--environment` names
-another image as Docker does:
+The first time, `linux` offers to download Debian 13 from Docker Hub, and `--environment` allows
+another image to be named, Docker-style:
 
 ```bash
 linux cat /etc/os-release
@@ -104,10 +123,9 @@ linux cat /etc/os-release
 - **Files.** The command starts in the folder it was run from, which the system asks you before
   sharing. Linux's own home directory is on the desktop at `/Volumes/Linux`.
 - **Windows and sound.** Wayland and X11 programs open windows that tile, tab and take the clipboard
-  and dropped files as any other. They are in the launcher once installed, and what they open goes
-  to the desktop's programs.
-- **The GPU.** On a supported PC, Linux's programs draw and decode video with the computer's own
-  GPU, through Mesa's drivers and VA-API. Steam runs, with game controllers.
+  and dropped files as any other. They appear in the launcher after installation.
+- **The GPU.** On a supported PC, Linux's programs draw and decode video with the GPU, through Mesa's
+  drivers and VA-API. Steam runs, with game controllers.
 - **Servers and Docker.** What listens in Linux is on `localhost`, and Docker's engine is at
   `/dev/docker`, where the `docker` port finds it.
 - **Isolation.** `linux --isolated NAME` runs a command in a machine of its own, which sees one
@@ -136,10 +154,11 @@ devices the system has drivers for. Without a GPU driver, the desktop draws on t
 
 ## Design
 
-DesktopOS is built for one person at a keyboard and mouse, and it favors speed and control.
-Programs get a C library (mlibc), libc++ and enough POSIX to port real software. Below that layer:
+DesktopOS is built for one person at a keyboard and mouse,and it favors low overhead, control, and
+consistency. It is explicitly not a phone or server OS. Programs get a C library (mlibc), libc++
+and enough POSIX to port real software. Below that layer:
 
-- The kernel is small. It provides threads, address spaces, memory, interrupts and a handful of
+- The microkernel provides threads, address spaces, memory, interrupts and a handful of
   kernel objects, reached through handles that carry rights. Drivers, file systems, networking
   and the compositor are user-space services that talk to each other with Cap'n Proto RPC over
   kernel channels. A device behind an IOMMU can reach only the memory allocated for it.
@@ -179,17 +198,16 @@ the rules in full.
 - **Launching.** A program can never start another with more permissions than it has itself. The
   child gets its launcher's permissions, narrowed by its own manifest if it has one. `curl`, for
   example, declares little beyond network access, so a compromised `curl` can open no other
-  service, whoever started it.
-- **Applications.** The desktop opens each application as itself. It sees its own data, what its
+  service, regardless of who started it.
+- **Applications.** Each application opens with its own identity. It sees its own data, what its
   manifest declares, and the files you pick for it in a file dialog the system draws.
-- **Approval.** The first time you open an installed application, a review sheet asks about what
-  reaches beyond it: the internet, the local network, Wi-Fi, input devices and folders of your
-  files. The sheet is shown on a trusted path that no other program can draw over, and the
-  Privacy page in Settings can take back anything you approved. After that, a use the application
-  did not declare is refused without a prompt. A program you build and run from a terminal has the
-  terminal's permissions and needs no approval.
+- **Approval.** The first time you open an installed application, a review sheet asks for
+  permissions including the internet, the local network, Wi-Fi, input devices, and folders.
+  The sheet is shown on a trusted path that no other program can draw over, and the
+  Privacy page in Settings can take back anything you approved. A program you build and run from a
+  terminal has the terminal's permissions and needs no additional approval.
 - **Sandboxes.** A terminal profile or the `sandbox` command runs programs with limits on the
-  services they open, the files they see and the network they reach. A sandboxed program sees
+  services they open, and the files and network locations they reach. A sandboxed program sees
   subtrees of the one file namespace at their real paths, and the rest is missing, so a path
   means the same thing in every process and every log.
 - **Network.** A program reaches the internet and the local network only where it was granted
@@ -207,13 +225,10 @@ the rules in full.
   made that never holds executable code. Only a program whose manifest declares `jit` can make
   writable memory executable.
 - **Boot partitions.** The EFI system partitions hold the loader, the kernel and the command
-  line. The system's installer writes them. An application can write there only to a file you
-  chose for it in a file dialog and then allowed on the trusted path, so nothing you run changes
-  what the machine boots without asking you.
-- **Keys and passwords.** A key agent holds your SSH keys and signs with them for programs, which
-  never read the keys. A sandbox can be given one key, and asks you before its first use. The
-  agent keeps Git's and curl's passwords the same way, and keeps Wi-Fi keys and Bluetooth bonds
-  for the wireless and Bluetooth services alone.
+  line. The system's installer writes them. An application can only write there when the file has
+  been chosen by the user in the trusted file dialog.
+- **Keys and passwords.** A key agent holds your SSH, Wi-Fi, Bluetooth, and application keys and
+  they are not visible outside the key agent, even within the terminal.
 - **Encryption.** The user volume can be encrypted in place with AES-256-XTS. Your password
   unlocks it at boot, and is sealed to the machine's TPM where there is one
   ([services/lock.md](services/lock.md)).
@@ -306,22 +321,21 @@ a tab in the focused stack. An application's windows go back where its last ones
 |---|---|
 | Super+Space, or the Copilot or Launchpad key | Open the launcher: applications, workspaces, settings and power, searched as you type |
 | Super+Left, Right, Up or Down | Focus the stack on that side |
-| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way. Moving it out of a stack it shares splits the stack in half |
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
 | Super+. | Float the focused window, or put it back in the layout |
 | Ctrl+Left, Ctrl+Right | Show the workspace before or after |
-| Super+1 to Super+9 | Show that workspace |
+| Super+1 to Super+9 | Show the specified workspace |
+| Super+Shift+1 to Super+Shift+9 | Move window to the specified workspace |
 | Super+X, C, V, A, Z or F | Cut, copy, paste, select all, undo or find |
 | Super+W | Close the focused window's tab or document, or the window when it has neither |
 | Super+Q | Close the focused window |
 | Super+Alt+1, 2 or 3 | Save a picture of the screen, of the focused window or of a selection in `~/Screenshots` |
-| Play/Pause, Next, Previous, Stop | Control what the focused window plays, or else what started playing last |
 | Super, held alone | Show the keys that apply |
 
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
 in a Terminal:
 
-- Change a setting and watch it apply. Window frames, the bar and the system's own programs
+- Change a setting and watch it apply. Window frames, the bar and application UI
   redraw in the new colors at once:
 
   ```
@@ -380,12 +394,11 @@ A USB stick has no update yet: write the new image to it, which replaces what wa
 
 The system builds on macOS on Apple silicon (currently macOS 27 and Xcode 27, on Macs with 16 GB of
 memory) and on x86_64 Linux (Ubuntu 26.10). On a Mac it needs Xcode and Homebrew. On another Linux
-distribution, the packages have other names. Either builds both architectures, and runs at full
-speed the one its own processor has.
+distribution, the packages may have other names. Either platform will build both arm64 and x86_64.
 
-The first build takes a while, because it compiles its own LLVM, Rust and Go before it compiles
-the system. Allow about 40 GB of disk for one architecture, half of it for the toolchain. Building
-the toolchain needs the network: it downloads the Rust and Go sources and the compilers that
+The first build takes a while, because it compiles its own LLVM, Rust and Go toolchains before it
+compiles the system. Allow about 40 GB of disk for one architecture, half of it for the toolchain.
+Building the toolchain needs the network: it downloads the Rust and Go sources and the compilers that
 bootstrap them, each checked against a recorded SHA-256, and the crates the system's Rust code
 uses from crates.io.
 
@@ -542,21 +555,6 @@ run them from the launcher's Run row:
 `partition` moves and shortens nothing, so make room on a disk another system fills with that
 system's own tools first. [kernel/boot.md](kernel/boot.md#installing-to-a-disk) describes what the
 disk needs.
-
-## Background
-
-Operating systems have been a lifelong interest and passion of mine, and DesktopOS has been my
-outlet for playing with ideas and concepts in them over the years. The idea is older than any of
-the code: as a child I wrote an "operating system" in QuickBasic. Nothing from that era carries
-over, of course, but it planted the seed.
-
-This version began in 2003 as a boot sector and a floppy disk image. The history goes back that
-far: the oldest commits are imported from backups made before the project used version control,
-and git takes over in 2008.
-
-There have been long stretches when nothing happened at all, as other hobbies, work and family
-came first. AI-assisted development has brought my interest back, and with it I have taken the
-system far beyond anything I ever imagined having the time to build.
 
 ## Documentation
 
