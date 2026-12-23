@@ -103,6 +103,31 @@ void enablePrivilegedAccessNever() {
   }
 }
 
+// Has the processor set the access flag of an entry it uses; see recordsAccesses. As with
+// Privileged Access Never, every processor is assumed to be able to if the boot processor is.
+void enableAccessRecords() {
+  constexpr uint64_t kTcrHardwareAccessFlag = uint64_t{1} << 39;
+  uint64_t memoryFeatures;
+  asm volatile("mrs %0, id_aa64mmfr1_el1" : "=r"(memoryFeatures));
+  auto implemented = (memoryFeatures & 0xf) != 0;
+
+  if (implemented) {
+    uint64_t control;
+    asm volatile("mrs %0, tcr_el1" : "=r"(control));
+    asm volatile("msr tcr_el1, %0\n"
+                 "isb" ::"r"(control | kTcrHardwareAccessFlag)
+                 : "memory");
+
+    // The TLB may hold the setting with each translation.
+    invalidateLocalTlb();
+  }
+
+  if (currentPcb()->number == 0) {
+    AccessesRecorded = implemented;
+    DbgPrintf("Page access records %s", implemented ? "on" : "unavailable");
+  }
+}
+
 // PSCI configuration from the devicetree, filled in before the first processor is started. The
 // conduit is used by every psciCall; the function ID only by startProcessors, since CPU_ON is the
 // one function whose number the tree provides.
@@ -148,6 +173,7 @@ void initializeKernel() {
 
   // Before any thread is prepared, since a kernel thread's first SPSR carries the flag.
   enablePrivilegedAccessNever();
+  enableAccessRecords();
 
   installInterruptHandler(kDpcInterrupt, dpcIsr, nullptr);
   installInterruptHandler(kIpiInterrupt, ipiIsr, nullptr);
@@ -172,6 +198,7 @@ void applicationProcessorStartup() {
   adoptControlBlock(StartApData->pcb);
   initializeExceptionHandling();
   enablePrivilegedAccessNever();
+  enableAccessRecords();
 
   // Switch to the starting processor's address space, which also drops the identity map this
   // processor arrived on.

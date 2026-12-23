@@ -24,6 +24,14 @@ void Pte::update(Pte pte) {
   std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
+// Read first, since most entries a sweep passes were cleared by the last one, and a plain read is
+// far cheaper than a locked operation.
+bool Pte::takeAccessed() {
+  constexpr uint64_t kAccessed = uint64_t{1} << 5;
+  return (__atomic_load_n(&mAsInt, __ATOMIC_RELAXED) & kAccessed) &&
+         (__atomic_fetch_and(&mAsInt, ~kAccessed, __ATOMIC_RELAXED) & kAccessed);
+}
+
 // A locked compare-exchange, which orders like update's store and fence.
 bool Pte::install(Pte expected, Pte pte) {
   return __atomic_compare_exchange_n(&mAsInt, &expected.mAsInt, pte.mAsInt, false, __ATOMIC_SEQ_CST,

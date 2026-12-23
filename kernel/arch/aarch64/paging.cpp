@@ -120,6 +120,17 @@ void Pte::update(Pte pte) {
   asm volatile("dsb ishst" ::: "memory");
 }
 
+bool AccessesRecorded = false;
+
+// Read first, since most entries a sweep passes were cleared by the last one. No barrier: nothing
+// waits for the processor to see the entry cleared.
+bool Pte::takeAccessed() {
+  constexpr uint64_t kAccessFlag = uint64_t{1} << 10;
+  assert(recordsAccesses());
+  return (__atomic_load_n(&mAsInt, __ATOMIC_RELAXED) & kAccessFlag) &&
+         (__atomic_fetch_and(&mAsInt, ~kAccessFlag, __ATOMIC_RELAXED) & kAccessFlag);
+}
+
 // With the barriers update makes after a store of the same kind.
 bool Pte::install(Pte expected, Pte pte) {
   if (!__atomic_compare_exchange_n(&mAsInt, &expected.mAsInt, pte.mAsInt, false, __ATOMIC_SEQ_CST,

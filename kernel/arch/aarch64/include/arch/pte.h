@@ -65,8 +65,8 @@ public:
     hardware.mValid = 1;
     hardware.mNotBlock = 1;
 
-    // Set the access flag, or the first touch faults so software can maintain it. The kernel does
-    // not age pages this way.
+    // Set the access flag, or the first touch faults where the processor does not set it itself.
+    // Only takeAccessed clears it.
     hardware.mAccessFlag = 1;
     hardware.mShareability = kInnerShareable;
 
@@ -379,6 +379,13 @@ public:
 
   void update(Pte pte);
 
+  // Clears the processor's record that the page was used through this entry (the access flag) and
+  // says whether there was one. Only where recordsAccesses(): elsewhere the next use would fault.
+  // Atomic, since the processor may be setting it. Invalidates nothing: a translation the TLB still
+  // holds goes on being used without another record, so a page can look unused until the TLB lets
+  // go of it. See kernel/memory/memory.md#pages-in-use.
+  bool takeAccessed();
+
   // Stores `pte` only if the entry still holds `expected`, as one atomic exchange, and says whether
   // it did: for an intermediate table two processors may make at once.
   bool install(Pte expected, Pte pte);
@@ -492,6 +499,12 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kRead).table(
 // through the direct map; there is no recursive self map because TTBR1 keeps the kernel's tables in
 // a separate root.
 Pte *findUserPte(physaddr_t root, const void *address);
+
+// Whether the processor records in a page's entry that the page was used, by setting the access
+// flag: FEAT_HAFDBS, optional from Armv8.1. Without it the first use after the flag is cleared
+// faults, so the kernel does not clear it and never knows which pages are in use.
+extern bool AccessesRecorded;
+inline bool recordsAccesses() { return AccessesRecorded; }
 
 // The kernel's translation root (TTBR1). currentPageDirectory() returns TTBR0, the process half.
 // Read when starting a processor, which must be given the root that replaced the boot one.

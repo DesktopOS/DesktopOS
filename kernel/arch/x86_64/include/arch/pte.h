@@ -330,6 +330,13 @@ public:
 
   void update(Pte pte);
 
+  // Clears the processor's record that the page was used through this entry (the accessed bit) and
+  // says whether there was one. Atomic, since the processor may be setting it or the dirty bit.
+  // Invalidates nothing: a translation the TLB still holds goes on being used without another
+  // record, so a page can look unused until the TLB lets go of it. Not for a guest's entries, where
+  // Intel's format has the memory type in this bit. See kernel/memory/memory.md#pages-in-use.
+  bool takeAccessed();
+
   // Stores `pte` only if the entry still holds `expected`, as one atomic exchange, and says whether
   // it did: for an intermediate table two processors may make at once.
   bool install(Pte expected, Pte pte);
@@ -427,6 +434,9 @@ static_assert(
 // a guest's block is mapped (kernel/guest_blocks.h). Walks through the direct map rather than
 // getPte, which uses the recursive self map and can only reach the loaded address space.
 Pte *findUserPte(physaddr_t root, const void *address);
+
+// Whether the processor records in a page's entry that the page was used. Every one does.
+inline bool recordsAccesses() { return true; }
 
 void freePte(void *address);
 Pte *getPte(void *address, int level);
