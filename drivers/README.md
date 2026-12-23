@@ -35,7 +35,8 @@ for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
 QEMU and on that card's Bluetooth half, and reaches the XPS 13's controller over PCIe, and the
 bluetooth service that keeps their bonds.
 [The TPM](tpm.md) describes the `tpm` class and the driver for TPMs on the FIFO interface, the
-laptop's and QEMU's. [Sensors](sensors.md) describes the `sensors` class, which devices of other
+laptop's and QEMU's. [Cameras](camera.md) describes the `camera` class and the driver for USB
+cameras. [Sensors](sensors.md) describes the `sensors` class, which devices of other
 classes present as well, for temperatures and fan speeds. [The XPS 13 proposal](xps13-proposal.md) plans bringing up a Dell XPS 13
 DX13260, an Intel Wildcat Lake laptop.
 
@@ -792,7 +793,8 @@ Class schemas live beside this document: [Block](block.capnp), [Display](display
 [GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp),
 [Wireless](wireless.capnp), [Bluetooth](bluetooth.capnp), [Audio output](audio.capnp),
 [Keyboard](keyboard.capnp), [Pointer](pointer.capnp), [Touchpad](touchpad.capnp),
-[Touchscreen](touchscreen.capnp), [GPIO](gpio.capnp), [TPM](tpm.capnp) and [Sensors](sensors.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
+[Touchscreen](touchscreen.capnp), [GPIO](gpio.capnp), [TPM](tpm.capnp), [Camera](camera.capnp) and
+[Sensors](sensors.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
 [HID](hid.capnp), [serial ports](serial.capnp) and [PCI functions](pci.capnp) are transports rather than classes: each is
 what one driver gives the driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
@@ -844,8 +846,8 @@ Xhci drives every PCI or platform-MMIO controller it is offered, each with its o
 DMA pool and one interrupter, up to 32 slots, 4 KB pages and 32/64-byte contexts.
 Command, event and transfer rings enforce cycle and alignment rules. Transfers copy
 through the controller's pool. Control, bulk and interrupt
-transfers support short packets, stalls, endpoint reset and cancellation;
-isochronous transfers are unsupported.
+transfers support short packets, stalls, endpoint reset and cancellation, and
+isochronous IN endpoints are read as [streams](#streams).
 
 The interrupt pump clears USBSTS.EINT and then IMAN.IP before draining events,
 and acknowledges the kernel interrupt before clearing ERDP.EHB. EHB suppresses
@@ -938,6 +940,22 @@ The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
 
+### Streams
+
+`UsbDevice.startStream` ([usb.capnp](usb.capnp)) keeps an isochronous or bulk IN endpoint reading,
+for a device that sends at its own pace, as a [camera](camera.md) does. An isochronous packet not
+read in its interval is gone, so the controller always has transfers queued: up to eight blocks of
+them, 192 transfers at most, which is 24 ms of an endpoint polled every microframe. The driver copies
+a finished block to one of the class driver's and queues its own again at once, so a class driver
+that is slow loses blocks and is told how many, and never leaves the endpoint unread.
+
+Each transfer has an event, which carries the length it moved, and only a block's last interrupts
+where the controller can hold the others back (xHCI 1.0 on). A controller says nothing of an interval
+it missed until the next transfer it runs, so an event also ends every transfer queued before it as
+lost ([stream.h](xhci/stream.h), which the build machine tests). On a bulk endpoint a stall or an
+error ends the stream. A stream also ends when the device goes, the interface's setting changes, the
+machine suspends or the class driver ends. OUT endpoints have no streams.
+
 ### Selective suspend
 
 Xhci suspends a USB 2 device that has been idle for two seconds, Linux's autosuspend
@@ -995,9 +1013,9 @@ SuperSpeed links are not suspended: they signal a function wake differently. A
 resume costs at least 50 ms before the device's first transfer, somewhat more behind
 a hub that suspended too, and up to the hub's interval more behind one that is awake,
 as one is for two seconds after it woke with devices behind it still suspended.
-Only the Bluetooth driver's USB transport allows suspend, while its controller has no
-connection ([bluetooth.md](bluetooth.md#power)), and QEMU cannot run it, so the suite
-does not test suspend. QEMU's xHCI and hub carry suspend, resume and remote wakeup,
+The Bluetooth driver's USB transport allows suspend while its controller has no
+connection ([bluetooth.md](bluetooth.md#power)), and UsbVideo while its camera is not
+streaming. QEMU's xHCI and hub carry suspend, resume and remote wakeup,
 and on 2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1
 showed:
 

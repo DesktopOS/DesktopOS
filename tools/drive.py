@@ -84,7 +84,8 @@ whose state is kept in out/<arch>/production/tpm until --fresh.
 and a phone that broadcasts what it is told to, as one offering a passkey does, simulated on this machine
 (drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal pairs with;
 drive-server.log beside drive.log names the ports their control connections listen on, whose commands each
-script in tools/bluetooth describes."""
+script in tools/bluetooth describes. --camera plugs in the suite's simulated cameras
+(drivers/camera.md#testing-under-qemu), with the port of their control connection in drive-server.log too."""
 
 from __future__ import annotations
 
@@ -456,6 +457,12 @@ class Machine:
             command = run.add_bluetooth(command, started[0])
             listening = ", ".join(f"the {name} on {port}" for name, port in zip(run.PERIPHERALS, started[1:]))
             print(f"The simulated Bluetooth peripherals listen for control: {listening}.", flush=True)
+        if arguments.camera:
+            cameras = run.start_cameras(self.directory, command[0])
+            if not cameras:
+                raise SystemExit("The simulated cameras did not start, or this QEMU has no usb-redir.")
+            command = run.add_cameras(command, cameras)
+            print(f"The simulated cameras listen for control on {cameras[-1]}.", flush=True)
         if arguments.audio_device:
             run.attach_audio(
                 command, self.architecture, "none", run.audio_controllers(arguments.audio_device, self.architecture)
@@ -1059,6 +1066,8 @@ def start(arguments) -> int:
         command += ["--tpm"]
     if arguments.bluetooth:
         command += ["--bluetooth"]
+    if arguments.camera:
+        command += ["--camera"]
     command += ["--graphics", arguments.graphics]
     with open(server_log, "w", encoding="utf-8") as output:
         server = subprocess.Popen(
@@ -1155,6 +1164,11 @@ def main() -> int:
             "--bluetooth",
             action="store_true",
             help="the suite's simulated Bluetooth controller, mouse and keyboard, a gamepad, headphones and a phone",
+        )
+        command.add_argument(
+            "--camera",
+            action="store_true",
+            help="the suite's simulated USB cameras, one color and one infrared",
         )
         command.add_argument(
             "--graphics",

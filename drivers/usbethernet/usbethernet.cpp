@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../ethernet/device.h"
+#include "../usb/client.h"
 #include "ntb.h"
 
 #include <algorithm>
@@ -42,6 +43,9 @@
 // its transfer buffers. See drivers/ethernet.md#usb-adapters.
 namespace desktop::usb_ethernet {
 namespace {
+using usb::Staging;
+using usb::Usb;
+
 constexpr size_t kPageSize = 0x1000;
 
 constexpr uint8_t kClassCommunication = 0x02;
@@ -133,90 +137,6 @@ base::Async<bool> pause(base::Executor &executor, std::chrono::nanoseconds durat
   (void)co_await base::Awaitable(executor, timer.handle());
   co_return true;
 }
-
-// Memory a transfer copies through. Xhci maps it for the length of each call.
-struct Staging {
-  base::Pageset pages;
-  base::Vmar mapping;
-  uint8_t *memory = nullptr;
-  size_t size = 0;
-
-  // Throws if the memory cannot be had.
-  void create(size_t bytes) {
-    size = (bytes + kPageSize - 1) & ~(kPageSize - 1);
-    pages = base::Pageset::create(size);
-    pages.alloc(0, size);
-    mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
-    memory = reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite,
-                                                     MemoryCache::kWriteBack, 0, mapping.start()));
-  }
-};
-
-struct Io {
-  SystemCallError status = SystemCallError::kSuccess;
-  uint32_t transferred = 0;
-  bool ok() const { return status == SystemCallError::kSuccess; }
-};
-
-// One interface's UsbDevice channel.
-class Usb {
-public:
-  explicit Usb(base::Executor &executor) : executor_(executor) {}
-
-  void open(base::Channel channel) {
-    transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(channel),
-                                                     rpc::UsbDevice::kInterfaceId);
-    client_ = std::make_unique<rpc::UsbDevice::Client>(*transport_);
-    transport_->start();
-  }
-
-  bool valid() const { return client_ != nullptr; }
-  rpc::UsbDevice::Client &client() { return *client_; }
-
-  base::Async<Io> control(uint8_t requestType, uint8_t request, uint16_t value, uint16_t index,
-                          Staging *buffer, size_t length) {
-    auto message = client_->controlRequest();
-    message.setRequestType(requestType);
-    message.setRequest(request);
-    message.setValue(value);
-    message.setIndex(index);
-    message.setOffset(0);
-    message.setLength(static_cast<uint32_t>(length));
-    if (length) {
-      message.handles.buffer = buffer->pages.duplicate();
-    }
-    auto response = co_await message.send();
-    if (!response.ok()) {
-      co_return Io{response.status(), 0};
-    }
-    co_return Io{SystemCallError::kSuccess, response.results().getTransferred()};
-  }
-
-  base::Async<Io> transfer(uint8_t endpoint, Staging &buffer, size_t length, bool patient) {
-    auto message = client_->transferRequest();
-    message.setEndpoint(endpoint);
-    message.setOffset(0);
-    message.setLength(static_cast<uint32_t>(length));
-    message.setPatient(patient);
-    message.handles.buffer = buffer.pages.duplicate();
-    auto response = co_await message.send();
-    if (!response.ok()) {
-      co_return Io{response.status(), 0};
-    }
-    co_return Io{SystemCallError::kSuccess, response.results().getTransferred()};
-  }
-
-  base::Async<bool> clearHalt(uint8_t endpoint) {
-    auto message = client_->clearHaltRequest();
-    message.setEndpoint(endpoint);
-    co_return (co_await message.send()).ok();
-  }
-
-private:
-  base::Executor &executor_;
-  std::unique_ptr<base::rpc::Client> transport_;
-  std::unique_ptr<rpc::UsbDevice::Client> client_;
-};
 
 // What the communication interface's functional descriptors say.
 struct Functions {

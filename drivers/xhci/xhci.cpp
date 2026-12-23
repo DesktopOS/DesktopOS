@@ -8,6 +8,7 @@
  **********************************************************/
 #include "configuration.h"
 #include "ring.h"
+#include "stream.h"
 #include <pci/pci.h>
 
 #include <algorithm>
@@ -88,6 +89,80 @@ constexpr unsigned kTransferIsochronous = 1;
 constexpr unsigned kTransferBulk = 2;
 constexpr unsigned kTransferInterrupt = 3;
 
+// A stream's transfers queued at once: as many blocks as there is memory for, up to this many, and
+// this many transfers in all, which fit a ring with room to tell one round of it from the next. At
+// high speed 192 are 24 ms of an endpoint polled every microframe, which is how long the driver may
+// be kept from running before the endpoint goes unread; Linux's uvcvideo queues 20.
+constexpr unsigned kStreamBlocks = 8;
+constexpr unsigned kStreamTransfers = 192;
+constexpr size_t kStreamMemory = 1024 * 1024;
+
+// A client's memory, mapped for as long as this lives.
+class BufferWindow {
+public:
+  BufferWindow(PagesetHandle handle, size_t extent, bool writable) {
+    auto rounded = alignUp(extent, kPageSize);
+    pages_ = base::Pageset(handle);
+    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+    auto mapped = mapping_.map(pages_, rounded,
+                               writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
+                               MemoryCache::kWriteBack, 0, mapping_.start());
+    memory_ = reinterpret_cast<uint8_t *>(mapped);
+  }
+  uint8_t *memory() const { return memory_; }
+
+private:
+  base::Pageset pages_;
+  base::Vmar mapping_;
+  uint8_t *memory_ = nullptr;
+};
+
+// An endpoint kept reading (usb.capnp's startStream): the controller's own blocks, `depth` of them,
+// each queued again as soon as it is over, and the class driver's, which each is copied to. So a
+// class driver that is slow to take a block loses it, and never leaves the endpoint unread.
+struct Device;
+struct Stream {
+  Stream(base::Executor &executor, Device &device) : device(device), changed(executor) {}
+
+  Device &device;
+
+  // Where each transfer of each of the controller's blocks goes, in memory no transfer crosses a
+  // 64 KB boundary of.
+  struct Place {
+    uint8_t *memory = nullptr;
+    uint64_t physical = 0;
+  };
+  std::vector<DmaPool::Allocation> memory;
+  std::vector<Place> places;
+  unsigned transfers = 0;
+  uint32_t transferSize = 0;
+  StreamSchedule schedule;
+
+  // The class driver's blocks: which are free, which hold what it has not taken yet, and the one it
+  // was given last.
+  struct Filled {
+    uint32_t block = 0;
+    std::vector<StreamPacket> packets;
+    uint64_t time = 0;
+    uint32_t dropped = 0;
+  };
+  std::unique_ptr<BufferWindow> window;
+  uint32_t blockSize = 0;
+  std::deque<uint32_t> free;
+  std::deque<Filled> filled;
+  std::optional<uint32_t> lent;
+  uint32_t dropped = 0;
+  bool waiting = false;
+
+  // Set once the stream is over, with what nextBlock answers from then on. Events for it are
+  // ignored, and its memory goes back to the pool once the controller is done with it.
+  bool over = false;
+  SystemCallError reason = SystemCallError::kSuccess;
+
+  // A block was filled, or the stream is over.
+  base::Waiters changed;
+};
+
 struct Endpoint {
   uint8_t address = 0;
   uint8_t attributes = 0;
@@ -122,6 +197,9 @@ struct Endpoint {
   // outlives a change of setting; one that finds its endpoint gone fails.
   bool configured = false;
 
+  // The stream reading the endpoint, or null.
+  std::shared_ptr<Stream> stream;
+
   unsigned transferType() const { return attributes & 3; }
 
   // Whether a transfer on the endpoint waits until the device has something: an interrupt IN's.
@@ -131,7 +209,7 @@ struct Endpoint {
 };
 
 // One alternate setting of an interface: as the configuration describes it, and its endpoints, in
-// Device::endpoints. Isochronous endpoints are left out, since nothing transfers on them.
+// Device::endpoints.
 struct Alternate {
   AlternateDescription description;
   std::vector<Endpoint *> endpoints;
@@ -308,12 +386,18 @@ public:
   base::rpc::Handled allowSuspend(AllowSuspendContext context) override;
   base::rpc::Handled selectAlternate(SelectAlternateContext context) override;
   base::rpc::Handled openInterface(OpenInterfaceContext context) override;
+  base::rpc::Handled startStream(StartStreamContext context) override;
+  base::rpc::Handled nextBlock(NextBlockContext context) override;
+  base::rpc::Handled stopStream(StopStreamContext context) override;
 
   // The driver holding the interface closed its end.
   void ended();
 
 private:
   void describe(::UsbInterface::Builder result);
+
+  // The endpoint at `address` if the interface's selected setting has it, or null.
+  Endpoint *endpointAt(uint8_t address);
 
   Controller &controller_;
   Device &device_;
@@ -365,6 +449,13 @@ public:
     suspended_ = true;
     while (inFlight_) {
       co_await settled_;
+    }
+
+    // A class driver stops its streams as it suspends; one that did not finds them over.
+    for (size_t index = 0; index < devices_.size(); ++index) {
+      for (auto &endpoint : devices_[index]->endpoints) {
+        (void)co_await closeStream(*devices_[index], endpoint, SystemCallError::kCanceled);
+      }
     }
 
     // A device selectively suspended is resumed, to be treated below as any other; and
@@ -991,6 +1082,7 @@ public:
   }
 
   base::Async<bool> clearEndpointHalt(Device &device, Endpoint &endpoint) {
+    (void)co_await closeStream(device, endpoint, SystemCallError::kCanceled);
     SetupPacket setup{0x02, kRequestClearFeature, kFeatureEndpointHalt, endpoint.address, 0};
     auto cleared = co_await controlTransfer(device, setup, nullptr);
     if (!cleared.ok) {
@@ -1128,6 +1220,7 @@ public:
     }
 
     for (auto *endpoint : old) {
+      (void)co_await closeStream(device, *endpoint, SystemCallError::kCanceled);
       auto &completion = endpoint->completion;
       if (!completion.active || completion.done) {
         continue;
@@ -1163,6 +1256,127 @@ public:
       interface.endpoints.push_back(endpoint->address);
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  // The most a periodic endpoint moves in one service interval: a SuperSpeed companion descriptor's
+  // wBytesPerInterval, and otherwise its packets in the interval.
+  static uint32_t intervalBytes(const Device &device, const Endpoint &endpoint) {
+    if (endpoint.bytesPerInterval) {
+      return endpoint.bytesPerInterval;
+    }
+    auto bursts = uint32_t{maxBurst(device, endpoint)} + 1;
+    auto mult = (device.speed >= 4) ? (endpoint.mult & 3u) + 1 : 1u;
+    return endpoint.maxPacket * bursts * mult;
+  }
+
+  // usb.capnp's startStream. The transfers are queued before this returns.
+  base::Async<SystemCallError> startStream(Device &device, Endpoint &endpoint, PagesetHandle buffer,
+                                           uint32_t blockSize, uint32_t blocks,
+                                           unsigned &transfers) {
+    base::Pageset pages(buffer);
+    auto isochronous = endpoint.transferType() == kTransferIsochronous;
+    auto transferSize = isochronous ? intervalBytes(device, endpoint) : blockSize;
+    if (!(endpoint.address & 0x80) ||
+        (!isochronous && (endpoint.transferType() != kTransferBulk)) || (blocks < 2) ||
+        (blocks > 64) || !transferSize || (transferSize > kBoundary) ||
+        (blockSize < transferSize) || (!isochronous && (blockSize % endpoint.maxPacket))) {
+      co_return SystemCallError::kInvalid;
+    }
+    transfers = isochronous ? std::min(blockSize / transferSize, kStreamTransfers / 2) : 1;
+
+    while (suspended_) {
+      co_await resumed_;
+    }
+    if (!(co_await ensureAwake(device)) || !endpoint.configured) {
+      co_return SystemCallError::kCanceled;
+    }
+    if (endpoint.stream || (endpoint.completion.active && !endpoint.completion.done)) {
+      co_return SystemCallError::kNotReady;
+    }
+
+    auto stream = std::make_shared<Stream>(executor_, device);
+    stream->transfers = transfers;
+    stream->transferSize = transferSize;
+    stream->blockSize = blockSize;
+    stream->window =
+        std::make_unique<BufferWindow>(pages.release(), size_t{blockSize} * blocks, true);
+    for (uint32_t block = 0; block < blocks; ++block) {
+      stream->free.push_back(block);
+    }
+
+    // As many blocks as the memory allows, and at least two, one filling while the other is copied.
+    auto depth = std::clamp<size_t>(kStreamMemory / (size_t{transfers} * transferSize), 2,
+                                    std::min(kStreamBlocks, kStreamTransfers / transfers));
+    auto perChunk = kBoundary / transferSize;
+    while (stream->places.size() < depth * transfers) {
+      auto count = std::min(perChunk, depth * transfers - stream->places.size());
+      auto chunk = pool_.allocate(count * transferSize, 64, kBoundary);
+      if (!chunk.memory) {
+        break;
+      }
+      stream->memory.push_back(chunk);
+      for (size_t index = 0; index < count; ++index) {
+        stream->places.push_back(
+            {chunk.memory + index * transferSize, chunk.physical + index * transferSize});
+      }
+    }
+    depth = stream->places.size() / transfers;
+    if (depth < 2) {
+      for (const auto &chunk : stream->memory) {
+        pool_.release(chunk);
+      }
+      co_return SystemCallError::kNoMemory;
+    }
+
+    endpoint.stream = stream;
+    ++device.busy;
+    activeTransfers_[device.slot][endpoint.dci] = &endpoint;
+    for (size_t block = 0; block < depth; ++block) {
+      queueBlock(device, endpoint, block);
+    }
+    ringDoorbell(device.slot, endpoint.dci);
+    base::logDebug("%s: endpoint %02x of USB %04x:%04x streams %u transfer(s) of %u bytes a block, "
+                   "%zu blocks ahead.",
+                   name_.c_str(), endpoint.address, device.vendor, device.product, transfers,
+                   transferSize, depth);
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Ends an endpoint's stream, if it has one: nextBlock answers `reason` from now on, the endpoint
+  // is stopped with its dequeue pointer past what was queued, and the memory is freed. Its commands
+  // bypass a suspend in progress, which ends streams itself.
+  base::Async<bool> closeStream(Device &device, Endpoint &endpoint, SystemCallError reason,
+                                bool halted = false) {
+    auto stream = endpoint.stream;
+    if (!stream) {
+      co_return true;
+    }
+    if (stream->over) {
+      while (endpoint.stream == stream) {
+        co_await stream->changed;
+      }
+      co_return true;
+    }
+    endStream(*stream, reason);
+
+    auto stopped = co_await skipTransfer(device, endpoint, halted);
+
+    // A device removed meanwhile has its stream freed with its slot. Otherwise memory the
+    // controller may still write to is kept from the pool.
+    if ((endpoint.stream != stream) || (!stopped && !device.connected)) {
+      co_return true;
+    }
+    if (!stopped) {
+      stream->memory.clear();
+    }
+    freeStream(device, endpoint);
+    co_return true;
+  }
+
+  // Closes a stream for a caller that does not wait, such as a class driver that ended.
+  base::Task abandonStream(Device &device, Endpoint &endpoint, SystemCallError reason,
+                           bool halted) {
+    (void)co_await closeStream(device, endpoint, reason, halted);
   }
 
 private:
@@ -1201,6 +1415,10 @@ private:
 
   // How long the controller is given to save its state, in microseconds, as Linux gives it.
   static constexpr uint64_t kSaveDeadline = 20000;
+
+  // The version from which a controller takes an isochronous transfer's burst counts, and can hold
+  // an event's interrupt back.
+  static constexpr unsigned kVersion1 = 0x100;
 
   // The index of a device's control endpoint among its contexts.
   static constexpr unsigned kControlDci = 1;
@@ -1551,6 +1769,124 @@ private:
     co_return result;
   }
 
+  // Queues one of a stream's blocks. Each transfer has an event of its own, since that is where the
+  // length it moved is, and only the block's last interrupts, where the controller can hold the
+  // others' back.
+  void queueBlock(Device &device, Endpoint &endpoint, size_t block) {
+    auto &stream = *endpoint.stream;
+    auto isochronous = endpoint.transferType() == kTransferIsochronous;
+    auto control = kInterruptOnShort | kInterruptOnCompletion;
+    if (isochronous) {
+      auto bursts =
+          isochronousBursts(stream.transferSize, endpoint.maxPacket, maxBurst(device, endpoint));
+      control |= trbType(kTrbIsochronous) | kStartAsSoonAsPossible;
+      if (version_ >= kVersion1) {
+        control |= ((bursts.count & 3) << 7) | ((bursts.last & 0xf) << 16);
+      }
+    } else {
+      control |= trbType(kTrbNormal);
+    }
+
+    std::vector<uint64_t> queued;
+    queued.reserve(stream.transfers);
+    for (unsigned index = 0; index < stream.transfers; ++index) {
+      auto quiet = (index + 1 < stream.transfers) && (version_ >= kVersion1);
+      const auto &place = stream.places[block * stream.transfers + index];
+      queued.push_back(endpoint.ring.enqueue(
+          {place.physical, stream.transferSize, control | (quiet ? kBlockEventInterrupt : 0)}));
+    }
+    stream.schedule.queued(block, queued);
+  }
+
+  // One of a stream's transfers has an event. Blocks it finishes are copied to the class driver and
+  // queued again.
+  void streamEvent(unsigned slot, Endpoint &endpoint, unsigned code, uint64_t transfer,
+                   unsigned residual) {
+    auto &stream = *endpoint.stream;
+    if (stream.over) {
+      return;
+    }
+    auto &device = stream.device;
+
+    // The endpoint ran out of transfers, which name none. What was queued since starts again.
+    if ((code == kCompletionRingOverrun) || (code == kCompletionRingUnderrun)) {
+      ringDoorbell(slot, endpoint.dci);
+      return;
+    }
+
+    auto moved = (code == kCompletionSuccess) || (code == kCompletionShort);
+    if (!moved && (endpoint.transferType() == kTransferBulk)) {
+      auto stalled = code == kCompletionStall;
+      if (!stalled) {
+        base::logWarning("%s: the stream on endpoint %02x of USB %04x:%04x failed with completion "
+                         "code %u.",
+                         name_.c_str(), endpoint.address, device.vendor, device.product, code);
+      }
+      executor_.spawn(
+          abandonStream(device, endpoint,
+                        stalled ? SystemCallError::kNotReady : SystemCallError::kUnexpected, true));
+      return;
+    }
+
+    StreamPacket packet{moved ? stream.transferSize - std::min(stream.transferSize, residual) : 0,
+                        !moved};
+    auto finished = stream.schedule.ended(transfer, packet);
+    for (auto &block : finished) {
+      fillBlock(stream, block);
+      queueBlock(device, endpoint, block.block);
+    }
+    if (!finished.empty()) {
+      ringDoorbell(slot, endpoint.dci);
+      if (std::find(filledStreams_.begin(), filledStreams_.end(), endpoint.stream) ==
+          filledStreams_.end()) {
+        filledStreams_.push_back(endpoint.stream);
+      }
+    }
+  }
+
+  // Copies a finished block to one of the class driver's, its packets one after another.
+  void fillBlock(Stream &stream, FinishedBlock &finished) {
+    if (stream.free.empty()) {
+      ++stream.dropped;
+      return;
+    }
+    Stream::Filled filled{stream.free.front(), std::move(finished.packets), 0,
+                          std::exchange(stream.dropped, 0)};
+    stream.free.pop_front();
+    auto *to = stream.window->memory() + size_t{filled.block} * stream.blockSize;
+    for (size_t index = 0; index < filled.packets.size(); ++index) {
+      auto length = filled.packets[index].length;
+      memcpy(to, stream.places[finished.block * stream.transfers + index].memory, length);
+      to += length;
+    }
+    stream.filled.push_back(std::move(filled));
+  }
+
+  // Marks a stream over, for nextBlock and events to see.
+  void endStream(Stream &stream, SystemCallError reason) {
+    stream.over = true;
+    stream.reason = reason;
+    stream.changed.notify();
+  }
+
+  // Lets go of a stream the controller is done with.
+  void freeStream(Device &device, Endpoint &endpoint) {
+    auto stream = std::exchange(endpoint.stream, nullptr);
+    if (!stream) {
+      return;
+    }
+    for (const auto &chunk : std::exchange(stream->memory, {})) {
+      pool_.release(chunk);
+    }
+    if (device.slot && (activeTransfers_[device.slot][endpoint.dci] == &endpoint)) {
+      activeTransfers_[device.slot][endpoint.dci] = nullptr;
+    }
+    stream->window.reset();
+    --device.busy;
+    noteActive(device);
+    stream->changed.notify();
+  }
+
   // Gives a transfer or command under way its deadline, after which it completes as timed out.
   void startDeadline(Completion &completion) {
     deadlines_.push_back({base::deadlineAfter(kDeadline), &completion, completion.serial});
@@ -1626,7 +1962,10 @@ private:
         auto dci = (event.control >> 16) & 0x1f;
         if ((slot <= kMaximumSlots) && (dci < 32)) {
           auto endpoint = activeTransfers_[slot][dci];
-          if (endpoint && endpoint->completion.active) {
+          if (endpoint && endpoint->stream) {
+            streamEvent(slot, *endpoint, code, event.parameter & ~uint64_t{0xf},
+                        event.status & 0xffffff);
+          } else if (endpoint && endpoint->completion.active) {
             // A poll that fails while suspending, as one to a device whose root port was suspended
             // may, stays pending, and resume queues it again.
             if (suspended_ && endpoint->completion.waits && (code != kCompletionSuccess) &&
@@ -1714,6 +2053,12 @@ private:
           completion->arrived = arrived;
         }
         completed_.clear();
+        for (auto &stream : std::exchange(filledStreams_, {})) {
+          for (auto &filled : stream->filled) {
+            filled.time = filled.time ? filled.time : arrived;
+          }
+          stream->changed.notify();
+        }
         write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
         (void)read32(interrupter_, kInterrupterManagement);
 
@@ -1756,6 +2101,9 @@ private:
     cancelCompletion(device.control.completion);
     for (auto &endpoint : device.endpoints) {
       cancelCompletion(endpoint.completion);
+      if (endpoint.stream && !endpoint.stream->over) {
+        endStream(*endpoint.stream, SystemCallError::kCanceled);
+      }
     }
     for (unsigned dci = 0; dci < 32; ++dci) {
       activeTransfers_[device.slot][dci] = nullptr;
@@ -1803,6 +2151,7 @@ private:
     }
     device.control.ring.release(pool_);
     for (auto &endpoint : device.endpoints) {
+      freeStream(device, endpoint);
       endpoint.ring.release(pool_);
       pool_.release(endpoint.bounce);
       endpoint.bounce = {};
@@ -1913,15 +2262,19 @@ private:
   }
 
   // The endpoint context's Interval: the period as a power of two of 125 µs. A high- or
-  // SuperSpeed endpoint's bInterval is that exponent plus one; a low- or full-speed one's counts
-  // milliseconds, eight units each, rounded down to a power of two as Linux does, and the
-  // controller takes only 3 to 10 for those (xHCI 1.2, 6.2.3.6).
+  // SuperSpeed endpoint's bInterval is that exponent plus one, and a full-speed isochronous one's
+  // the same of milliseconds. A low- or full-speed interrupt endpoint's counts milliseconds, eight
+  // units each, rounded down to a power of two as Linux does, and the controller takes only 3 to 10
+  // for those (xHCI 1.2, 6.2.3.6).
   unsigned encodedInterval(const Device &device, const Endpoint &endpoint) {
     if (endpoint.transferType() == kTransferBulk) {
       return 0;
     }
     if (device.speed >= 3) {
-      return endpoint.interval ? endpoint.interval - 1 : 0;
+      return std::clamp<unsigned>(endpoint.interval, 1, 16) - 1;
+    }
+    if (endpoint.transferType() == kTransferIsochronous) {
+      return std::clamp<unsigned>(endpoint.interval, 1, 16) - 1 + 3;
     }
     unsigned value = std::max<unsigned>(1, endpoint.interval) * 8;
     unsigned exponent = 0;
@@ -1931,6 +2284,18 @@ private:
     return std::clamp(exponent, 3u, 10u);
   }
 
+  // The endpoint context's Max Burst Size, less one. A high-speed periodic endpoint's further
+  // transactions a microframe, which wMaxPacketSize carries where a SuperSpeed companion has Mult,
+  // are its burst (xHCI 1.2, 6.2.3.4).
+  static unsigned maxBurst(const Device &device, const Endpoint &endpoint) {
+    if (device.speed >= 4) {
+      return endpoint.maxBurst;
+    }
+    auto periodic = (endpoint.transferType() == kTransferInterrupt) ||
+                    (endpoint.transferType() == kTransferIsochronous);
+    return ((device.speed == 3) && periodic) ? endpoint.mult & 3u : 0;
+  }
+
   void buildEndpointContext(Device &device, Endpoint &endpoint, uint32_t *context) {
     memset(context, 0, contextSize_);
     auto type = endpointType(endpoint.address, endpoint.attributes);
@@ -1938,30 +2303,24 @@ private:
     auto periodic = (endpoint.transferType() == kTransferInterrupt) ||
                     (endpoint.transferType() == kTransferIsochronous);
 
-    // Mult is SuperSpeed's. A high-speed periodic endpoint's further transactions a microframe,
-    // which wMaxPacketSize carries where Mult was read from, are its Max Burst (xHCI 1.2, 6.2.3.4).
-    unsigned mult = 0;
-    unsigned burst = 0;
-    if (device.speed >= 4) {
-      mult = endpoint.mult & 3;
-      burst = endpoint.maxBurst;
-    } else if ((device.speed == 3) && periodic) {
-      burst = endpoint.mult & 3;
-    }
+    // Mult is SuperSpeed's.
+    unsigned mult = (device.speed >= 4) ? endpoint.mult & 3 : 0;
+    unsigned burst = maxBurst(device, endpoint);
+    unsigned esit = periodic ? intervalBytes(device, endpoint) : 0;
 
-    // A periodic endpoint's most bytes an interval: the companion descriptor's at SuperSpeed, and
-    // its packets in one interval otherwise.
-    unsigned esit = endpoint.bytesPerInterval;
-    if (!esit && periodic) {
-      esit = endpoint.maxPacket * (burst + 1) * (mult + 1);
-    }
+    // Isochronous transfers are not repeated, so they have no error count, and take their
+    // interval's bytes whole.
+    auto isochronous = endpoint.transferType() == kTransferIsochronous;
+    unsigned errors = isochronous ? 0 : 3;
+    unsigned average = isochronous ? std::min(esit, 0xffffu) : endpoint.maxPacket;
 
     context[0] = (mult << 8) | ((interval & 0xff) << 16) | ((esit >> 16) << 24);
-    context[1] = (3 << 1) | ((type & 7) << 3) | (burst << 8) | (uint32_t{endpoint.maxPacket} << 16);
+    context[1] =
+        (errors << 1) | ((type & 7) << 3) | (burst << 8) | (uint32_t{endpoint.maxPacket} << 16);
     auto dequeue = endpoint.ring.physical() | 1;
     context[2] = static_cast<uint32_t>(dequeue);
     context[3] = static_cast<uint32_t>(dequeue >> 32);
-    context[4] = std::max<unsigned>(8, endpoint.maxPacket) | ((esit & 0xffff) << 16);
+    context[4] = std::max<unsigned>(8, average) | ((esit & 0xffff) << 16);
   }
 
   Endpoint *hubInterruptEndpoint(Device &device) {
@@ -2469,7 +2828,7 @@ private:
       std::vector<uint8_t> bytes;
       auto gotWhole = gotHeader;
       if (gotHeader.ok && (gotHeader.transferred >= sizeof(header)) && (total >= sizeof(header)) &&
-          (total <= 4096)) {
+          (total <= device->bounce.size)) {
         bytes.resize(total);
         SetupPacket getConfiguration{0x80, kRequestGetDescriptor, value, 0,
                                      static_cast<uint16_t>(total)};
@@ -2506,9 +2865,6 @@ private:
       for (auto &setting : described.alternates) {
         auto &alternate = interface.alternates.emplace_back();
         for (const auto &found : setting.endpoints) {
-          if (found.transferType() == kTransferIsochronous) {
-            continue;
-          }
           auto &endpoint = device->endpoints.emplace_back();
           endpoint.address = found.address;
           endpoint.attributes = found.attributes;
@@ -3400,6 +3756,7 @@ private:
   // that follows to stamp with the interrupt's arrival.
   bool draining_ = false;
   std::vector<Completion *> completed_;
+  std::vector<std::shared_ptr<Stream>> filledStreams_;
 
   // The transfers and commands under way with a deadline, in the order they started, and the one
   // timer armed for the earliest. A completion leaves the list as it completes, so a transfer that
@@ -3503,25 +3860,6 @@ base::rpc::Handled BusCallers::resume(ResumeContext context) {
   co_return;
 }
 
-class BufferWindow {
-public:
-  BufferWindow(PagesetHandle handle, size_t extent, bool writable) {
-    auto rounded = alignUp(extent, kPageSize);
-    pages_ = base::Pageset(handle);
-    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
-    auto mapped = mapping_.map(pages_, rounded,
-                               writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
-                               MemoryCache::kWriteBack, 0, mapping_.start());
-    memory_ = reinterpret_cast<uint8_t *>(mapped);
-  }
-  uint8_t *memory() const { return memory_; }
-
-private:
-  base::Pageset pages_;
-  base::Vmar mapping_;
-  uint8_t *memory_ = nullptr;
-};
-
 void UsbService::describe(::UsbInterface::Builder result) {
   result.setDeviceVendor(device_.vendor);
   result.setDeviceProduct(device_.product);
@@ -3561,24 +3899,36 @@ void UsbService::describe(::UsbInterface::Builder result) {
     break;
   }
 
-  auto endpoints = result.initEndpoints(static_cast<unsigned>(interface_.endpoints.size()));
-  for (unsigned i = 0; i < interface_.endpoints.size(); ++i) {
-    auto endpoint = controller_.findEndpoint(device_, interface_.endpoints[i]);
-    endpoints[i].setAddress(endpoint->address);
-    endpoints[i].setAttributes(endpoint->attributes);
-    endpoints[i].setMaxPacketSize(endpoint->maxPacket);
-    endpoints[i].setInterval(endpoint->interval);
-    endpoints[i].setMaxBurst(endpoint->maxBurst);
-    endpoints[i].setMult(endpoint->mult);
-    endpoints[i].setBytesPerInterval(endpoint->bytesPerInterval);
-  }
+  auto describeEndpoints = [](const Alternate &alternate, auto endpoints) {
+    for (unsigned i = 0; i < alternate.endpoints.size(); ++i) {
+      const auto &endpoint = *alternate.endpoints[i];
+      endpoints[i].setAddress(endpoint.address);
+      endpoints[i].setAttributes(endpoint.attributes);
+      endpoints[i].setMaxPacketSize(endpoint.maxPacket);
+      endpoints[i].setInterval(endpoint.interval);
+      endpoints[i].setMaxBurst(endpoint.maxBurst);
+      endpoints[i].setMult(endpoint.mult);
+      endpoints[i].setBytesPerInterval(endpoint.bytesPerInterval);
+    }
+  };
+  const auto &current = interface_.alternates[interface_.current];
+  describeEndpoints(current, result.initEndpoints(static_cast<unsigned>(current.endpoints.size())));
 
   result.setDescriptors(
       capnp::Data::Reader(selected.descriptors.data(), selected.descriptors.size()));
   auto settings = result.initAlternateSettings(static_cast<unsigned>(interface_.alternates.size()));
   for (unsigned i = 0; i < interface_.alternates.size(); ++i) {
-    settings.set(i, interface_.alternates[i].description.setting);
+    const auto &alternate = interface_.alternates[i];
+    settings[i].setNumber(alternate.description.setting);
+    describeEndpoints(alternate,
+                      settings[i].initEndpoints(static_cast<unsigned>(alternate.endpoints.size())));
   }
+}
+
+Endpoint *UsbService::endpointAt(uint8_t address) {
+  auto selected = std::find(interface_.endpoints.begin(), interface_.endpoints.end(), address);
+  return (selected == interface_.endpoints.end()) ? nullptr
+                                                  : controller_.findEndpoint(device_, address);
 }
 
 base::rpc::Handled UsbService::info(InfoContext context) {
@@ -3625,12 +3975,13 @@ base::rpc::Handled UsbService::control(ControlContext context) {
 base::rpc::Handled UsbService::transfer(TransferContext context) {
   controller_.claim(interface_);
   auto params = context.params();
-  auto endpoint = controller_.findEndpoint(device_, params.getEndpoint());
-  if (!endpoint ||
-      (std::find(interface_.endpoints.begin(), interface_.endpoints.end(), params.getEndpoint()) ==
-       interface_.endpoints.end()) ||
-      (endpoint->transferType() == kTransferIsochronous)) {
+  auto endpoint = endpointAt(params.getEndpoint());
+  if (!endpoint || (endpoint->transferType() == kTransferIsochronous)) {
     context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  if (endpoint->stream) {
+    context.fail(SystemCallError::kNotReady);
     co_return;
   }
 
@@ -3664,9 +4015,8 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
 
 base::rpc::Handled UsbService::clearHalt(ClearHaltContext context) {
   controller_.claim(interface_);
-  auto endpoint = controller_.findEndpoint(device_, context.params().getEndpoint());
-  if (!endpoint || (std::find(interface_.endpoints.begin(), interface_.endpoints.end(),
-                              context.params().getEndpoint()) == interface_.endpoints.end())) {
+  auto endpoint = endpointAt(context.params().getEndpoint());
+  if (!endpoint) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
@@ -3712,7 +4062,87 @@ base::rpc::Handled UsbService::openInterface(OpenInterfaceContext context) {
   co_return;
 }
 
-void UsbService::ended() { controller_.release(interface_); }
+base::rpc::Handled UsbService::startStream(StartStreamContext context) {
+  controller_.claim(interface_);
+  auto params = context.params();
+  auto endpoint = endpointAt(params.getEndpoint());
+  if (!endpoint) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  unsigned transfers = 0;
+  auto status = SystemCallError::kAccessDenied;
+  try {
+    status =
+        co_await controller_.startStream(device_, *endpoint, context.paramHandles.buffer.release(),
+                                         params.getBlockSize(), params.getBlocks(), transfers);
+  } catch (...) {
+    // The buffer could not be mapped.
+  }
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.results().setPackets(transfers);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled UsbService::nextBlock(NextBlockContext context) {
+  auto endpoint = endpointAt(context.params().getEndpoint());
+  auto stream = endpoint ? endpoint->stream : nullptr;
+  if (!stream || stream->waiting) {
+    context.fail(stream ? SystemCallError::kNotReady : SystemCallError::kInvalid);
+    co_return;
+  }
+  if (stream->lent) {
+    stream->free.push_back(*std::exchange(stream->lent, {}));
+  }
+
+  stream->waiting = true;
+  while (!stream->over && stream->filled.empty()) {
+    co_await stream->changed;
+  }
+  stream->waiting = false;
+  if (stream->over) {
+    context.fail(stream->reason);
+    co_return;
+  }
+
+  auto filled = std::move(stream->filled.front());
+  stream->filled.pop_front();
+  stream->lent = filled.block;
+  auto results = context.results();
+  results.setBlock(filled.block);
+  results.setTime(filled.time);
+  results.setDropped(filled.dropped);
+  auto packets = results.initPackets(static_cast<unsigned>(filled.packets.size()));
+  for (unsigned i = 0; i < filled.packets.size(); ++i) {
+    packets[i].setLength(filled.packets[i].length);
+    packets[i].setLost(filled.packets[i].lost);
+  }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled UsbService::stopStream(StopStreamContext context) {
+  if (auto endpoint = endpointAt(context.params().getEndpoint())) {
+    (void)co_await controller_.closeStream(device_, *endpoint, SystemCallError::kCanceled);
+  }
+  context.reply();
+  co_return;
+}
+
+void UsbService::ended() {
+  for (auto address : interface_.endpoints) {
+    auto endpoint = controller_.findEndpoint(device_, address);
+    if (endpoint && endpoint->stream) {
+      controller_.executor_.spawn(
+          controller_.abandonStream(device_, *endpoint, SystemCallError::kCanceled, false));
+    }
+  }
+  controller_.release(interface_);
+}
 
 // A machine can have several controllers, such as the two on an AMD Raven, and every one the
 // manifest's class matches is offered here.

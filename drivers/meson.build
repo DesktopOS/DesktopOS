@@ -35,7 +35,14 @@ program_sources += {
   'VirtioNet': files('virtionet/virtionet.cpp', 'ethernet/device.cpp'),
   'Rtl8168': files('rtl8168/rtl8168.cpp', 'ethernet/device.cpp'),
   # CDC Ethernet adapters on USB, ECM and NCM; ntb.cpp is NCM's transfer blocks.
-  'UsbEthernet': files('usbethernet/usbethernet.cpp', 'usbethernet/ntb.cpp', 'ethernet/device.cpp'),
+  'UsbEthernet': files(
+    'usbethernet/usbethernet.cpp',
+    'usbethernet/ntb.cpp',
+    'ethernet/device.cpp',
+    'usb/client.cpp',
+  ),
+  # Cameras of the USB Video Class; uvc.cpp is what they describe and negotiate.
+  'UsbVideo': files('usbvideo/usbvideo.cpp', 'usbvideo/uvc.cpp', 'usb/client.cpp'),
   # The command layout is a separate file, so what the device reads and the order of operations are
   # separate concerns, the split services/fatfs keeps between fat.cpp and the code that awaits.
   'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
@@ -296,6 +303,7 @@ capnp_schemas += {
   'audio': 'drivers/audio.capnp',
   'ata': 'drivers/ata.capnp',
   'entropy': 'drivers/entropy.capnp',
+  'camera': 'drivers/camera.capnp',
   'ethernet': 'drivers/ethernet.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
@@ -332,6 +340,7 @@ program_schemas += {
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
   'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
   'UsbEthernet': ['device', 'ethernet', 'usb', 'service_registry', 'logger'],
+  'UsbVideo': ['device', 'camera', 'usb', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
@@ -359,6 +368,7 @@ service_programs += [
   'VirtioNet',
   'Rtl8168',
   'UsbEthernet',
+  'UsbVideo',
   'FirmwareFb',
   'VirtioGpu',
   'VirtioKeyboard',
@@ -386,6 +396,7 @@ package_manifests += files(
   'virtionet/virtionet.json',
   'rtl8168/rtl8168.json',
   'usbethernet/usbethernet.json',
+  'usbvideo/usbvideo.json',
   'firmwarefb/firmwarefb.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
@@ -422,6 +433,15 @@ xhci_configuration_test = executable(
 )
 test('USB configurations', xhci_configuration_test)
 
+# Which packets a USB stream's completions account for, and which blocks they finish.
+xhci_stream_test = executable(
+  'xhci-stream-test',
+  files('xhci/stream_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('USB streams', xhci_stream_test)
+
 # NCM's transfer blocks, both ways.
 ncm_test = executable(
   'ncm-test',
@@ -430,6 +450,15 @@ ncm_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('NCM transfer blocks', ncm_test)
+
+# A USB camera's descriptors and negotiation, and the pictures its payloads make.
+usb_video_test = executable(
+  'usb-video-test',
+  files('usbvideo/uvc_test.cpp', 'usbvideo/uvc.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('USB cameras', usb_video_test)
 
 # The AtomBIOS interpreter, on images built by the test. See drivers/amdgpu/README.md.
 atom_test = executable(

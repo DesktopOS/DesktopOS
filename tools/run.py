@@ -1539,15 +1539,17 @@ def install_drive(disk: str) -> list[str]:
     return ["-drive", drive, "-device", "nvme,drive=install0,serial=install0"]
 
 
-def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[str]:
+def installed_command(directory: str, disk: str, bluetooth: int | None, cameras: tuple[int, ...] | None) -> list[str]:
     """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
-    network and, when the first boot had one, the Bluetooth controller at RootCanal's HCI port `bluetooth`, which the
-    installed command line expects, and Install.disk in place of the boot disk and the system volume. No device has a
-    bootindex, which would be tried first, so the firmware goes by its own entries, as a PC does. The data volume stays,
-    since the suite writes to it."""
+    network and, when the first boot had them, the Bluetooth controller at RootCanal's HCI port `bluetooth` and the
+    simulated `cameras`, which the installed command line expects, and Install.disk in place of the boot disk and the
+    system volume. No device has a bootindex, which would be tried first, so the firmware goes by its own entries, as a
+    PC does. The data volume stays, since the suite writes to it."""
     command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
     if bluetooth:
         command = add_bluetooth(command, bluetooth)
+    if cameras:
+        command = add_cameras(command, cameras)
     kept = []
     at = 0
     while at < len(command):
@@ -2325,6 +2327,7 @@ def main() -> int:
 
     line = arguments.command_line
     bluetooth = None
+    cameras = None
 
     # After --command-line's words, so they do not conflict: the Loader takes the last occurrence, and --trace is the
     # more specific request.
@@ -2376,6 +2379,10 @@ def main() -> int:
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
                 line = (line + " btports=" + ",".join(str(port) for port in bluetooth[1:])).strip()
+            # With the simulated cameras, the suite steers them at the port camport names.
+            if cameras := start_cameras(directory, command[0]):
+                command = add_cameras(command, cameras)
+                line = (line + f" camport={cameras[-1]}").strip()
         if software:
             line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
@@ -2512,7 +2519,7 @@ def main() -> int:
             if arguments.install and result == 0:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
-                second = installed_command(directory, install_disk, bluetooth and bluetooth[0])
+                second = installed_command(directory, install_disk, bluetooth and bluetooth[0], cameras)
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)
@@ -2526,7 +2533,7 @@ def main() -> int:
                 spend_boot_count(
                     install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
                 )
-                third = installed_command(directory, install_disk, bluetooth and bluetooth[0])
+                third = installed_command(directory, install_disk, bluetooth and bluetooth[0], cameras)
                 if arguments.memory:
                     set_memory(third, arguments.memory)
                 result = run_qemu([*third, "-display", "none"], directory, arguments, environment)
@@ -2748,6 +2755,41 @@ def add_bluetooth(command: list[str], hci_port: int) -> list[str]:
             ]
             return command[: index + 1] + console + command[index + 1 :]
     return command
+
+
+def start_cameras(output: str, qemu: str) -> tuple[int, ...] | None:
+    """Starts tools/usb/cameras.py, logging to cameras.log beside run.log. Returns the port of each camera, for
+    add_cameras, then their control port, for the suite to steer them through; nothing where `qemu` has no usb-redir or
+    the program did not start. It ends with this one."""
+    if subprocess.run([qemu, "-device", "usb-redir,help"], capture_output=True, check=False).returncode != 0:
+        return None
+    with open(os.path.join(output, "cameras.log"), "w") as log:
+        started = subprocess.Popen(
+            [sys.executable, "-I", os.path.join(ROOT, "tools", "usb", "cameras.py")],
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+            start_new_session=True,
+        )
+    atexit.register(stop, started)
+    ready = started.stdout.readline().split()
+    if len(ready) != 4 or ready[0] != "ready":
+        print("The simulated cameras did not start; see cameras.log.", file=sys.stderr)
+        return None
+    return tuple(int(port) for port in ready[1:])
+
+
+def add_cameras(command: list[str], cameras: tuple[int, ...]) -> list[str]:
+    """Plugs the cameras start_cameras started into the first xHCI controller's last two root ports."""
+    added = []
+    for name, port, root in zip(("color", "infrared"), cameras, (7, 8)):
+        added += [
+            "-chardev",
+            f"socket,id=camera-{name},host=127.0.0.1,port={port}",
+            "-device",
+            f"usb-redir,id=camera-{name},chardev=camera-{name},bus=xhci.0,port={root}",
+        ]
+    return [*command, *added]
 
 
 def add_wireless_uplink(command: list[str]) -> list[str]:

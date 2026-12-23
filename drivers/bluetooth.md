@@ -1042,8 +1042,8 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
-    yet.
+  - Headsets' voice (HFP) needs SCO, which needs isochronous transfers both ways, where Xhci has
+    them only from a device ([streams](README.md#streams)).
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
 - **Power:** sniff mode and subrating for Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.

@@ -42,7 +42,7 @@ struct UsbInterface {
   interfaceSubclass  @12 :UInt8;
   interfaceProtocol  @13 :UInt8;
 
-  # The current setting's endpoints, isochronous ones left out.
+  # The current setting's endpoints.
   endpoints          @14 :List(UsbEndpoint);
 
   # Every descriptor that follows the current setting's interface descriptor in the configuration,
@@ -52,8 +52,24 @@ struct UsbInterface {
   # descriptor.
   descriptors        @15 :Data;
 
-  # The interface's alternate settings, by number, in the order the configuration lists them.
-  alternateSettings  @16 :List(UInt8);
+  # The interface's alternate settings, in the order the configuration lists them.
+  alternateSettings  @16 :List(UsbAlternateSetting);
+}
+
+# One of an interface's alternate settings and the endpoints it has, from which a class driver
+# chooses the one whose isochronous endpoint has the bandwidth its stream needs (USB 2.0, 5.6.3).
+struct UsbAlternateSetting {
+  number    @0 :UInt8;
+  endpoints @1 :List(UsbEndpoint);
+}
+
+# What one service interval of a stream brought; see UsbDevice.startStream.
+struct UsbPacket {
+  length @0 :UInt32;
+
+  # The controller missed the interval, or the packet had an error, which isochronous transfers do
+  # not repeat. What did arrive of it is left out, so `length` is 0.
+  lost   @1 :Bool;
 }
 
 # The transport xHCI gives to one interface driver. Buffers are copied through controller-owned
@@ -124,4 +140,36 @@ interface UsbDevice {
   # while a driver holds the interface, having called it for more than `info`; kNotFound if the
   # configuration has no such interface.
   openInterface @6 (number :UInt8) -> (device :UInt32 $Rpc.handle(channel));
+
+  # Keeps an isochronous or bulk IN endpoint reading, with transfers always queued ahead, so that
+  # nothing a device sends at its own pace, as a camera does, is missed between one transfer and the
+  # next. `buffer` is `blocks` blocks of `blockSize` bytes, 2 to 64 of them, which nextBlock hands
+  # over in turn. A block holds what one transfer brought. On an isochronous endpoint that is
+  # `packets` service intervals, as many as fit at the most the endpoint sends in one; on a bulk
+  # endpoint it is one packet of up to `blockSize`, which is then at most 64 KB and a multiple of the
+  # endpoint's packet size. The device stays awake while a stream runs.
+  #
+  # kInvalid for any other endpoint, or sizes that do not fit it; kNotReady while the endpoint has a
+  # stream or a transfer; kNoMemory if the controller's memory is full. `transfer` answers
+  # kNotReady on the endpoint meanwhile.
+  startStream @7 (endpoint  :UInt8,
+                  buffer    :UInt32 $Rpc.handle(pageset),
+                  blockSize :UInt32,
+                  blocks    :UInt32)
+              -> (packets :UInt32);
+
+  # Waits for the stream's next block, and gives back the one the previous call answered. The block's
+  # packets lie one after another from its start. `time` is as `transfer`'s, for the last of them.
+  # `dropped` counts the blocks since the previous one that were thrown away because every block of
+  # the buffer was full. One call waits at a time; another answers kNotReady.
+  #
+  # A stream ends by itself, and this fails, with kCanceled when the device goes, the machine
+  # suspends or the interface's setting changes; and, on a bulk endpoint, with kNotReady for a stall,
+  # which clearHalt clears, and kUnexpected for another error. kInvalid with no stream.
+  nextBlock @8 (endpoint :UInt8)
+            -> (block :UInt32, packets :List(UsbPacket), time :UInt64, dropped :UInt32);
+
+  # Ends the endpoint's stream, if it has one. A nextBlock waiting fails with kCanceled, and nothing
+  # more is written to the buffer once this answers.
+  stopStream @9 (endpoint :UInt8) -> ();
 }

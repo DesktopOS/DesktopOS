@@ -28,12 +28,19 @@ constexpr uint32_t kToggleCycle = 1 << 1;
 constexpr uint32_t kInterruptOnShort = 1 << 2;
 constexpr uint32_t kInterruptOnCompletion = 1 << 5;
 constexpr uint32_t kImmediateData = 1 << 6;
+
+// The event a transfer completes with is posted without an interrupt (xHCI 1.0 and later).
+constexpr uint32_t kBlockEventInterrupt = 1 << 9;
+
+// An isochronous transfer runs in the first interval the controller can still make.
+constexpr uint32_t kStartAsSoonAsPossible = 1u << 31;
 constexpr uint32_t kDirectionIn = 1 << 16;
 
 constexpr unsigned kTrbNormal = 1;
 constexpr unsigned kTrbSetup = 2;
 constexpr unsigned kTrbData = 3;
 constexpr unsigned kTrbStatus = 4;
+constexpr unsigned kTrbIsochronous = 5;
 constexpr unsigned kTrbLink = 6;
 constexpr unsigned kTrbEnableSlot = 9;
 constexpr unsigned kTrbDisableSlot = 10;
@@ -50,6 +57,13 @@ constexpr unsigned kTrbPortStatus = 34;
 constexpr unsigned kCompletionSuccess = 1;
 constexpr unsigned kCompletionStall = 6;
 constexpr unsigned kCompletionShort = 13;
+
+// An isochronous endpoint's ring had nothing queued when its interval came, for OUT and IN.
+constexpr unsigned kCompletionRingUnderrun = 14;
+constexpr unsigned kCompletionRingOverrun = 15;
+
+// The controller did not get to one or more of an isochronous endpoint's transfers in time.
+constexpr unsigned kCompletionMissedService = 23;
 
 // What a command answers when the endpoint is in a state it does not apply to, such as Stop
 // Endpoint for one that is halted (xHCI 1.2, 4.6.9).

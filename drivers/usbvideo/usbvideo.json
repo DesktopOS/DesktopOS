@@ -1,0 +1,7 @@
+{
+  "program": "UsbVideo",
+  "services": ["driver.usb-video"],
+  "devices": ["usb-class:0e:02:00", "usb-class:0e:02:01"],
+  "class": "camera",
+  "dma": 0
+}

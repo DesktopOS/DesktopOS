@@ -39,8 +39,8 @@ namespace desktop::bluetooth {
 // Before Sapphire, it is the Intel loader's link (intel.h): it sends commands on the control
 // endpoint or, as an Intel bootloader takes Secure Send, on the bulk endpoint, and takes events,
 // which a bootloader also sends on the bulk endpoint. Events arriving while no transport is lent
-// it are kept for the loader; ACL data is dropped. SCO, which needs isochronous transfers, is not
-// supported.
+// it are kept for the loader; ACL data is dropped. SCO, which needs isochronous transfers both
+// ways, is not supported.
 //
 // It lets Xhci suspend the controller once the bus has been quiet for a while (usb.capnp's
 // allowSuspend), by default only while the controller has no connection, which it counts from the
