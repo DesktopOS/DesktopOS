@@ -28,10 +28,13 @@ public:
   }
 
   // Sets it unless something already has, for a value standing in for an answer that did not come.
-  void offer(T value) {
-    if (!value_) {
-      set(std::move(value));
+  // False if something had.
+  bool offer(T value) {
+    if (value_) {
+      return false;
     }
+    set(std::move(value));
+    return true;
   }
 
   base::Async<T> wait() {

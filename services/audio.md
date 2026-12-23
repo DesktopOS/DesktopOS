@@ -184,12 +184,23 @@ the same name, such as two identical monitors, are numbered after the first, as
 `DELL U2515H (2)`. `outputs(since)` lists them, with the identity of the one that plays,
 and follows changes as `masterVolume` does.
 
-The output that plays is the one chosen, while it is offered, and otherwise the first
-built-in one, or else the first. `chooseOutput(identity)`, and the volume's popup, choose
+Bluetooth headphones or a speaker play from when they connect, until another output is
+chosen or they disconnect. Otherwise the output that plays is the one chosen, while it is
+offered, and then the first built-in one, or else the first. [choice.h](audio/choice.h) is
+the policy, tested on the build machine as `audio output choice`.
+`chooseOutput(identity)`, and the volume's popup, choose
 one and save its identity as `system.audio.output`, which Settings does not show; with
 nothing chosen, as on a fresh system, the machine's own output plays. A display chosen
 once therefore plays whenever it is offered: when it is unplugged or put out, sound moves
-to the machine's own output, and when it comes back, sound moves back to it.
+to the machine's own output, and when it comes back, sound moves back to it. Choosing a
+Bluetooth output is not saved, so the choice it interrupts plays again after it.
+
+When the Bluetooth output playing disconnects, what plays is paused rather than going on
+through the speakers. The service asks the Compositor to pause every player
+([Media keys](windows.md#media-keys)), and mixes to nobody for half a second while they do,
+which also uses up what they had queued. What plays on, such as a game, is then heard
+through the output wanted next. A failed device is treated alike, as when Bluetooth is
+turned off. Choosing another output while the headphones are connected pauses nothing.
 
 Streams move as the wanted output changes. The pump checks after each period it hands
 the device, so within a period of the change it stops its session, which cancels the

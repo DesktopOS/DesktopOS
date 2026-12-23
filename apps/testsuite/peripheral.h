@@ -8,13 +8,36 @@
  **********************************************************/
 #pragma once
 #include <arpa/inet.h>
+#include <base/commandline.h>
+#include <cstdlib>
 #include <netinet/in.h>
+#include <optional>
 #include <string>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 namespace desktop::bluetooth_test {
+
+// The simulated peripherals, in the order of PERIPHERALS in tools/run.py.
+enum class Simulated : size_t { kMouse, kKeyboard, kPhone, kGamepad, kHeadphones };
+
+// The control port of one, from `btports`, which lists them all; nothing in a run without them.
+inline std::optional<uint16_t> controlPort(Simulated peripheral) {
+  auto ports = base::commandLineOption("btports");
+  if (!ports) {
+    return std::nullopt;
+  }
+  size_t at = 0;
+  for (auto skip = static_cast<size_t>(peripheral); skip; --skip) {
+    at = ports->find(',', at);
+    if (at == std::string::npos) {
+      return std::nullopt;
+    }
+    ++at;
+  }
+  return static_cast<uint16_t>(atoi(ports->c_str() + at));
+}
 
 // A control connection to a simulated peripheral, a script in tools/bluetooth that tools/run.py
 // started and named the port of: a command a line, answered by one line.

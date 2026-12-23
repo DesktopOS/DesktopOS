@@ -2674,6 +2674,7 @@ license_files = {
   'libavif': 'external/libavif/LICENSE',
   'libjpeg-turbo/LICENSE.md': 'external/libjpeg-turbo/LICENSE.md',
   'libjpeg-turbo/README.ijg': 'external/libjpeg-turbo/README.ijg',
+  'libsbc': 'external/libsbc/LICENSE',
   'libsmarter': 'external/libsmarter/LICENSE',
   'libva': 'external/libva/COPYING',
   'libwebp': 'external/libwebp/COPYING',

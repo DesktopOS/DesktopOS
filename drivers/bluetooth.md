@@ -6,19 +6,19 @@ follows the [Wi-Fi plan](wireless.md) in splitting the work: mechanism lives in 
 the radio, and policy in a service that remembers the person's devices and keeps their keys in the
 [key agent](../services/keys.md).
 
-The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
-[driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
-GATT are implemented, with the bluetooth service that keeps bonds across boots, its
-[bar item](#the-bar-item), and the [background scan](#reconnection) a bonded mouse reconnects
-through: under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from
-the bar, publishes its HID device and connects to it again when it wakes, and the service keeps
-the bond and hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
-([Pairing](#pairing)); a simulated phone's broadcasts reach programs as
-[passkeys from a phone](#passkeys-from-a-phone) do; and simulated headphones pair and reconnect over
-Classic ([Audio devices](#audio-devices)), which play nothing yet. On the laptop, the driver loads the Intel controller's firmware and the
-MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). The XPS
-13's controller, integrated in its chipset, works through a [PCIe transport](#the-pcie-transport).
-The rest is under [Later](#later) or marked proposed.
+The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the [driver
+over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over GATT are
+implemented, with the bluetooth service that keeps bonds across boots, its [bar
+item](#the-bar-item), and the [background scan](#reconnection) a bonded mouse reconnects through:
+under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from the bar,
+publishes its HID device and connects to it again when it wakes, and the service keeps the bond and
+hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
+([Pairing](#pairing)); a simulated phone's broadcasts reach programs as [passkeys from a
+phone](#passkeys-from-a-phone) do; and simulated headphones pair and reconnect over Classic and play
+what the computer plays, as SBC ([Audio devices](#audio-devices)). On the laptop, the driver loads
+the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects ([On
+the laptop](#on-the-laptop)). The XPS 13's controller, integrated in its chipset, works through a
+[PCIe transport](#the-pcie-transport). The rest is under [Later](#later) or marked proposed.
 
 ## The hardware
 
@@ -592,8 +592,11 @@ it is noticeable.
 
 ### Audio devices
 
-Headphones, headsets and speakers are Classic (BR/EDR) devices. The driver pairs with one and keeps
-it connected; an A2DP source, which plays through it, is [proposed](#later).
+Headphones, headsets and speakers are Classic (BR/EDR) devices. The driver pairs with one, keeps it
+connected, and publishes it as an [`audio-output` device](audio.md) that plays through it as an A2DP
+source. Sapphire stops at L2CAP and SDP; the rest is [a2dp.cpp](bluetooth/a2dp.cpp), which runs the
+stream, and [avdtp.h](bluetooth/avdtp.h), which holds AVDTP's messages and this side's endpoint apart
+from any channel, so the build machine tests them.
 
 - **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
   device. A peer whose major class is audio/video is an audio device.
@@ -608,7 +611,29 @@ it connected; an A2DP source, which plays through it, is [proposed](#later).
 - **Strangers.** While the controller answers pages, any device in range can connect. The driver
   disconnects one it is not paired with, and the pairing delegate refuses it a pairing.
 - **What the computer says it is.** Its name to Classic peers is the host name, and its class of
-  device a laptop's.
+  device a laptop's. Its SDP record offers an A2DP source, for headphones that look for one.
+- **Setting the stream up.** Either side may. The driver does at once with a device it just paired
+  with, and gives one that connected by itself two seconds to start first, since both starting
+  together is refused by some. It reads the device's endpoints, configures the first free one that
+  takes SBC, and opens it, trying three times.
+- **The codec** is SBC through Google's [libsbc](https://github.com/google/libsbc) (Apache-2.0),
+  unmodified in `external/libsbc` and compiled into the driver, at 48 kHz in joint stereo with 16
+  blocks, 8 subbands and a bitpool of 51, or the device's highest if that is lower: 345 kbit/s.
+  Every device must take SBC at 48 kHz, so no other rate is offered. An RTP packet holds as many
+  whole frames as fit the device's packets and one of the radio's longest, eight at most.
+- **The audio device** is published once, when the device is paired with or its bond restored, and
+  stays through disconnections, as a mouse's HID device does. It lists its output, by the name the
+  device gives itself, only while the stream is set up, which is how the
+  [Audio service](../services/audio.md#choosing-the-output) follows it.
+- **Pacing.** The driver takes each period as it falls due by the computer's clock, encodes it and
+  sends it, and the headphones follow with their own. When the radio falls behind, at most 14 packets
+  wait and the oldest is dropped. A session goes on to nobody while the device is disconnected, until
+  the Audio service moves it.
+- **Suspending.** The stream starts with a session and is suspended five seconds after the last one
+  ends, so a pause between tracks does not stop the headphones' amplifier.
+- **Latency.** Headphones that say how long they take to play what arrives, through AVDTP's delay
+  reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds what
+  the driver still holds.
 
 ### Passkeys from a phone
 
@@ -795,15 +820,14 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   ports it chooses, logging to `rootcanal.log` and a log named for each peripheral beside
   `run.log`. They are pinned by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt)
   in `build/bluetooth-venv`, which run.py makes on first use and again when the file changes;
-  without it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
-  mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
-  its battery, sleep and wake; and the keyboard's, passed as `btkeyboard=`, which types the
-  passkey the suite gives it; and the phone's, passed as `btphone=`, which broadcasts what the
-  suite tells it to; and the headphones', passed as `btheadphones=`, which switches them off and on.
-  The gamepad's, passed as `btgamepad=`, is for the suite's
+  without it, as with no way to reach PyPI, the run goes on without Bluetooth. Each has a control
+  port the suite reaches at `10.0.2.2` and steers it through, which run.py passes in `btports=`: the
+  mouse's makes it report, sleep and wake and sets its battery; the keyboard's types the passkey
+  the suite gives it; the phone's broadcasts what the suite tells it to; the headphones' switches
+  them off and on and says what they heard; and the gamepad's is for the suite's
   [Linux](../services/vms.md#testing).
 
-What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
+What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btports=`, through
 the bluetooth service and the driver beneath it:
 
 - The controller comes up, with an address and LE.
@@ -830,7 +854,7 @@ the bluetooth service and the driver beneath it:
 - `bt` lists the mouse as connected, as its device, with its battery.
 - `bt forget` drops the mouse from the service's list, the bar item's and the controller's bonds,
   and disconnects it.
-- Where run.py passed `btkeyboard=`, a scan hears the keyboard by its appearance, and pairing with
+- A scan hears the keyboard by its appearance, and pairing with
   it through the service gives the driver a passkey to type on it, which the keyboard is waiting
   for. The person refusing it through `answer` fails the pairing with `kCanceled`, keeping no bond.
   Paired again, the passkey typed on the keyboard pairs it, with an authenticated LE Secure
@@ -843,15 +867,18 @@ the bluetooth service and the driver beneath it:
   the other once that one has gone. Forgotten
   and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
   shows, and confirming it pairs it, authenticated.
-- Where run.py passed `btphone=`, `bluetooth.passkeys` says Bluetooth is on, and gives the 20
+- `bluetooth.passkeys` says Bluetooth is on, and gives the 20
   bytes the phone broadcasts for FIDO's UUID, then those it broadcasts for Google's instead, but
   never the data for the Eddystone UUID the phone broadcasts beside the first. The driver refuses
   a call for service data naming no UUIDs, and seven seconds after the last call its scan has
   ended: a new one holds nothing of the phone's.
-- Where run.py passed `btheadphones=`, an inquiry finds the headphones by their class of device, and
-  pairing with them through the service gives a bond with a link key. Switched off, the service lists
-  them disconnected; switched on, they connect by themselves, encrypted, and do so again after
-  Bluetooth is turned off and on, with the bond the service kept. Forgotten, they are disconnected.
+- An inquiry finds the headphones by their class of device, and pairing with them through the
+  service gives a bond with a link key. The Audio service then plays through them, and two seconds
+  of sound arrive as SBC frames with none missing. Switched off while they play, they pause the
+  suite's player and sound moves elsewhere; switched on, they set the stream up themselves and sound
+  comes back; and once nothing plays the stream is suspended. Switched off, the service lists them
+  disconnected; switched on, they connect by themselves, encrypted, and do so again after Bluetooth
+  is turned off and on, with the bond the service kept. Forgotten, they are disconnected.
 
 A mouse, keyboard or headphones an earlier run left in the service, since the test media's data volume outlasts
 a run, is forgotten first. The suite reads the passkey from the driver, as the service does, and the
@@ -950,9 +977,8 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - An A2DP source published as an `audio-output` device for each [audio device](#audio-devices),
-    with AVDTP, AVRCP, an SBC encoder ([libsbc](https://github.com/google/libsbc), Apache-2.0) and
-    then FDK AAC's encoder for AAC-LC.
+  - AVRCP, for [audio devices'](#audio-devices) buttons and volume, and FDK AAC's encoder for
+    AAC-LC.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.

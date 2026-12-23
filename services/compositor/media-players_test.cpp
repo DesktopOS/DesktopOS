@@ -70,6 +70,19 @@ void testFocused() {
   check(players.chosen(kFilmProgram) == &kPage, "the focused program's latest of two");
 }
 
+void testPlaying() {
+  MediaPlayers players;
+  check(players.playing().empty(), "nothing plays at first");
+  players.report(&kMusic, kMusicProgram, Playback::kPlaying);
+  players.report(&kFilm, kFilmProgram, Playback::kPaused);
+  players.report(&kPage, kPageProgram, Playback::kPlaying);
+  check(players.playing() == std::vector<MediaPlayers::Player>{&kMusic, &kPage},
+        "those playing, and not one paused");
+  players.report(&kMusic, kMusicProgram, Playback::kPaused);
+  players.gone(&kPage);
+  check(players.playing().empty(), "none once they pause and go");
+}
+
 void testGone() {
   MediaPlayers players;
   players.report(&kMusic, kMusicProgram, Playback::kPlaying);
@@ -90,6 +103,7 @@ void testGone() {
 int main() {
   testLatest();
   testFocused();
+  testPlaying();
   testGone();
   if (failures) {
     fprintf(stderr, "%d failure(s)\n", failures);

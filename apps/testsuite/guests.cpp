@@ -2253,11 +2253,11 @@ bool bluetooth(std::vector<std::string> arguments) {
 
 // Linux tells its programs of a press on the gamepad, and what one writes to it reaches it.
 int testLinuxGamepad() {
-  auto port = base::commandLineOption("btgamepad");
+  auto port = bluetooth_test::controlPort(bluetooth_test::Simulated::kGamepad);
   if (!port) {
     return 0;
   }
-  bluetooth_test::Peripheral gamepad(static_cast<uint16_t>(atoi(port->c_str())));
+  bluetooth_test::Peripheral gamepad(*port);
   if (!gamepad.valid()) {
     base::logError("Linux: the gamepad's control port would not connect.");
     return 1;
@@ -2302,7 +2302,7 @@ int testLinuxGamepad() {
 
 // A gamepad paired while Linux runs is there for its programs, until testLinuxGamepadLeaves.
 int testLinuxGamepadComes() {
-  if (!base::commandLineOption("btgamepad")) {
+  if (!bluetooth_test::controlPort(bluetooth_test::Simulated::kGamepad)) {
     base::logInfo("Linux: the gamepad skipped. This run has none.");
     return 0;
   }
@@ -2319,7 +2319,7 @@ int testLinuxGamepadComes() {
 }
 
 int testLinuxGamepadLeaves() {
-  if (!base::commandLineOption("btgamepad")) {
+  if (!bluetooth_test::controlPort(bluetooth_test::Simulated::kGamepad)) {
     return 0;
   }
   if (!bluetooth({"forget", kGamepadAddress})) {

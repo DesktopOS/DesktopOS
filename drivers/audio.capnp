@@ -36,10 +36,11 @@ interface AudioOutput {
   struct Output {
     # Names the output to configure while the device is bound.
     identifier @0 :Text;
-    # What a person calls it: "Speakers", "Headphones", or a monitor's name.
+    # What a person calls it: "Speakers", "Headphones", or a monitor's or a Bluetooth device's name.
     name @1 :Text;
     # Names it across restarts, so a choice of it can be remembered: a display's names its monitor,
-    # wherever it is connected, and a device's own output names the device.
+    # wherever it is connected, a Bluetooth device's its address, and a device's own output names
+    # the device.
     identity @2 :Text;
     kind @3 :OutputKind;
     # Whether it takes its volume through setVolume, after the device's own processing, which
@@ -52,5 +53,7 @@ interface AudioOutput {
     builtIn @0;
     # A display's, over HDMI or DisplayPort.
     display @1;
+    # Bluetooth headphones or a speaker, listed while they are connected.
+    bluetooth @2;
   }
 }

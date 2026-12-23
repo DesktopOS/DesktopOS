@@ -9,16 +9,19 @@
 #include "peripheral.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <baritem.capnp.h>
 #include <baritem.rpc.h>
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/timer.h>
+#include <base/vmar.h>
 #include <bluetooth.capnp.h>
 #include <bluetooth.rpc.h>
 #include <bluetoothdevices.capnp.h>
@@ -28,6 +31,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <functional>
@@ -61,11 +65,11 @@
 // refusing cancels, and by numeric comparison, with the passkey read from the driver as the
 // service's pairing sheet shows it; between them its Caps Lock lights its light and its mute key
 // mutes the computer. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
-// service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. Runs where
-// tools/run.py started them and named their control ports with btmouse=, btkeyboard=, btphone= and
-// btheadphones=. The simulated headphones (tools/bluetooth/headphones.py) are Classic: an inquiry
-// finds them, they pair without a passkey, and they connect again by themselves, also with the bond
-// the service kept.
+// service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. The
+// simulated headphones (tools/bluetooth/headphones.py) are Classic: an inquiry finds them, they
+// pair without a passkey, sound plays through them, and they connect again by themselves, also with
+// the bond the service kept. Runs where tools/run.py started them and named their control ports in
+// btports=.
 // See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
@@ -473,7 +477,7 @@ base::Async<std::optional<Asked>> promptFor(base::Executor &executor,
 base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client &controller,
                                rpc::BluetoothDevices::Client &bluetooth, const std::string &name,
                                const std::function<void(const char *)> &fail) {
-  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btkeyboard")->c_str()));
+  auto port = *controlPort(Simulated::kKeyboard);
   Peripheral keys(port);
   if (!keys.valid()) {
     fail("the keyboard's control port would not connect");
@@ -809,7 +813,7 @@ base::Async<bool> hearAdvertised(rpc::BluetoothPasskeys::Client &passkeys, uint1
 // while the driver's scan has ended and forgotten it (drivers/bluetooth.md#passkeys-from-a-phone).
 base::Async<bool> hearPhone(base::Executor &executor, rpc::Bluetooth::Client &controller,
                             const std::function<void(const char *)> &fail) {
-  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btphone")->c_str()));
+  auto port = *controlPort(Simulated::kPhone);
   Peripheral phone(port);
   if (!phone.valid()) {
     fail("the simulated phone's control port would not connect");
@@ -872,13 +876,201 @@ base::Async<bool> hearPhone(base::Executor &executor, rpc::Bluetooth::Client &co
   co_return true;
 }
 
+// What the headphones say of their stream: its state, then what they heard since they last counted
+// from zero.
+struct Heard {
+  std::string state;
+  unsigned frames = 0, sounding = 0, missing = 0, wrong = 0;
+};
+
+Heard heardBy(Peripheral &headphones) {
+  Heard heard;
+  char state[16] = {};
+  auto said = headphones.ask("stream");
+  if (sscanf(said.c_str(), "ok %15s frames=%u sounding=%u missing=%u wrong=%u", state,
+             &heard.frames, &heard.sounding, &heard.missing, &heard.wrong) == 5) {
+    heard.state = state;
+  }
+  return heard;
+}
+
+// Sound through the connected headphones, by the audio service: it plays there from when they
+// connect, as SBC they can read with nothing missing; headphones switched off pause what plays; and
+// it plays there again once they are back, over a stream they set up themselves. What rests longer
+// than the driver waits is suspended.
+base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headphones,
+                                   const std::function<void(const char *)> &fail) {
+  auto opened = co_await base::openService(executor, "audio");
+  if (!opened.ok()) {
+    fail("the audio service did not open");
+    co_return false;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
+  transport.start();
+  auto through = [&](bool wanted) -> base::Async<bool> {
+    co_return co_await until(executor, kReconnectAttempts, [&]() -> base::Async<bool> {
+      auto outputs = co_await audio.outputsRequest().send();
+      co_return outputs.ok() &&
+          (std::string_view(outputs.results().getPlaying().cStr()).starts_with("bluetooth:") ==
+           wanted);
+    });
+  };
+  if (!(co_await through(true))) {
+    base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+    fail("sound did not move to the headphones when they connected");
+    transport.close();
+    co_return false;
+  }
+
+  auto before = co_await audio.masterVolumeRequest().send();
+  auto loud = audio.setMasterVolumeRequest();
+  loud.setPercent(100);
+  (void)co_await loud.send();
+
+  // Plays a square wave for `buffers` buffers, keeping as many ahead as the service takes, and
+  // answers whether all of it was taken.
+  auto play = [&](unsigned buffers) -> base::Async<bool> {
+    auto configure = audio.configureRequest();
+    configure.setSampleRate(48000);
+    configure.setChannels(2);
+    auto configured = co_await configure.send();
+    if (!configured.ok()) {
+      base::logError("A stream to the headphones was refused with %ld.",
+                     static_cast<long>(configured.status()));
+      co_return false;
+    }
+    base::Pageset pages = configured.handles.pages.take();
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, pages.size());
+    auto *pcm = reinterpret_cast<uint8_t *>(
+        mapping.map(pages, pages.size(), MemoryPermissions::kReadWrite));
+    auto frames = configured.results().getMaxFrames();
+    std::deque<rpc::Audio::SubmitSend> sent;
+    bool taken = true;
+    for (unsigned index = 0; taken && (index < buffers); ++index) {
+      if (sent.size() == configured.results().getQueueBuffers()) {
+        taken = (co_await sent.front()).ok();
+        sent.pop_front();
+      }
+      auto acquired = co_await audio.acquireRequest().send();
+      if (!acquired.ok()) {
+        taken = false;
+        break;
+      }
+      auto *samples = reinterpret_cast<int16_t *>(pcm + acquired.results().getOffset());
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        samples[frame * 2] = samples[frame * 2 + 1] = (frame / 64) % 2 ? 4000 : -4000;
+      }
+      std::atomic_thread_fence(std::memory_order_release);
+      auto submit = audio.submitRequest();
+      submit.setBuffer(acquired.results().getBuffer());
+      submit.setLease(acquired.results().getLease());
+      submit.setFrames(frames);
+      sent.push_back(submit.send());
+    }
+    for (auto &each : sent) {
+      taken = (co_await each).ok() && taken;
+    }
+    taken = (co_await audio.drainRequest().send()).ok() && taken;
+    taken = (co_await audio.stopRequest().send()).ok() && taken;
+    co_return taken;
+  };
+
+  // Two seconds are 750 SBC frames, of which the last packet may be short of leaving.
+  static constexpr unsigned kBuffers = 94, kExpected = 700;
+  auto heard = [&](const char *what) -> base::Async<bool> {
+    if (headphones.ask("listen") != "ok") {
+      fail("the headphones do not count what they hear");
+      co_return false;
+    }
+    auto played = co_await play(kBuffers);
+    auto good = co_await until(executor, 10, [&]() -> base::Async<bool> {
+      auto counted = heardBy(headphones);
+      co_return (counted.sounding >= kExpected) && !counted.missing && !counted.wrong;
+    });
+    auto counted = heardBy(headphones);
+    if (!played || !good) {
+      base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+      fail(what);
+      co_return false;
+    }
+    printf("  The headphones heard %u SBC frames, %u with sound in them and none missing.\n",
+           counted.frames, counted.sounding);
+    co_return true;
+  };
+  auto good = co_await heard("what played did not reach the headphones whole");
+
+  // Switched off while it plays, once some of it was heard, by when the compositor knows of it.
+  (void)headphones.ask("listen");
+  std::vector<window::MediaKey> keys;
+  window::MediaSession player(executor, [&](window::MediaKey key) { keys.push_back(key); });
+  player.report(window::MediaPlayback::kPlaying);
+  auto playing = std::make_shared<int>(-1);
+  executor.spawn([](auto play, std::shared_ptr<int> playing) -> base::Task {
+    *playing = co_await play(kBuffers);
+  }(play, playing));
+  (void)co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+    co_return heardBy(headphones).sounding >= 100;
+  });
+  if (headphones.ask("sleep") != "ok") {
+    fail("the headphones did not switch off");
+  }
+  if (!(co_await through(false))) {
+    fail("sound stayed with headphones that are switched off");
+    good = false;
+  }
+  if (!(co_await until(executor, kReadyAttempts,
+                       [&]() -> base::Async<bool> { co_return !keys.empty(); })) ||
+      (keys != std::vector{window::MediaKey::kPlayPause})) {
+    base::logError("%zu key(s) came.", keys.size());
+    fail("headphones that disconnected did not pause what played, once");
+    good = false;
+  } else {
+    printf("  Switched off, the headphones paused what played.\n");
+  }
+  player.stop();
+  // The stream ends well where another output takes it, and is canceled where there is none.
+  if (!(co_await until(executor, kReadyAttempts,
+                       [&]() -> base::Async<bool> { co_return *playing >= 0; }))) {
+    fail("a stream was left waiting when the headphones disconnected");
+    good = false;
+  }
+
+  if ((headphones.ask("lead on") != "ok") || (headphones.ask("wake") != "ok") ||
+      !(co_await through(true))) {
+    base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+    fail("sound did not move back to the headphones");
+    good = false;
+  } else {
+    good =
+        co_await heard("what played over the stream the headphones set up did not arrive") && good;
+  }
+  (void)headphones.ask("lead off");
+  if (!(co_await until(executor, 50, [&]() -> base::Async<bool> {
+        co_return heardBy(headphones).state == "open";
+      }))) {
+    fail("the headphones' stream was not suspended once nothing played");
+    good = false;
+  }
+
+  if (before.ok()) {
+    auto put = audio.setMasterVolumeRequest();
+    put.setPercent(before.results().getPercent());
+    (void)co_await put.send();
+    auto mute = audio.setMasterMutedRequest();
+    mute.setMuted(before.results().getMuted());
+    (void)co_await mute.send();
+  }
+  transport.close();
+  co_return good;
+}
+
 // The Classic headphones: found by inquiry, paired from the service, connected again by themselves
 // once they wake, before and after Bluetooth is turned off and on, and forgotten.
 base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Client &controller,
                                  rpc::BluetoothDevices::Client &bluetooth, const std::string &name,
                                  const std::function<void(const char *)> &fail) {
-  auto port =
-      static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btheadphones")->c_str()));
+  auto port = *controlPort(Simulated::kHeadphones);
   Peripheral headphones(port);
   if (!headphones.valid()) {
     fail("the headphones' control port would not connect");
@@ -949,6 +1141,7 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
     fail("the controller holds no link key for the headphones");
   }
   printf("  Found the headphones by inquiry and paired with them.\n");
+  (void)co_await playToHeadphones(executor, headphones, fail);
 
   // Switched off they disconnect; switched on they connect by themselves.
   auto cycle = [&](const char *what) -> base::Async<bool> {
@@ -1246,7 +1439,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     printf("  The mouse is %s.\n", pointer.c_str());
   }
 
-  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btmouse")->c_str()));
+  auto port = *controlPort(Simulated::kMouse);
   Peripheral steer(port);
   if (!steer.valid()) {
     fail("the mouse's control port would not connect");
@@ -1393,13 +1586,13 @@ base::Task exercise(base::Executor &executor, int &failures) {
     fail("the bar item still lists the forgotten mouse");
   }
 
-  if (desktop::base::commandLineOption("btkeyboard")) {
+  if (controlPort(Simulated::kKeyboard)) {
     (void)co_await pairKeyboard(executor, controller, bluetooth, name, fail);
   }
-  if (desktop::base::commandLineOption("btphone")) {
+  if (controlPort(Simulated::kPhone)) {
     (void)co_await hearPhone(executor, controller, fail);
   }
-  if (desktop::base::commandLineOption("btheadphones")) {
+  if (controlPort(Simulated::kHeadphones)) {
     (void)co_await pairHeadphones(executor, controller, bluetooth, name, fail);
   }
 
@@ -1409,7 +1602,8 @@ base::Task exercise(base::Executor &executor, int &failures) {
 } // namespace desktop::bluetooth_test
 
 int useBluetooth() {
-  if (!desktop::base::commandLineOption("btmouse")) {
+  using namespace desktop::bluetooth_test;
+  if (!controlPort(Simulated::kMouse)) {
     return 0;
   }
 

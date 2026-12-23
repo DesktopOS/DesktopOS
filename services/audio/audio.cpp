@@ -5,6 +5,7 @@
  *
  *   Application PCM playback and mixing
  **********************************************************/
+#include "choice.h"
 #include "keeping.h"
 #include "mixer.h"
 #include <algorithm>
@@ -43,11 +44,16 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <utility>
+#include <window.capnp.h>
+#include <window.rpc.h>
 
 namespace desktop::audio {
 namespace {
 constexpr uint32_t kFrames = 1024, kBuffers = 8, kStride = 4096, kStreams = 32;
 constexpr size_t kPoolSize = size_t{kBuffers} * kStride;
+
+// How long sound goes to nobody after headphones disconnect, for the players told to pause to.
+constexpr auto kHush = std::chrono::milliseconds(500);
 
 // Broadcast notifications on the service's single executor. Predicates live in the caller;
 // notifications only cause them to be checked again.
@@ -81,8 +87,9 @@ class Stream;
 struct Device {
   struct Output {
     std::string identifier, name, identity;
-    // Whether it is a display's, and whether it takes the master volume itself.
-    bool display = false, volume = false;
+    Choice::Kind kind = Choice::Kind::kBuiltIn;
+    // Whether it takes the master volume itself.
+    bool volume = false;
   };
   std::string name;
   std::unique_ptr<base::rpc::Client> transport;
@@ -97,7 +104,7 @@ struct Device {
 struct Offered {
   std::shared_ptr<Device> device;
   std::string identifier, identity, label;
-  bool display = false;
+  Choice::Kind kind = Choice::Kind::kBuiltIn;
 };
 
 // The service, which also serves the bar's volume (library/bar/README.md): the speaker, its
@@ -129,10 +136,10 @@ public:
 
   // What every device lists that can play, devices in the order Device Manager names them.
   std::vector<Offered> offered() const;
-  // The output to play through: the chosen one while it is offered, else the first built-in one,
-  // else the first.
+  // The output to play through, as choice_ says.
   std::optional<Offered> wanted() const;
-  // Chooses the offered output `identity` names, saving the choice. False if none is offered.
+  // Chooses the offered output `identity` names, saving the choice unless it is a Bluetooth one.
+  // False if none is offered.
   bool chooseOutput(const std::string &identity);
   uint32_t outputsGeneration = 1;
 
@@ -160,6 +167,16 @@ private:
   // Stops the session's device and awaits every period it was given.
   base::Async<bool> endSession();
   base::Async<SystemCallError> enqueue();
+  // Mixes the next period into `pcm`, which the caller plays or not.
+  void mix(std::span<uint8_t> pcm);
+  // Tells callers which of their buffers the periods mixed so far have finished with.
+  void finishMixed();
+  // Whether the session plays through headphones that disconnected.
+  bool leftBehind() const;
+  // Pauses what plays, for headphones that disconnected, and plays to nobody while it does, so
+  // nothing is heard through whatever plays next.
+  base::Async<bool> hush();
+  base::Task pausePlayers();
   // The master volume as the mix applies it: unity where the session's output takes the volume
   // itself, which a period mixed at zero still silences.
   uint32_t masterGain() const;
@@ -212,11 +229,12 @@ private:
   // be known.
   bool devicesKnown_ = false;
   base::Waiters settling_{executor};
-  // The identity system.audio.output names.
-  std::string preferred_;
+  // Which output is wanted; system.audio.output is what it prefers.
+  Choice choice_;
   // The session: the device and output it plays through, its pool, and the periods it was given.
   std::shared_ptr<Device> playing_;
   std::string playingOutput_;
+  bool playingBluetooth_ = false;
   // Whether the session's output takes the master volume itself, the percentage it was last
   // given, and whether a call giving it one is under way.
   bool outputVolume_ = false;
@@ -506,7 +524,7 @@ public:
     for (unsigned index = 0; index < list.size(); ++index) {
       list[index].setIdentity(offered[index].identity.c_str());
       list[index].setName(offered[index].label.c_str());
-      list[index].setDisplay(offered[index].display);
+      list[index].setDisplay(offered[index].kind == Choice::Kind::kDisplay);
     }
     auto wanted = audio.wanted();
     context.results().setPlaying(wanted ? wanted->identity.c_str() : "");
@@ -745,8 +763,7 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
   context.reply();
 }
 void Audio::setPreferred(std::string identity) {
-  if (identity != preferred_) {
-    preferred_ = std::move(identity);
+  if (choice_.prefer(std::move(identity))) {
     outputsChanged();
   }
 }
@@ -768,7 +785,7 @@ std::vector<Offered> Audio::offered() const {
       continue;
     }
     for (const auto &output : device->outputs) {
-      outputs.push_back({device, output.identifier, output.identity, output.name, output.display});
+      outputs.push_back({device, output.identifier, output.identity, output.name, output.kind});
     }
   }
   // Outputs of the same name, as two identical monitors, are numbered after the first.
@@ -787,30 +804,26 @@ std::vector<Offered> Audio::offered() const {
 }
 std::optional<Offered> Audio::wanted() const {
   auto outputs = offered();
-  if (outputs.empty()) {
-    return std::nullopt;
-  }
+  std::vector<Choice::Output> choices;
   for (const auto &output : outputs) {
-    if (!preferred_.empty() && output.identity == preferred_) {
-      return output;
-    }
+    choices.push_back({output.identity, output.kind});
   }
-  for (const auto &output : outputs) {
-    if (!output.display) {
-      return output;
-    }
-  }
-  return outputs.front();
+  auto picked = choice_.among(choices);
+  return picked ? std::optional(outputs[*picked]) : std::nullopt;
 }
 bool Audio::chooseOutput(const std::string &identity) {
   auto outputs = offered();
-  if (std::none_of(outputs.begin(), outputs.end(),
-                   [&](const Offered &output) { return output.identity == identity; })) {
+  auto found = std::ranges::find(outputs, identity, &Offered::identity);
+  if (found == outputs.end()) {
     return false;
   }
-  if (identity != preferred_) {
-    setPreferred(identity);
+  auto playing = wanted()->identity;
+  auto saved = choice_.preferred();
+  if (choice_.choose({found->identity, found->kind}) && (identity != saved)) {
     keep("output", settings::Value(identity));
+  }
+  if (wanted()->identity != playing) {
+    outputsChanged();
   }
   return true;
 }
@@ -889,11 +902,19 @@ base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
       break;
     }
     since = answered.results().getGeneration();
-    device->outputs.clear();
+    auto before = std::exchange(device->outputs, {});
     for (auto output : answered.results().getOutputs()) {
-      device->outputs.push_back(
-          {output.getIdentifier().cStr(), output.getName().cStr(), output.getIdentity().cStr(),
-           output.getKind() == ::AudioOutput::OutputKind::DISPLAY, output.getVolume()});
+      auto kind = output.getKind() == ::AudioOutput::OutputKind::DISPLAY ? Choice::Kind::kDisplay
+                  : output.getKind() == ::AudioOutput::OutputKind::BLUETOOTH
+                      ? Choice::Kind::kBluetooth
+                      : Choice::Kind::kBuiltIn;
+      device->outputs.push_back({output.getIdentifier().cStr(), output.getName().cStr(),
+                                 output.getIdentity().cStr(), kind, output.getVolume()});
+      const auto &listed = device->outputs.back();
+      if ((kind == Choice::Kind::kBluetooth) &&
+          (std::ranges::find(before, listed.identity, &Device::Output::identity) == before.end())) {
+        choice_.appeared(listed.identity);
+      }
     }
     device->listed = true;
     outputsChanged();
@@ -994,6 +1015,7 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   depth = periods;
   playing_ = device;
   playingOutput_ = target.identifier;
+  playingBluetooth_ = target.kind == Choice::Kind::kBluetooth;
   base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
                 target.identifier.c_str(), device->name.c_str(), selected);
   // An output that takes the volume itself has it before it starts, after any call to the last
@@ -1055,6 +1077,17 @@ base::Async<SystemCallError> Audio::enqueue() {
       uint64_t{frames} * 4 > outputSize_ - offset) {
     co_return SystemCallError::kInvalid;
   }
+  mix({pcm_ + offset, size_t{frames} * 4});
+  std::atomic_thread_fence(std::memory_order_release);
+  auto submit = output.submitRequest();
+  submit.setBuffer(lease.getBuffer());
+  submit.setLease(lease.getLease());
+  submit.setFrames(frames);
+  pending_.push_back(submit.send());
+  finishMixed();
+  co_return SystemCallError::kSuccess;
+}
+void Audio::mix(std::span<uint8_t> pcm) {
   std::array<Source *, kStreams> sources{};
   size_t count = 0;
   for (auto &caller : callers_) {
@@ -1069,8 +1102,7 @@ base::Async<SystemCallError> Audio::enqueue() {
     }
     sources[count++] = stream.source.get();
   }
-  auto audible =
-      render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, masterGain());
+  auto audible = render(std::span(sources).first(count), pcm, masterGain());
   // Who sounded, for the hold on the machine and the programs' bands; a silent period, as a muted
   // one is, names nobody.
   auto now = static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000);
@@ -1087,13 +1119,9 @@ base::Async<SystemCallError> Audio::enqueue() {
   if (keeping_.period(sounding_, now)) {
     rethinkHold();
   }
-  std::atomic_thread_fence(std::memory_order_release);
-  auto submit = output.submitRequest();
-  submit.setBuffer(lease.getBuffer());
-  submit.setLease(lease.getLease());
-  submit.setFrames(frames);
-  pending_.push_back(submit.send());
   ++queued;
+}
+void Audio::finishMixed() {
   for (auto &caller : callers_) {
     auto &stream = *caller->stream;
     if (!stream.configured) {
@@ -1105,10 +1133,53 @@ base::Async<SystemCallError> Audio::enqueue() {
     stream.source->completed.clear();
     stream.changed.notify();
   }
-  co_return SystemCallError::kSuccess;
+}
+bool Audio::leftBehind() const {
+  auto outputs = offered();
+  return playingBluetooth_ && std::ranges::none_of(outputs, [this](const Offered &output) {
+           return (output.device == playing_) && (output.identifier == playingOutput_);
+         });
+}
+base::Async<bool> Audio::hush() {
+  executor.spawn(pausePlayers());
+  std::vector<uint8_t> nowhere(size_t{frames} * 4);
+  auto period = std::chrono::nanoseconds(uint64_t{frames} * 1'000'000'000 / rate);
+  auto timer = base::Timer::create();
+  auto start = base::MonotonicClock::now();
+  for (auto at = start; (at < start + kHush) && streamCount(); at += period) {
+    mix(nowhere);
+    ++consumed;
+    finishMixed();
+    timer.set(at + period);
+    if (co_await base::Awaitable(executor, timer.handle()) != SystemCallError::kSuccess) {
+      co_return false;
+    }
+  }
+  co_return true;
+}
+base::Task Audio::pausePlayers() {
+  auto request = registry_.openRequest();
+  request.setName("windows");
+  auto opened = co_await request.send();
+  auto status = opened.status();
+  if (opened.ok()) {
+    base::rpc::Client transport(executor, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client compositor(transport);
+    transport.start();
+    status = (co_await compositor.pausePlaybackRequest().send()).status();
+    transport.stop();
+  }
+  if (status != SystemCallError::kSuccess) {
+    base::logWarning("Players could not be paused as the headphones disconnected: %ld.",
+                     static_cast<long>(status));
+  }
 }
 base::Async<SystemCallError> Audio::play(bool &failed) {
   auto moved = [this] {
+    if (leftBehind()) {
+      return true;
+    }
     auto target = wanted();
     return target && (target->device != playing_ || target->identifier != playingOutput_);
   };
@@ -1187,7 +1258,11 @@ base::Task Audio::pump() {
       playing_->failed = true;
       outputsChanged();
     }
+    auto disconnected = leftBehind();
     co_await endSession();
+    if (disconnected && streamCount()) {
+      co_await hush();
+    }
     if (!streamCount()) {
       status = SystemCallError::kSuccess;
       break;

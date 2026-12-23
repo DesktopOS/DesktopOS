@@ -2371,12 +2371,11 @@ def main() -> int:
             if arguments.headless:
                 command = add_usb_network(command)
                 line = (line + f" usbnettest={USB_NETWORK_ADDRESS}").strip()
-            # With Bluetooth, the suite steers the simulated mouse at btmouse, the keyboard at btkeyboard, the phone at
-            # btphone, the gamepad at btgamepad and the headphones at btheadphones; without, it skips those checks.
+            # With Bluetooth, the suite steers the simulated peripherals at the ports btports lists; without, it skips
+            # those checks.
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
-                names = zip(PERIPHERALS, bluetooth[1:])
-                line = (line + "".join(f" bt{name}={port}" for name, port in names)).strip()
+                line = (line + " btports=" + ",".join(str(port) for port in bluetooth[1:])).strip()
         if software:
             line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
@@ -2674,7 +2673,7 @@ def free_port() -> int:
 
 
 # The simulated peripherals, each a script in tools/bluetooth: the mouse, keyboard, gamepad and headphones the suite
-# pairs with, and the phone it hears.
+# pairs with, and the phone it hears. Their order is that of the suite's list (apps/testsuite/peripheral.h).
 PERIPHERALS = ("mouse", "keyboard", "phone", "gamepad", "headphones")
 
 

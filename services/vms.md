@@ -1159,7 +1159,7 @@ guests, and under QEMU's x86_64 emulation with more than one processor, as `gues
 grow, so the checks that it grows and runs short skip themselves unless the run has `--memory 4G` or
 more.
 
-Where run.py passed `btgamepad=`, `linux` pairs the
+Where run.py passed `btports=`, `linux` pairs the
 [simulated gamepad](../drivers/bluetooth.md#testing-under-qemu), and checks that a button pressed on
 it reaches a program in Linux and a report written there reaches it, that both do once the guest has
 been saved and resumed, and that Linux has no controller once it is forgotten. The controllers sheet

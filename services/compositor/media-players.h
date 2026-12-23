@@ -50,6 +50,17 @@ public:
     std::erase_if(players_, [player](const Known &known) { return known.player == player; });
   }
 
+  // The players that play now, for pausing them all.
+  std::vector<Player> playing() const {
+    std::vector<Player> found;
+    for (const auto &known : players_) {
+      if (known.playback == Playback::kPlaying) {
+        found.push_back(known.player);
+      }
+    }
+    return found;
+  }
+
   // The player a key goes to while the program `focused` has the keyboard focus, zero for none, or
   // null when there is none. One that has played nothing yet gets keys only with the focus.
   Player chosen(uint64_t focused) const {

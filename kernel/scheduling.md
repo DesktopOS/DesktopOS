@@ -185,7 +185,7 @@ declare it. Everything without the key runs at normal.
 
 | Level | Programs | Why |
 |---|---|---|
-| `high` (6) | Audio, and the audio and input drivers: HDA, IntelAudio, VirtioSound, i8042, the PS/2 keyboard and mouse, xHCI, USB HID, I2C HID, LPSS I2C, the AMD MP2, the AMD and Intel GPIO, the HID keyboard, pointer, touchpad and touchscreen, the virtio keyboard and pointer | A missed audio period is audible and a late key or pointer event is felt, and both are short bursts of work |
+| `high` (6) | Audio, and the audio and input drivers: HDA, IntelAudio, VirtioSound, i8042, the PS/2 keyboard and mouse, xHCI, USB HID, I2C HID, LPSS I2C, the AMD MP2, the AMD and Intel GPIO, the HID keyboard, pointer, touchpad and touchscreen, the virtio keyboard and pointer, Bluetooth | A missed audio period is audible and a late key or pointer event is felt, and both are short bursts of work |
 | `above-normal` (5) | The Compositor and the display drivers: AmdGpu, IntelGpu, VirtioGpu, FirmwareFb | A frame should not wait behind a compile, but input that drives it should not wait behind a frame |
 | `normal` (4) | Everything else, storage and network included | Throughput work that is fair-shared with programs |
 

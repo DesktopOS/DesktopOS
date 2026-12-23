@@ -1,7 +1,8 @@
 # PCM playback
 
 `VirtioSound`, [Hda](hda.md) and [IntelAudio](intelaudio/README.md) publish an
-`audio-output` device through Device Manager. The [Audio service](../services/audio.md)
+`audio-output` device through Device Manager, and the
+[Bluetooth driver](bluetooth.md#audio-devices) one for each audio device it is paired with. The [Audio service](../services/audio.md)
 opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
 applications submit PCM through the service.
 The sections below describe VirtioSound; [HDA playback](hda.md) and
@@ -83,10 +84,11 @@ follows changes: generations start at 1 and move whenever the list changes, 0 re
 once, and the generation last answered waits for a change, one wait to a connection.
 Each output has an `identifier` that `configure` takes, a `name` a person knows it by,
 an `identity` that names it across restarts so a choice of it can be remembered, and
-whether it is the device's own or a display's. VirtioSound lists one output, `Speakers`,
+whether it is the device's own, a display's or a Bluetooth device's. VirtioSound lists one output, `Speakers`,
 the stream it selected, whose identity names the device; [HDA](hda.md#outputs) lists its
 analog codec's one output or a display's for each monitor that takes audio; IntelAudio
-lists the XPS 13's `Speakers` once its amplifiers are up. The
+lists the XPS 13's `Speakers` once its amplifiers are up; and the Bluetooth driver lists
+headphones while they are connected. The
 [Audio service](../services/audio.md#choosing-the-output) follows every device's list.
 
 An output whose `volume` is true takes its volume itself, after the device's own

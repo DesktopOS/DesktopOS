@@ -1128,6 +1128,10 @@ interface Compositor {
   # does what it can of it and ignores the rest. At most 16 keys wait to be asked for, after which
   # more are dropped. One call waits at a time on a connection; another fails with kNotReady.
   mediaKey @42 () -> (key :MediaKey);
+
+  # Pauses everything that plays, as headphones disconnecting does: each player that said it plays
+  # is given its play/pause key. kAccessDenied without `windows:media`.
+  pausePlayback @43 () -> ();
 }
 
 # What Compositor.setPlayback says.

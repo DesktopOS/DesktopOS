@@ -1785,6 +1785,8 @@ public:
 
   // Gives a media key to the player it is meant for, if there is one.
   void pressMediaKey(::MediaKey key);
+  // Gives every player that plays its play/pause key (Compositor.pausePlayback).
+  void pausePlayback();
 
   // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
@@ -2660,6 +2662,8 @@ private:
   desktop::base::Timer bandsTimer_;
   bool bandsArmed_ = false;
   std::map<const desktop::base::rpc::Server *, MediaKeys> mediaKeys_;
+  void giveMediaKey(const desktop::base::rpc::Server *player, ::MediaKey key);
+  void dropEndedPlayers();
   void answerMediaKey(MediaKeys &keys);
 
   // The programs holding the display, sorted, and the connection that named them, which takes them
@@ -10981,8 +10985,8 @@ void Screen::mediaKey(desktop::rpc::Compositor::MediaKeyContext context) {
   answerMediaKey(keys);
 }
 
-void Screen::pressMediaKey(::MediaKey key) {
-  // A program that has ended stays listed until its connection is reaped, and cannot take a key.
+// A program that has ended stays listed until its connection is reaped, and cannot take a key.
+void Screen::dropEndedPlayers() {
   std::vector<const desktop::base::rpc::Server *> ended;
   for (const auto &[server, keys] : mediaKeys_) {
     if (server->finished()) {
@@ -10992,12 +10996,24 @@ void Screen::pressMediaKey(::MediaKey key) {
   for (const auto *server : ended) {
     players_.gone(server);
   }
-  const auto *chosen =
-      static_cast<const desktop::base::rpc::Server *>(players_.chosen(focusedSession()));
-  if (!chosen) {
-    return;
+}
+
+void Screen::pressMediaKey(::MediaKey key) {
+  dropEndedPlayers();
+  if (const auto *chosen = players_.chosen(focusedSession())) {
+    giveMediaKey(static_cast<const desktop::base::rpc::Server *>(chosen), key);
   }
-  auto &keys = mediaKeys_[chosen];
+}
+
+void Screen::pausePlayback() {
+  dropEndedPlayers();
+  for (const auto *player : players_.playing()) {
+    giveMediaKey(static_cast<const desktop::base::rpc::Server *>(player), ::MediaKey::PLAY_PAUSE);
+  }
+}
+
+void Screen::giveMediaKey(const desktop::base::rpc::Server *player, ::MediaKey key) {
+  auto &keys = mediaKeys_[player];
   if (keys.pressed.size() < kMostMediaKeys) {
     keys.pressed.push_back(key);
   }
@@ -11126,14 +11142,15 @@ public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
-                    std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar)
+                    std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar,
+                    bool media)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
         activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
-        bar_(bar) {
+        bar_(bar), media_(media) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -11727,6 +11744,18 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled pausePlayback(PausePlaybackContext context) override {
+    if (!media_) {
+      desktop::base::logWarning("%s may not pause what plays: it was not given windows:media.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.pausePlayback();
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -11805,6 +11834,9 @@ private:
 
   // `windows:bar`: items of the program's own on the desktop's bar.
   bool bar_ = false;
+
+  // `windows:media`: pausing what other programs play.
+  bool media_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -11887,6 +11919,8 @@ public:
     auto screenshots = std::any_of(scopes.begin(), scopes.end(),
                                    [](auto scope) { return scope == "screenshots"; });
     auto bar = std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "bar"; });
+    auto media =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "media"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -11896,7 +11930,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots, bar);
+        std::move(launchers), clipboard, screenshots, bar, media);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

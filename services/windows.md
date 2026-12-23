@@ -2349,6 +2349,10 @@ to the same program, which ignores what it cannot do. `MediaPlayers` in
 [media-players.h](compositor/media-players.h) decides, tested on the build machine as `media key
 routing`.
 
+`Compositor.pausePlayback` gives every player that says it plays its play/pause key, and leaves one
+that is paused alone. The [Audio service](audio.md#choosing-the-output) calls it when headphones
+disconnect. It needs `windows:media`, which only the system's manifests grant.
+
 The keys work while the session is locked and during [keyboard capture](#keyboard-capture). At most
 16 presses wait for a program that has not asked for them.
 

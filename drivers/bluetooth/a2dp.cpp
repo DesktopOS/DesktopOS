@@ -1,0 +1,883 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Sound to a Bluetooth audio device
+ *   Desktop Drivers
+ **********************************************************/
+#include "a2dp.h"
+#include "answer.h"
+
+#include <algorithm>
+#include <atomic>
+#include <base/log.h>
+#include <base/system/process.h>
+#include <base/timer.h>
+#include <cstring>
+#include <utility>
+
+namespace desktop::bluetooth {
+namespace {
+using avdtp::Kind;
+using avdtp::Message;
+using avdtp::Signal;
+
+// How long a peer has to answer a command, and to open a channel.
+constexpr auto kReplyWait = std::chrono::seconds(4);
+
+// How long a peer that connected by itself has to set the stream up before this side does, as
+// Android gives one, and how long lies between this side's attempts.
+constexpr auto kPeerLeads = std::chrono::seconds(2);
+constexpr auto kRetryWait = std::chrono::seconds(2);
+constexpr int kTries = 3;
+
+// How long after a session ends its stream is suspended, so one track after another does not stop
+// the headphones' own amplifier, and how often a stream a session cannot play through is started
+// again.
+constexpr auto kRest = std::chrono::seconds(5);
+constexpr auto kRestartWait = std::chrono::seconds(2);
+
+// A session further behind its clock than this goes on from now, dropping nothing.
+constexpr auto kLate = std::chrono::milliseconds(200);
+
+// How long headphones take from a sample arriving to its being heard, until they say.
+constexpr uint32_t kAssumedDelayFrames = avdtp::Sbc::kRate * 150 / 1000;
+
+// The media packets that wait for the radio before the oldest is dropped, about a quarter of a
+// second at seven frames each, and the most a packet carries: what is left of the longest one the
+// radio sends at once, after L2CAP's header.
+constexpr uint16_t kMostWaiting = 14;
+constexpr size_t kMostPacket = 1021 - 4;
+
+constexpr const char *kOutput = "stream";
+
+uint8_t endpoint(uint8_t id) { return static_cast<uint8_t>(id << 2); }
+
+bool accepted(const std::optional<Message> &reply) {
+  return reply && (reply->kind == Kind::kAccept);
+}
+
+base::Task expire(base::Executor &executor,
+                  std::shared_ptr<Answer<std::optional<Message>>> answer) {
+  auto timer = base::Timer::create();
+  timer.setAfter(kReplyWait);
+  (void)co_await base::Awaitable(executor, timer.handle());
+  answer->offer(std::nullopt);
+}
+
+base::MonotonicClock::duration timeOf(uint64_t frames) {
+  return std::chrono::nanoseconds(frames * 1'000'000'000 / avdtp::Sbc::kRate);
+}
+
+sbc_frame frameOf(const avdtp::Sbc &codec) {
+  sbc_frame frame{};
+  frame.freq = SBC_FREQ_48K;
+  frame.mode = SBC_MODE_JOINT_STEREO;
+  frame.bam = SBC_BAM_LOUDNESS;
+  frame.nblocks = 16;
+  frame.nsubbands = 8;
+  frame.bitpool = codec.bitpool;
+  return frame;
+}
+} // namespace
+
+// One connection to the device.
+class AudioPeer::Output : public rpc::AudioOutput::Service {
+public:
+  explicit Output(AudioPeer &peer) : peer_(peer) {}
+
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().initSampleRates(1).set(0, avdtp::Sbc::kRate);
+    context.results().setMinPeriodFrames(kMinFrames);
+    context.results().setMaxPeriodFrames(kMaxFrames);
+    context.results().setQueuePeriods(kSlots);
+    context.reply();
+    co_return;
+  }
+
+  // Taken while the headphones are disconnected too, since they may have gone as it was asked for.
+  base::rpc::Handled configure(ConfigureContext context) override {
+    if (gone_ || peer_.ended_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (peer_.owner_ || std::ranges::any_of(peer_.slots_, &Slot::busy)) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    if (auto output = context.params().getOutput(); output.size() && (output != kOutput)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto frames = context.params().getPeriodFrames();
+    if ((frames < kMinFrames) || (frames > kMaxFrames) ||
+        (context.params().getSampleRate() != avdtp::Sbc::kRate)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    constexpr size_t kPoolSize = size_t{kSlots} * kStride;
+    try {
+      auto pages = base::Pageset::create(kPoolSize, kPagesetRevocable);
+      pages.alloc(0, kPoolSize);
+      auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPoolSize);
+      auto samples = mapping.map(pages, kPoolSize, MemoryPermissions::kRead);
+      context.handles.pages =
+          pages.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                          PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
+      peer_.pages_ = std::move(pages);
+      peer_.mapping_ = std::move(mapping);
+      peer_.samples_ = reinterpret_cast<const uint8_t *>(samples);
+    } catch (const std::exception &error) {
+      context.fail(base::errorOf(error));
+      co_return;
+    }
+    peer_.owner_ = this;
+    peer_.periodFrames_ = frames;
+    peer_.slots_ = {};
+    // The last session's stream is not suspended under this one.
+    ++peer_.run_;
+    if (context.reply() != SystemCallError::kSuccess) {
+      peer_.release();
+    }
+  }
+
+  base::rpc::Handled acquire(AcquireContext context) override {
+    if (auto error = held(); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    auto free = std::ranges::find_if(peer_.slots_,
+                                     [](const Slot &slot) { return !slot.busy && !slot.leased; });
+    if (free == peer_.slots_.end()) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    free->leased = true;
+    free->lease = ++peer_.nextLease_;
+    auto index = static_cast<uint32_t>(free - peer_.slots_.begin());
+    context.results().setBuffer(index);
+    context.results().setLease(free->lease);
+    context.results().setOffset(uint64_t{index} * kStride);
+    context.results().setCapacityFrames(peer_.periodFrames_);
+    if (context.reply() != SystemCallError::kSuccess) {
+      free->leased = false;
+    }
+  }
+
+  base::rpc::Handled discard(DiscardContext context) override {
+    if (auto error = held(); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    auto *slot = leased(context.params().getBuffer(), context.params().getLease());
+    if (!slot) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    slot->leased = false;
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled submit(SubmitContext context) override {
+    if (auto error = held(); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    auto index = context.params().getBuffer();
+    auto *slot = leased(index, context.params().getLease());
+    if (!slot) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    slot->leased = false;
+    if (context.params().getFrames() != peer_.periodFrames_) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    slot->busy = true;
+    slot->done = slot->canceled = false;
+    peer_.queue_.push_back(index);
+    peer_.submitted_.notify();
+    while (!slot->done && !slot->canceled) {
+      co_await peer_.completed_;
+    }
+    slot->busy = false;
+    if (slot->canceled) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    context.results().setLatencyFrames(peer_.latency());
+    context.reply();
+  }
+
+  // The clock starts once the headphones have, so what plays first is heard.
+  base::rpc::Handled start(StartContext context) override {
+    if (auto error = held(); error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    if (peer_.running_) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    peer_.running_ = true;
+    auto run = ++peer_.run_;
+    (void)co_await peer_.begin();
+    if (run != peer_.run_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    peer_.executor_.spawn(peer_.pace(run));
+    context.reply();
+  }
+
+  base::rpc::Handled stop(StopContext context) override {
+    if (gone_ || peer_.ended_) {
+      context.fail(SystemCallError::kCanceled);
+    } else if (peer_.owner_ != this) {
+      context.fail(SystemCallError::kNotReady);
+    } else {
+      peer_.release();
+      context.reply();
+    }
+    co_return;
+  }
+
+  base::rpc::Handled outputs(OutputsContext context) override {
+    auto since = context.params().getSince();
+    if (since == peer_.outputsGeneration_) {
+      if (waiting_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      waiting_ = true;
+      while (!gone_ && !peer_.ended_ && (since == peer_.outputsGeneration_)) {
+        co_await peer_.outputsChanged_;
+      }
+      waiting_ = false;
+    }
+    if (gone_ || peer_.ended_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto list = context.results().initOutputs(peer_.listed_ ? 1 : 0);
+    if (peer_.listed_) {
+      auto output = list[0];
+      output.setIdentifier(kOutput);
+      output.setName(peer_.label_.empty() ? peer_.name_.c_str() : peer_.label_.c_str());
+      output.setIdentity(("bluetooth:" + peer_.name_).c_str());
+      output.setKind(::AudioOutput::OutputKind::BLUETOOTH);
+    }
+    context.results().setGeneration(peer_.outputsGeneration_);
+    context.reply();
+  }
+
+  // The connection closed.
+  static void disconnected(void *state) {
+    auto &output = *static_cast<Output *>(state);
+    output.gone_ = true;
+    if (output.peer_.owner_ == &output) {
+      output.peer_.release();
+    }
+    output.peer_.outputsChanged_.notify();
+  }
+
+private:
+  // Whether this connection holds the session.
+  SystemCallError held() const {
+    return (gone_ || peer_.ended_)  ? SystemCallError::kCanceled
+           : (peer_.owner_ != this) ? SystemCallError::kNotReady
+                                    : SystemCallError::kSuccess;
+  }
+
+  Slot *leased(uint32_t index, uint64_t lease) {
+    if ((index >= kSlots) || !peer_.slots_[index].leased || (peer_.slots_[index].lease != lease)) {
+      return nullptr;
+    }
+    return &peer_.slots_[index];
+  }
+
+  AudioPeer &peer_;
+  bool gone_ = false;
+  bool waiting_ = false;
+};
+
+struct AudioPeer::Caller {
+  explicit Caller(AudioPeer &peer) : output(peer) {}
+  Output output;
+  std::unique_ptr<rpc::AudioOutput::Server> server;
+};
+
+AudioPeer::AudioPeer(base::Executor &executor, std::string name, Opener open)
+    : executor_(executor), name_(std::move(name)), open_(std::move(open)), events_(executor),
+      outputsChanged_(executor), submitted_(executor), completed_(executor) {}
+
+AudioPeer::~AudioPeer() = default;
+
+void AudioPeer::attach(bool ours) {
+  if (attached_ || ended_) {
+    return;
+  }
+  attached_ = true;
+  tries_ = 0;
+  for (auto &channel : std::exchange(early_, {})) {
+    accept(std::move(channel));
+  }
+  executor_.spawn(establish(link_, !ours));
+}
+
+void AudioPeer::detach() {
+  ++link_;
+  attached_ = false;
+  for (auto &channel : std::exchange(early_, {})) {
+    drop(channel);
+  }
+  if (auto opening = std::exchange(opening_, nullptr)) {
+    (void)opening->offer({});
+  }
+  ++signalingUse_;
+  drop(std::exchange(signaling_, {}));
+  for (auto &[label, reply] : std::exchange(replies_, {})) {
+    reply->offer(std::nullopt);
+  }
+  source_.reset();
+  dropMedia();
+  reconsider();
+}
+
+void AudioPeer::take(Channel channel) {
+  if (ended_) {
+    drop(channel);
+  } else if (attached_) {
+    accept(std::move(channel));
+  } else {
+    early_.push_back(std::move(channel));
+  }
+}
+
+void AudioPeer::accept(Channel channel) {
+  if (!signaling_.is_alive()) {
+    listen(std::move(channel));
+  } else if (source_.open() && !media_.is_alive()) {
+    useMedia(std::move(channel));
+  } else {
+    drop(channel);
+  }
+  reconsider();
+}
+
+void AudioPeer::connect(base::Channel client) {
+  reap();
+  auto caller = std::make_unique<Caller>(*this);
+  caller->server =
+      std::make_unique<rpc::AudioOutput::Server>(executor_, std::move(client), caller->output);
+  caller->server->onEnded(&Output::disconnected, &caller->output);
+  caller->server->start();
+  callers_.push_back(std::move(caller));
+}
+
+void AudioPeer::end() {
+  ended_ = true;
+  detach();
+  release();
+  for (auto &caller : callers_) {
+    caller->server->close();
+  }
+  outputsChanged_.notify();
+}
+
+bool AudioPeer::finished() const {
+  return ended_ && !working_ && std::ranges::all_of(callers_, [](const auto &caller) {
+           return caller->server->finished() && caller->server->idle();
+         });
+}
+
+void AudioPeer::reap() {
+  std::erase_if(callers_, [](const auto &caller) {
+    return caller->server->finished() && caller->server->idle();
+  });
+}
+
+// Closes a channel this has no use for. Sapphire closes only one that was activated.
+void AudioPeer::drop(const Channel &channel) {
+  if (channel.is_alive()) {
+    (void)channel->Activate([](bt::ByteBufferPtr) {}, [] {});
+  }
+  if (channel.is_alive()) {
+    channel->Deactivate();
+  }
+}
+
+void AudioPeer::listen(Channel channel) {
+  if (!channel.is_alive()) {
+    return;
+  }
+  signaling_ = channel;
+  unpacker_ = {};
+  auto use = ++signalingUse_;
+  // Packets that came already are received here.
+  if (!channel->Activate(
+          [this, use](bt::ByteBufferPtr packet) {
+            if (packet && (use == signalingUse_)) {
+              received(*packet);
+            }
+          },
+          [this, use] {
+            if (use == signalingUse_) {
+              signalingClosed();
+            }
+          })) {
+    signaling_ = {};
+  }
+}
+
+void AudioPeer::received(const bt::ByteBuffer &packet) {
+  auto message = unpacker_.add(std::span(packet.data(), packet.size()));
+  if (!message) {
+    return;
+  }
+  if (message->kind != Kind::kCommand) {
+    if (auto found = replies_.find(message->label); found != replies_.end()) {
+      auto reply = std::move(found->second);
+      replies_.erase(found);
+      reply->offer(std::move(message));
+    }
+    return;
+  }
+  auto before = source_.state();
+  auto answer = source_.answer(*message);
+  (void)send(answer);
+  if (answer.kind != Kind::kAccept) {
+    base::logInfo("%s: refused signal %u, %zu byte(s).", name_.c_str(),
+                  static_cast<unsigned>(message->signal), message->body.size());
+  } else if (message->signal == Signal::kAbort) {
+    dropMedia();
+  } else if (message->signal == Signal::kDelayReport) {
+    base::logInfo("%s takes %u ms to play what it receives.", name_.c_str(),
+                  source_.delay().value_or(0) / 10u);
+  }
+  if (source_.state() != before) {
+    reconsider();
+    events_.notify();
+  }
+}
+
+void AudioPeer::signalingClosed() {
+  signaling_ = {};
+  for (auto &[label, reply] : std::exchange(replies_, {})) {
+    reply->offer(std::nullopt);
+  }
+  source_.reset();
+  dropMedia();
+  reconsider();
+}
+
+bool AudioPeer::send(const Message &message) {
+  if (!signaling_.is_alive()) {
+    return false;
+  }
+  for (const auto &packet : avdtp::pack(message, signaling_->max_tx_sdu_size())) {
+    if (!signaling_->Send(std::make_unique<bt::DynamicByteBuffer>(
+            bt::BufferView(packet.data(), packet.size())))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+base::Async<std::optional<Message>> AudioPeer::command(Signal signal, avdtp::Bytes body) {
+  auto label = nextLabel_;
+  nextLabel_ = (nextLabel_ + 1) & 15;
+  auto reply = std::make_shared<Reply>(executor_);
+  replies_[label] = reply;
+  if (!send({label, Kind::kCommand, signal, std::move(body)})) {
+    replies_.erase(label);
+    co_return std::nullopt;
+  }
+  executor_.spawn(expire(executor_, reply));
+  auto answer = co_await reply->wait();
+  if (auto found = replies_.find(label); (found != replies_.end()) && (found->second == reply)) {
+    replies_.erase(found);
+  }
+  if (!answer) {
+    base::logWarning("%s did not answer signal %u.", name_.c_str(), static_cast<unsigned>(signal));
+  } else if (answer->kind != Kind::kAccept) {
+    base::logWarning("%s refused signal %u, code %#x.", name_.c_str(),
+                     static_cast<unsigned>(signal),
+                     answer->body.empty() ? 0u : answer->body.back());
+  }
+  co_return answer;
+}
+
+base::Async<AudioPeer::Channel> AudioPeer::openChannel() {
+  auto link = link_;
+  auto opened = std::make_shared<Answer<Channel>>(executor_);
+  opening_ = opened;
+  open_([opened](Channel channel) {
+    if (!opened->offer(channel)) {
+      drop(channel);
+    }
+  });
+  auto channel = co_await opened->wait();
+  if (link != link_) {
+    drop(channel);
+    co_return Channel();
+  }
+  opening_ = nullptr;
+  co_return channel;
+}
+
+template <typename Done>
+base::Async<bool> AudioPeer::until(std::chrono::nanoseconds most, Done done) {
+  auto deadline = base::deadlineAfter(most);
+  executor_.spawn(wakeAfter(most));
+  while (!done()) {
+    if (base::MonotonicClock::now() >= deadline) {
+      co_return false;
+    }
+    co_await events_;
+  }
+  co_return true;
+}
+
+base::Task AudioPeer::wakeAfter(std::chrono::nanoseconds delay) {
+  Working working(*this);
+  auto timer = base::Timer::create();
+  timer.setAfter(delay);
+  (void)co_await base::Awaitable(executor_, timer.handle());
+  events_.notify();
+}
+
+// Sets the stream up on the link numbered `link`, unless the peer does.
+base::Task AudioPeer::establish(uint64_t link, bool wait) {
+  if (establishing_) {
+    co_return;
+  }
+  Working working(*this);
+  establishing_ = true;
+  auto over = [this, link] { return (link != link_) || ready(); };
+  if (wait) {
+    (void)co_await until(kPeerLeads, over);
+  }
+  while (!over() && (tries_ < kTries)) {
+    if (tries_++) {
+      (void)co_await until(kRetryWait, over);
+    }
+    if (!over() && !(co_await setUp(link)) && !over()) {
+      (void)co_await tearDown();
+    }
+  }
+  establishing_ = false;
+  if (link != link_) {
+    // The link that replaced it could not start its own meanwhile.
+    if (attached_ && !ready()) {
+      executor_.spawn(establish(link_, true));
+    }
+  } else if (!ready()) {
+    base::logWarning("%s is connected, but no stream to it could be set up.", name_.c_str());
+  }
+}
+
+base::Async<bool> AudioPeer::setUp(uint64_t link) {
+  // Whether the peer began to set the stream up meanwhile, which is then left to it.
+  auto theirs = [this] { return source_.state() != avdtp::Source::State::kIdle; };
+  auto yield = [this, link]() -> base::Async<bool> {
+    co_return co_await until(kReplyWait, [this, link] { return (link != link_) || ready(); });
+  };
+  if (!signaling_.is_alive()) {
+    auto channel = co_await openChannel();
+    if (link != link_) {
+      co_return false;
+    }
+    if (signaling_.is_alive()) {
+      drop(channel);
+    } else {
+      listen(std::move(channel));
+    }
+    if (!signaling_.is_alive()) {
+      base::logWarning("%s would not open a signaling channel.", name_.c_str());
+      co_return false;
+    }
+  }
+  if (theirs()) {
+    co_return co_await yield();
+  }
+
+  auto found = co_await command(Signal::kDiscover, {});
+  if (link != link_ || !accepted(found)) {
+    co_return false;
+  }
+  std::optional<std::pair<uint8_t, avdtp::Sbc>> chosen;
+  bool delayReporting = false;
+  for (const auto &candidate : avdtp::readEndpoints(found->body)) {
+    if (!candidate.audio || !candidate.sink || candidate.inUse) {
+      continue;
+    }
+    // A peer older than AVDTP 1.3 knows only the first command, which leaves delay reporting out.
+    auto can = co_await command(Signal::kGetAllCapabilities, {endpoint(candidate.id)});
+    if (can && !accepted(can)) {
+      can = co_await command(Signal::kGetCapabilities, {endpoint(candidate.id)});
+    }
+    if (link != link_ || !can) {
+      co_return false;
+    }
+    auto read = accepted(can) ? avdtp::readCapabilities(can->body) : std::nullopt;
+    if (!read || !read->transport || !read->codec) {
+      continue;
+    }
+    if (auto codec = avdtp::Sbc::choose(*read->codec)) {
+      chosen = {candidate.id, *codec};
+      delayReporting = read->delayReporting;
+      break;
+    }
+  }
+  if (theirs()) {
+    co_return co_await yield();
+  }
+  if (!chosen) {
+    base::logWarning("%s offers no free endpoint that takes SBC at 48 kHz.", name_.c_str());
+    co_return false;
+  }
+
+  // Taken before the peer answers, so it cannot configure this side's endpoint at the same time.
+  auto peer = chosen->first;
+  source_.set(peer, chosen->second, delayReporting);
+  avdtp::Bytes set{endpoint(peer), endpoint(avdtp::Source::kId)};
+  auto configuration = source_.configuration();
+  set.insert(set.end(), configuration.begin(), configuration.end());
+  auto configured = co_await command(Signal::kSetConfiguration, std::move(set));
+  if (link != link_ || !accepted(configured)) {
+    co_return false;
+  }
+  auto opened = co_await command(Signal::kOpen, {endpoint(peer)});
+  if (link != link_ || !accepted(opened) || !theirs()) {
+    co_return false;
+  }
+  source_.opened();
+  auto channel = co_await openChannel();
+  if (link != link_ || !source_.open()) {
+    drop(channel);
+    co_return false;
+  }
+  useMedia(std::move(channel));
+  reconsider();
+  co_return ready();
+}
+
+// Undoes a stream that was set up in part, so the next attempt starts over.
+base::Async<bool> AudioPeer::tearDown() {
+  auto link = link_;
+  if (source_.state() != avdtp::Source::State::kIdle) {
+    (void)co_await command(Signal::kAbort, {endpoint(source_.peer())});
+  }
+  if (link == link_) {
+    source_.reset();
+    dropMedia();
+    reconsider();
+  }
+  co_return true;
+}
+
+void AudioPeer::useMedia(Channel channel) {
+  if (!channel.is_alive()) {
+    return;
+  }
+  auto use = ++mediaUse_;
+  media_ = channel;
+  channel->set_max_tx_queued(kMostWaiting);
+  framesPerPacket_ = avdtp::Packer::framesPerPacket(
+      std::min<size_t>(channel->max_tx_sdu_size(), kMostPacket), source_.codec().frameSize());
+  if (!channel->Activate([](bt::ByteBufferPtr) {},
+                         [this, use] {
+                           if (use == mediaUse_) {
+                             media_ = {};
+                             source_.reset();
+                             reconsider();
+                           }
+                         })) {
+    media_ = {};
+  }
+}
+
+void AudioPeer::dropMedia() {
+  ++mediaUse_;
+  framesPerPacket_ = 0;
+  if (auto channel = std::exchange(media_, {}); channel.is_alive()) {
+    channel->Deactivate();
+  }
+}
+
+void AudioPeer::reconsider() {
+  events_.notify();
+  if (ready() == listed_) {
+    return;
+  }
+  listed_ = ready();
+  // Zero stays an immediate read.
+  if (!++outputsGeneration_) {
+    ++outputsGeneration_;
+  }
+  outputsChanged_.notify();
+  if (listed_) {
+    base::logInfo("%s plays SBC with a bitpool of %u, %zu frames to a packet.", name_.c_str(),
+                  source_.codec().bitpool, framesPerPacket_);
+  } else if (attached_) {
+    // The peer ended the stream but not the link.
+    executor_.spawn(establish(link_, true));
+  }
+}
+
+// Starts the stream, answering whether it plays.
+base::Async<bool> AudioPeer::begin() {
+  if (!ready()) {
+    co_return false;
+  }
+  if (source_.streaming()) {
+    co_return true;
+  }
+  auto link = link_;
+  auto started = co_await command(Signal::kStart, {endpoint(source_.peer())});
+  if (link != link_ || !ready()) {
+    co_return false;
+  }
+  if (accepted(started)) {
+    source_.started();
+  } else if (!started) {
+    (void)co_await tearDown();
+  }
+  // A peer that started it itself refuses to again.
+  co_return source_.streaming();
+}
+
+base::Task AudioPeer::restart() {
+  Working working(*this);
+  if (!std::exchange(restarting_, true)) {
+    (void)co_await begin();
+    restarting_ = false;
+  }
+}
+
+// Plays what the session submits, each period as it falls due by this side's clock.
+base::Task AudioPeer::pace(uint64_t run) {
+  Working working(*this);
+  sbc_reset(&encoder_);
+  packer_.clear();
+  blockFrames_ = 0;
+  auto timer = base::Timer::create();
+  auto origin = base::MonotonicClock::now();
+  auto retry = origin + kRestartWait;
+  uint64_t position = 0;
+  while (run == run_) {
+    auto due = origin + timeOf(position);
+    if (queue_.empty()) {
+      co_await submitted_;
+      // What the owner left out is not made up.
+      if (auto now = base::MonotonicClock::now(); now > due) {
+        origin += now - due;
+      }
+      continue;
+    }
+    auto now = base::MonotonicClock::now();
+    if (now < due) {
+      timer.set(due, std::chrono::milliseconds(1));
+      if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
+        break;
+      }
+      continue;
+    }
+    if (now - due > kLate) {
+      origin += now - due;
+    }
+    if (!source_.streaming() && ready() && (now >= retry)) {
+      retry = now + kRestartWait;
+      executor_.spawn(restart());
+    }
+    auto index = queue_.front();
+    queue_.pop_front();
+    std::atomic_thread_fence(std::memory_order_acquire);
+    encode(samples_ + size_t{index} * kStride, periodFrames_);
+    position += periodFrames_;
+    slots_[index].done = true;
+    completed_.notify();
+  }
+}
+
+void AudioPeer::encode(const uint8_t *samples, uint32_t frames) {
+  if (!source_.streaming() || !ready()) {
+    packer_.clear();
+    blockFrames_ = 0;
+    return;
+  }
+  auto frame = frameOf(source_.codec());
+  auto size = source_.codec().frameSize();
+  while (frames) {
+    auto count = std::min(avdtp::Sbc::kFrameSamples - blockFrames_, frames);
+    memcpy(block_.data() + size_t{2} * blockFrames_, samples, size_t{4} * count);
+    samples += size_t{4} * count;
+    frames -= count;
+    blockFrames_ += count;
+    if (blockFrames_ < avdtp::Sbc::kFrameSamples) {
+      break;
+    }
+    blockFrames_ = 0;
+    auto out = packer_.frame(size);
+    (void)sbc_encode(&encoder_, block_.data(), 2, block_.data() + 1, 2, &frame, out.data(),
+                     static_cast<unsigned>(out.size()));
+    if (packer_.frames() >= framesPerPacket_) {
+      auto packet = packer_.take();
+      // A stream that plays may be set up again as often as a new one.
+      tries_ = 0;
+      (void)media_->Send(
+          std::make_unique<bt::DynamicByteBuffer>(bt::BufferView(packet.data(), packet.size())));
+    }
+  }
+}
+
+uint32_t AudioPeer::latency() const {
+  auto delay = source_.delay();
+  return static_cast<uint32_t>(queue_.size()) * periodFrames_ + blockFrames_ +
+         static_cast<uint32_t>(packer_.frames()) * avdtp::Sbc::kFrameSamples +
+         (delay ? *delay * (avdtp::Sbc::kRate / 1000) / 10 : kAssumedDelayFrames);
+}
+
+void AudioPeer::release() {
+  if (!owner_) {
+    return;
+  }
+  owner_ = nullptr;
+  running_ = false;
+  auto run = ++run_;
+  queue_.clear();
+  for (auto &slot : slots_) {
+    slot.leased = false;
+    slot.canceled = slot.busy && !slot.done;
+  }
+  completed_.notify();
+  submitted_.notify();
+  samples_ = nullptr;
+  pages_.revoke();
+  mapping_ = {};
+  pages_ = {};
+  executor_.spawn(rest(run));
+}
+
+// Suspends the stream a while after a session ended, unless another began.
+base::Task AudioPeer::rest(uint64_t run) {
+  Working working(*this);
+  auto timer = base::Timer::create();
+  timer.setAfter(kRest);
+  (void)co_await base::Awaitable(executor_, timer.handle());
+  if ((run != run_) || !source_.streaming()) {
+    co_return;
+  }
+  // Counted as suspended from here, so a session that starts meanwhile starts the stream after.
+  source_.suspended();
+  auto link = link_;
+  auto suspended = co_await command(Signal::kSuspend, {endpoint(source_.peer())});
+  if ((link == link_) && suspended && !accepted(suspended) && (run == run_) && source_.open()) {
+    source_.started();
+  }
+}
+} // namespace desktop::bluetooth

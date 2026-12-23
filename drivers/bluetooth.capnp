@@ -104,8 +104,9 @@ struct BluetoothDevice {
   connected @2 :Bool;
   bonded @3 :Bool;
 
-  # The device published for it, such as its HID device, which its class driver binds; empty
-  # until published, which for a restored bond is once it first connects, and for an audio sink.
+  # The device published for it: its HID device, which its class driver binds, or an audio device's
+  # `audio-output`. Empty until published, which for a restored bond is at once for an audio device
+  # and once it first connects for any other.
   device @4 :Text;
 
   # Input reports received from it since the driver started.
@@ -149,11 +150,12 @@ interface Bluetooth {
   # `answer` answers. A peer advertising itself as a keyboard must pair by a passkey. Only a pairing
   # asked for here is accepted, so a peer cannot pair by approaching. A Classic peer whose class of
   # device says audio, such as headphones, pairs over Classic, must offer an A2DP sink, and connects
-  # again when it asks to. kNotFound for an address no scan heard, kTimedOut if it does not connect,
-  # kCanceled if the person refused the pairing through `answer`, kAccessDenied if pairing fails
-  # otherwise, as when the passkey typed was wrong, and kBadFormat for a peer with no HID service
-  # this reads, or no A2DP sink; a bond the failed pairing made is dropped. A bonded peer is
-  # connected again whenever it advertises to this controller. See drivers/bluetooth.md#pairing.
+  # again when it asks to, published as an audio device. kNotFound for an address no scan heard,
+  # kTimedOut if it does not connect, kCanceled if the person refused the pairing through `answer`,
+  # kAccessDenied if pairing fails otherwise, as when the passkey typed was wrong, and kBadFormat
+  # for a peer with no HID service this reads, or no A2DP sink; a bond the failed pairing made is
+  # dropped. A bonded peer is connected again whenever it advertises to this controller. See
+  # drivers/bluetooth.md#pairing.
   pair @2 (address :BluetoothAddress) -> ();
 
   # The peers paired with or restored since the controller was last turned on. Generations start at

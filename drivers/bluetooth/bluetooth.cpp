@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../firmware/firmware.h"
 #include "../hid/report.h"
+#include "a2dp.h"
 #include "answer.h"
 #include "dispatcher.h"
 #include "h4.h"
@@ -22,6 +23,7 @@
 #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h"
 #include "pw_bluetooth_sapphire/internal/host/gatt/gatt.h"
 #include "pw_bluetooth_sapphire/internal/host/hci-spec/protocol.h"
+#include "pw_bluetooth_sapphire/internal/host/l2cap/l2cap_defs.h"
 #include "pw_bluetooth_sapphire/internal/host/sdp/sdp.h"
 #include "pw_bluetooth_sapphire/internal/host/transport/command_channel.h"
 #include "pw_bluetooth_sapphire/internal/host/transport/transport.h"
@@ -97,6 +99,11 @@ constexpr const char *kDsbrVendor = "e65d8884-d4af-4b20-8d03-772ecc3da531";
 // A PCIe controller that faults while up is brought up again, unless it faulted this soon after
 // the last time, when it is left off, as Linux allows one recovery in five seconds.
 constexpr auto kRecoveryWindow = std::chrono::seconds(5);
+
+// The channels an audio stream takes, both of its signaling and its media: this side receives
+// little on either, and sends what the peer's own limit allows.
+const bt::l2cap::ChannelParameters kStreamChannel{
+    bt::l2cap::RetransmissionAndFlowControlMode::kBasic, std::nullopt, std::nullopt};
 
 using Leases = pw::bluetooth_sapphire::NullLeaseProvider;
 
@@ -305,6 +312,10 @@ struct Sink {
   // Its address, as devices are named by it.
   std::string name;
 
+  // Its stream, and the audio device it is published as, under the name `device` once it is.
+  std::shared_ptr<AudioPeer> audio;
+  std::string device;
+
   // Its link is up and encrypted, or is being encrypted.
   bool connected = false;
   bool securing = false;
@@ -313,7 +324,8 @@ struct Sink {
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        changes(executor), agent(*this), prompts(executor), services(executor), hearing(executor) {}
+        changes(executor), agent(*this), prompts(executor), services(executor), published(executor),
+        hearing(executor) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -367,9 +379,11 @@ struct Controller {
   std::map<uint64_t, Pairing> pairing;
   PairingAgent agent;
 
-  // The Classic audio sinks paired with or restored, by Sapphire's peer identifier. A sink connects
-  // again by paging the controller, which answers only while `connectable`.
+  // The Classic audio sinks paired with or restored, by Sapphire's peer identifier, and those
+  // forgotten, retired as the HID peers are. A sink connects again by paging the controller, which
+  // answers only while `connectable`.
   std::map<uint64_t, Sink> sinks;
+  std::vector<std::shared_ptr<AudioPeer>> retiredSinks;
   bool connectable = false;
   bool connectableChanging = false;
 
@@ -379,6 +393,11 @@ struct Controller {
 
   // Hears each Classic peer found to offer an A2DP sink, and the wait for one ending.
   base::Waiters services;
+
+  // Sinks being published, whose names may be opened before their identities are known here, and
+  // what hears each finish.
+  unsigned publishing = 0;
+  base::Waiters published;
 
   // A passive scan, kept while a bonded peer is disconnected: how Sapphire hears one advertising,
   // to connect to it again. The controller reports only bonded peers to it.
@@ -431,6 +450,8 @@ struct Controller {
   // Destroys the forgotten peers no call reaches any longer.
   void reap() {
     std::erase_if(retired, [](const std::unique_ptr<HidPeer> &hid) { return hid->finished(); });
+    std::erase_if(retiredSinks,
+                  [](const std::shared_ptr<AudioPeer> &audio) { return audio->finished(); });
   }
 };
 
@@ -788,6 +809,10 @@ base::Task welcome(Controller &controller, bt::PeerId id) {
   if (secured && peer && peer->bredr() && peer->bredr()->connected()) {
     sink.connected = true;
     base::logInfo("%s: %s connected again.", controller.name.c_str(), sink.name.c_str());
+    if (auto name = peer->name()) {
+      sink.audio->setLabel(*name);
+    }
+    sink.audio->attach(/*ours=*/false);
     controller.changed();
   } else {
     base::logWarning("%s: %s connected, but would not encrypt with its bond.",
@@ -825,6 +850,7 @@ void classicChanged(Controller &controller, const bt::gap::Peer &peer) {
   auto &sink = found->second;
   if (!connected && sink.connected) {
     sink.connected = false;
+    sink.audio->detach();
     base::logInfo("%s: %s disconnected.", controller.name.c_str(), sink.name.c_str());
     controller.changed();
   } else if (connected && !sink.connected && !sink.securing) {
@@ -857,6 +883,103 @@ base::Async<bool> offersSink(Controller &controller, bt::PeerId id) {
     }
     co_await controller.services;
   }
+}
+
+// Makes the sink a Classic peer is served as, or gives the one it has.
+Sink &sinkFor(Controller &controller, bt::PeerId id, const std::string &name) {
+  auto &sink = controller.sinks[id.value()];
+  if (!sink.audio) {
+    sink.name = name;
+    sink.audio = std::make_shared<AudioPeer>(
+        controller.executor, name, [&controller, id](bt::l2cap::ChannelCallback opened) {
+          if (!controller.initialized) {
+            opened({});
+            return;
+          }
+          controller.adapter->bredr()->OpenL2capChannel(id, bt::l2cap::kAVDTP,
+                                                        bt::gap::kNoSecurityRequirements,
+                                                        kStreamChannel, std::move(opened));
+        });
+    if (auto *peer = controller.adapter->peer_cache()->FindById(id); peer && peer->name()) {
+      sink.audio->setLabel(*peer->name());
+    }
+  }
+  return sink;
+}
+
+// Publishes a sink's audio device under the controller, once; it stays through disconnections.
+base::Task publishSink(Controller &controller, bt::PeerId id) {
+  auto found = controller.sinks.find(id.value());
+  if ((found == controller.sinks.end()) || !found->second.device.empty()) {
+    co_return;
+  }
+  auto audio = found->second.audio;
+  auto name = controller.name + "/" + found->second.name;
+  found->second.device = name;
+  auto request = controller.manager->publishRequest();
+  request.setParent(controller.node);
+  request.setName(name.c_str());
+  request.setMessageRequester(0xffffffffu);
+  request.initPresents(1).set(0, "audio-output");
+  ++controller.publishing;
+  auto response = co_await request.send();
+  if (response.ok()) {
+    audio->device = response.results().getDeviceId();
+  } else {
+    base::logError("Publishing %s failed with %ld.", name.c_str(),
+                   static_cast<long>(response.status()));
+  }
+  --controller.publishing;
+  controller.published.notify();
+  controller.changed();
+}
+
+// Withdraws a sink's audio device and ends it, once a publish under way has given its identity.
+base::Async<bool> withdraw(Controller &controller, Sink sink) {
+  sink.audio->end();
+  while (!sink.device.empty() && !sink.audio->device && controller.publishing) {
+    co_await controller.published;
+  }
+  if (sink.audio->device) {
+    auto request = controller.manager->removeRequest();
+    request.setDeviceId(sink.audio->device);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logWarning("Withdrawing %s failed with %ld.", sink.name.c_str(),
+                       static_cast<long>(response.status()));
+    }
+  }
+  controller.retiredSinks.push_back(std::move(sink.audio));
+  co_return true;
+}
+
+// A Classic peer opened an AVDTP channel to this side's audio source.
+void streamOpened(Controller &controller, bt::l2cap::Channel::WeakPtr channel) {
+  if (!controller.initialized || !channel.is_alive()) {
+    return;
+  }
+  auto id = controller.adapter->bredr()->GetPeerId(channel->link_handle());
+  if (auto found = controller.sinks.find(id.value()); found != controller.sinks.end()) {
+    found->second.audio->take(std::move(channel));
+  } else {
+    AudioPeer::drop(channel);
+  }
+}
+
+// The record headphones find this side's audio source by, when they connect by themselves.
+bt::sdp::ServiceRecord sourceRecord() {
+  using bt::sdp::DataElement;
+  using bt::sdp::ServiceRecord;
+  bt::sdp::ServiceRecord record;
+  record.SetServiceClassUUIDs({bt::sdp::profile::kAudioSource});
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kL2CAP,
+                               DataElement(bt::l2cap::kAVDTP));
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kAVDTP,
+                               DataElement(uint16_t{0x0103}));
+  record.AddProfile(bt::sdp::profile::kAdvancedAudioDistribution, 1, 3);
+  // A player.
+  record.SetAttribute(bt::sdp::kA2DP_SupportedFeatures, DataElement(uint16_t{0x0001}));
+  return record;
 }
 
 // Notes the service data a peer `serviceData`'s scan heard advertises for the UUIDs asked for.
@@ -1074,7 +1197,8 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
       continue;
     }
     if (classic) {
-      controller.sinks[id.value()] = Sink{std::move(name)};
+      (void)sinkFor(controller, id, name);
+      controller.executor.spawn(publishSink(controller, id));
     } else {
       controller.peers[id.value()] = controller.peerFor(id, std::move(name));
     }
@@ -1160,6 +1284,16 @@ base::Async<bool> bringUp(Controller &controller) {
           classic->AddServiceSearch(
               bt::sdp::profile::kAudioSink, {bt::sdp::kServiceClassIdList},
               [bound](bt::PeerId, const auto &) { bound->services.notify(); });
+          std::vector<bt::sdp::ServiceRecord> records;
+          records.push_back(sourceRecord());
+          if (!classic->RegisterService(std::move(records), kStreamChannel,
+                                        [bound](bt::l2cap::Channel::WeakPtr channel, const auto &) {
+                                          streamOpened(*bound, std::move(channel));
+                                        })) {
+            base::logWarning("%s cannot offer its audio source; headphones that connect by "
+                             "themselves may not find it.",
+                             bound->name.c_str());
+          }
         }
         const auto &state = bound->adapter->state();
         base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound->name.c_str(),
@@ -1196,7 +1330,9 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
   for (auto &entry : std::exchange(controller.peers, {})) {
     (void)co_await withdraw(controller, std::move(entry.second));
   }
-  controller.sinks.clear();
+  for (auto &entry : std::exchange(controller.sinks, {})) {
+    (void)co_await withdraw(controller, std::move(entry.second));
+  }
   controller.connectable = false;
   controller.connectableChanging = false;
   if (!controller.pairing.empty()) {
@@ -1558,10 +1694,17 @@ public:
     }
     context.results().setGeneration(controller_.generation);
     auto *cache = controller_.initialized ? controller_.adapter->peer_cache() : nullptr;
+    // One still pairing for the first time is not a device yet.
+    auto held = [](const auto &entry) { return !entry.second.device.empty(); };
     auto list = context.results().initDevices(
-        static_cast<unsigned>(controller_.peers.size() + controller_.sinks.size()));
+        static_cast<unsigned>(controller_.peers.size() +
+                              static_cast<size_t>(std::ranges::count_if(controller_.sinks, held))));
     unsigned i = 0;
-    for (const auto &[identifier, sink] : controller_.sinks) {
+    for (const auto &each : controller_.sinks) {
+      if (!held(each)) {
+        continue;
+      }
+      const auto &[identifier, sink] = each;
       auto entry = list[i++];
       if (auto *peer = cache ? cache->FindById(bt::PeerId(identifier)) : nullptr) {
         fillAddress(entry.initAddress(), peer->address());
@@ -1571,6 +1714,7 @@ public:
         entry.setBonded(peer->bonded());
       }
       entry.setConnected(sink.connected);
+      entry.setDevice(sink.device.c_str());
     }
     for (const auto &[identifier, hid] : controller_.peers) {
       auto entry = list[i++];
@@ -1663,8 +1807,13 @@ public:
       (void)co_await withdraw(controller_, std::move(hid));
     }
 
+    if (auto found = controller_.sinks.find(id.value()); found != controller_.sinks.end()) {
+      auto sink = std::move(found->second);
+      controller_.sinks.erase(found);
+      (void)co_await withdraw(controller_, std::move(sink));
+    }
+
     // Turning off waits for this, so Sapphire's objects are still here.
-    controller_.sinks.erase(id.value());
     disconnect(id);
     if (!controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
       base::logWarning("%s could not drop peer %s.", controller_.name.c_str(), bt_str(id));
@@ -1846,6 +1995,8 @@ private:
                                         bool bonded) {
     auto held = controller_.sinks.contains(id.value());
     controller_.pairing.insert_or_assign(id.value(), Pairing{address, std::move(name)});
+    // Made first, since headphones may ask for their stream as soon as they are paired.
+    sinkFor(controller_, id, addressName(address)).securing = true;
     auto status = SystemCallError::kSuccess;
     if (!(co_await connectClassic(controller_, id))) {
       status = SystemCallError::kTimedOut;
@@ -1854,19 +2005,30 @@ private:
     } else if (!(co_await offersSink(controller_, id))) {
       status = SystemCallError::kBadFormat;
     }
-    if (status == SystemCallError::kSuccess) {
-      auto &sink = controller_.sinks[id.value()];
-      sink.name = addressName(address);
-      sink.connected = true;
-      base::logInfo("%s: paired with %s, an audio device.", controller_.name.c_str(),
-                    sink.name.c_str());
-    }
     if (controller_.endPairing(id)) {
       status = SystemCallError::kCanceled;
     }
-    if (status != SystemCallError::kSuccess) {
-      if (!held) {
-        controller_.sinks.erase(id.value());
+    auto found = controller_.sinks.find(id.value());
+    if (found == controller_.sinks.end()) {
+      status = SystemCallError::kCanceled;
+    } else {
+      found->second.securing = false;
+    }
+    if (status == SystemCallError::kSuccess) {
+      auto &sink = found->second;
+      sink.connected = true;
+      if (auto *peer = controller_.adapter->peer_cache()->FindById(id); peer && peer->name()) {
+        sink.audio->setLabel(*peer->name());
+      }
+      base::logInfo("%s: paired with %s, an audio device.", controller_.name.c_str(),
+                    sink.name.c_str());
+      sink.audio->attach(/*ours=*/true);
+      controller_.executor.spawn(publishSink(controller_, id));
+    } else {
+      if (!held && (found != controller_.sinks.end())) {
+        auto sink = std::move(found->second);
+        controller_.sinks.erase(found);
+        (void)co_await withdraw(controller_, std::move(sink));
       }
       disconnect(id);
       if (!bonded && !controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
@@ -1886,7 +2048,8 @@ public:
   explicit ControllerProvider(Controller &controller)
       : controller_(controller), service_(controller) {}
 
-  // The controller is opened as `bluetooth`, and a peer's function by its `hid` name.
+  // The controller is opened as `bluetooth`, a peer's function by its `hid` name, and a sink by its
+  // `audio-output` name.
   base::rpc::Handled connect(ConnectContext context) override {
     auto child = context.params().getChild();
     if (child) {
@@ -1896,6 +2059,19 @@ public:
           context.reply();
           co_return;
         }
+      }
+      for (;;) {
+        for (auto &[id, sink] : controller_.sinks) {
+          if (sink.audio->device == child) {
+            sink.audio->connect(context.paramHandles.client.take());
+            context.reply();
+            co_return;
+          }
+        }
+        if (!controller_.publishing) {
+          break;
+        }
+        co_await controller_.published;
       }
       context.fail(SystemCallError::kNotFound);
       co_return;

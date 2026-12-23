@@ -43,15 +43,17 @@ interface Audio {
   # Inverts the master mute atomically in service request order, as stepMasterVolume steps.
   toggleMasterMuted @11 () -> ();
   # The outputs sound can play through, in the order the volume's popup lists them, and the
-  # identity of the one it plays through, or would with a stream configured: the one chosen while
-  # it is listed, and otherwise the first built-in output, or else the first. Available without a
+  # identity of the one it plays through, or would with a stream configured: Bluetooth headphones
+  # from when they connect, then the one chosen while it is listed, and otherwise the first built-in
+  # output, or else the first. Available without a
   # configured stream. Generations start at 1, move when either changes, and 0 reads now; a
   # matching generation waits for a change. One outstanding wait per connection; a second returns
   # kNotReady. Disconnection cancels the wait. See services/audio.md#choosing-the-output.
   outputs @12 (since :UInt32) -> (outputs :List(Output), playing :Text, generation :UInt32);
   # Plays through the listed output with this identity from now on, moving streams already playing
-  # to it, and saves the choice as system.audio.output, so it plays again whenever it is listed.
-  # kNotFound for an identity not listed.
+  # to it, and saves the choice as system.audio.output, so it plays again whenever it is listed. A
+  # Bluetooth output plays until it disconnects, and its choice is not saved. kNotFound for an
+  # identity not listed.
   chooseOutput @13 (identity :Text) -> ();
 
   struct Output {
