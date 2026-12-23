@@ -59,8 +59,8 @@ zsh_zle_names = [
 
 # The core completion engine and its default completion frontend, which ZLE's expand-or-complete
 # widget loads the first time TAB is pressed, the modules compinit's function library uses,
-# zsh/zleparameter, zsh/datetime, zsh/regex, zsh/langinfo and zsh/system. See tools/zsh-port.py for
-# what each is for.
+# zsh/zleparameter, zsh/datetime, zsh/regex, zsh/langinfo, zsh/system, zsh/stat and zsh/zselect. See
+# tools/zsh-port.py for what each is for.
 zsh_complete_names = [
   'complete',
   'compcore',
@@ -70,7 +70,7 @@ zsh_complete_names = [
 zsh_compctl_names = ['compctl']
 zsh_completion_module_names = ['computil', 'complist']
 zsh_zle_module_names = ['zleparameter']
-zsh_module_names = ['parameter', 'zutil', 'datetime', 'regex', 'langinfo', 'system']
+zsh_module_names = ['parameter', 'zutil', 'datetime', 'regex', 'langinfo', 'system', 'stat', 'zselect']
 
 zsh_upstream_sources = []
 foreach source : zsh_core_names
@@ -161,6 +161,8 @@ zsh_generated_outputs += [
   'regex.mdh',
   'langinfo.mdh',
   'system.mdh',
+  'stat.mdh',
+  'zselect.mdh',
   'errcount.h',
   'zleparameter.mdh',
   'zle_things.h',
@@ -201,6 +203,8 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'Modules' / 'regex.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'langinfo.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'system.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'stat.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'zselect.mdd',
     src_root / 'library' / 'base' / 'mlibc' / 'include' / 'abi-bits' / 'errno.h',
     zsh_port_root / 'signames.c',
     src_root / 'tools' / 'zsh-port.py',

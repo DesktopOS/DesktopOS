@@ -172,8 +172,15 @@ which the file system keeps as a [byte-range lock](../../services/files.md#byte-
 `$errnos`, each error's name by number, is generated from the C library's `errno.h` by
 [zsh-port.py](../../tools/zsh-port.py), where upstream's makefile runs awk and the preprocessor.
 
+`zsh/stat` gives `zstat`, which reports a file's `stat()`, or a descriptor's `fstat()`, as text, an
+array or an associative array. File times are whole seconds. `zsh/zselect` gives `zselect`, which
+waits with `select()` for descriptors to be ready, or with none for a time in hundredths of a second.
+oh-my-zsh's update check uses both: `zstat` for the age of its lock, and `zselect` for whether
+anything has been typed.
+
 Each loads the first time one of its builtins or parameters is used, except `zsystem` and
-`$sysparams`, which need `zmodload zsh/system` first, as upstream.
+`$sysparams`, which need `zmodload zsh/system` first, as upstream, and `zsh/stat`'s other name for
+`zstat`, `stat`, which needs `zmodload zsh/stat`. Until then `stat` is the command.
 
 ## Jobs
 

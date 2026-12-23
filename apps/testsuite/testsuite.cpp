@@ -8555,6 +8555,16 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- errnos:$errnos[2]:$errnos[11]; "
       ": >> $dir/lock; zsystem flock -t 1 -f lockfd $dir/lock && zsystem flock -u $lockfd && "
       "  print -- flock:released; "
+      // zsh/stat and zsh/zselect, loaded as oh-my-zsh's update check loads them, by which stat
+      // stays the command. zselect waits on a pipe with something in it, on one with nothing, and
+      // for a time alone.
+      "whence -w stat; zmodload -F zsh/stat b:zstat && print -- 12345 > $dir/measured && "
+      "  print -- zstat:$(zstat +size $dir/measured):$(( EPOCHSECONDS - $(zstat +mtime "
+      "$dir/measured) < 3600 )); whence -w stat; "
+      "zmodload zsh/zselect && /Desktop/Tools/printf 'ready\\n' | "
+      "  { zselect -r 0; print -- zselect-ready:$?:$reply }; "
+      "/Desktop/Tools/sleep 1 | { zselect -t 0 -r 0; print -- zselect-idle:$? }; "
+      "zselect -t 1; print -- zselect-timeout:$?; "
       // The function library beside the completion functions, where fpath starts.
       "autoload -Uz is-at-least add-zsh-hook; is-at-least 5.9 && print -- autoload-version; "
       "add-zsh-hook precmd true && print -- autoload-hook:$precmd_functions; "
@@ -8803,6 +8813,12 @@ static int useZsh() {
       "langinfo:UTF-8",
       "errnos:ENOENT:EAGAIN",
       "flock:released",
+      "stat: command",
+      "zstat:6:1",
+      "stat: command",
+      "zselect-ready:0:-r 0",
+      "zselect-idle:1",
+      "zselect-timeout:1",
       "autoload-version",
       "autoload-hook:true",
       "zleparameter:builtin:emacs",

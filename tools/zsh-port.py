@@ -75,6 +75,7 @@ ZLE = [
 # nl_langinfo() as an associative array, which oh-my-zsh reads for the codeset. zsh/system is the
 # system calls as builtins (sysread, syswrite, sysopen, sysseek, syserror and zsystem flock) and
 # $errnos, the error names by number, which errnames() writes from the C library's errno.h.
+# zsh/stat is stat() as a builtin, zstat, and zsh/zselect waits for descriptors to be ready.
 # zsh/zleparameter is the line editor's tables as associative arrays, $widgets and $keymaps, which
 # add-zle-hook-widget and the plugins that wrap widgets read.
 COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
@@ -87,9 +88,11 @@ DATETIME = ["datetime"]
 REGEX = ["regex"]
 LANGINFO = ["langinfo"]
 SYSTEM = ["system", "errnames"]
+STAT = ["stat"]
+ZSELECT = ["zselect"]
 ZLEPARAMETER = ["zleparameter"]
 ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL + COMPUTIL + COMPLIST + ZLEPARAMETER
-MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL + DATETIME + REGEX + LANGINFO + SYSTEM
+MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL + DATETIME + REGEX + LANGINFO + SYSTEM + STAT + ZSELECT
 
 # The modules linked in after zsh/main, each with the .mdd that names its dependencies and the
 # features that load it, in the order Src/mkbltnmlst.sh registers them.
@@ -105,8 +108,14 @@ LINKED_MODULES = [
     ("zsh/regex", "Src/Modules/regex.mdd"),
     ("zsh/langinfo", "Src/Modules/langinfo.mdd"),
     ("zsh/system", "Src/Modules/system.mdd"),
+    ("zsh/stat", "Src/Modules/stat.mdd"),
+    ("zsh/zselect", "Src/Modules/zselect.mdd"),
     ("zsh/zleparameter", "Src/Zle/zleparameter.mdd"),
 ]
+
+# Features that do not load their module by being used, though its .mdd lists them: zsh/stat's stat,
+# which would otherwise run in place of the command of that name.
+EXPLICIT_FEATURES = {"b:stat"}
 
 
 def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical_name: str) -> tuple[str, str]:
@@ -1504,15 +1513,16 @@ def quoted_module(module: str) -> str:
 
 
 def module_description(source_root: pathlib.Path, mdd: str) -> tuple[list[str], list[str]]:
-    """The dependencies and autoloading features an .mdd file declares. A module that names no
-    dependency depends on zsh/main, as upstream's configure records it."""
+    """The dependencies and autoloading features an .mdd file declares, less EXPLICIT_FEATURES. A
+    module that names no dependency depends on zsh/main, as upstream's configure records it."""
     text = (source_root / mdd).read_text()
 
     def words(key: str) -> list[str]:
         matched = re.search(rf'^{key}="([^"]*)"', text, re.MULTILINE)
         return matched.group(1).split() if matched else []
 
-    return words("moddeps") or ["zsh/main"], words("autofeatures")
+    features = [feature for feature in words("autofeatures") if feature not in EXPLICIT_FEATURES]
+    return words("moddeps") or ["zsh/main"], features
 
 
 def builtin_modules(source_root: pathlib.Path) -> str:
@@ -1696,7 +1706,13 @@ def main() -> None:
         )
     outputs["parameter.mdh"].write_text(linked_module_header("zsh/parameter", PARAMETER, [("zsh/main", "zsh.mdh")], []))
     outputs["zutil.mdh"].write_text(linked_module_header("zsh/zutil", ZUTIL, [("zsh/complete", "complete.mdh")], []))
-    for module, sources in (("zsh/datetime", DATETIME), ("zsh/regex", REGEX), ("zsh/langinfo", LANGINFO)):
+    for module, sources in (
+        ("zsh/datetime", DATETIME),
+        ("zsh/regex", REGEX),
+        ("zsh/langinfo", LANGINFO),
+        ("zsh/stat", STAT),
+        ("zsh/zselect", ZSELECT),
+    ):
         outputs[f"{sources[0]}.mdh"].write_text(linked_module_header(module, sources, [("zsh/main", "zsh.mdh")], []))
     outputs["system.mdh"].write_text(
         linked_module_header("zsh/system", SYSTEM, [("zsh/main", "zsh.mdh")], ["errcount.h"])
