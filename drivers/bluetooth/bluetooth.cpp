@@ -18,9 +18,11 @@
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/adapter.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/bonding_data.h"
+#include "pw_bluetooth_sapphire/internal/host/gap/bredr_discovery_manager.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h"
 #include "pw_bluetooth_sapphire/internal/host/gatt/gatt.h"
 #include "pw_bluetooth_sapphire/internal/host/hci-spec/protocol.h"
+#include "pw_bluetooth_sapphire/internal/host/sdp/sdp.h"
 #include "pw_bluetooth_sapphire/internal/host/transport/command_channel.h"
 #include "pw_bluetooth_sapphire/internal/host/transport/transport.h"
 #include "pw_bluetooth_sapphire/null_lease_provider.h"
@@ -41,6 +43,7 @@
 #include <bluetooth.capnp.h>
 #include <bluetooth.rpc.h>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -72,6 +75,13 @@ constexpr uint32_t kLongestScan = 60 * 1000;
 constexpr auto kListenLinger = std::chrono::seconds(5);
 constexpr size_t kMostHeard = 32;
 constexpr unsigned kMostListenedUuids = 8;
+
+// How long pairing with a Classic peer waits for its services, which Sapphire asks for as it
+// connects.
+constexpr auto kServicesWait = std::chrono::seconds(10);
+
+// What the computer says it is to Classic peers: a laptop, with audio.
+constexpr uint32_t kLaptopClass = 0x20010c;
 
 // How long turning a controller off waits for it to answer its reset.
 constexpr auto kResetWait = std::chrono::seconds(2);
@@ -220,6 +230,7 @@ private:
 
 struct Controller;
 base::Task keepBackgroundScan(Controller &controller);
+void keepConnectable(Controller &controller);
 
 // Accepts a pairing only while `pair` asked for one with that peer. It declares a display and a
 // yes or no, the service's pairing sheet, so a keyboard is given a passkey to type and a peer with
@@ -289,10 +300,20 @@ struct Listening {
   }
 };
 
+// An A2DP sink over Classic, such as headphones, paired with or restored.
+struct Sink {
+  // Its address, as devices are named by it.
+  std::string name;
+
+  // Its link is up and encrypted, or is being encrypted.
+  bool connected = false;
+  bool securing = false;
+};
+
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        changes(executor), agent(*this), prompts(executor), hearing(executor) {}
+        changes(executor), agent(*this), prompts(executor), services(executor), hearing(executor) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -346,9 +367,18 @@ struct Controller {
   std::map<uint64_t, Pairing> pairing;
   PairingAgent agent;
 
+  // The Classic audio sinks paired with or restored, by Sapphire's peer identifier. A sink connects
+  // again by paging the controller, which answers only while `connectable`.
+  std::map<uint64_t, Sink> sinks;
+  bool connectable = false;
+  bool connectableChanging = false;
+
   // Counts prompts appearing and going, for `prompts`.
   uint64_t prompted = 1;
   base::Waiters prompts;
+
+  // Hears each Classic peer found to offer an A2DP sink, and the wait for one ending.
+  base::Waiters services;
 
   // A passive scan, kept while a bonded peer is disconnected: how Sapphire hears one advertising,
   // to connect to it again. The controller reports only bonded peers to it.
@@ -364,10 +394,11 @@ struct Controller {
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
 
-  // Every change to the peers may start or end the background scan.
+  // Every change to the peers may start or end the background scan, and listening for sinks.
   void changed() {
     ++generation;
     changes.notify();
+    keepConnectable(*this);
     executor.spawn(keepBackgroundScan(*this));
   }
 
@@ -564,11 +595,34 @@ std::optional<bt::sm::Key> readPlainKey(::BluetoothKey::Reader key) {
   return bt::sm::Key(read->first, read->second);
 }
 
-// A peer's LE bond as `bonds` gives it.
+// Whether a peer said, answering an inquiry or connecting, that it is an audio device.
+bool isAudio(const bt::gap::Peer &peer) {
+  return peer.bredr() && peer.bredr()->device_class() &&
+         (peer.bredr()->device_class()->major_class() == bt::DeviceClass::MajorClass::kAudioVideo);
+}
+
+// Whether a Classic peer holds a link key that has encrypted a link, which gives its size.
+bool hasLinkKey(const bt::gap::Peer &peer) {
+  return peer.bredr() && peer.bredr()->link_key() &&
+         (peer.bredr()->link_key()->security().enc_key_size() >=
+          bt::hci_spec::kMinEncryptionKeySize);
+}
+
+bool hasLongTermBond(const bt::gap::Peer &peer) { return peer.le() && peer.le()->bond_data(); }
+
+// A peer's bond as `bonds` gives it. A Classic peer's is its link key alone: the LE keys pairing
+// may have derived from it are for a link nothing here makes.
 void fillBond(::BluetoothBond::Builder into, const bt::gap::Peer &peer) {
   fillAddress(into.initAddress(), peer.address());
   if (auto name = peer.name()) {
     into.setName(name->c_str());
+  }
+  if (hasLinkKey(peer)) {
+    fillKey(into.initLinkKey(), *peer.bredr()->link_key());
+    if (peer.bredr()->device_class()) {
+      into.setDeviceClass(peer.bredr()->device_class()->to_int());
+    }
+    return;
   }
   const auto &data = *peer.le()->bond_data();
   if (data.peer_ltk) {
@@ -597,6 +651,16 @@ std::optional<bt::gap::BondingData> readBond(::BluetoothBond::Reader bond) {
   data.address = *address;
   if (bond.hasName() && bond.getName().size()) {
     data.name = std::string(bond.getName().cStr());
+  }
+  if (bond.hasLinkKey()) {
+    data.address = bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, address->value());
+    if (!(data.bredr_link_key = readLongTermKey(bond.getLinkKey()))) {
+      return std::nullopt;
+    }
+    if (bond.getDeviceClass()) {
+      data.device_class = bt::DeviceClass(bond.getDeviceClass());
+    }
+    return data;
   }
   auto &pairing = data.le_pairing_data;
   if (bond.hasPeerLongTermKey() &&
@@ -661,6 +725,137 @@ base::Task keepBackgroundScan(Controller &controller) {
   } else if (!controller.initialized || !awaitingReconnection(controller)) {
     // Every peer connected while the scan started.
     controller.background.reset();
+  }
+}
+
+// Has the controller answer pages while a sink is disconnected, which is how one switched on
+// connects again, and not otherwise.
+void keepConnectable(Controller &controller) {
+  if (!controller.initialized || controller.connectableChanging || !controller.adapter->bredr()) {
+    return;
+  }
+  auto want = std::ranges::any_of(controller.sinks,
+                                  [](const auto &entry) { return !entry.second.connected; });
+  if (want == controller.connectable) {
+    return;
+  }
+  controller.connectableChanging = true;
+  controller.adapter->bredr()->SetConnectable(
+      want, [&controller, want](const bt::hci::Result<> &status) {
+        controller.connectableChanging = false;
+        if (status.is_error()) {
+          base::logWarning("%s could not %s listening for its audio devices.",
+                           controller.name.c_str(), want ? "start" : "stop");
+          return;
+        }
+        controller.connectable = want;
+        keepConnectable(controller);
+      });
+}
+
+// Encrypts a Classic peer's link, connecting first if it is not connected: with the bond's link
+// key, or by pairing if `pair` asked for that. Sapphire confirms a pairing by itself only on a link
+// this side made, and the agent refuses any nothing asked for.
+base::Async<bool> connectClassic(Controller &controller, bt::PeerId id) {
+  auto connected = std::make_shared<Answer<bool>>(controller.executor);
+  if (!controller.adapter->bredr()->Connect(
+          id, [connected](auto status, auto) { connected->offer(status.is_ok()); })) {
+    co_return false;
+  }
+  co_return co_await connected->wait();
+}
+
+base::Async<bool> encryptClassic(Controller &controller, bt::PeerId id) {
+  auto secured = std::make_shared<Answer<bool>>(controller.executor);
+  controller.adapter->bredr()->Pair(
+      id, bt::gap::kNoSecurityRequirements,
+      [secured](bt::hci::Result<> status) { secured->offer(status.is_ok()); });
+  co_return co_await secured->wait();
+}
+
+// A sink that connected by itself: once its link is encrypted with its bond, it is connected.
+base::Task welcome(Controller &controller, bt::PeerId id) {
+  Busy busy(controller);
+  auto secured =
+      (co_await connectClassic(controller, id)) && (co_await encryptClassic(controller, id));
+  auto found = controller.sinks.find(id.value());
+  if (found == controller.sinks.end()) {
+    co_return;
+  }
+  auto &sink = found->second;
+  sink.securing = false;
+  auto *peer = controller.adapter->peer_cache()->FindById(id);
+  if (secured && peer && peer->bredr() && peer->bredr()->connected()) {
+    sink.connected = true;
+    base::logInfo("%s: %s connected again.", controller.name.c_str(), sink.name.c_str());
+    controller.changed();
+  } else {
+    base::logWarning("%s: %s connected, but would not encrypt with its bond.",
+                     controller.name.c_str(), sink.name.c_str());
+    (void)controller.adapter->bredr()->Disconnect(id, bt::gap::DisconnectReason::kPairingFailed);
+  }
+}
+
+// Drops the link of a Classic peer that is not paired, which any device in range can make while the
+// controller listens for its sinks.
+base::Task turnAway(Controller &controller, bt::PeerId id) {
+  if (controller.initialized && !controller.sinks.contains(id.value()) &&
+      !controller.pairing.contains(id.value())) {
+    base::logInfo("%s turned away a device it is not paired with.", controller.name.c_str());
+    (void)controller.adapter->bredr()->Disconnect(id, bt::gap::DisconnectReason::kApiRequest);
+  }
+  co_return;
+}
+
+// Follows a Classic peer's link, from Sapphire's peer cache. Sapphire is in the middle of the
+// change, so what acts on it runs after.
+void classicChanged(Controller &controller, const bt::gap::Peer &peer) {
+  if (!controller.initialized || !peer.bredr()) {
+    return;
+  }
+  auto id = peer.identifier();
+  auto connected = peer.bredr()->connected();
+  auto found = controller.sinks.find(id.value());
+  if (found == controller.sinks.end()) {
+    if (connected && !controller.pairing.contains(id.value())) {
+      controller.executor.spawn(turnAway(controller, id));
+    }
+    return;
+  }
+  auto &sink = found->second;
+  if (!connected && sink.connected) {
+    sink.connected = false;
+    base::logInfo("%s: %s disconnected.", controller.name.c_str(), sink.name.c_str());
+    controller.changed();
+  } else if (connected && !sink.connected && !sink.securing) {
+    sink.securing = true;
+    controller.executor.spawn(welcome(controller, id));
+  }
+}
+
+// Waits for a connected Classic peer's services, answering whether it offers an A2DP sink.
+base::Async<bool> offersSink(Controller &controller, bt::PeerId id) {
+  auto expired = std::make_shared<bool>(false);
+  controller.executor.spawn(
+      [](Controller &controller, std::shared_ptr<bool> expired) -> base::Task {
+        auto timer = base::Timer::create();
+        timer.setAfter(kServicesWait);
+        (void)co_await base::Awaitable(controller.executor, timer.handle());
+        *expired = true;
+        controller.services.notify();
+      }(controller, expired));
+  for (;;) {
+    auto *peer = controller.initialized ? controller.adapter->peer_cache()->FindById(id) : nullptr;
+    if (!peer || !peer->bredr()) {
+      co_return false;
+    }
+    if (peer->bredr()->services().contains(bt::sdp::profile::kAudioSink)) {
+      co_return true;
+    }
+    if (*expired || !peer->bredr()->connected()) {
+      co_return false;
+    }
+    co_await controller.services;
   }
 }
 
@@ -837,7 +1032,8 @@ base::Task reconnect(Controller &controller,
   }
   auto found = controller.peers.find(link->peer_identifier().value());
   if (found == controller.peers.end()) {
-    // Not one this serves; dropping the link disconnects it.
+    // Not one this serves; disconnected, it is left alone when it next advertises.
+    controller.adapter->le()->Disconnect(link->peer_identifier());
     co_return;
   }
   Busy busy(controller);
@@ -871,12 +1067,17 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
     }
     auto id = data.identifier;
     auto name = addressName(data.address);
+    auto classic = data.bredr_link_key.has_value();
     if (!controller.adapter->AddBondedPeer(std::move(data))) {
       base::logWarning("%s would not take back its bond with %s.", controller.name.c_str(),
                        name.c_str());
       continue;
     }
-    controller.peers[id.value()] = controller.peerFor(id, std::move(name));
+    if (classic) {
+      controller.sinks[id.value()] = Sink{std::move(name)};
+    } else {
+      controller.peers[id.value()] = controller.peerFor(id, std::move(name));
+    }
     ++restored;
   }
   if (restored) {
@@ -901,6 +1102,16 @@ base::Async<bool> loadFirmware(Controller &controller) {
     }
   }
   co_return false;
+}
+
+// Tells Classic peers what this is: the computer's name, and that it is a laptop.
+void introduce(Controller &controller) {
+  char name[HOST_NAME_MAX + 1] = {};
+  if ((gethostname(name, sizeof(name) - 1) == 0) && name[0]) {
+    controller.adapter->SetLocalName(name, [](const bt::hci::Result<> &) {});
+  }
+  controller.adapter->SetDeviceClass(bt::DeviceClass(kLaptopClass),
+                                     [](const bt::hci::Result<> &) {});
 }
 
 // Makes Sapphire's transport, GATT and adapter over the controller's link, and has Sapphire reset
@@ -942,6 +1153,14 @@ base::Async<bool> bringUp(Controller &controller) {
             });
         bound->adapter->peer_cache()->set_peer_bonded_callback(
             [bound](const bt::gap::Peer &) { bound->changed(); });
+        bound->adapter->peer_cache()->add_peer_updated_callback(
+            [bound](const bt::gap::Peer &peer) { classicChanged(*bound, peer); });
+        if (auto *classic = bound->adapter->bredr()) {
+          introduce(*bound);
+          classic->AddServiceSearch(
+              bt::sdp::profile::kAudioSink, {bt::sdp::kServiceClassIdList},
+              [bound](bt::PeerId, const auto &) { bound->services.notify(); });
+        }
         const auto &state = bound->adapter->state();
         base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound->name.c_str(),
                       bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, state.controller_address)
@@ -977,6 +1196,9 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
   for (auto &entry : std::exchange(controller.peers, {})) {
     (void)co_await withdraw(controller, std::move(entry.second));
   }
+  controller.sinks.clear();
+  controller.connectable = false;
+  controller.connectableChanging = false;
   if (!controller.pairing.empty()) {
     controller.pairing.clear();
     controller.promptsChanged();
@@ -1031,14 +1253,20 @@ base::Task bringUpAgain(Controller &controller, const char *why) {
   std::vector<bt::gap::BondingData> bonds;
   if (controller.initialized) {
     controller.adapter->peer_cache()->ForEach([&bonds](const bt::gap::Peer &peer) {
-      if (peer.le() && peer.le()->bond_data()) {
+      if (hasLinkKey(peer) || hasLongTermBond(peer)) {
         bt::gap::BondingData data;
         data.identifier = peer.identifier();
         data.address = peer.address();
         if (auto name = peer.name()) {
           data.name = *name;
         }
-        data.le_pairing_data = *peer.le()->bond_data();
+        if (hasLinkKey(peer)) {
+          data.address = peer.bredr()->address();
+          data.device_class = peer.bredr()->device_class();
+          data.bredr_link_key = peer.bredr()->link_key();
+        } else {
+          data.le_pairing_data = *peer.le()->bond_data();
+        }
         bonds.push_back(std::move(data));
       }
     });
@@ -1147,6 +1375,8 @@ public:
     // is one result.
     struct Scan {
       bt::gap::LowEnergyDiscoverySessionPtr session;
+      std::unique_ptr<bt::gap::BrEdrDiscoverySession> inquiry;
+      bool over = false;
       bool answered = false;
       std::set<uint64_t> heard;
     };
@@ -1167,12 +1397,28 @@ public:
     }
     scan->session->SetResultCallback(
         [scan](const bt::gap::Peer &peer) { scan->heard.insert(peer.identifier().value()); });
+    // A controller that will not inquire while it scans still hears LE peers.
+    if (auto *classic = controller_.adapter->bredr()) {
+      classic->RequestDiscovery([scan](const bt::hci::Result<> &status, auto session) {
+        if (status.is_error() || scan->over) {
+          return;
+        }
+        session->set_result_callback([scan = std::weak_ptr(scan)](const bt::gap::Peer &peer) {
+          if (auto held = scan.lock()) {
+            held->heard.insert(peer.identifier().value());
+          }
+        });
+        scan->inquiry = std::move(session);
+      });
+    }
 
     auto timer = base::Timer::create();
     timer.setAfter(
         std::chrono::milliseconds(std::min(context.params().getMilliseconds(), kLongestScan)));
     (void)co_await base::Awaitable(controller_.executor, timer.handle());
     scan->session.reset();
+    scan->inquiry.reset();
+    scan->over = true;
     if (!controller_.initialized) {
       context.fail(SystemCallError::kNotReady);
       co_return;
@@ -1196,6 +1442,9 @@ public:
       list[i].setRssi(peer.rssi());
       list[i].setAppearance(appearanceOf(peer));
       list[i].setConnectable(peer.connectable());
+      if (peer.bredr() && peer.bredr()->device_class()) {
+        list[i].setDeviceClass(peer.bredr()->device_class()->to_int());
+      }
       std::vector<uint16_t> services;
       if (peer.le() && peer.le()->parsed_advertising_data()) {
         for (const auto &uuid : peer.le()->parsed_advertising_data()->get().service_uuids()) {
@@ -1239,6 +1488,15 @@ public:
     auto peerName = peer->name() ? *peer->name() : addressName(*address);
     Busy busy(controller_);
     controller_.reap();
+    if (isAudio(*peer)) {
+      auto status = co_await pairSink(id, *address, std::move(peerName), bonded);
+      if (status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
+      context.reply();
+      co_return;
+    }
 
     auto connected = std::make_shared<Answer<std::unique_ptr<bt::gap::LowEnergyConnectionHandle>>>(
         controller_.executor);
@@ -1300,8 +1558,20 @@ public:
     }
     context.results().setGeneration(controller_.generation);
     auto *cache = controller_.initialized ? controller_.adapter->peer_cache() : nullptr;
-    auto list = context.results().initDevices(static_cast<unsigned>(controller_.peers.size()));
+    auto list = context.results().initDevices(
+        static_cast<unsigned>(controller_.peers.size() + controller_.sinks.size()));
     unsigned i = 0;
+    for (const auto &[identifier, sink] : controller_.sinks) {
+      auto entry = list[i++];
+      if (auto *peer = cache ? cache->FindById(bt::PeerId(identifier)) : nullptr) {
+        fillAddress(entry.initAddress(), peer->address());
+        if (auto name = peer->name()) {
+          entry.setName(name->c_str());
+        }
+        entry.setBonded(peer->bonded());
+      }
+      entry.setConnected(sink.connected);
+    }
     for (const auto &[identifier, hid] : controller_.peers) {
       auto entry = list[i++];
       if (auto *peer = cache ? cache->FindById(bt::PeerId(identifier)) : nullptr) {
@@ -1330,7 +1600,7 @@ public:
     std::vector<const bt::gap::Peer *> bonded;
     if (controller_.initialized) {
       controller_.adapter->peer_cache()->ForEach([this, &bonded](const bt::gap::Peer &peer) {
-        if (peer.le() && peer.le()->bond_data() &&
+        if ((hasLinkKey(peer) || hasLongTermBond(peer)) &&
             !controller_.pairing.contains(peer.identifier().value())) {
           bonded.push_back(&peer);
         }
@@ -1394,7 +1664,8 @@ public:
     }
 
     // Turning off waits for this, so Sapphire's objects are still here.
-    controller_.adapter->le()->Disconnect(id);
+    controller_.sinks.erase(id.value());
+    disconnect(id);
     if (!controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
       base::logWarning("%s could not drop peer %s.", controller_.name.c_str(), bt_str(id));
     }
@@ -1478,7 +1749,7 @@ public:
     } else if (!accept) {
       // A passkey typed on the peer has no answer here, so the pairing ends with the link, which
       // fails the pairing and drops any bond it made.
-      controller_.adapter->le()->Disconnect(id);
+      disconnect(id);
     }
     context.reply();
     co_return;
@@ -1562,6 +1833,51 @@ public:
   }
 
 private:
+  void disconnect(bt::PeerId id) {
+    controller_.adapter->le()->Disconnect(id);
+    if (auto *classic = controller_.adapter->bredr()) {
+      (void)classic->Disconnect(id, bt::gap::DisconnectReason::kApiRequest);
+    }
+  }
+
+  // Pairs with an audio device over Classic and keeps it as a sink. One that fails, or offers no
+  // A2DP sink, is disconnected and a bond the pairing made with it dropped.
+  base::Async<SystemCallError> pairSink(bt::PeerId id, bt::DeviceAddress address, std::string name,
+                                        bool bonded) {
+    auto held = controller_.sinks.contains(id.value());
+    controller_.pairing.insert_or_assign(id.value(), Pairing{address, std::move(name)});
+    auto status = SystemCallError::kSuccess;
+    if (!(co_await connectClassic(controller_, id))) {
+      status = SystemCallError::kTimedOut;
+    } else if (!(co_await encryptClassic(controller_, id))) {
+      status = SystemCallError::kAccessDenied;
+    } else if (!(co_await offersSink(controller_, id))) {
+      status = SystemCallError::kBadFormat;
+    }
+    if (status == SystemCallError::kSuccess) {
+      auto &sink = controller_.sinks[id.value()];
+      sink.name = addressName(address);
+      sink.connected = true;
+      base::logInfo("%s: paired with %s, an audio device.", controller_.name.c_str(),
+                    sink.name.c_str());
+    }
+    if (controller_.endPairing(id)) {
+      status = SystemCallError::kCanceled;
+    }
+    if (status != SystemCallError::kSuccess) {
+      if (!held) {
+        controller_.sinks.erase(id.value());
+      }
+      disconnect(id);
+      if (!bonded && !controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
+        base::logWarning("%s could not drop the bond with peer %s.", controller_.name.c_str(),
+                         bt_str(id));
+      }
+    }
+    controller_.changed();
+    co_return status;
+  }
+
   Controller &controller_;
 };
 

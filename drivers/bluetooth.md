@@ -13,8 +13,9 @@ GATT are implemented, with the bluetooth service that keeps bonds across boots, 
 through: under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from
 the bar, publishes its HID device and connects to it again when it wakes, and the service keeps
 the bond and hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
-([Pairing](#pairing)); and a simulated phone's broadcasts reach programs as
-[passkeys from a phone](#passkeys-from-a-phone) do. On the laptop, the driver loads the Intel controller's firmware and the
+([Pairing](#pairing)); a simulated phone's broadcasts reach programs as
+[passkeys from a phone](#passkeys-from-a-phone) do; and simulated headphones pair and reconnect over
+Classic ([Audio devices](#audio-devices)), which play nothing yet. On the laptop, the driver loads the Intel controller's firmware and the
 MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). The XPS
 13's controller, integrated in its chipset, works through a [PCIe transport](#the-pcie-transport).
 The rest is under [Later](#later) or marked proposed.
@@ -459,13 +460,15 @@ report from the controller.
 The driver keeps no state across boots, nor across turning a controller off. For each controller
 it publishes `bluetooth/<n>`, whose interface in [bluetooth.capnp](bluetooth.capnp):
 
-- **Describes** the controller, and **scans** for a fixed time.
+- **Describes** the controller, and **scans** for a fixed time: actively for LE peers, and by an
+  inquiry for Classic ones.
 - **Pairs** with a peer a scan heard, and lists the **devices** it serves.
 - **Hands out passkeys**, as a long poll, for the pairings waiting on the person, and takes their
   **answers** ([Pairing](#pairing)).
 - **Hands out bonds**, as a long poll that answers whenever one is made, changed or forgotten, with
   every bond the controller holds: each peer's identity address, its long-term keys, identity
-  resolving key and signature key, and how the pairing protected them.
+  resolving key and signature key, or a Classic peer's link key and class of device, and how the
+  pairing protected them.
 - **Restores bonds** handed back, so each peer reconnects without pairing again, and its device is
   published when it first connects.
 - **Forgets** a peer: disconnects it, withdraws its device and drops its bond.
@@ -533,9 +536,9 @@ The service publishes Bluetooth on the bar as `bar.bluetooth`, a
 - **Pair a Device…** opens the pairing menu, which scans for six seconds each time it is shown
   (the Shell tells the item which menu it shows) and lists what the driver can pair with, strongest
   first: devices that accept a connection, give a name, and say they are HID devices, by their
-  appearance or by listing the HID service (`0x1812`), as HID over GATT asks them to, without
-  those already paired. The driver serves only HID devices, so phones, watches and headphones are
-  left out, as are devices that give only a name, such as the ceiling fans near the laptop, which
+  appearance or by listing the HID service (`0x1812`), as HID over GATT asks them to, or audio
+  devices, by their class of device, without those already paired. The driver serves only those, so
+  phones and watches are left out, as are devices that give only a name, such as the ceiling fans near the laptop, which
   advertise nothing else. Choosing one pairs with it as `bt pair` does; the menu stays open, saying
   it is pairing and then what happened, and a keyboard's passkey appears on the
   [pairing sheet](#pairing), never in the menu. A HID device that advertises neither can still be paired
@@ -586,6 +589,26 @@ every 1.28 s, where Linux listens for 30 ms in every 60 ms. A woken mouse may th
 about 1.3 s, or longer if its first burst of directed advertising falls between windows.
 [On the laptop](#on-the-laptop) says what measures the wait, and a longer window is the remedy if
 it is noticeable.
+
+### Audio devices
+
+Headphones, headsets and speakers are Classic (BR/EDR) devices. The driver pairs with one and keeps
+it connected; an A2DP source, which plays through it, is [proposed](#later).
+
+- **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
+  device. A peer whose major class is audio/video is an audio device.
+- **Pairing.** `pair` with an audio device connects over Classic and pairs by secure simple pairing,
+  as Just Works with a device that has neither a display nor keys. Sapphire asks each Classic peer
+  it connects to for its A2DP sink record, and a device without one is refused and its bond dropped.
+- **The bond** is a link key. A device that supports LE too may have LE keys derived from the link
+  key as it pairs; those are not kept, since nothing here connects to it over LE.
+- **Reconnecting.** Headphones switched on page the computer they last used, so the controller
+  answers pages while a paired audio device is disconnected, and only then. The driver encrypts the
+  link with the bond's key and then counts the device connected.
+- **Strangers.** While the controller answers pages, any device in range can connect. The driver
+  disconnects one it is not paired with, and the pairing delegate refuses it a pairing.
+- **What the computer says it is.** Its name to Classic peers is the host name, and its class of
+  device a laptop's.
 
 ### Passkeys from a phone
 
@@ -753,6 +776,8 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   [tools/bluetooth/gamepad.py](../tools/bluetooth/gamepad.py) is a plain gamepad, for checking what
   reads [game controllers](i2c.md#programs), such as Chromium's Gamepad API with
   `tools/drive.py start --bluetooth`, and Linux in the suite.
+  [tools/bluetooth/headphones.py](../tools/bluetooth/headphones.py) is Classic headphones, with no
+  real ones' data behind them: a class of device, an A2DP sink's SDP record, and Just Works pairing.
   [tools/bluetooth/phone.py](../tools/bluetooth/phone.py) is a phone as far as
   [passkeys from a phone](#passkeys-from-a-phone) need one: it never connects, and broadcasts the
   service data it is told to.
@@ -774,7 +799,8 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
   its battery, sleep and wake; and the keyboard's, passed as `btkeyboard=`, which types the
   passkey the suite gives it; and the phone's, passed as `btphone=`, which broadcasts what the
-  suite tells it to. The gamepad's, passed as `btgamepad=`, is for the suite's
+  suite tells it to; and the headphones', passed as `btheadphones=`, which switches them off and on.
+  The gamepad's, passed as `btgamepad=`, is for the suite's
   [Linux](../services/vms.md#testing).
 
 What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
@@ -822,8 +848,12 @@ the bluetooth service and the driver beneath it:
   never the data for the Eddystone UUID the phone broadcasts beside the first. The driver refuses
   a call for service data naming no UUIDs, and seven seconds after the last call its scan has
   ended: a new one holds nothing of the phone's.
+- Where run.py passed `btheadphones=`, an inquiry finds the headphones by their class of device, and
+  pairing with them through the service gives a bond with a link key. Switched off, the service lists
+  them disconnected; switched on, they connect by themselves, encrypted, and do so again after
+  Bluetooth is turned off and on, with the bond the service kept. Forgotten, they are disconnected.
 
-A mouse or keyboard an earlier run left in the service, since the test media's data volume outlasts
+A mouse, keyboard or headphones an earlier run left in the service, since the test media's data volume outlasts
 a run, is forgotten first. The suite reads the passkey from the driver, as the service does, and the
 service shows the pairing sheet meanwhile; the sheet itself needs a person, and was seen drawn in a
 test run on aarch64 on 2026-11-19, from a QMP screen dump taken while the suite waited, for both a
@@ -920,8 +950,9 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - An A2DP source published as an `audio-output` device, with AVDTP, AVRCP and an SBC encoder.
-    Android's SBC encoder is Apache-2.0.
+  - An A2DP source published as an `audio-output` device for each [audio device](#audio-devices),
+    with AVDTP, AVRCP, an SBC encoder ([libsbc](https://github.com/google/libsbc), Apache-2.0) and
+    then FDK AAC's encoder for AAC-LC.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.

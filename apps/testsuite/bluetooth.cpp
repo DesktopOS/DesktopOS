@@ -62,7 +62,10 @@
 // service's pairing sheet shows it; between them its Caps Lock lights its light and its mute key
 // mutes the computer. Then the simulated phone (tools/bluetooth/phone.py) broadcasts
 // service data, which `bluetooth.passkeys` gives for the hybrid transport's UUIDs alone. Runs where
-// tools/run.py started them and named their control ports with btmouse=, btkeyboard= and btphone=.
+// tools/run.py started them and named their control ports with btmouse=, btkeyboard=, btphone= and
+// btheadphones=. The simulated headphones (tools/bluetooth/headphones.py) are Classic: an inquiry
+// finds them, they pair without a passkey, and they connect again by themselves, also with the bond
+// the service kept.
 // See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
@@ -72,6 +75,7 @@ constexpr auto kReadyInterval = std::chrono::milliseconds(200);
 constexpr uint32_t kScanMilliseconds = 4000;
 constexpr const char *kMouseName = "MX Master 3S";
 constexpr const char *kKeyboardName = "Test Keyboard";
+constexpr const char *kHeadphonesName = "Test Headphones";
 
 // How long the mouse may take to connect again once it wakes: its directed advertising against the
 // driver's slow passive scan (drivers/bluetooth.md#reconnection).
@@ -868,6 +872,139 @@ base::Async<bool> hearPhone(base::Executor &executor, rpc::Bluetooth::Client &co
   co_return true;
 }
 
+// The Classic headphones: found by inquiry, paired from the service, connected again by themselves
+// once they wake, before and after Bluetooth is turned off and on, and forgotten.
+base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Client &controller,
+                                 rpc::BluetoothDevices::Client &bluetooth, const std::string &name,
+                                 const std::function<void(const char *)> &fail) {
+  auto port =
+      static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btheadphones")->c_str()));
+  Peripheral headphones(port);
+  if (!headphones.valid()) {
+    fail("the headphones' control port would not connect");
+    co_return false;
+  }
+  auto forget = [&](const Listed &held) -> base::Async<bool> {
+    auto request = bluetooth.forgetRequest();
+    auto address = request.initAddress();
+    address.setBytes(capnp::Data::Reader(held.address.data(), held.address.size()));
+    address.setType(held.type);
+    co_return (co_await request.send()).ok();
+  };
+  if (auto stale = co_await listed(bluetooth, name, kHeadphonesName); stale.found) {
+    (void)co_await forget(stale);
+  }
+
+  std::vector<uint8_t> address;
+  auto scan = bluetooth.scanRequest();
+  scan.setController(name.c_str());
+  scan.setMilliseconds(kScanMilliseconds);
+  auto scanned = co_await scan.send();
+  if (scanned.ok()) {
+    for (auto peer : scanned.results().getPeers()) {
+      if (std::string_view(peer.getName().cStr()) == kHeadphonesName) {
+        auto bytes = peer.getAddress().getBytes();
+        address.assign(bytes.begin(), bytes.end());
+        if ((peer.getDeviceClass() != 0x240418) || !peer.getConnectable() ||
+            (peer.getAddress().getType() != ::BluetoothAddressType::PUBLIC)) {
+          fail("the headphones were not heard as connectable headphones at a public address");
+        }
+      }
+    }
+  }
+  if (address.empty()) {
+    fail("an inquiry did not find the headphones");
+    co_return false;
+  }
+
+  auto pairing = std::make_shared<Pairing>();
+  executor.spawn(pairThrough(bluetooth, name, address, ::BluetoothAddressType::PUBLIC, pairing));
+  if (!(co_await until(executor, kReconnectAttempts,
+                       [pairing]() -> base::Async<bool> { co_return pairing->done; })) ||
+      (pairing->status != SystemCallError::kSuccess)) {
+    base::logError("Pairing with the headphones gave %ld.", static_cast<long>(pairing->status));
+    fail("the headphones did not pair");
+    co_return false;
+  }
+  auto connected = [&]() -> base::Async<bool> {
+    co_return (co_await listed(bluetooth, name, kHeadphonesName)).connected &&
+        (headphones.ask("state") == "ok connected=1 encrypted=1 bonded=1");
+  };
+  if (!(co_await until(executor, kReadyAttempts, connected))) {
+    base::logError("The headphones say: %s", headphones.ask("state").c_str());
+    fail("the paired headphones are not connected, encrypted and bonded");
+  }
+  bool linkKey = false;
+  auto bonds = co_await controller.bondsRequest().send();
+  if (bonds.ok()) {
+    for (auto bond : bonds.results().getBonds()) {
+      auto bytes = bond.getAddress().getBytes();
+      if (std::vector<uint8_t>(bytes.begin(), bytes.end()) == address) {
+        linkKey = bond.hasLinkKey() && (bond.getLinkKey().getValue().size() == 16) &&
+                  !bond.hasPeerLongTermKey() && (bond.getDeviceClass() == 0x240418);
+      }
+    }
+  }
+  if (!linkKey) {
+    fail("the controller holds no link key for the headphones");
+  }
+  printf("  Found the headphones by inquiry and paired with them.\n");
+
+  // Switched off they disconnect; switched on they connect by themselves.
+  auto cycle = [&](const char *what) -> base::Async<bool> {
+    if (auto said = headphones.ask("wake"); said != "ok") {
+      base::logError("The headphones, woken, say: %s", said.c_str());
+      fail(what);
+      co_return false;
+    }
+    if (!(co_await until(executor, kReconnectAttempts, connected))) {
+      base::logError("The headphones say: %s", headphones.ask("state").c_str());
+      fail(what);
+      co_return false;
+    }
+    co_return true;
+  };
+  auto gone = [&]() -> base::Async<bool> {
+    auto seen = co_await listed(bluetooth, name, kHeadphonesName);
+    co_return seen.found && !seen.connected &&
+        headphones.ask("state").starts_with("ok connected=0");
+  };
+  if ((headphones.ask("sleep") != "ok") || !(co_await until(executor, kReadyAttempts, gone))) {
+    fail("the service did not see the headphones disconnect");
+  }
+  auto again = co_await cycle("the headphones did not connect again once they woke");
+
+  // Off and on, the service hands back the bond it kept, which the headphones connect with.
+  for (auto off : {true, false}) {
+    auto request = bluetooth.setOffRequest();
+    request.setOff(off);
+    (void)co_await request.send();
+    if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+          auto seen = co_await listed(bluetooth, name, kHeadphonesName);
+          co_return (seen.off == off) && (seen.up == !off) && !seen.connected;
+        }))) {
+      fail("Bluetooth did not turn off and on with the headphones paired");
+    }
+  }
+  if (!(co_await until(executor, kReadyAttempts, gone))) {
+    fail("the headphones stayed connected with Bluetooth off");
+  }
+  if ((co_await cycle("the headphones did not connect with the bond the service kept")) && again) {
+    printf(
+        "  The headphones connected again by themselves, also with the bond the service kept.\n");
+  }
+
+  auto held = co_await listed(bluetooth, name, kHeadphonesName);
+  if (!(co_await forget(held)) || (co_await listed(bluetooth, name, kHeadphonesName)).found ||
+      !(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        co_return headphones.ask("state").starts_with("ok connected=0");
+      }))) {
+    fail("the headphones were not forgotten and disconnected");
+  }
+  (void)headphones.ask("unbond");
+  co_return true;
+}
+
 base::Task exercise(base::Executor &executor, int &failures) {
   auto fail = [&](const char *what) {
     base::logError("Bluetooth check failed: %s.", what);
@@ -1261,6 +1398,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
   }
   if (desktop::base::commandLineOption("btphone")) {
     (void)co_await hearPhone(executor, controller, fail);
+  }
+  if (desktop::base::commandLineOption("btheadphones")) {
+    (void)co_await pairHeadphones(executor, controller, bluetooth, name, fail);
   }
 
   stop();

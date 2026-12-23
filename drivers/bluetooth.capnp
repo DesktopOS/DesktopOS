@@ -18,14 +18,14 @@ struct BluetoothAddress {
   type @1 :BluetoothAddressType;
 }
 
-# A peer heard advertising.
+# A peer a scan heard: advertising over LE, or answering an inquiry over Classic.
 struct BluetoothPeer {
   address @0 :BluetoothAddress;
 
   # Empty if it has not said.
   name @1 :Text;
 
-  # The signal strength of its last advertisement, in dBm.
+  # The signal strength it was last heard at, in dBm.
   rssi @2 :Int8;
 
   # Its GAP appearance, such as 0x03c2 for a mouse, or zero if it has not said.
@@ -35,6 +35,10 @@ struct BluetoothPeer {
 
   # The services its advertisement lists that have 16-bit UUIDs, such as 0x1812 for HID.
   services @5 :List(UInt16);
+
+  # The class of device a Classic peer gave, such as 0x240418 for headphones, or zero for a peer
+  # heard over LE alone.
+  deviceClass @6 :UInt32;
 }
 
 # Service data an LE peer advertised for a 16-bit service UUID, as `serviceData` hears it.
@@ -67,8 +71,9 @@ struct BluetoothKey {
   rand @5 :UInt64;
 }
 
-# What a controller keeps of an LE peer it has bonded with, which connects and encrypts without
-# pairing again. A bond holds a long-term key or a signature key, or both.
+# What a controller keeps of a peer it has bonded with, which connects and encrypts without pairing
+# again. An LE peer's bond holds a long-term key or a signature key, or both, and a Classic peer's a
+# link key.
 struct BluetoothBond {
   # The peer's identity address.
   address @0 :BluetoothAddress;
@@ -85,6 +90,11 @@ struct BluetoothBond {
 
   # The key that signs the peer's unencrypted writes.
   signatureKey @5 :BluetoothKey;
+
+  # A Classic peer's link key, whose EDIV and Rand are zero, and its class of device, or zero if it
+  # has not said.
+  linkKey @6 :BluetoothKey;
+  deviceClass @7 :UInt32;
 }
 
 # A peer the driver has paired with or been given the bond of, and serves.
@@ -95,7 +105,7 @@ struct BluetoothDevice {
   bonded @3 :Bool;
 
   # The device published for it, such as its HID device, which its class driver binds; empty
-  # until published, which for a restored bond is once it first connects.
+  # until published, which for a restored bond is once it first connects, and for an audio sink.
   device @4 :Text;
 
   # Input reports received from it since the driver started.
@@ -129,19 +139,21 @@ interface Bluetooth {
   # off; kNotReady while it is off, or when it did not come up.
   describe @0 () -> (address :BluetoothAddress, version :UInt8, lowEnergy :Bool, classic :Bool);
 
-  # Scans actively for LE peers for `milliseconds`, then returns every peer heard meanwhile.
+  # Scans actively for LE peers, and inquires for Classic ones, for `milliseconds`, then returns
+  # every peer heard meanwhile.
   scan @1 (milliseconds :UInt32) -> (peers :List(BluetoothPeer));
 
   # Connects to a peer a scan heard, pairs with it and bonds, and publishes its HID device; replies
   # once the device is published. A peer with no keys or display pairs as Just Works; one with keys
   # or a display, by a passkey the person types on it or compares, which `prompts` gives and
   # `answer` answers. A peer advertising itself as a keyboard must pair by a passkey. Only a pairing
-  # asked for here is accepted, so a peer cannot pair by approaching. kNotFound for an address no
-  # scan heard, kTimedOut if it does not connect, kCanceled if the person refused the pairing
-  # through `answer`, kAccessDenied if pairing fails otherwise, as when the passkey typed was
-  # wrong, and kBadFormat for a peer with no HID service this reads; a bond the failed pairing made
-  # is dropped. A bonded peer is connected again whenever it advertises to this controller. See
-  # drivers/bluetooth.md#pairing.
+  # asked for here is accepted, so a peer cannot pair by approaching. A Classic peer whose class of
+  # device says audio, such as headphones, pairs over Classic, must offer an A2DP sink, and connects
+  # again when it asks to. kNotFound for an address no scan heard, kTimedOut if it does not connect,
+  # kCanceled if the person refused the pairing through `answer`, kAccessDenied if pairing fails
+  # otherwise, as when the passkey typed was wrong, and kBadFormat for a peer with no HID service
+  # this reads, or no A2DP sink; a bond the failed pairing made is dropped. A bonded peer is
+  # connected again whenever it advertises to this controller. See drivers/bluetooth.md#pairing.
   pair @2 (address :BluetoothAddress) -> ();
 
   # The peers paired with or restored since the controller was last turned on. Generations start at
@@ -155,11 +167,11 @@ interface Bluetooth {
   # answers. Turning the controller off loses its bonds, which a caller keeping them keeps.
   bonds @4 (since :UInt64) -> (generation :UInt64, bonds :List(BluetoothBond)) $Rpc.secret;
 
-  # Hands bonds back, as made before the controller was last turned on: each peer is connected
-  # again when it advertises to the controller, and its device published when it first connects.
-  # A bond for a peer the controller already holds is left alone. Waits for the controller to come
-  # up. kInvalid for a bond with no long-term or signature key, an address that cannot be a peer's,
-  # or a key that is not 16 bytes, when nothing is restored; kNotReady while off.
+  # Hands bonds back, as made before the controller was last turned on: each peer is connected again
+  # when it advertises to the controller, and its device published when it first connects. A bond
+  # for a peer the controller already holds is left alone. Waits for the controller to come up.
+  # kInvalid for a bond with no long-term, signature or link key, an address that cannot be a
+  # peer's, or a key that is not 16 bytes, when nothing is restored; kNotReady while off.
   restore @5 (bonds :List(BluetoothBond)) -> () $Rpc.secret;
 
   # Forgets a peer: disconnects it, withdraws its device and drops its bond. kNotFound if the

@@ -1289,7 +1289,8 @@ private:
           hidService = hidService || (service == kHidService);
         }
         peers.push_back({address->bytes, address->random, heard.getName().cStr(), heard.getRssi(),
-                         heard.getAppearance(), heard.getConnectable(), hidService});
+                         heard.getAppearance(), heard.getConnectable(), hidService,
+                         heard.getDeviceClass()});
       }
       scannedWith_ = adapter->name();
       picker.heard(std::move(peers));

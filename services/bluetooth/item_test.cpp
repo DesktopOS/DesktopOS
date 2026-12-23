@@ -103,6 +103,21 @@ int main() {
             picker.found[1].name == "HID service" && picker.found[2].name == "Pen\x01" &&
             picker.found[3].name == "Keyboard",
         "a scan offers connectable, named HID devices not yet paired, strongest first");
+  // A Classic peer is offered when its class of device says audio, and a phone's does not.
+  auto classic = [](uint8_t last, const char *name, uint32_t deviceClass) {
+    auto peer = heard(last, name, -45, 0);
+    peer.random = false;
+    peer.deviceClass = deviceClass;
+    return peer;
+  };
+  Picker audio;
+  audio.heard({classic(1, "Headphones", 0x240418), classic(2, "Phone", 0x5a020c),
+               classic(3, "Headset", 0x240404), classic(4, "Speaker", 0x240414)});
+  check(audio.found.size() == 3 && Picker::kindOf(audio.found[0]) == "Headphones" &&
+            Picker::kindOf(audio.found[1]) == "Headset" &&
+            Picker::kindOf(audio.found[2]) == "Speaker",
+        "a scan offers Classic audio devices, and says what each is");
+
   state = picker.state();
   check(entry(state, "pair-2") && entry(state, "pair-2")->label == "Pen" &&
             entry(state, "pair-2")->detail == "Pen, -65 dBm",

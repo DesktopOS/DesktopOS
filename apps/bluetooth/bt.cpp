@@ -25,7 +25,7 @@
 #include <vector>
 
 // Shows and changes what the bluetooth service keeps: each controller, the devices paired with and
-// whether they are connected. `bt scan` lists the LE devices a controller hears, `bt pair` pairs
+// whether they are connected. `bt scan` lists the devices a controller hears, `bt pair` pairs
 // with one and keeps its bond, `bt forget` forgets one, and `bt off` and `bt on` turn Bluetooth off
 // and on. See drivers/bluetooth.md.
 namespace {
@@ -44,8 +44,8 @@ int usage(int status) {
   fprintf(out, "  status   show the controllers and paired devices (the default)\n");
   fprintf(
       out,
-      "  scan     list the LE devices heard in SECONDS (default 5, at most 60), strongest first\n");
-  fprintf(out, "  pair     pair with a mouse or keyboard at an address scan shows. A keyboard's\n");
+      "  scan     list the devices heard in SECONDS (default 5, at most 60), strongest first\n");
+  fprintf(out, "  pair     pair with a device at an address scan shows. A keyboard's\n");
   fprintf(out, "           passkey appears on screen to type on the keyboard. Without random or\n");
   fprintf(out, "           public, an address with its two highest bits set is random.\n");
   fprintf(out, "  forget   remove a paired device\n");
@@ -121,6 +121,9 @@ const char *appearanceName(uint16_t appearance) {
   }
 }
 
+// Whether a Classic device's class says it is an audio device.
+bool isAudio(uint32_t deviceClass) { return ((deviceClass >> 8) & 0x1f) == 0x04; }
+
 const char *failureText(SystemCallError status) {
   switch (status) {
   case SystemCallError::kNotFound:
@@ -134,7 +137,7 @@ const char *failureText(SystemCallError status) {
   case SystemCallError::kCanceled:
     return "pairing was canceled";
   case SystemCallError::kBadFormat:
-    return "the device is not a mouse or keyboard";
+    return "the device is not a mouse, a keyboard or an audio device";
   case SystemCallError::kInvalid:
     return "not a valid address";
   default:
@@ -269,6 +272,9 @@ base::Async<int> run(base::Executor &executor, std::vector<std::string> argument
           if (!*kind && (service == kHidService)) {
             kind = "input device";
           }
+        }
+        if (isAudio(peer.getDeviceClass())) {
+          kind = "audio";
         }
         printf("%-24s  %s %s  %4d dBm  %s%s\n",
                peer.getName().size() ? peer.getName().cStr() : "(unnamed)",

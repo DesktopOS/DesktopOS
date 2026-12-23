@@ -2372,7 +2372,7 @@ def main() -> int:
                 command = add_usb_network(command)
                 line = (line + f" usbnettest={USB_NETWORK_ADDRESS}").strip()
             # With Bluetooth, the suite steers the simulated mouse at btmouse, the keyboard at btkeyboard, the phone at
-            # btphone and the gamepad at btgamepad; without, it skips those checks.
+            # btphone, the gamepad at btgamepad and the headphones at btheadphones; without, it skips those checks.
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
                 names = zip(PERIPHERALS, bluetooth[1:])
@@ -2673,9 +2673,9 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-# The simulated peripherals, each a script in tools/bluetooth: the mouse, keyboard and gamepad the suite pairs with, and
-# the phone it hears.
-PERIPHERALS = ("mouse", "keyboard", "phone", "gamepad")
+# The simulated peripherals, each a script in tools/bluetooth: the mouse, keyboard, gamepad and headphones the suite
+# pairs with, and the phone it hears.
+PERIPHERALS = ("mouse", "keyboard", "phone", "gamepad", "headphones")
 
 
 def start_bluetooth(output: str) -> tuple[int, ...] | None:

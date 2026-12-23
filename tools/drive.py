@@ -80,8 +80,8 @@ click that lights it again does nothing else. --tpm gives the machine a TPM thro
 whose state is kept in out/<arch>/production/tpm until --fresh.
 --private-network SOCKET puts the machine on a network another QEMU serves at SOCKET, a Unix socket it listens on with
 -netdev stream,server=on, so the two machines reach each other and neither this machine nor its networks.
---bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, a gamepad, and a phone
-that broadcasts what it is told to, as one offering a passkey does, simulated on this machine
+--bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, a gamepad, headphones,
+and a phone that broadcasts what it is told to, as one offering a passkey does, simulated on this machine
 (drivers/bluetooth.md#testing-under-qemu), which the bar's Bluetooth item or `bt pair` in a Terminal pairs with;
 drive-server.log beside drive.log names the ports their control connections listen on, whose commands each
 script in tools/bluetooth describes."""
@@ -1154,7 +1154,7 @@ def main() -> int:
         command.add_argument(
             "--bluetooth",
             action="store_true",
-            help="the suite's simulated Bluetooth controller, mouse and keyboard, a gamepad and a phone",
+            help="the suite's simulated Bluetooth controller, mouse and keyboard, a gamepad, headphones and a phone",
         )
         command.add_argument(
             "--graphics",

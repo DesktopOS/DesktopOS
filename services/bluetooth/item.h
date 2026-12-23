@@ -45,6 +45,8 @@ public:
     bool connectable = false;
     // Whether its advertisement lists the HID service.
     bool hidService = false;
+    // The class of device a Classic peer gave, or zero.
+    uint32_t deviceClass = 0;
   };
 
   // What the service reports: whether there is a controller and it is up, whether Bluetooth is
@@ -118,18 +120,40 @@ public:
     return written;
   }
 
-  // What the bar says a device is: what its appearance says, or for one that lists the HID
-  // service without saying more, an input device.
+  // What a Classic peer's class of device says it is, for the audio devices the driver pairs with;
+  // empty for any other, or none.
+  static std::string audioKindOf(uint32_t deviceClass) {
+    constexpr uint32_t kAudioVideo = 0x04;
+    if (((deviceClass >> 8) & 0x1f) != kAudioVideo) {
+      return {};
+    }
+    switch ((deviceClass >> 2) & 0x3f) {
+    case 1:
+      return "Headset";
+    case 5:
+      return "Speaker";
+    case 6:
+      return "Headphones";
+    default:
+      return "Audio device";
+    }
+  }
+
+  // What the bar says a device is: what its class of device or its appearance says, or for one that
+  // lists the HID service without saying more, an input device.
   static std::string kindOf(const Found &peer) {
+    if (auto audio = audioKindOf(peer.deviceClass); !audio.empty()) {
+      return audio;
+    }
     auto kind = kindOf(peer.appearance);
     return kind.empty() && peer.hidService ? "Input device" : kind;
   }
 
   // Keeps what a scan heard that can be paired with, strongest first: devices that accept a
-  // connection, give a name, say they are HID devices, by their appearance or by listing the HID
-  // service, as HID over GATT asks them to, and are not paired already. The driver serves only HID
-  // devices, so phones, watches, headphones and the many things that say nothing of themselves
-  // are left out.
+  // connection, give a name, say they are audio devices, by their class of device, or HID devices,
+  // by their appearance or by listing the HID service, as HID over GATT asks them to, and are not
+  // paired already. The driver serves only those, so phones, watches and the many things that say
+  // nothing of themselves are left out.
   void heard(std::vector<Found> peers) {
     found.clear();
     for (auto &peer : peers) {
