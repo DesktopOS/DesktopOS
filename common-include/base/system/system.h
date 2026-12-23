@@ -88,6 +88,11 @@ struct SystemMemoryInfo {
   // stayed as they were.
   uint64_t incompressiblePages;
 
+  // File pages dropped to make room since boot, and how often a program then waited for one within
+  // 10 s of its being dropped: ones the sweep took while they were in use.
+  uint64_t drops;
+  uint64_t quickRefetches;
+
   // Memory pressure level, measured from free memory plus the cache and lazily freed pages. See the
   // enumeration for what programs should do at each level.
   MemoryPressure pressure;

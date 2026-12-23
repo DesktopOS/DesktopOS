@@ -92,6 +92,8 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.compressions = memory.getCompressions();
   into.quickDecompressions = memory.getQuickDecompressions();
   into.incompressiblePages = memory.getIncompressiblePages();
+  into.drops = memory.getDrops();
+  into.quickRefetches = memory.getQuickRefetches();
   into.unattributedPages = memory.getUnattributedPages();
   into.kernelHeapPages = memory.getKernelHeapPages();
   into.kernelHeapBytesInUse = memory.getKernelHeapBytesInUse();

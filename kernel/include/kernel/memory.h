@@ -88,6 +88,11 @@ inline void makeRoom() {
 // indistinguishable from one that never lacked memory.
 uint64_t faultReclaimCount();
 
+// File pages dropped to make room since boot, and how often a program then waited for one within
+// 10 s: it was dropped while in use. The counterpart of quickDecompressionCount.
+uint64_t dropCount();
+uint64_t quickRefetchCount();
+
 // Current memory pressure level, computed by the sweep and by any fault that had to reclaim, from
 // free memory plus the file cache.
 MemoryPressure memoryPressure();

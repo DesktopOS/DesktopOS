@@ -150,14 +150,19 @@ often be one the guest wanted back at once.
 | `memory.decompressions` | Pages restored since boot |
 | `memory.decompressions.quick` | Pages restored within 10 s of being stored |
 | `memory.incompressible` | Pages offered since boot that did not compress |
+| `memory.drops` | File cache pages dropped to make room since boot |
+| `memory.refetches.quick` | Times a program waited for a file page within 10 s of its being dropped |
 
 Use both size counts when evaluating savings. Quick decompressions out of
-compressions measures how often the sweep takes pages that are in use. The stamp wraps
+compressions measures how often the sweep takes pages that are in use, and quick
+refetches out of drops the same for [files](memory.md#the-file-cache). Only the last
+65,536 pages dropped are remembered, so a machine dropping more than 256 MB in 10 s
+has more quick refetches than it counts. The stamp wraps
 every 18 hours, so a page restored a multiple of that after it was stored counts as
 quick. Pages stored before the monotonic clock runs, which only the boot self-test
 stores, are never counted as quick. `free` displays compressed storage when present.
-The `compress` trace category records `quickDecompressions` and `incompressible` with
-the other store counters each sweep.
+The `compress` trace category records `quickDecompressions`, `incompressible`, `drops`
+and `quickRefetches` with the other store counters each sweep.
 
 ```sh
 tools/run.py test aarch64 --headless --trace=compress

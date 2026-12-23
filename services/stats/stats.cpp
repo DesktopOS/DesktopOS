@@ -160,6 +160,8 @@ public:
     answer.setCompressions(info.compressions);
     answer.setQuickDecompressions(info.quickDecompressions);
     answer.setIncompressiblePages(info.incompressiblePages);
+    answer.setDrops(info.drops);
+    answer.setQuickRefetches(info.quickRefetches);
     answer.setUnattributedPages(info.unattributedPages);
     answer.setKernelHeapPages(info.kernelHeapPages);
     answer.setKernelHeapBytesInUse(info.kernelHeapBytesInUse);

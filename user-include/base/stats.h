@@ -67,6 +67,11 @@ struct Memory {
   // Of those, within 10 s of being compressed; see services/stats/stats.capnp.
   uint64_t quickDecompressions = 0;
   uint64_t incompressiblePages = 0;
+
+  // File pages dropped to make room, and waits for one within 10 s of that; see
+  // services/stats/stats.capnp.
+  uint64_t drops = 0;
+  uint64_t quickRefetches = 0;
   uint64_t unattributedPages = 0;
 
   // Lazily freed by programs and not yet taken; see services/stats/stats.capnp.

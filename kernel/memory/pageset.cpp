@@ -1109,6 +1109,10 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager, size_t w
       writeSlot(first + claimed, kPending);
       ++claimed;
     }
+
+    if (claimed) {
+      countRefetch(*this, index);
+    }
   }
 
   if (claimed) {
@@ -1378,6 +1382,9 @@ size_t Pageset::reclaimSome(size_t wanted) {
     }
 
     freePage(frame);
+    if (pager_) {
+      countDrop(*this, index);
+    }
     ++freed;
   }
 

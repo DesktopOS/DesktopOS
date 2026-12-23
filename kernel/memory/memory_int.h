@@ -171,6 +171,17 @@ struct CachedFile {
   Pageset *pageset;
 };
 
+// Microseconds of the monotonic clock, or zero before the sweep starts, since the self tests that
+// boot runs before the clock is calibrated use pagesets too.
+uint64_t sweepClock();
+
+// Counts a file page dropped to make room, and remembers it for a while.
+void countDrop(const Pageset &pageset, size_t index);
+
+// Counts a program's wait for a file page if it was dropped within the last 10 s, so while it was
+// in use. Lock free, since the caller holds the pageset's lock.
+void countRefetch(const Pageset &pageset, size_t index);
+
 // The most pages to leave each of `files`, which are sorted by the pages they hold, most first, so
 // that taking what each holds beyond it frees `wanted`. The files holding the most are brought
 // level with the next before that gives up any.

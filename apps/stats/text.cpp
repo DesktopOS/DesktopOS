@@ -159,6 +159,9 @@ constexpr Named kNames[] = {
      [](const Snapshot &from) { return decimal(from.memory.quickDecompressions); }},
     {"memory.incompressible",
      [](const Snapshot &from) { return decimal(from.memory.incompressiblePages); }},
+    {"memory.drops", [](const Snapshot &from) { return decimal(from.memory.drops); }},
+    {"memory.refetches.quick",
+     [](const Snapshot &from) { return decimal(from.memory.quickRefetches); }},
     {"memory.unattributed",
      [](const Snapshot &from) {
        return decimal(from.memory.unattributedPages * from.memory.pageSize);

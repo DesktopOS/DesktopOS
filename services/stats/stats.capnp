@@ -240,6 +240,11 @@ struct MemoryInfo {
 
   # Pages compressed since boot, including pages since decompressed or freed.
   compressions @20 :UInt64;
+
+  # File pages dropped to make room since boot, and how often a program then waited for one within
+  # 10 s of its being dropped: ones the sweep took while they were in use.
+  drops @21 :UInt64;
+  quickRefetches @22 :UInt64;
 }
 
 enum PressureLevel {

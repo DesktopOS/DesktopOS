@@ -66,6 +66,35 @@ constexpr size_t kSweepLook = 32768;
 // memory, and the sweep would have freed the same pages moments later.
 std::atomic<uint64_t> FaultReclaims;
 
+// File pages dropped since boot, and waits for one within kQuickSeconds of its being dropped.
+std::atomic<uint64_t> Drops;
+std::atomic<uint64_t> QuickRefetches;
+constexpr uint16_t kQuickSeconds = 10;
+
+// The file pages dropped last, to recognize one wanted back: a hash of the page in the high half of
+// an entry and the second it was dropped, modulo 65536, in the low half. A later drop replaces an
+// earlier one that hashes alike, so a machine dropping more than 256 MB in kQuickSeconds counts
+// fewer refetches than there were.
+constexpr size_t kRecentDrops = 65536;
+std::atomic<uint32_t> RecentDrops[kRecentDrops];
+
+// The second the last page was dropped, as an entry has it.
+std::atomic<uint32_t> LastDrop;
+
+// Where RecentDrops keeps a page, and what its entry holds for one dropped at second zero.
+struct DropKey {
+  size_t at;
+  uint32_t tag;
+};
+
+DropKey dropKey(const Pageset &pageset, size_t index) {
+  auto hash = (reinterpret_cast<uintptr_t>(&pageset) >> 4) + index * 0x9e3779b97f4a7c15;
+  hash = (hash ^ (hash >> 32)) * 0xd6e8feb86659fd93;
+  return {static_cast<size_t>(hash >> 48), static_cast<uint32_t>(hash >> 16) & 0xffff0000};
+}
+
+uint16_t secondsNow() { return static_cast<uint16_t>(sweepClock() / 1000000); }
+
 // Pressure level thresholds, as divisors of total memory.
 //
 // Each level has separate enter and leave thresholds to avoid flapping: with a single threshold, a
@@ -239,6 +268,8 @@ int reclaimThread(void *) {
     traceCounter(TraceCategory::kCompress, "storePages", compressedStorePages());
     traceCounter(TraceCategory::kCompress, "quickDecompressions", quickDecompressionCount());
     traceCounter(TraceCategory::kCompress, "incompressible", incompressibleCount());
+    traceCounter(TraceCategory::kCompress, "drops", dropCount());
+    traceCounter(TraceCategory::kCompress, "quickRefetches", quickRefetchCount());
 
     auto free = shortOf(freePageCount());
     if (free >= LowWater) {
@@ -314,6 +345,45 @@ void reclaimForCall() {
   auto wanted = roomWanted();
   if (wanted && !reclaimNow(wanted)) {
     RoomShort.store(true, std::memory_order_relaxed);
+  }
+}
+
+uint64_t dropCount() { return Drops.load(std::memory_order_relaxed); }
+
+uint64_t quickRefetchCount() { return QuickRefetches.load(std::memory_order_relaxed); }
+
+void countDrop(const Pageset &pageset, size_t index) {
+  Drops.fetch_add(1, std::memory_order_relaxed);
+
+  // The mark is set once the clock runs.
+  if (LowWater) {
+    auto now = secondsNow();
+    auto key = dropKey(pageset, index);
+    RecentDrops[key.at].store(key.tag | now, std::memory_order_relaxed);
+    if (LastDrop.load(std::memory_order_relaxed) != now) {
+      LastDrop.store(now, std::memory_order_relaxed);
+    }
+  }
+}
+
+static bool droppedLately(const DropKey &key) {
+  auto now = secondsNow();
+  auto recent = [now](uint32_t when) {
+    return static_cast<uint16_t>(now - static_cast<uint16_t>(when)) < kQuickSeconds;
+  };
+
+  // Most pages are read while nothing is being dropped, which one shared read finds out.
+  if (!recent(LastDrop.load(std::memory_order_relaxed))) {
+    return false;
+  }
+
+  auto entry = RecentDrops[key.at].load(std::memory_order_relaxed);
+  return entry && ((entry & 0xffff0000) == key.tag) && recent(entry);
+}
+
+void countRefetch(const Pageset &pageset, size_t index) {
+  if (droppedLately(dropKey(pageset, index))) {
+    QuickRefetches.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -539,6 +609,8 @@ uint64_t cacheLevel(std::span<const CachedFile> files, uint64_t wanted) {
 
   return 0;
 }
+
+uint64_t sweepClock() { return LowWater ? getMonotonicTicks() : 0; }
 
 size_t reclaimPages(size_t wanted) {
   if (!wanted) {

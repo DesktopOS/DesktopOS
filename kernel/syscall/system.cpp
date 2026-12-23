@@ -55,6 +55,8 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .decompressions = decompressionCount(),
       .quickDecompressions = quickDecompressionCount(),
       .incompressiblePages = incompressibleCount(),
+      .drops = dropCount(),
+      .quickRefetches = quickRefetchCount(),
       .pressure = memoryPressure(),
       .faultReclaims = faultReclaimCount(),
       .unattributedPages = unattributedPagesetPages(),
