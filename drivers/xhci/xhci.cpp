@@ -1808,8 +1808,10 @@ private:
     }
     auto &device = stream.device;
 
-    // The endpoint ran out of transfers, which name none. What was queued since starts again.
+    // The endpoint ran out of transfers, which name none. What was queued since starts again. What
+    // the device sent meanwhile went unread, so the next block says something is missing before it.
     if ((code == kCompletionRingOverrun) || (code == kCompletionRingUnderrun)) {
+      ++stream.dropped;
       ringDoorbell(slot, endpoint.dci);
       return;
     }
@@ -2047,15 +2049,20 @@ private:
         // Acknowledging discards accumulated kernel notifications, so it precedes the write that
         // clears the busy flag: after that write the controller may raise an interrupt that must
         // not be lost. What it says of the arrival goes on the transfers the drain completed, whose
-        // waiters run only after this.
+        // waiters run only after this. Events read without an interrupt of their own have no
+        // arrival, and a stream's blocks, which have to be in order, then take the time they were
+        // read: before the acknowledgement, so that no later arrival comes before it.
+        auto read = std::chrono::duration_cast<std::chrono::microseconds>(
+            base::MonotonicClock::now().time_since_epoch());
         auto arrived = interrupt_.acknowledge();
+        auto filledAt = arrived ? arrived : static_cast<uint64_t>(read.count());
         for (auto *completion : completed_) {
           completion->arrived = arrived;
         }
         completed_.clear();
         for (auto &stream : std::exchange(filledStreams_, {})) {
           for (auto &filled : stream->filled) {
-            filled.time = filled.time ? filled.time : arrived;
+            filled.time = filled.time ? filled.time : filledAt;
           }
           stream->changed.notify();
         }

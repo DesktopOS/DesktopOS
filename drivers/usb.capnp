@@ -159,9 +159,11 @@ interface UsbDevice {
               -> (packets :UInt32);
 
   # Waits for the stream's next block, and gives back the one the previous call answered. The block's
-  # packets lie one after another from its start. `time` is as `transfer`'s, for the last of them.
-  # `dropped` counts the blocks since the previous one that were thrown away because every block of
-  # the buffer was full. One call waits at a time; another answers kNotReady.
+  # packets lie one after another from its start. `time` is when the controller reported the last of
+  # them, in microseconds on the monotonic clock, and never before the previous block's.
+  # `dropped` is not zero when something is missing between the previous block and this one: it counts
+  # the blocks thrown away because every block of the buffer was full, and the times the controller
+  # ran out of transfers. One call waits at a time; another answers kNotReady.
   #
   # A stream ends by itself, and this fails, with kCanceled when the device goes, the machine
   # suspends or the interface's setting changes; and, on a bulk endpoint, with kNotReady for a stall,

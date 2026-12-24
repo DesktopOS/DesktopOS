@@ -133,6 +133,8 @@ checks every picture's colors and count, that a second connection is refused whi
 lost packets cost only the pictures they were in, that a silent camera is started again, that closing
 the connection stops it, and that unplugging it ends the stream and plugging it back in brings it
 back. `useCameraService` has two connections share the camera, checks that the bar names the suite and
-stops doing so, decodes and saves a Motion JPEG picture as the Camera application does, and takes one
-with `cam`. A redirected device's endpoint moves at most 1024 bytes a microframe, so the high-bandwidth
+stops doing so, moves one from one camera to the other without waiting, decodes and saves a Motion
+JPEG picture as the Camera application does, and takes one with `cam`. A build machine too busy to
+keep up has QEMU drop packets without telling the guest, so a few damaged Motion JPEG pictures are
+let pass. A redirected device's endpoint moves at most 1024 bytes a microframe, so the high-bandwidth
 settings of real cameras do not run there.

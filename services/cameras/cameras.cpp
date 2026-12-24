@@ -162,7 +162,8 @@ public:
   Connection(cameras::Service &service, base::Channel channel, std::string program,
              base::Process payer)
       : service_(service), program_(std::move(program)), payer_(std::move(payer)),
-        arrived_(service.executor()), server_(service.executor(), std::move(channel), *this) {
+        changes_(service.executor()), arrived_(service.executor()),
+        server_(service.executor(), std::move(channel), *this) {
     server_.onEnded([](void *self) { static_cast<Connection *>(self)->ended(); }, this);
     server_.start();
   }
@@ -222,7 +223,8 @@ public:
     std::string identity = context.params().getIdentity().cStr();
     auto format = context.params().getFormat();
     auto interval = context.params().getInterval();
-    if (device_) {
+    auto held = co_await changes_.lock();
+    if (device_ || ended_) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -234,18 +236,13 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-
-    // Set before anything is waited for, so the connection ending meanwhile leaves the camera.
-    device_ = *found;
-    auto device = device_;
+    auto device = *found;
     auto status = co_await service_.join(device, *this, format, interval);
     if (status != SystemCallError::kSuccess) {
-      if (device_ == device) {
-        device_ = nullptr;
-      }
       context.fail(status);
       co_return;
     }
+    device_ = device;
     auto results = context.results();
     context.handles.pages = pictures_.pages.duplicate(
         PagesetRights::kRead | PagesetRights::kDuplicate | PagesetRights::kTransfer);
@@ -338,6 +335,7 @@ private:
   // Leaves the camera, if this has one, after anything it is doing to it. The pictures already
   // taken stay readable until the program drops the memory.
   base::Async<bool> leave() {
+    auto held = co_await changes_.lock();
     if (!device_) {
       co_return false;
     }
@@ -353,6 +351,9 @@ private:
   std::string program_;
   base::Process payer_;
 
+  // Held while this starts using a camera or leaves one, since `pictures_` is the one stream's: a
+  // program may ask for the next camera before the last has stopped.
+  base::AsyncMutex changes_;
   std::shared_ptr<Device> device_;
   Pictures pictures_;
   Pool pool_;
