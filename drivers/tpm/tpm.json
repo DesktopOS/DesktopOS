@@ -1,6 +1,7 @@
 {
   "program": "Tpm",
   "services": ["driver.tpm"],
+  "uses": ["devices:firmware"],
   "devices": ["acpi:MSFT0101", "dt:tcg,tpm-tis-mmio"],
   "class": "tpm",
   "dma": 0,

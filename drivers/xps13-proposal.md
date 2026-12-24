@@ -291,9 +291,9 @@ standing in for the LPS0 device; only the laptop shows residency.
 - **Keyboard.** PS2M's `_STA` is 0 and Linux never probed the AUX port. The 8042 driver
   now leaves the port alone until a pointer device binds, as Linux does
   ([drivers/README.md](README.md)), so here only the keyboard's port is used.
-- **TPM.** [The TPM driver](tpm.md) declines CRB. CRB support (locality, `cmdReady`,
-  `goIdle`, `START`, the buffers the control area names) is size S-M and QEMU's `tpm-crb`
-  device tests it. Lock's sealing has no TPM until it lands.
+- **TPM.** Built: [the TPM driver](tpm.md#the-interfaces) speaks the Command Response Buffer
+  interface, and QEMU's `tpm-crb` tests it. Lock [seals the password](../services/lock.md#the-tpm) to
+  PTT the first time it opens the volume.
 - **VT-d** is deferred: the system runs without an IOMMU, there is no external PCIe, and
   the APIC IDs fit without interrupt remapping. QEMU's `intel-iommu` can test it later.
   Size L.
@@ -467,7 +467,7 @@ USB-C adapter on both laptops in the meantime.
 5. **GPU acceleration** (G5-G7), the longest piece; G5a-G6 work.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5).
-8. **USB-C displays** (G3) with HDMI/DP audio (A6), and **TPM CRB**.
+8. **USB-C displays** (G3) with HDMI/DP audio (A6), and the **TPM**, which is built.
 9. **The touchscreen**, working on the laptop.
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The

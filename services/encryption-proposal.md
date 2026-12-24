@@ -251,10 +251,9 @@ the TPM. The object's auth value is derived from P, and unsealing it gives T. So
   disk gives nothing to guess against, even to someone who knows the password.
 - **Guessing is slow.** Each wrong auth value counts against the TPM's dictionary-attack lockout,
   so the password is guessed at the TPM's pace on one machine, not on an attacker's hardware.
-- **The bus gives nothing useful away.** The laptop's TPM is a discrete chip: its ACPI tables,
-  captured under Linux on 2026-09-27, describe a TPM 2.0 (`MSFT0101`) on the FIFO interface at
-  `0xFED40000` (start method 6). A discrete TPM's bus can be watched, as the attacks on BitLocker's
-  TPM-only mode did. Lock's sessions are salted with the storage root key and encrypt their
+- **The bus gives nothing useful away.** The HP laptop's TPM is a discrete chip, where the XPS 13's
+  is Intel's firmware TPM, inside the chipset. A discrete TPM's bus can be watched, as the attacks on
+  BitLocker's TPM-only mode did. Lock's sessions are salted with the storage root key and encrypt their
   parameters, so neither the auth value nor T crosses the bus in the clear, and T is only half of W
   in any case.
 
@@ -273,12 +272,12 @@ password alone, since that would let a copy of the disk be guessed against after
 TPM, the password is all that stands between a copied disk and a guess at whatever pace Argon2id
 allows, and setting it up says so.
 
-[drivers/tpm](../drivers/tpm.md) binds `MSFT0101`, speaks the FIFO interface, for the laptop, and
-is to speak CRB later, for firmware TPMs and QEMU's `tpm-crb`; it passes whole commands for one
-connection at a time, and adds the TPM's random numbers to the kernel's generator as a
+[drivers/tpm](../drivers/tpm.md) binds `MSFT0101` and speaks the FIFO interface of discrete TPMs and
+the Command Response Buffer of firmware TPMs. It passes whole commands for one connection at a time,
+and adds the TPM's random numbers to the kernel's generator as a
 `seed-random` holder ([kernel/random.md](../kernel/random.md)). Lock builds the handful of TPM 2.0
-commands it needs ([lock.md](lock.md#the-tpm)). Under QEMU, swtpm sits behind
-`tpm-tis` on the PC and `tpm-tis-device` on virt, started by `tools/run.py --tpm`.
+commands it needs ([lock.md](lock.md#the-tpm)). Under QEMU, `tools/run.py --tpm` starts swtpm behind
+[either interface](../drivers/tpm.md#under-qemu).
 
 ### The key area
 
@@ -563,12 +562,12 @@ lays out the key area and the pointers' key generations.
    under that one, and the session locked at boot whenever a password is set, the user volume in
    the clear included.
 6. **The TPM.** Built, as [drivers/tpm.md](../drivers/tpm.md) and [lock.md](lock.md#the-tpm)
-   describe: the driver for the FIFO interface, Lock's sealed password slot, a slot of the password
+   describe: the driver, Lock's sealed password slot, a slot of the password
    alone sealed the first time the password opens it on a machine with a TPM, the lock screen
    comparing with a check kept in memory rather than asking the TPM, a password chosen again after
    the recovery key, `tools/run.py --tpm` and `tools/drive.py --tpm`, and the suite's `useTpm`. Not
-   built: the CRB interface, the Settings page saying whether a TPM is used, and setting the TPM's
-   lockout, which is left as its owner set it.
+   built: the Settings page saying whether a TPM is used, and setting the TPM's lockout, which is left
+   as its owner set it.
 7. **Other volumes**: slots under U, asking when one is attached, and `lock unlock`.
 
 ## Later

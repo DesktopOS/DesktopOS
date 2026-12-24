@@ -9,7 +9,7 @@ build wrote; see building.md#the-build-directories. --fresh starts from a new da
 --relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
 --audio attaches sound; see drivers/audio.md for playback and host backends.
 --usb adds an unattached drive and monitor support for manual hotplug.
---tpm attaches a TPM 2.0 through swtpm; see drivers/tpm.md.
+--tpm attaches a TPM 2.0 through swtpm, and --tpm crb one on the other interface; see drivers/tpm.md.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --disk boots everything off one virtio disk, the way a virtual machine is given it, kept between runs.
@@ -601,12 +601,28 @@ def start_tpm(output: str, kept: bool) -> str:
     return path
 
 
-def add_tpm(command: list[str], architecture: str, path: str) -> list[str]:
-    """The machine with a TPM 2.0 behind swtpm's socket at `path`: QEMU's tpm-tis on the PC, which its ACPI tables
-    describe as MSFT0101, and tpm-tis-device on the virt board's platform bus, which its device tree describes. Both
-    speak the FIFO interface drivers/tpm drives. The virt board's has no physical presence interface, whose page of RAM
-    Hypervisor.framework refuses to map, being smaller than its 16 KB pages, and which nothing here uses."""
-    device = "tpm-tis" if architecture == "x86_64" else "tpm-tis-device,ppi=off"
+# The interfaces a machine's TPM can have: the FIFO, as a discrete TPM does, and the Command Response Buffer, as a
+# firmware TPM does.
+TPM_INTERFACES = ("fifo", "crb")
+
+
+def add_tpm(command: list[str], architecture: str, path: str, interface: str) -> list[str]:
+    """The machine with a TPM 2.0 behind swtpm's socket at `path`, on one of TPM_INTERFACES: QEMU's tpm-tis or tpm-crb
+    on the PC, which its ACPI tables describe as MSFT0101, and tpm-tis-device on the virt board's platform bus, which
+    its device tree describes. The virt board has no CRB. Its TPM's physical presence interface, which nothing here
+    uses, is turned off in a QEMU that gives it one: Hypervisor.framework refuses to map its page of RAM, which is
+    smaller than its own 16 KB pages."""
+    if architecture == "x86_64":
+        device = {"fifo": "tpm-tis", "crb": "tpm-crb"}[interface]
+    elif interface == "fifo":
+        device = "tpm-tis-device"
+        properties = subprocess.run(
+            [command[0], "-machine", "virt", "-device", device + ",help"], capture_output=True, text=True, check=False
+        )
+        if "ppi=" in properties.stdout:
+            device += ",ppi=off"
+    else:
+        raise SystemExit("--tpm crb needs the PC, x86_64: the virt board's TPM is on the FIFO interface.")
     memory = command.index("-m")
     return [
         *command[:memory],
@@ -2091,8 +2107,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--tpm",
-        action="store_true",
-        help="give the machine a TPM 2.0, emulated by swtpm: tpm-tis on the PC and tpm-tis-device on the virt board. A"
+        nargs="?",
+        const="fifo",
+        choices=TPM_INTERFACES,
+        help="give the machine a TPM 2.0, emulated by swtpm, on the FIFO interface (default) or, on the PC, crb. A"
         " test run's starts empty each time, and its suite then requires the driver; a production run's keeps its state"
         " in out/<arch>/production/tpm, which --fresh empties with the data volume. See drivers/tpm.md",
     )
@@ -2422,7 +2440,9 @@ def main() -> int:
         command += usb_arguments(directory, monitor_port)
         announce(monitor_port)
     if arguments.tpm:
-        command = add_tpm(command, arguments.architecture, start_tpm(directory, arguments.mode != "test"))
+        command = add_tpm(
+            command, arguments.architecture, start_tpm(directory, arguments.mode != "test"), arguments.tpm
+        )
         if arguments.mode == "test":
             line = (line + " tpmtest=required").strip()
 

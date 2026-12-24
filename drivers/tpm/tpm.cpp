@@ -6,6 +6,11 @@
  *   TPM driver
  *   Desktop Drivers
  **********************************************************/
+#include "../firmware/firmware.h"
+#include "interface.h"
+
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -15,6 +20,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/random.h>
 #include <base/timer.h>
@@ -32,60 +38,23 @@
 #include <tpm.rpc.h>
 #include <vector>
 
-// A TPM 2.0 on the FIFO interface of the TCG PC Client Platform TPM Profile (PTP) specification:
-// the discrete TPM a PC describes as MSFT0101 at 0xFED40000, QEMU's tpm-tis on the PC, and its
-// tpm-tis-device on the virt board. It carries whole commands for its callers, one connection at a
-// time, and itself starts the TPM, seeds the kernel's generator from it, and shuts it down before
-// the machine stops or sleeps. It polls: neither QEMU board describes the TPM's interrupt. See
-// drivers/tpm.md.
+// A TPM 2.0, on whichever of the TCG's two interfaces it has (interface.h): the TPM a PC's ACPI
+// tables describe as MSFT0101, and QEMU's tpm-tis-device on the virt board. It carries whole
+// commands for its callers, one connection at a time, and itself starts the TPM, seeds the kernel's
+// generator from it, and shuts it down before the machine stops or sleeps. It polls: neither QEMU
+// board describes the TPM's interrupt. See drivers/tpm.md.
 namespace desktop {
 namespace {
 using namespace std::chrono_literals;
+using tpm::get16;
+using tpm::get32;
+using tpm::kHeader;
+using tpm::kMaxMessage;
 
 constexpr size_t kPageSize = 0x1000;
 
-// Locality 0's registers, the only locality software after the firmware uses. Each locality has a
-// page of its own, five in all.
-constexpr size_t kLocalitySize = 0x1000;
-constexpr size_t kAccess = 0x00;
-constexpr size_t kStatus = 0x18;
-constexpr size_t kDataFifo = 0x24;
-constexpr size_t kInterfaceId = 0x30;
-constexpr size_t kVendorDevice = 0xf00;
-constexpr size_t kRevision = 0xf04;
-
-// TPM_ACCESS.
-constexpr uint8_t kAccessValid = 0x80;
-constexpr uint8_t kAccessActive = 0x20;
-constexpr uint8_t kAccessRequest = 0x02;
-
-// TPM_STS: its low byte, then the burst count in the next two.
-constexpr uint32_t kStatusValid = 0x80;
-constexpr uint32_t kCommandReady = 0x40;
-constexpr uint32_t kGo = 0x20;
-constexpr uint32_t kDataAvailable = 0x10;
-constexpr uint32_t kExpect = 0x08;
-
-// TPM_INTERFACE_ID's low four bits. The FIFO interface is 0 as the PTP defines it and 15 as TIS
-// 1.3 did; a TPM that answers on the Command Response Buffer interface instead is 1.
-constexpr uint32_t kInterfaceTypeMask = 0xf;
-constexpr uint32_t kInterfaceCrb = 1;
-
-// How long each step may take, from the PTP's TIMEOUT_A for the locality and TIMEOUT_B for
-// commandReady, with its 200 ms TIMEOUT_C for stsValid raised to TIMEOUT_A's, as Linux allows slow
-// parts. A command itself may take up to kCommandTimeout: the specification gives no bound, and a
-// discrete TPM making an RSA key can take most of a minute.
-constexpr auto kLocalityTimeout = 750ms;
-constexpr auto kReadyTimeout = 2s;
-constexpr auto kValidTimeout = 750ms;
-constexpr auto kCommandTimeout = 120s;
-
 // How long a command the TPM asks to have sent again is sent again for.
 constexpr auto kRetryFor = 10s;
-
-// The longest command or response carried, the usual TPM_PT_MAX_COMMAND_SIZE and RESPONSE_SIZE.
-constexpr size_t kMaxMessage = 4096;
-constexpr size_t kHeader = 10;
 
 // What the driver itself sends: TPM2_Startup and TPM2_Shutdown with their two kinds,
 // TPM2_GetRandom, and TPM2_GetCapability and TPM2_FlushContext to empty the TPM of what a
@@ -112,13 +81,6 @@ constexpr uint32_t kRetry = 0x922;
 // Bytes given to the kernel's generator at bind: the most one TPM2_GetRandom gives with SHA-256 as
 // the TPM's largest digest. See kernel/random.md.
 constexpr uint16_t kSeedBytes = 32;
-
-uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
-
-uint32_t get32(const uint8_t *at) {
-  return (static_cast<uint32_t>(at[0]) << 24) | (static_cast<uint32_t>(at[1]) << 16) |
-         (static_cast<uint32_t>(at[2]) << 8) | at[3];
-}
 
 void put16(std::vector<uint8_t> &into, uint16_t value) {
   into.push_back(static_cast<uint8_t>(value >> 8));
@@ -150,48 +112,103 @@ uint32_t responseCode(const std::vector<uint8_t> &response) {
   return (response.size() >= kHeader) ? get32(response.data() + 6) : ~0u;
 }
 
+// What the firmware says of a PC's TPM beyond its registers: the TPM2 table's start method, the
+// interface the TPM is on and how a command is started, and the address of the CRB's control area.
+// Zeros on a machine without ACPI or the table.
+struct Table {
+  uint32_t startMethod = 0;
+  uint64_t controlArea = 0;
+};
+
+// The table's fields, little-endian, and the start methods this drives: the FIFO, and the CRB
+// started by the device's _DSM, by its Start register, or by both.
+constexpr size_t kTableControlArea = 40;
+constexpr size_t kTableStartMethod = 48;
+constexpr size_t kTableEnd = 52;
+constexpr uint32_t kStartByAcpi = 2;
+constexpr uint32_t kStartFifo = 6;
+constexpr uint32_t kStartCrb = 7;
+constexpr uint32_t kStartCrbByAcpi = 8;
+
+base::Async<Table> readTable(rpc::Acpi::Client &acpi) {
+  Table table;
+  auto request = acpi.tableRequest();
+  request.setSignature("TPM2");
+  request.setInstance(1);
+  auto answer = co_await request.send();
+  if (!answer.ok() || (answer.results().getSize() < kTableEnd)) {
+    co_return table;
+  }
+  base::Pageset pages(answer.handles.pages.release());
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+  auto *bytes = reinterpret_cast<const uint8_t *>(mapping.map(
+      pages, kPageSize, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, mapping.start()));
+  memcpy(&table.controlArea, bytes + kTableControlArea, sizeof(table.controlArea));
+  memcpy(&table.startMethod, bytes + kTableStartMethod, sizeof(table.startMethod));
+  co_return table;
+}
+
 class Tpm {
 public:
   explicit Tpm(base::Executor &executor)
       : executor_(executor), exchanging_(executor), released_(executor), resumed_(executor) {}
 
-  // Maps locality 0 and reads what the TPM says it is. False, having said why, for one this does
-  // not drive.
-  bool attach(const std::string &name, ::Device::Reader description, PagesetHandle pages) {
+  // Maps the registers and finds the TPM on its interface. False, having said why, for one this
+  // does not drive.
+  base::Async<bool> attach(std::string name, ::Device::Reader description, PagesetHandle pages) {
     name_ = name;
     pages_ = base::Pageset(pages);
     auto offset = static_cast<size_t>(description.getRegisterOffset());
-    auto size = static_cast<size_t>(description.getRegisterSize());
-    if (!pages_.valid() || (size < kLocalitySize)) {
+    auto size =
+        std::min<size_t>(description.getRegisterSize(), tpm::kLocalities * tpm::kLocalitySize);
+    if (!pages_.valid() || (size < tpm::kLocalitySize)) {
       base::logWarning("Declining %s: it arrived without a locality's registers.", name.c_str());
-      return false;
+      co_return false;
     }
 
     // Strongly uncacheable: every access must reach the TPM as it was made, a byte to the FIFO as a
     // byte, and a status read the driver is waiting on must not come from a cache.
-    auto extent = (offset + kLocalitySize + kPageSize - 1) & ~(kPageSize - 1);
+    auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
     mapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
-    registers_ = reinterpret_cast<volatile uint8_t *>(
-                     mapping_.map(pages_, extent, MemoryPermissions::kReadWrite,
-                                  MemoryCache::kStrongUncacheable, 0, mapping_.start())) +
-                 offset;
+    tpm::Registers registers = {
+        .base = reinterpret_cast<volatile uint8_t *>(
+                    mapping_.map(pages_, extent, MemoryPermissions::kReadWrite,
+                                 MemoryCache::kStrongUncacheable, 0, mapping_.start())) +
+                offset,
+        .address = description.getRegisterAddress(),
+        .size = size,
+    };
 
-    auto identity = read32(kVendorDevice);
-    if (!identity || (identity == ~0u)) {
-      base::logInfo("Declining %s: no TPM answers there.", name.c_str());
-      return false;
+    // The table says which interface the TPM is on, as an idle TPM's TPM_INTERFACE_ID may not.
+    // The register decides where there is no table.
+    Table table;
+    std::unique_ptr<base::rpc::Client> transport;
+    if (auto channel = co_await drivers::openFirmware(executor_); channel.valid()) {
+      transport = std::make_unique<base::rpc::Client>(executor_, std::move(channel),
+                                                      rpc::Acpi::kInterfaceId);
+      rpc::Acpi::Client acpi(*transport);
+      transport->start();
+      table = co_await readTable(acpi);
     }
-    vendor_ = static_cast<uint16_t>(identity);
-    device_ = static_cast<uint16_t>(identity >> 16);
-    revision_ = read8(kRevision);
-
-    if ((read32(kInterfaceId) & kInterfaceTypeMask) == kInterfaceCrb) {
-      base::logInfo("Declining %s: the TPM from vendor %04x speaks the Command Response Buffer "
-                    "interface, which this driver does not.",
-                    name.c_str(), vendor_);
-      return false;
+    auto byAcpi = (table.startMethod == kStartByAcpi) || (table.startMethod == kStartCrbByAcpi);
+    auto crb = byAcpi || (table.startMethod == kStartCrb) ||
+               ((table.startMethod != kStartFifo) && tpm::saysCrb(registers));
+    std::unique_ptr<tpm::FirmwareStart> firmware;
+    if (byAcpi) {
+      firmware = std::make_unique<tpm::FirmwareStart>(std::move(transport), name);
+    } else if (transport) {
+      transport->stop();
     }
-    return true;
+    interface_ =
+        crb ? tpm::makeCrb(executor_, name, registers, table.controlArea, std::move(firmware))
+            : tpm::makeFifo(executor_, name, registers);
+    if (!co_await interface_->open()) {
+      base::logInfo("The firmware gives %s start method %u and a control area at %#llx.",
+                    name.c_str(), table.startMethod,
+                    static_cast<unsigned long long>(table.controlArea));
+      co_return false;
+    }
+    co_return true;
   }
 
   // Starts the TPM if the firmware has not, flushes what a driver before this one left loaded, and
@@ -209,7 +226,7 @@ public:
     // A TPM 1.2 answers a TPM 2.0 command with its own tag, 0x00c4.
     if (get16(response.data()) != kNoSessions) {
       base::logInfo("Declining %s: the TPM from vendor %04x is not a TPM 2.0.", name_.c_str(),
-                    vendor_);
+                    interface_->identity().vendor);
       co_return false;
     }
     auto code = responseCode(response);
@@ -220,9 +237,10 @@ public:
 
     co_await flush();
     co_await seed();
-    base::logInfo("Took %s: a TPM 2.0 from vendor %04x, device %04x, revision %u%s.", name_.c_str(),
-                  vendor_, device_, revision_,
-                  (code == kInitialize) ? ", started by the firmware" : "");
+    auto &identity = interface_->identity();
+    base::logInfo("Took %s: a TPM 2.0 from vendor %04x, device %04x, revision %u%s (%s).",
+                  name_.c_str(), identity.vendor, identity.device, identity.revision,
+                  (code == kInitialize) ? ", started by the firmware" : "", interface_->kind());
     co_return true;
   }
 
@@ -236,13 +254,17 @@ public:
     auto held = co_await exchanging_.lock();
     auto until = base::MonotonicClock::now() + kRetryFor;
     for (;;) {
-      auto status = co_await exchange(command, response);
+      auto status = co_await interface_->exchange(command, response);
       auto code = responseCode(response);
       if ((status != SystemCallError::kSuccess) || ((code != kRetry) && (code != kTesting)) ||
           (base::MonotonicClock::now() >= until)) {
         co_return status;
       }
-      co_await sleep(20ms);
+      if (!timer_.valid()) {
+        timer_ = base::Timer::create();
+      }
+      timer_.setAfter(20ms);
+      (void)co_await base::Awaitable(executor_, timer_.handle());
     }
   }
 
@@ -296,151 +318,6 @@ public:
   }
 
 private:
-  uint8_t read8(size_t offset) const { return registers_[offset]; }
-  void write8(size_t offset, uint8_t value) { registers_[offset] = value; }
-  uint32_t read32(size_t offset) const {
-    return *reinterpret_cast<volatile const uint32_t *>(registers_ + offset);
-  }
-  uint32_t burstCount() const { return (read32(kStatus) >> 8) & 0xffff; }
-
-  base::Async<bool> sleep(std::chrono::nanoseconds delay) {
-    if (!timer_.valid()) {
-      timer_ = base::Timer::create();
-    }
-    timer_.setAfter(delay, delay / 4);
-    co_return co_await base::Awaitable(executor_, timer_.handle()) == SystemCallError::kSuccess;
-  }
-
-  // Polls `done` until it holds or `limit` has passed, sleeping a tenth of the time so far between
-  // reads, from 50 µs up to 20 ms.
-  template <typename Done> base::Async<bool> poll(Done done, std::chrono::nanoseconds limit) {
-    auto start = base::MonotonicClock::now();
-    for (;;) {
-      if (done()) {
-        co_return true;
-      }
-      auto elapsed = base::MonotonicClock::now() - start;
-      if (elapsed >= limit) {
-        co_return done();
-      }
-      std::chrono::nanoseconds delay =
-          std::clamp<std::chrono::nanoseconds>(elapsed / 10, 50us, 20ms);
-      if (!co_await sleep(delay)) {
-        co_return false;
-      }
-    }
-  }
-
-  base::Async<bool> waitStatus(uint32_t mask, uint32_t wanted, std::chrono::nanoseconds limit) {
-    co_return co_await poll([this, mask, wanted] { return (read32(kStatus) & mask) == wanted; },
-                            limit);
-  }
-
-  // One exchange over the FIFO, in the PTP's order: the locality, commandReady, the command in
-  // bursts with Expect checked before and after its last byte, tpmGo, then the response once
-  // dataAvail says it is there, and commandReady again, which ends the command, and the locality
-  // given back.
-  base::Async<SystemCallError> exchange(const std::vector<uint8_t> &command,
-                                        std::vector<uint8_t> &response) {
-    response.clear();
-    write8(kAccess, kAccessRequest);
-    if (!co_await poll(
-            [this] {
-              return (read8(kAccess) & (kAccessValid | kAccessActive)) ==
-                     (kAccessValid | kAccessActive);
-            },
-            kLocalityTimeout)) {
-      base::logWarning("%s did not give locality 0.", name_.c_str());
-      co_return SystemCallError::kTimedOut;
-    }
-
-    auto status = co_await send(command);
-    if (status == SystemCallError::kSuccess) {
-      status = co_await receive(response);
-    }
-    write8(kStatus, kCommandReady);
-    write8(kAccess, kAccessActive);
-    co_return status;
-  }
-
-  base::Async<SystemCallError> send(const std::vector<uint8_t> &command) {
-    write8(kStatus, kCommandReady);
-    if (!co_await waitStatus(kCommandReady, kCommandReady, kReadyTimeout)) {
-      base::logWarning("%s did not become ready for a command.", name_.c_str());
-      co_return SystemCallError::kTimedOut;
-    }
-
-    size_t at = 0;
-    while (at + 1 < command.size()) {
-      auto burst = burstCount();
-      if (!burst) {
-        if (!co_await poll([this] { return burstCount() != 0; }, kValidTimeout)) {
-          co_return SystemCallError::kTimedOut;
-        }
-        continue;
-      }
-      auto count = std::min<size_t>(burst, command.size() - 1 - at);
-      for (size_t i = 0; i < count; ++i) {
-        write8(kDataFifo, command[at++]);
-      }
-    }
-    if (!co_await waitStatus(kStatusValid | kExpect, kStatusValid | kExpect, kValidTimeout)) {
-      base::logWarning("%s stopped expecting a command before its last byte.", name_.c_str());
-      co_return SystemCallError::kTimedOut;
-    }
-    write8(kDataFifo, command.back());
-    if (!co_await waitStatus(kStatusValid | kExpect, kStatusValid, kValidTimeout)) {
-      base::logWarning("%s expected more of a command than was sent.", name_.c_str());
-      co_return SystemCallError::kTimedOut;
-    }
-    write8(kStatus, kGo);
-    co_return SystemCallError::kSuccess;
-  }
-
-  // Reads `count` more bytes of the response in bursts.
-  base::Async<bool> read(std::vector<uint8_t> &into, size_t count) {
-    while (count) {
-      auto burst = burstCount();
-      if (!burst) {
-        if (!co_await poll([this] { return burstCount() != 0; }, kValidTimeout)) {
-          co_return false;
-        }
-        continue;
-      }
-      auto taken = std::min<size_t>(burst, count);
-      for (size_t i = 0; i < taken; ++i) {
-        into.push_back(read8(kDataFifo));
-      }
-      count -= taken;
-    }
-    co_return true;
-  }
-
-  base::Async<SystemCallError> receive(std::vector<uint8_t> &response) {
-    if (!co_await waitStatus(kStatusValid | kDataAvailable, kStatusValid | kDataAvailable,
-                             kCommandTimeout)) {
-      base::logWarning("%s did not answer a command in time.", name_.c_str());
-      co_return SystemCallError::kTimedOut;
-    }
-    if (!co_await read(response, kHeader)) {
-      co_return SystemCallError::kTimedOut;
-    }
-    auto size = get32(response.data() + 2);
-    if ((size < kHeader) || (size > kMaxMessage)) {
-      base::logWarning("%s answered with a response of %u bytes.", name_.c_str(), size);
-      co_return SystemCallError::kUnexpected;
-    }
-    if (!co_await read(response, size - kHeader)) {
-      co_return SystemCallError::kTimedOut;
-    }
-    if (!co_await waitStatus(kStatusValid, kStatusValid, kValidTimeout) ||
-        (read32(kStatus) & kDataAvailable)) {
-      base::logWarning("%s had more to say than its response's size.", name_.c_str());
-      co_return SystemCallError::kUnexpected;
-    }
-    co_return SystemCallError::kSuccess;
-  }
-
   // Flushes every transient object and loaded session, which only the connection holding the TPM
   // or a driver before this one can have left. No caller keeps anything in the TPM across
   // connections; the storage root key Lock uses is made again each time (services/lock.md).
@@ -512,10 +389,7 @@ private:
   std::string name_;
   base::Pageset pages_;
   base::Vmar mapping_;
-  volatile uint8_t *registers_ = nullptr;
-  uint16_t vendor_ = 0;
-  uint16_t device_ = 0;
-  uint8_t revision_ = 0;
+  std::unique_ptr<tpm::Interface> interface_;
   base::Timer timer_;
 
   // One exchange at a time, the driver's own included.
@@ -624,7 +498,7 @@ public:
 
     auto held = std::make_unique<Held>(executor_);
     try {
-      if (!held->tpm.attach(name, description, context.paramHandles.registers.release())) {
+      if (!co_await held->tpm.attach(name, description, context.paramHandles.registers.release())) {
         context.fail(SystemCallError::kNotFound);
         co_return;
       }

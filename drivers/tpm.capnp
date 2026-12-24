@@ -12,8 +12,8 @@ interface Tpm {
   # objects and sessions it left loaded. A command the TPM answers with TPM_RC_RETRY or
   # TPM_RC_TESTING is sent again, as it was, for up to ten seconds.
   #
-  # kInvalid for a command whose header does not give its own length, or one longer than
-  # 4096 bytes. kTimedOut if the TPM took more than two minutes to answer, or did not follow its
+  # kInvalid for a command whose header does not give its own length, or one longer than 4096 bytes
+  # or the TPM's own buffer. kTimedOut if the TPM took more than two minutes to answer, or did not follow its
   # interface's protocol in time; kUnexpected for a response that is not one.
   submit @0 (command :Data) -> (response :Data);
 }

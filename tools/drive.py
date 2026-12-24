@@ -449,7 +449,7 @@ class Machine:
                 f"nvme,drive=volume{index},serial=volume{index}",
             ]
         if arguments.tpm:
-            command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True))
+            command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True), arguments.tpm)
         if arguments.bluetooth:
             started = run.start_bluetooth(self.directory)
             if not started:
@@ -1063,7 +1063,7 @@ def start(arguments) -> int:
     for image in arguments.volume:
         command += ["--volume", os.path.abspath(image)]
     if arguments.tpm:
-        command += ["--tpm"]
+        command += ["--tpm", arguments.tpm]
     if arguments.bluetooth:
         command += ["--bluetooth"]
     if arguments.camera:
@@ -1157,7 +1157,9 @@ def main() -> int:
         )
         command.add_argument(
             "--tpm",
-            action="store_true",
+            nargs="?",
+            const="fifo",
+            choices=run.TPM_INTERFACES,
             help="a TPM 2.0 through swtpm, as tools/run.py --tpm gives one, its state kept until --fresh",
         )
         command.add_argument(

@@ -27,8 +27,8 @@ program_sources += {
   'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
-  # A TPM 2.0 on the FIFO interface, whose commands Lock builds; see drivers/tpm.md.
-  'Tpm': files('tpm/tpm.cpp'),
+  # A TPM 2.0 on either of the TCG's interfaces, whose commands Lock builds; see drivers/tpm.md.
+  'Tpm': files('tpm/tpm.cpp', 'tpm/crb.cpp', 'tpm/fifo.cpp', 'firmware/firmware.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp', 'block/buffers.cpp'),
   # The ethernet class half, shared by every ethernet driver: connections, frame path ownership
   # and the pool. See drivers/ethernet.md.
@@ -335,7 +335,7 @@ program_schemas += {
   'Hda': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioSound': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
-  'Tpm': ['device', 'tpm', 'service_registry', 'logger'],
+  'Tpm': ['device', 'tpm', 'acpi', 'power', 'gpio', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
   'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
