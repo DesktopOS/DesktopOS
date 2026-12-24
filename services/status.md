@@ -68,6 +68,12 @@ Super+; goes to the window with the most urgent status, and from the window of o
 list's order, and after the last to the first. The compositor sends it to the panel as `status`
 ([Panel events](windows.md#panel-events)), and the Shell chooses, since the order is the list's.
 
+## Where it comes from
+
+| Source | Status |
+|---|---|
+| A Terminal | How a long command ended, and what programs in it [report](terminal.md#status) |
+
 ## The calls
 
 `Window.setStatus` says what a window's program is doing, and answers with the state it is taken as:
@@ -97,5 +103,6 @@ byte wakes nobody.
 ## Testing
 
 `window statuses` tests the compositor's rules on the build machine, `window frames` where the mark is
-drawn, and `declarative controls` what the bar and the list show. The suite's `useStatus` sets, lists, chooses
-and clears statuses against the running compositor.
+drawn, `terminal reports` what a Terminal makes of what programs write, and `declarative controls`
+what the bar and the list show. The suite's `useStatus` sets, lists, chooses and clears statuses
+against the running compositor, and lists the one a program in a Terminal reports.

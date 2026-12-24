@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
+#include "reports.h"
 #include <iterator>
 #include <text/utf8.h>
 
@@ -388,6 +389,19 @@ void Escape::dispatchString() {
     if (auto semicolon = uri.find(';'); semicolon != std::string_view::npos) {
       surface_.setLink(uri.substr(semicolon + 1));
     }
+  } else if (osc_ && string_.starts_with("7501;")) {
+    auto report = std::string_view(string_).substr(5);
+    if (report == "?") {
+      surface_.answer(kReportSupport);
+    } else {
+      surface_.report(report);
+    }
+  } else if (osc_ && string_.starts_with("9;4;") && string_.size() > 4 && string_[4] >= '0' &&
+             string_[4] <= '4' && (string_.size() == 5 || string_[5] == ';')) {
+    // ConEmu's progress, a state and a percentage. The rest of OSC 9 is other programs' messages.
+    surface_.progress(
+        static_cast<unsigned>(string_[4] - '0'),
+        reports::percentage(std::string_view(string_).substr(std::min<size_t>(6, string_.size()))));
   } else if (osc_ && string_.starts_with("133;") && string_.size() > 4 &&
              (string_.size() == 5 || string_[5] == ';')) {
     // FinalTerm's marks, `133;` and a letter, and for D the exit status. Other options, which some

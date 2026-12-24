@@ -7,10 +7,12 @@
  *   Desktop Test Suite
  **********************************************************/
 #include "../../library/window/status.h"
+#include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/spawn.h>
 #include <optional>
 #include <string>
 #include <vector>
@@ -205,6 +207,39 @@ base::Task check(base::Executor &executor, window::Window &first, window::Window
     auto after = co_await list(compositor, listing->generation);
     if (!after || after->titled("Another window")) {
       fail("a closed window's status is still listed");
+    }
+  }
+
+  // A Terminal says what the program in it reports, once the program has asked whether it can.
+  const char *arguments[] = {
+      "Terminal", "/Desktop/Tools/zsh", "-f", "-c",
+      "print -rn -- $'\\e]7501;?\\e\\\\'; read -rs -t 10 -d '\\' answer; "
+      // "Ready?" and "No".
+      "[[ $answer == *states=*blocked* ]] && message=UmVhZHk/ || message=Tm8=; "
+      "print -rn -- $'\\e]7501;state=blocked:msg='$message$'\\a'; read -t 2; exit 0"};
+  base::SpawnRequest request;
+  request.name = "Terminal";
+  request.arguments = arguments;
+  request.argumentCount = 5;
+  uint64_t id = 0, ended = 0;
+  int code = -1;
+  if (base::spawn(request, &id)) {
+    fail("a Terminal could not be started");
+  } else {
+    listing = co_await list(compositor);
+    while (listing && std::ranges::none_of(listing->statuses, [](const Listed &each) {
+             return each.status.state == StatusState::kWaiting;
+           })) {
+      listing = co_await list(compositor, listing->generation);
+    }
+    if (!listing || std::ranges::none_of(listing->statuses, [](const Listed &each) {
+          return each.status == said(StatusState::kWaiting, "Ready?");
+        })) {
+      fail("a Terminal did not answer its program, and say what it reported");
+    }
+    if (base::waitFor(id, true, &ended, &code) || ended != id || code) {
+      base::logError("Window status: the program in the Terminal exited with %d.", code);
+      ++failures;
     }
   }
   transport.stop();

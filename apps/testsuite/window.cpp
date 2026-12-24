@@ -2820,6 +2820,12 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(!screen.selectOutput() && !screen.jumpPrompt(true),
              "erasing the screen forgets the commands on it");
 
+  // What the window says of a command is by the name of what was typed.
+  write("\33]133;A\7$ \33]133;B\7./build.sh --quick\r\n\33]133;C\7\33]9;4;1;40\7");
+  auto status = screen.reports().status();
+  test.check(status.state == window::StatusState::kWorking && status.line == "build.sh",
+             "a command's status has the name of what was typed");
+
   // OSC 8 makes text a link: it is underlined, names its URI to the pointer, and Super+Shift+O
   // takes the URI rather than the text.
   write("\33[H\33[2J");

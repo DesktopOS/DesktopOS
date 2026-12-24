@@ -1466,6 +1466,18 @@ statuses_test = executable(
 )
 test('window statuses', statuses_test)
 
+# What a Terminal's window says about the programs in it, from what they write.
+reports_test = executable(
+  'reports-test',
+  files('terminal/reports_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('terminal reports', reports_test)
+
 # Which band each program's windows give it.
 bands_test = executable(
   'bands-test',

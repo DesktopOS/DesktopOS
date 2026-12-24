@@ -137,6 +137,47 @@ The directory a program names with OSC 7 ([Opening files](#opening-files)) is wh
 **Control+Shift+N** (**New Terminal Here** in the menu) starts another Terminal, its shell having the
 window's sandbox profile; before any OSC 7 it starts where this Terminal started.
 
+## Status
+
+The window has a [status](status.md) when what runs in it has something to say. The Terminal reads it
+from what programs write, so it is the same for a command in Linux or at the other end of `ssh`, and
+[reports.h](terminal/reports.h) decides it.
+
+| The Terminal sees | Status |
+|---|---|
+| A [marked](#shell-integration) command that ran for 10 seconds ends with 0 | New, "ninja finished" |
+| It ends with anything else | Failed, "ninja failed, status 1" |
+| It ends with 130 or 148, as Control+C and Control+Z leave it | None |
+| OSC 7501, a program's state: `working`, `blocked`, `done` or `error` | Working, Waiting for you, New or Failed |
+| OSC 9;4, a program's progress | Working, with the progress |
+
+A running command is not by itself Working, since `vim`, `ssh` and `tail -f` run for hours and nobody
+waits for them. A command is called by the name of its program: what was typed, past variables set
+for it, a `cd` before it and a program such as `sudo` that runs another, and "Command" where that
+leaves no name, as for a loop. A program the window was opened with, and kept open for with `--hold`,
+is a command too. Nothing in a Terminal is time-critical.
+
+The most urgent of these is the window's, and of several in one state the latest, but for Working the
+record the others are beneath. Looking at the window forgets every ending, and so does the next
+command the one before it.
+
+### Program status
+
+OSC 7501 is [an open sequence](https://www.superlogical.com/rex/docs/build/program-status) by which a
+program says what it is doing, as pairs of a key and a value:
+
+`ESC ] 7501 ; state=blocked:kind=permission:app=terraform:msg=QXBwbHk/ ST`
+
+Each report replaces the record its `id` names, and `state=clear` removes that and those beneath it, or
+every one when it names none. The line is `msg`, after `title` where it has one, and otherwise says
+what the state means for the program's name: its `app`, that of the record above, or the command's.
+At most 256 records are kept, the one unchanged for longest going first. A prompt ends whatever was
+still working, waiting or idle, and `ESC c` all of them.
+
+When a command's last word was its own `done` or `error`, that stands in place of the shell's mark.
+Progress from OSC 9;4 counts only until the first OSC 7501 report. `ESC ] 7501 ; ? ST` asks which
+states and kinds are understood, and is answered as input.
+
 ## Links
 
 OSC 8 makes the text written after it a link: `ESC ] 8 ; params ; URI ST` begins one and an empty
@@ -355,12 +396,13 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC ( 0`, `ESC ( B` | Draw `_` to `~` as DEC's line drawing characters, or as themselves |
 | `ESC c` | Reset: the screen blank, its modes, margins, colors and character set as they began |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
+| `ESC ] 7501 ; key=value:… ST`, `ESC ] 9 ; 4 ; state ; percent ST` | Say what the program is [doing](#status) |
 
 An erase leaves blanks in the background color and no style. A newline also moves to the first
 column, whatever the mode of the pseudoterminal, so a program that expects one to keep its column,
-as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. Nothing
-answers a question, such as `ESC [ 6 n` for the cursor's place or `ESC [ c` for the kind of
-terminal.
+as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. The only
+question answered is OSC 7501's: one such as `ESC [ 6 n` for the cursor's place or `ESC [ c` for the
+kind of terminal is not.
 
 SGR supports reset, bold (`1`), italic (`3`), underline (`4`), reverse (`7`) and strikethrough
 (`9`), each of which its number from `22` to `29` ends, foreground/background defaults, basic and
@@ -389,9 +431,10 @@ completed string changes the title. Updates queued before presentation coalesce 
 the latest title, and title-only output needs no content commit. Titles containing
 control bytes are ignored. OSC 7 names the program's working directory, which
 [plumbing](#opening-files) takes relative paths from; one that is not a `file://`
-URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands and OSC 8 makes links; see [Shell integration](#shell-integration)
-and [Links](#links). Other control strings, such as iTerm2's OSC 1337, are
-consumed and ignored.
+URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands, OSC 8
+makes links, and OSC 7501 and 9;4 say what a program is doing; see
+[Shell integration](#shell-integration), [Links](#links) and [Status](#status). Other control
+strings, such as iTerm2's OSC 1337, are consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector
 and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot

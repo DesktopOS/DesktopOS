@@ -1,5 +1,6 @@
 #pragma once
 #include "escape.h"
+#include "reports.h"
 #include <array>
 #include <deque>
 #include <drawing/raster.h>
@@ -10,10 +11,15 @@
 #include <ui/appearance.h>
 #include <ui/controls.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <window/window.h>
 
 namespace desktop::terminal {
+
+// The time presses, output and commands are timed by.
+uint64_t monotonicMicroseconds();
+
 // Keeps the terminal grid as cells and paints them into a private image using the configured font
 // and scale. Glyph output only changes cells; the image catches up once per frame, in flush(), so
 // output arriving faster than the display refreshes costs one paint of the cells it changed rather
@@ -153,6 +159,17 @@ public:
   const std::string &directory() const { return directory_; }
   void commandMark(CommandMark mark, std::optional<int> status) override;
   void setLink(std::string_view uri) override;
+  void report(std::string_view report) override { reports_.report(report); }
+  void progress(unsigned state, std::optional<unsigned> percent) override {
+    reports_.progress(state, percent);
+  }
+  void answer(std::string_view bytes) override { answer_ += bytes; }
+
+  // What the programs in the terminal have said they are doing, and the commands its shell ran.
+  Reports &reports() { return reports_; }
+
+  // Takes what the programs' questions were answered with, to be typed to them.
+  std::string takeAnswer() { return std::exchange(answer_, {}); }
 
   // The URI of the link under a pointer position in logical units, or empty.
   std::string linkAt(float x, float y) const;
@@ -540,6 +557,8 @@ private:
   // Latest completed title, coalesced until flush sends it. Empty is a pending clear.
   std::optional<std::string> title_;
   std::string directory_;
+  Reports reports_;
+  std::string answer_;
   std::vector<uint32_t> image_;
   sk_sp<SkSurface> surface_;
   uint8_t *pixels_ = nullptr;

@@ -534,7 +534,7 @@ void Frame::paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome
       SkAutoCanvasRestore restore(&canvas, true);
       canvas.clipRect(drawing::rectangle(mark.meet(clip)));
       drawing::drawStatus(canvas, drawing::rectangle(mark), status.state, status.progress(), color);
-      left = mark.right() + offset(padding_);
+      left = mark.right() + offset(2 * padding_);
     }
   }
 

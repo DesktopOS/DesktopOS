@@ -63,6 +63,7 @@
 #include "../../services/compositor/frame.h"
 #include "../../services/terminal/escape.h"
 #include "../../services/terminal/keys.h"
+#include "../../services/terminal/reports.h"
 
 #include <algorithm>
 #include <array>
@@ -14033,6 +14034,11 @@ public:
     marks.emplace_back(mark, status);
   }
   void setLink(std::string_view uri) override { links.emplace_back(uri); }
+  void report(std::string_view report) override { reports.emplace_back(report); }
+  void progress(unsigned state, std::optional<unsigned> percent) override {
+    reports.push_back(std::to_string(state) + (percent ? " at " + std::to_string(*percent) : ""));
+  }
+  void answer(std::string_view bytes) override { reports.emplace_back(bytes); }
   void setMode(desktop::terminal::Mode mode, bool enabled) override {
     enabled ? (void)modes.insert(mode) : (void)modes.erase(mode);
     called("mode", static_cast<long>(mode), enabled);
@@ -14066,6 +14072,7 @@ public:
   std::vector<std::string> directories;
   std::vector<std::pair<desktop::terminal::CommandMark, std::optional<int>>> marks;
   std::vector<std::string> links;
+  std::vector<std::string> reports;
 
   std::u32string row(unsigned row) const {
     return std::u32string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
@@ -14253,6 +14260,17 @@ static int useTerminalEscapes() {
                                                        {Mark::kFinished, 7},
                                                        {Mark::kFinished, std::nullopt}}) {
     debugf("  OSC 133 did not give the marks written.\n");
+    ++failures;
+  }
+
+  // OSC 7501 and 9;4 say what a program is doing, whose meaning `terminal reports` tests on the
+  // build machine; the first can also be asked for. Other uses of OSC 9 are ignored.
+  write("\33]7501;state=done:app=x\33\\\33]7501;?\33\\\33]9;4;1;40\7\33]9;4;3\7\33]9;4;0;\7");
+  write("\33]9;4\7\33]9;4;7;1\7\33]9;4;12\7\33]9;hello\7");
+  if (surface.reports != std::vector<std::string>{"state=done:app=x",
+                                                  std::string(desktop::terminal::kReportSupport),
+                                                  "1 at 40", "3", "0"}) {
+    debugf("  OSC 7501 and 9;4 did not give what was written.\n");
     ++failures;
   }
   write("\33]1;icon\7\33P2;DCS\33\\\33]02;invalid\7\33]2\7");

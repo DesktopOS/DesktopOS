@@ -4,6 +4,7 @@
 
 #include "screen.h"
 #include <algorithm>
+#include <base/clock.h>
 #include <base/log.h>
 #include <cmath>
 #include <cstring>
@@ -16,6 +17,14 @@
 #include <wchar.h>
 
 namespace desktop::terminal {
+uint64_t monotonicMicroseconds() {
+  uint64_t nanoseconds = 0;
+  if (base::clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
+    return 0;
+  }
+  return nanoseconds / 1000;
+}
+
 const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
   auto index = history_.size() - viewOffset_ + row;
   if (index < history_.size()) {
@@ -623,6 +632,14 @@ bool Screen::jumpedRow(uint32_t row) const {
 void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   Point here{retired_ + y_, x_};
   auto *last = commands_.empty() ? nullptr : &commands_.back();
+  if (kind == CommandMark::kPrompt) {
+    reports_.prompt();
+  } else if (kind == CommandMark::kOutput) {
+    auto typed = last && !last->output && last->input <= here;
+    reports_.began(commandName(typed ? textOf(last->input, here) : ""), monotonicMicroseconds());
+  } else if (kind == CommandMark::kFinished) {
+    reports_.finished(status, monotonicMicroseconds());
+  }
   switch (kind) {
   case CommandMark::kPrompt:
     // The shell's prompt ends a link a program left open.
@@ -1785,6 +1802,7 @@ void Screen::reset() {
   eraseDisplay(Erase::kAll);
   moveTo(0, 0);
   saved_ = {};
+  reports_.reset();
 }
 
 void Screen::leaveText() {

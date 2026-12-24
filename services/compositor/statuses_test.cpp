@@ -138,6 +138,7 @@ void testRules() {
 
   check(statusText("  ninja\n\tfinished  ") == "ninja finished", "spaces and lines are joined");
   check(statusText("abcdefgh", 8) == "abcdefgh", "text that just fits is whole");
+  check(statusText("a\u202eb\u2066c\u200bd") == "abcd", "text cannot turn itself around");
   check(statusText("abcdefghi", 8) == "abcde\u2026", "text too long is cut");
   check(statusText("ab\xc3\xa9\xc3\xa9\xc3\xa9", 7) == "ab\xc3\xa9\u2026", "between characters");
 }

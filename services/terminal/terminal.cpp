@@ -62,6 +62,7 @@
 // Use Logger for diagnostics; printf would write to whatever started this terminal.
 namespace {
 
+using desktop::terminal::monotonicMicroseconds;
 using desktop::terminal::Screen;
 
 // How long output must pause before it is presented, and the longest it is held while output
@@ -69,15 +70,6 @@ using desktop::terminal::Screen;
 // them shows a half-drawn screen. See services/terminal.md.
 constexpr uint64_t kOutputQuiet = 5000;
 constexpr uint64_t kOutputHeld = 25000;
-
-uint64_t monotonicMicroseconds() {
-  uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &nanoseconds) !=
-      desktop::SystemCallError::kSuccess) {
-    return 0;
-  }
-  return nanoseconds / 1000;
-}
 
 // The master end of the pseudoterminal the program runs on, and what is drawn from it. Keys become
 // bytes and are typed at the master end, whose line discipline echoes them; whatever the program,
@@ -118,6 +110,7 @@ public:
     // A copy or paste a command asks for meanwhile is waited for here, in order with the keys.
     reading_ = true;
     for (const auto &event : events) {
+      heardStatus(event);
       // Files dropped are given to the program and typed as their paths, and text dropped is typed
       // as a paste types it. See services/terminal.md#dropping-files.
       if (event.kind == desktop::window::Input::kDragEnter ||
@@ -302,12 +295,23 @@ public:
   }
   void appearanceChanged() { queuePresent(); }
 
+  // The program this terminal runs has begun, and `name` is what its window's status calls it.
+  void began(std::string name) {
+    screen_.reports().began(std::move(name), monotonicMicroseconds());
+  }
+
   // Shows that the program has ended, for a window kept open afterward, after anything it wrote
-  // that is still to be read. Typing no longer reaches anyone.
-  void ended(std::string_view note) {
+  // that is still to be read. Typing no longer reaches anyone. `status` is what a shell would call
+  // how it ended.
+  void ended(std::string_view name, int status) {
     drain();
     ended_ = true;
+    auto note =
+        "\r\n[" + std::string(name) + " exited with status " + std::to_string(status) + "]\r\n";
     escape_.write(note.data(), note.size());
+    screen_.reports().finished(status, monotonicMicroseconds());
+    screen_.reports().prompt();
+    tellStatus();
     pace();
   }
 
@@ -347,6 +351,8 @@ private:
       if (!got) {
         if (drew) {
           refreshFindBar();
+          answer();
+          tellStatus();
         }
         return drew;
       }
@@ -355,6 +361,64 @@ private:
       escape_.write(buffer_, got);
       drew = true;
     }
+  }
+
+  // Types what the program's questions were answered with, unless there is no room for it.
+  void answer() {
+    auto answer = screen_.takeAnswer();
+    if (!ended_ && !answer.empty() && answer.size() <= terminal_.room()) {
+      (void)terminal_.type(answer.data(), answer.size());
+    }
+  }
+
+  // What input says of the window's status: a person looking at it ends the news in it.
+  void heardStatus(const desktop::window::Event &event) {
+    using desktop::window::Input;
+    if (event.kind == Input::kFocused || event.kind == Input::kUnfocused) {
+      focused_ = event.kind == Input::kFocused;
+    } else if (event.kind == Input::kStatusSeen) {
+      // The compositor has taken it away.
+      if (desktop::window::endsOnceSeen(told_.state)) {
+        told_ = {};
+      }
+      screen_.reports().seen();
+    } else {
+      return;
+    }
+    tellStatus();
+  }
+
+  // Tells the compositor the window's status when it has changed, from one coroutine at a time. See
+  // services/terminal.md#status.
+  void tellStatus() {
+    if (focused_) {
+      screen_.reports().seen();
+    }
+    if (!telling_ && !stopped_ && screen_.reports().status() != told_) {
+      telling_ = true;
+      executor_.spawn(tellingStatus());
+    }
+  }
+
+  desktop::base::Task tellingStatus() {
+    using desktop::window::StatusState;
+    while (!stopped_) {
+      auto status = screen_.reports().status();
+      if (status == told_) {
+        break;
+      }
+      told_ = status;
+      auto shown = co_await window_.setStatus(std::move(status));
+      if (!shown) {
+        break;
+      }
+      // A person is looking at the window, though not by its own focus, as with its menu open.
+      if (*shown == StatusState::kNone && desktop::window::endsOnceSeen(told_.state)) {
+        told_ = {};
+        screen_.reports().seen();
+      }
+    }
+    telling_ = false;
   }
 
   // What the Find bar says, kept current with what output changes.
@@ -834,6 +898,13 @@ private:
   std::unique_ptr<desktop::base::Async<bool>> pacer_;
   uint64_t repeatGeneration_ = 0;
   bool stopped_ = false;
+
+  // Whether the window has the keyboard, the status the compositor was last told, and whether it is
+  // being told one.
+  bool focused_ = false;
+  desktop::window::Status told_;
+  bool telling_ = false;
+
   desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<desktop::base::Async<bool>> plumbing_;
@@ -1041,6 +1112,9 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
   }
   child = launched.handles.process.take();
   session.setProgram(launched.results().getSession());
+  std::string name = arguments.front();
+  name.erase(0, name.rfind('/') + 1);
+  session.began(name);
   if (stopping) {
     (void)base::processTerminate(child.handle(), 0);
     co_return;
@@ -1054,10 +1128,8 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
   child.tryExitCode(&code);
   result = static_cast<int>(code);
   if (hold && !stopping) {
-    std::string_view name = arguments.front();
-    name = name.substr(name.rfind('/') + 1);
-    session.ended("\r\n[" + std::string(name) + " exited with status " + std::to_string(code) +
-                  "]\r\n");
+    auto signal = desktop::exitSignal(code);
+    session.ended(name, signal ? 128 + signal : static_cast<int>(code));
     co_return;
   }
   executor.stop();

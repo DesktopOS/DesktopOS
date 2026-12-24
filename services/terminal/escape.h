@@ -145,6 +145,15 @@ public:
   // A completed OSC 8 makes the text written after it a link to `uri` until one with an empty URI
   // ends it. See services/terminal.md#links.
   virtual void setLink(std::string_view uri) = 0;
+
+  // A completed OSC 7501 is a program's report of what it is doing, given as what follows the
+  // number, and a completed OSC 9;4 its progress: a state from 0 to 4 and a percentage where there
+  // is one. See services/terminal.md#status.
+  virtual void report(std::string_view report) = 0;
+  virtual void progress(unsigned state, std::optional<unsigned> percent) = 0;
+
+  // The answer to a question a program asked of the terminal, which reads it as input.
+  virtual void answer(std::string_view bytes) = 0;
 };
 
 // The parser between a byte stream and a screen.
@@ -164,8 +173,8 @@ private:
   // one choosing a character set, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2, 7, 8 and 133 are dispatched; other control strings
-  // are dropped.
+  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 133 and 7501 are dispatched; other control
+  // strings are dropped.
   enum class State { kText, kEscape, kIntermediate, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.

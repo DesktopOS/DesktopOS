@@ -110,9 +110,19 @@ inline StatusProblem problemOf(const Status &status) {
   return StatusProblem::kNone;
 }
 
-// `text` as a status can hold it in `most` bytes: malformed bytes replaced, runs of spaces and
-// control characters made one space, none at either end, and cut between characters with an
-// ellipsis where it is too long.
+// Whether a character draws nothing of its own, but can make the text around it read as something
+// else: those that set the direction of what follows, and other invisible ones. The joiners are not
+// among them, since writing and emoji need them.
+constexpr bool misleads(char32_t character) {
+  return character == 0xad || character == 0x61c || character == 0x200b || character == 0x200e ||
+         character == 0x200f || (character >= 0x202a && character <= 0x202e) ||
+         (character >= 0x2060 && character <= 0x206f) || character == 0xfeff ||
+         (character >= 0xe0000 && character <= 0xe007f);
+}
+
+// `text` as a status can hold it in `most` bytes: malformed bytes replaced, characters that would
+// mislead left out, runs of spaces and control characters made one space, none at either end, and
+// cut between characters with an ellipsis where it is too long.
 inline std::string statusText(std::string_view text, size_t most = kMaximumStatusLine) {
   constexpr std::string_view kEllipsis = "\u2026";
   std::string line;
@@ -123,6 +133,9 @@ inline std::string statusText(std::string_view text, size_t most = kMaximumStatu
     auto character = text::next(text, offset);
     if (character <= 0x20 || (character >= 0x7f && character <= 0xa0)) {
       space = !line.empty();
+      continue;
+    }
+    if (misleads(character)) {
       continue;
     }
     auto before = line.size();
