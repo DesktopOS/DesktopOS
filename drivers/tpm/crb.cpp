@@ -10,6 +10,7 @@
 
 #include <acpi.capnp.h>
 #include <base/log.h>
+#include <stdio.h>
 #include <string.h>
 
 // The Command Response Buffer interface: a firmware TPM's, such as Intel's PTT, and QEMU's tpm-crb.
@@ -19,6 +20,7 @@ namespace {
 // Locality 0's registers.
 constexpr size_t kLocalityState = 0x00;
 constexpr size_t kLocalityControl = 0x08;
+constexpr size_t kLocalityStatus = 0x0c;
 constexpr size_t kInterfaceId = 0x30;
 constexpr size_t kInterfaceIdHigh = 0x34;
 
@@ -47,12 +49,16 @@ constexpr uint32_t kRelinquish = 0x02;
 constexpr uint32_t kCommandReady = 0x01;
 constexpr uint32_t kGoIdle = 0x02;
 constexpr uint32_t kStatusError = 0x01;
+constexpr uint32_t kStatusIdle = 0x02;
 constexpr uint32_t kCancel = 0x01;
 constexpr uint32_t kStart = 0x01;
 
 // TPM_INTERFACE_ID's low four bits: 1 for the CRB.
 constexpr uint32_t kInterfaceTypeMask = 0xf;
 constexpr uint32_t kInterfaceCrb = 1;
+
+// What a TPM answers a command whose tag is not one: TPM_RC_BAD_TAG.
+constexpr uint32_t kBadTag = 0x01e;
 
 // The TPM device's start method, as the TCG ACPI specification defines it: revision 1, function 1,
 // which returns zero once the TPM has the command.
@@ -145,7 +151,8 @@ private:
   }
 
   // Takes locality 0 and has the TPM ready for a command. A TPM the firmware starts has neither
-  // step.
+  // step. The status has to say the TPM left idle as well as the request being clear, since a TPM
+  // that ignored the request reads as clear too.
   base::Async<SystemCallError> claim() {
     if (firmware_) {
       co_return SystemCallError::kSuccess;
@@ -153,32 +160,57 @@ private:
     registers_.write32(kLocalityControl, kRequestAccess);
     constexpr auto kGiven = kLocalityValid | kLocalityAssigned;
     if (!co_await wait(kLocalityState, kGiven, kGiven, kLocalityTimeout)) {
-      base::logWarning("%s did not give locality 0 (state %#x).", name_.c_str(),
-                       registers_.read32(kLocalityState));
+      base::logWarning("%s did not give locality 0 (%s).", name_.c_str(), state().c_str());
       co_return SystemCallError::kTimedOut;
     }
-    registers_.write32(kControlRequest, kCommandReady);
-    if (!co_await wait(kControlRequest, kCommandReady, 0, kReadyTimeout)) {
-      base::logWarning("%s did not become ready for a command (request %#x, status %#x).",
-                       name_.c_str(), registers_.read32(kControlRequest),
-                       registers_.read32(kControlStatus));
+    if (!co_await request(kCommandReady, 0)) {
+      base::logWarning("%s did not become ready for a command (%s).", name_.c_str(),
+                       state().c_str());
       co_return SystemCallError::kTimedOut;
     }
     co_return SystemCallError::kSuccess;
   }
 
+  // Lets the TPM go idle and gives locality 0 back, waiting until the TPM has taken it. Otherwise
+  // the next claim can find the locality still assigned from this one, and lose what it writes, the
+  // whole command or the start of it, to a TPM that only then acts on the relinquish.
   base::Async<bool> release() {
     if (firmware_) {
       co_return true;
     }
-    registers_.write32(kControlRequest, kGoIdle);
-    auto idle = co_await wait(kControlRequest, kGoIdle, 0, kReadyTimeout);
+    auto idle = co_await request(kGoIdle, kStatusIdle);
     if (!idle) {
-      base::logWarning("%s did not go idle (request %#x, status %#x).", name_.c_str(),
-                       registers_.read32(kControlRequest), registers_.read32(kControlStatus));
+      base::logWarning("%s did not go idle (%s).", name_.c_str(), state().c_str());
     }
     registers_.write32(kLocalityControl, kRelinquish);
-    co_return idle;
+    auto given = co_await wait(kLocalityState, kLocalityValid | kLocalityAssigned, kLocalityValid,
+                               kLocalityTimeout);
+    if (!given) {
+      base::logWarning("%s did not take locality 0 back (%s).", name_.c_str(), state().c_str());
+    }
+    co_return idle &&given;
+  }
+
+  // Asks for cmdReady or goIdle, and waits until the TPM has done it: the request clear, and the
+  // status's tpmIdle as `idle` has it.
+  base::Async<bool> request(uint32_t what, uint32_t idle) {
+    registers_.write32(kControlRequest, what);
+    co_return co_await poll(
+        [this, what, idle] {
+          return !(registers_.read32(kControlRequest) & what) &&
+                 ((registers_.read32(kControlStatus) & kStatusIdle) == idle);
+        },
+        kReadyTimeout);
+  }
+
+  // The registers that say where the TPM is in the protocol, for the log.
+  std::string state() const {
+    char text[112];
+    snprintf(text, sizeof(text), "locality %#x, granted %#x, request %#x, status %#x, start %#x",
+             registers_.read32(kLocalityState), registers_.read32(kLocalityStatus),
+             registers_.read32(kControlRequest), registers_.read32(kControlStatus),
+             registers_.read32(kControlStart));
+    return text;
   }
 
   base::Async<SystemCallError> run(const std::vector<uint8_t> &command,
@@ -201,24 +233,30 @@ private:
       co_return SystemCallError::kUnexpected;
     }
     if (!co_await wait(kControlStart, kStart, 0, kCommandTimeout)) {
-      base::logWarning("%s did not answer a command in time.", name_.c_str());
+      base::logWarning("%s did not answer a command in time (%s).", name_.c_str(), state().c_str());
       co_await cancel();
       co_return SystemCallError::kTimedOut;
     }
     if (registers_.read32(kControlStatus) & kStatusError) {
-      base::logWarning("%s says it has failed (status %#x).", name_.c_str(),
-                       registers_.read32(kControlStatus));
+      base::logWarning("%s says it has failed (%s).", name_.c_str(), state().c_str());
       co_return SystemCallError::kUnexpected;
     }
 
     read(response, kHeader);
     auto size = get32(response.data() + 2);
     if ((size < kHeader) || (size > std::min(response_.size, kMaxMessage))) {
-      base::logWarning("%s answered with a response of %u bytes.", name_.c_str(), size);
+      base::logWarning("%s answered command %#x with a response of %u bytes (%s).", name_.c_str(),
+                       get32(command.data() + 6), size, state().c_str());
       response.clear();
       co_return SystemCallError::kUnexpected;
     }
     read(response, size);
+
+    // Every caller's commands have one, so the TPM did not get the command as it was written.
+    if (get32(response.data() + 6) == kBadTag) {
+      base::logWarning("%s found no tag on command %#x, of %zu bytes (%s).", name_.c_str(),
+                       get32(command.data() + 6), command.size(), state().c_str());
+    }
     co_return SystemCallError::kSuccess;
   }
 

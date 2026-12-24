@@ -27,7 +27,11 @@ answers TPM2_Startup with a TPM 1.2's tag is declined.
 - **The CRB.** cmdReady, the command written to the TPM's command buffer in whole words, Start, then
   the response read from its response buffer once the TPM clears Start, and goIdle, which lets the
   processor a firmware TPM runs on sleep. The buffers' addresses and sizes are read once, after the
-  first cmdReady. A command that takes longer than two minutes is canceled.
+  first cmdReady. A command that takes longer than two minutes is canceled. Each step waits for the
+  TPM to have done the one before: `tpmIdle` in the status register to follow cmdReady and goIdle,
+  and `locAssigned` to clear once the locality is given back. A firmware TPM can take a while over
+  each, and a command written before it is done can be lost, wholly or from its start, which shows
+  as an empty response or TPM_RC_BAD_TAG.
 - **The CRB started by ACPI**, start methods 2 and 8. The driver sets Start and evaluates the start
   function of the device's `_DSM`, and leaves out the locality, cmdReady and goIdle, which such a TPM
   need not have.
