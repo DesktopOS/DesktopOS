@@ -190,6 +190,12 @@ showing progress and otherwise at the end, until its **Close** button is pressed
 full or read-only ends the request. A folder moved between volumes is deleted only once everything
 in it has been copied, so one copied in part is in both places.
 
+The window's [status](../../services/status.md) says the same to a person who is elsewhere
+(`statusOf`): Working, with how much is done, while the notice shows progress; New once what it showed
+is done, as `Copied film.mkv to Media`, and `, and 2 more` for others since the window was last looked
+at; and Failed, with the first reason, when something could not be done, however long it took.
+Canceling leaves nothing. A file dialog has no status.
+
 Canceling ends the request before the next megabyte or file. What was finished stays, and a file
 copied in part is removed, as it is when a copy fails.
 

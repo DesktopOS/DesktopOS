@@ -130,6 +130,8 @@ status](terminal.md#program-status)).
 | Source | Status |
 |---|---|
 | A Terminal | How a long command ended, and what programs in it [report](terminal.md#status) |
+| Files | Working with progress for a copy, move or delete that takes [more than two seconds](../library/ui/files.md#progress-and-errors), then New or Failed |
+| Chromium | Downloads as Working with progress, Waiting for you while one needs keeping, then New or Failed. A site's notifications as New, with the latest one's title and how many others are open |
 | The battery's item | Time-critical once it is [almost empty](power.md#the-battery-on-the-bar) |
 | The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop) |
 

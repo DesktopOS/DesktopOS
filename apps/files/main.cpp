@@ -617,7 +617,8 @@ private:
                                 }
                               }};
   // Cuts, copies, pastes and deletes what the browser shows.
-  ui::files::Organizer organizer_{executor_, host, browser_, lifetime_};
+  ui::files::Organizer organizer_{executor_, host, browser_, lifetime_,
+                                  [this](window::Status status) { host.setStatus(status); }};
   files::Shares shares_{
       executor_,
       host,

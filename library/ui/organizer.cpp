@@ -39,9 +39,9 @@ size_t extensionAt(std::string_view name, bool folder) {
 } // namespace
 
 Organizer::Organizer(base::Executor &executor, WindowHost &host, Browser &browser,
-                     const Lifetime &owner)
+                     const Lifetime &owner, std::function<void(window::Status)> status)
     : executor_(executor), host_(host), browser_(browser), owner_(owner), transfers_(executor),
-      edits_(executor) {}
+      edits_(executor), status_(std::move(status)) {}
 
 void Organizer::readClipboard() {
   host_.perform([this] { return readHeld(); });
@@ -51,6 +51,13 @@ void Organizer::observe(const window::Event &event) {
   // Another window may have changed the clipboard while this one was not focused.
   if (event.kind == window::Input::kFocused) {
     readClipboard();
+  }
+  if (event.kind == window::Input::kFocused || event.kind == window::Input::kUnfocused) {
+    looking_ = event.kind == window::Input::kFocused;
+  }
+  if (event.kind == window::Input::kFocused || event.kind == window::Input::kStatusSeen) {
+    finished_.clear();
+    unseen_ = {};
   }
 }
 
@@ -228,10 +235,9 @@ base::Async<bool> Organizer::pasteInto(std::string folder) {
 
 void Organizer::transfer(FileList files, std::string folder, bool pasted) {
   auto into = leaf(folder);
-  auto title = (files.cut ? "Moving " : "Copying ") + named(files.paths) + " to " +
-               (into.empty() ? folder : into);
+  auto what = named(files.paths) + " to " + (into.empty() ? folder : into);
   auto moved = files;
-  began(std::move(title),
+  began((files.cut ? "Moving " : "Copying ") + what, (files.cut ? "Moved " : "Copied ") + what,
         transfers_.paste(std::move(moved), std::move(folder),
                          [this, files = std::move(files), pasted](Operations::Result done) {
                            if (pasted && files.cut && done.ok()) {
@@ -242,11 +248,12 @@ void Organizer::transfer(FileList files, std::string folder, bool pasted) {
                          }));
 }
 
-void Organizer::began(std::string title, std::shared_ptr<Operations::Job> job) {
+void Organizer::began(std::string title, std::string finished,
+                      std::shared_ptr<Operations::Job> job) {
   if (!job) {
     return;
   }
-  underWay_.push_back({std::move(title), std::move(job)});
+  underWay_.push_back({std::move(title), std::move(finished), std::move(job)});
   say();
   if (!following_) {
     following_ = true;
@@ -255,6 +262,12 @@ void Organizer::began(std::string title, std::shared_ptr<Operations::Job> job) {
 }
 
 void Organizer::ended(const Operations::Result &done) {
+  if (!looking_ && !done.canceled) {
+    unseen_.add(done.failures);
+    if (showing_ && done.ok()) {
+      finished_.push_back(underWay_.front().finished);
+    }
+  }
   underWay_.pop_front();
   failures_.add(done.failures);
   showing_ = showing_ && !underWay_.empty();
@@ -263,6 +276,7 @@ void Organizer::ended(const Operations::Result &done) {
   }
   progress_ = underWay_.empty() ? Progress() : underWay_.front().job->progress();
   say();
+  tell();
   browser_.refresh();
   host_.invalidate();
 }
@@ -280,6 +294,7 @@ base::Async<bool> Organizer::follow() {
       say();
     }
     if (showing_) {
+      tell();
       host_.invalidate();
     }
   }
@@ -293,22 +308,39 @@ void Organizer::say() {
                                                   : std::string());
 }
 
+void Organizer::tell() {
+  if (!status_) {
+    return;
+  }
+  if (auto shown = doing()) {
+    status_(statusOf(*shown));
+  } else if (underWay_.empty()) {
+    status_(statusOf(finished_, unseen_));
+  }
+}
+
+std::optional<Notice::Doing> Organizer::doing() const {
+  if (!showing_ || underWay_.empty()) {
+    return std::nullopt;
+  }
+  const auto &first = underWay_.front();
+  auto title = first.title;
+  if (auto waiting = underWay_.size() - 1) {
+    title += " (" + std::to_string(waiting) + " more waiting)";
+  }
+  return Notice::Doing{std::move(title), progress_, first.job->canceled(), {}};
+}
+
 std::optional<Element> Organizer::notice() {
-  Notice notice{.failures = failures_};
-  if (showing_ && !underWay_.empty()) {
-    const auto &first = underWay_.front();
-    auto title = first.title;
-    if (auto waiting = underWay_.size() - 1) {
-      title += " (" + std::to_string(waiting) + " more waiting)";
-    }
+  Notice notice{.doing = doing(), .failures = failures_};
+  if (notice.doing) {
     notice.failures.add(progress_.failures);
-    notice.doing = {
-        std::move(title), progress_, first.job->canceled(), {owner_.token(), [this] {
-                                                               if (!underWay_.empty()) {
-                                                                 underWay_.front().job->cancel();
-                                                               }
-                                                               returnFocus();
-                                                             }}};
+    notice.doing->cancel = {owner_.token(), [this] {
+                              if (!underWay_.empty()) {
+                                underWay_.front().job->cancel();
+                              }
+                              returnFocus();
+                            }};
   } else if (notice.failures.empty()) {
     return std::nullopt;
   }
@@ -493,8 +525,8 @@ Popup Organizer::namingQuestion() {
 
 void Organizer::remove() {
   auto paths = std::exchange(deleting_, {});
-  auto title = "Deleting " + named(paths);
-  began(std::move(title),
+  auto what = named(paths);
+  began("Deleting " + what, "Deleted " + what,
         transfers_.remove(std::move(paths), [this](Operations::Result done) { ended(done); }));
 }
 } // namespace desktop::ui::files

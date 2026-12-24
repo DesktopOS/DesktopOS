@@ -8,10 +8,11 @@
 #include <string>
 #include <ui/controls.h>
 #include <vector>
+#include <window/status.h>
 
-// How far copying, moving or deleting files has come and what of it failed, and the notice a window
-// shows of both. Nothing here touches a file, so the build machine's tests have it. See
-// library/ui/files.md#progress-and-errors.
+// How far copying, moving or deleting files has come and what of it failed, and the notice and the
+// status a window shows of both. Nothing here touches a file, so the build machine's tests have it.
+// See library/ui/files.md#progress-and-errors.
 namespace desktop::ui::files {
 
 // What could not be done, a sentence each. Past the first kMost it only counts them.
@@ -65,4 +66,11 @@ struct Notice {
   // keyed "cancel" and "close".
   Export Element view(std::string key, const locale::Locale &locale) const;
 };
+
+// The window's status (services/status.md) while `doing` is under way.
+Export window::Status statusOf(const Notice::Doing &doing);
+
+// The window's status once nothing is: that there is something to see for what ended since a person
+// last looked, "Copied film.mkv to Media" each, or that some of it failed.
+Export window::Status statusOf(const std::vector<std::string> &finished, const Failures &failures);
 } // namespace desktop::ui::files

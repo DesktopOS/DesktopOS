@@ -115,4 +115,35 @@ Element Notice::view(std::string key, const locale::Locale &locale) const {
   }
   return notice(std::move(key), std::move(parts));
 }
+
+window::Status statusOf(const Notice::Doing &doing) {
+  window::Status status;
+  status.state = window::StatusState::kWorking;
+  status.line = window::statusText(doing.title);
+  // To the hundredth the compositor keeps, so progress too small to show is not told.
+  if (doing.progress.ofEntries) {
+    status.progress = std::floor(doing.progress.fraction() * 100) / 100;
+  }
+  return status;
+}
+
+window::Status statusOf(const std::vector<std::string> &finished, const Failures &failures) {
+  window::Status status;
+  if (!failures.empty()) {
+    status.state = window::StatusState::kFailed;
+    auto line = failures.listed.front();
+    if (auto others = failures.listed.size() - 1 + failures.more) {
+      line += " And " + std::to_string(others) + " more.";
+    }
+    status.line = window::statusText(line);
+  } else if (!finished.empty()) {
+    status.state = window::StatusState::kNew;
+    auto line = finished.back();
+    if (auto others = finished.size() - 1) {
+      line += ", and " + std::to_string(others) + " more";
+    }
+    status.line = window::statusText(line);
+  }
+  return status;
+}
 } // namespace desktop::ui::files

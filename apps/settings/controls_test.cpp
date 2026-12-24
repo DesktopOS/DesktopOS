@@ -4084,6 +4084,35 @@ void notices() {
   check(tree.find("failures") && tree.find("more") && tree.find("notice")->bounds.height > one &&
             tree.find("notice")->bounds.height < 120,
         "many failures scroll in a few lines");
+
+  // The status of the window doing it.
+  files::Notice::Doing doing{"Copying film.mkv to Media", progress, false, {}};
+  doing.progress.bytes = doing.progress.ofBytes / 3;
+  doing.progress.entries = 0;
+  auto status = files::statusOf(doing);
+  auto hundredths = status.progress.value_or(0) * 100;
+  check(status.state == window::StatusState::kWorking && status.line == doing.title &&
+            hundredths > 1 && std::abs(hundredths - std::round(hundredths)) < 0.001f,
+        "a window copying files is working, with how much is done to the hundredth");
+  doing.progress.ofEntries = 0;
+  check(!files::statusOf(doing).progress, "and without it until what there is to do is counted");
+  check(files::statusOf({}, {}).state == window::StatusState::kNone,
+        "nothing that ended is nothing to say");
+  status = files::statusOf({"Deleted 3 items", "Copied film.mkv to Media"}, {});
+  check(status.state == window::StatusState::kNew &&
+            status.line == "Copied film.mkv to Media, and 1 more",
+        "what finished is new, the latest first");
+  files::Failures some;
+  some.add("Could not copy a: permission denied.");
+  some.add("Could not copy b: permission denied.");
+  status = files::statusOf({"Copied film.mkv to Media"}, some);
+  check(status.state == window::StatusState::kFailed &&
+            status.line == "Could not copy a: permission denied. And 1 more.",
+        "unless some of it failed");
+  some = {};
+  some.add("Could not copy " + std::string(200, 'a') + ".");
+  check(window::problemOf(files::statusOf({}, some)) == window::StatusProblem::kNone,
+        "a name too long for a status is cut");
 }
 
 // Browsing folders without a volume: paths, sorting, sizes, and a Browser and FileDialog given

@@ -33,20 +33,23 @@ namespace desktop::ui::files {
 // Puts a browser's selected entries on the window's clipboard, pastes what the clipboard holds,
 // moves or copies files dropped on the browser, deletes the selection once a person agrees, renames
 // an entry and makes a folder with the name a person gives, saying in the browser's status line
-// what it is doing, and in a notice how far it has come and what failed. It offers these as
+// what it is doing, and in a notice and the window's status how far it has come and what failed. It
+// offers these as
 // commands and as context menu items, and declares the questions they ask. Everything belongs to
 // the executor's thread; stop it before the host drains.
 class Export Organizer {
 public:
-  // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. Neither
-  // the host nor the browser is used before readClipboard or an action.
-  Organizer(base::Executor &executor, WindowHost &host, Browser &browser, const Lifetime &owner);
+  // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. `status`
+  // takes the window's status (services/status.md), for a window that can have one, which a dialog
+  // cannot. Neither the host nor the browser is used before readClipboard or an action.
+  Organizer(base::Executor &executor, WindowHost &host, Browser &browser, const Lifetime &owner,
+            std::function<void(window::Status)> status = {});
   Organizer(const Organizer &) = delete;
   Organizer &operator=(const Organizer &) = delete;
 
   // Learns what files the clipboard holds, for whether Paste is offered and which rows are dimmed
   // as cut: once the window shows, and again each time it is focused, which observe() sees in the
-  // host's intercept.
+  // host's intercept, with whether a person has looked at what ended.
   void readClipboard();
   void observe(const window::Event &event);
 
@@ -121,12 +124,17 @@ private:
   Popup namingQuestion();
   Popup closingQuestion();
   // A paste or delete was asked for, or ended.
-  void began(std::string title, std::shared_ptr<Operations::Job> job);
+  void began(std::string title, std::string finished, std::shared_ptr<Operations::Job> job);
   void ended(const Operations::Result &done);
   // Looks at how far the one under way has come until none is.
   base::Async<bool> follow();
   // Says in the status line what is under way, unless the notice does.
   void say();
+  // What the notice shows being done, if it is shown.
+  std::optional<Notice::Doing> doing() const;
+  // Says in the window's status what the notice shows being done, or what ended since a person last
+  // looked.
+  void tell();
   // Gives the table the keyboard back from a button of the notice.
   void returnFocus();
   // Whether something in `folder` other than `except` has the name, ignoring case.
@@ -148,7 +156,8 @@ private:
   // come when last looked at; and whether the notice shows it, which it goes on doing for those
   // that follow.
   struct UnderWay {
-    std::string title; // "Copying 3 items to Documents"
+    std::string title;    // "Copying 3 items to Documents"
+    std::string finished; // "Copied 3 items to Documents"
     std::shared_ptr<Operations::Job> job;
   };
   std::deque<UnderWay> underWay_;
@@ -160,6 +169,12 @@ private:
   std::string editing_;
   // What failed, until the notice is closed.
   Failures failures_;
+  // For the window's status: where it goes, whether a person is looking at the window, and what
+  // ended since one last did, of which only what the notice showed is said to have finished.
+  std::function<void(window::Status)> status_;
+  bool looking_ = false;
+  std::vector<std::string> finished_;
+  Failures unseen_;
   // Whether the clipboard holds files to paste.
   bool canPaste_ = false;
   // Closes the window, while asking whether to stop what is under way to do it.

@@ -6574,6 +6574,7 @@ void Screen::look() {
     service->post(event);
   }
   redecorate();
+  followTip();
 }
 
 desktop::window::StatusState Screen::setStatus(uint32_t window, desktop::window::Status status) {
