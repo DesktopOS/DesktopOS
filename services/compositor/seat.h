@@ -99,6 +99,16 @@ enum class Input {
   // A key pressed or repeated with Super that the compositor has no use for, in `code`, `action`,
   // `text` and `shift`, ordered with other input.
   kChord,
+
+  // What a person did with the window's status: looked at the window, which ended it, chose it, or
+  // pressed the button of it that `command` names, or none by dismissing it. See
+  // services/status.md.
+  kStatusSeen,
+  kStatusChosen,
+  kStatusAction,
+
+  // Sent to the panel only: Super+; asked for the most urgent status.
+  kStatus,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts. `pastX` and
@@ -151,7 +161,7 @@ struct Event {
   // When the input behind it reached the machine, or zero; see window.capnp's InputEvent.
   uint64_t time = 0;
 
-  // For kCommand, the id of the command to run.
+  // For kCommand, the id of the command to run, and for kStatusAction, the button's.
   std::string command;
 };
 
@@ -422,6 +432,15 @@ public:
   // a mouse has the pointer.
   uint32_t underCursor() const;
   Part partUnderCursor() const;
+
+  // The tab whose caption a mouse's pointer is on, other than its buttons, with nothing held: its
+  // window, which need not be the one its stack shows, and the tab's area in output pixels. No
+  // window for none.
+  struct Captioned {
+    uint32_t window = 0;
+    Rectangle tab;
+  };
+  Captioned captioned() const;
 
   // The window whose caption or tab is being dragged, once it has moved far enough to be a drag
   // and until it is dropped or leaves the screen, or zero.

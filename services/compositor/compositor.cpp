@@ -34,6 +34,7 @@
 #include "seat.h"
 #include "selection.h"
 #include "shortcuts.h"
+#include "statuses.h"
 #include "touchscreen.h"
 #include "trusted.h"
 #include "wallpaper.h"
@@ -774,6 +775,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::PERIOD), Modifier::kNone, Command::kFloat);
+  shortcuts.bind(code(::Key::SEMICOLON), Modifier::kNone, Command::kStatus);
   shortcuts.bind(code(::Key::J), Modifier::kNone, Command::kHints);
   shortcuts.bind(code(::Key::L), Modifier::kNone, Command::kLock);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
@@ -842,6 +844,11 @@ constexpr uint64_t kSpringSlack = 20'000;
 constexpr uint64_t kGuideDelay = 750'000;
 constexpr uint64_t kGuideSlack = 20'000;
 
+// How long the pointer rests on a tab before its status's line is shown beneath it, as the toolkit
+// has a tooltip wait, and how late that may be.
+constexpr uint64_t kTipDelay = 500'000;
+constexpr uint64_t kTipSlack = 20'000;
+
 // How the guide to the keys writes a key the compositor binds, as library/ui/commands.md writes
 // chords.
 std::string keyName(uint16_t code) {
@@ -858,6 +865,8 @@ std::string keyName(uint16_t code) {
     return ",";
   case ::Key::PERIOD:
     return ".";
+  case ::Key::SEMICOLON:
+    return ";";
   case ::Key::SPACE:
     return "Space";
   case ::Key::ENTER:
@@ -896,6 +905,7 @@ constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kLauncher, "Launcher"},
     {desktop::compositor::Command::kClipboard, "Clipboard history"},
     {desktop::compositor::Command::kMenu, "Window menu"},
+    {desktop::compositor::Command::kStatus, "Most urgent status, then the next"},
     {desktop::compositor::Command::kHints, "Label the controls"},
     {desktop::compositor::Command::kSettings, "Application settings"},
     {desktop::compositor::Command::kCopy, "Copy, cut, paste", "C, X, V"},
@@ -1313,6 +1323,17 @@ public:
   // is on and it within its stack, raises it if it floats, and gives it focus, once its program was
   // allowed to. kAccessDenied otherwise. See services/windows.md, Activation.
   desktop::SystemCallError activate(uint32_t window, uint64_t session);
+
+  // Handles Window.setStatus for `window`: takes what it says it is doing in place of what it said
+  // before, and gives the state it is taken as. See services/status.md.
+  desktop::window::StatusState setStatus(uint32_t window, desktop::window::Status status);
+
+  // Answers Compositor.statuses once its generation is not `since`.
+  void statuses(desktop::rpc::Compositor::StatusesContext context);
+
+  // Handles Compositor.showStatus: what a person chose to do with `window`'s status `serial`.
+  desktop::SystemCallError showStatus(uint32_t window, uint64_t serial, ::StatusAnswer answer,
+                                      std::string_view action);
 
   // Visibility after workspace, tab and fullscreen filtering, including the panel and overlays.
   bool visible(uint32_t window);
@@ -2890,6 +2911,39 @@ private:
   void noticeWindows();
   void answerWindows();
 
+  // What each window says it is doing, a hash of what Compositor.statuses lists of it, its
+  // generation, counted from 1, and the calls waiting for a change, which noticeCurrent notices as
+  // it does the list of windows.
+  desktop::compositor::Statuses statuses_;
+  size_t statusesHash_ = 0;
+  uint32_t statusesGeneration_ = 1;
+  struct StatusesWait {
+    desktop::rpc::Compositor::StatusesContext context;
+    uint32_t since = 0;
+  };
+  std::vector<StatusesWait> statusesWaits_;
+  void noticeStatuses();
+  void answerStatuses();
+
+  // The window a person is looking at: the one with the keyboard focus, or for a popup or a dialog,
+  // the one it belongs to.
+  uint32_t lookedAt();
+
+  // Ends the status of the window a person is looking at, if it only says there is something to
+  // see, and tells its program. Called as focus is delivered.
+  void look();
+
+  // Shows the line of a tab's status beneath the tab once a mouse's pointer has rested on it for
+  // kTipDelay, and takes it away once the pointer leaves or presses, or the status ends. Called
+  // after every report from a pointer and every change to the statuses.
+  void followTip(bool pressed = false);
+  desktop::base::Task watchTip();
+  uint32_t tipWindow_ = 0;
+  uint64_t tipDue_ = 0;
+  bool tipShown_ = false;
+  desktop::base::Timer tipTimer_;
+  bool tipWatching_ = false;
+
   // What Compositor.highlight last asked for, in its window's logical units, and who asked, whose
   // connection closing takes it away. placeHighlight puts it in the scene, in output pixels, where
   // the window is now: called with every arrangement.
@@ -3665,6 +3719,9 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
     service->allowPlace([this, identifier, session](uint32_t placement) {
       return placeWindow(identifier, session, placement);
     });
+    service->allowStatus([this, identifier](desktop::window::Status status) {
+      return setStatus(identifier, std::move(status));
+    });
   }
   if (!overlay) {
     service->setMenu([this, identifier, application, session,
@@ -4355,6 +4412,8 @@ void Screen::reap() {
 
     std::erase_if(overlays_,
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
+
+    statuses_.forget(identifier);
 
     // Harmless for an overlay or the panel, which no workspace holds. A tab that closed leaves its
     // stack showing another, which takes focus if it had it.
@@ -5103,6 +5162,7 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
         answerWorkspaces();
       }
     }
+    look();
     noticeCurrent();
   }
 }
@@ -5357,6 +5417,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     command(desktop::compositor::Command::kFloat, gesture.window);
   }
 
+  followTip(button || scrollVertical || scrollHorizontal);
   recursor();
   if (seat_.placed() && !seat_.relativeOwner()) {
     placeCursor();
@@ -5627,6 +5688,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kHints:
     tellPanel(desktop::compositor::Input::kHints);
+    return;
+
+  case Command::kStatus:
+    tellPanel(desktop::compositor::Input::kStatus);
     return;
 
   case Command::kScreenshotScreen:
@@ -6406,6 +6471,200 @@ void Screen::noticeCurrent() {
   noticeCurrentWindow();
   // After the current window, which the list shows.
   noticeWindows();
+  noticeStatuses();
+}
+
+uint32_t Screen::lookedAt() {
+  const auto *entry = entryFor(seat_.focus());
+  if (!entry) {
+    return 0;
+  }
+  return rootOf(entry->popupRoot ? entry->popupRoot : seat_.focus());
+}
+
+void Screen::look() {
+  auto window = lookedAt();
+  if (!statuses_.look(window)) {
+    return;
+  }
+  if (auto *service = windowFor(window)) {
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kStatusSeen;
+    service->post(event);
+  }
+  redecorate();
+}
+
+desktop::window::StatusState Screen::setStatus(uint32_t window, desktop::window::Status status) {
+  auto generation = statuses_.generation();
+  auto shown =
+      statuses_.set(window, std::move(status), lookedAt() == window, false, monotonicNow());
+  if (statuses_.generation() != generation) {
+    redecorate();
+    followTip();
+    wake();
+  }
+  return shown;
+}
+
+void Screen::noticeStatuses() {
+  size_t hash = 0;
+  if (!statuses_.all().empty()) {
+    auto mix = [&hash](size_t value) { hash = hash * 1000003 ^ value; };
+    mix(statuses_.generation());
+    for (const auto &[window, held] : statuses_.all()) {
+      const auto *entry = entryFor(window);
+      const auto *workspace = workspaces_.holding(window);
+      mix(window);
+      mix(std::hash<std::string>()(entry ? entry->service->title() : std::string()));
+      mix(workspace ? workspace->identifier : 0);
+      mix(visible(window));
+    }
+  }
+  if (hash == statusesHash_) {
+    return;
+  }
+  statusesHash_ = hash;
+  ++statusesGeneration_;
+  answerStatuses();
+}
+
+void Screen::answerStatuses() {
+  std::erase_if(statusesWaits_, [this](StatusesWait &wait) {
+    if (wait.since == statusesGeneration_) {
+      return false;
+    }
+    auto results = wait.context.results();
+    auto list = results.initStatuses(static_cast<unsigned>(statuses_.all().size()));
+    unsigned index = 0;
+    for (const auto &[window, held] : statuses_.all()) {
+      auto built = list[index++];
+      built.setWindow(window);
+      if (const auto *entry = entryFor(window)) {
+        built.setApplication(entry->application);
+        built.setTitle(entry->service->title());
+      }
+      const auto *workspace = workspaces_.holding(window);
+      built.setWorkspace(workspace ? workspace->identifier : 0);
+      built.setShown(visible(window));
+      built.setSerial(held.serial);
+      built.setSince(held.since);
+      desktop::window::write(held.shown(), built.initStatus());
+    }
+    results.setGeneration(statusesGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
+void Screen::statuses(desktop::rpc::Compositor::StatusesContext context) {
+  noticeCurrent();
+  auto since = context.params().getSince();
+  statusesWaits_.push_back({std::move(context), since});
+  answerStatuses();
+}
+
+desktop::SystemCallError Screen::showStatus(uint32_t window, uint64_t serial, ::StatusAnswer answer,
+                                            std::string_view action) {
+  auto *entry = entryFor(window);
+  if (!entry || !statuses_.of(window)) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  desktop::compositor::Event event;
+  switch (answer) {
+  case ::StatusAnswer::SHOW:
+    // Told before the window comes forward, which ends a status that was only to be seen.
+    event.kind = desktop::compositor::Input::kStatusChosen;
+    entry->service->post(event);
+    bringForward(window);
+    return desktop::SystemCallError::kSuccess;
+  case ::StatusAnswer::ACTION:
+    if (!statuses_.offers(window, serial, action)) {
+      return desktop::SystemCallError::kNotFound;
+    }
+    event.kind = desktop::compositor::Input::kStatusAction;
+    event.command.assign(action);
+    activations_.allow(drawerSessionOf(*entry), monotonicNow());
+    entry->service->post(event);
+    return desktop::SystemCallError::kSuccess;
+  case ::StatusAnswer::DISMISS:
+    if (!statuses_.dismiss(window, serial)) {
+      return desktop::SystemCallError::kNotFound;
+    }
+    event.kind = desktop::compositor::Input::kStatusAction;
+    entry->service->post(event);
+    redecorate();
+    followTip();
+    wake();
+    return desktop::SystemCallError::kSuccess;
+  }
+  return desktop::SystemCallError::kInvalid;
+}
+
+void Screen::followTip(bool pressed) {
+  auto captioned = seat_.captioned();
+  const auto *held = statuses_.of(captioned.window);
+  auto window = held && !held->asked.line.empty() ? captioned.window : 0;
+  if (window != tipWindow_) {
+    tipWindow_ = window;
+    tipShown_ = false;
+    tipDue_ = window ? monotonicNow() + kTipDelay : 0;
+  }
+  // Not again until the pointer has left the tab.
+  if (pressed) {
+    tipShown_ = false;
+    tipDue_ = 0;
+  }
+
+  auto key = outputUnder(seat_.x(), seat_.y());
+  for (uint32_t each = 0; each < outputs_.size(); ++each) {
+    auto &output = outputAt(each);
+    if (tipShown_ && each == key) {
+      auto tab = toOwn(output, captioned.tab);
+      output.scene.tip(held->asked.line, tab.x, tab.bottom());
+    } else {
+      output.scene.tip({}, 0, 0);
+    }
+    if (output.active && output.scene.dirty()) {
+      wake(output);
+    }
+  }
+
+  if (!tipDue_ || tipWatching_) {
+    return;
+  }
+  if (!tipTimer_.valid()) {
+    try {
+      tipTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the timer for a tab's status (%s).", thrown.what());
+      return;
+    }
+  }
+  tipWatching_ = true;
+  executor_.spawn(watchTip());
+}
+
+desktop::base::Task Screen::watchTip() {
+  // Until the line is shown or the pointer has gone. Coming to another tab before then only moves
+  // the deadline.
+  while (tipDue_) {
+    if (monotonicNow() >= tipDue_) {
+      tipDue_ = 0;
+      tipShown_ = true;
+      break;
+    }
+    tipTimer_.set(desktop::base::Deadline(std::chrono::microseconds(tipDue_)),
+                  std::chrono::microseconds(kTipSlack));
+    auto status = co_await desktop::base::Awaitable(executor_, tipTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logWarning("Waiting to show a tab's status failed with %ld.",
+                                static_cast<long>(status));
+      tipDue_ = 0;
+    }
+  }
+  tipWatching_ = false;
+  followTip();
 }
 
 void Screen::noticeCurrentWindow() {
@@ -8411,6 +8670,7 @@ void Screen::redecorate() {
     // shown.
     const auto *workspace = workspaces_.holding(identifier);
     chrome.floating = workspace && workspace->floating.holds(identifier);
+    chrome.status = statuses_.markOf(identifier);
     chrome.dialog = isDialog(identifier);
     if (entry.attention && workspace && workspace->layout.shown(identifier)) {
       entry.attention = false;
@@ -8421,6 +8681,7 @@ void Screen::redecorate() {
         auto *other = entryFor(tabs[index]);
         chrome.tabs.push_back(other ? captionTitle(*other) : std::string());
         chrome.tabIcons.push_back(other ? other->icon : nullptr);
+        chrome.statuses.push_back(statuses_.markOf(tabs[index]));
         chrome.attention.push_back(other && other->attention &&
                                    !workspace->layout.shown(tabs[index]));
         if (tabs[index] == identifier) {
@@ -9877,6 +10138,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
     return wait.context.replyTarget().server == &caller;
   });
   std::erase_if(windowsWaits_, [&caller](const WindowsWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
+  std::erase_if(statusesWaits_, [&caller](const StatusesWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
   std::erase_if(clipboardHistoryWaits_, [&caller](const ClipboardHistoryWait &wait) {
@@ -11587,6 +11851,30 @@ public:
       co_return;
     }
     screen_.currentCommands(context.results());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled statuses(StatusesContext context) override {
+    if (!allowed(context, "follow the windows' statuses")) {
+      co_return;
+    }
+    screen_.statuses(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled showStatus(ShowStatusContext context) override {
+    if (!allowed(context, "answer a window's status")) {
+      co_return;
+    }
+    auto params = context.params();
+    auto action = params.getAction();
+    auto status = screen_.showStatus(params.getWindow(), params.getSerial(), params.getAnswer(),
+                                     std::string_view(action.cStr(), action.size()));
+    if (status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
     context.reply();
     co_return;
   }

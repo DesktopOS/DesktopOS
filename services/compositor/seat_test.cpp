@@ -117,6 +117,14 @@ const char *nameOf(Input kind) {
     return "screenshotSelection";
   case Input::kChord:
     return "chord";
+  case Input::kStatusSeen:
+    return "statusSeen";
+  case Input::kStatusChosen:
+    return "statusChosen";
+  case Input::kStatusAction:
+    return "statusAction";
+  case Input::kStatus:
+    return "status";
   }
 
   return "?";

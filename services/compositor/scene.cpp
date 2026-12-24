@@ -13,6 +13,7 @@
 #include "include/core/SkSurface.h"
 #include <algorithm>
 #include <cmath>
+#include <drawing/pixels.h>
 
 namespace desktop::compositor {
 namespace {
@@ -329,6 +330,9 @@ void Scene::attach(const Output &output, drawing::Text *title, const drawing::Ic
   background_ = colors.desktop;
   face_ = colors.face;
   selection_ = colors.selection;
+  colors_ = colors;
+  tip_.clear();
+  tipArea_ = {};
   prepareShadows();
   cursorShadow_ = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, kCursorShadowSigma);
   // A mode, scale or appearance change redraws at the granted geometry, without replaying an
@@ -993,6 +997,44 @@ void Scene::highlight(const Rectangle &area) {
   damage(highlight_);
 }
 
+void Scene::tip(std::string_view text, int32_t x, int32_t y) {
+  auto padding = static_cast<int32_t>(pixelsFor(6, output_.scale));
+  std::string shown;
+  Rectangle area;
+  if (!text.empty() && title_ && output_.width > 2 * static_cast<uint32_t>(padding)) {
+    shown = Frame::shortened(*title_, text, output_.width - 2 * static_cast<uint32_t>(padding));
+    const auto &metrics = title_->metrics();
+    area.width = static_cast<uint32_t>(title_->measure(shown) + 2 * padding);
+    area.height =
+        static_cast<uint32_t>(metrics.ascent + metrics.descent) + 2 * pixelsFor(4, output_.scale);
+    area.x = std::max(0, std::min(x, static_cast<int32_t>(output_.width - area.width)));
+    area.y = y;
+  }
+  if (shown == tip_ && area == tipArea_) {
+    return;
+  }
+  damage(tipArea_);
+  tip_ = std::move(shown);
+  tipArea_ = area;
+  damage(tipArea_);
+}
+
+void Scene::drawTip(SkCanvas &canvas, const Rectangle &what) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+  // As the toolkit draws a tooltip.
+  SkPaint fill;
+  fill.setColor(drawing::opaque(colors_.window));
+  canvas.drawRect(drawing::rectangle(tipArea_), fill);
+  auto edge = colors_.flat ? colors_.latched : colors_.shadow;
+  drawing::edge(canvas, drawing::rectangle(tipArea_), edge, edge,
+                static_cast<float>(std::max(1u, pixelsFor(1, output_.scale))));
+  auto baseline = tipArea_.y + static_cast<int32_t>(pixelsFor(4, output_.scale)) +
+                  static_cast<int32_t>(title_->metrics().ascent);
+  title_->draw(canvas, tip_, tipArea_.x + static_cast<int32_t>(pixelsFor(6, output_.scale)),
+               baseline, drawing::opaque(colors_.text));
+}
+
 Rectangle Scene::ruled(const Rectangle &selection) const {
   if (selection.empty()) {
     return {};
@@ -1467,7 +1509,7 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
 
 const Buffer *Scene::sole(uint32_t *identifier) const {
   if (animating() || workspaceImage_ || !hintDrawn_.empty() || !drop_.empty() ||
-      !highlight_.empty() || selecting_ || !cursor().empty()) {
+      !highlight_.empty() || !tip_.empty() || selecting_ || !cursor().empty()) {
     return nullptr;
   }
 
@@ -1528,6 +1570,13 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
         fill.setColor(SkColorSetA(drawing::opaque(selection_), 0x40));
         canvas.drawRect(drawing::rectangle(highlight_), fill);
         drawOutline(canvas, highlight_, 1);
+      }
+    }
+
+    if (!tip_.empty()) {
+      auto part = tipArea_.meet(what);
+      if (!part.empty()) {
+        drawTip(canvas, part);
       }
     }
 

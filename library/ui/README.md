@@ -942,6 +942,10 @@ given the window's [commands](commands.md) (`Options::commands`) refreshes them 
 runs the one bound to a key or standard request no control took, and rebuilds after any of them
 runs.
 
+`setStatus` says what the window's program is doing, for the marks the desktop shows
+([status.md](../../services/status.md)). The host tells the compositor the latest, and `status` is
+none again once a person has looked at one that only says there is something to see.
+
 When the compositor asks the window to close, its input or configuration connection ends, or a
 frame cannot be acquired, painted or presented, the host stops itself and reports which through
 `Options::ended`, logging all but a close. What that means is the owner's decision: Settings

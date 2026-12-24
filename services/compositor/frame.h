@@ -8,13 +8,16 @@
  **********************************************************/
 #pragma once
 #include "include/core/SkImage.h"
+#include "statuses.h"
 #include <cstdint>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <ui/appearance.h>
+#include <utility>
 #include <vector>
 #include <window/geometry.h>
 
@@ -127,6 +130,11 @@ struct Chrome {
   // focus does until it is shown (services/windows.md, Input).
   std::vector<bool> attention;
 
+  // The window's status, and in a stack each tab's, drawn as a mark beside the program's icon. See
+  // services/status.md.
+  StatusMark status;
+  std::vector<StatusMark> statuses;
+
   bool operator==(const Chrome &) const = default;
 };
 
@@ -158,6 +166,7 @@ public:
   static constexpr uint32_t kButtonHeight = 14;
   static constexpr uint32_t kButtonInset = 2;
   static constexpr uint32_t kIconSize = 16;
+  static constexpr uint32_t kMarkSize = 12;
   static constexpr uint32_t kCaptionPadding = 2;
 
   // The largest caption font size, in logical units: its ink is at most one pixel taller than the
@@ -221,6 +230,11 @@ public:
                      bool dialog = false) const;
   Rectangle iconOf(const Bounds &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
+  // Where a tab's status mark is drawn: after its icon, before its title. Empty where that leaves
+  // less than the mark's own width for the title.
+  Rectangle markOf(const Bounds &frame, uint32_t tabs = 1, uint32_t index = 0,
+                   bool dialog = false) const;
+
   // What a press on the icon reaches, kMenu: the caption's height and the icon's width with the
   // padding on either side, so the press need not land on the picture itself. Empty with the icon.
   Rectangle menuOf(const Bounds &frame, uint32_t tabs = 1, uint32_t index = 0) const;
@@ -236,6 +250,10 @@ public:
   void paint(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome, const Rectangle &what,
              float focus = -1) const;
 
+  // As much of `text` as fits `room` pixels in `face`, with an ellipsis where it is shortened, as
+  // a title is.
+  static std::string shortened(drawing::Text &face, std::string_view text, uint32_t room);
+
 private:
   // How far in from each side of a frame its content and caption start.
   struct Insets {
@@ -249,6 +267,10 @@ private:
   void fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
   void bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
              uint32_t dark) const;
+  // Where a tab's title may be drawn, from its icon to its buttons, as a left and a right edge.
+  std::pair<int32_t, int32_t> titleRoom(const Bounds &frame, uint32_t tabs, uint32_t index,
+                                        bool dialog) const;
+
   void paintCaption(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome,
                     const Rectangle &clip, float focus) const;
   void paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome, uint32_t index,
@@ -285,6 +307,7 @@ private:
   uint32_t buttonInset_;
   uint32_t padding_;
   uint32_t icon_;
+  uint32_t mark_;
   uint32_t corner_;
   uint32_t minimumWidth_;
   uint32_t minimumHeight_;

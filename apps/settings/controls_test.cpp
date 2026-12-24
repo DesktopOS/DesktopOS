@@ -5895,6 +5895,81 @@ int tests(const char *output) {
           "an item that is a reading has an icon nothing presses");
   }
   {
+    // The windows' statuses, most urgent first and then newest: the bar's mark stands for those
+    // that cannot be seen and those waiting for a person, a workspace's button for those in it that
+    // cannot be seen, and the status key goes through them all.
+    using window::StatusState;
+    auto reported = [](uint32_t id, StatusState state, uint32_t workspace, bool shown,
+                       uint64_t since) {
+      shell::Reported each;
+      each.window = id;
+      each.title = "Window " + std::to_string(id);
+      each.workspace = workspace;
+      each.shown = shown;
+      each.since = since;
+      each.status.state = state;
+      each.status.line = "line " + std::to_string(id);
+      return each;
+    };
+    shell::Model model;
+    model.workspaces = {{1, "Main", 2, 0, true}, {2, "Other", 2, 0, false}};
+    model.statuses = {reported(1, StatusState::kWorking, 2, false, 10),
+                      reported(2, StatusState::kNew, 2, false, 20),
+                      reported(3, StatusState::kNew, 2, false, 30),
+                      reported(4, StatusState::kWaiting, 1, true, 5)};
+    shell::rankStatuses(model.statuses);
+    check(model.statuses[0].window == 4 && model.statuses[1].window == 3 &&
+              model.statuses[2].window == 2 && model.statuses[3].window == 1,
+          "statuses are listed by urgency and then newest first");
+    auto bar = shell::summarize(model.statuses);
+    check(bar.state == StatusState::kWaiting && bar.waiting == 1,
+          "a window waiting for a person counts on the bar even where it can be seen");
+    check(shell::summarize(model.statuses, 2).state == StatusState::kNew &&
+              shell::summarize(model.statuses, 1).state == StatusState::kNone,
+          "a workspace's button marks only windows that cannot be seen");
+    check(shell::nextStatus(model.statuses, 0)->window == 4 &&
+              shell::nextStatus(model.statuses, 4)->window == 3 &&
+              shell::nextStatus(model.statuses, 1)->window == 4,
+          "the status key goes to the most urgent window and then to the next");
+
+    unsigned opened = 0;
+    uint32_t chosen = 0;
+    model.showStatuses = [&] { ++opened; };
+    model.showStatus = [&](const shell::Reported &each) { chosen = each.window; };
+    ui::Tree tree;
+    auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+    tree.measure(measure);
+    tree.update(model.view());
+    tree.layout(1280, 28, 3);
+    const auto *mark = tree.find("statuses");
+    const auto *marked = tree.find("workspace-2");
+    const auto *plain = tree.find("workspace-1");
+    check(mark && marked && plain && mark->bounds.x > plain->bounds.x, "the bar shows a mark");
+    if (!mark || !marked || !plain) {
+      return 1;
+    }
+    check(marked->bounds.width - plain->bounds.width == 16 + 8,
+          "a workspace's mark takes room after its name");
+    click(tree, mark->bounds.x + 4, mark->bounds.y + 4);
+    check(opened == 1, "pressing the mark opens the list");
+
+    ui::Tree list;
+    list.measure(measure);
+    list.update(model.statusesView());
+    auto [width, height] = shell::statusListSize(model.statuses, measure, 0);
+    list.layout(width, height, shell::kPadding);
+    const auto *row = list.find("status-3");
+    check(row && click(list, row->bounds.x + 4, row->bounds.y + 4), "the list has its rows");
+    check(chosen == 3, "choosing a row goes to its window");
+
+    for (auto &each : model.statuses) {
+      each.shown = true;
+    }
+    std::erase_if(model.statuses, [](const auto &each) { return each.window == 4; });
+    tree.update(model.view());
+    check(!tree.find("statuses"), "with nothing to report, the bar shows no mark");
+  }
+  {
     // A button for each workspace before the launcher, and the current window after it. Pressing
     // another workspace shows it, pressing the one shown opens its menu, and pressing the current
     // window asks for its menu.

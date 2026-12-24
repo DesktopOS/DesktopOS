@@ -151,6 +151,14 @@ public:
   // Closes the window. Call once idle, after Executor::drain when the executor is stopping.
   void close() { window_.close(); }
 
+  // Says what the window's program is doing, as window::Window::setStatus does, in place of what
+  // was said before; the latest is told to the compositor, and status() is what stands. One that
+  // only says there is something to see is not kept while a person is looking at the window, and
+  // ends as they look. `Options::handled` hears what a person does with it: kStatusSeen,
+  // kStatusChosen and kStatusAction. See services/status.md.
+  void setStatus(window::Status status);
+  const window::Status &status() const { return status_; }
+
   // Frames presented since start.
   unsigned frames() const { return frames_; }
 
@@ -218,6 +226,8 @@ private:
   base::Task repeat();
   void exportCommands();
   base::Task exporting();
+  void tellStatus();
+  base::Task tellingStatus();
   // Serves the channels programs asked for to reach the controls, as the compositor hands them
   // over, and rebuilds after one of them acted on the tree.
   base::Task offerAutomation();
@@ -291,6 +301,12 @@ private:
   // host's watch of the commands with it.
   std::optional<CommandExport> exported_;
   bool exporting_ = false;
+
+  // What the window says its program is doing, whether the compositor has yet to hear it, and
+  // whether a coroutine is telling it.
+  window::Status status_;
+  bool statusPending_ = false;
+  bool tellingStatus_ = false;
 
   // The channels to the controls programs hold, the declarations applied since start, which
   // automation reports as its generation, and the work perform runs that has not finished.

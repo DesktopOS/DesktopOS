@@ -164,6 +164,7 @@ bool WindowHost::start() {
   executor_.spawn(input());
   executor_.spawn(configure());
   exportCommands();
+  tellStatus();
   if (options_.automation) {
     ++work_;
     executor_.spawn(offerAutomation());
@@ -188,6 +189,37 @@ base::Task WindowHost::exporting() {
     (void)co_await exported_->send(window_);
   }
   exporting_ = false;
+}
+
+void WindowHost::setStatus(window::Status status) {
+  if (status == status_) {
+    return;
+  }
+  status_ = std::move(status);
+  statusPending_ = true;
+  tellStatus();
+}
+
+// Tells the compositor the latest status, from one coroutine at a time, as exportCommands does.
+void WindowHost::tellStatus() {
+  if (!running_ || !started_ || !statusPending_ || tellingStatus_) {
+    return;
+  }
+  tellingStatus_ = true;
+  ++work_;
+  executor_.spawn(tellingStatus());
+}
+
+base::Task WindowHost::tellingStatus() {
+  Work held(*this);
+  while (running_ && std::exchange(statusPending_, false)) {
+    auto told = status_;
+    auto shown = co_await window_.setStatus(told);
+    if (shown == window::StatusState::kNone && status_ == told) {
+      status_ = {};
+    }
+  }
+  tellingStatus_ = false;
 }
 
 // A popup's content comes from the declaration that declares it, so every rebuild starts there.
@@ -811,6 +843,12 @@ base::Task WindowHost::input() {
       }
       if (options_.intercept && options_.intercept(event)) {
         continue;
+      }
+      // The compositor has taken the status away, unless the window has said something since.
+      if ((event.kind == window::Input::kStatusSeen && window::endsOnceSeen(status_.state)) ||
+          (event.kind == window::Input::kStatusAction && event.command.empty() &&
+           status_.state == window::StatusState::kCritical)) {
+        status_ = {};
       }
       // A command the launcher chose, which rebuilds the declaration as it runs.
       if (exported_ && exported_->accept(event)) {

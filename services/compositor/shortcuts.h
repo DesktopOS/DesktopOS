@@ -106,6 +106,9 @@ enum class Command {
   kScreenshotScreen,
   kScreenshotWindow,
   kScreenshotSelection,
+
+  // Tell the panel to go to the most urgent status. See services/status.md#the-status-key.
+  kStatus,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any, with the
@@ -159,9 +162,9 @@ public:
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
   // command, except that the toggles, fullscreen, the launcher and the menu, settings, which opens
-  // a window, and the screenshots answer only the press. Shift, Control and Alt count whether or
-  // not a window saw them go down. A key with no binding, pressed with Super alone or with Shift,
-  // gives kChord for its press and repeats.
+  // a window, the status key and the screenshots answer only the press. Shift, Control and Alt
+  // count whether or not a window saw them go down. A key with no binding, pressed with Super alone
+  // or with Shift, gives kChord for its press and repeats.
   //
   // `captured` says the focused window has captured the keyboard. Then a Super press passes, and
   // so does a key pressed while a Super that passed is held, unless it is bound to
@@ -256,8 +259,8 @@ private:
     return (command == Command::kFullScreen) || (command == Command::kLauncher) ||
            (command == Command::kClipboard) || (command == Command::kMenu) ||
            (command == Command::kSettings) || (command == Command::kSelectAll) ||
-           (command == Command::kScreenshotScreen) || (command == Command::kScreenshotWindow) ||
-           (command == Command::kScreenshotSelection);
+           (command == Command::kStatus) || (command == Command::kScreenshotScreen) ||
+           (command == Command::kScreenshotWindow) || (command == Command::kScreenshotSelection);
   }
 
   // Keeps `held` to the keys of `kind` that are down.

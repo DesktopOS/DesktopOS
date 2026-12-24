@@ -1,4 +1,5 @@
 #include "../../library/window/color.h"
+#include "../../library/window/status.h"
 #include "hints.h"
 #include "model.h"
 #include "screenshots.h"
@@ -54,7 +55,7 @@ namespace launcher = ui::launcher;
 
 // What a surface the bar opens holds: workspace controls, or an item's menu, slider or dialog. The
 // launcher is apart from these; see apps/shell/launcher.md.
-enum class Surface { Workspaces, Rename, Menu, Level, Form };
+enum class Surface { Workspaces, Statuses, Rename, Menu, Level, Form };
 
 class Application {
   struct Work {
@@ -158,6 +159,11 @@ public:
         pinned_.push_back(model_.current.application);
         savePinned();
       }
+    };
+    model_.showStatuses = [this] { openSurface(Surface::Statuses); };
+    model_.showStatus = [this](const Reported &chosen) {
+      closeSurface();
+      executor_.spawn(goToStatus(chosen.window, chosen.serial));
     };
     model_.unpinCurrent = [this] {
       std::erase(pinned_, model_.current.application);
@@ -294,9 +300,9 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, Super+Shift+V, Super held alone, Super+J
-    // and the screenshots' keys. Whatever reaches a bar first makes it the one the surfaces it
-    // opens hang from.
+    // The compositor's events for the panel: Super+Space, Super+Shift+V, Super held alone, Super+J,
+    // Super+; and the screenshots' keys. Whatever reaches a bar first makes it the one the surfaces
+    // it opens hang from.
     options.intercept = [this, which](const window::Event &event) {
       activeOutput_ = which;
       if (event.kind == window::Input::kLauncher) {
@@ -309,6 +315,10 @@ private:
       }
       if (event.kind == window::Input::kHints) {
         toggleHints();
+        return true;
+      }
+      if (event.kind == window::Input::kStatus) {
+        goToNextStatus();
         return true;
       }
       if (event.kind == window::Input::kGuide) {
@@ -568,6 +578,7 @@ private:
       executor_.spawn(followCurrent());
       executor_.spawn(followOutputs());
       executor_.spawn(followApplicationItems());
+      executor_.spawn(followStatuses());
     }
   }
 
@@ -688,6 +699,7 @@ private:
                                      workspace.getDisplayed()});
       }
       model_.shownWorkspace = answered.results().getShown();
+      placeStatuses();
       rebuildLauncher();
       invalidate();
     }
@@ -724,6 +736,80 @@ private:
       current.application = std::move(application);
       markPinned();
       invalidate();
+    }
+  }
+
+  // Follows what the windows say they are doing, which the bar and the workspaces' buttons show.
+  // See services/status.md.
+  base::Task followStatuses() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->statusesRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the windows' statuses failed with %ld.",
+                       static_cast<long>(answered.status()));
+        model_.statuses.clear();
+        invalidate();
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      std::vector<Reported> statuses;
+      for (auto each : answered.results().getStatuses()) {
+        Reported reported;
+        reported.window = each.getWindow();
+        reported.application = each.getApplication().cStr();
+        reported.title = each.getTitle().cStr();
+        reported.workspace = each.getWorkspace();
+        reported.shown = each.getShown();
+        reported.serial = each.getSerial();
+        reported.since = each.getSince();
+        reported.status = window::read(each.getStatus());
+        statuses.push_back(std::move(reported));
+      }
+      rankStatuses(statuses);
+      model_.statuses = std::move(statuses);
+      placeStatuses();
+      invalidate();
+    }
+  }
+
+  // Names the workspace each status is in. The list closes with the mark it hangs from.
+  void placeStatuses() {
+    for (auto &each : model_.statuses) {
+      each.place = model_.nameOf(each.workspace);
+    }
+    if (shown_ == Surface::Statuses &&
+        summarize(model_.statuses).state == window::StatusState::kNone) {
+      closeSurface();
+    }
+  }
+
+  // Super+;: the most urgent status, or from the window of one, the next. See
+  // services/status.md#the-status-key.
+  void goToNextStatus() {
+    if (const auto *next = nextStatus(model_.statuses, model_.current.window)) {
+      closeSurface();
+      executor_.spawn(goToStatus(next->window, next->serial));
+    }
+  }
+
+  base::Task goToStatus(uint32_t window, uint64_t serial) {
+    Work held(*this);
+    auto request = compositorClient_->showStatusRequest();
+    request.setWindow(window);
+    request.setSerial(serial);
+    request.setAnswer(::StatusAnswer::SHOW);
+    auto answered = co_await request.send();
+    // One that ended meanwhile has nowhere to go.
+    if (running_ && !answered.ok() && answered.status() != SystemCallError::kNotFound) {
+      base::logError("Going to a window's status failed with %ld.",
+                     static_cast<long>(answered.status()));
     }
   }
 
@@ -2910,6 +2996,13 @@ private:
       title = "Workspaces";
       id = "workspace-menu";
       anchor = Model::workspaceKey(menuWorkspace_);
+      break;
+    case Surface::Statuses:
+      content = model_.statusesView();
+      std::tie(width, height) = statusListSize(model_.statuses, model_.measure, growth);
+      title = "Status";
+      id = "status-list";
+      anchor = "statuses";
       break;
     case Surface::Rename:
       width = Model::kRenameWidth;

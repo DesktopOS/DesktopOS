@@ -109,6 +109,11 @@ Rotation, skew, perspective and nonpositive scales retain logical geometry. Alig
 ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep
 their continuous geometry. Controls use the same stroke width for carets and focus rules.
 
+## Status marks
+
+[`drawing::drawStatus`](../../user-include/drawing/status.h) draws the mark of a window's or a bar
+item's [status](../../services/status.md), for the compositor's tabs and the bar alike.
+
 ## Vulkan
 
 [`drawing::VulkanContext`](../../user-include/drawing/vulkan.h) owns a Vulkan instance, a

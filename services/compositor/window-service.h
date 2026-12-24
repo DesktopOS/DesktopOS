@@ -1,4 +1,5 @@
 #pragma once
+#include "../../library/window/status.h"
 #include "buffers.h"
 #include "clip.h"
 #include "description.h"
@@ -6,6 +7,7 @@
 #include "include/core/SkImage.h"
 #include "scene.h"
 #include "seat.h"
+#include "statuses.h"
 #include "workspaces.h"
 #include <algorithm>
 #include <base/async.h>
@@ -173,6 +175,14 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::SCREENSHOT_SELECTION;
     case desktop::compositor::Input::kChord:
       return ::InputKind::CHORD;
+    case desktop::compositor::Input::kStatusSeen:
+      return ::InputKind::STATUS_SEEN;
+    case desktop::compositor::Input::kStatusChosen:
+      return ::InputKind::STATUS_CHOSEN;
+    case desktop::compositor::Input::kStatusAction:
+      return ::InputKind::STATUS_ACTION;
+    case desktop::compositor::Input::kStatus:
+      return ::InputKind::STATUS;
     }
 
     return ::InputKind::MOTION;
@@ -573,6 +583,11 @@ public:
   // Lets this window be moved where a drag that carried a window left a place; every tiled window
   // other than a dialog is given this.
   void allowPlace(Place request) { placeRequest_ = std::move(request); }
+
+  // Takes what this window says it is doing, checked, and gives the state it is taken as; every
+  // tiled or floating window other than a dialog is given this. See services/status.md.
+  using Report = std::function<window::StatusState(window::Status)>;
+  void allowStatus(Report report) { report_ = std::move(report); }
 
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
@@ -1712,6 +1727,24 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled setStatus(SetStatusContext context) override {
+    if (embedded_ || !report_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto status = desktop::window::read(context.params().getStatus());
+    if (auto problem = desktop::window::problemOf(status);
+        problem != desktop::window::StatusProblem::kNone) {
+      context.fail(problem == desktop::window::StatusProblem::kNotText
+                       ? desktop::SystemCallError::kIllegalSequence
+                       : desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    context.results().setShown(static_cast<::StatusState>(report_(std::move(status))));
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
     if (embedded_) {
       context.fail(desktop::SystemCallError::kNoCall);
@@ -2496,7 +2529,8 @@ private:
         built.setKeyAction(static_cast<::KeyAction>(event.action));
         built.setText(event.text);
         built.setShift(event.shift);
-      } else if (event.kind == desktop::compositor::Input::kCommand) {
+      } else if (event.kind == desktop::compositor::Input::kCommand ||
+                 event.kind == desktop::compositor::Input::kStatusAction) {
         built.setCommand(event.command);
       } else if (event.kind == desktop::compositor::Input::kButton) {
         built.setButton(static_cast<::Button>(event.code));
@@ -2636,6 +2670,7 @@ private:
   Fullscreen fullscreenRequest_;
   Activate activateRequest_;
   Place placeRequest_;
+  Report report_;
   ClipboardHost *clipboard_;
   std::function<bool()> clipboardGate_;
 

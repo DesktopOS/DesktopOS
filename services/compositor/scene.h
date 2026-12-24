@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -221,8 +223,8 @@ public:
   // The buffer that alone makes up the whole output, if one does, and in `window` whose: a window's
   // drawn pixel for pixel over all of it, without chrome, opaque, fully faded in and neither dimmed
   // nor emphasized, with nothing drawn over it (no other window, closing image, hint, drop outline,
-  // selection or cursor) and nothing animating. Showing that buffer as it is shows what composite()
-  // would draw. Null for none.
+  // tip, selection or cursor) and nothing animating. Showing that buffer as it is shows what
+  // composite() would draw. Null for none.
   const Buffer *sole(uint32_t *window = nullptr) const;
 
   // Consumes the damage as composite() does, for a pass that shows sole()'s buffer instead.
@@ -247,6 +249,13 @@ public:
   void highlight(const Rectangle &area);
   const Rectangle &highlight() const { return highlight_; }
 
+  // A line of text in a small frame, whose top left corner is at `x` and `y` in output pixels, or
+  // as far left of there as keeps it on the output, and shortened with an ellipsis where it is
+  // wider than that: a tab's status, beneath the tab. In the caption's face, over the windows and
+  // under the cursor. Empty takes it away.
+  void tip(std::string_view text, int32_t x, int32_t y);
+  const std::string &tip() const { return tip_; }
+
   // While a person draws a screenshot's selection, the output is shaded but for `area`, in output
   // pixels, which has a two-unit rule of the selection color around it; an empty one leaves it all
   // shaded. Over everything else and under the cursor. stopSelecting() takes it away.
@@ -262,8 +271,8 @@ public:
   };
 
   // Paints `area` of the output as `still` says, in output pixels: the live windows where they are
-  // placed, without closing images, a workspace slide, a hint, a highlight, a selection or the
-  // cursor. Leaves what `still` does not cover as it was. Does not consume damage.
+  // placed, without closing images, a workspace slide, a hint, a highlight, a tip, a selection or
+  // the cursor. Leaves what `still` does not cover as it was. Does not consume damage.
   void paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still);
 
   // The part of the output the frames of those of `windows` that are drawn lie within.
@@ -476,6 +485,7 @@ private:
   void finishTransitions();
   void drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha);
+  void drawTip(SkCanvas &canvas, const Rectangle &what);
   void drawSelecting(SkCanvas &canvas, const Rectangle &what);
   // The selection with the rule around it.
   Rectangle ruled(const Rectangle &selection) const;
@@ -530,6 +540,11 @@ private:
 
   // What an inspector is pointing at; see highlight().
   Rectangle highlight_;
+
+  // The text over the windows and where it is drawn, its frame included; see tip().
+  std::string tip_;
+  Rectangle tipArea_;
+  ui::Colors colors_;
 
   // A screenshot's selection, engaged while one is being drawn; see select().
   std::optional<Rectangle> selecting_;

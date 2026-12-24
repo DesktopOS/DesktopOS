@@ -145,6 +145,8 @@ capnp_schemas += {
   'logger': 'services/logger/logger.capnp',
   'terminal': 'services/terminal/terminal.capnp',
   'window': 'services/compositor/window.capnp',
+  # Imported by window and by the bar's baritem; see services/status.md.
+  'status': 'library/window/status.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem.capnp',
@@ -1450,6 +1452,19 @@ activation_test = executable(
   ] + first_party_warning_flags,
 )
 test('window activation', activation_test)
+
+# What becomes of what windows say they are doing, with the clock and who is looking passed in.
+statuses_test = executable(
+  'statuses-test',
+  files('compositor/statuses_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('window statuses', statuses_test)
 
 # Which band each program's windows give it.
 bands_test = executable(

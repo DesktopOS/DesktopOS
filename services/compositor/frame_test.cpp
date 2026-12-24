@@ -426,6 +426,28 @@ void painting() {
   check("pointed at, it keeps the sink", latchedOver.at(floats.x, floats.y) == kRaiseShadow &&
                                              latchedOver.at(within.x, within.y) == kFace);
 
+  // A status is a mark after the icon, and nothing outside it changes.
+  auto mark = frame.markOf(whole);
+  check("the mark is after the icon", mark.x > frame.iconOf(whole).right());
+  Picture marked(400, 300, kNothing);
+  auto shown = marked.asRaster();
+  Chrome failed = chrome;
+  failed.title.clear();
+  failed.status.state = desktop::window::StatusState::kFailed;
+  paint(frame, shown, whole, failed, whole);
+  auto inMark = false;
+  auto outside = false;
+  for (uint32_t y = 0; y < 300; ++y) {
+    for (uint32_t x = 0; x < 400; ++x) {
+      Rectangle point{static_cast<int32_t>(x), static_cast<int32_t>(y), 1, 1};
+      auto differs = picture.at(x, y) != marked.at(x, y);
+      (mark.meet(point).empty() ? outside : inMark) |= differs;
+    }
+  }
+  check("a status is drawn", inMark);
+  check("inside its mark", !outside);
+  check("a tab with no room for it has none", frame.markOf(whole, 8, 0).empty());
+
   // A dialog draws Close alone: the caption runs on where Fullscreen and Float would be.
   Picture dialog(400, 300, kNothing);
   auto framed = dialog.asRaster();

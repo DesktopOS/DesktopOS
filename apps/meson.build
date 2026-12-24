@@ -331,6 +331,7 @@ program_sources += {
     'testsuite/debugger.cpp',
     'testsuite/meters.cpp',
     'testsuite/baritems.cpp',
+    'testsuite/status.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/attention.cpp',
     'testsuite/rpc.cpp',

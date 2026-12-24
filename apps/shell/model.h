@@ -1,6 +1,7 @@
 #pragma once
 #include "bar.h"
 #include "items.h"
+#include "statuses.h"
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -35,6 +36,8 @@ public:
   std::function<void(size_t, size_t)> movePinned;
   std::function<void()> pinCurrent;
   std::function<void()> unpinCurrent;
+  std::function<void()> showStatuses;
+  std::function<void(const Reported &)> showStatus;
 
   // The compositor's workspaces in order, with how many windows each holds, the output each is on
   // and whether that output shows it, and the identifier of the one the current output shows. Empty
@@ -48,6 +51,9 @@ public:
   };
   std::vector<Workspace> workspaces;
   uint32_t shownWorkspace = 0;
+
+  // The windows' statuses, ranked. See services/status.md.
+  std::vector<Reported> statuses;
 
   // The workspace the rename dialog names, and the name being typed in it.
   uint32_t renaming = 0;
@@ -167,8 +173,10 @@ public:
         continue;
       }
       auto shown = workspace.displayed;
+      auto summary = summarize(statuses, workspace.identifier);
       auto button = controls::workspace(workspaceKey(workspace.identifier), workspace.identifier,
                                         workspace.name, shown, workspace.windows == 0,
+                                        {summary.state, summary.progress},
                                         {lifetime.token(),
                                          [this, identifier = workspace.identifier, shown] {
                                            if (shown) {
@@ -253,8 +261,8 @@ public:
   }
 
   // The bar of `output`: its workspaces, the launcher, Quick Launch and, where it is on that
-  // output, the current window at the left, and `items`, the icons of the items services publish,
-  // then the clock at the right.
+  // output, the current window at the left, and at the right the statuses' mark, if any has
+  // something to show, `items`, the icons of the items services publish, then the clock.
   ui::Element view(std::vector<ui::Element> items = {}, uint32_t output = 0,
                    bool showCurrent = true) {
     auto time = ui::label("clock", clockNow(), ui::LabelStyle::Tabular);
@@ -299,6 +307,9 @@ public:
     // zero-width children and this is the only one.
     children.push_back(ui::spacer("gap"));
 
+    if (auto mark = statusMark(statuses, call(showStatuses))) {
+      children.push_back(std::move(*mark));
+    }
     for (auto &item : items) {
       children.push_back(std::move(item));
     }
@@ -310,6 +321,17 @@ public:
   // The menu a shown workspace's button opens: what its context menu offers, on that workspace.
   ui::Element workspacesView(uint32_t identifier) {
     return ui::menu("workspaces", workspaceActions(identifier), {lifetime.token(), dismiss});
+  }
+
+  // The list the statuses' mark opens.
+  ui::Element statusesView() {
+    return statusList(statuses, lifetime.token(),
+                      [this](const Reported &chosen) {
+                        if (showStatus) {
+                          showStatus(chosen);
+                        }
+                      },
+                      {lifetime.token(), dismiss});
   }
 
   // The dialog Rename opens: the name, and Rename, the default, so Enter in the field renames.

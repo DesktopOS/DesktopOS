@@ -223,6 +223,21 @@ std::string_view cursorFor(Part part) {
 
 Part Seat::part() const { return grabbed_ ? grab_ : partAt(pointing_.window, x_, y_); }
 
+Seat::Captioned Seat::captioned() const {
+  const auto *placement = placementOf(pointing_.window);
+  if (!placement || !placed_ || grabbed_ || relativeOwner_ || drag_.source ||
+      source_ != PointerSource::kMouse) {
+    return {};
+  }
+  uint32_t tab = 0;
+  auto part = partAt(placement->window, x_, y_, &tab);
+  if (part != Part::kCaption && part != Part::kMenu) {
+    return {};
+  }
+  return {tab < placement->tabs.size() ? placement->tabs[tab] : placement->window,
+          chrome_.tabOf(placement->frame, tabsOf(*placement), tab)};
+}
+
 uint32_t Seat::underCursor() const {
   return source_ == PointerSource::kMouse ? under() : windowAt(cursorX_, cursorY_);
 }

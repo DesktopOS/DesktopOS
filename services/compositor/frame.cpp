@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/pixels.h>
+#include <drawing/status.h>
 #include <icons/window.h>
 #include <iterator>
 #include <string_view>
@@ -98,6 +99,7 @@ Frame::Frame(uint32_t scale, drawing::Text *title, const drawing::Icons *picture
   buttonHeight_ = atLeastOne(pixelsFor(kButtonHeight, scale_));
   padding_ = atLeastOne(pixelsFor(kCaptionPadding, scale_));
   icon_ = atLeastOne(pixelsFor(kIconSize, scale_));
+  mark_ = atLeastOne(pixelsFor(kMarkSize, scale_));
   corner_ = atLeastOne(pixelsFor(kCorner, scale_));
   minimumWidth_ = pixelsFor(kMinimumWidth, scale_);
   minimumHeight_ = pixelsFor(kMinimumHeight, scale_);
@@ -187,6 +189,30 @@ Rectangle Frame::iconOf(const Bounds &frame, uint32_t tabs, uint32_t index) cons
   }
 
   return {strip.x + offset(padding_), strip.y + offset((strip.height - icon_) / 2), icon_, icon_};
+}
+
+std::pair<int32_t, int32_t> Frame::titleRoom(const Bounds &frame, uint32_t tabs, uint32_t index,
+                                             bool dialog) const {
+  auto strip = tabOf(frame, tabs, index);
+  auto icon = iconOf(frame, tabs, index);
+  auto left = (icon.empty() ? strip.x : icon.right()) + offset(padding_);
+  auto right = strip.right();
+  for (auto part : kButtons) {
+    auto button = buttonOf(frame, part, tabs, index, dialog);
+    if (!button.empty()) {
+      right = button.x - offset(padding_);
+    }
+  }
+  return {left, right};
+}
+
+Rectangle Frame::markOf(const Bounds &frame, uint32_t tabs, uint32_t index, bool dialog) const {
+  auto strip = tabOf(frame, tabs, index);
+  auto [left, right] = titleRoom(frame, tabs, index, dialog);
+  if (strip.height < mark_ || right - left < offset(2 * mark_ + padding_)) {
+    return {};
+  }
+  return {left, strip.y + offset((strip.height - mark_) / 2), mark_, mark_};
 }
 
 Rectangle Frame::menuOf(const Bounds &frame, uint32_t tabs, uint32_t index) const {
@@ -330,6 +356,12 @@ std::string_view fitted(drawing::Text &text, std::string_view title, uint32_t ro
   return title.substr(0, low ? ends[low - 1] : 0);
 }
 } // namespace
+
+std::string Frame::shortened(drawing::Text &face, std::string_view text, uint32_t room) {
+  bool cut = false;
+  std::string shown(fitted(face, text, room, cut));
+  return cut ? shown + kEllipsis : shown;
+}
 
 void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title,
                        uint32_t color, const Rectangle &clip) const {
@@ -485,19 +517,24 @@ void Frame::paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome
     bevel(canvas, strip, clip, colors_.shadow, colors_.shadow);
   }
 
-  auto icon = iconOf(frame, count, index);
   const auto *own = alone                            ? chrome.icon.get()
                     : index < chrome.tabIcons.size() ? chrome.tabIcons[index].get()
                                                      : nullptr;
-  paintIcon(canvas, icon, clip, own);
+  paintIcon(canvas, iconOf(frame, count, index), clip, own);
 
-  // The title fits between the icon and the buttons, with an ellipsis when shortened.
-  auto left = (icon.empty() ? strip.x : icon.right()) + offset(padding_);
-  auto edge = strip.right();
-  for (auto part : kButtons) {
-    auto button = buttonOf(frame, part, count, index, chrome.dialog);
-    if (!button.empty()) {
-      edge = button.x - offset(padding_);
+  // The title fits between the icon, or the mark after it, and the buttons, with an ellipsis when
+  // shortened.
+  auto [left, edge] = titleRoom(frame, count, index, chrome.dialog);
+  auto status = alone                            ? chrome.status
+                : index < chrome.statuses.size() ? chrome.statuses[index]
+                                                 : StatusMark{};
+  if (status.state != window::StatusState::kNone) {
+    auto mark = markOf(frame, count, index, chrome.dialog);
+    if (!mark.empty()) {
+      SkAutoCanvasRestore restore(&canvas, true);
+      canvas.clipRect(drawing::rectangle(mark.meet(clip)));
+      drawing::drawStatus(canvas, drawing::rectangle(mark), status.state, status.progress(), color);
+      left = mark.right() + offset(padding_);
     }
   }
 

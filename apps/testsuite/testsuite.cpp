@@ -192,6 +192,7 @@ namespace desktop {
 int testWindowPresentation();
 int useMeters();
 int useApplicationItems();
+int useStatus();
 int testRuntimeObjects();
 int testEvents();
 int testChannelCall();
@@ -37047,6 +37048,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useCurrentWindow", useCurrentWindow)) {
+    return result;
+  }
+  if (auto result = runTest("useStatus", desktop::useStatus)) {
     return result;
   }
 

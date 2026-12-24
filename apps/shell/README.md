@@ -121,7 +121,8 @@ once the compositor has answered `Compositor.workspaces`, which the shell follow
 change with Super shortcuts too. Each is as wide as its name, up to 160 units, which longer names
 are cut short to with an ellipsis. The one shown stands on the field color with the selection color
 along its bottom, as a tab does, and a workspace holding no windows has its name in the secondary
-color. Its tooltip gives its name, how many windows it holds, and for the first nine, the Super key
+color. After its name is the most urgent [status](#status) of the windows in it that are not on
+screen. Its tooltip gives its name, how many windows it holds, and for the first nine, the Super key
 that shows it.
 
 Pressing a workspace's button shows it. Pressing the shown one's opens a menu below it: Rename…,
@@ -188,6 +189,14 @@ launcher entries, as the window's frame does. Pressing it asks the window for it
 `Compositor.currentMenu`, which hangs below the button rather than below the window's caption icon;
 pressing it again while the menu is open closes it, as Super+M does. A window with no menu ignores
 the request.
+
+## Status
+
+Before the bar items is a mark for the most urgent [status](../../services/status.md) anywhere that is
+not on screen, or that waits for a person, and after it how many wait for one. With none, it is not
+there. Its tooltip is that status, and pressing it opens the list of them all, in which choosing one
+goes to its window. Super+; goes to them in turn. The shell follows `Compositor.statuses`, and
+[statuses.h](statuses.h) decides what each place shows, which the build machine tests.
 
 ## Bar items
 

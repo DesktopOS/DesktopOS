@@ -11,6 +11,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <drawing/status.h>
 #include <functional>
 #include <icons/controls.h>
 #include <memory>
@@ -24,6 +25,7 @@
 #include <vector>
 #include <window/clipboard.h>
 #include <window/drag.h>
+#include <window/status.h>
 
 // What the bar draws that the UI library has no control for: a button for each workspace, a
 // button for an application with its own icon, and the rule between groups. Each is flat, as the
@@ -119,9 +121,16 @@ struct WorkspaceState : ui::ContextMenuState {
   bool target = false;
 };
 
-// A workspace's name, 8 units in from either side and at most kMaximum wide. The one shown stands
-// on the field color with the selection along its bottom, as a tab does; one holding no windows
-// has its name in the secondary color.
+// What a workspace's button shows of its windows' statuses: a state, and for a working one how far
+// along it is, if known. See services/status.md#where-it-shows.
+struct Mark {
+  window::StatusState state = window::StatusState::kNone;
+  std::optional<float> progress;
+};
+
+// A workspace's name, 8 units in from either side and at most kMaximum wide, with a status's mark
+// after it. The one shown stands on the field color with the selection along its bottom, as a tab
+// does; one holding no windows has its name in the secondary color.
 //
 // A press dragged kDragThreshold units drags the workspace out, labeled with its name; let go
 // without that, over the button, it acts as a press does. A workspace dragged from another bar is
@@ -131,10 +140,10 @@ class WorkspaceControl : public ButtonControl {
 public:
   static constexpr float kMaximum = 160;
 
-  WorkspaceControl(uint32_t identifier, bool shown, bool empty, std::vector<ui::Element> menu,
-                   std::function<void(uint32_t)> received)
+  WorkspaceControl(uint32_t identifier, bool shown, bool empty, Mark mark,
+                   std::vector<ui::Element> menu, std::function<void(uint32_t)> received)
       : ButtonControl(std::move(menu)), identifier_(identifier), shown_(shown), empty_(empty),
-        received_(std::move(received)) {}
+        mark_(mark), received_(std::move(received)) {}
 
   std::unique_ptr<ui::ControlState> created(const ui::Node &) const override {
     return std::make_unique<WorkspaceState>();
@@ -214,7 +223,7 @@ public:
   ui::Size measure(const ui::Tree &tree, const ui::Node &node, ui::Constraints) const override {
     const auto &measure = tree.measurer();
     auto width = measure ? std::ceil(measure(node.element.label)) + 2 * kInset : 0;
-    return {std::min(width, kMaximum), 22 + tree.textGrowth()};
+    return {std::min(width, kMaximum) + marked(), 22 + tree.textGrowth()};
   }
   void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
              const ui::Shown &given) const override {
@@ -231,21 +240,32 @@ public:
     }
     plate(p, b, shown);
     if (shown_) {
-      p.box({b.x, b.y + b.height - kMark, b.width, kMark}, p.colors.selection);
+      p.box({b.x, b.y + b.height - kRule, b.width, kRule}, p.colors.selection);
     }
-    auto text = fitted(p, node.element.label, b.width - 2 * kInset);
+    auto named = b.width - marked();
+    auto text = fitted(p, node.element.label, named - 2 * kInset);
     auto ink = shown.held          ? p.colors.selectionText
                : empty_ && !shown_ ? p.colors.secondaryText
                                    : p.colors.text;
-    p.text(text, b.x + (b.width - p.width(text)) / 2, b.y, b.height, ink);
+    p.text(text, b.x + (named - p.width(text)) / 2, b.y, b.height, ink);
+    drawing::drawStatus(
+        p.canvas,
+        SkRect::MakeXYWH(b.x + named - kInset + kGap, b.y + (b.height - kMark) / 2, kMark, kMark),
+        mark_.state, mark_.progress, ink);
     focusRing(p, b, shown);
   }
 
 private:
+  // The room the mark takes after the name.
+  float marked() const { return mark_.state == window::StatusState::kNone ? 0 : kGap + kMark; }
+
   static constexpr float kInset = 8;
-  static constexpr float kMark = 2;
+  static constexpr float kRule = 2;
+  static constexpr float kMark = 12;
+  static constexpr float kGap = 4;
   uint32_t identifier_;
   bool shown_, empty_;
+  Mark mark_;
   std::function<void(uint32_t)> received_;
 };
 
@@ -323,13 +343,14 @@ public:
 
 // `received` is given a workspace dragged here from another bar; without it, none is taken.
 inline ui::Element workspace(std::string key, uint32_t identifier, std::string name, bool shown,
-                             bool empty, ui::Action action, std::vector<ui::Element> menu,
+                             bool empty, Mark mark, ui::Action action,
+                             std::vector<ui::Element> menu,
                              std::function<void(uint32_t)> received = {}) {
   ui::Element element;
   element.key = std::move(key);
   element.label = std::move(name);
   element.action = std::move(action);
-  element.control = std::make_shared<const WorkspaceControl>(identifier, shown, empty,
+  element.control = std::make_shared<const WorkspaceControl>(identifier, shown, empty, mark,
                                                              std::move(menu), std::move(received));
   return element;
 }

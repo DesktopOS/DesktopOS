@@ -24,6 +24,7 @@
 #include <window/cursor.h>
 #include <window/drag.h>
 #include <window/geometry.h>
+#include <window/status.h>
 
 // The client side of services/compositor/window.capnp: connecting to the compositor, creating
 // windows, holding memory to draw into, and reporting damage.
@@ -168,6 +169,18 @@ enum class Input {
   // has no use for it: one of this window's own chords, in `key`, `keyAction`, `text` and `shift`.
   // Its release is not sent. See services/windows.md, Input.
   kChord,
+
+  // A person looked at this window, which took away its kNew or kFailed status; chose its status,
+  // which brings it forward; or answered its time-critical one, with the button whose id is in
+  // `command` or with none by dismissing it, which took it away. After a button, this program may
+  // bring one window forward. See Window::setStatus.
+  kStatusSeen,
+  kStatusChosen,
+  kStatusAction,
+
+  // Sent to the panel only. Super+; was pressed: go to the most urgent status, or from there to the
+  // next. See services/status.md#the-status-key.
+  kStatus,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says
@@ -634,6 +647,13 @@ public:
   // and hyphens, an empty title, a text longer than kMaximumCommandText, more than kMaximumKeywords
   // keywords, or text that is not UTF-8. See services/windows.md, Window commands.
   base::Async<bool> setCommands(std::span<const Command> commands);
+
+  // Says what this window's program is doing, which its tab, its workspace's button and the bar
+  // show as a mark, in place of what it said before; kNone takes it away. Gives the state it is
+  // taken as: kNone for a kNew or kFailed one while a person is looking at the window, since there
+  // is nothing to tell them. Nothing if the compositor refused it, as it does one problemOf
+  // objects to, or for the panel, an overlay or a dialog. See services/status.md.
+  base::Async<std::optional<StatusState>> setStatus(Status status);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // granted width and height. A floating window or dialog takes it at once, which arrives

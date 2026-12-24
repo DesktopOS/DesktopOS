@@ -877,7 +877,13 @@ subdir('ports/openssh')
 subdir('ports/tz')
 drawing_host_library = static_library(
   'drawing-host',
-  files('library/drawing/text.cpp', 'library/drawing/icons.cpp', 'library/drawing/tone.cpp', 'library/drawing/cube.cpp'),
+  files(
+    'library/drawing/text.cpp',
+    'library/drawing/icons.cpp',
+    'library/drawing/tone.cpp',
+    'library/drawing/cube.cpp',
+    'library/drawing/status.cpp',
+  ),
   cpp_args: skia_flags + font_native_flags + icu_public_flags + first_party_warning_flags + [
     '-DICU_DATA_DIRECTORY="' + icu_data_directory + '"',
   ],
@@ -945,42 +951,51 @@ foreach path : capnp_import_paths
   capnp_rpc_import_flags += ['--import-path', path]
 endforeach
 
-foreach name, schema : capnp_schemas
-  capnp_generated += {
-    name: custom_target(
-      name + '-schema',
-      input: files(schema),
-      output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
-      depend_files: capnp_version_header,
-      command: [
-        capnp_tool,
-        'compile',
-        '-o' + capnp_cxx_tool.full_path() + ':' + meson.current_build_dir(),
-        '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
-      ] + capnp_import_flags + ['@INPUT@'],
-    ),
-  }
+# The status schema first, and every other after it: the window and baritem interfaces both carry its
+# record, so whatever includes either's header includes this one's.
+foreach first : [true, false]
+  foreach name, schema : capnp_schemas
+    if (name == 'status') != first
+      continue
+    endif
 
-  # What capnp does not emit: ordinals, the interface identifier, and handle fields. It includes the
-  # header above, so that target is named as an input rather than merely ordered first.
-  capnp_rpc_generated += {
-    name: custom_target(
-      name + '-rpc',
-      input: files(schema),
-      output: fs.stem(fs.name(schema)) + '.rpc.h',
-      depends: capnp_generated[name],
-      command: [
-        rpc_python,
-        rpc_describe_tool,
-        '--output',
-        '@OUTPUT@',
-        '--capnp',
-        capnp_tool,
-        '--schema-header',
-        fs.name(schema) + '.h',
-      ] + capnp_rpc_import_flags + ['@INPUT@'],
-    ),
-  }
+    capnp_generated += {
+      name: custom_target(
+        name + '-schema',
+        input: files(schema),
+        output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
+        depends: first ? [] : [capnp_generated['status']],
+        depend_files: capnp_version_header,
+        command: [
+          capnp_tool,
+          'compile',
+          '-o' + capnp_cxx_tool.full_path() + ':' + meson.current_build_dir(),
+          '--src-prefix=' + meson.current_source_dir() / fs.parent(schema),
+        ] + capnp_import_flags + ['@INPUT@'],
+      ),
+    }
+
+    # What capnp does not emit: ordinals, the interface identifier, and handle fields. It includes the
+    # header above, so that target is named as an input rather than merely ordered first.
+    capnp_rpc_generated += {
+      name: custom_target(
+        name + '-rpc',
+        input: files(schema),
+        output: fs.stem(fs.name(schema)) + '.rpc.h',
+        depends: capnp_generated[name],
+        command: [
+          rpc_python,
+          rpc_describe_tool,
+          '--output',
+          '@OUTPUT@',
+          '--capnp',
+          capnp_tool,
+          '--schema-header',
+          fs.name(schema) + '.h',
+        ] + capnp_rpc_import_flags + ['@INPUT@'],
+      ),
+    }
+  endforeach
 endforeach
 
 # The service fuzzer's generators (fuzzing.md#service-interfaces): for each schema whose interfaces a

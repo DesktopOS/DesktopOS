@@ -41,6 +41,7 @@ displays, from the model to the drivers.
 | `WorkspaceFile` | Keep the workspaces in a file under `/User/State` |
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
+| `Statuses` | Hold what each window says it is doing; see [status.md](status.md) |
 | Compositor service | Serve clients and coordinate display flushes |
 
 Scene, layout, floating, workspace, frame and seat logic is tested on the host without a display
@@ -1046,6 +1047,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
+| Super+; | Go to the window with the most urgent [status](status.md#the-status-key), and from there to the next |
 | Super+Shift+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q | Ask the focused window to close, as its frame's close button does; nothing while the panel has focus, as it does when no window is open |
@@ -1106,6 +1108,9 @@ state until it is shown again. Which window is fullscreen is not saved across co
 restarts, but whether each application's windows were is, as part of where they go back to.
 Presentation uses the physical display extent, including at fractional density;
 clients receive the resulting content size through the ordinary configure event.
+
+A window that says what it is doing has its [status](status.md)'s mark in its caption, or in its tab,
+between the icon and the title.
 
 Dragging a caption or tab moves its window once the pointer has gone 4 units from
 the press ([seat.h](compositor/seat.h)). While the drag lasts, the part of the
@@ -1581,6 +1586,9 @@ same input queue, Super+, sends `settings`, which asks for the application's set
 Super+Shift+O sends `plumb`, which asks it to open what is selected.
 Presses and repeats of Super+C/X/V issue requests; the others answer only their press,
 and no release issues one. These bindings match only with the modifiers named.
+
+A window hears what a person does with its [status](status.md#the-calls) on the same queue:
+`statusChosen`, `statusSeen` and `statusAction`.
 
 Any other key that types, pressed with Super alone or with Shift, goes to the focused window as a
 `chord` event when the compositor has no shortcut for it, with the key, the
@@ -2386,7 +2394,8 @@ Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at i
 A Super key held alone is the panel's too: `guide` asks it to show
 [the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it. So is Super+J, `hints`,
 which asks it to label the focused window's controls for activation by typing, or take the labels
-away ([keyboard hints](../apps/shell/README.md#keyboard-hints)). Super+Alt+1, 2 and 3 are
+away ([keyboard hints](../apps/shell/README.md#keyboard-hints)), and Super+;, `status`, which asks it
+to go to the most urgent [status](status.md#the-status-key). Super+Alt+1, 2 and 3 are
 `screenshotScreen`, `screenshotWindow` and `screenshotSelection`, for which it takes a
 [screenshot](#screenshots).
 

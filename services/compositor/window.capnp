@@ -3,6 +3,7 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 using Keys = import "/keyboard.capnp";
 using Pointers = import "/pointer.capnp";
+using Statuses = import "/status.capnp";
 
 # A changed rectangle of a buffer, in the buffer's pixels.
 #
@@ -205,6 +206,19 @@ enum InputKind {
   # `key`, `keyAction`, `text` and `shift` say which. Its release, and Super's own press and
   # release, are not sent. Ordered with other input. See services/windows.md, Input.
   chord @37;
+
+  # What a person did with this window's status (Window.setStatus): they looked at the window, which
+  # took away a `new` or `failed` one; they chose the status, which brought the window forward; or
+  # they answered a time-critical one from its toast, with the button whose id is in `command`, or
+  # with none by dismissing it, which took the status away. A button also lets the program bring one
+  # window forward (Compositor.allowActivation). See services/status.md.
+  statusSeen @38;
+  statusChosen @39;
+  statusAction @40;
+
+  # Sent to the panel only. Super+; was pressed: go to the most urgent status, or from there to the
+  # next. See services/status.md#the-status-key.
+  status @41;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -304,7 +318,7 @@ struct InputEvent {
   # For dragEnter, the formats the drag holds, as Window.drag's items name them.
   formats @17 :List(Text);
 
-  # For `command`, the id of the command to run.
+  # For `command`, the id of the command to run, and for `statusAction`, the button's.
   command @18 :Text;
 
   # For dragEnded, where a drag that carried a window (Window.drag's `carries`) was released over
@@ -801,6 +815,29 @@ struct WorkspaceTarget {
   height @4 :UInt32;
 }
 
+# A window's status, as Compositor.statuses lists it.
+struct WindowStatus {
+  # As Compositor.current names it, the Loader's name for its program, and its caption's title.
+  window @0 :UInt32;
+  application @1 :Text;
+  title @2 :Text;
+
+  # The workspace it is in, by the identifier Compositor.workspaces gives, and whether it is on
+  # screen.
+  workspace @3 :UInt32;
+  shown @4 :Bool;
+
+  # Names this status to Compositor.showStatus. It changes with the status, but for how far along a
+  # working one is and what it says it is doing.
+  serial @5 :UInt64;
+
+  # When it began, in microseconds on the monotonic clock: when it last changed as `serial` does.
+  since @6 :UInt64;
+
+  # As it is shown, which for a time-critical one of a program that may not interrupt is `waiting`.
+  status @7 :Statuses.StatusRecord;
+}
+
 # Owns the display and decides what is on screen. See services/windows.md.
 #
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
@@ -1156,6 +1193,26 @@ interface Compositor {
   # start at 1 and move when that changes; 0 reads now, and a matching generation waits for a
   # change. kAccessDenied without `windows:media`.
   playing @45 (since :UInt32) -> (playing :Bool, generation :UInt32);
+
+  # Every window with a status, in the order the windows were made. Answers at once when `since`
+  # differs from the current generation, and otherwise waits for a change to what it lists, as
+  # brightness does. kAccessDenied without `windows:desktop`. See services/status.md.
+  statuses @46 (since :UInt32) -> (statuses :List(WindowStatus), generation :UInt32);
+
+  # Does what a person chose to do with a window's status: brings the window forward and sends it
+  # `statusChosen`; presses the button `action` names of its time-critical status, sending it
+  # `statusAction`, which takes nothing away, since the program says what follows; or dismisses its
+  # time-critical status. kNotFound for a window with no status, and except for `show`, for one
+  # whose status is no longer the one `serial` names or has no such button. kAccessDenied without
+  # `windows:desktop`.
+  showStatus @47 (window :UInt32, serial :UInt64, answer :StatusAnswer, action :Text) -> ();
+}
+
+# What Compositor.showStatus does.
+enum StatusAnswer {
+  show @0;
+  action @1;
+  dismiss @2;
 }
 
 # What Compositor.setPlayback says.
@@ -1690,6 +1747,20 @@ interface Window {
   # and kIllegalSequence for text that is not UTF-8. A refusal leaves what was said before. See
   # services/windows.md, Window commands.
   setCommands @29 (commands :List(WindowCommand)) -> ();
+
+  # Says what this window's program is doing, which its tab, its workspace's button and the bar show
+  # as a mark, in place of what it said before; `none` takes it away. It goes with the window.
+  #
+  # `shown` is the state it is taken as: `none` for a `new` or `failed` one while the window has the
+  # keyboard focus, since a person is looking at it. A person focusing the window takes such a one
+  # away too, and sends `statusSeen`.
+  #
+  # kInvalid for a line over window::kMaximumStatusLine bytes or with control characters, progress
+  # past 1, more than window::kMaximumStatusActions buttons, or a button with an id that is not a
+  # command's, repeated, or with an empty title or one over window::kMaximumStatusTitle bytes;
+  # kIllegalSequence for text that is not UTF-8; and kNoCall for the panel, an overlay or a dialog. A
+  # refusal leaves what was said before. See services/status.md.
+  setStatus @37 (status :Statuses.StatusRecord) -> (shown :Statuses.StatusState);
 
   # Offers this window's controls to programs given `windows:automate`: answers once one asks
   # (Compositor.automate) with this window's end of a channel that program holds the other end of,

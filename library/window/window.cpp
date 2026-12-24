@@ -8,6 +8,7 @@
  **********************************************************/
 #include "buffer-state.h"
 #include "color.h"
+#include "status.h"
 #include <algorithm>
 #include <base/channel.h>
 #include <base/files.h>
@@ -798,6 +799,21 @@ base::Async<bool> Window::setCommands(std::span<const Command> commands) {
   co_return true;
 }
 
+base::Async<std::optional<StatusState>> Window::setStatus(Status status) {
+  if (!state_ || problemOf(status) != StatusProblem::kNone) {
+    co_return std::nullopt;
+  }
+  auto request = state_->window.setStatusRequest();
+  write(status, request.initStatus());
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logWarning("The compositor refused the window's status with %ld.",
+                     static_cast<long>(answer.status()));
+    co_return std::nullopt;
+  }
+  co_return static_cast<StatusState>(answer.results().getShown());
+}
+
 base::Async<bool> Window::openMenu(Window &menu, uint32_t width, uint32_t height,
                                    PopupArea *granted) {
   if (!state_ || menu.state_ || menu.acquiring_) {
@@ -1437,6 +1453,14 @@ Input kindOf(::InputKind kind) {
     return Input::kScreenshotSelection;
   case ::InputKind::CHORD:
     return Input::kChord;
+  case ::InputKind::STATUS_SEEN:
+    return Input::kStatusSeen;
+  case ::InputKind::STATUS_CHOSEN:
+    return Input::kStatusChosen;
+  case ::InputKind::STATUS_ACTION:
+    return Input::kStatusAction;
+  case ::InputKind::STATUS:
+    return Input::kStatus;
   }
 
   return Input::kMotion;
