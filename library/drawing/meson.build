@@ -2,7 +2,7 @@ drawing_shared_libraries = {}
 foreach build, options : library_builds
   drawing_library = static_library(
     options['prefix'] + 'drawing',
-    files('text.cpp', 'icons.cpp', 'installed.cpp', 'vulkan.cpp'),
+    files('text.cpp', 'tone.cpp', 'icons.cpp', 'installed.cpp', 'vulkan.cpp'),
     cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + first_party_warning_flags + options['flags'],
     pic: true,
   )

@@ -1,6 +1,7 @@
 #pragma once
 #include "buffers.h"
 #include "clip.h"
+#include "cube.h"
 #include "description.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
@@ -22,8 +23,10 @@
 #include <chrono>
 #include <deque>
 #include <drawing/raster.h>
+#include <drawing/tone.h>
 #include <filesystem/view.h>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -639,7 +642,6 @@ public:
     }
   }
 
-  // What the Scene draws for `memory`, as it is now shown.
   // What the window's output composes in, null for sRGB; what configure prefers, null for sRGB,
   // which is its display's own space unwarmed where it composes in another, and how configure names
   // it. See services/color.md, Composition.
@@ -652,6 +654,14 @@ public:
     // them.
     uint32_t refreshMillihertz = 0;
     uint32_t slowestRefreshMillihertz = 0;
+  };
+
+  // What a window's pixels are: their color space, null for sRGB; how many times its white the
+  // brightest gets; and what brings that back to white, null where it is no brighter.
+  struct Colors {
+    sk_sp<SkColorSpace> space;
+    float brightest = 1;
+    sk_sp<SkColorFilter> toneMap;
   };
 
   // What an output composing as `composition` says prefers, by name or chromaticities, with sRGB's
@@ -703,7 +713,7 @@ public:
     }
     composition_ = std::move(composition);
     if (colorPreferred_ && preferredChanged) {
-      color_ = composition_.preferred;
+      colors_ = {composition_.preferred};
     }
     if (const auto *buffer = find(showing_); buffer && (preferredChanged || spaceChanged)) {
       scene_->show(identifier_, sceneBuffer(buffer->memory));
@@ -733,20 +743,35 @@ public:
   Buffer sceneBuffer(const WindowMemory &memory) const {
     auto drawn = buffers_.drawn(memory, *scene_);
     auto image = std::move(drawn.image);
-    if (color_ && image) {
+    auto space = colors_.space;
+    auto toneMap = colors_.toneMap;
+    // A film composed on the CPU, whose pixels drawn() has just made of its samples, is converted
+    // in them by table, since Skia would take longer over each frame than it is shown for.
+    if (space && image && memory.samples && memory.converted && !image->isTextureBacked()) {
+      if (!cube_ || !cube_->converts(space, toneMap, composition_.space)) {
+        cube_ = Cube::make(space, toneMap, composition_.space);
+      }
+      if (cube_) {
+        cube_->apply(memory.converted->data(), memory.converted->size());
+        space = composition_.space;
+        toneMap = nullptr;
+      }
+    }
+    if (space && image) {
       if (!memory.described || (memory.describedFrom != image->uniqueID()) ||
-          (memory.describedSpace != color_)) {
+          (memory.describedSpace != space)) {
         // The old image goes before what kept its storage.
-        memory.described = desktop::drawing::reinterpretInPlace(image, color_);
+        memory.described = desktop::drawing::reinterpretInPlace(image, space);
         memory.describedKeep = drawn.keep;
         memory.describedFrom = image->uniqueID();
-        memory.describedSpace = color_;
+        memory.describedSpace = space;
       }
       image = memory.described;
     }
     Buffer buffer{std::move(image), showingScale_, std::move(drawn.keep), memory.translucent};
     buffer.opaqueAround = memory.translucent && opaqueAround_;
-    buffer.scanout = sameSpace(color_, composition_.space) ? memory.scanout : nullptr;
+    buffer.toneMap = std::move(toneMap);
+    buffer.scanout = sameSpace(colors_.space, composition_.space) ? memory.scanout : nullptr;
     return buffer;
   }
 
@@ -1648,16 +1673,16 @@ public:
   desktop::base::rpc::Handled setColor(SetColorContext context) override {
     auto description = context.params().getDescription();
     if (description.isPreferred()) {
-      stagedColor_ = Staged{true, nullptr};
+      stagedColor_ = Staged{true, {}};
       context.reply();
       co_return;
     }
-    auto space = colorSpaceOf(description);
-    if (!space) {
+    auto colors = colorsOf(description);
+    if (!colors) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    stagedColor_ = Staged{false, std::move(*space)};
+    stagedColor_ = Staged{false, std::move(*colors)};
     context.reply();
     co_return;
   }
@@ -2295,9 +2320,11 @@ private:
     // A description set since the last commit applies from this one, to all of its pixels.
     if (stagedColor_) {
       colorPreferred_ = stagedColor_->preferred;
-      auto space = colorPreferred_ ? composition_.preferred : std::move(stagedColor_->space);
-      resized = resized || !sameSpace(space, color_);
-      color_ = std::move(space);
+      auto colors =
+          colorPreferred_ ? Colors{composition_.preferred} : std::move(stagedColor_->colors);
+      resized = resized || !sameSpace(colors.space, colors_.space) ||
+                (colors.brightest != colors_.brightest);
+      colors_ = std::move(colors);
       stagedColor_.reset();
     }
 
@@ -2508,15 +2535,12 @@ private:
     context.reply();
   }
 
-  // What a ColorDescription names, null for sRGB, or nothing for one that names no color space.
-  static std::optional<sk_sp<SkColorSpace>> colorSpaceOf(::ColorDescription::Reader reader) {
+  // What a ColorDescription other than the preferred one names, or nothing for one that names no
+  // color space.
+  static std::optional<Colors> colorsOf(::ColorDescription::Reader reader) {
     using desktop::compositor::description::Description;
     namespace color = desktop::display::color;
     Description description;
-    if (reader.isPreferred()) {
-      description.preferred = true;
-      return desktop::compositor::description::colorSpaceOf(description, nullptr);
-    }
     auto described = reader.getDescribed();
     auto primaries = described.getPrimaries();
     if (primaries.isCustom()) {
@@ -2568,10 +2592,25 @@ private:
       }
       break;
     }
+    case ::ColorDescription::Described::Transfer::PQ:
+      description.transfer = Description::Transfer::kPq;
+      description.referenceWhite = transfer.getPq().getReferenceWhite();
+      description.peak = transfer.getPq().getPeak();
+      break;
+    case ::ColorDescription::Described::Transfer::HLG:
+      description.transfer = Description::Transfer::kHlg;
+      description.referenceWhite = transfer.getHlg().getReferenceWhite();
+      description.peak = transfer.getHlg().getPeak();
+      break;
     default:
       return std::nullopt;
     }
-    return desktop::compositor::description::colorSpaceOf(description, nullptr);
+    auto space = desktop::compositor::description::colorSpaceOf(description, nullptr);
+    if (!space) {
+      return std::nullopt;
+    }
+    auto brightest = desktop::compositor::description::brightestOf(description);
+    return Colors{std::move(*space), brightest, desktop::drawing::toneMap(brightest)};
   }
 
   desktop::base::Executor &executor_;
@@ -2645,12 +2684,13 @@ private:
   uint32_t showingScale_ = kUnitScale;
   // The shown commit said its translucent buffer is opaque around the surfaces embedded in it.
   bool opaqueAround_ = false;
-  // The color space the window's buffers are drawn in, null for sRGB, and one setColor gave for the
-  // next commit.
-  sk_sp<SkColorSpace> color_;
+  // What the window's buffers are drawn in, and what setColor gave for the next commit.
+  Colors colors_;
+  // What converts video samples made into pixels on the CPU from those colors to the output's.
+  mutable std::unique_ptr<Cube> cube_;
   struct Staged {
     bool preferred = false;
-    sk_sp<SkColorSpace> space;
+    Colors colors;
   };
   std::optional<Staged> stagedColor_;
   // Whether the window draws in the preferred space, and its output's composition.

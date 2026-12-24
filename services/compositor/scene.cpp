@@ -816,6 +816,7 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
     canvas.clipRect(SkRect::Make(clip));
     SkPaint paint;
     paint.setBlendMode(mode);
+    paint.setColorFilter(buffer.toneMap);
     canvas.drawImageRect(buffer.image, drawing::rectangle(target), sampling, &paint);
   };
   if (!buffer.translucent || !buffer.opaqueAround) {
@@ -856,6 +857,7 @@ void Scene::drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle
     canvas.clipRect(drawing::rectangle(piece));
     SkPaint paint;
     paint.setBlendMode(buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
+    paint.setColorFilter(buffer.toneMap);
     canvas.drawImageRect(buffer.image, drawing::rectangle(target),
                          SkSamplingOptions(smoothResampling_ && resampled ? SkFilterMode::kLinear
                                                                           : SkFilterMode::kNearest),

@@ -8,7 +8,8 @@ composition converts to the display; and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
 in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)).
-[Limitations](#limitations) lists what it does not do, HDR above all.
+[HDR](#hdr) is tone mapped to what an ordinary display shows. [Limitations](#limitations) lists what
+it does not do.
 
 This covers color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -310,8 +311,8 @@ Display P3 numbers; and the golden images were unchanged with neither.
 
 - **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
   three primaries as chromaticities.
-- **Transfer:** sRGB's, linear, gamma 2.2, BT.1886, or the seven parameters skcms describes curves
-  with. There is no PQ or HLG.
+- **Transfer:** sRGB's, linear, gamma 2.2, BT.1886, the seven parameters skcms describes curves
+  with, or, for [HDR](#hdr), PQ or HLG with the content's reference white and peak in cd/m².
 - **Preferred:** whatever the window's configuration prefers, the composition space of its output
   for the configuration the commit names. A program that renders into the display's space, as
   Chromium can, says this rather than spelling out a display's primaries, and its buffer then
@@ -328,8 +329,37 @@ Descriptions are parametric only. A program with an ICC profile converts with sk
 process, or finds a parametric description that matches, so the compositor never parses a
 profile a program gave it. Chromium and Skia both convert this way already. The compositor checks
 a description's numbers ([description.h](compositor/description.h), the `Window color descriptions`
-host test): finite, primaries that could be a display's (`display::color::plausible`), and a curve
-skcms takes as sRGB-like and can invert; otherwise `kInvalid`. The suite's window test checks that.
+host test): finite, primaries that could be a display's (`display::color::plausible`), a curve
+skcms takes as sRGB-like and can invert, and luminances of 1 to 10000 cd/m²; otherwise `kInvalid`.
+The suite's window test checks that.
+
+### HDR
+
+A window whose pixels are PQ's or HLG's is shown within the range of an ordinary display: its
+reference white is the display's white, as an ordinary window's is, and what is brighter is rolled
+off to fit. The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
+white and what most content is mastered to.
+
+Skia converts both curves, and HLG with the system gamma BT.2100 gives a display of the
+description's peak, into linear light whose one is the reference white. The scene draws the
+window's image through a color filter, [`drawing::toneMap`](../user-include/drawing/tone.h), which
+brings what is past one back within it before Skia converts it to the composition space. The curve
+is the EETF of ITU-R BT.2390: dark and middle tones keep their light, and above a knee a spline
+carries the peak to white. For a peak of 1000 cd/m² the knee is near 90, and the reference white is
+shown at 79% of the display's light, which is what leaves room for highlights. The curve is worked
+out from the largest of a color's linear BT.2020 components and scales the three alike, so a color
+keeps its hue. A peak no brighter than the reference white is only converted.
+
+The same filter draws on the GPU, on the CPU and into workspace snapshots and screenshots, and any
+program can draw an HDR picture through it. On the CPU it takes about 200 ms for a 1920x1080
+picture, so there a buffer of video samples, which is made into pixels at each commit anyway, is
+converted in them by a table of 33 colors a side ([cube.h](compositor/cube.h)), drawn once through
+the same filter and interpolated between; that takes about 14 ms, and does the conversion of films
+in BT.2020 without HDR as well. Both were measured on the build machine, one thread, on 2026-12-24.
+Grays come out within a level of what the filter draws, and saturated colors at the edge of the
+output's gamut several levels out. The `tone mapping` and `Window color descriptions` host tests
+check the curve and the table, and the scene's that windows and embedded surfaces are drawn through
+it.
 
 ### Window buffers in ten bits
 
@@ -367,7 +397,8 @@ engine](#the-display-engine)).
 
 ### The window library and the toolkit
 
-`Window::setColor` takes a standard space or the preferred one. A toolkit window, as Settings',
+`Window::setColor` takes a standard space or the preferred one, or a standard space's primaries with
+PQ's or HLG's curve and the content's luminances. A toolkit window, as Settings',
 Files' and the file dialogs' are, describes its pixels as the preferred description and draws in
 it, eight bits a component since it draws on the CPU
 ([Window buffers in ten bits](#window-buffers-in-ten-bits)): the window host tags each frame's
@@ -474,8 +505,8 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 
 ## Limitations
 
-- **HDR.** A description has no PQ or HLG curve and no luminances, the compositor tone maps nothing,
-  and no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. A film
+- **HDR displays.** HDR is [tone mapped](#hdr) to an ordinary display's range on every display, and
+  no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. A film
   in PQ or HLG shows washed out in Viewer, whose pictures' curve and BT.2020 primaries are taken as
   sRGB's ([media](../library/media/README.md)). The XPS 13's panel takes PQ, up to 500 cd/m², and
   says so only in its EDID's DisplayID extension, which is not read.

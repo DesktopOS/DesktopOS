@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <drawing/raster.h>
+#include <drawing/tone.h>
 #include <stdio.h>
 #include <vector>
 
@@ -116,8 +117,11 @@ public:
               const desktop::drawing::Icons *window = nullptr,
               const desktop::ui::Colors &colors = {}) {
     auto &picture = *target.picture;
+    // In sRGB, as an output is unless its display is something else, so what is in another space
+    // is converted.
     surface_ = desktop::drawing::wrapRaster(
-        {picture.pixels.data(), picture.width, picture.height, picture.stride()});
+        {picture.pixels.data(), picture.width, picture.height, picture.stride()},
+        SkColorSpace::MakeSRGB());
     Scene::attach({picture.width, picture.height, target.scale}, title, window, colors);
   }
 
@@ -483,8 +487,6 @@ void opaqueAroundSurfaces() {
         ((mixed >> 16) & 0xff) > 0x60 && (mixed & 0xff) > 0x60);
 }
 
-// A translucent window's premultiplied pixels blend over what is beneath it, which it does not
-// hide, and a change beneath it shows through when only the window below is damaged.
 // A window's buffer taken as its display's own space, as one drawing in it is, reads the client's
 // pixels in place, so what the client draws into them later shows. SkImage::reinterpretColorSpace
 // copies a raster image's pixels, and a lock screen on a display with its own primaries went on
@@ -560,6 +562,55 @@ void videoSamples() {
         near(full[0], 0xffffffff) && near(full[1], 0xff000000));
 }
 
+// A window brighter than the screen's white is drawn through its tone map, and so is a surface
+// embedded in one, leaving the rest of the screen as it is.
+void brightWindows() {
+  using desktop::compositor::kUnitScale;
+  auto space = SkColorSpace::MakeRGB(SkNamedTransferFn::kPQ, SkNamedGamut::kRec2020);
+  // PQ's codes for 203 and 1000 cd/m², the reference white and the brightest.
+  constexpr uint32_t kWhite = 0xff949494, kBright = 0xffc0c0c0;
+  auto bright = [&](const Picture &picture, bool mapped) {
+    auto buffer = picture.asBuffer(kUnitScale);
+    buffer.image = desktop::drawing::reinterpretInPlace(buffer.image, space);
+    if (mapped) {
+      buffer.toneMap = desktop::drawing::toneMap(1000 / desktop::drawing::kReferenceWhite);
+    }
+    return buffer;
+  };
+  auto drawn = [&](bool mapped, bool embedded) {
+    Picture screen(40, 30, kNothing);
+    Picture plain(20, 30, kRed);
+    Picture film(20, 30, kWhite);
+    film.fill({0, 0, 10, 30}, kBright);
+    TestScene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.place(1, {0, 0, 20, 30}, {0, 0, 20, 30});
+    scene.show(1, plain.asBuffer(kUnitScale));
+    scene.place(2, {20, 0, 20, 30}, {20, 0, 20, 30});
+    if (embedded) {
+      Picture under(20, 30, 0);
+      scene.show(2, under.asTranslucent(kUnitScale));
+      scene.embed(2, 3, {0, 0, 20, 30});
+      scene.show(3, bright(film, mapped));
+      (void)scene.composite();
+    } else {
+      scene.show(2, bright(film, mapped));
+      (void)scene.composite();
+    }
+    check("a window beside it is as it was", screen.at(10, 15) == kRed);
+    return std::pair{screen.at(25, 15) & 0xff, screen.at(35, 15) & 0xff};
+  };
+  auto clipped = drawn(false, false);
+  check("without a tone map all of it is white", clipped.first == 255 && clipped.second >= 253);
+  for (auto embedded : {false, true}) {
+    auto [brightest, white] = drawn(true, embedded);
+    check("the brightest is white, and the reference white below it",
+          brightest >= 253 && white > 210 && white < 240);
+  }
+}
+
+// A translucent window's premultiplied pixels blend over what is beneath it, which it does not
+// hide, and a change beneath it shows through when only the window below is damaged.
 void translucentWindows() {
   using desktop::compositor::kUnitScale;
   using Surface = desktop::compositor::Scene::Surface;
@@ -1650,6 +1701,7 @@ int main() {
   opaqueAroundSurfaces();
   reinterpretedInPlace();
   videoSamples();
+  brightWindows();
   effectsDamage();
   focusAndModalEffects();
   windowFades();

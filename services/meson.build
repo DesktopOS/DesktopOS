@@ -1330,10 +1330,11 @@ test('Display profiles', profile_test)
 description_test = executable(
   'description-test',
   files('compositor/description_test.cpp'),
-  link_with: skia_native_library,
+  link_with: [drawing_host_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
   ] + skia_public_flags + first_party_warning_flags,

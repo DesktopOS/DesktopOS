@@ -18325,11 +18325,29 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
       set(custom.initWhite(), 0.6f, 0.3f);
       described.getTransfer().setSrgb();
     });
+    auto pq = [&](float peak) {
+      return describe([peak](::ColorDescription::Builder description) {
+        auto described = description.initDescribed();
+        described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
+        described.getTransfer().initPq().setPeak(peak);
+      });
+    };
+    auto tooBright = co_await pq(20000);
+    auto bright = co_await pq(4000);
+    // The window's own pixels are the preferred space's.
+    auto back = co_await describe(
+        [](::ColorDescription::Builder description) { description.setPreferred(); });
     if (!p3.ok() || !again.ok() || (impossible.status() != desktop::SystemCallError::kInvalid)) {
       desktop::base::logError("  setColor answered %ld for Display P3, %ld for the preferred space "
                               "and %ld for a white outside the primaries.",
                               static_cast<long>(p3.status()), static_cast<long>(again.status()),
                               static_cast<long>(impossible.status()));
+      ++failures;
+    }
+    if (!bright.ok() || !back.ok() || (tooBright.status() != desktop::SystemCallError::kInvalid)) {
+      desktop::base::logError("  setColor answered %ld for PQ to 4000 cd/m², and %ld for 20000.",
+                              static_cast<long>(bright.status()),
+                              static_cast<long>(tooBright.status()));
       ++failures;
     }
   }

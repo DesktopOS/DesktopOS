@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "frame.h"
+#include "include/core/SkColorFilter.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkMaskFilter.h"
@@ -48,6 +49,10 @@ struct Buffer {
   // opaque pixels, hiding what is beneath, everywhere else. See Scene::embed.
   bool translucent = false;
   bool opaqueAround = false;
+
+  // What the image is drawn through, for one brighter than the output's white; see
+  // drawing::toneMap. Null for the rest.
+  sk_sp<SkColorFilter> toneMap;
 
   // What lets the display show the buffer as it is, when it can; see WindowMemory::scanout.
   std::shared_ptr<Scanout> scanout;

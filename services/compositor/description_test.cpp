@@ -6,9 +6,12 @@
  *   Window color description tests
  *   Desktop Compositor
  **********************************************************/
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
+#include "cube.h"
 #include "description.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
@@ -133,6 +136,88 @@ int main() {
   auto white = drawn(255, 255, 255, nullptr, warm);
   check("warmed, white keeps its red and loses blue more than green",
         (white[0] >= 254) && (white[1] < 250) && (white[2] < white[1]));
+
+  // PQ and HLG are color spaces whose white is the reference white, and how much brighter they get
+  // is what they say, or what BT.2408 has HDR be.
+  Description pq;
+  pq.named = Named::kBt2020;
+  pq.transfer = Description::Transfer::kPq;
+  auto pqSpace = colorSpaceOf(pq, nullptr);
+  check("PQ is a color space", pqSpace && *pqSpace);
+  check("PQ's code for 203 cd/m² is white",
+        within(drawn(148, 148, 148, *pqSpace, srgb), {255, 255, 255}, 2));
+  check("HDR reaches 1000 cd/m² where it does not say",
+        std::abs(brightestOf(pq) - 1000.0f / 203) < 1e-3f);
+  auto dimmer = pq;
+  dimmer.referenceWhite = 100;
+  dimmer.peak = 400;
+  check("and what it says where it does", std::abs(brightestOf(dimmer) - 4) < 1e-3f);
+  check("a dimmer reference white is a color space of its own",
+        !SkColorSpace::Equals(colorSpaceOf(dimmer, nullptr)->get(), pqSpace->get()));
+  dimmer.peak = 50;
+  check("a peak below the white is no brighter than it", brightestOf(dimmer) == 1);
+  auto hlg = pq;
+  hlg.transfer = Description::Transfer::kHlg;
+  auto hlgSpace = colorSpaceOf(hlg, nullptr);
+  check("HLG's 75% is white",
+        hlgSpace && within(drawn(191, 191, 191, *hlgSpace, srgb), {255, 255, 255}, 3));
+  check("an ordinary window gets no brighter than its white", brightestOf(p3) == 1);
+  for (auto luminance : {-1.0f, 0.5f, 10001.0f, NAN, INFINITY}) {
+    auto wrong = pq;
+    wrong.peak = luminance;
+    check("a peak that is none is refused", !colorSpaceOf(wrong, nullptr));
+    wrong = hlg;
+    wrong.referenceWhite = luminance;
+    check("a reference white that is none is refused", !colorSpaceOf(wrong, nullptr));
+  }
+
+  // The table the CPU converts a film with gives what drawing it does.
+  auto compare = [&](const char *what, sk_sp<SkColorSpace> from, sk_sp<SkColorFilter> filter,
+                     sk_sp<SkColorSpace> to) {
+    auto cube = desktop::compositor::Cube::make(from, filter, to);
+    check("a conversion has a table", cube != nullptr);
+    std::vector<uint32_t> pixels;
+    for (uint32_t level = 0; level < 256; ++level) {
+      pixels.push_back(0xff000000u | (level * 0x10101u));
+    }
+    for (uint32_t color = 0; color < (1u << 24); color += 4099) {
+      pixels.push_back(0xff000000u | color);
+    }
+    auto width = static_cast<int>(pixels.size());
+    std::vector<uint32_t> drawnPixels(pixels.size());
+    auto described = [&](const sk_sp<SkColorSpace> &space) {
+      return SkImageInfo::Make(width, 1, kBGRA_8888_SkColorType, kOpaque_SkAlphaType,
+                               space ? space : SkColorSpace::MakeSRGB());
+    };
+    auto bytes = pixels.size() * sizeof(uint32_t);
+    auto surface = SkSurfaces::WrapPixels(described(to), drawnPixels.data(), bytes);
+    SkPaint paint;
+    paint.setColorFilter(filter);
+    surface->getCanvas()->drawImage(
+        SkImages::RasterFromPixmapCopy(SkPixmap(described(from), pixels.data(), bytes)), 0, 0,
+        SkSamplingOptions(), &paint);
+    cube->apply(pixels.data(), pixels.size());
+    int grays = 0;
+    double total = 0;
+    for (size_t index = 0; index < pixels.size(); ++index) {
+      for (auto shift : {0, 8, 16}) {
+        auto off = std::abs(static_cast<int>((pixels[index] >> shift) & 0xff) -
+                            static_cast<int>((drawnPixels[index] >> shift) & 0xff));
+        grays = std::max(grays, index < 256 ? off : 0);
+        total += off;
+      }
+    }
+    // Where a component leaves the output's gamut between two of the table's colors, one near zero
+    // is several levels out.
+    check(what, (grays <= 1) && (total / static_cast<double>(pixels.size() * 3) < 0.5));
+  };
+  auto wide = Description{};
+  wide.named = Named::kBt2020;
+  auto usual = desktop::drawing::toneMap(brightestOf(pq));
+  compare("BT.2020 by table", *colorSpaceOf(wide, nullptr), nullptr, nullptr);
+  compare("PQ by table", *pqSpace, usual, nullptr);
+  compare("PQ by table, on a Display P3 display", *pqSpace, usual, onDisplay);
+  compare("HLG by table", *hlgSpace, usual, nullptr);
 
   if (failures) {
     printf("%d description check%s failed.\n", failures, failures == 1 ? "" : "s");

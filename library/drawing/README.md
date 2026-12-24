@@ -28,6 +28,10 @@ images borrow its mapping; GPU images retain the shared resource through complet
 See [composition backends](../../services/windows.md#backends) and the
 [UI architecture](../ui.md#rendering-and-text).
 
+[`drawing::toneMap`](../../user-include/drawing/tone.h) is the color filter that draws an image in a
+PQ or HLG color space within an ordinary canvas's range, on the CPU or the GPU. The compositor
+draws HDR windows through it; see [HDR](../../services/color.md#hdr).
+
 ## Text
 
 [`drawing::Text`](../../user-include/drawing/text.h) is one line of text in one font at one size,

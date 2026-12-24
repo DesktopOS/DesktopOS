@@ -913,6 +913,20 @@ base::Async<bool> Window::setTitle(std::string_view title) {
   co_return answer.ok() && valid();
 }
 
+// A standard space's primaries, as the compositor names them.
+static ::ColorPrimaries primariesOf(Window::Color color) {
+  switch (color) {
+  case Window::Color::kDisplayP3:
+    return ::ColorPrimaries::DISPLAY_P3;
+  case Window::Color::kAdobeRgb:
+    return ::ColorPrimaries::ADOBE_RGB;
+  case Window::Color::kBt2020:
+    return ::ColorPrimaries::BT2020;
+  default:
+    return ::ColorPrimaries::SRGB;
+  }
+}
+
 base::Async<bool> Window::setColor(Color color) {
   if (!valid()) {
     co_return false;
@@ -923,22 +937,24 @@ base::Async<bool> Window::setColor(Color color) {
     description.setPreferred();
   } else {
     auto described = description.initDescribed();
+    described.getPrimaries().setNamed(primariesOf(color));
     described.getTransfer().setSrgb();
-    switch (color) {
-    case Color::kDisplayP3:
-      described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
-      break;
-    case Color::kAdobeRgb:
-      described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
-      break;
-    case Color::kBt2020:
-      described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
-      break;
-    default:
-      described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
-      break;
-    }
   }
+  auto answer = co_await request.send();
+  co_return answer.ok() && valid();
+}
+
+base::Async<bool> Window::setColor(Color primaries, const Hdr &hdr) {
+  if (!valid() || (primaries == Color::kPreferred)) {
+    co_return false;
+  }
+  auto request = state_->window.setColorRequest();
+  auto described = request.initDescription().initDescribed();
+  described.getPrimaries().setNamed(primariesOf(primaries));
+  auto luminances = hdr.curve == Hdr::Curve::kHlg ? described.getTransfer().initHlg()
+                                                  : described.getTransfer().initPq();
+  luminances.setReferenceWhite(hdr.referenceWhite);
+  luminances.setPeak(hdr.peak);
   auto answer = co_await request.send();
   co_return answer.ok() && valid();
 }

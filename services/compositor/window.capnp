@@ -761,9 +761,23 @@ struct ColorDescription {
         bt1886 @6 :Void;
         # skcms's seven parameters, g, a, b, c, d, e and f: (ax + b)^g + e above d, cx + f below.
         parametric @7 :List(Float32);
+        # HDR's: SMPTE ST 2084's, PQ, and ITU-R BT.2100's hybrid log-gamma with its display's
+        # system gamma.
+        pq @8 :Luminances;
+        hlg @9 :Luminances;
       }
     }
   }
+}
+
+# How bright HDR pixels are meant to be, in cd/m². Zero for what the content does not say.
+struct Luminances {
+  # What the content shows its diffuse white at, 203 where it does not say. The display shows it as
+  # white.
+  referenceWhite @0 :Float32;
+  # The brightest the content holds, and for HLG the peak of the display it is graded for, 1000
+  # where it does not say.
+  peak @1 :Float32;
 }
 
 # A mode a display offers: its size in pixels and its refresh rate, and whether its color is sent
@@ -1696,11 +1710,12 @@ interface Window {
   # What the pixels of the window's next commit, and of later ones until another call, are: their
   # primaries and white point and their transfer function, or the configuration's preferred
   # description. A window that never calls this is sRGB. The compositor converts each to the space
-  # its output composes in, clipping colors outside it. See services/color.md, Describing
-  # a window's pixels.
+  # its output composes in, clipping colors outside it, and tone maps those brighter than their
+  # reference white. See services/color.md, Describing a window's pixels.
   #
   # kInvalid for chromaticities that are no display's, parameters that are not a curve the
-  # compositor can invert, or custom named primaries, which are given as chromaticities instead.
+  # compositor can invert, luminances outside 1 to 10000 cd/m² that are not zero, or custom named
+  # primaries, which are given as chromaticities instead.
   setColor @32 (description :ColorDescription) -> ();
 
   # A surface embedded in this window, which another program may draw into, as the program that

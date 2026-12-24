@@ -7,9 +7,11 @@
  *   Desktop Compositor
  **********************************************************/
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <display/color.h>
+#include <drawing/tone.h>
 #include <optional>
 
 #include "include/core/SkColorSpace.h"
@@ -26,11 +28,28 @@ struct Description {
   // Its primaries, by name or as chromaticities.
   std::optional<display::color::Named> named = display::color::Named::kSrgb;
   std::optional<display::color::Primaries> custom;
-  enum class Transfer { kSrgb, kLinear, kGamma22, kBt1886, kParametric };
+  enum class Transfer { kSrgb, kLinear, kGamma22, kBt1886, kParametric, kPq, kHlg };
   Transfer transfer = Transfer::kSrgb;
   // skcms's seven parameters, g, a, b, c, d, e and f, for kParametric.
   std::array<float, 7> parameters{};
+  // The luminances of Window.setColor's Luminances, for kPq and kHlg, zero for the usual ones.
+  float referenceWhite = 0;
+  float peak = 0;
+
+  bool hdr() const {
+    return !preferred && (transfer == Transfer::kPq || transfer == Transfer::kHlg);
+  }
 };
+
+// How many times brighter than its white a window's pixels get: more than one only for HDR.
+inline float brightestOf(const Description &described) {
+  if (!described.hdr()) {
+    return 1;
+  }
+  auto white = described.referenceWhite != 0 ? described.referenceWhite : drawing::kReferenceWhite;
+  auto peak = described.peak != 0 ? described.peak : drawing::kUsualPeak;
+  return std::max(peak / white, 1.0f);
+}
 
 // The matrix from linear RGB to XYZ adapted to D50 that Skia takes, from ours.
 inline skcms_Matrix3x3 skcmsOf(const display::color::Matrix &matrix) {
@@ -44,9 +63,12 @@ inline skcms_Matrix3x3 skcmsOf(const display::color::Matrix &matrix) {
 }
 
 // The color space `described` names, `preferred` for the preferred description, or nothing for one
-// that names none: custom primaries that are no display's (display::color::plausible), or
-// parameters that are not finite or not a curve Skia can invert as an sRGB-like one. A description
-// that is sRGB gives null.
+// that names none: custom primaries that are no display's (display::color::plausible),
+// parameters that are not finite or not a curve Skia can invert as an sRGB-like one, or luminances
+// that are not zero or 1 to 10000 cd/m². A description that is sRGB gives null.
+//
+// In linear light, an HDR space's one is its reference white, and its brighter pixels are more,
+// which drawing::toneMap brings back within one.
 inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &described,
                                                        const sk_sp<SkColorSpace> &preferred) {
   using namespace display::color;
@@ -106,6 +128,30 @@ inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &descri
         !skcms_TransferFunction_invert(&transfer, &inverse)) {
       return std::nullopt;
     }
+    break;
+  }
+  case Description::Transfer::kPq:
+  case Description::Transfer::kHlg: {
+    auto usable = [](float luminance) {
+      return (luminance == 0) || ((luminance >= 1) && (luminance <= 10000));
+    };
+    if (!usable(described.referenceWhite) || !usable(described.peak)) {
+      return std::nullopt;
+    }
+    auto white =
+        described.referenceWhite != 0 ? described.referenceWhite : drawing::kReferenceWhite;
+    if (described.transfer == Description::Transfer::kPq) {
+      transfer = SkNamedTransferFn::kPQ;
+      transfer.a = white;
+      break;
+    }
+    // Skia's HLG takes the peak and the system gamma of the display it is graded for, which
+    // BT.2100 gives a display of 400 to 2000 cd/m².
+    auto peak = described.peak != 0 ? described.peak : drawing::kUsualPeak;
+    transfer = SkNamedTransferFn::kHLG;
+    transfer.a = white;
+    transfer.b = peak;
+    transfer.c = 1.2f + 0.42f * std::log10(std::clamp(peak, 400.0f, 2000.0f) / 1000);
     break;
   }
   }

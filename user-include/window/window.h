@@ -532,6 +532,18 @@ public:
   enum class Color { kSrgb, kDisplayP3, kAdobeRgb, kBt2020, kPreferred };
   base::Async<bool> setColor(Color color);
 
+  // The same for HDR pixels: a standard space's primaries, not kPreferred, with the transfer
+  // function `hdr` names. The compositor tone maps them to what the display shows. Luminances are
+  // in cd/m², 1 to 10000, or zero where the content does not say: the diffuse white, 203, which the
+  // display shows as white; and the brightest it holds, 1000.
+  struct Hdr {
+    enum class Curve { kPq, kHlg };
+    Curve curve = Curve::kPq;
+    float referenceWhite = 0;
+    float peak = 0;
+  };
+  base::Async<bool> setColor(Color primaries, const Hdr &hdr);
+
   // Requests an overlay's position and size in logical units, and returns where the compositor put
   // it, which may be smaller or moved in to keep it on screen. False for a non-overlay window or a
   // refused request.

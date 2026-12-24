@@ -971,7 +971,9 @@ channels, eight or sixteen bits each, and Graphite samples the two as one image,
 scaling as it draws ([gpu-backend.cpp](compositor/gpu-backend.cpp)), so a commit copies nothing.
 On the CPU, and for a GPU that cannot sample the planes, the compositor makes them into pixels at
 each commit ([samples.h](compositor/samples.h)), each its own luma with the chroma of the two by
-two it lies in, and draws those, or mirrors them, as a buffer of pixels. The compositor's host test
+two it lies in, and draws those, or mirrors them, as a buffer of pixels. Composing on the CPU, it
+also converts them there from the window's [color description](color.md#hdr) where it has one, by a
+table. The compositor's host test
 checks that conversion; the previews suite commits films' pictures to a surface as samples and
 checks the colors they fill it with on the CPU.
 
