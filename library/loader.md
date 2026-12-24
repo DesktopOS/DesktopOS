@@ -799,6 +799,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
 | `camera` | Asked: the cameras' pictures, through the [camera service](../drivers/camera.md#the-camera-service), while the bar names it |
 | `vms.docker` | Asked: [Docker's engine](../services/vms.md#docker) in Linux, whose containers reach what Linux may, and which asks the person before Linux is given a folder a container binds |
+| `vms.guests` | Asked: [virtual machines](../services/vms.md#other-monitors) it runs itself, which reach only what it does |
 
 `jit` is given as declared too: a hostile program has no need of it, since it runs native code
 already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is

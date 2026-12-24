@@ -975,6 +975,9 @@ BundleUse bundleUse(std::string_view entry) {
       // Docker's engine in Linux, whose containers reach what Linux may and the folders shared
       // with it, each of which the person is asked about first (services/vms.md#docker).
       {"vms.docker", BundleUse::kAsked},
+      // Guests the application runs itself, which reach only what it does
+      // (services/vms.md#other-monitors).
+      {"vms.guests", BundleUse::kAsked},
   };
   for (const auto &[known, use] : kUses) {
     if (entry == known) {

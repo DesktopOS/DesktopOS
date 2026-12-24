@@ -398,7 +398,10 @@ random.
 The monitor answers each exit at random: a value in a register, the next instruction or any other,
 an exception that may not exist, new system registers made by changing the old, or a fresh start.
 On x86_64 it also moves the records the kernel shares with a guest
-([guests.md](kernel/guests.md#the-paravirtual-interface)) about the guest's memory. Another thread
+([guests.md](kernel/guests.md#the-paravirtual-interface)) about the guest's memory, and one guest in
+three has the monitor
+[keep its interrupt controllers](kernel/guests.md#a-monitor-that-keeps-the-controller), which then
+delivers interrupts and asks for windows at random. Another thread
 meanwhile interrupts and kicks both processors, reads their registers, and unmaps and remaps pages
 of their memory.
 

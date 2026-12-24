@@ -17,8 +17,9 @@
 
 namespace desktop::kernel {
 
-GuestRef Guest::create(MemoryAccountRef account, VmarRef &memory) {
-  return (new Guest(AddressSpace::createGuest(std::move(account), memory)))->makeShared<Guest>();
+GuestRef Guest::create(MemoryAccountRef account, bool monitorInterrupts, VmarRef &memory) {
+  return (new Guest(AddressSpace::createGuest(std::move(account), memory), monitorInterrupts))
+      ->makeShared<Guest>();
 }
 
 VcpuRef Guest::vcpu(uint32_t number) {

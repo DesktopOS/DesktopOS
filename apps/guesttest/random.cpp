@@ -278,7 +278,8 @@ void Writer::instruction() {
 
 class Guest {
 public:
-  Guest(uint64_t seed, uint64_t steps) : seed_(seed), steps_(steps), random_(seed) {}
+  Guest(uint64_t seed, uint64_t steps)
+      : seed_(seed), steps_(steps), random_(seed), monitorInterrupts_(random_() % 3 == 0) {}
   ~Guest();
 
   // How many answers were wrong.
@@ -306,6 +307,9 @@ private:
   const uint64_t seed_;
   const uint64_t steps_;
   Random random_;
+
+  // Whether this program keeps the guest's interrupt controllers.
+  const bool monitorInterrupts_;
   GuestHandle guest_;
   VmarHandle memory_;
   VmarHandle window_;
@@ -345,7 +349,7 @@ bool Guest::map(uint64_t address, size_t size, MemoryPermissions protection) {
 }
 
 bool Guest::create() {
-  auto error = createGuest(guest_, memory_);
+  auto error = createGuest(guest_, memory_, monitorInterrupts_ ? kGuestMonitorInterrupts : 0);
   expect("guestCreate", error, {SystemCallError::kSuccess});
   if (error != SystemCallError::kSuccess) {
     return false;
@@ -500,7 +504,9 @@ void Guest::processor(uint32_t number) {
       exit.changes = 0;
       continue;
     }
-    if (exit.changes || (exit.reason > VcpuExitReason::kInvalidState) ||
+    if (exit.changes ||
+        ((exit.reason > VcpuExitReason::kInvalidState) &&
+         (!monitorInterrupts_ || (exit.reason != VcpuExitReason::kInterruptWindow))) ||
         (exit.instructionLength > sizeof(exit.instruction)) ||
         ((exit.reason == VcpuExitReason::kPortAccess) && (exit.size != 1) && (exit.size != 2) &&
          (exit.size != 4))) {
@@ -554,6 +560,18 @@ void Guest::processor(uint32_t number) {
       exit.exception = static_cast<uint8_t>(random() % 40);
       exit.exceptionCode = static_cast<uint32_t>(value(random));
     }
+    if (monitorInterrupts_ && (random() % 2)) {
+      // Those it would take, mostly.
+      auto low = static_cast<uint32_t>(random());
+      auto taken = (random() % 16) ? exit.accepts : ~0u;
+      auto kinds = kVcpuInterruptWindow | kVcpuNonMaskableWindow | kVcpuTaskPriority |
+                   ((taken & kVcpuAcceptsInterrupt) ? kVcpuInterrupt : 0) |
+                   ((taken & kVcpuAcceptsNonMaskable) ? kVcpuNonMaskable : 0);
+      exit.changes |= low & kinds;
+      exit.interrupt = static_cast<uint8_t>(random());
+      exit.windowPriority = random() % 17;
+      exit.taskPriority = random() % 17;
+    }
   }
 }
 
@@ -569,7 +587,7 @@ void Guest::disturb() {
       switch (random() % 4) {
       case 0:
         expect("vcpuInterrupt", base::vcpuInterrupt(vcpu, 16 + random() % 240, 0),
-               {SystemCallError::kSuccess});
+               {monitorInterrupts_ ? SystemCallError::kInvalid : SystemCallError::kSuccess});
         break;
       case 1: {
         VcpuGeneralState state;

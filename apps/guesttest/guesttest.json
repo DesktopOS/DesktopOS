@@ -1,1 +1,1 @@
-{ "program": "GuestTest", "uses": ["testservice"] }
+{ "program": "GuestTest", "uses": ["vms.guests"] }

@@ -16,6 +16,17 @@
 namespace desktop::kernel::syscall {
 namespace {
 
+// guestCreate's options, and the changes a monitor may make besides those any may, to a guest whose
+// interrupt controllers it keeps.
+#if defined(__x86_64__)
+constexpr uint32_t kOptions = kGuestMonitorInterrupts;
+#else
+constexpr uint32_t kOptions = 0;
+#endif
+constexpr uint32_t kChanges = kVcpuRegisters | kVcpuException | kVcpuExceptionCode;
+constexpr uint32_t kInterruptChanges = kVcpuInterrupt | kVcpuNonMaskable | kVcpuInterruptWindow |
+                                       kVcpuNonMaskableWindow | kVcpuTaskPriority;
+
 // The processor a handle names, if it carries `needed`.
 VcpuRef resolveVcpu(VcpuHandle value, VcpuRights needed, SystemCallError &error) {
   VcpuRights rights;
@@ -60,8 +71,8 @@ union StateBuffer {
 };
 } // namespace
 
-SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, GuestHandle *guest,
-                            VmarHandle *memory) {
+SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, uint32_t options,
+                            GuestHandle *guest, VmarHandle *memory) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
@@ -90,12 +101,15 @@ SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, GuestHandl
     return SystemCallError::kPeerClosed;
   }
 
+  if (options & ~kOptions) {
+    return SystemCallError::kInvalid;
+  }
   if (!guestsSupported()) {
     return SystemCallError::kNoCall;
   }
 
   VmarRef whole;
-  auto created = Guest::create(account, whole);
+  auto created = Guest::create(account, (options & kGuestMonitorInterrupts) != 0, whole);
   if (!created->kernelCharge().take(account.get(), sizeof(Guest) + sizeof(AddressSpace)) ||
       !whole->kernelCharge().take(account.get(), sizeof(Vmar))) {
     return SystemCallError::kNoMemory;
@@ -159,8 +173,8 @@ SystemCallError vcpuRun(VcpuHandle vcpu, VcpuExit *exit) {
   if (!target) {
     return error;
   }
-  if (!target->ownedByCaller() ||
-      (local.changes & ~(kVcpuRegisters | kVcpuException | kVcpuExceptionCode))) {
+  auto changes = kChanges | (target->monitorInterrupts() ? kInterruptChanges : 0);
+  if (!target->ownedByCaller() || (local.changes & ~changes)) {
     return SystemCallError::kInvalid;
   }
 
@@ -189,7 +203,7 @@ SystemCallError vcpuInterrupt(VcpuHandle vcpu, uint32_t vector, uint32_t priorit
 
 #if defined(__x86_64__)
   // The vectors below belong to exceptions.
-  if ((vector < 16) || (vector > 255)) {
+  if ((vector < 16) || (vector > 255) || target->monitorInterrupts()) {
     return SystemCallError::kInvalid;
   }
 #else

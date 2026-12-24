@@ -17,7 +17,7 @@
 #include <base/system/vmar.h>
 #include <stdlib.h>
 #include <string.h>
-#include <testservice.rpc.h>
+#include <vms.rpc.h>
 
 // Runs small guests, as a monitor would: one that computes, takes its timer's interrupts, touches a
 // device and halts, then others for each thing a monitor counts on. A program of its own because it
@@ -29,7 +29,7 @@
 //   GuestTest random [--seed N] [--guests N] [--steps N]
 namespace desktop::guest_test {
 
-SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory) {
+SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory, uint32_t options) {
   ProcessHandle payer;
   auto error = base::handleDuplicate(kCurrentProcess,
                                      ProcessRights::kCharge | ProcessRights::kTransfer, &payer);
@@ -37,15 +37,16 @@ SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory) {
     return error;
   }
 
-  auto opened = base::openService("testservice");
+  auto opened = base::openService("vms.guests");
   if (!opened.ok()) {
     (void)base::handleClose(payer);
     return opened.status();
   }
-  base::rpc::Client transport(opened.handles.service.take(), rpc::TestService::kInterfaceId);
-  rpc::TestService::Client service(transport);
-  auto request = service.guestRequest();
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Guests::kInterfaceId);
+  rpc::Guests::Client service(transport);
+  auto request = service.createRequest();
   request.handles.payer = base::Process(payer);
+  request.setOptions(options);
   auto answer = request.send().wait();
   if (!answer.ok()) {
     return answer.status();
@@ -582,6 +583,76 @@ guestPing:
     cpuid
     jmp guestPing
 
+# For a monitor that keeps the interrupt controller, whose registers the first two are. Between the
+# cpuids it is asked to say when an interrupt would be taken: with interrupts on after a while off,
+# and, if the number at 0xa058 is zero, with the task priority below 4. The one after is for a
+# non-maskable interrupt.
+.global guestMonitored
+guestMonitored:
+    mov ecx, 0x1b
+    rdmsr
+    mov ecx, 0x80b
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+    sti
+    hlt
+    cli
+    cpuid
+    nop
+    sti
+    nop
+.global guestMonitoredOpen
+guestMonitoredOpen:
+    cpuid
+    cmp qword ptr [0xa058], 0
+    jne .Lunchanged
+    mov eax, 5
+    mov cr8, rax
+    cpuid
+    mov eax, 4
+    mov cr8, rax
+    mov eax, 3
+    mov cr8, rax
+.global guestMonitoredLowered
+guestMonitoredLowered:
+    nop
+.Lunchanged:
+    cpuid
+    nop
+    cli
+    hlt
+
+# Counts interrupts by vector 0x44, which end as they are taken.
+.global guestCounted
+guestCounted:
+    inc dword ptr [0xa010]
+    iretq
+
+# Counts non-maskable interrupts, and calls the monitor in the middle of each.
+.global guestNonMaskable
+guestNonMaskable:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    inc dword ptr [0xa048]
+    cpuid
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+.global guestNonMaskableEnd
+guestNonMaskableEnd:
+    iretq
+
+.code32
+.global guestLegacy
+guestLegacy:
+    inc dword ptr [0xa010]
+    cli
+    hlt
+
 .code16
 .global guestReal
 guestReal:
@@ -589,6 +660,22 @@ guestReal:
     mov word ptr [0xa04c], ax
     cli
     hlt
+
+# As a PC's firmware: from the reset vector, a jump to here, which waits for interrupts by vector 8.
+.global guestFirmware
+guestFirmware:
+    xor ax, ax
+    mov ds, ax
+    mov ss, ax
+    mov sp, 0x9000
+    sti
+.Ltick:
+    hlt
+    jmp .Ltick
+.global guestTick
+guestTick:
+    inc word ptr [0xa04c]
+    iret
 .code64
 
 guestCodeEnd:
@@ -600,7 +687,9 @@ extern "C" const uint8_t guestCode[], guestCodeEnd[], guestMain[], guestDeviceRe
     guestDeviceWrite[], guestTimer[], guestProtection[], guestOpcode[], guestSpin[], guestAnswer[],
     guestReply[], guestAsk[], guestRead[], guestWrite[], guestIdentity[], guestFault[], guestReal[],
     guestSleep[], guestCall[], guestCalls[], guestWatch[], guestEnd[], guestPages[], guestWalk[],
-    guestSelf[], guestPing[], guestPriority[], guestHeld[];
+    guestSelf[], guestPing[], guestPriority[], guestHeld[], guestMonitored[], guestMonitoredOpen[],
+    guestMonitoredLowered[], guestCounted[], guestNonMaskable[], guestNonMaskableEnd[],
+    guestLegacy[], guestFirmware[], guestTick[];
 
 namespace {
 using namespace desktop;
@@ -669,8 +758,8 @@ struct Machine {
   uintptr_t mapped = 0;
   VmarHandle window;
 
-  explicit Machine(size_t size = kMemory) {
-    if (!expect("guestCreate", createGuest(guest, memory)) ||
+  explicit Machine(size_t size = kMemory, uint32_t options = 0) {
+    if (!expect("guestCreate", createGuest(guest, memory, options)) ||
         !expect("pagesetCreate", base::pagesetCreate(size, 0, &pages)) ||
         !expect("pagesetAlloc", base::pagesetAlloc(pages, 0, size)) ||
         !expect("mapping a guest's memory", map(0, size, MemoryPermissions::kReadWriteExecute))) {
@@ -732,12 +821,14 @@ struct Machine {
     }
     in<uint64_t>(kSegments + kCodeSelector) = 0x00af9b000000ffff;
     in<uint64_t>(kSegments + kDataSelector) = 0x00cf93000000ffff;
+    gate(2, guestNonMaskable);
     gate(6, guestOpcode);
     gate(13, guestProtection);
     gate(0x40, guestTimer);
     gate(0x41, guestReply);
     gate(0x42, guestEnd);
     gate(0x43, guestHeld);
+    gate(0x44, guestCounted);
     memcpy(bytes + kCode, guestCode, static_cast<size_t>(guestCodeEnd - guestCode));
   }
 
@@ -1184,6 +1275,194 @@ void testState() {
   }
 }
 
+// A guest whose monitor keeps its interrupt controller: what returns to the monitor, what it
+// delivers and is refused, and when it is told that the guest would take more.
+void testMonitorInterrupts() {
+  Machine machine(kMemory, kGuestMonitorInterrupts);
+  Processor processor(machine, 0, guestMonitored);
+  if (failures) {
+    return;
+  }
+  auto &exit = processor.exit;
+  auto &results = machine.results();
+  results.answers[1] = isEmulated();
+
+  // One whose controller the kernel keeps is not given interrupts so.
+  {
+    Machine other;
+    Processor kept(other, 0, guestSpin);
+    kept.exit.changes = kVcpuInterrupt;
+    kept.exit.interrupt = 0x44;
+    expect("an interrupt past the kernel's controller", base::vcpuRun(kept.vcpu, &kept.exit),
+           SystemCallError::kInvalid);
+  }
+  expect("vcpuInterrupt", base::vcpuInterrupt(processor.vcpu, 0x44, 0), SystemCallError::kInvalid);
+  expect("the kernel's calls",
+         processor.write(VcpuStateKind::kParavirtual, VcpuParavirtualState{0, 0, kVcpuCalls, 0}),
+         SystemCallError::kInvalid);
+
+  if (!processor.runTo("the controller's base", VcpuExitReason::kReadRegister) ||
+      !check("the register is not the base", static_cast<uint32_t>(exit.registers.rcx) == 0x1b)) {
+    return;
+  }
+  processor.finish();
+  if (!processor.runTo("an end of interrupt", VcpuExitReason::kWriteRegister) ||
+      !check("the register is not the end of interrupt's",
+             static_cast<uint32_t>(exit.registers.rcx) == 0x80b) ||
+      !check("the guest takes interrupts with them off", exit.accepts == kVcpuAcceptsNonMaskable)) {
+    return;
+  }
+  exit.changes = kVcpuInterrupt;
+  exit.interrupt = 0x44;
+  expect("an interrupt with interrupts off", base::vcpuRun(processor.vcpu, &exit),
+         SystemCallError::kInvalid);
+  processor.finish();
+  if (!processor.runTo("a halt with interrupts on", VcpuExitReason::kHalted) ||
+      !check("the halted guest takes no interrupt", exit.accepts & kVcpuAcceptsInterrupt)) {
+    return;
+  }
+
+  // Taken before the next instruction.
+  exit.changes = kVcpuInterrupt;
+  exit.interrupt = 0x44;
+  if (!processor.runTo("the first question", VcpuExitReason::kProcessorIdentity) ||
+      !check("the guest did not take the interrupt", results.timers == 1)) {
+    return;
+  }
+
+  // The window opens once sti has held interrupts back for an instruction.
+  processor.finish();
+  exit.changes |= kVcpuInterruptWindow;
+  if (!processor.runTo("interrupts on again", VcpuExitReason::kInterruptWindow) ||
+      !check("the window opened elsewhere", exit.registers.rip == at(guestMonitoredOpen)) ||
+      !check("the window is not open", exit.accepts & kVcpuAcceptsInterrupt)) {
+    return;
+  }
+  exit.changes = kVcpuInterrupt;
+  exit.interrupt = 0x44;
+  if (!processor.runTo("the second question", VcpuExitReason::kProcessorIdentity) ||
+      !check("the guest did not take the second interrupt", results.timers == 2)) {
+    return;
+  }
+
+  if (isEmulated()) {
+    // The guest leaves the priority to its monitor, which sets one below the window's: QEMU's
+    // emulator ends where a guest's own lets an interrupt through.
+    exit.changes = kVcpuTaskPriority | kVcpuInterruptWindow;
+    exit.taskPriority = 3;
+    exit.windowPriority = 4;
+    if (!processor.runTo("a lower priority", VcpuExitReason::kInterruptWindow)) {
+      return;
+    }
+    processor.finish(at(guestMonitoredOpen) + 2);
+  } else {
+    processor.finish();
+    if (!processor.runTo("a priority of 5", VcpuExitReason::kProcessorIdentity) ||
+        !check("the priority is not the guest's", exit.taskPriority == 5)) {
+      return;
+    }
+    processor.finish();
+    exit.changes |= kVcpuInterruptWindow;
+    exit.windowPriority = 4;
+    if (!processor.runTo("a priority below 4", VcpuExitReason::kInterruptWindow) ||
+        !check("the window opened at another priority", exit.taskPriority == 3) ||
+        !check("the window opened elsewhere", exit.registers.rip == at(guestMonitoredLowered))) {
+      return;
+    }
+  }
+  if (!processor.runTo("the last question", VcpuExitReason::kProcessorIdentity) ||
+      !check("the priority did not stay", exit.taskPriority == 3)) {
+    return;
+  }
+
+  // A non-maskable interrupt, which holds back another until its iret, and which a state read and
+  // written keeps.
+  processor.finish();
+  exit.changes |= kVcpuNonMaskable;
+  if (!processor.runTo("a non-maskable interrupt", VcpuExitReason::kProcessorIdentity) ||
+      !check("the guest did not take it", results.replies == 1) ||
+      !check("the guest takes another meanwhile", !exit.accepts)) {
+    return;
+  }
+  VcpuInterruptState interrupts = {};
+  expect("reading the interrupt state", processor.read(VcpuStateKind::kInterrupts, interrupts));
+  check("the state does not say it is handled", interrupts.flags == kVcpuNonMaskableBlocked);
+  check("the state has another priority", interrupts.taskPriority == 0x30);
+  expect("writing the interrupt state", processor.write(VcpuStateKind::kInterrupts, interrupts));
+  auto refused = exit;
+  refused.changes = kVcpuNonMaskable;
+  expect("a second in the first", base::vcpuRun(processor.vcpu, &refused),
+         SystemCallError::kInvalid);
+  processor.finish();
+  exit.changes |= kVcpuNonMaskableWindow;
+  if (!processor.runTo("the end of the first", VcpuExitReason::kInterruptWindow) ||
+      !check("the window opened before the iret", exit.registers.rip != at(guestNonMaskableEnd)) ||
+      !check("the guest takes no other", exit.accepts & kVcpuAcceptsNonMaskable)) {
+    return;
+  }
+  exit.changes = kVcpuNonMaskable;
+  if (!processor.runTo("the second", VcpuExitReason::kProcessorIdentity) ||
+      !check("the guest did not take the second", results.replies == 2)) {
+    return;
+  }
+  processor.finish();
+  processor.runTo("the monitored guest's last halt", VcpuExitReason::kHalted);
+}
+
+// A guest that starts as a PC does, and is given an interrupt by an exception's vector, and one
+// with 32-bit PAE paging, which its monitor turns on.
+void testFirmware() {
+  constexpr uint64_t kTop = 0xfffff000;
+  constexpr uint64_t kReset = kMemory - 0x1000;
+  constexpr uint64_t kTickVector = 8;
+  Machine machine(kMemory, kGuestMonitorInterrupts);
+  VcpuHandle vcpu;
+  if (failures || !expect("vcpuCreate", base::vcpuCreate(machine.guest, 0, &vcpu)) ||
+      !expect("mapping the firmware",
+              machine.map(kTop, 0x1000, MemoryPermissions::kReadWriteExecute, kReset))) {
+    return;
+  }
+
+  // A far jump, whose offset and segment follow.
+  auto *reset = &machine.in<uint8_t>(kReset + 0xff0);
+  reset[0] = 0xea;
+  auto place = [](uint8_t *into, const uint8_t *code) {
+    const uint16_t far[] = {static_cast<uint16_t>(at(code) - kCode), kCode >> 4};
+    memcpy(into, far, sizeof(far));
+  };
+  place(reset + 1, guestFirmware);
+  place(&machine.in<uint8_t>(kTickVector * 4), guestTick);
+  machine.results().real = 0;
+
+  VcpuExit exit = {};
+  for (uint16_t ticks = 0; ticks < 3; ++ticks) {
+    expect("vcpuRun", base::vcpuRun(vcpu, &exit));
+    if (!check("the firmware does not wait for an interrupt",
+               (exit.reason == VcpuExitReason::kHalted) &&
+                   (exit.accepts & kVcpuAcceptsInterrupt)) ||
+        !check("the firmware did not take an interrupt", machine.results().real == ticks)) {
+      break;
+    }
+    exit.changes = kVcpuInterrupt;
+    exit.interrupt = kTickVector;
+  }
+  (void)base::handleClose(vcpu);
+
+  constexpr uint64_t kPointers = 0x6000;
+  Processor legacy(machine, 1, guestLegacy);
+  machine.in<uint64_t>(kPointers) = (kTables + 0x2000) | 1;
+  VcpuSystemState system = {};
+  expect("reading the system state", legacy.read(VcpuStateKind::kSystem, system));
+  system.cs.attributes = 0xc9b;
+  system.cr3 = kPointers;
+  system.efer = 0;
+  system.pageDirectoryPointers[0] = machine.in<uint64_t>(kPointers);
+  expect("writing the system state", legacy.write(VcpuStateKind::kSystem, system));
+  if (legacy.runTo("32-bit paging", VcpuExitReason::kHalted)) {
+    check("the guest did not run with 32-bit paging", machine.results().timers == 1);
+  }
+}
+
 // A halted processor, with an interrupt raised and its timer counting, read and written into a copy
 // of its guest, where it takes both.
 void testMove() {
@@ -1607,7 +1886,7 @@ int main(int argc, char **argv) {
   GuestHandle guest;
   VmarHandle memory;
   expect("guestCreate with no right",
-         base::guestCreate(SystemHandle(), kCurrentProcess, &guest, &memory),
+         base::guestCreate(SystemHandle(), kCurrentProcess, 0, &guest, &memory),
          SystemCallError::kBadFile);
   auto error = createGuest(guest, memory);
   if ((error == SystemCallError::kNoCall) && !capable()) {
@@ -1648,6 +1927,8 @@ int main(int argc, char **argv) {
   testMemory();
   checkLargePages<Machine, Processor>(guestPages, VcpuExitReason::kProcessorIdentity);
   testState();
+  testMonitorInterrupts();
+  testFirmware();
   testMove();
   testCalls();
   testPreemption();

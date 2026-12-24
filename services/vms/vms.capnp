@@ -78,6 +78,16 @@ interface VmManager {
   remove @7 (guest :Text) -> (status :Int64);
 }
 
+# Virtual machines for programs that are monitors themselves, such as QEMU, which have no right to
+# create one: the service `vms.guests`. See services/vms.md#other-monitors.
+interface Guests {
+  # A guest that `payer` pays for, the caller or a process of its, and the guest's memory, as
+  # guestCreate gives them with these `options` (<base/system/guest.h>). `status` is its answer, and
+  # the handles are there only if it succeeded.
+  create @0 (payer :UInt32 $Rpc.handle(process), options :UInt32)
+      -> (status :Int64, guest :UInt32 $Rpc.handle(any), memory :UInt32 $Rpc.handle(vmar));
+}
+
 # A guest of its own, as `linux --isolated` made it, or a Linux tool's, whose name is its program's
 # path.
 struct IsolatedGuest {

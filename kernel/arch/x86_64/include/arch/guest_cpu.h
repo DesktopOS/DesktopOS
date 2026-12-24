@@ -116,8 +116,9 @@ struct GuestEvent {
   static constexpr uint8_t kMachineCheck = 18;
 
   // Whether a guest may be given `event`: zero, or an external interrupt, NMI or exception with no
-  // reserved bit set.
-  static constexpr bool valid(uint64_t event) {
+  // reserved bit set. `anyVector` is for a guest whose monitor keeps its interrupt controller,
+  // which delivers interrupts by the vectors of exceptions too, as a PC's firmware has them.
+  static constexpr bool valid(uint64_t event, bool anyVector) {
     constexpr uint64_t kReserved = 0x7ffff000;
     if (!event) {
       return true;
@@ -129,7 +130,7 @@ struct GuestEvent {
     auto vector = static_cast<uint8_t>(event);
     switch (event & kTypeMask) {
     case kInterrupt:
-      return (vector >= 16) && !(event & kCodeValid);
+      return (anyVector || (vector >= 16)) && !(event & kCodeValid);
     case kNonMaskable:
       return (vector == kNonMaskableVector) && !(event & kCodeValid);
     case kException:

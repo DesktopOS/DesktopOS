@@ -545,7 +545,8 @@ void Machine::serve(Processor &processor) {
       base::logError("Linux's processor %u was refused its registers.", number);
       stop(1);
     case VcpuExitReason::kHypervisorCall:
-      base::logError("Linux's processor %u stopped for a call of aarch64's.", number);
+    case VcpuExitReason::kInterruptWindow:
+      base::logError("Linux's processor %u stopped for what it was not asked to.", number);
       stop(1);
     }
   }

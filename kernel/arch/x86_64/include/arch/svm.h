@@ -161,6 +161,7 @@ public:
     kInit = 0x63,
     kWindow = 0x64,
     kRdpmc = 0x6f,
+    kIret = 0x74,
     kCpuid = 0x72,
     kInvd = 0x76,
     kPause = 0x77,
@@ -199,8 +200,9 @@ public:
   static bool initializeProcessor();
   static void resumeProcessor();
 
-  // Guests' memory is translated by `memory`. Throws if there is no memory for the control block.
-  explicit Svm(const UserTables &memory);
+  // Guests' memory is translated by `memory`. Who keeps the guest's interrupt controller makes no
+  // difference here. Throws if there is no memory for the control block.
+  Svm(const UserTables &memory, bool);
   ~Svm();
 
   // The pages one of these holds.
@@ -250,8 +252,16 @@ public:
   // them back, and no other event is to be delivered first.
   bool interruptible() const { return interruptsOn() && !(vmcb_->interruptShadow & 1) && !event_; }
 
+  // The same of a non-maskable interrupt, which another being handled holds back as well.
+  bool takesNonMaskable() const { return !interruptShadow() && !nonMaskableBlocked() && !event_; }
+  bool nonMaskableBlocked() const { return handling_ != Handling::kNone; }
+  void setNonMaskableBlocked(bool on);
+
   // Delivers an event on the next entry. False if one is already to be.
   bool raiseInterrupt(uint8_t vector) { return raise(vector | GuestEvent::kValid); }
+  bool raiseNonMaskable() {
+    return raise(GuestEvent::kNonMaskableVector | GuestEvent::kNonMaskable | GuestEvent::kValid);
+  }
   bool raiseException(uint8_t vector) {
     return raise(vector | GuestEvent::kException | GuestEvent::kValid);
   }
@@ -271,6 +281,11 @@ public:
   // task priority for a class of zero, which is for one that priority already allows.
   void openWindow(uint8_t priority);
   void closeWindow();
+
+  // Asks for an exit once the guest would take a non-maskable interrupt, or no longer. The guest's
+  // iret exits before it runs, and what comes after it only as it next takes interrupts or leaves
+  // for another reason.
+  void setNonMaskableWindow(bool on) { nonMaskableWindow_ = on; }
 
   uint8_t taskClass() const { return vmcb_->interruptControl & kTaskClass; }
   void setTaskClass(uint8_t level) {
@@ -332,6 +347,10 @@ private:
   // After an exit with kWindow.
   void windowOpened();
 
+  // After an exit with kIret, and once whether the iret has run can be told.
+  void returning();
+  void lookForReturn();
+
   // Lets the guest use its debug registers, which it is kept from until it tries to.
   void enableDebugRegisters();
 
@@ -358,6 +377,14 @@ private:
   // priority's own class, where the manual says only above it, as QEMU's emulation does.
   uint8_t windowPriority_ = 0;
   bool windowInclusive_ = false;
+
+  // Whether the guest handles a non-maskable interrupt, which the processor does not say: from its
+  // delivery until the guest's iret, which is intercepted meanwhile. The iret itself is still part
+  // of it, so it is over once the guest is at another instruction than the one at `returnFrom_`.
+  enum class Handling : uint8_t { kNone, kInHandler, kReturning };
+  Handling handling_ = Handling::kNone;
+  uint64_t returnFrom_ = 0;
+  bool nonMaskableWindow_ = false;
 
   // What vmcb_'s identifier was chosen for.
   const Processor *processor_ = nullptr;

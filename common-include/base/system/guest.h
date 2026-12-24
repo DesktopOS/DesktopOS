@@ -22,6 +22,14 @@ namespace desktop {
 // A guest's processors are numbered below this.
 inline constexpr uint32_t kGuestMostVcpus = 64;
 
+// guestCreate's options.
+//
+// kGuestMonitorInterrupts: the monitor keeps the processors' interrupt controllers and timers, as
+// one that emulates a whole PC does, and the kernel keeps none. The controller's registers (the
+// model-specific registers 0x1b, 0x6e0 and 0x800 to 0x8ff) are the monitor's, a halt always returns
+// to it, and it delivers interrupts through VcpuExit: see kVcpuInterrupt. x86_64 only.
+inline constexpr uint32_t kGuestMonitorInterrupts = 1u << 0;
+
 // What vcpuReadState and vcpuWriteState transfer.
 enum class VcpuStateKind : uint32_t {
   // VcpuGeneralState.
@@ -72,9 +80,10 @@ enum class VcpuExitReason : uint32_t {
   kWriteRegister = 5,
 
   // The guest halted with its interrupts off, so nothing the kernel knows of will wake it. With
-  // them on, a halt blocks inside vcpuRun. The instruction is finished, and running the guest again
-  // goes on after it. Not on aarch64, where wfi blocks inside vcpuRun whatever is masked, as it
-  // waits for an interrupt that would be taken were it not.
+  // them on, a halt blocks inside vcpuRun, unless the guest has kGuestMonitorInterrupts. The
+  // instruction is finished, and running the guest again goes on after it. Not on aarch64, where
+  // wfi blocks inside vcpuRun whatever is masked, as it waits for an interrupt that would be taken
+  // were it not.
   kHalted = 6,
 
   // The guest stopped on an error it could not handle: a triple fault. Its registers are as after a
@@ -93,6 +102,10 @@ enum class VcpuExitReason : uint32_t {
   // The guest called its hypervisor with hvc, as PSCI and the other SMC Calling Convention services
   // are called. The arguments are in its registers, and the instruction is finished. aarch64 only.
   kHypervisorCall = 10,
+
+  // The guest would now take what the monitor asked for with kVcpuInterruptWindow or
+  // kVcpuNonMaskableWindow, as `accepts` says. Nothing happened in the guest. x86_64 only.
+  kInterruptWindow = 11,
 };
 
 // VcpuExit::access. Neither of the first two is a read.
@@ -121,6 +134,28 @@ inline constexpr uint32_t kVcpuRegisters = 1u << 0;
 // and class 0 with no syndrome is how an undefined instruction appears.
 inline constexpr uint32_t kVcpuException = 1u << 1;
 inline constexpr uint32_t kVcpuExceptionCode = 1u << 2;
+
+// The rest are for a guest with kGuestMonitorInterrupts, and kInvalid for another.
+//
+// kVcpuInterrupt: deliver an external interrupt, by the vector `interrupt`, which may be any.
+// kVcpuNonMaskable: deliver a non-maskable interrupt. Either is kInvalid if the guest would not
+// take it (`accepts`), and only one of them or an exception is delivered at a time.
+inline constexpr uint32_t kVcpuInterrupt = 1u << 3;
+inline constexpr uint32_t kVcpuNonMaskable = 1u << 4;
+
+// Return with kInterruptWindow as soon as the guest would take an interrupt, or a non-maskable one.
+// For an interrupt, `windowPriority` is the class (the high four bits of its vector) that the task
+// priority has to be below, or zero for one it does not hold back. Asked anew with each run.
+inline constexpr uint32_t kVcpuInterruptWindow = 1u << 5;
+inline constexpr uint32_t kVcpuNonMaskableWindow = 1u << 6;
+
+// Take `taskPriority` as the guest's.
+inline constexpr uint32_t kVcpuTaskPriority = 1u << 7;
+
+// VcpuExit::accepts, what the guest would take if it were delivered now. Whether the task priority
+// holds an interrupt back is for the monitor to look at.
+inline constexpr uint32_t kVcpuAcceptsInterrupt = 1u << 0;
+inline constexpr uint32_t kVcpuAcceptsNonMaskable = 1u << 1;
 
 #if defined(__x86_64__)
 struct VcpuGeneralState {
@@ -195,6 +230,11 @@ struct VcpuSystemState {
   // What rdtsc reads in the guest now, and what rdtscp puts in ecx.
   uint64_t timeStampCounter;
   uint64_t timeStampCounterAux;
+
+  // The page directory pointers of 32-bit PAE paging, which the processor loaded from memory with
+  // cr3. A monitor that turns such paging on by a write, or changes cr3 under it, gives them.
+  // Intel's processors take them and AMD's read memory instead, so there they read as zero.
+  uint64_t pageDirectoryPointers[4];
 };
 
 // What the kernel keeps of a processor's interrupts: its local APIC and the event it is in the
@@ -202,9 +242,13 @@ struct VcpuSystemState {
 // writes it back last: after the system state, since the timer is kept against the time stamp
 // counter, and after the general state, a write of which ends a halt. Registers are as the guest
 // reads them through their model-specific registers.
+//
+// For a guest with kGuestMonitorInterrupts, only `flags` without kVcpuHalted, `taskPriority` and
+// `event` mean anything. The rest reads as zero and is ignored.
 struct VcpuInterruptState {
-  // kVcpuHalted, and kVcpuInterruptShadow: the instruction after sti or a move to ss has not run,
-  // so interrupts are held back for it.
+  // kVcpuHalted; kVcpuInterruptShadow, for the instruction after sti or a move to ss not having
+  // run, so that interrupts are held back for it; and kVcpuNonMaskableBlocked, for a non-maskable
+  // interrupt being handled, which holds back another until an iret.
   uint32_t flags;
 
   uint32_t taskPriority;
@@ -237,6 +281,7 @@ struct VcpuInterruptState {
   uint64_t event;
 };
 inline constexpr uint32_t kVcpuInterruptShadow = 1u << 1;
+inline constexpr uint32_t kVcpuNonMaskableBlocked = 1u << 2;
 
 using VcpuVectorState = ThreadVectorState;
 #elif defined(__aarch64__)
@@ -387,6 +432,15 @@ struct VcpuExit {
   uint8_t instruction[15];
 
   uint8_t exception;
+
+  // For a guest with kGuestMonitorInterrupts: the vector to deliver, the class to wait for the task
+  // priority to fall below, and the task priority's class, 0 to 15, as cr8 holds it. The kernel
+  // fills in the last, and `accepts` with kVcpuAccepts flags.
+  uint8_t interrupt;
+  uint8_t windowPriority;
+  uint8_t taskPriority;
+  uint32_t accepts;
+
   uint32_t exceptionCode;
 
   uint64_t interruptCommand;
@@ -414,17 +468,20 @@ namespace desktop::base {
 // for pagesetCharge: the monitor, when a service creates the guest for it. kPeerClosed for one that
 // has exited. Running a guest needs no right but its handles.
 //
+// `options` is zero or kGuestMonitorInterrupts. kInvalid for one the architecture does not have.
+//
 // In the VMAR every mapping names its address, so a requested start of zero is address zero.
 // vmarAlloc and image mappings are kInvalid, and mapping memory executable needs no kExecute on the
 // pageset, since only the guest runs it. Closing the VMAR empties the guest.
-SystemCall SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, GuestHandle *guest,
-                                       VmarHandle *memory);
+SystemCall SystemCallError guestCreate(SystemHandle system, ProcessHandle payer, uint32_t options,
+                                       GuestHandle *guest, VmarHandle *memory);
 
 // Adds a processor to a guest, for the calling thread, which is the only one that may run it.
 //
 // `number` is its place in the guest and the ID of its local interrupt controller. kInvalid at
 // kGuestMostVcpus or above, and kExists if the guest has that processor. It starts as a processor
-// does after a reset, except that its interrupt controller is already in x2APIC mode.
+// does after a reset, except that an interrupt controller the kernel keeps is already in x2APIC
+// mode.
 //
 // On aarch64 it starts at EL1h with every exception masked and its translation off, and the number
 // is its affinity: MPIDR_EL1 has the number modulo 16 in Aff0 and the rest in Aff1.
@@ -434,13 +491,14 @@ SystemCall SystemCallError vcpuCreate(GuestHandle guest, uint32_t number, VcpuHa
 //
 // The kernel reads `changes` first, so a monitor that changed nothing sets it to zero, as the
 // kernel leaves it. kInvalid from a thread other than the processor's, for changes it cannot make,
-// or for an exception while the guest is still taking another event, and kBusy while another thread
-// has its state. None of these runs the guest.
+// for an exception while the guest is still taking another event, or for an interrupt it would not
+// take, and kBusy while another thread has its state. None of these runs the guest, though the
+// registers and task priority given with a refused event have been taken.
 SystemCall SystemCallError vcpuRun(VcpuHandle vcpu, VcpuExit *exit);
 
 // Raises an interrupt in a processor, from any thread: an edge, as a device's message is. `vector`
 // is 16 to 255. One already raised and not yet taken is not raised twice, and a processor whose
-// interrupt controller is off drops it.
+// interrupt controller is off drops it. kInvalid for a guest with kGuestMonitorInterrupts.
 //
 // On aarch64 `vector` is a shared peripheral interrupt's ID, 32 to 1019, which the monitor's
 // distributor routes, and `priority` the priority it gives it. x86_64 takes the priority from the

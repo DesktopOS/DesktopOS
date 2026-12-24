@@ -470,6 +470,7 @@ void Machine::serve(Processor &processor) {
     case VcpuExitReason::kShutdown:
     case VcpuExitReason::kInterruptCommand:
     case VcpuExitReason::kInvalidState:
+    case VcpuExitReason::kInterruptWindow:
       base::logError("Linux's processor %u stopped for an exit of x86_64's.", number);
       stop(1);
     }

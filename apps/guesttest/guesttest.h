@@ -53,9 +53,9 @@ template <typename Condition> bool waitFor(const char *what, Condition reached) 
   return true;
 }
 
-// Has TestService create a guest that this process pays for, as a monitor is given one by the
-// service that may create them. The error is guestCreate's, or that of reaching the service.
-SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory);
+// Has VmManager create a guest that this process pays for (services/vms.md#other-monitors).
+// `options` are guestCreate's, and so is the error, or that of reaching the service.
+SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory, uint32_t options = 0);
 
 // Memory the kernel can map in pages of 2 MB, with single pages of them emptied, taken away and
 // made read-only: the guest loses those and nothing beside them. `code` adds up the first byte of

@@ -83,6 +83,7 @@ public:
     kGuestDebugControl = 0x2802,
     kGuestPat = 0x2804,
     kGuestEfer = 0x2806,
+    kGuestDirectoryPointer = 0x280a,
     kHostPat = 0x2c00,
     kHostEfer = 0x2c02,
     kPinControls = 0x4000,
@@ -186,9 +187,10 @@ public:
   // thread it leaves has loaded.
   static void unloadProcessor();
 
-  // Guests' memory is translated by `memory`. Throws if there is no memory for the control
-  // structure.
-  explicit Vmx(const UserTables &memory);
+  // Guests' memory is translated by `memory`. With `monitorInterrupts` the guest's monitor keeps
+  // its interrupt controller, and the processor delivers none of its interrupts itself. Throws if
+  // there is no memory for the control structure.
+  Vmx(const UserTables &memory, bool monitorInterrupts);
   ~Vmx();
 
   // The pages one of these holds: the control structure, the vector registers, the lists of
@@ -252,8 +254,19 @@ public:
   // them back, and no other event is to be delivered first.
   bool interruptible() const { return interruptsOn() && !interruptShadow() && !event_; }
 
+  // The same of a non-maskable interrupt, which another being handled holds back as well.
+  bool takesNonMaskable() const { return !interruptShadow() && !nonMaskableBlocked() && !event_; }
+  bool nonMaskableBlocked() const { return blocking_ & kBlockingNonMaskable; }
+  void setNonMaskableBlocked(bool on) {
+    blocking_ = (blocking_ & ~kBlockingNonMaskable) | (on ? kBlockingNonMaskable : 0);
+    blockingChanged_ = true;
+  }
+
   // Delivers an event on the next entry. False if one is already to be.
   bool raiseInterrupt(uint8_t vector) { return raise(vector | GuestEvent::kValid); }
+  bool raiseNonMaskable() {
+    return raise(GuestEvent::kNonMaskableVector | GuestEvent::kNonMaskable | GuestEvent::kValid);
+  }
   bool raiseException(uint8_t vector) {
     return raise(vector | GuestEvent::kException | GuestEvent::kValid);
   }
@@ -269,14 +282,24 @@ public:
   bool interruptShadow() const { return blocking_ & (kBlockingSti | kBlockingMovSs); }
   void setInterruptShadow(bool on);
 
-  // Asks for an exit once the guest would take an interrupt whose priority class its task priority
-  // allows, or nothing for one it holds back: every change to the task priority exits here, where
-  // the processor does not deliver interrupts itself.
-  void openWindow(uint8_t priority) { window_ = !priority; }
-  void closeWindow() { window_ = false; }
+  // Asks for an exit once the guest would take an interrupt whatever its task priority, for a class
+  // of zero, or once the task priority is below another class, which it is not yet. Where the
+  // processor does not deliver interrupts itself.
+  void openWindow(uint8_t priority) {
+    window_ = !priority;
+    windowPriority_ = priority;
+  }
+  void closeWindow() {
+    window_ = false;
+    windowPriority_ = 0;
+  }
 
-  uint8_t taskClass() const { return taskClass_; }
-  void setTaskClass(uint8_t level) { taskClass_ = level; }
+  // Asks for an exit once the guest would take a non-maskable interrupt, or no longer.
+  void setNonMaskableWindow(bool on) { nonMaskableWindow_ = on; }
+
+  // The task priority class, which cr8 reads and writes without an exit.
+  uint8_t taskClass() const;
+  void setTaskClass(uint8_t level);
 
   // The processor does not say what the guest's code was.
   unsigned instruction(uint8_t (&)[15]) const { return 0; }
@@ -334,6 +357,7 @@ private:
   // The guest interruptibility state.
   static constexpr uint32_t kBlockingSti = 1u << 0;
   static constexpr uint32_t kBlockingMovSs = 1u << 1;
+  static constexpr uint32_t kBlockingNonMaskable = 1u << 3;
 
   // Segment attributes, in VcpuSegment's form and in an access rights field.
   static constexpr uint16_t kSegmentPresent = 1u << 7;
@@ -388,7 +412,8 @@ private:
   // Writes the event to deliver, the interruptibility, and the controls that change between runs.
   void prepareEntry();
 
-  // Keeps an event the exit came in the middle of, to deliver on the next entry.
+  // Keeps an event the exit came in the middle of, to deliver on the next entry; and where that was
+  // an iret from a non-maskable interrupt, that another is still held back.
   void keepInterruptedEvent();
 
   // What the exit means, and what it leaves the guest.
@@ -432,16 +457,17 @@ private:
   uint32_t blocking_ = 0;
   bool blockingChanged_ = false;
 
-  // Whether a window is wanted, and the primary controls as last written.
+  // The windows wanted, and the primary controls and the threshold of the task priority as last
+  // written.
   bool window_ = false;
+  uint8_t windowPriority_ = 0;
+  bool nonMaskableWindow_ = false;
   uint32_t primary_ = 0;
+  uint8_t threshold_ = 0;
 
-  // The task priority class, which the guest reaches through cr8 with an exit, where the processor
-  // does not deliver interrupts itself.
-  uint8_t taskClass_ = 0;
-
-  // Where it does: the interrupts posted to it, on the lists' page, and the interrupt status to
-  // enter with, which is the highest vector raised and, above it, the highest in service.
+  // Where the processor delivers the guest's interrupts itself: those posted to it, on the lists'
+  // page, and the interrupt status to enter with, which is the highest vector raised and, above it,
+  // the highest in service.
   PostedInterrupts *posted_ = nullptr;
   uint16_t interruptStatus_ = 0;
 

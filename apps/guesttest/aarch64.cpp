@@ -1064,7 +1064,7 @@ int main(int argc, char **argv) {
   GuestHandle guest;
   VmarHandle memory;
   expect("guestCreate with no right",
-         base::guestCreate(SystemHandle(), kCurrentProcess, &guest, &memory),
+         base::guestCreate(SystemHandle(), kCurrentProcess, 0, &guest, &memory),
          SystemCallError::kBadFile);
   auto error = createGuest(guest, memory);
   if (error == SystemCallError::kNoCall) {

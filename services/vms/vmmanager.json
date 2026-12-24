@@ -1,6 +1,6 @@
 {
   "program": "VmManager",
-  "services": ["vms", "filesystem.linux", "vms.docker"],
+  "services": ["vms", "filesystem.linux", "vms.docker", "vms.guests"],
   "uses": [
     "policy:vms",
     "network:local",

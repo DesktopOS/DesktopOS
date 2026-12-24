@@ -55,6 +55,8 @@ Meaning meaningOfUse(const std::string &entry) {
        {"Run Docker containers",
         "Containers reach what Linux may reach. You are asked before Linux is given another "
         "folder."}},
+      {"vms.guests",
+       {"Run virtual machines", "What runs in one reaches only what this application may."}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {

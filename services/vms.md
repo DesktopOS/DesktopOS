@@ -246,6 +246,16 @@ which alone may ask ([applications](vms/bridge.md#applications)). It shares the 
 what Linux last said of its memory, and when asked, [what runs in it](#what-runs-in-a-guest). The
 service asks each worker, which serves `VmGuest` on a second channel it is started with.
 
+### Other monitors
+
+A program that is a monitor itself, such as QEMU, has no right to create a guest. `vms.guests`
+(`Guests` in [vms.capnp](vms/vms.capnp)) creates one for it, which the program pays for and then
+runs with the calls in [guest.h](../common-include/base/system/guest.h) alone. The service keeps
+nothing of it, and does not list, pause or save it. An application that declares `vms.guests` is
+given it once the person approves it on the [review sheet](policy.md#the-review-sheet). A guest
+gives the program no reach: it touches only the memory the program maps into it, and everything else
+it does returns to the program.
+
 ## The worker
 
 `VmWorker` ([worker/main.cpp](vms/worker/main.cpp)) is a tool the service launches for each

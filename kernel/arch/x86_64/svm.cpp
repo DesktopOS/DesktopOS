@@ -164,7 +164,7 @@ bool Svm::initializeProcessor() {
 
 void Svm::resumeProcessor() { Processor::All[currentPcb()->number].turnOn(); }
 
-Svm::Svm(const UserTables &memory) : memory_(memory) {
+Svm::Svm(const UserTables &memory, bool) : memory_(memory) {
   auto control = allocatePage(true);
   try {
     vectorsPage_ = allocatePage(true);
@@ -219,6 +219,8 @@ void Svm::reset() {
   // interrupts off would hold off the host's as well.
   vmcb_->interruptControl = kVirtualMasking;
   vmcb_->interceptInstructions[0] &= ~intercept(kWindow);
+  setNonMaskableBlocked(false);
+  nonMaskableWindow_ = false;
 
   resetGuestVectors(*switch_.vectors);
   [[maybe_unused]] auto written = writeSystem(guestResetState());
@@ -261,7 +263,14 @@ GuestExit Svm::run(uint64_t timeStampOffset) {
   vmcb_->rip = registers.rip;
   vmcb_->rflags = registers.rflags;
   vmcb_->timeStampOffset = timeStampOffset;
+  if (handling_ == Handling::kReturning && nonMaskableWindow_) {
+    openWindow(0);
+  }
   vmcb_->enterEvent = std::exchange(event_, 0);
+  if (((vmcb_->enterEvent & GuestEvent::kTypeMask) == GuestEvent::kNonMaskable) &&
+      (vmcb_->enterEvent & GuestEvent::kValid)) {
+    setNonMaskableBlocked(true);
+  }
   switch_.host = processor.host;
 
   if (timeStampAux_) {
@@ -289,6 +298,7 @@ GuestExit Svm::run(uint64_t timeStampOffset) {
   registers.rip = vmcb_->rip;
   registers.rflags = vmcb_->rflags;
   keepInterruptedEvent();
+  lookForReturn();
   block->guestTables.store(0);
 
   // The processor drops a machine check it exits for, where it keeps an interrupt.
@@ -370,6 +380,10 @@ GuestExit Svm::classify() {
 
   case kPause:
     exit.kind = GuestExit::Kind::kSpin;
+    return exit;
+
+  case kIret:
+    returning();
     return exit;
 
   case kXsetbv:
@@ -591,6 +605,27 @@ void Svm::openWindow(uint8_t priority) {
   vmcb_->interruptControl |=
       kWindowRequest | (priority ? (at << kWindowPriorityShift) : kWindowAnyPriority);
   vmcb_->interceptInstructions[0] |= intercept(kWindow);
+}
+
+void Svm::setNonMaskableBlocked(bool on) {
+  handling_ = on ? Handling::kInHandler : Handling::kNone;
+  if (on) {
+    vmcb_->interceptInstructions[0] |= intercept(kIret);
+  } else {
+    vmcb_->interceptInstructions[0] &= ~intercept(kIret);
+  }
+}
+
+void Svm::returning() {
+  handling_ = Handling::kReturning;
+  returnFrom_ = switch_.registers.rip;
+  vmcb_->interceptInstructions[0] &= ~intercept(kIret);
+}
+
+void Svm::lookForReturn() {
+  if ((handling_ == Handling::kReturning) && (switch_.registers.rip != returnFrom_)) {
+    handling_ = Handling::kNone;
+  }
 }
 
 void Svm::windowOpened() {

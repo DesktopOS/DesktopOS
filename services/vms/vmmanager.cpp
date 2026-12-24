@@ -85,6 +85,9 @@ constexpr char kHomeSource[] = "linux";
 // (services/local-sockets.md#service-sockets).
 constexpr char kDockerService[] = "vms.docker";
 
+// The name programs that are monitors themselves reach Guests by (services/vms.md#other-monitors).
+constexpr char kGuestsService[] = "vms.guests";
+
 // The scope Power opens the service with (`vms:power`), which may say the computer sleeps or
 // stops.
 constexpr std::string_view kPowerScope = "power";
@@ -713,7 +716,7 @@ base::rpc::Handled Worker::start(StartContext context) {
   GuestHandle guest;
   VmarHandle memory;
   if (status == SystemCallError::kSuccess) {
-    status = base::guestCreate(base::systemHandle(), context.paramHandles.payer.handle(), &guest,
+    status = base::guestCreate(base::systemHandle(), context.paramHandles.payer.handle(), 0, &guest,
                                &memory);
   }
   if (status != SystemCallError::kSuccess) {
@@ -2460,9 +2463,27 @@ private:
   VmManager &manager_;
 };
 
+// vms.guests: creates guests for programs the person let run them.
+class GuestsService : public rpc::Guests::Service {
+public:
+  base::rpc::Handled create(CreateContext context) override {
+    GuestHandle guest;
+    VmarHandle memory;
+    auto status = base::guestCreate(base::systemHandle(), context.paramHandles.payer.handle(),
+                                    context.params().getOptions(), &guest, &memory);
+    if (status == SystemCallError::kSuccess) {
+      context.handles.guest = base::OwnedHandle(guest);
+      context.handles.memory = base::Vmar(memory);
+    }
+    context.results().setStatus(static_cast<int64_t>(status));
+    context.reply();
+    co_return;
+  }
+};
+
 // Answers the Loader's Provider.connect for its services: a VmManager channel for `vms`, the
-// namespace's FileSystem channel for filesystem.linux, and a connection to Docker's socket for
-// vms.docker.
+// namespace's FileSystem channel for filesystem.linux, a connection to Docker's socket for
+// vms.docker, and a Guests channel for vms.guests.
 class Provider : public rpc::Provider::Service {
 public:
   Provider(base::Executor &executor, VmManager &manager)
@@ -2477,6 +2498,12 @@ public:
       fileSystems_.push_back(std::move(server));
     } else if (service == kDockerService) {
       manager_.docker(context.paramHandles.client.take());
+    } else if (service == kGuestsService) {
+      std::erase_if(monitors_,
+                    [](const auto &server) { return server->finished() && server->idle(); });
+      monitors_.push_back(std::make_unique<rpc::Guests::Server>(
+          executor_, context.paramHandles.client.take(), guests_));
+      monitors_.back()->start();
     } else {
       Allowed allowed;
       for (auto given : context.params().getScopes()) {
@@ -2499,6 +2526,8 @@ private:
   VmManager &manager_;
   FileSystemService files_;
   std::vector<std::unique_ptr<rpc::FileSystem::Server>> fileSystems_;
+  GuestsService guests_;
+  std::vector<std::unique_ptr<rpc::Guests::Server>> monitors_;
 };
 } // namespace
 } // namespace desktop::vms::manager

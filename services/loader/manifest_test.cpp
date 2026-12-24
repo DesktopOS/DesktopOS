@@ -1005,6 +1005,7 @@ int run() {
              std::pair{"camera", BundleUse::kAsked},
              std::pair{"devices:camera", BundleUse::kRefused},
              std::pair{"vms.docker", BundleUse::kAsked},
+             std::pair{"vms.guests", BundleUse::kAsked},
              std::pair{"vms", BundleUse::kRefused},
              std::pair{"devices:keyboard", BundleUse::kRefused},
              std::pair{"bluetooth.passkeys", BundleUse::kGiven},

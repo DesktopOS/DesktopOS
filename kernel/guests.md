@@ -46,7 +46,8 @@ whose instruction the monitor has to decode.
 An instruction that only says something, such as `hlt`, a write of the interrupt command register or
 `hvc`, is finished before the call returns.
 
-A service can create a guest for a monitor that has no right to: `guestCreate` takes the process that
+A service can create a guest for a monitor that has no right to, as VmManager does
+([services/vms.md](../services/vms.md#other-monitors)): `guestCreate` takes the process that
 pays, and the handles it returns can be sent on. A monitor taken over by its guest can then create no
 other.
 
@@ -156,8 +157,9 @@ translates every address once more.
 
 On x86_64, each guest processor has a local APIC in x2APIC mode
 ([guest_apic.h](arch/x86_64/include/arch/guest_apic.h)), whose registers the guest reaches as
-model-specific registers, so using it needs no instruction decoded. The kernel keeps it, because interrupts between processors and the timer are too frequent to
-go through the monitor.
+model-specific registers, so using it needs no instruction decoded. The kernel keeps it, because
+interrupts between processors and the timer are too frequent to go through the monitor. A monitor
+that emulates a whole PC [keeps it itself](#a-monitor-that-keeps-the-controller) instead.
 
 - `vcpuInterrupt` raises an interrupt from any thread, as a device's message does.
 - A guest's ordinary interrupts to its own processors are delivered by the kernel, as a command for
@@ -166,7 +168,7 @@ go through the monitor.
 - A guest cannot move its controller, turn it off through its base register, or take it out of x2APIC
   mode. There is no memory-mapped one at `0xfee00000`.
 
-There are no level-triggered interrupts, non-maskable interrupts or I/O APIC.
+The kernel's controller has no level-triggered interrupts, non-maskable interrupts or I/O APIC.
 
 Unless [the processor does it](#delivery-by-the-processor), an interrupt is injected as the guest is
 entered if the guest would take it then. If its interrupts are off, or its task priority holds the
@@ -179,6 +181,33 @@ would wake it, and the monitor is told.
 `vcpuKick` makes `vcpuRun` return, for a monitor that wants the processor for something else. One that
 comes while the processor is not running ends its next run. Signals, ending the process, and anything
 else that stops a thread on its way back to user mode end a run the same way.
+
+### A monitor that keeps the controller
+
+A guest created with `kGuestMonitorInterrupts` has no interrupt controller or timer of the kernel's.
+That is for a monitor such as QEMU, which emulates a PC with everything its firmware and any
+operating system expect: a local APIC reached through memory, level-triggered interrupts, an 8259,
+non-maskable interrupts. x86_64 only, and every processor of the guest is so.
+
+- The controller's registers are the monitor's, as any the kernel does not keep, and so are the
+  addresses from `0xfee00000`, where nothing is mapped.
+- A halt returns to the monitor, whether or not interrupts are on.
+- The monitor delivers an interrupt with the next `vcpuRun`, by any vector (`kVcpuInterrupt`), or a
+  non-maskable one (`kVcpuNonMaskable`). The guest has to be able to take it, which the last exit
+  said (`accepts`), and otherwise the run is refused.
+- Where it cannot, the monitor asks to be told when it can (`kVcpuInterruptWindow` and
+  `kVcpuNonMaskableWindow`). The run then ends with `kInterruptWindow` between two of the guest's
+  instructions.
+- The guest changes its task priority through `cr8` without an exit. The monitor finds it in each
+  exit and can set it, and `windowPriority` has the window open only once the priority is low enough
+  for the interrupt that waits. Windows changes the priority all the time.
+- `vcpuInterrupt` is refused, and so are the paravirtual interface's calls and end of interrupt byte.
+  Stolen time is not.
+
+A second non-maskable interrupt is held back until the `iret` that ends the first. Intel's
+processors keep track of that. On AMD's the kernel intercepts the `iret`, and the next is let in
+once the guest is past it, so its window can open late in a guest with interrupts off that never
+leaves.
 
 ### Delivery by the processor
 
@@ -346,10 +375,9 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
 - An exit leaves the descriptor tables' limits at their largest and the task register's short of the
   I/O permission bitmap. The tables are loaded again after every exit, and the task register when
   the process holds ports (`reloadTaskRegister` in [descriptor.cpp](arch/x86_64/descriptor.cpp)).
-- Where the processor does not [deliver interrupts](#delivery-by-the-processor), the guest leaves to
-  change its task priority through `cr8`, so an interrupt the priority held back is delivered at the
-  next entry. VMX can keep the priority in memory alone and leave only when it falls below a
-  threshold, which the kernel does not use: Linux never touches `cr8`.
+- The processor keeps the task priority in memory, where `cr8` reaches it. Where it does not
+  [deliver interrupts](#delivery-by-the-processor), the guest leaves once the priority falls below
+  the class of an interrupt that waits for it.
 - `cr0`'s cache disable and not-write-through bits read as the guest wrote them but stay clear
   while it runs: the host's memory types decide how its memory is cached. The guest may not set
   `cr4`'s VMX or SMX bit.
@@ -358,8 +386,9 @@ extension's class, and each turns its exits into the same few kinds (`GuestExit`
   the instruction itself.
 - A task switch through a task gate or to a TSS is refused: the run ends with `kInvalidState`, as for
   a guest whose registers do not fit together.
-- A system state written with 32-bit PAE paging on has no page directory pointers until the guest
-  next loads `cr3`. Entry does not read them from memory.
+- With 32-bit PAE paging the processor holds the four page directory pointers, which it read as the
+  guest loaded `cr3`. They are part of the system state (`pageDirectoryPointers`), and a monitor that
+  makes up a state with such paging on gives them. AMD's processors read memory instead.
 - An exit the kernel does not expect, or a refusal it does not take, is reported in the log, at most
   16 times after boot, and ends the run with `kInvalidState`.
 
@@ -446,12 +475,13 @@ the call, and an interrupt for the host ends the guest's turn and is taken once 
 
 ## Testing
 
-The suite's `guests` starts `GuestTest`, which runs guests that `TestService` creates for it. Its
+The suite's `guests` starts `GuestTest`, which runs guests that `vms.guests` creates for it. Its
 guests compute, take timer interrupts running and halted, read and write a device, use ports on
 x86_64 and system registers on aarch64, interrupt each other, and have memory taken away while they
 use it, and single pages of [2 MB ones](#large-pages) emptied, taken away and made read-only. On
 x86_64 one finds in its interrupt controller what it should as its task priority holds an interrupt
-back. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
+back, one is run by a monitor that [keeps the controller](#a-monitor-that-keeps-the-controller), and
+one starts at the reset vector as firmware does. On aarch64 they also clean and invalidate the caches of a page they may only read. It checks
 the state a monitor reads and writes, moves a halted processor with an interrupt raised and its
 timer counting to a copy of its guest, and measures an exit to the monitor and back, and prints it.
 On x86_64 it measures the first use of memory, reads all over it and interrupts as well, and checks what a guest is [told and asked](#the-paravirtual-interface): that a

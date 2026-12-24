@@ -35,8 +35,11 @@ public:
   ObjectType type() const override { return ObjectType::kGuest; }
 
   // `account` pays for the guest's memory and tables, and `memory` receives the reservation that is
-  // all of it.
-  static GuestRef create(MemoryAccountRef account, VmarRef &memory);
+  // all of it. With `monitorInterrupts`, the monitor keeps the processors' interrupt controllers
+  // (kGuestMonitorInterrupts).
+  static GuestRef create(MemoryAccountRef account, bool monitorInterrupts, VmarRef &memory);
+
+  bool monitorInterrupts() const { return monitorInterrupts_; }
 
   AddressSpace &memory() const { return *memory_; }
 
@@ -49,9 +52,11 @@ public:
 private:
   friend class Vcpu;
 
-  explicit Guest(AddressSpaceRef memory) : memory_(std::move(memory)) {}
+  Guest(AddressSpaceRef memory, bool monitorInterrupts)
+      : memory_(std::move(memory)), monitorInterrupts_(monitorInterrupts) {}
 
   const AddressSpaceRef memory_;
+  const bool monitorInterrupts_;
 
   // Not references: a processor holds its guest, and takes itself off here as it is destroyed.
   Spinlock vcpuLock_{"guest vcpus"};
@@ -79,6 +84,9 @@ public:
 
   // Whether the calling thread is the one that may run this.
   bool ownedByCaller() const;
+
+  // Whether the monitor keeps this processor's interrupt controller.
+  bool monitorInterrupts() const { return guest_->monitorInterrupts(); }
 
   // The calls of the same names, with everything in kernel memory. `exit.changes` and what it names
   // are the monitor's when runGuest is called.

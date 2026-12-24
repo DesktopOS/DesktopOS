@@ -15,6 +15,7 @@
     "audio",
     "vms",
     "vms.docker",
+    "vms.guests",
     "media",
     "power",
     "power.status",

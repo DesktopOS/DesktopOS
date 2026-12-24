@@ -421,7 +421,7 @@ program_schemas += {
     'window',
     'network',
   ],
-  'GuestTest': ['testservice', 'service_registry', 'logger'],
+  'GuestTest': ['vms', 'service_registry', 'logger'],
   'TestSuite': [
     'testservice',
     'playback',

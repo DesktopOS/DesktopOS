@@ -71,7 +71,7 @@ constexpr uint8_t kFlushTranslations = 1u << 1;
 template <typename Cpu> class Processor : public Vcpu {
 public:
   Processor(const GuestRef &guest, uint32_t number)
-      : Vcpu(guest, number), cpu_(guest->memory().tables()),
+      : Vcpu(guest, number), cpu_(guest->memory().tables(), guest->monitorInterrupts()),
         apic_(number, TscCyclesInOneMicrosecond, cpu_.posted() ? cpu_.posted()->raised : nullptr),
         timeStampOffset_(-cycles()) {}
 
@@ -114,6 +114,12 @@ private:
   // Runs the guest until the monitor is to look at it, with `exit` saying why.
   void runUntilExit(VcpuExit &exit);
 
+  // For a guest whose monitor keeps its interrupt controller: whether it would now take what the
+  // monitor asked to be told of (kVcpuInterruptWindow and kVcpuNonMaskableWindow), and, with
+  // interrupts off just before it runs, asks for an exit when it would.
+  bool windowOpen() const;
+  void prepareWindows();
+
   // Waits, halted, for an interrupt the guest would take. False if it must return first.
   bool waitForInterrupt();
 
@@ -140,6 +146,12 @@ private:
   bool handleModelRegister(const GuestExit &stop, VcpuExit &exit);
   void handleCall();
   void handleXsetbv();
+
+  // Whether the register is the interrupt controller's or its timer's, and the monitor keeps it.
+  bool monitorKeeps(uint32_t index) const {
+    return monitorInterrupts() && ((index == kApicBase) || (index == kTimeStampDeadline) ||
+                                   ((index >= kApicFirst) && (index <= kApicLast)));
+  }
 
   Access readModelRegister(uint32_t index, uint64_t &value);
   Access writeModelRegister(uint32_t index, uint64_t value, VcpuExit &exit);
@@ -171,6 +183,12 @@ private:
   // The rest of VcpuParavirtualState.
   uint64_t endOfInterrupt_ = 0;
   uint32_t flags_ = 0;
+
+  // The windows this run is to end at, and the priority class of the interrupt that waits for one,
+  // or zero.
+  bool interruptWindow_ = false;
+  bool nonMaskableWindow_ = false;
+  uint8_t windowPriority_ = 0;
 
   // Whether the stolen time record may say that this processor lost the host's.
   bool preempted_ = false;
@@ -204,6 +222,11 @@ template <typename Cpu> SystemCallError Processor<Cpu>::runGuest(VcpuExit &exit)
   }
 
   exit.registers = cpu_.registers();
+  if (monitorInterrupts()) {
+    exit.taskPriority = cpu_.taskClass();
+    exit.accepts = (cpu_.interruptible() ? kVcpuAcceptsInterrupt : 0) |
+                   (cpu_.takesNonMaskable() ? kVcpuAcceptsNonMaskable : 0);
+  }
   return SystemCallError::kSuccess;
 }
 
@@ -213,6 +236,10 @@ template <typename Cpu> void Processor<Cpu>::runUntilExit(VcpuExit &exit) {
     if (halted_ && !waitForInterrupt()) {
       clearKick();
       exit.reason = VcpuExitReason::kKicked;
+      return;
+    }
+    if (windowOpen()) {
+      exit.reason = VcpuExitReason::kInterruptWindow;
       return;
     }
 
@@ -241,7 +268,7 @@ template <typename Cpu> void Processor<Cpu>::runUntilExit(VcpuExit &exit) {
     prepareTimer();
     auto *offer = offerEnd();
     auto stop = cpu_.run(monotonicCycleOffset() + timeStampOffset_);
-    if (!cpu_.takeBackInterrupts(apic_)) {
+    if (!cpu_.takeBackInterrupts(apic_) && !monitorInterrupts()) {
       // The guest can have changed its task priority through cr8.
       apic_.setTaskClass(cpu_.taskClass());
     }
@@ -254,6 +281,21 @@ template <typename Cpu> void Processor<Cpu>::runUntilExit(VcpuExit &exit) {
       return;
     }
   }
+}
+
+template <typename Cpu> bool Processor<Cpu>::windowOpen() const {
+  return (interruptWindow_ && cpu_.interruptible() &&
+          (!windowPriority_ || (windowPriority_ > cpu_.taskClass()))) ||
+         (nonMaskableWindow_ && cpu_.takesNonMaskable());
+}
+
+template <typename Cpu> void Processor<Cpu>::prepareWindows() {
+  if (interruptWindow_) {
+    cpu_.openWindow((windowPriority_ > cpu_.taskClass()) ? 0 : windowPriority_);
+  } else {
+    cpu_.closeWindow();
+  }
+  cpu_.setNonMaskableWindow(nonMaskableWindow_);
 }
 
 template <typename Cpu> void Processor<Cpu>::switchedAway() {
@@ -309,6 +351,12 @@ template <typename Cpu> void Processor<Cpu>::takeEnd(volatile uint8_t *offer) {
 }
 
 template <typename Cpu> bool Processor<Cpu>::applyChanges(const VcpuExit &exit) {
+  constexpr uint8_t kMostClass = 15;
+  if (((exit.changes & kVcpuTaskPriority) && (exit.taskPriority > kMostClass)) ||
+      ((exit.changes & kVcpuInterruptWindow) && (exit.windowPriority > kMostClass))) {
+    return false;
+  }
+
   if (exit.changes & kVcpuException) {
     // Vector 2 is the NMI, which is not an exception.
     if ((exit.exception >= 32) || (exit.exception == 2)) {
@@ -327,6 +375,20 @@ template <typename Cpu> bool Processor<Cpu>::applyChanges(const VcpuExit &exit) 
     cpu_.setRegisters(exit.registers);
     halted_ = false;
   }
+
+  if (exit.changes & kVcpuTaskPriority) {
+    cpu_.setTaskClass(exit.taskPriority);
+  }
+  if ((exit.changes & kVcpuInterrupt) &&
+      (!cpu_.interruptible() || !cpu_.raiseInterrupt(exit.interrupt))) {
+    return false;
+  }
+  if ((exit.changes & kVcpuNonMaskable) && (!cpu_.takesNonMaskable() || !cpu_.raiseNonMaskable())) {
+    return false;
+  }
+  interruptWindow_ = (exit.changes & kVcpuInterruptWindow) != 0;
+  nonMaskableWindow_ = (exit.changes & kVcpuNonMaskableWindow) != 0;
+  windowPriority_ = exit.windowPriority;
   return true;
 }
 
@@ -353,6 +415,11 @@ template <typename Cpu> bool Processor<Cpu>::waitForInterrupt() {
 }
 
 template <typename Cpu> void Processor<Cpu>::prepareInterrupts(uint64_t now) {
+  if (monitorInterrupts()) {
+    prepareWindows();
+    return;
+  }
+
   apic_.update(now);
   if (cpu_.lendInterrupts(apic_)) {
     return;
@@ -412,7 +479,7 @@ template <typename Cpu> bool Processor<Cpu>::handleExit(const GuestExit &stop, V
 
   case GuestExit::Kind::kHalt:
     cpu_.skipInstruction();
-    if (!cpu_.interruptsOn()) {
+    if (!cpu_.interruptsOn() || monitorInterrupts()) {
       exit.reason = VcpuExitReason::kHalted;
       return true;
     }
@@ -512,6 +579,10 @@ bool Processor<Cpu>::handleModelRegister(const GuestExit &stop, VcpuExit &exit) 
 
 template <typename Cpu>
 typename Processor<Cpu>::Access Processor<Cpu>::readModelRegister(uint32_t index, uint64_t &value) {
+  if (monitorKeeps(index)) {
+    return Access::kMonitor;
+  }
+
   auto now = cycles();
   switch (index) {
   case kTimeStampCounter:
@@ -547,6 +618,10 @@ typename Processor<Cpu>::Access Processor<Cpu>::readModelRegister(uint32_t index
 template <typename Cpu>
 typename Processor<Cpu>::Access Processor<Cpu>::writeModelRegister(uint32_t index, uint64_t value,
                                                                    VcpuExit &exit) {
+  if (monitorKeeps(index)) {
+    return Access::kMonitor;
+  }
+
   auto answer = [](bool taken) { return taken ? Access::kDone : Access::kRefused; };
   auto now = cycles();
   switch (index) {
@@ -720,9 +795,14 @@ template <typename Cpu> SystemCallError Processor<Cpu>::readState(VcpuStateKind 
   case VcpuStateKind::kInterrupts: {
     auto &interrupts = *static_cast<VcpuInterruptState *>(state);
     interrupts = {};
-    apic_.save(interrupts, timeStampOffset_);
-    interrupts.flags =
-        (halted_ ? kVcpuHalted : 0) | (cpu_.interruptShadow() ? kVcpuInterruptShadow : 0);
+    if (monitorInterrupts()) {
+      interrupts.taskPriority = uint32_t{cpu_.taskClass()} << 4;
+    } else {
+      apic_.save(interrupts, timeStampOffset_);
+    }
+    interrupts.flags = (halted_ ? kVcpuHalted : 0) |
+                       (cpu_.interruptShadow() ? kVcpuInterruptShadow : 0) |
+                       (cpu_.nonMaskableBlocked() ? kVcpuNonMaskableBlocked : 0);
     interrupts.event = cpu_.event();
     return SystemCallError::kSuccess;
   }
@@ -757,7 +837,9 @@ SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state
     const auto &paravirtual = *static_cast<const VcpuParavirtualState *>(state);
     if (!validStolenTime(paravirtual.stolenTime) || (paravirtual.endOfInterrupt & 3) ||
         !isUserRange(reinterpret_cast<void *>(paravirtual.endOfInterrupt), 4) ||
-        (paravirtual.flags & ~kVcpuCalls) || paravirtual.reserved) {
+        (paravirtual.flags & ~kVcpuCalls) || paravirtual.reserved ||
+        // These are for the interrupt controller the kernel keeps.
+        (monitorInterrupts() && (paravirtual.endOfInterrupt || paravirtual.flags))) {
       return SystemCallError::kInvalid;
     }
 
@@ -775,11 +857,18 @@ SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state
 
   case VcpuStateKind::kInterrupts: {
     const auto &interrupts = *static_cast<const VcpuInterruptState *>(state);
-    if ((interrupts.flags & ~(kVcpuHalted | kVcpuInterruptShadow)) ||
-        !GuestEvent::valid(interrupts.event) || !apic_.restore(interrupts, timeStampOffset_)) {
+    auto flags =
+        kVcpuInterruptShadow | kVcpuNonMaskableBlocked | (monitorInterrupts() ? 0 : kVcpuHalted);
+    if ((interrupts.flags & ~flags) || !GuestEvent::valid(interrupts.event, monitorInterrupts()) ||
+        (monitorInterrupts() ? (interrupts.taskPriority > 0xff)
+                             : !apic_.restore(interrupts, timeStampOffset_))) {
       return SystemCallError::kInvalid;
     }
+    if (monitorInterrupts()) {
+      cpu_.setTaskClass(static_cast<uint8_t>(interrupts.taskPriority >> 4));
+    }
     cpu_.setEvent(interrupts.event);
+    cpu_.setNonMaskableBlocked(interrupts.flags & kVcpuNonMaskableBlocked);
     halted_ = interrupts.flags & kVcpuHalted;
     cpu_.setInterruptShadow(interrupts.flags & kVcpuInterruptShadow);
     return SystemCallError::kSuccess;
