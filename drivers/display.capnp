@@ -68,7 +68,7 @@ struct OutputInfo {
 
   # Whether the output is a window on a host, as a virtual machine's display is, so its EDID
   # describes no display: its colors are what the host makes of sRGB, and its size is not known. See
-  # services/color-proposal.md and services/windows.md, Coordinates and scaling.
+  # services/color.md and services/windows.md, Coordinates and scaling.
   emulated @8 :Bool;
 
   # Whether its display engine converts what it shows, so Output.setColor takes a transform.
@@ -93,7 +93,7 @@ struct ColorCurve {
 # How a display engine converts what an output shows on its way to the display: what the picture's
 # numbers are decoded with, a matrix across the three linear values, and what the result is encoded
 # with, as KMS's DEGAMMA_LUT, CTM and GAMMA_LUT are. Values outside what the display shows are
-# clipped. See services/color-proposal.md, The display engine.
+# clipped. See services/color.md, The display engine.
 struct ColorTransform {
   degamma @0 :ColorCurve;
 

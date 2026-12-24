@@ -92,7 +92,7 @@ whether a file is AVIF reads the brands in the 32 bytes Skia sniffs, which libav
 the file type box runs past them. Upstream's decoder takes the file's ICC profile, or else only
 the PQ and HLG transfers, and decodes 8 bits a channel, as Android's hardware decoder gives it. The patch also takes the CICP primaries and an SDR transfer function
 Skia can describe exactly, so a phone's Display P3 photograph keeps its colors
-([color management](../../services/color-proposal.md#images)), and decodes a picture of more than
+([color management](../../services/color.md#images)), and decodes a picture of more than
 8 bits at 16. libavif has no packed 10-bit format, so a decode to `kRGBA_1010102` fails.
 
 ## SVG
@@ -162,7 +162,7 @@ describes the GPU direction and remaining framework work.
 ### Coverage
 
 Glyphs are blended on sRGB-encoded values, as everything is
-([color](../../services/color-proposal.md)), which puts down too much of dark text's edges and too
+([color](../../services/color.md)), which puts down too much of dark text's edges and too
 little of light text's. Skia corrects for that by adjusting each glyph's coverage for the
 luminance of the text's color as it rasterizes the glyph, on the CPU whether the CPU or Graphite
 then draws it, and keeps one rasterization of a glyph for each of eight levels of luminance it is

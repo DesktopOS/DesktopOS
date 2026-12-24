@@ -177,7 +177,7 @@ laptop.
 ## The pipe's color
 
 Pipe A's color blocks hold `Output.setColor`'s transform
-([The display engine](../../services/color-proposal.md#the-display-engine)). They convert the
+([The display engine](../../services/color.md#the-display-engine)). They convert the
 blended picture, the cursor with it, between the planes and the transcoder: a pre-CSC LUT, the
 pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14.
 [color.h](color.h) turns a transform into their registers:

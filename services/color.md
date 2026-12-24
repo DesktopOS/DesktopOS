@@ -1,7 +1,6 @@
 # Color management
 
-Built from a proposal accepted on 2026-11-18 with the recommendations under
-[Decisions](#decisions). Each display is characterized
+Each display is characterized
 ([Characterizing a display](#characterizing-a-display)); on the laptop and the XPS 13 the display
 engine converts what the compositor composes to it ([The display engine](#the-display-engine))
 and warms it for the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
@@ -9,35 +8,35 @@ composition converts to the display; and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
 in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)).
-[Not built](#not-built) lists what is left, and sections label what is proposed.
+[Limitations](#limitations) lists what it does not do, HDR above all.
 
 This covers color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
-windows say what their pixels are, and what images, video, Vulkan and Chromium do. HDR is planned
-only far enough to leave room for it.
+windows say what their pixels are, and what images, video, Vulkan and Chromium do.
 
 ## Why it matters on the machines at hand
 
-The three displays the system drives on the laptop differ widely, as their EDIDs describe them (the
-panel's and the Lenovo's from a Linux capture of 2026-11-18, the Dell's in
-[edid_dell.h](../drivers/edid_dell.h)):
+The laptop's panel, two monitors used with it and the XPS 13's panel differ widely, as their EDIDs
+describe them (the Dell's is in [edid_dell.h](../drivers/edid_dell.h), and the others' are from Linux
+captures of November 2026):
 
 | Display | Gamut area in CIE xy, against sRGB's | sRGB by default | Bits a component |
 |---|---|---|---|
 | The laptop's panel | 66% | no | 8 |
 | Dell U2515H | 108%; each primary within 0.021 of sRGB's | yes | not given |
 | Lenovo T32p-20 | 134%; close to Display P3, a little short of its green | no | 10 |
+| The XPS 13's panel | 136%; Display P3's primaries | no | 10 |
 
-Shown as they are, sRGB pictures and the interface look oversaturated on the Lenovo and washed out
-on the panel, and only the Dell shows them about right. Conversion makes the Lenovo right; the panel
-can only be made right within its gamut, with sRGB's most saturated colors clipped to its edge.
-None of the three EDIDs describes HDR: the Lenovo's CTA-861 extension has video, audio and speaker
-blocks only.
+Shown as they are, sRGB pictures and the interface look oversaturated on the Lenovo and the XPS 13
+and washed out on the laptop's panel, and only the Dell shows them about right. Conversion makes the
+wide ones right; the laptop's panel can only be made right within its gamut, with sRGB's most
+saturated colors clipped to its edge. Only the XPS 13's panel describes HDR, in a DisplayID extension
+([Limitations](#limitations)).
 
 ## The model
 
 - **A color description** says what a buffer's numbers mean: its primaries and white point, and its
-  transfer function. HDR adds luminances later. Anything undescribed is sRGB, which is what every
+  transfer function. Anything undescribed is sRGB, which is what every
   program draws today.
 - **A display's characterization** says how the display turns numbers into light: its primaries
   and white, its response, and any calibration curves, from a profile or its EDID (see
@@ -46,7 +45,8 @@ blocks only.
   frame in. It is **standard**, sRGB at 8 bits, or **wide**, the display's own primaries with
   sRGB's transfer function at 10 bits, for a display whose gamut is meaningfully larger than
   sRGB's: one that covers at least 97% of sRGB and whose gamut is at least a tenth larger by area
-  in u'v' (`display::color::wide`). The Lenovo is wide; the Dell and the panel are not.
+  in u'v' (`display::color::wide`). The Lenovo and the XPS 13's panel are wide; the Dell and the
+  laptop's panel are not.
 - **Content is converted twice at most.**
   1. **Into the composition space**, by the compositor as it draws each window, the wallpaper and
      its own decorations. Skia does this when the images and the surface they are drawn into are
@@ -56,12 +56,11 @@ blocks only.
      display's response, its calibration curves and the night light. On an output whose engine
      cannot, the compositor folds this into the first conversion.
 - **Blending stays in the composition space's encoding,** on sRGB-encoded values, as it is today,
-  so antialiased text and translucent surfaces look as they do now. Blending in linear light would
-  change both and is not proposed. Text's coverage is
+  so antialiased text and translucent surfaces look as they do elsewhere. Blending in linear light
+  would change both. Text's coverage is
   [corrected for its color](../ports/skia/README.md#coverage) instead.
 - **Colors outside the destination's gamut are clipped** (relative colorimetric, each channel
-  clamped after the conversion matrix), as Skia and skcms do. A perceptual mapping for content
-  much wider than its destination is [later work](#gamut).
+  clamped after the conversion matrix), as Skia and skcms do ([Gamut](#gamut)).
 
 ```
 decoder / app ──► window buffer, described (sRGB when it says nothing)
@@ -100,11 +99,12 @@ applies:
      EDID says 2.2, and sRGB content has always been shown on such displays as it is, so trusting
      the byte would only lift every picture's shadows. A measured profile's response is used as
      measured.
-   - DisplayID data, which newer panels may carry instead, is read as well once one is seen.
+   - DisplayID data is not read. The XPS 13's panel carries its primaries there too, and they
+     agree with its base block's.
 4. **sRGB.** Outputs of the virtio GPU are always sRGB, since QEMU's EDID describes a window on
    the host, not a display; so is FirmwareFb's, which has no EDID.
 
-All but DisplayID is built. [edid.h](../user-include/display/edid.h) reads an
+[edid.h](../user-include/display/edid.h) reads an
 EDID's colors (`EdidColor`): its chromaticities, gamma, sRGB bit and bits a component, and its
 CTA-861 colorimetry, video capability and HDR static metadata blocks.
 [color.h](../user-include/display/color.h) holds the rules (`characterize`) and the gamut coverage,
@@ -169,23 +169,18 @@ scales it to the SDR white level for an FP16 plane (`dcn10_set_cursor_sdr_white_
 suggests it passes through these blocks too, so the compositor draws its image in the composition
 space ([Composition](#composition)); that it does pass through wants checking on the laptop.
 
-The engine also scans out ARGB2101010, which the wide composition space needs, and FP16, which HDR
-may. The driver takes ARGB2101010, a present naming it in `<gpu/native.h>`'s
+The engine also scans out ARGB2101010, which the wide composition space needs, and FP16. The driver takes ARGB2101010, a present naming it in `<gpu/native.h>`'s
 `DESKTOP_GPU_FORMAT_A2R10G10B10`; FP16 it does not take. ARGB2101010 is 4 bytes a pixel like
 ARGB8888, so the display reads no more memory for it, and the bandwidth calculation already
 assumes a 30-bit line buffer.
 
 For the link:
 
-- **Bit depth.** The panel's EDID says 8 bits a component and the Lenovo's 10. A 10-bit link is
-  worth having only where the bandwidth allows it with room to spare, and the Lenovo's 4K at 60 Hz
-  over HDMI 2.0 does not; dithering to 8 bits covers the rest. Proposed for later.
+- **Bit depth.** The AMD display engine sends 8 bits a component, dithered. The laptop's panel takes
+  no more, and the Lenovo's 4K at 60 Hz in 10 does not fit HDMI 2.0. The XPS 13's panel is sent 10.
 - **Range.** RGB is sent at full range and the AVI InfoFrame leaves the quantization at its default.
-  A television may read a CTA video mode's default as limited range and crush the blacks; the
-  driver should read the EDID's video capability block and say full range explicitly where the sink
-  allows it.
-- **Colorimetry.** SDR RGB needs no signaling. BT.2020 and HDR metadata (DisplayPort's VSC and HDR
-  SDPs, HDMI's Dynamic Range and Mastering InfoFrame) belong to [HDR](#hdr).
+  A television may read a CTA video mode's default as limited range and crush the blacks.
+- **Colorimetry.** SDR RGB needs no signaling, and nothing else is sent.
 
 The XPS 13's display 30 has the same three stages in each pipe, after its planes are blended, so
 they convert the cursor too: a pre-CSC LUT of 129 points shared by the three channels, the pipe CSC,
@@ -215,8 +210,7 @@ refuses any format but its two. `OutputInfo` does not list the formats an output
 displays that have an engine are AMD's and Intel's, which both take ten bits.
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
-of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
-a transform per plane; that is left to whatever proposal adds them.
+of drivers and keeps the protocol to what display engines have in common.
 
 ### Night light
 
@@ -296,12 +290,10 @@ Display P3 numbers; and the golden images were unchanged with neither.
   calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
   so this costs nothing unless a person chooses another characterization.
 - **Showing a buffer as it is** ([windows.md](windows.md#showing-a-buffer-as-it-is)) takes only a
-  buffer in the composition space (built), so on a wide output only a window drawing in the
-  preferred space, in eight bits or ten. Since DCN's blocks are per pipe, the plane could later
-  convert any description they can express (degamma by ROM or table, the matrix, the same regamma),
-  programmed with the flip that shows it.
+  buffer in the composition space, so on a wide output only a window drawing in the preferred space,
+  in eight bits or ten.
 - **Screenshots** ([windows.md](windows.md#screenshots)) are drawn in the space the output prefers
-  and say which it is (built).
+  and say which it is.
 
 ## Windows
 
@@ -312,7 +304,7 @@ Display P3 numbers; and the golden images were unchanged with neither.
 - **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
   three primaries as chromaticities.
 - **Transfer:** sRGB's, linear, gamma 2.2, BT.1886, or the seven parameters skcms describes curves
-  with. PQ and HLG come with [HDR](#hdr).
+  with. There is no PQ or HLG.
 - **Preferred:** whatever the window's configuration prefers, the composition space of its output
   for the configuration the commit names. A program that renders into the display's space, as
   Chromium can, says this rather than spelling out a display's primaries, and its buffer then
@@ -359,8 +351,8 @@ What it leaves out, and why:
 - **Linear light without banding.** Ten bits linear steps by 1/1023 above black, about three
   times sRGB's first 8-bit step (1/255/12.92), so a linear swapchain's dark gradients band less
   than in eight bits but more than sRGB's. Matching sRGB near black takes 12 to 13 bits, which is
-  why linear composition elsewhere is in half floats: eight bytes a pixel, which the AMD driver
-  does not scan out. Not built.
+  why linear composition elsewhere is in half floats: eight bytes a pixel, which no window buffer
+  is and the AMD driver does not scan out.
 
 Where the link carries eight bits, as the panel's and the Lenovo's 4K at 60 Hz over HDMI 2.0 do,
 the extra bits reach the screen as the output pipe's dither ([The display
@@ -391,8 +383,7 @@ checks that sRGB red decodes to Display P3's numbers when asked.
 ### Vulkan
 
 The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
-offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises, as its
-source and build options read; not checked on a running system), `DISPLAY_P3_NONLINEAR`,
+offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises), `DISPLAY_P3_NONLINEAR`,
 `DISPLAY_P3_LINEAR`, `BT709_NONLINEAR`, `BT709_LINEAR`, `ADOBERGB_NONLINEAR` and
 `PASS_THROUGH_EXT`, which means the window's preferred description; without it, only
 `SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
@@ -400,8 +391,7 @@ space before its first commit through `<window/surface.h>`'s `desktop_window_sur
 BT.709's curve and Adobe RGB's gamma as skcms's parameters. Window surfaces offer
 `A2R10G10B10_UNORM_PACK32` beside the `B8G8R8A8` formats, in every color space, and attach its
 images as `xrgb2101010` ([Window buffers in ten bits](#window-buffers-in-ten-bits)), opaque only; a
-linear space still bands in its darkest steps. Nothing has run a swapchain in another space or in
-ten bits, which only the laptop can.
+linear space still bands in its darkest steps.
 
 ### Chromium
 
@@ -415,8 +405,7 @@ in `PASS_THROUGH_EXT`, so its commits carry the preferred description. Where Viz
 software, Chromium rasterizes in sRGB whatever the display's space, and its commits are sRGB. The
 depth stays 8 bits a component, though the window surface offers ten: Chromium's EGL surfaces
 choose an 8-bit or RGB565 configuration (`ui/gl/gl_surface_egl.cc`), and its tiles are 8-bit, so
-ten bits would gain little but video's conversion. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
-run the GPU path, and nothing has yet.
+ten bits would gain little but video's conversion. Chromium tone maps HDR video for an SDR display itself.
 
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
 converted by the compositor wherever the composition space is wide.
@@ -435,37 +424,18 @@ converted by the compositor wherever the composition space is wide.
   Adobe RGB only in its EXIF interoperability index is read as sRGB.
 - **Writing.** The Shell saves screenshots as PNG with Skia's encoder, which embeds the picture's
   space as an ICC profile, or as an `sRGB` chunk for sRGB (built;
-  [screenshots](../apps/shell/README.md#screenshots)). It writes no `cICP`. A picture copied to the
-  clipboard would embed its description too.
-- **Thumbnails** are not cached anywhere yet; a cache would keep each with its description.
+  [screenshots](../apps/shell/README.md#screenshots)). It writes no `cICP`.
+- **Thumbnails** are not cached anywhere.
 
 ## Gamut
 
 Clipping keeps colors within the destination's gamut exact and moves those outside to its edge, a
 channel at a time, which can shift a saturated hue and flatten detail in it. That is the usual
-choice for an SDR desktop. Where a window is much wider than its output, a Display P3 photograph on
-the panel or BT.2020 video, a perceptual mapping would keep lightness and hue and reduce chroma
-toward the edge, in OKLCH as the [appearance colors](../library/ui/style.md) are made. It would run
-in the first conversion as a 3D table sampled by a Graphite runtime effect, for those windows only.
-Later work.
+choice for an SDR desktop. It shows most where a window is much wider than its output, as a Display
+P3 photograph is on the laptop's panel.
 
 Each display's coverage of sRGB and of Display P3, the overlap of their gamut triangles in CIE
 1976 u'v', is reported with its characterization, so Settings can say what a display can show.
-
-## HDR
-
-Nothing at hand can show HDR, so this stays a sketch that the rest leaves room for:
-
-- Descriptions gain PQ and HLG, a reference white and mastering luminances; displays' EDIDs give
-  their HDR static metadata block.
-- An HDR output composes in BT.2020 primaries with PQ at 10 bits, or in linear FP16 at twice the
-  memory traffic; SDR windows are placed at a reference white a person can set.
-- The link signals BT.2020 and HDR metadata. 4K at 60 Hz in 10 bits exceeds HDMI 2.0's TMDS rate,
-  so needs 4:2:2 or 4:2:0. DCN 1.0's regamma has no PQ ROM, so PQ is a table.
-- Chromium takes HDR display color spaces, and Vulkan offers `HDR10_ST2084` with
-  `vkSetHdrMetadataEXT`.
-- HDR content on an SDR display is tone mapped by its program; the compositor would tone map a
-  window described as PQ or HLG (BT.2390's EETF).
 
 ## Settings and tools
 
@@ -495,24 +465,23 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
   what it sends could check the transform exactly; that is not built, since looking answers what
   matters.
 
-## Not built
+## Limitations
 
-- **Half-float window buffers,** for linear spaces and wide translucent windows, should a program
-  need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
-- **Links in 10 bits** from the AMD display engine, and the explicit full range of
-  [The display engine](#the-display-engine).
-- **DisplayID's color data** ([Characterizing a display](#characterizing-a-display)).
+- **HDR.** A description has no PQ or HLG curve and no luminances, the compositor tone maps nothing,
+  and no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. A film
+  in PQ or HLG shows washed out in Viewer, whose pictures' curve and BT.2020 primaries are taken as
+  sRGB's ([media](../library/media/README.md)). The XPS 13's panel takes PQ, up to 500 cd/m², and
+  says so only in its EDID's DisplayID extension, which is not read.
+- **Half-float window buffers,** which linear spaces and wide translucent windows would need
+  ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
+- **Links in 10 bits** from the AMD display engine, and saying a link's range explicitly
+  ([The display engine](#the-display-engine)).
 
-Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
-matrix, range and chroma siting into the window protocol; HDR; tagging copied pictures.
-
-## Decisions
-
-Taken on 2026-11-18, each as recommended:
+## Choices
 
 1. **Displays are characterized automatically from their EDIDs,** near-sRGB ones snapped to sRGB,
-   until a person chooses otherwise. On the panel this trades a uniformly paler picture for one
-   whose ordinary colors are right and whose most saturated ones clip together.
+   until a person chooses otherwise. On the laptop's panel this trades a uniformly paler picture for
+   one whose ordinary colors are right and whose most saturated ones clip together.
 2. **A wide display composes wide,** converting every undescribed window there.
 3. **Programs describe their pixels parametrically,** never with an ICC profile.
-4. **Colors outside a gamut are clipped** until a perceptual mapping is built.
+4. **Colors outside a gamut are clipped.**

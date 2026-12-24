@@ -16,7 +16,7 @@
 
 // The night light's schedule: from sunset to sunrise where the system's time zone is, or between
 // two times of day. Arithmetic only, with the clock passed in, so it is tested on the build
-// machine. See services/color-proposal.md, Night light.
+// machine. See services/color.md, Night light.
 namespace desktop::compositor::night {
 
 // system.display's night light: when it is on, and how warm it makes white, in kelvin.

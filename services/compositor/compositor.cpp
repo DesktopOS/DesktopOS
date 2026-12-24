@@ -206,7 +206,7 @@ public:
 
   // What a person chose that display to be taken to show: empty or "automatic" for what its EDID
   // says, a standard space's name, or a profile's (Screen::colorFor). See
-  // services/color-proposal.md.
+  // services/color.md.
   std::string displayColor(const std::string &identity) const {
     const auto *color = displayValue(identity, "color");
     return color && color->isString() ? std::string(color->asString()) : std::string();
@@ -1704,7 +1704,7 @@ public:
   void brighten(double percent);
 
   // The night light's settings, and the system's time zone, which places its sunset. Either has
-  // the night light work out again whether it is on (followNight). See services/color-proposal.md,
+  // the night light work out again whether it is on (followNight). See services/color.md,
   // Night light.
   void nightLight(const NightSettings &settings);
   void timeZone(std::string zone);
@@ -2341,7 +2341,7 @@ private:
   void applyColor(Output &output, const desktop::display::color::Characterization &color);
   // Gives the output's display engine the conversion from sRGB, which the output composes in, to
   // its display, warmed by the night light, unless it was given it already or converts nothing.
-  // See services/color-proposal.md, The display engine.
+  // See services/color.md, The display engine.
   void sendColor(Output &output);
   // The space the output's CPU surface composes in: sRGB where its display engine converts to the
   // display, and otherwise the display's own, warmed by the night light, so composing converts to

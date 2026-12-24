@@ -444,7 +444,7 @@ static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
 }
 
 /* The display engine's 32-bit formats, blue in the lowest bits: eight bits a channel, or ten for a
- * composition wider than sRGB (services/color-proposal.md). */
+ * composition wider than sRGB (services/color.md). */
 static const VkFormat surface_formats[] = {
     VK_FORMAT_B8G8R8A8_SRGB,
     VK_FORMAT_B8G8R8A8_UNORM,

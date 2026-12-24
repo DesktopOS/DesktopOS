@@ -1027,7 +1027,7 @@ with `kPreferred`) and tags the wrapper with that space (`drawing::spaceOf` of t
 say they are in, as it paints them, and draws everything again when the space changes. Where
 the compositor refuses the description, it draws in sRGB. Overlay popups, tooltips and the
 images dragged items show draw in sRGB, which the compositor converts; see
-[color management](../../services/color-proposal.md#the-window-library-and-the-toolkit).
+[color management](../../services/color.md#the-window-library-and-the-toolkit).
 
 [`ui::Damage`](../../user-include/ui/paint.h) finds what changed. Each frame it draws the tree on a
 canvas that keeps, instead of pixels, a hash of every drawing operation, with the matrix and clip

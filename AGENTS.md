@@ -2,7 +2,8 @@
 - Describe current behavior. Verify API names, error codes, ordering, and limitations against the implementation before documenting them.
 - Keep one authoritative explanation per topic and link to it. Prefer source links over duplicated implementation inventories and counts that change as code grows.
 - Update affected comments and markdown with the implementation. Check for claims that a feature is absent, unfinished, or planned when adding it.
-- Label proposals as proposals. Replace completed phase plans and checklists with the resulting contracts and any still-relevant decisions or limitations; git records the history.
+- Check in documentation of what is built. Write proposals and plans as artifacts, not files in the repository. Once something is built, document the resulting contracts and any still-relevant decisions or limitations in the repository.
+- Label the proposals still in the repository as proposals. Replace completed phase plans and checklists in them the same way; git records the history.
 - Qualify guarantees and performance claims; give measurements a command, configuration, and date.
 - Don't note what has not been tried, tested or measured, in documentation, comments or anything a user reads. Say what the code does and what is known not to work, in broad strokes; tell the user in chat what you could not test.
 - Don't explain why something changed from the way it used to be.
@@ -70,4 +71,4 @@
 - DesktopOS owns its native UI framework and uses Skia for general drawing. See `library/ui.md` for the selected boundaries and remaining framework work.
 - GPU rendering is an eventual goal. Keep scene drawing independent of CPU mappings and presentation transport. Preserve explicit resource ownership and completion boundaries; do not make CPU pixel access a requirement of future renderer APIs.
 - Flag gaps or potential improvements in architecture over the course of planning and executing. It's better to fix the architecture to cleanly support what we're trying to accomplish.
-- Document interesting architectural decisions and plans in markdown files that live in appropriate locations within the code base. Likewise, feel free to modify existing documentation if you find it to be out of date.
+- Document interesting architectural decisions in markdown files that live in appropriate locations within the code base. Likewise, feel free to modify existing documentation if you find it to be out of date.

@@ -34,7 +34,7 @@ enum PixelFormat {
 
   # Opaque, four bytes a pixel in little-endian 0bXXRRRRRRRRRRGGGGGGGGGGBBBBBBBBBB: ten bits a
   # component, as the display takes them, for pixels that eight would band. The unused two bits are
-  # ignored. Attached GPU buffers only. See services/color-proposal.md, Window buffers in ten bits.
+  # ignored. Attached GPU buffers only. See services/color.md, Window buffers in ten bits.
   xrgb2101010 @2;
 
   # Video samples rather than pixels, as a decoder gives them: a plane of luma, a byte a sample, and
@@ -684,7 +684,7 @@ struct OutputUse {
 
 # What a display is taken to show: where that came from, the standard space it is or its own
 # primaries, and how much of two standard spaces' gamuts it covers. See
-# services/color-proposal.md, Characterizing a display, and <display/color.h>.
+# services/color.md, Characterizing a display, and <display/color.h>.
 struct DisplayColor {
   source @0 :Source;
   enum Source {
@@ -1696,7 +1696,7 @@ interface Window {
   # What the pixels of the window's next commit, and of later ones until another call, are: their
   # primaries and white point and their transfer function, or the configuration's preferred
   # description. A window that never calls this is sRGB. The compositor converts each to the space
-  # its output composes in, clipping colors outside it. See services/color-proposal.md, Describing
+  # its output composes in, clipping colors outside it. See services/color.md, Describing
   # a window's pixels.
   #
   # kInvalid for chromaticities that are no display's, parameters that are not a curve the

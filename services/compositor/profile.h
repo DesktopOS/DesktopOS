@@ -17,7 +17,7 @@
 
 // An ICC profile a person chose for a display, read into what the display engine needs: its matrix
 // to XYZ and the curve that encodes for it, its response inverted and then its calibration curves
-// (the `vcgt` tag, which skcms does not read). See services/color-proposal.md, Characterizing a
+// (the `vcgt` tag, which skcms does not read). See services/color.md, Characterizing a
 // display.
 namespace desktop::compositor::profile {
 

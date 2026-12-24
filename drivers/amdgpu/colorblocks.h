@@ -17,7 +17,7 @@
 
 // What a pipe's DPP color blocks hold for Output.setColor: its degamma, gamut remap and regamma,
 // as Linux's dcn10_dpp_cm.c programs them. Arithmetic only, so it is tested on the build machine.
-// See Color in the README and services/color-proposal.md, The display engine.
+// See Color in the README and services/color.md, The display engine.
 namespace desktop::amdgpu {
 
 // CM_DGAM_CONTROL's and CM_RGAM_CONTROL's LUT_MODE: the stage bypassed, or sRGB's curve from the

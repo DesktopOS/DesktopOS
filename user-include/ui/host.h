@@ -284,7 +284,7 @@ private:
   uint32_t measuredScale_ = 0;
   // Whether the window's pixels are described as its output's preferred space, which it then draws
   // in, and the primaries of the space its buffers were last drawn in. See
-  // services/color-proposal.md, The window library and the toolkit.
+  // services/color.md, The window library and the toolkit.
   bool preferred_ = false;
   display::color::Primaries drawnPrimaries_ = display::color::kSrgb;
   // What the compositor knows of the commands, and whether a coroutine is telling it. Ends the

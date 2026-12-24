@@ -18,7 +18,7 @@
 // What pipe A's color blocks hold for Output.setColor: the pre-CSC gamma LUT (the degamma), the
 // pipe CSC and the post-CSC gamma LUT in its 10-bit mode, as Linux's intel_color.c programs them
 // for display 14 and later. Arithmetic only, so it is tested on the build machine. See The pipe's
-// color in the README and services/color-proposal.md, The display engine.
+// color in the README and services/color.md, The display engine.
 namespace desktop::intel_gpu::color {
 
 // GAMMA_MODE: each LUT on or bypassed, and the post-CSC LUT's mode (icl_gamma_mode).

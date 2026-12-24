@@ -73,7 +73,7 @@ Export int desktop_window_surface_attach(desktop_window_surface *surface, int de
 // ones, `parameters` skcms's seven, g, a, b, c, d, e and f, for DESKTOP_WINDOW_TRANSFER_PARAMETRIC
 // and ignored otherwise; or with DESKTOP_WINDOW_PRIMARIES_PREFERRED, the space the window's output
 // composes in, whatever `transfer` says. A window that never says is sRGB. 0 on success, and -1 if
-// the window has gone or refused it. See services/color-proposal.md, Describing a window's pixels.
+// the window has gone or refused it. See services/color.md, Describing a window's pixels.
 #define DESKTOP_WINDOW_PRIMARIES_SRGB 0
 #define DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3 1
 #define DESKTOP_WINDOW_PRIMARIES_ADOBE_RGB 2

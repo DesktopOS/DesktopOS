@@ -528,7 +528,7 @@ public:
   // What the pixels of the window's next commit and later ones are (Window.setColor): a standard
   // space's primaries with sRGB's transfer function, or kPreferred, the space its output composes
   // in. A window that never says is sRGB. False if not open or refused. See
-  // services/color-proposal.md, Describing a window's pixels.
+  // services/color.md, Describing a window's pixels.
   enum class Color { kSrgb, kDisplayP3, kAdobeRgb, kBt2020, kPreferred };
   base::Async<bool> setColor(Color color);
 

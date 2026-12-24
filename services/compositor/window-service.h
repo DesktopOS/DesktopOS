@@ -642,7 +642,7 @@ public:
   // What the Scene draws for `memory`, as it is now shown.
   // What the window's output composes in, null for sRGB; what configure prefers, null for sRGB,
   // which is its display's own space unwarmed where it composes in another, and how configure names
-  // it. See services/color-proposal.md, Composition.
+  // it. See services/color.md, Composition.
   struct Composition {
     sk_sp<SkColorSpace> space;
     sk_sp<SkColorSpace> preferred;
@@ -1864,7 +1864,7 @@ public:
     auto height = context.params().getHeight();
 
     // Ten bits a component is for buffers drawn on the GPU, which the compositor never draws on the
-    // CPU; see services/color-proposal.md, Window buffers in ten bits.
+    // CPU; see services/color.md, Window buffers in ten bits.
     auto format = context.params().getFormat();
     auto matrix = context.params().getMatrix();
     auto samples = format == ::PixelFormat::NV12 || format == ::PixelFormat::P010;

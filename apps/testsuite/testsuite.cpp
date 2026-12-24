@@ -18144,7 +18144,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
   // A color transform with a matrix of nine numbers, which no engine takes, so the compositor's own
   // stays: kInvalid where the display engine converts, and kNoCall where it does not, as under
-  // QEMU. See services/color-proposal.md, The display protocol.
+  // QEMU. See services/color.md, The display protocol.
   {
     auto request = display.setColorRequest();
     auto transform = request.initTransform();
@@ -18265,7 +18265,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
                               expected);
       ++failures;
     }
-    // Each display is taken to show something (services/color-proposal.md): QEMU's are windows on
+    // Each display is taken to show something (services/color.md): QEMU's are windows on
     // the host, so sRGB whatever their EDIDs say, and a display taken as sRGB covers all of sRGB
     // and about four fifths of Display P3.
     for (auto output :
@@ -18291,7 +18291,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
 
   // Every output composes in sRGB, which configure prefers; a window may say its pixels are another
   // space or the preferred one, but not chromaticities that are no display's. See
-  // services/color-proposal.md, Describing a window's pixels.
+  // services/color.md, Describing a window's pixels.
   {
     auto preferred = configured.results().getColor();
     if (!preferred.isDescribed() || !preferred.getDescribed().getPrimaries().isNamed() ||

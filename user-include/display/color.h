@@ -18,7 +18,7 @@
 
 // A display's characterization: the primaries and white point the system takes it to show, and
 // where they came from, a person's choice or its EDID. Header only, so the compositor, the
-// `displays` command and host tests share the rules. See services/color-proposal.md,
+// `displays` command and host tests share the rules. See services/color.md,
 // Characterizing a display.
 namespace desktop::display::color {
 
@@ -340,7 +340,7 @@ inline double coverage(const Primaries &by, const Primaries &of) {
 
 // Whether a display shows meaningfully more than sRGB: nearly all of it, and a gamut at least a
 // tenth larger in u'v'. Such a display composes in its own primaries where its display engine
-// converts for it (services/color-proposal.md, Composition).
+// converts for it (services/color.md, Composition).
 inline bool wide(const Characterization &color) {
   if ((color.primaries == kSrgb) && !color.toXyzD50) {
     return false;

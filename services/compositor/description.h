@@ -17,7 +17,7 @@
 
 // A window's color description (Window.setColor's ColorDescription) as the compositor draws its
 // buffers: an SkColorSpace Skia converts from, or none for sRGB, which is what a window that says
-// nothing is. See services/color-proposal.md, Describing a window's pixels.
+// nothing is. See services/color.md, Describing a window's pixels.
 namespace desktop::compositor::description {
 
 struct Description {

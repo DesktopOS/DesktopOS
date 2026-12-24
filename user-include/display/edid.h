@@ -86,7 +86,7 @@ struct EdidChromaticity {
   bool operator==(const EdidChromaticity &) const = default;
 };
 
-// What a display's EDID says of its colors. See services/color-proposal.md, Characterizing a
+// What a display's EDID says of its colors. See services/color.md, Characterizing a
 // display, for what is made of it.
 struct EdidColor {
   // Its primaries and white point, from the base block.

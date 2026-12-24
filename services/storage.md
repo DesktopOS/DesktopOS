@@ -1899,7 +1899,7 @@ tools that walk a home directory do not walk installed software:
 | `State/` | Not a layer: what programs remember for themselves; see [library/settings.md](../library/settings.md#program-state) |
 | `Apps/<Bundle>/` | A bare name resolves here after the system's programs, and a bundle's own `Libraries/` comes before `/Desktop/Libraries` for its process only; see [library/loader.md](../library/loader.md#application-bundles) |
 | `Fonts/` | A family and style here hides the system's; see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found) |
-| `Color/` | Display profiles, a name here hiding the system's; see [color management](color-proposal.md#characterizing-a-display) |
+| `Color/` | Display profiles, a name here hiding the system's; see [color management](color.md#characterizing-a-display) |
 
 The VFS creates `Home/` and `Apps/` before it mounts the volume at `/User`, so a bundle
 can be unpacked into `/User/Apps` on a new one. Only `Home/` is needed: a volume with no

@@ -4,7 +4,7 @@ Upstream's decoder, written for CrabbyAvif over Android's MediaCodec, takes the 
 only the PQ and HLG transfers, and decodes 8 bits a channel. Over libavif this also takes the CICP
 primaries (BT.709/sRGB, BT.2020, Display P3) and an SDR transfer it can describe exactly (sRGB's,
 BT.709's, gamma 2.2, linear), so a phone's Display P3 photograph keeps its gamut, and decodes a
-picture of more than 8 bits at 16. See services/color-proposal.md, Images.
+picture of more than 8 bits at 16. See services/color.md, Images.
 
 --- a/src/codec/SkCrabbyAvifCodec.cpp
 +++ b/src/codec/SkCrabbyAvifCodec.cpp

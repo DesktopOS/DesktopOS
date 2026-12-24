@@ -43,7 +43,7 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
   own takes one from its size, or from its pixels where its size is not known
   ([Coordinates and scaling](windows.md#coordinates-and-scaling)).
   What each display is taken to show is what its EDID says, or a standard space chosen for it in
-  the same setting ([color-proposal.md](color-proposal.md#characterizing-a-display)). The
+  the same setting ([color.md](color.md#characterizing-a-display)). The
   brightness, `system.display.brightness`, is the built-in display's.
 
 ## The display protocol
@@ -54,7 +54,7 @@ EDID, the modes it offers, the mode it is lit at, and whether it is a window on 
 outputs all or none, and turns variable refresh on where a mode offers it (`OutputMode`'s minimum
 refresh rate), `output` gives a channel speaking `Output`, which carries the per-screen calls,
 and `accelerator` gives the GPU. `Output.setColor` has an engine that can convert what an output
-shows to its display's colors ([color-proposal.md](color-proposal.md#the-display-engine)). A display taken away puts its output out, and lighting it again is
+shows to its display's colors ([color.md](color.md#the-display-engine)). A display taken away puts its output out, and lighting it again is
 the caller's. [display/edid.h](../user-include/display/edid.h) reads EDIDs, and its `identity()`
 names a display by maker, model and serial number; the compositor adds the connector's name for a
 display without a serial number. Each output keeps its framebuffer for the driver's life, since a

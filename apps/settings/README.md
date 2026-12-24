@@ -225,7 +225,7 @@ built-in display also has a Brightness slider, which writes `system.display.brig
 moves. Last, the Night light section: when (off, sunset to sunrise, or between two times chosen by
 the half hour) and a Warmth slider with its color temperature beside it, which write
 `system.display`'s `nightLight`, `nightFrom`, `nightTo` and `nightTemperature` at each change. See
-[color management](../../services/color-proposal.md). The page reads the displays each time it is
+[color management](../../services/color.md). The page reads the displays each time it is
 chosen and after each change, waiting up to a second for the compositor to take a scale or color
 and five for it to light the display at a mode; a display plugged in while it is shown appears the
 next time. It acts at once, as the Privacy page does, and Settings declares

@@ -27,7 +27,7 @@
 // displays [N]: each output of display/N, display/0 by default, with whether a display is
 // connected to it, what its EDID says, what it is taken to show with no color chosen for it, the
 // modes it offers and the mode it is lit at. See drivers/display.capnp and
-// services/color-proposal.md.
+// services/color.md.
 namespace {
 
 void printMode(::OutputMode::Reader mode) {

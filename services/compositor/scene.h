@@ -296,7 +296,7 @@ public:
   // The image for the current cursor, its sRGB colors converted into `space`, or sRGB's numbers if
   // null; or none: there is no cursor, or it is larger than `maximumSide` to a side or
   // `maximumBytes` of pixels. A display blends its cursor into what the output composed, so it
-  // takes the composition space; see services/color-proposal.md, Composition.
+  // takes the composition space; see services/color.md, Composition.
   std::optional<CursorImage> cursorImage(uint32_t maximumSide, size_t maximumBytes,
                                          sk_sp<SkColorSpace> space = nullptr) const;
 

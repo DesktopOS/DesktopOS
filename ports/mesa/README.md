@@ -252,7 +252,7 @@ no DesktopOS-specific code to present. It offers `display/0` when the display ha
 (`desktop_gpu_open_display`): a `VkDisplayKHR` for each lit output, named by its
 connector and listed again each time a program asks for the displays, each in the one mode it
 is lit at with a plane of its own, `B8G8R8A8` formats and `A2R10G10B10_UNORM_PACK32`, which the
-compositor composes a wide output in ([color](../../services/color-proposal.md#composition)), and
+compositor composes a wide output in ([color](../../services/color.md#composition)), and
 FIFO presentation. A swapchain
 presents on the output its surface's mode belongs to. Swapchain images are frame buffer memory made through Mesa's DRM image
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
@@ -315,7 +315,7 @@ surface makes its own connection through it, and each swapchain another through 
 with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking calls. The surface
 reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
 formats and `A2R10G10B10_UNORM_PACK32`, a swapchain in which attaches its images as `xrgb2101010`
-([ten bits](../../services/color-proposal.md#window-buffers-in-ten-bits)), in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
+([ten bits](../../services/color.md#window-buffers-in-ten-bits)), in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
 Adobe RGB, Display P3's and BT.709's primaries linear, and `PASS_THROUGH_EXT`, the space the
 window's output composes in, which a swapchain says through `desktop_window_surface_set_color`
 before its first commit ([window colors](../../services/windows.md#window-colors)), FIFO

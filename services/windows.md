@@ -29,7 +29,7 @@ the edge; an absolute pointing device, as QEMU's tablet is, reaches only the fir
 to the primary output; with none other in use, the first keeps its workspaces and its screen's size
 until a display is connected again. `Compositor.outputs` reports each output, its display's identity,
 whether it is in use, and where, and what its display is taken to show
-([color-proposal.md](color-proposal.md#characterizing-a-display)). [displays.md](displays.md) gives an overview of several
+([color.md](color.md#characterizing-a-display)). [displays.md](displays.md) gives an overview of several
 displays, from the model to the drivers.
 
 | Component | Responsibility |
@@ -587,7 +587,7 @@ buffers converted into that space, clipping colors outside it, and never shows o
 output composes in sRGB, or in its display's own primaries when the display is wide or its display
 engine cannot convert to it. A program calls it through `Window::setColor`, or for a Vulkan
 swapchain's window, which sets it from the swapchain's color space, `desktop_window_surface_set_color`
-([surface.h](../user-include/window/surface.h)). See [color management](color-proposal.md#windows),
+([surface.h](../user-include/window/surface.h)). See [color management](color.md#windows),
 which also describes the displays' side.
 
 ### Ready fences
@@ -782,7 +782,7 @@ executor, as VmWorker does with those of [Linux's programs](vms/bridge.md#pictur
 `GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
 naming its layout, the layout's memory planes after the pixels, and its format, `xrgb8888` for an
 opaque buffer, `argb8888` for a [translucent](#translucent-windows) one, `xrgb2101010` for an
-opaque one in [ten bits a component](color-proposal.md#window-buffers-in-ten-bits), or `nv12` or
+opaque one in [ten bits a component](color.md#window-buffers-in-ten-bits), or `nv12` or
 `p010` for [video samples](#buffers-of-video-samples) a decoder on the GPU left. The client allocates
 this memory, unlike every other buffer, which the compositor mints:
 
@@ -1511,7 +1511,7 @@ the splash; see [the default wallpaper](../artwork/README.md#the-default-wallpap
 The Compositor reads the file when the setting names another path, or again after a read that
 failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG, GIF, WebP, AVIF and BMP decoders
 ([the port](../ports/skia/README.md)), the first frame of an animated one, into sRGB from the profile
-the file carries, if it carries one ([color](color-proposal.md#composition)), turns the picture
+the file carries, if it carries one ([color](color.md#composition)), turns the picture
 upright by its EXIF orientation, and
 composes it over the color into one opaque image the output's size
 ([wallpaper.h](compositor/wallpaper.h)). That happens again only when the output's size or scale,
@@ -2690,7 +2690,7 @@ pixel is opaque but around a window. There is no picture of a locked session, of
 `kNotReady`.
 
 The pixels are in the space the output [prefers](#window-colors), which the answer describes, so a
-wide display's colors are kept and [night light](color-proposal.md#night-light) is not in them. They are drawn
+wide display's colors are kept and [night light](color.md#night-light) is not in them. They are drawn
 for the picture rather than read back from the display, by `Scene::paintStill`: on the CPU into the
 answer's memory, or on the GPU into an image then copied there. The memory, which is charged to the
 caller, is made [beside composition](#work-beside-composition), and the picture is of the screen as it

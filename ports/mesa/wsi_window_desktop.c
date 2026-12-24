@@ -206,7 +206,7 @@ static const VkFormat surface_formats[] = {
 
 /* What a window's pixels may be (Window.setColor), sRGB first: with VK_EXT_swapchain_colorspace
  * enabled, the spaces the compositor converts from, and PASS_THROUGH_EXT for the space the window's
- * output composes in, which it shows without converting (services/color-proposal.md). Without the
+ * output composes in, which it shows without converting (services/color.md). Without the
  * extension, only sRGB, as Vulkan requires. */
 static const VkColorSpaceKHR surface_color_spaces[] = {
     VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,    VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT,
