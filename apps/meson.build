@@ -579,6 +579,13 @@ program_schemas += {'displays': ['device', 'display', 'service_registry', 'logge
 tool_programs += ['displays']
 package_manifests += files('displays/displays.json')
 
+# Raises the panel's backlight while its picture darkens to match; see services/color.md, The
+# display engine.
+program_sources += {'headroom': files('displays/headroom.cpp')}
+program_schemas += {'headroom': ['device', 'display', 'service_registry', 'terminal', 'logger']}
+tool_programs += ['headroom']
+package_manifests += files('displays/headroom.json')
+
 # The compositor's composition passes on an output; see services/windows.md, Measuring composition.
 program_sources += {'passes': files('displays/passes.cpp')}
 program_schemas += {'passes': ['window', 'keyboard', 'pointer', 'service_registry', 'logger']}

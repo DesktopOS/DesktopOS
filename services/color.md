@@ -212,6 +212,13 @@ displays that have an engine are AMD's and Intel's, which both take ten bits.
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common.
 
+`headroom` ([headroom.cpp](../apps/displays/headroom.cpp)), run from the launcher, raises the built-in
+panel's backlight while the engine's matrix darkens the picture by the same factor, and back. It
+shows by eye whether the panel's light follows `setBrightness`'s levels, and how well a change of one
+hides a change of the other, which are separate calls and need not reach the same frame. Its keys set
+the factor, the ramp, which of the two goes first and a correction to the picture. It takes the
+backlight's floor to be the XPS 13's.
+
 ### Night light
 
 `system.display.nightLight` is off, `sunset` (from sunset to sunrise) or `hours`
