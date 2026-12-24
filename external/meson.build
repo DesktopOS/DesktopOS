@@ -1092,6 +1092,14 @@ mlibc_unistd_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+mlibc_uio_overlay = custom_target(
+  'mlibc-uio-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'sys-uio.cpp',
+  output: 'mlibc-sys-uio.cpp',
+  command: [mlibc_overlay_tool, 'uio', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_posix_stdlib_overlay = custom_target(
   'mlibc-posix-stdlib-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'posix_stdlib.cpp',
@@ -1356,6 +1364,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_stdlib_overlay
     elif path == 'options/posix/generic/unistd.cpp'
       sources += mlibc_unistd_overlay
+    elif path == 'options/posix/generic/sys-uio.cpp'
+      sources += mlibc_uio_overlay
     elif path == 'options/posix/generic/posix_stdlib.cpp'
       sources += mlibc_posix_stdlib_overlay
     elif path == 'options/internal/generic/stdlib.cpp'

@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -345,11 +346,26 @@ int usePositionedTransfers() {
   check((pread(descriptor, back, 1, -1) < 0) && (errno == EINVAL),
         "pread() at a negative offset did not fail with EINVAL");
 
+  // The same through vectors, one of them empty, and a read that ends partway through one.
+  char parts[2][5] = {};
+  struct iovec from[] = {
+      {const_cast<char *>("vec"), 3}, {nullptr, 0}, {const_cast<char *>("tors"), 4}};
+  struct iovec into[] = {{parts[0], 4}, {nullptr, 0}, {parts[1], 4}};
+  check(pwritev(descriptor, from, 3, 200) == 7, "pwritev() was short");
+  check((preadv(descriptor, into, 3, 200) == 7) && !strcmp(parts[0], "vect") &&
+            !strcmp(parts[1], "ors"),
+        "preadv() read other bytes");
+  check(preadv(descriptor, into, 3, 300) == 0, "preadv() past the end read something");
+  check(lseek(descriptor, 0, SEEK_CUR) == 0, "preadv() or pwritev() moved the position");
+
   int ends[2] = {-1, -1};
   if (pipe(ends) == 0) {
     errno = 0;
     check((pwrite(ends[1], "x", 1, 0) < 0) && (errno == ESPIPE),
           "pwrite() to a pipe did not fail with ESPIPE");
+    errno = 0;
+    check((pwritev(ends[1], from, 3, 0) < 0) && (errno == ESPIPE),
+          "pwritev() to a pipe did not fail with ESPIPE");
     close(ends[0]);
     close(ends[1]);
   }

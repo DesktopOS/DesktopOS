@@ -716,6 +716,75 @@ def overlay_posix_file_io(source: str) -> str:
     )
 
 
+def overlay_uio(source: str) -> str:
+    """preadv() and pwritev(), which mlibc does not have. Each is one transfer through a buffer as large as the vectors
+    together, as writev() is, since every transfer is a round trip to what serves the file."""
+    source = replace_function(
+        source,
+        "ssize_t preadv(int, const struct iovec *, int, off_t)",
+        """// The bytes the vectors hold together, or false for a total that does not fit the return value.
+static bool total_of(const struct iovec *iovs, int iovc, size_t *total) {
+\t*total = 0;
+\tfor(int i = 0; i < iovc; i++) {
+\t\tif(iovs[i].iov_len > SSIZE_MAX - *total)
+\t\t\treturn false;
+\t\t*total += iovs[i].iov_len;
+\t}
+\treturn iovc >= 0;
+}
+
+ssize_t preadv(int fd, const struct iovec *iovs, int iovc, off_t offset) {
+\tsize_t total;
+\tif(!total_of(iovs, iovc, &total)) {
+\t\terrno = EINVAL;
+\t\treturn -1;
+\t}
+\tif(iovc == 1)
+\t\treturn pread(fd, iovs[0].iov_base, total, offset);
+
+\tauto whole = static_cast<char *>(malloc(total ? total : 1));
+\tif(!whole)
+\t\treturn -1;
+\tauto moved = pread(fd, whole, total, offset);
+\tsize_t at = 0;
+\tfor(int i = 0; moved > 0 && at < static_cast<size_t>(moved); i++) {
+\t\tauto size = frg::min(iovs[i].iov_len, static_cast<size_t>(moved) - at);
+\t\tif(size)
+\t\t\tmemcpy(iovs[i].iov_base, whole + at, size);
+\t\tat += size;
+\t}
+\tfree(whole);
+\treturn moved;
+}""",
+    )
+    return replace_function(
+        source,
+        "ssize_t pwritev(int, const struct iovec *, int, off_t)",
+        """ssize_t pwritev(int fd, const struct iovec *iovs, int iovc, off_t offset) {
+\tsize_t total;
+\tif(!total_of(iovs, iovc, &total)) {
+\t\terrno = EINVAL;
+\t\treturn -1;
+\t}
+\tif(iovc == 1)
+\t\treturn pwrite(fd, iovs[0].iov_base, total, offset);
+
+\tauto whole = static_cast<char *>(malloc(total ? total : 1));
+\tif(!whole)
+\t\treturn -1;
+\tsize_t at = 0;
+\tfor(int i = 0; i < iovc; i++) {
+\t\tif(iovs[i].iov_len)
+\t\t\tmemcpy(whole + at, iovs[i].iov_base, iovs[i].iov_len);
+\t\tat += iovs[i].iov_len;
+\t}
+\tauto moved = pwrite(fd, whole, total, offset);
+\tfree(whole);
+\treturn moved;
+}""",
+    )
+
+
 def overlay_case_conversion(source: str, locale_type: str, locale: str, names: list[str]) -> str:
     """tolower_l() and toupper_l() map a byte through the locale's table, as tolower() and toupper()
     do, so a byte that is not a whole character, as every byte above 0x7f is in a UTF-8 locale,
@@ -895,6 +964,7 @@ def main() -> None:
             "internal-ctype",
             "posix-ctype",
             "getopt",
+            "uio",
         ],
     )
     parser.add_argument("input", type=Path)
@@ -962,6 +1032,8 @@ def main() -> None:
         source = overlay_posix_file_io(source)
     elif args.kind == "getopt":
         source = overlay_getopt(source)
+    elif args.kind == "uio":
+        source = overlay_uio(source)
     args.output.write_text(source)
 
 
