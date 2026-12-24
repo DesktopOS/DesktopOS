@@ -137,8 +137,9 @@ auth value, then the slot.
 - **When the password is sealed.** A password set, changed, or chosen to encrypt with is sealed to
   the TPM the machine has. A slot of the password alone, which `mkdesktopfs --encrypt` writes and a
   machine without a TPM keeps, is sealed the first time the password opens it on a machine with one.
-  Without a TPM, or with one that does not seal, such as one whose owner hierarchy has a password,
-  the slot stays the password's alone, and the log says why.
+  The TPM has to unseal the secret again before the slot is written. Without a TPM, or with one that
+  does not seal, such as one whose owner hierarchy has a password, the slot stays the password's
+  alone, and the log says why.
 - **The lock screen**, once a password has opened the record since LockScreen started, compares what
   is typed with a check kept from it, HKDF-SHA256 of the stretched password, in constant time,
   needing neither the TPM nor the disk, so mistyping it there counts toward nothing. At boot, and

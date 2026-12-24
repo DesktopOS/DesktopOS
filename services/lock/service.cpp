@@ -33,6 +33,7 @@
 #include <lock.capnp.h>
 #include <lock.rpc.h>
 #include <memory>
+#include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <optional>
 #include <power.capnp.h>
@@ -534,8 +535,8 @@ private:
                                    Secret &wrapping, std::string &why);
 
   // A new password slot's pieces: the password stretched with a new salt, and where the machine has
-  // a TPM that seals, what it sealed and the secret it sealed. Without one the slot is the
-  // password's alone.
+  // a TPM that seals and unseals again, what it sealed and the secret it sealed. Without one the
+  // slot is the password's alone.
   struct NewSlot {
     Stretched stretched;
     std::vector<uint8_t> sealed;
@@ -1333,6 +1334,17 @@ base::Async<bool> Lock::seal(const Stretched &stretched, std::vector<uint8_t> &s
   if (tpmAuth(stretched, auth) &&
       (RAND_bytes(secret.data(), static_cast<int>(secret.size())) == 1)) {
     result = co_await tpm->seal(auth, secret, sealed);
+
+    // Unsealed once before a slot depends on it, since the slot it replaces opened without the TPM.
+    if (result == Unsealed::kUnsealed) {
+      Secret opened;
+      result = co_await tpm->unseal(sealed, auth, opened);
+      if ((result == Unsealed::kUnsealed) &&
+          ((opened.size() != secret.size()) ||
+           CRYPTO_memcmp(opened.data(), secret.data(), secret.size()))) {
+        result = Unsealed::kFailed;
+      }
+    }
   }
   if (result != Unsealed::kUnsealed) {
     base::logWarning(
