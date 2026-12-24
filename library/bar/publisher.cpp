@@ -18,6 +18,8 @@ Actions::~Actions() = default;
 
 void Actions::opened(std::string) {}
 
+void Actions::dismissed() {}
+
 base::Async<Form> Actions::activate(std::string) { co_return Form{}; }
 
 void Actions::setLevel(double) {}
@@ -30,18 +32,19 @@ base::Async<Form> Actions::submit(std::string, std::vector<Value>) { co_return F
 
 namespace {
 
-// Whether the state offers `entry` to activate: an enabled action among its menus' entries or its
-// notice's, or with an empty entry, an icon that acts when pressed.
+// Whether the state offers `entry` to activate: an enabled action among its menus' entries, a
+// button of a time-critical status, or with an empty entry, an icon that acts when pressed.
 bool offers(const State &state, const std::string &entry) {
   if (entry.empty()) {
     return state.popup == Popup::Action;
   }
+  if (state.status.state == window::StatusState::kCritical &&
+      std::ranges::contains(state.status.actions, entry, &window::StatusAction::id)) {
+    return true;
+  }
   auto offered = [&](const Entry &each) {
     return each.kind == Entry::Kind::Action && each.enabled && each.identifier == entry;
   };
-  if (std::ranges::any_of(state.notice.actions, offered)) {
-    return true;
-  }
   if (state.popup != Popup::Menus) {
     return false;
   }
@@ -78,6 +81,7 @@ struct Publisher::Connection : public rpc::BarItem::Service {
   }
 
   base::rpc::Handled opened(OpenedContext context) override {
+    publisher.seen();
     publisher.actions_.opened(context.params().getMenu().cStr());
     context.reply();
     co_return;
@@ -88,6 +92,9 @@ struct Publisher::Connection : public rpc::BarItem::Service {
     if (!offers(publisher.state_, entry)) {
       context.fail(SystemCallError::kNotFound);
       co_return;
+    }
+    if (entry.empty()) {
+      publisher.seen();
     }
     auto form = co_await publisher.actions_.activate(std::move(entry));
     write(form, context.results().initForm());
@@ -146,6 +153,18 @@ struct Publisher::Connection : public rpc::BarItem::Service {
     context.reply();
   }
 
+  base::rpc::Handled dismissed(DismissedContext context) override {
+    const auto &status = publisher.state_.status;
+    if (status.state != window::StatusState::kCritical ||
+        status.line != context.params().getLine().cStr()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    publisher.settle();
+    publisher.actions_.dismissed();
+    context.reply();
+  }
+
   // Posted, so that what `ended` does, such as connecting again, runs after the server's callback.
   static void disconnected(void *state) {
     auto &connection = *static_cast<Connection *>(state);
@@ -183,6 +202,11 @@ void Publisher::connect(base::Channel client, std::function<void()> ended) {
 
 void Publisher::publish(State state) {
   state.announced = state_.announced;
+  if (state.status == settled_) {
+    state.status = {};
+  } else {
+    settled_ = {};
+  }
   if (state == state_) {
     return;
   }
@@ -192,6 +216,17 @@ void Publisher::publish(State state) {
 
 void Publisher::announce() {
   ++state_.announced;
+  changed();
+}
+
+void Publisher::seen() {
+  if (window::endsOnceSeen(state_.status.state)) {
+    settle();
+  }
+}
+
+void Publisher::settle() {
+  settled_ = std::exchange(state_.status, {});
   changed();
 }
 

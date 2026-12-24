@@ -517,7 +517,10 @@ message, and checks against it. Known cases:
   folder. An installed application may put an item on the bar with `windows:bar`, given as declared,
   which the Shell draws with the application's own picture and name and lets show no dialog, so it
   cannot pass for the system's or ask for a password there
-  ([items of applications](library/bar/README.md#items-of-applications)). There is no synthesized
+  ([items of applications](library/bar/README.md#items-of-applications)). Showing a toast over other
+  programs needs `windows:interrupt`, which the review sheet asks about: it names the program, never
+  takes the keyboard, and shows nothing of what it says over the lock screen
+  ([the toast](services/status.md#the-toast)). There is no synthesized
   input, which would be a scope of its own.
   [Automation](library/automation/README.md), which reads and drives another window's controls in
   its own process rather than through the compositor's input, is one, `windows:automate`, which no

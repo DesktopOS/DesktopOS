@@ -195,8 +195,14 @@ the request.
 Before the bar items is a mark for the most urgent [status](../../services/status.md) anywhere that is
 not on screen, or that waits for a person, and after it how many wait for one. With none, it is not
 there. Its tooltip is that status, and pressing it opens the list of them all, in which choosing one
-goes to its window. Super+; goes to them in turn. The shell follows `Compositor.statuses`, and
-[statuses.h](statuses.h) decides what each place shows, which the build machine tests.
+goes to its window or opens its item's menu. Super+; goes to them in turn. The shell follows
+`Compositor.statuses` and the bar items' own, and [statuses.h](statuses.h) decides what each place shows,
+which the build machine tests.
+
+A time-critical status is shown in the [toast](../../services/status.md#the-toast), a
+[HUD surface](../../services/windows.md#hud-surfaces) that [toasts.h](toasts.h) draws. The shell follows
+`Compositor.locked` to show less of it over the lock screen, asks the compositor to light a dark display
+for a new one, and adds each application that shows one to `system.panel.interrupt`.
 
 ## Bar items
 
@@ -239,12 +245,7 @@ item's picture, a meter and its text, in the HUD's colors ([notice.h](notice.h))
 item reports it. A slider or Settings changing the level announces nothing. Nothing tests this
 automatically; it was checked on the screen under QEMU with the volume keys.
 
-A notice with actions, as a [crash's](../../services/crashreporter.md#on-the-desktop) has, shows
-the item's picture and its text with a button for each action below, and stays for 15 seconds, or
-until one is pressed, which closes it and acts as choosing the action from the item's menu does: a
-dialog the item answers with opens. Its surface takes the pointer but not focus as it opens, so
-what a person is typing stays where it was; pressing it focuses it, and focus leaving closes it.
-This was checked on the screen under QEMU with a crash on 2026-11-02.
+While a [toast](../../services/status.md#the-toast) is up, the notice is its last row.
 
 A saved [screenshot](#screenshots) shows a notice as well, as long as a level's.
 

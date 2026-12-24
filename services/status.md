@@ -1,12 +1,15 @@
 # Status
 
 A program says what state it is in, and the desktop shows that as a quiet mark on its tab, its
-workspace's button and the bar. A status is a fact about a window rather than a message: there is
-one at a time, the newest replaces the last, and it goes when it stops being true. There is no
+workspace's button and the bar, or for the few things that cannot wait, as a [toast](#the-toast). A
+status is a fact about a window or a [bar item](../library/bar/README.md) rather than a message: there
+is one at a time, the newest replaces the last, and it goes when it stops being true. There is no
 notification service and no list of messages to clear.
 
-The compositor holds the windows' statuses ([statuses.h](compositor/statuses.h)), and the Shell
-follows them and draws the bar's part ([apps/shell/statuses.h](../apps/shell/statuses.h)). The
+The compositor holds the windows' statuses ([statuses.h](compositor/statuses.h)), and each item's
+service or program its item's. The Shell follows them all and draws the bar's part
+([apps/shell/statuses.h](../apps/shell/statuses.h)) and the toast
+([toasts.h](../apps/shell/toasts.h)). The
 record is [status.capnp](../library/window/status.capnp), and as plain values, with the rules for
 what one may hold, [`<window/status.h>`](../user-include/window/status.h).
 
@@ -16,7 +19,7 @@ In order of urgency, by which one mark is chosen where several windows share a p
 
 | State | Means | Its line says | Goes when |
 |---|---|---|---|
-| Time-critical | Useless if dealt with later: a call, an alarm | What it is about | A person answers it, or the program withdraws it |
+| Time-critical | Useless if dealt with later: a call, an alarm | What it is about | A person dismisses it, or the program withdraws it |
 | Waiting for you | It cannot go on without a person | The question | The program says it has its answer |
 | Failed | It stopped with a problem | The reason | A person looks at the window |
 | New | There is something a person has not seen | The result, or a summary of what is unread | A person looks at the window |
@@ -25,7 +28,9 @@ In order of urgency, by which one mark is chosen where several windows share a p
 The line describes everything outstanding rather than the last event, as "Dana and 2 others" does, so
 that a newer message does not hide an older one. It is one line of at most 160 bytes.
 
-A time-critical status is shown as Waiting for you.
+A time-critical status also says its kind, a call, an alarm or something else, and can have up to three
+buttons. A program withdraws it once it is over, and may leave a quieter one in its place, as a missed
+call leaves New.
 
 Looking at a window means giving it the keyboard focus; a dialog or a popup with the focus counts for
 the window it belongs to. The compositor judges it, so that every program's status goes the same way:
@@ -36,7 +41,10 @@ the window it belongs to. The compositor judges it, so that every program's stat
 - A window that can be seen but does not have the focus keeps its status, and marks its own tab and
   nothing above it.
 
-A status goes with its window, is not kept across a restart, and has no effect on sleep: a program
+Looking at a bar item means opening its menu or its slider, or pressing its icon if that is all it
+does.
+
+A status goes with its window or item, is not kept across a restart, and has no effect on sleep: a program
 that needs the computer awake takes a [power hold](power.md#holding-the-machine-awake).
 
 ## Where it shows
@@ -47,7 +55,8 @@ A mark appears at each step between a person and the window:
 |---|---|---|
 | Tab or caption | The window's own mark, and its line as a tooltip | Every window |
 | Workspace's button | The most urgent mark in the workspace | Those not on screen |
-| Bar | The most urgent mark anywhere, and how many are waiting for a person | Those not on screen, and every one waiting for a person |
+| Bar item | Its own mark on its icon, and its line in the tooltip | Every item on the bar |
+| Bar | The most urgent mark anywhere, and how many are waiting for a person | Those not on screen, and every window and item waiting for a person |
 
 Each state's mark has a shape as well as a color, drawn by `drawing::drawStatus`
 ([`<drawing/status.h>`](../user-include/drawing/status.h)) wherever it appears: a red disc with an
@@ -59,20 +68,70 @@ pointer leaves or presses. A window that is fullscreen has no caption, and hides
 output.
 
 With nothing to report, the bar shows nothing extra. Pressing its mark opens the list: a row for each
-window with a status, with its mark, line, title and workspace, in order of urgency and then newest
-first. Choosing a row goes to its window. A status with no line is named by its state.
+window or item with a status, with its mark, line, title and workspace, in order of urgency and then
+newest first. Choosing a row goes to its window, or opens the item's menu. A status with no line is
+named by its state. An item a person has hidden from the bar shows only a time-critical status.
 
 ### The status key
 
-Super+; goes to the window with the most urgent status, and from the window of one, to the next in the
-list's order, and after the last to the first. The compositor sends it to the panel as `status`
-([Panel events](windows.md#panel-events)), and the Shell chooses, since the order is the list's.
+Super+; goes to the most urgent status, a window's by bringing it forward and an item's by opening its
+menu, and from that one, to the next in the list's order, and after the last to the first. While a
+toast is up and does not have the keyboard, it moves the keyboard there instead. The compositor sends
+it to the panel as `status` ([Panel events](windows.md#panel-events)), and the Shell chooses, since
+the order is the list's.
+
+## The toast
+
+A time-critical status is shown over whatever a person is doing, at the top right under the bar, or at
+the top over a fullscreen window: the program's icon and name, the line, the buttons its program gave
+it, and a cross. It stays until it is answered, dismissed or withdrawn.
+
+- **A button** is passed to the program, which may then bring one of its windows forward
+  ([Activation](windows.md#activation)).
+- **The cross** ends the status and tells the program. Pressing the text goes to the window, or opens
+  the item's menu, and leaves the status as it is.
+- **The keyboard** stays where it is as a toast appears. Super+; moves it to the toast's first button,
+  where Tab and Enter work it and Escape dismisses the status the focus is in. It goes back once the
+  toast closes.
+- **A press counts** only once what is in the toast has stayed in place for half a second, so one meant
+  for what was there before does nothing.
+- **Several programs** each have their own part, the newest at the top, up to three. A program with
+  more than one has only its newest there. The rest are in the list.
+- **It appears** on the display in use, is left out of [screenshots](windows.md#screenshots), and makes
+  no sound. A volume or brightness [notification](../apps/shell/README.md#notifications) meanwhile is
+  its last row.
+
+A dark display is lit for a new one, as by a key, and goes dark again after its usual time; a
+[closed lid](windows.md#display-blanking) keeps it dark, and a sleeping computer does not wake.
+
+Over the lock screen, the toast shows only the program and the kind, such as "Incoming call", with
+Dismiss. The line and the program's buttons show once the session is unlocked. The lock screen keeps the
+keyboard.
+
+### Who may interrupt
+
+A program needs `windows:interrupt`. An installed application is given it on its
+[review sheet](policy.md#the-review-sheet), and a program started from a Terminal has it with
+[full access](../library/loader.md#declared-use). The time-critical status of a program without it is
+shown as Waiting for you, without its buttons.
+
+An application is listed in the `system.panel.interrupt` setting, on the Panel page of Settings, once it
+has interrupted, where it can be turned off. That takes effect at once, on a status already showing too.
+
+A bar item's time-critical status interrupts if its service's manifest declares the scope, or for an
+[application's item](../library/bar/README.md#items-of-applications), if the application was given it.
+The system's own are not listed in the setting.
+
+What a program in a Terminal reports is never time-critical ([Program
+status](terminal.md#program-status)).
 
 ## Where it comes from
 
 | Source | Status |
 |---|---|
 | A Terminal | How a long command ended, and what programs in it [report](terminal.md#status) |
+| The battery's item | Time-critical once it is [almost empty](power.md#the-battery-on-the-bar) |
+| The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop) |
 
 ## The calls
 
@@ -96,6 +155,15 @@ window forward by its status, or answers a time-critical one, which it names by 
 answer to one status never reaches the next. Both need `windows:desktop`, since a line can say what a
 person is doing in another program.
 
+A bar item's status is part of its state, `BarItem.State.status`: a service or program sets
+`bar::State::status` and publishes it. [`bar::Publisher`](../library/bar/README.md#publishing-an-item)
+stops showing a New or Failed status once a person has looked, and one that was dismissed, until the item
+publishes another. A button of a time-critical one calls `activate` with its id, and dismissing calls
+`dismissed`.
+
+`Compositor.light` lights a dark display, and `HudPlacement.toast` and `lockedToast` place the toast's
+[HUD surface](windows.md#hud-surfaces).
+
 A working status keeps its serial and the time it began as its line and progress change, so work that
 reports each step does not move about the list, and progress is kept in hundredths, so reporting every
 byte wakes nobody.
@@ -104,5 +172,6 @@ byte wakes nobody.
 
 `window statuses` tests the compositor's rules on the build machine, `window frames` where the mark is
 drawn, `terminal reports` what a Terminal makes of what programs write, and `declarative controls`
-what the bar and the list show. The suite's `useStatus` sets, lists, chooses and clears statuses
+what the bar, the list and the toast show. `idle blanking` tests lighting a dark display, and
+`input routing` that a toast leaves the keyboard alone. The suite's `useStatus` sets, lists, chooses and clears statuses
 against the running compositor, and lists the one a program in a Terminal reports.

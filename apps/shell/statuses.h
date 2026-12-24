@@ -22,14 +22,18 @@
 #include <vector>
 #include <window/status.h>
 
-// The statuses windows report (services/status.md): which are most urgent, what the bar and the
-// workspaces' buttons show of them, and the list the bar's mark opens. Nothing here talks to the
-// compositor, so it is tested on the build machine.
+// The statuses windows and bar items report (services/status.md): which are most urgent, what the
+// bar and the workspaces' buttons show of them, and the list the bar's mark opens. Nothing here
+// talks to the compositor, so it is tested on the build machine.
 namespace desktop::shell {
 
-// A window's status, as Compositor.statuses lists it, and the name of the workspace it is in.
+// A window's status, as Compositor.statuses lists it, and the name of the workspace it is in; or a
+// bar item's, which has no window or workspace, and is always `shown`, since the item's icon has
+// its mark.
 struct Reported {
   uint32_t window = 0;
+  // The item's key (Item::service), or empty for a window's.
+  std::string item;
   std::string application;
   std::string title;
   uint32_t workspace = 0;
@@ -43,7 +47,9 @@ struct Reported {
   bool operator==(const Reported &) const = default;
 
   // The key of its row in the list.
-  std::string key() const { return "status-" + std::to_string(window); }
+  std::string key() const {
+    return "status-" + (item.empty() ? std::to_string(window) : keyOf(item));
+  }
 };
 
 // Most urgent first, and of those as urgent, the newest.
@@ -95,13 +101,17 @@ inline Summary summarize(const std::vector<Reported> &statuses, uint32_t workspa
   return summary;
 }
 
-// Where the status key goes from the window `current`: from one of `statuses`, which are ranked, to
-// the one after it, and from the last, or from anywhere else, to the first. Null with none to go to
-// but `current` itself.
-inline const Reported *nextStatus(const std::vector<Reported> &statuses, uint32_t current) {
-  auto at = std::ranges::find(statuses, current, &Reported::window);
+// Where the status key goes from the window `current`, or from the bar item `item` whose menu is
+// open, if any: from one of `statuses`, which are ranked, to the one after it, and from the last,
+// or from anywhere else, to the first. Null with none to go to but the current one itself.
+inline const Reported *nextStatus(const std::vector<Reported> &statuses, uint32_t current,
+                                  const std::string &item = {}) {
+  auto here = [&](const Reported &each) {
+    return item.empty() ? each.item.empty() && each.window == current : each.item == item;
+  };
+  auto at = std::ranges::find_if(statuses, here);
   auto next = at == statuses.end() || at + 1 == statuses.end() ? statuses.begin() : at + 1;
-  return next == statuses.end() || next->window == current ? nullptr : &*next;
+  return next == statuses.end() || here(*next) ? nullptr : &*next;
 }
 
 namespace controls {

@@ -209,6 +209,8 @@ int main() {
           hudArea(screen, 29, HudPlace::kNotification, 200, 60) == Rectangle{792, 37, 200, 60});
     check("a notification rises to the top without the panel",
           hudArea(screen, 0, HudPlace::kNotification, 200, 60) == Rectangle{792, 8, 200, 60});
+    check("a toast is where a notification is",
+          hudArea(screen, 29, HudPlace::kToast, 200, 60) == Rectangle{792, 37, 200, 60});
   }
 
   using desktop::compositor::Placement;
@@ -1271,6 +1273,40 @@ int main() {
 
     seat.place({preview}, out, 2);
     checkValue("focus leaving its parent does not land on it", seat.focus(), 0);
+  }
+
+  // A toast takes presses without taking the keyboard, which it can be given and which passes on
+  // from it as from any other.
+  {
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle window{0, 0, 600, 600};
+    Rectangle toast{700, 20, 280, 80};
+    Placement below{1, window, window, 120};
+    Placement above{2, toast, toast, 120};
+    above.quiet = true;
+    seat.place({below, above}, out);
+    seat.focusOn(1, out);
+
+    out.clear();
+    auto pressed = seat.pointer(kAbsolute, 720, 40, kLeft, kPress, 0, 0, out);
+    auto heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.window == 2 && delivery.event.kind == Input::kButton;
+    }
+    check("a press on a toast reaches it", heard && pressed.pressed == 2);
+    checkValue("and leaves the keyboard where it was", seat.focus(), 1);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    seat.focusOn(2, out);
+    checkValue("a toast can be given the keyboard", seat.focus(), 2);
+    seat.place({below}, out, 1);
+    checkValue("which goes back once it closes", seat.focus(), 1);
+    seat.place({above}, out, 2);
+    checkValue("the keyboard does not pass on to a toast", seat.focus(), 0);
   }
 
   // A press inside a window keeps the pointer there until release, so a drag leaving the window

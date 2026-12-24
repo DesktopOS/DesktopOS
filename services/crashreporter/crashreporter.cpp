@@ -56,7 +56,7 @@ constexpr size_t kLoggedFramesOfRaiser = 64;
 constexpr size_t kLoggedFramesOfOthers = 16;
 
 // How long a crashed application is held stopped, so Debug can give it to a debugger, when a Shell
-// is there to offer Debug: as long as the Shell shows the notice.
+// is there to offer Debug.
 constexpr auto kHoldTime = std::chrono::seconds(15);
 
 // Where lldb-server waits for a debugger. One crash is debugged at a time.
@@ -202,6 +202,13 @@ public:
   // Serves a caller of the bar item's name; see library/bar/README.md.
   void connectItem(base::Channel client) { item_.connect(std::move(client)); }
 
+  void opened(std::string) override {
+    for (auto &each : listed_) {
+      each.seen = true;
+    }
+    publish();
+  }
+
   base::Async<bar::Form> activate(std::string entry) override {
     Named named;
     if (!parse(entry, named)) {
@@ -296,13 +303,11 @@ private:
       end(kept, exception);
     }
 
-    // On the desktop: the item, and a notice of the crash.
     publish();
-    item_.announce();
     co_return;
   }
 
-  // Ends a held process its notice is over for, unless Debug gave it to a debugger.
+  // Ends a process that has been held for long enough, unless Debug gave it to a debugger.
   base::Task releaseLater(uint64_t identifier) {
     auto timer = base::TimerRef::create();
     timer.setAfter(kHoldTime);

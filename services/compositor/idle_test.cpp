@@ -177,10 +177,24 @@ int main() {
   {
     Idle idle(kMinute, 0);
     idle.expire(kMinute);
-    idle.light();
+    idle.fail();
     check("a display that could not blank is lit without waking", !idle.blank());
     idle.touch(1);
     check("so nothing is kept", idle.passKey(30, kPress));
+  }
+
+  // Something that needs a person lights the screen as input would, and the next key is for
+  // whatever that shows.
+  {
+    Idle idle(kMinute, 0);
+    check("a lit screen has nothing to light", !idle.light(1));
+    check("but its countdown starts over", !idle.expire(kMinute) && idle.expire(kMinute + 1));
+    check("a dark one is lit", idle.light(2 * kMinute) && !idle.blank());
+    idle.touch(2 * kMinute + 1);
+    check("and keeps no press", idle.passKey(30, kPress));
+    check("then counts down again", !idle.expire(3 * kMinute) && idle.expire(3 * kMinute + 1));
+    idle.lid(false, 4 * kMinute);
+    check("a closed lid keeps it dark", !idle.light(4 * kMinute + 1) && idle.blank());
   }
 
   if (failures) {

@@ -2250,7 +2250,9 @@ lid leaves the previous state alone. See [ACPI lids](acpi/acpi.md#the-lid). Whet
 also suspends the machine is the Power service's decision, not the Compositor's; see
 [the lid](power.md#the-lid). The screen is blanked either way.
 
-With the lid open, any input lights an idle-blanked screen again. What arrived in the batch of
+With the lid open, `Compositor.light`, which the panel calls for a new
+[toast](status.md#the-toast), lights an idle-blanked screen and starts the countdown over, keeping
+nothing from windows, and any input lights it again. What arrived in the batch of
 reports that woke it is partly kept from windows, since it was aimed at a screen showing nothing:
 key and button presses, with their repeats and releases, and scrolling. Motion is delivered, so
 the cursor is where the pointer went.
@@ -2746,15 +2748,16 @@ answer. The Shell's guide is described in [apps/shell/README.md](../apps/shell/R
 ## HUD surfaces
 
 `Window.hud` opens a HUD surface of the panel: an overlay with no frame for the desktop's own
-transient windows, the [launcher](../apps/shell/launcher.md) and volume and brightness
-notifications. Only the panel may open one; any other window gets `kNoCall`.
+transient windows, the [launcher](../apps/shell/launcher.md), volume and brightness
+notifications, and the [toast](status.md#the-toast). Only the panel may open one; any other window gets `kNoCall`.
 
 - **Placement is the compositor's.** The client gives a content size and a placement:
   `launcher`, centered across with its top edge a fifth of the way down and below the panel, so a
   list that grows or shrinks keeps its top, and one too tall for the room below is shortened to end
   eight units above the bottom, as long as that leaves it a third of the output's height; or
-  `notification`, eight units in from the right edge and under the panel. Either is held inside
-  the output, moved up before it is shrunk
+  `notification`, eight units in from the right edge and under the panel. `toast` goes where a
+  notification does, and so does `lockedToast`, which shows only while the session is
+  [locked](#the-locked-session). Each is held inside the output, moved up before it is shrunk
   (`hudArea` in [popup.h](compositor/popup.h), tested on the build machine). `setSize` changes
   the size and places it again by the same rule; `setGeometry` is `kNoCall`. Every arrangement
   places them again, so a fullscreen window hiding the panel moves a notification to the top.
@@ -2766,8 +2769,9 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
 - **Above everything.** HUD surfaces belong to no workspace, a fullscreen window does not hide
   them, and they are drawn and pointed at above other overlays.
 - **Interactive** ones take keyboard focus as they open, whether or not the panel has it, without
-  leaving fullscreen, except a notification, which appears unasked and takes the pointer but not
-  focus until it is pressed. When one closes with focus, focus goes back to the window that had it
+  leaving fullscreen, except a toast, which appears unasked and takes the pointer but not focus, even
+  when it is pressed: the panel gives it focus with `Window.activate`, which is `kNotReady` while the
+  session is locked or a trusted window is open. When one closes with focus, focus goes back to the window that had it
   when it opened, if that is still open and shown; otherwise the usual successor rule applies.
   Dismissal is the client's, as for an independently positioned overlay: it is told `unfocused`
   when a press elsewhere or a workspace change moves focus.
@@ -2776,8 +2780,8 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
 - **They close with the panel**, which sends each `close`.
 
 They count against the overlay limit. The suite's `useHud` checks who may open one, placement,
-resizing, focus taken and given back, focus left alone by a passive surface and by an interactive
-notification, and closing with the panel.
+resizing, focus taken and given back, focus left alone by a passive surface and by a toast until it is
+activated, and closing with the panel.
 
 ## The trusted path
 
@@ -2813,7 +2817,8 @@ The suite's `useTrusted` checks the refusals, placement, modality and focus.
 ## The locked session
 
 While the session is locked, every window but the lock screen is hidden from every output, which
-shows its wallpaper: each hears `hidden`, its buffers are not drawn, and the pointer cannot reach
+shows its wallpaper, except a toast the panel made for it ([`lockedToast`](#hud-surfaces)), which lies
+over the lock screen and never has the keyboard: each hears `hidden`, its buffers are not drawn, and the pointer cannot reach
 it. Keyboard focus goes to the lock screen, the keys and buttons that reach it wait as a trusted
 window's do, and the compositor's shortcuts do nothing; the volume, brightness and media keys still
 work.

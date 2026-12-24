@@ -12,6 +12,7 @@
     "windows:clipboard",
     "windows:screenshots",
     "windows:bar",
+    "windows:interrupt",
     "audio",
     "vms",
     "vms.docker",

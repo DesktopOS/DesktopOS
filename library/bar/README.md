@@ -46,9 +46,10 @@ An item's state is what the bar shows of it:
 - **A notice**: a meter and a line of text, which the bar shows under itself for a moment, with the
   item's icon, whenever the item announces. The keys that change a level announce, as do
   headphones' own volume controls, so the bar shows what they did; see
-  [Notifications](../../apps/shell/README.md#notifications). A notice can have actions instead of
-  the meter, buttons that act as its menu's actions do, as a crash's notice offers Details and
-  Restart.
+  [Notifications](../../apps/shell/README.md#notifications).
+- **A status**: what its program is doing, which marks the icon and starts its tooltip, as a crash
+  shows Failed until the menu is opened. A time-critical one interrupts, if the program may, and its
+  buttons act as the menu's actions do. See [status.md](../../services/status.md).
 - **Whether it is shown**: an item can be absent, as the battery is on a machine without one.
 
 A menu's entries are actions, separators, entries that open another of the item's menus in its
@@ -99,6 +100,10 @@ item does when it is used. The publisher refuses calls the current state does no
 entry or a level the item does not have, before they reach the service. `announce` asks for the
 notice, and `watched` says whether a Shell is connected to see it.
 
+A status goes in `State::status`. The publisher stops showing a New or Failed one once a person has
+opened the item, and a time-critical one they dismissed, which it tells `dismissed`. The same status
+published again stays hidden; publish a different one, or none, before it to show it again.
+
 libbar.so carries the schema's code, so a program naming `bar` in `program_libraries` links no
 second copy.
 
@@ -127,6 +132,8 @@ bar. The Shell shows it so that it cannot pass for the system's
   the first ends with **Hide from the Bar**, which adds the application to `system.panel.hidden`
   ([Bar items](../../apps/shell/README.md#bar-items)). Its own entries whose identifiers start with
   `#shell:` are dropped, since the Shell's are named so.
+- Its status is shown with its name. A time-critical one interrupts only if the program was given
+  [`windows:interrupt`](../../services/status.md#who-may-interrupt).
 - A dialog it answers with is not shown, so it cannot ask for a password on the bar, and it shows
   no notice. It can open a window of its own instead: before the Shell sends it an action a person
   chose, it lets the program bring one window forward
@@ -134,7 +141,8 @@ bar. The Shell shows it so that it cannot pass for the system's
   focus.
 
 The suite's `useApplicationItems` checks that the compositor hands the suite's item over as the
-suite's and that it reads as published, its copy and link entries included, and `useDeclaredUse`
+suite's and that it reads as published, its copy and link entries included, and that its statuses end
+as they are seen and dismissed, and `useDeclaredUse`
 that a program without the scope is refused.
 
 ## Limitations

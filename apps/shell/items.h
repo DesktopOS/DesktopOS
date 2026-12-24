@@ -54,6 +54,11 @@ struct Item {
   bar::State state;
   // Whether the service has answered; until it has, the item is not on the bar.
   bool reported = false;
+  // Whether its program may interrupt a person: its manifest declares `windows:interrupt`, or for
+  // an application, it was given it.
+  bool interrupts = false;
+  // When its status began, on the monotonic clock in microseconds.
+  uint64_t since = 0;
 
   // What the slider, the toggles below it and the choices below them are bound to.
   ui::State<float> level{0};
@@ -77,10 +82,13 @@ struct Item {
     return *held;
   }
 
-  // Takes what the service reported. True if the item announced since it last reported, which
-  // shows its notice; the first report never does.
-  bool receive(bar::State next) {
+  // Takes what the service reported at `now`. True if the item announced since it last reported,
+  // which shows its notice; the first report never does.
+  bool receive(bar::State next, uint64_t now = 0) {
     auto announced = reported && next.announced != state.announced;
+    if (next.status.state != state.status.state) {
+      since = now;
+    }
     state = std::move(next);
     reported = true;
     if (!sending) {
@@ -112,7 +120,8 @@ inline constexpr std::string_view kHideEntry = "#shell:hide";
 // What the bar shows of what an application's item reported, so that it cannot pass for the
 // system's (library/bar/README.md#items-of-applications): a picture of its bundle's icon set, which
 // `icon.name` names, never one of the bar's own pictures or a meter; each of its menus headed by
-// `name`, with the first ending with Hide from the Bar; and no notice.
+// `name`, with the first ending with Hide from the Bar; and no notice. Its status shows beside the
+// application's name wherever it is shown, so it is kept.
 inline bar::State forApplication(bar::State state, const std::string &name) {
   bar::Icon icon;
   icon.name = std::move(state.icon.name);
@@ -132,6 +141,27 @@ inline bar::State forApplication(bar::State state, const std::string &name) {
   return state;
 }
 
+// What the desktop shows of the status the item reported: nothing of one that breaks the rules, and
+// a time-critical one as waiting unless the item's program may interrupt and a person lets it,
+// which `allowed` says.
+inline window::Status statusOf(const Item &item, bool allowed) {
+  auto status = item.state.status;
+  if (!item.shown() || window::problemOf(status) != window::StatusProblem::kNone) {
+    return {};
+  }
+  if (status.state != window::StatusState::kWorking) {
+    status.progress.reset();
+  }
+  if (status.state == window::StatusState::kCritical && !(item.interrupts && allowed)) {
+    status.state = window::StatusState::kWaiting;
+  }
+  if (status.state != window::StatusState::kCritical) {
+    status.kind = window::StatusKind::kOther;
+    status.actions.clear();
+  }
+  return status;
+}
+
 // The order the bar shows items in: as `order` names them, then the rest by name.
 inline std::vector<Item *> ordered(const std::vector<std::unique_ptr<Item>> &items,
                                    const std::vector<std::string> &order) {
@@ -149,15 +179,6 @@ inline std::vector<Item *> ordered(const std::vector<std::unique_ptr<Item>> &ite
     return first != second ? first < second : left->named() < right->named();
   });
   return sorted;
-}
-
-// A key for what an item names, which a slash or a leading # would make a path or a placeholder.
-inline std::string keyOf(std::string identifier) {
-  std::ranges::replace(identifier, '/', '_');
-  if (identifier.empty() || identifier.front() == '#') {
-    identifier.insert(identifier.begin(), '_');
-  }
-  return identifier;
 }
 
 inline ui::Icon glyphOf(bar::Picture picture) {
@@ -210,9 +231,11 @@ inline ui::Supply supplyOf(bar::Supply supply) {
 
 // The item's icon on the bar, keyed by its service, which `pressed` answers unless the item is a
 // reading. A picture of an icon set, as every application's item has, is drawn from `picture`,
-// which the caller found, or as the generic application picture without one.
+// which the caller found, or as the generic application picture without one. The tooltip starts
+// with `line`, what its status says, unless it says so itself.
 inline ui::Element itemIcon(const Item &item, ui::Action pressed,
-                            std::shared_ptr<const drawing::Icon> picture = nullptr) {
+                            std::shared_ptr<const drawing::Icon> picture = nullptr,
+                            const std::string &line = {}) {
   const auto &state = item.state;
   if (state.popup == bar::Popup::None) {
     pressed = {};
@@ -229,8 +252,16 @@ inline ui::Element itemIcon(const Item &item, ui::Action pressed,
     element = ui::icon(item.service, glyphOf(state.icon.picture), state.name, std::move(pressed),
                        state.icon.value, supplyOf(state.icon.supply));
   }
-  element.tooltip = state.tooltip;
+  element.tooltip = state.tooltip.contains(line) ? state.tooltip : line + "\n" + state.tooltip;
   return element;
+}
+
+// Where the mark of an item's status goes on its icon, given its bounds: over the lower right
+// corner of the picture.
+inline ui::Rect itemMark(ui::Rect icon) {
+  constexpr float kMark = 10;
+  auto bottom = std::floor(icon.y + icon.height / 2) + 11;
+  return {icon.x + icon.width - kMark, bottom - kMark, kMark, kMark};
 }
 
 // One of the item's menus: its entries, each choosing through `chosen`.
@@ -498,46 +529,15 @@ inline float formHeight(const ui::Element &content,
   return buttons ? std::ceil(buttons->bounds.y + buttons->bounds.height + kPadding) : 160;
 }
 
-// The actions of the item's notice that its buttons offer: the enabled ones.
-inline std::vector<bar::Entry> noticeActions(const Item &item) {
-  std::vector<bar::Entry> shown;
-  for (const auto &action : item.state.notice.actions) {
-    if (action.kind == bar::Entry::Kind::Action && action.enabled) {
-      shown.push_back(action);
-    }
-  }
-  return shown;
-}
-
-// What the item's notice shows: its icon's picture, a meter, and its text; or with actions, the
-// picture and the text, and a button for each action below, which `pressed` answers. A picture of
-// an icon set is drawn from `picture`, as the bar draws it.
+// What the item's notice shows: its icon's picture, a meter, and its text. A picture of an icon set
+// is drawn from `picture`, as the bar draws it.
 inline ui::Element noticeView(const Item &item,
                               const std::function<float(std::string_view)> &measure,
-                              std::shared_ptr<const drawing::Icon> picture = nullptr,
-                              std::weak_ptr<bool> owner = {},
-                              std::function<void(const bar::Entry &)> pressed = {}) {
+                              std::shared_ptr<const drawing::Icon> picture = nullptr) {
   const auto &notice = item.state.notice;
   auto glyph = item.state.icon.set.empty()
                    ? ui::icon("glyph", glyphOf(item.state.icon.picture), item.state.name)
                    : controls::application("glyph", item.state.name, std::move(picture), false, {});
-  auto actions = noticeActions(item);
-  if (!actions.empty()) {
-    std::vector<ui::Element> buttons;
-    for (const auto &action : actions) {
-      buttons.push_back(
-          ui::button(keyOf(action.identifier), action.label, {owner, [pressed, action] {
-                                                                if (pressed) {
-                                                                  pressed(action);
-                                                                }
-                                                              }}));
-    }
-    return ui::column(
-        "notice",
-        {ui::row("heading", {std::move(glyph), ui::label("text", notice.text)}, {.gap = 10}),
-         ui::row("actions", std::move(buttons), {.gap = 6})},
-        {.gap = 8});
-  }
 
   // At least as wide as a percentage at its widest, so the meter keeps its length as it changes.
   auto text = ui::label("text", notice.text);

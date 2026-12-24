@@ -282,6 +282,9 @@ std::string_view cursorFor(Part part);
 // reaches it, or grabs its frame, without focusing it, and focus passing on from a window that went
 // never lands on it.
 //
+// `quiet` says it takes keyboard focus only when it is given it (Seat::focusOn), as what interrupts
+// a person does: a press on it and focus passing on treat it as they do a `keyless` one.
+//
 // `within` is the output the window is drawn on, when it is not empty. A floating window can be
 // partly past its output's edges, and a part past them is drawn nowhere, so the pointer finds it
 // only within the output, not on another output beside it.
@@ -298,6 +301,10 @@ struct Placement {
   bool dialog = false;
   bool keyless = false;
   Rectangle within;
+  bool quiet = false;
+
+  // Whether a press on it leaves focus where it is.
+  bool aside() const { return keyless || quiet; }
 
   // The part of the frame that is shown.
   Rectangle shown() const { return within.empty() ? Rectangle(frame) : frame.meet(within); }

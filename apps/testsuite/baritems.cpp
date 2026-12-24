@@ -21,7 +21,8 @@
 // declares windows:bar, hands the compositor an item it publishes, takes it back with
 // Compositor.nextBarItem as the Shell does, and follows it. Its entries that copy and open a link
 // arrive as they were published, and the publisher refuses to activate them, since the Shell does
-// what they say. AccessProbe checks that a program without the scope is refused (declared.cpp).
+// what they say. Its statuses end as they are seen and dismissed (services/status.md). AccessProbe
+// checks that a program without the scope is refused (declared.cpp).
 namespace desktop {
 int useApplicationItems();
 
@@ -33,8 +34,10 @@ public:
     activated.push_back(std::move(entry));
     co_return bar::Form{};
   }
+  void dismissed() override { ++dismissals; }
 
   std::vector<std::string> activated;
+  unsigned dismissals = 0;
 };
 
 bar::State published() {
@@ -49,6 +52,19 @@ bar::State published() {
                    bar::Entry::copying("address", "100.64.0.1", "100.64.0.1", "address"),
                    bar::Entry::linking("admin", "Admin Console", "https://example.com/admin")}}};
   return state;
+}
+
+// What the item says it is doing, as the Shell reads it.
+base::Async<window::Status> status(rpc::BarItem::Client &item) {
+  auto answered = co_await item.stateRequest().send();
+  co_return answered.ok() ? bar::read(answered.results().getState()).status : window::Status{};
+}
+
+base::Async<SystemCallError> dismiss(rpc::BarItem::Client &item, const char *line) {
+  auto request = item.dismissedRequest();
+  request.setLine(line);
+  auto dismissed = co_await request.send();
+  co_return dismissed.status();
 }
 
 base::Async<SystemCallError> activate(rpc::BarItem::Client &item, const char *entry) {
@@ -104,6 +120,9 @@ base::Task check(base::Executor &executor, bar::Publisher &publisher, Recorder &
       if (!next.results().getSession()) {
         fail("the suite's item did not name the suite's session");
       }
+      if (!next.results().getInterrupts()) {
+        fail("the suite's item may not interrupt, though the suite may");
+      }
     }
   }
   if (!taken.valid()) {
@@ -132,6 +151,48 @@ base::Task check(base::Executor &executor, bar::Publisher &publisher, Recorder &
       (co_await activate(item, "admin")) != SystemCallError::kNotFound ||
       recorder.activated.size() != 1) {
     fail("an entry that copies or opens a link was activated");
+  }
+
+  // A status that waits to be seen ends once the item's menu has been open, and is not shown again
+  // until the item has said something else.
+  using window::StatusState;
+  auto state = published();
+  state.status = {StatusState::kFailed, "It failed", std::nullopt};
+  publisher.publish(state);
+  if ((co_await status(item)) != state.status) {
+    fail("the item's status did not read as it was published");
+  }
+  auto opening = item.openedRequest();
+  opening.setMenu("main");
+  if (!(co_await opening.send()).ok() || (co_await status(item)).state != StatusState::kNone) {
+    fail("opening the item's menu left its status");
+  }
+  publisher.publish(state);
+  if ((co_await status(item)).state != StatusState::kNone) {
+    fail("a status that was seen came back when it was published again");
+  }
+  publisher.publish(published());
+  publisher.publish(state);
+  if ((co_await status(item)).state != StatusState::kFailed) {
+    fail("a status said anew was not shown");
+  }
+
+  // The buttons of a time-critical one reach the item, and it stays until it is dismissed.
+  state.status = {StatusState::kCritical, "Sign in again", std::nullopt};
+  state.status.actions = {{"sign-in", "Sign In"}};
+  publisher.publish(state);
+  if ((co_await activate(item, "sign-in")) != SystemCallError::kSuccess ||
+      recorder.activated.back() != "sign-in" ||
+      (co_await status(item)).state != StatusState::kCritical) {
+    fail("a button of the item's status did not reach it");
+  }
+  if ((co_await dismiss(item, "It failed")) != SystemCallError::kNotFound) {
+    fail("a status the item no longer has was dismissed");
+  }
+  if ((co_await dismiss(item, "Sign in again")) != SystemCallError::kSuccess ||
+      recorder.dismissals != 1 || (co_await status(item)).state != StatusState::kNone ||
+      (co_await activate(item, "sign-in")) != SystemCallError::kNotFound) {
+    fail("dismissing the item's status did not end it");
   }
 
   itemTransport.stop();

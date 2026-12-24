@@ -20,6 +20,10 @@ std::string named(const char *action, uint64_t identifier) {
 }
 
 std::string quitText(const std::string &program) { return program + " quit unexpectedly"; }
+
+std::string quitText(size_t programs) {
+  return std::to_string(programs) + " programs quit unexpectedly";
+}
 } // namespace
 
 bool parse(const std::string &identifier, Named &named) {
@@ -53,9 +57,7 @@ bar::State itemState(const std::vector<Listed> &crashes) {
   state.popup = bar::Popup::Menus;
 
   const auto &newest = crashes.back();
-  state.tooltip = (crashes.size() == 1)
-                      ? quitText(newest.program)
-                      : std::to_string(crashes.size()) + " programs quit unexpectedly";
+  state.tooltip = (crashes.size() == 1) ? quitText(newest.program) : quitText(crashes.size());
 
   bar::Menu list{"crashes", {}, 0, 0};
   std::vector<bar::Menu> each;
@@ -83,11 +85,12 @@ bar::State itemState(const std::vector<Listed> &crashes) {
     state.menus.push_back(std::move(menu));
   }
 
-  state.notice.text = quitText(newest.program) + ".";
-  state.notice.actions.push_back(
-      bar::Entry::action(named("details", newest.identifier), "Details…"));
-  if (newest.debuggable) {
-    state.notice.actions.push_back(bar::Entry::action(named("debug", newest.identifier), "Debug"));
+  // The newest one not seen is the last to have crashed, since opening the menu shows them all.
+  auto unseen = static_cast<size_t>(std::ranges::count(crashes, false, &Listed::seen));
+  if (unseen) {
+    state.status.state = window::StatusState::kFailed;
+    state.status.line =
+        window::statusText(unseen == 1 ? quitText(newest.program) : quitText(unseen));
   }
   return state;
 }

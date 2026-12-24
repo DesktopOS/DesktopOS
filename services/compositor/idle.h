@@ -77,8 +77,12 @@ public:
   // the display.
   bool expire(uint64_t now);
 
+  // Lights the screen at `now` for something that needs a person, as input would, but keeps no
+  // input from windows. True if it was dark. A closed lid keeps it blank.
+  bool light(uint64_t now);
+
   // Disables the current blanking policy for a display that could not blank.
-  void light() { blank_ = lidClosed_ = waking_ = false; }
+  void fail() { blank_ = lidClosed_ = waking_ = false; }
 
   bool blank() const { return blank_; }
 

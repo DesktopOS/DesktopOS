@@ -423,6 +423,15 @@ enum HudPlacement {
   # Over the content of the window Window.hud's `over` names, at its size, following it as it moves
   # and closing when it closes or goes off screen. For keyboard hints.
   over @2;
+
+  # Where a notification goes, for what interrupts a person: an interactive one that takes presses
+  # without taking the keyboard, which Window.activate gives it, and keeps until another window is
+  # pressed or it closes.
+  toast @3;
+
+  # The same, shown only while the session is locked, above the lock screen, which keeps the
+  # keyboard. Anyone can read it.
+  lockedToast @4;
 }
 
 # One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
@@ -1163,9 +1172,10 @@ interface Compositor {
   # Loader names it (services/windows.md), the channel to follow it on, and the session of the program
   # that put it there, for allowActivation when a person chooses something of the item's. One call
   # waits at a time; another fails with kNotReady. kAccessDenied without `windows:desktop`.
+  # `interrupts` says whether it was given `windows:interrupt`.
   nextBarItem @40 ()
       -> (application :Text, item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"),
-          session :UInt64);
+          session :UInt64, interrupts :Bool);
 
   # Says whether the caller has something to play and whether it plays now, so the keyboard's media
   # keys reach it: until it says otherwise or this connection closes. A program that plays several
@@ -1206,6 +1216,10 @@ interface Compositor {
   # whose status is no longer the one `serial` names or has no such button. kAccessDenied without
   # `windows:desktop`.
   showStatus @47 (window :UInt32, serial :UInt64, answer :StatusAnswer, action :Text) -> ();
+
+  # Lights the screen if it is dark, and starts its countdown over, as a key pressed would. A closed
+  # lid keeps it dark. For what interrupts a person. kAccessDenied without `windows:desktop`.
+  light @48 () -> ();
 }
 
 # What Compositor.showStatus does.
@@ -1776,6 +1790,9 @@ interface Window {
   # fullscreen there ends. Only once its program has been allowed to (Compositor.allowActivation),
   # which a person opening the application again does. kAccessDenied otherwise, and kNoCall for the
   # panel, an overlay or a dialog. See services/windows.md, Activation.
+  #
+  # The panel's toast (HudPlacement.toast) is given the keyboard, which its window gives back as it
+  # closes; kNotReady while the session is locked or a trusted window is open.
   activate @31 () -> ();
 
   # What the pixels of the window's next commit, and of later ones until another call, are: their

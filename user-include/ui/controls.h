@@ -348,9 +348,10 @@ struct Element {
 enum class PopupKind : uint8_t { Anchored, Dialog, Hud };
 
 // Where the compositor places a HUD surface: centered below the panel for the launcher, at the
-// right under it for a notification, or over another window's content, at its size, for keyboard
-// hints (Popup::over). See window::HudPlacement.
-enum class HudPlace : uint8_t { Launcher, Notification, Over };
+// right under it for a notification, over another window's content, at its size, for keyboard hints
+// (Popup::over), or where a notification goes for what interrupts a person: a toast, and one shown
+// only while the session is locked. See window::HudPlacement.
+enum class HudPlace : uint8_t { Launcher, Notification, Over, Toast, LockedToast };
 
 struct Colors;
 
@@ -403,8 +404,9 @@ struct Popup {
   std::function<void(bool)> fullscreened;
 
   // A HUD surface's placement, and whether it takes keyboard focus, which losing dismisses it as it
-  // does an anchored popup. A passive one takes no input. Unlike the other kinds, a HUD surface
-  // takes a later declaration's size.
+  // does an anchored popup. A passive one takes no input. A toast takes presses, but the keyboard
+  // only when its window is activated, and stays when it loses it. Unlike the other kinds, a HUD
+  // surface takes a later declaration's size.
   HudPlace place = HudPlace::Launcher;
   bool interactive = true;
   // The window a HudPlace::Over surface lies over, as the compositor numbers windows

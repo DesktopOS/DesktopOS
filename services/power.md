@@ -391,7 +391,11 @@ charging or discharging, and the voltage, and ends with the
 [holds](#holding-the-machine-awake), one to a line. It is published again whenever they
 change; a machine without a battery shows no item, and so no holds on the bar. Missing readings are left out or said to
 be unknown; a rate in mA stays in mA when the voltage is unknown. Pressing the icon
-does nothing. [item.h](power/item.h) describes it, so the build machine tests it.
+does nothing.
+
+A battery that is discharging and down to 5%, or that the firmware calls critical, gives the item a
+[time-critical status](status.md#the-toast), "Connect power.", which ends once power is connected or the
+battery is taken out. A reading that goes back up does not end it. [item.h](power/item.h) describes it, so the build machine tests it.
 
 ### Measuring power draw
 

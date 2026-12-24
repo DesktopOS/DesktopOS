@@ -374,13 +374,14 @@ void checkItem() {
             service->entries[1].identifier == "debug-2" && !service->entries[1].enabled &&
             service->entries[3].identifier == "dismiss-2",
         "a crash's menu offers Details and Dismiss, and Debug only while it is held");
-  check(state.notice.text == "Network quit unexpectedly." && state.notice.actions.size() == 1 &&
-            state.notice.actions[0].identifier == "details-2",
-        "the notice is the newest crash's, with Details");
-  state = itemState({{1, "Files", "17:01", true}});
-  check(state.notice.actions.size() == 2 && state.notice.actions[1].identifier == "debug-1" &&
-            state.menu("crash-1")->entries[1].enabled,
-        "a held crash offers Debug");
+  check(state.status.state == window::StatusState::kFailed &&
+            state.status.line == "2 programs quit unexpectedly",
+        "the status counts the crashes not seen");
+  state = itemState({{1, "Files", "17:01", false, true}, {2, "Network", "17:02"}});
+  check(state.status.line == "Network quit unexpectedly", "the status names the crash not seen");
+  state = itemState({{1, "Files", "17:01", true, true}});
+  check(state.status == window::Status{}, "crashes that were seen leave no status");
+  check(state.menu("crash-1")->entries[1].enabled, "a held crash offers Debug");
 
   Named named;
   check(parse("debug-12", named) && named.action == "debug" && named.identifier == 12,

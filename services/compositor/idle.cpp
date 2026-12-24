@@ -23,6 +23,15 @@ bool Idle::touch(uint64_t now) {
   return waking_ && !lidClosed_;
 }
 
+bool Idle::light(uint64_t now) {
+  last_ = now;
+  if (!blank_ || lidClosed_) {
+    return false;
+  }
+  blank_ = false;
+  return true;
+}
+
 bool Idle::hold(bool held, uint64_t now) {
   if (held_ == held) {
     return false;

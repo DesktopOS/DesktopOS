@@ -1,4 +1,5 @@
 #include "../shell/model.h"
+#include "../shell/toasts.h"
 #include "arrangement.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkFontMetrics.h"
@@ -5708,7 +5709,8 @@ int tests(const char *output) {
     state.icon.name = "connected";
     state.icon.graphed = true;
     state.popup = bar::Popup::Menus;
-    state.notice = {0.5f, "Connected", {}};
+    state.notice = {0.5f, "Connected"};
+    state.status = {window::StatusState::kCritical, "Sign in", std::nullopt};
     state.announced = 3;
     state.menus = {{"main",
                     {bar::Entry::note("state", "Connected"),
@@ -5743,6 +5745,21 @@ int tests(const char *output) {
     check(tree.find("app:_User_Apps_tailscale_tailscale") != nullptr &&
               item.named() == "/User/Apps/tailscale/tailscale",
           "an application's item is drawn with a picture and named by its application");
+
+    // Its status interrupts only for a program given that, and one a person lets.
+    check(shell::statusOf(item, true).state == window::StatusState::kWaiting &&
+              shell::statusOf(item, true).line == "Sign in",
+          "a time-critical status of a program that may not interrupt waits");
+    item.interrupts = true;
+    check(shell::statusOf(item, true).state == window::StatusState::kCritical &&
+              shell::statusOf(item, false).state == window::StatusState::kWaiting,
+          "a person can stop a program interrupting");
+    auto icon = shell::itemIcon(item, {}, nullptr, "Sign in");
+    check(icon.tooltip.starts_with("Sign in\n"), "an item's tooltip starts with its status");
+    shown.status.line = "Sign\nin";
+    item.receive(shown);
+    check(shell::statusOf(item, true) == window::Status{},
+          "a status that breaks the rules is not shown");
   }
   {
     // A dialog an item gave, as Wi-Fi's Other Network: a name, a check box that disables the
@@ -5932,6 +5949,23 @@ int tests(const char *output) {
               shell::nextStatus(model.statuses, 1)->window == 4,
           "the status key goes to the most urgent window and then to the next");
 
+    // A bar item's has its mark on the item, so it counts on the bar only when it waits for a
+    // person, and the status key goes through it from its open menu.
+    auto withItem = model.statuses;
+    shell::Reported item;
+    item.item = "bar.crashreporter";
+    item.shown = true;
+    item.since = 40;
+    item.status = {StatusState::kFailed, "Files quit unexpectedly", std::nullopt};
+    withItem.push_back(item);
+    shell::rankStatuses(withItem);
+    check(withItem[1].item == "bar.crashreporter" &&
+              shell::nextStatus(withItem, 4)->item == "bar.crashreporter" &&
+              shell::nextStatus(withItem, 4, "bar.crashreporter")->window == 3,
+          "the status key goes through items' statuses too");
+    check(shell::summarize({item}).state == StatusState::kNone,
+          "an item that failed is marked on its own icon alone");
+
     unsigned opened = 0;
     uint32_t chosen = 0;
     model.showStatuses = [&] { ++opened; };
@@ -5968,6 +6002,117 @@ int tests(const char *output) {
     std::erase_if(model.statuses, [](const auto &each) { return each.window == 4; });
     tree.update(model.view());
     check(!tree.find("statuses"), "with nothing to report, the bar shows no mark");
+  }
+  {
+    // The toast: the time-critical statuses, newest first, one for each program and three at most,
+    // each with its buttons, and only its kind over the lock screen.
+    using window::StatusKind;
+    using window::StatusState;
+    std::vector<shell::Reported> statuses;
+    auto call = [&](uint32_t id, const char *application, uint64_t since) {
+      shell::Reported each;
+      each.window = id;
+      each.application = application;
+      each.since = since;
+      each.status = {StatusState::kCritical,
+                     "Dana is calling",
+                     std::nullopt,
+                     StatusKind::kCall,
+                     {{"decline", "Decline"}, {"answer", "Answer"}}};
+      statuses.push_back(each);
+    };
+    call(1, "Phone", 10);
+    call(2, "Phone", 50);
+    call(3, "Clock", 20);
+    call(4, "Mail", 30);
+    call(5, "Chat", 40);
+    shell::Reported waiting;
+    waiting.window = 6;
+    waiting.status = {StatusState::kWaiting, "Ready?", std::nullopt};
+    statuses.push_back(waiting);
+    shell::rankStatuses(statuses);
+    auto shown = shell::toastsOf(statuses);
+    check(shown.size() == 3 && shown[0].window == 2 && shown[1].window == 5 && shown[2].window == 4,
+          "a toast has the newest of each program, up to three");
+
+    std::vector<shell::Toast> toasts{{shown[0], "Phone", nullptr, {}},
+                                     {shown[1], "Chat", nullptr, {}}};
+    ui::Lifetime owner;
+    std::vector<std::string> done;
+    shell::ToastHooks hooks{
+        owner.token(), [&](const shell::Reported &each) { done.push_back("show " + each.key()); },
+        [&](const shell::Reported &each, const std::string &action) {
+          done.push_back(action + " " + each.key());
+        },
+        [&](const shell::Reported &each) { done.push_back("dismiss " + each.key()); }};
+    auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+    auto laid = [&](ui::Tree &tree, ui::Element content) {
+      auto height = shell::toastsHeight(content, measure, 0);
+      tree.measure(measure);
+      tree.update(content);
+      tree.layout(shell::kToastWidth, height, shell::kPadding);
+      return height;
+    };
+    auto press = [&](ui::Tree &tree, const char *id) {
+      const auto *node = tree.find(id);
+      return node && click(tree, node->bounds.x + 4, node->bounds.y + 4);
+    };
+    ui::Tree tree;
+    auto height = laid(tree, shell::toastsView(toasts, false, hooks, measure));
+    check(press(tree, "status-2/head/text") && press(tree, "status-2/buttons/action-answer") &&
+              press(tree, "status-5/head/close"),
+          "a toast's text, buttons and cross can be pressed");
+    check(done == std::vector<std::string>{"show status-2", "answer status-2", "dismiss status-5"},
+          "each does what it says to its own status");
+    const auto *last = tree.find("status-5/buttons/action-answer");
+    check(last && last->bounds.y + last->bounds.height + shell::kPadding == height &&
+              last->bounds.x + last->bounds.width == shell::kToastWidth - shell::kPadding,
+          "the toast is as tall as what it holds, with its buttons at the right");
+    check(shell::toastAt(toasts, last->id) == &toasts[1] && !shell::toastAt(toasts, "toasts"),
+          "the toast a control is in is known");
+
+    const auto *starts = tree.find(shell::firstControl(toasts));
+    check(starts && starts->element.label == "Decline",
+          "the keyboard starts on the newest one's first button");
+
+    auto arrangement = shell::arrangementOf(toasts);
+    toasts[0].reported.status.line = "Dana is calling, 5 seconds";
+    check(shell::arrangementOf(toasts) == arrangement, "a new line moves nothing");
+    toasts[0].reported.status.actions[0].title = "Accept";
+    check(shell::arrangementOf(toasts) != arrangement, "a new button does");
+
+    // Buttons too wide to stand side by side each have a row.
+    toasts.resize(1);
+    toasts[0].reported.status.actions = {{"one", "Remind me in ten minutes"},
+                                         {"two", "Remind me in an hour"}};
+    ui::Tree wide;
+    laid(wide, shell::toastsView(toasts, false, hooks, measure));
+    const auto *one = wide.find("action-one");
+    const auto *two = wide.find("action-two");
+    check(one && two && two->bounds.y > one->bounds.y && two->bounds.x == one->bounds.x,
+          "wide buttons are one to a row");
+
+    // A long line takes two rows and no more.
+    toasts[0].reported.status.actions.clear();
+    ui::Tree brief, lengthy;
+    toasts[0].reported.status.line = "Short";
+    auto shortest = laid(brief, shell::toastsView(toasts, false, hooks, measure));
+    toasts[0].reported.status.line = std::string(20, 'a') + " " + std::string(30, 'b') + " " +
+                                     std::string(30, 'c') + " " + std::string(30, 'd');
+    check(laid(lengthy, shell::toastsView(toasts, false, hooks, measure)) == shortest + 18,
+          "a long line takes a second row");
+
+    done.clear();
+    ui::Tree locked;
+    laid(locked, shell::toastsView(toasts, true, hooks, measure));
+    const auto *text = locked.find("status-2/head/text");
+    check(text && text->element.label == "Phone: Incoming call" && !locked.find("close") &&
+              !locked.find("action-one"),
+          "a locked display shows the program and the kind alone");
+    press(locked, "status-2/head/text");
+    check(press(locked, "status-2/buttons/dismiss") &&
+              done == std::vector<std::string>{"dismiss status-2"},
+          "and only dismisses");
   }
   {
     // A button for each workspace before the launcher, and the current window after it. Pressing

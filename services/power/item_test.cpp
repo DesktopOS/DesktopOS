@@ -85,6 +85,36 @@ int main() {
   battery.charging = true;
   check(power::supply(battery, true) == bar::Supply::Charging, "a charging battery shows the bolt");
 
+  // Little left on battery is time-critical until power is connected.
+  power::Battery low;
+  low.installed = true;
+  low.percent = 6;
+  low.discharging = true;
+  check(!power::almostEmpty(&low, false, false), "6 percent is not almost empty");
+  low.critical = true;
+  check(power::almostEmpty(&low, false, false), "a battery the firmware calls critical is");
+  low.critical = false;
+  low.percent = 5;
+  check(power::almostEmpty(&low, false, false), "5 percent is almost empty");
+  check(!power::almostEmpty(&low, true, true), "connecting power ends it");
+  low.percent = 6;
+  check(power::almostEmpty(&low, false, true), "a reading going up again does not end it");
+  low.discharging = false;
+  low.charging = true;
+  check(!power::almostEmpty(&low, false, true) && !power::almostEmpty(nullptr, false, true),
+        "charging or taking the battery out does");
+  low.charging = false;
+  low.discharging = true;
+  low.percent = 255;
+  check(!power::almostEmpty(&low, false, false), "no reading is not almost empty");
+  low.percent = 4;
+  state = power::batteryItem(&low, false, true, {}, true);
+  check(state.status.state == window::StatusState::kCritical && state.name == "Battery: 4%" &&
+            window::problemOf(state.status) == window::StatusProblem::kNone,
+        "an almost empty battery's status is time-critical");
+  check(power::batteryItem(&low, false, true).status == window::Status{},
+        "any other has no status");
+
   // What holds the machine awake ends the tooltip, oldest first, and a display hold whose program
   // shows no window says so.
   std::vector<power::Holder> holders = {

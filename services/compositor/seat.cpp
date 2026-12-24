@@ -360,10 +360,10 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   // to the successor the caller named, or the newest remaining window within the area given, since
   // windows on screen with none focused would swallow every key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
-    if (const auto *named = placementOf(successor); !named || named->keyless) {
+    if (const auto *named = placementOf(successor); !named || named->aside()) {
       auto newest =
           std::find_if(windows_.rbegin(), windows_.rend(), [&within](const Placement &placement) {
-            return !placement.keyless &&
+            return !placement.aside() &&
                    (within.empty() || !placement.shown().meet(within).empty());
           });
       successor = newest == windows_.rend() ? 0 : newest->window;
@@ -725,11 +725,11 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // Any button's press focuses the window, so a secondary press can open a context menu in one
     // that did not have focus, unless it takes no keyboard, which the press raises instead. Only
     // the left button acts on the frame.
-    auto keyless = pressed && pressed->keyless;
-    if (button && action == kPress && keyless) {
+    auto aside = pressed && pressed->aside();
+    if (button && action == kPress && aside) {
       gesture.pressed = pointing_.window;
     }
-    if (button && button != kLeftButton && action == kPress && pointing_.window && !keyless) {
+    if (button && button != kLeftButton && action == kPress && pointing_.window && !aside) {
       refocus(pointing_.window, into);
     }
 
@@ -754,7 +754,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       // submenu stays open while its menu is pressed, for the client to close.
       dismissedPopup = (part == Part::kContent || part == Part::kMenu) && !placement->popupOwner &&
                        ownsPopup(chosen, focus_);
-      if (!placement->keyless) {
+      if (!placement->aside()) {
         refocus(chosen, into);
       }
 

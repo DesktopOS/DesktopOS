@@ -19737,12 +19737,13 @@ static int useHud() {
   using desktop::window::Window;
   desktop::base::Executor executor;
   Window panel(executor), tiled(executor), launcher(executor), notification(executor),
-      refused(executor), over(executor);
+      refused(executor), over(executor), toast(executor);
   desktop::automation::Desktop desktop(executor);
   int failures = 0;
   executor.spawn([](desktop::base::Executor &executor, Window &panel, Window &tiled,
                     Window &launcher, Window &notification, Window &refused, Window &over,
-                    desktop::automation::Desktop &desktop, int &failures) -> desktop::base::Task {
+                    Window &toast, desktop::automation::Desktop &desktop,
+                    int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("HUD surfaces: %s", what);
@@ -19812,15 +19813,18 @@ static int useHud() {
       check(false, "the panel could not open a passive HUD surface");
     }
 
-    // One with buttons to press, as a crash's notice has, takes focus only when pressed.
-    if (co_await panel.openHud(notification, 200, 60, HudPlacement::kNotification, true,
-                               &granted)) {
-      check(co_await tiled.setKeyboardCapture(true),
-            "an interactive notification leaves focus where it was");
+    // A toast, which interrupts, takes focus only when it is activated.
+    if (co_await panel.openHud(toast, 200, 60, HudPlacement::kToast, true, &granted)) {
+      check(granted.x + 200 + 8 == int32_t(screen) && granted.y == reserved + 8,
+            "a toast is where a notification is");
+      check(co_await tiled.setKeyboardCapture(true), "a toast leaves focus where it was");
       check(co_await tiled.setKeyboardCapture(false), "keyboard capture releases");
-      notification.close();
+      check(co_await toast.activate() && co_await waitFor(toast, Input::kFocused),
+            "activating a toast gives it focus");
+      toast.close();
+      check(co_await waitFor(tiled, Input::kFocused), "closing a toast gives focus back");
     } else {
-      check(false, "the panel could not open an interactive notification");
+      check(false, "the panel could not open a toast");
     }
 
     // Over a window, as keyboard hints are: at its content's size and place, whatever was asked,
@@ -19862,14 +19866,14 @@ static int useHud() {
     }
     tiled.close();
     executor.stop();
-  }(executor, panel, tiled, launcher, notification, refused, over, desktop, failures));
+  }(executor, panel, tiled, launcher, notification, refused, over, toast, desktop, failures));
   executor.run();
   desktop.stop();
-  for (auto *window : {&over, &refused, &notification, &launcher, &tiled, &panel}) {
+  for (auto *window : {&over, &refused, &toast, &notification, &launcher, &tiled, &panel}) {
     window->stop();
   }
   executor.drain();
-  for (auto *window : {&over, &refused, &notification, &launcher, &tiled, &panel}) {
+  for (auto *window : {&over, &refused, &toast, &notification, &launcher, &tiled, &panel}) {
     window->close();
   }
   return failures;

@@ -53,6 +53,12 @@ enum class HudPlacement : uint8_t {
 
   // Over another window's content, at its size, following it: keyboard hints.
   kOver,
+
+  // Where a notification goes, for what interrupts a person: presses reach it without giving it the
+  // keyboard, which activate() does. The second shows only while the session is locked, above the
+  // lock screen.
+  kToast,
+  kLockedToast,
 };
 
 // How a tiled window asks to open: in its place in the layout, fullscreen, or floating. See

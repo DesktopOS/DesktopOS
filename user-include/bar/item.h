@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <window/status.h>
 
 // What a bar item shows, as a service publishes it and the Shell draws it: the BarItem interface's
 // structures (library/bar/baritem.capnp) as plain values, which <bar/wire.h> converts. Nothing here
@@ -164,9 +165,6 @@ struct Notice {
   float meter = 0;
   std::string text;
 
-  // Buttons in place of the meter, each activating its entry; see BarItem.Notice.
-  std::vector<Entry> actions;
-
   bool operator==(const Notice &) const = default;
 };
 
@@ -186,6 +184,8 @@ struct State {
   Level level;
   Notice notice;
   uint32_t announced = 0;
+  // What the item's program is doing; see BarItem.State.
+  window::Status status;
 
   bool operator==(const State &) const = default;
 

@@ -27,6 +27,19 @@
 #include <window/drag.h>
 #include <window/status.h>
 
+namespace desktop::shell {
+
+// A key for what an item names, which a slash or a leading # would make a path or a placeholder.
+inline std::string keyOf(std::string identifier) {
+  std::ranges::replace(identifier, '/', '_');
+  if (identifier.empty() || identifier.front() == '#') {
+    identifier.insert(identifier.begin(), '_');
+  }
+  return identifier;
+}
+
+} // namespace desktop::shell
+
 // What the bar draws that the UI library has no control for: a button for each workspace, a
 // button for an application with its own icon, and the rule between groups. Each is flat, as the
 // bar's icons are in the HUD palette: nothing at rest, `latched` under the pointer and the

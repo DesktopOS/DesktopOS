@@ -1,6 +1,7 @@
 @0x87167f894c7971d0;
 
 using Rpc = import "/base/rpc/desktop.capnp";
+using Statuses = import "/status.capnp";
 
 # An item on the desktop bar: an icon with a tooltip, and what pressing it shows. The service that
 # owns what an item shows serves it under a service name starting `bar.`, and the Shell opens each
@@ -136,14 +137,10 @@ interface BarItem {
   }
 
   # What the bar shows, for a moment, each time `announced` changes: the item's icon, a meter filled
-  # to `meter`, from 0 to 1, and `text` after it. A notice with `actions` has buttons below its
-  # text in place of the meter, each calling activate with its entry's identifier as choosing a
-  # menu's action does, and stays up longer, for a person to press one. Only enabled actions are
-  # shown.
+  # to `meter`, from 0 to 1, and `text` after it.
   struct Notice {
     meter @0 :Float32;
     text @1 :Text;
-    actions @2 :List(Entry);
   }
 
   struct State {
@@ -169,6 +166,12 @@ interface BarItem {
 
     notice @8 :Notice;
     announced @9 :UInt32;
+
+    # What the item's program is doing, which the bar marks its icon with. Looking at an item is
+    # opening its menu or its slider (`opened`), after which it says nothing that only waited to be
+    # seen. The buttons of a time-critical one call activate with their ids. See
+    # services/status.md.
+    status @10 :Statuses.StatusRecord;
   }
 
   # A text field. A submission needs between `minimum` and `maximum` bytes in it, unless it is
@@ -232,9 +235,9 @@ interface BarItem {
   # devices to pair with.
   opened @1 (menu :Text) -> ();
 
-  # An entry was chosen, from a menu or the notice's actions, or with an empty entry, the icon
-  # pressed. Answers once the item has acted, with a form for the Shell to show, or an empty one.
-  # kNotFound for an entry the item does not have, or has disabled.
+  # An entry was chosen, from a menu, or a button of a time-critical status, or with an empty entry,
+  # the icon pressed. Answers once the item has acted, with a form for the Shell to show, or an
+  # empty one. kNotFound for an entry the item does not have, or has disabled.
   activate @2 (entry :Text) -> (form :Form);
 
   # The level's slider moved. The Shell sends one change at a time, and the latest value once the
@@ -252,4 +255,8 @@ interface BarItem {
   # or a form to show in its place, as one saying why the submission failed. Secret, since a form
   # can take a passphrase.
   submit @5 (form :Text, values :List(Value)) -> (form :Form) $Rpc.secret;
+
+  # A person dismissed the item's time-critical status, `line` being what it said, which the item
+  # then no longer shows. kNotFound if it says something else now.
+  dismissed @7 (line :Text) -> ();
 }

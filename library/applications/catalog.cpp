@@ -409,7 +409,8 @@ void Catalog::readSystem() {
 
     for (const auto &service : declaration.services) {
       if (service.starts_with(kBarPrefix)) {
-        barItems_.push_back(service);
+        barItems_.push_back(
+            {service, std::ranges::contains(declaration.uses, loader::kInterruptUse)});
       }
     }
     systemNames_.emplace_back(declaration.program,
@@ -432,7 +433,7 @@ void Catalog::readSystem() {
       systemSingle_.push_back(declaration.program);
     }
   }
-  std::ranges::sort(barItems_);
+  std::ranges::sort(barItems_, {}, &BarService::name);
 }
 
 void Catalog::readKept(const std::map<std::string, std::string> &installed,

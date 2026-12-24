@@ -100,7 +100,7 @@ struct Shown {
   bool focused = false;   // It has keyboard focus and the window is focused.
   bool pointed = false;   // The pointer is over it.
   bool held = false;      // A press is holding it, and would activate it if let go.
-  bool entered = false;   // Enter would press it.
+  bool entered = false;   // Enter would press it, and the window is focused.
 };
 
 struct PointerPress {

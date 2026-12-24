@@ -58,16 +58,22 @@ inline Rectangle besideArea(Rectangle output, int32_t x, int32_t y, uint32_t anc
 }
 
 // Where the compositor places a HUD surface, as Window.hud's placement names it. hudArea places the
-// first two; one over a window is that window's content.
-enum class HudPlace : uint8_t { kLauncher, kNotification, kOver };
+// all but one over a window, which is that window's content.
+enum class HudPlace : uint8_t { kLauncher, kNotification, kOver, kToast, kLockedToast };
+
+// Whether a surface placed so is what interrupts a person, which takes presses without the
+// keyboard.
+constexpr bool isToast(HudPlace place) {
+  return place == HudPlace::kToast || place == HudPlace::kLockedToast;
+}
 
 // A HUD surface's area in logical output coordinates, for content `width` by `height`. `top` is the
 // first row below the panel, or zero while a fullscreen window hides it. The launcher is centered
 // across, its top edge a fifth of the way down and at least a margin below `top`, so a list that
 // grows or shrinks keeps its top where it was: one too tall for the room below is shortened to end
 // a margin above the bottom, since its list scrolls, unless that leaves it less than a third of
-// the output's height. A notification is a margin in from the right edge and below `top`. Either
-// is held inside the output, moved up before it is shrunk.
+// the output's height. A notification or a toast is a margin in from the right edge and below
+// `top`. Any is held inside the output, moved up before it is shrunk.
 inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_t width,
                          uint32_t height) {
   constexpr uint32_t kMargin = 8;

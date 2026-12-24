@@ -27,6 +27,13 @@ std::atomic<uint64_t> hosts{0};
 bool closes(const ChordPress &pressed) {
   return !pressed.repeat && pressed.chord == Chord{.character = "w", .super = true};
 }
+
+// Whether a popup is what interrupts a person, which stays wherever the focus goes.
+bool toast(const Popup &popup) {
+  return popup.kind == PopupKind::Hud &&
+         (popup.place == HudPlace::Toast || popup.place == HudPlace::LockedToast);
+}
+
 } // namespace
 
 // Releases the work reserved when its coroutine was spawned. Reserving before spawning counts a
@@ -468,7 +475,8 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
                     event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
                     event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
       auto transient = session.popup.kind == PopupKind::Anchored ||
-                       (session.popup.kind == PopupKind::Hud && session.popup.interactive);
+                       (session.popup.kind == PopupKind::Hud && session.popup.interactive &&
+                        !toast(session.popup));
       if (escape || (event.kind == window::Input::kUnfocused && transient)) {
         dismissPopup(session);
         return true;
@@ -563,14 +571,16 @@ base::Task WindowHost::openPopup(Session &session) {
       session.height = popup.height;
       // A press on the element it is declared on that dismisses it is consumed, as for an anchored
       // popup, so the element can close it as well as open it. A passive one is never dismissed so.
-      if (popup.interactive) {
+      if (popup.interactive && !toast(popup)) {
         trigger_ = session.anchor;
       }
       opened = co_await window_.openHud(
           shown.window(), width, height,
-          popup.place == HudPlace::Notification ? window::HudPlacement::kNotification
-          : popup.place == HudPlace::Over       ? window::HudPlacement::kOver
-                                                : window::HudPlacement::kLauncher,
+          popup.place == HudPlace::Notification  ? window::HudPlacement::kNotification
+          : popup.place == HudPlace::Over        ? window::HudPlacement::kOver
+          : popup.place == HudPlace::Toast       ? window::HudPlacement::kToast
+          : popup.place == HudPlace::LockedToast ? window::HudPlacement::kLockedToast
+                                                 : window::HudPlacement::kLauncher,
           popup.interactive, nullptr, popup.over);
     } else {
       Rect anchor;
@@ -612,6 +622,11 @@ base::Task WindowHost::openPopup(Session &session) {
   refullscreen(session);
   // A declaration while it opened may have changed the size it is to have.
   sizePopup(session);
+  // A toast opens without the keyboard, and hears if it is given it.
+  if (toast(popup)) {
+    shown.ownerFocused_ = false;
+    shown.tree_.focusWindow(false);
+  }
   if (shown.start()) {
     if (const auto *target = popup.focusOn.empty() ? nullptr : shown.tree().find(popup.focusOn)) {
       shown.tree().focusOn(target->id);

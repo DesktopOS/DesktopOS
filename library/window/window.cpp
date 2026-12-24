@@ -721,9 +721,11 @@ base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
   auto request = state_->window.hudRequest();
   request.setWidth(width);
   request.setHeight(height);
-  request.setPlacement(placement == HudPlacement::kNotification ? ::HudPlacement::NOTIFICATION
-                       : placement == HudPlacement::kOver       ? ::HudPlacement::OVER
-                                                                : ::HudPlacement::LAUNCHER);
+  request.setPlacement(placement == HudPlacement::kNotification  ? ::HudPlacement::NOTIFICATION
+                       : placement == HudPlacement::kOver        ? ::HudPlacement::OVER
+                       : placement == HudPlacement::kToast       ? ::HudPlacement::TOAST
+                       : placement == HudPlacement::kLockedToast ? ::HudPlacement::LOCKED_TOAST
+                                                                 : ::HudPlacement::LAUNCHER);
   request.setInteractive(interactive);
   request.setOver(over);
   auto made = co_await request.send();

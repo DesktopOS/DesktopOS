@@ -70,11 +70,12 @@ base::Async<std::optional<Listing>> list(rpc::Compositor::Client &compositor, ui
 }
 
 base::Async<SystemCallError> show(rpc::Compositor::Client &compositor, uint32_t window,
-                                  uint64_t serial, ::StatusAnswer answer) {
+                                  uint64_t serial, ::StatusAnswer answer, const char *action = "") {
   auto request = compositor.showStatusRequest();
   request.setWindow(window);
   request.setSerial(serial);
   request.setAnswer(answer);
+  request.setAction(action);
   co_return (co_await request.send()).status();
 }
 
@@ -93,6 +94,23 @@ base::Async<bool> hears(window::Window &window, std::vector<Input> kinds) {
     }
   }
   co_return heard == kinds.size();
+}
+
+// Reads input until the program hears what a person did with its time-critical status, giving up
+// after a few batches: the button they pressed, or an empty name if they dismissed it.
+base::Async<std::optional<std::string>> answered(window::Window &window) {
+  std::vector<window::Event> events;
+  for (int batch = 0; batch < 8; ++batch) {
+    if (!co_await window.input(events)) {
+      break;
+    }
+    for (const auto &event : events) {
+      if (event.kind == Input::kStatusAction) {
+        co_return event.command;
+      }
+    }
+  }
+  co_return std::nullopt;
 }
 
 Status said(StatusState state, std::string line) {
@@ -185,6 +203,44 @@ base::Task check(base::Executor &executor, window::Window &first, window::Window
   }
   if (co_await show(compositor, window, 0, ::StatusAnswer::SHOW) != SystemCallError::kNotFound) {
     fail("a window with no status could be chosen by it");
+  }
+
+  // The suite may interrupt, so a call is time-critical wherever the focus is. A button it does not
+  // have is refused, one it has is passed on and leaves the status to the program, and dismissing
+  // it ends it.
+  auto call = said(StatusState::kCritical, "Dana is calling");
+  call.kind = window::StatusKind::kCall;
+  call.actions = {{"decline", "Decline"}, {"answer", "Answer"}};
+  if (co_await first.setStatus(call) != StatusState::kCritical) {
+    fail("a program that may interrupt could not");
+  }
+  listing = co_await list(compositor);
+  listed = listing ? listing->titled(title) : nullptr;
+  if (!listed || !(listed->status == call)) {
+    fail("a time-critical status was not listed as it is");
+  } else {
+    auto serial = listed->serial;
+    if (co_await show(compositor, window, serial, ::StatusAnswer::ACTION, "hold") !=
+        SystemCallError::kNotFound) {
+      fail("a button the status does not have was pressed");
+    }
+    if (co_await show(compositor, window, serial, ::StatusAnswer::ACTION, "answer") !=
+            SystemCallError::kSuccess ||
+        co_await answered(first) != std::optional<std::string>("answer")) {
+      fail("the program did not hear the button that was pressed");
+    }
+    if (co_await show(compositor, window, serial, ::StatusAnswer::DISMISS) !=
+            SystemCallError::kSuccess ||
+        co_await answered(first) != std::optional<std::string>("")) {
+      fail("the program did not hear that its status was dismissed");
+    }
+    listing = co_await list(compositor);
+    if (!listing || listing->titled(title)) {
+      fail("a dismissed status is still listed");
+    }
+  }
+  if (!(co_await compositor.lightRequest().send()).ok()) {
+    fail("the screen could not be lit");
   }
 
   // A dialog has no tab to mark.

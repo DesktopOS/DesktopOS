@@ -195,6 +195,15 @@ struct LinuxTool {
   bool operator==(const LinuxTool &) const = default;
 };
 
+// A service of the system's that serves a bar item, and whether its manifest declares
+// `windows:interrupt`, so the item's status may interrupt a person.
+struct BarService {
+  std::string name;
+  bool interrupts = false;
+
+  bool operator==(const BarService &) const = default;
+};
+
 // Every launch entry and handler of the programs installed on the system volume and in bundles
 // under Roots::user, read from their manifests' `application` sections, and the entries those
 // programs keep for themselves (services/open.md#kept-entries).
@@ -243,7 +252,7 @@ public:
   // The services the system's manifests declare that serve bar items, named with the prefix
   // "bar.", in order of name. Only the system's: a bundle provides no services. See
   // library/bar/README.md.
-  const std::vector<std::string> &barItems() const { return barItems_; }
+  const std::vector<BarService> &barItems() const { return barItems_; }
 
   const Roots &roots() const { return roots_; }
 
@@ -299,7 +308,7 @@ private:
   std::vector<Entry> system_;
   std::vector<Handler> systemHandlers_;
   std::vector<std::string> systemProblems_;
-  std::vector<std::string> barItems_;
+  std::vector<BarService> barItems_;
   // Each system program's name, with the name people know it by.
   std::vector<std::pair<std::string, std::string>> systemNames_;
 

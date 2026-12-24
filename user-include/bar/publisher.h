@@ -23,9 +23,10 @@
 namespace desktop::bar {
 
 // What an item does when it is used. Each call is made only for something the state last published
-// offers: an entry it has, the icon of an item whose popup is Popup::Action, the level of one whose
-// popup is Popup::Level, or one of that level's toggles or choices. The rest are refused before
-// they arrive here, so an item implements only the calls its state offers.
+// offers: an entry it has, a button of its time-critical status, the icon of an item whose popup is
+// Popup::Action, the level of one whose popup is Popup::Level, or one of that level's toggles or
+// choices. The rest are refused before they arrive here, so an item implements only the calls its
+// state offers.
 class Export Actions {
 public:
   virtual ~Actions();
@@ -34,7 +35,11 @@ public:
   // `menu` opened the level's slider.
   virtual void opened(std::string menu);
 
-  // An entry was chosen, or with an empty entry, the icon pressed. A form for the Shell to show, or
+  // A person dismissed the time-critical status, which the item no longer shows.
+  virtual void dismissed();
+
+  // An entry was chosen, or a button of the time-critical status, whose id `entry` then is, or with
+  // an empty entry, the icon pressed. A form for the Shell to show, or
   // an empty one.
   virtual base::Async<Form> activate(std::string entry);
 
@@ -65,7 +70,8 @@ public:
   void connect(base::Channel client, std::function<void()> ended = {});
 
   // What the item shows from now on. Callers following it are answered if it changed. Its
-  // `announced` is the publisher's own; see announce.
+  // `announced` is the publisher's own; see announce. A status that a person has seen or dismissed
+  // is not shown again until another, or none, has been published.
   void publish(State state);
 
   // Asks the Shell to show the item's notice, which says what a key just did to it, as the state
@@ -82,10 +88,16 @@ public:
 private:
   void changed();
   void reap();
+  // Ends a status that only waited to be seen.
+  void seen();
+  // Stops showing the status.
+  void settle();
 
   base::Executor &executor_;
   Actions &actions_;
   State state_;
+  // The status a person has seen or dismissed, if it is still the one published last.
+  window::Status settled_;
   uint64_t generation_ = 1;
   base::Waiters changes_;
   std::vector<std::unique_ptr<Connection>> connections_;

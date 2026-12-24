@@ -25,6 +25,18 @@
       "description": "Status icons not shown, named as in Bar items.",
       "default": [],
       "items": {"type": "string"}
+    },
+    "interrupt": {
+      "type": "object",
+      "title": "Interruptions",
+      "description": "Whether each application may show a toast over whatever you are doing, and over the lock screen. One is listed once it has.",
+      "default": {},
+      "additionalProperties": {
+        "type": "boolean",
+        "title": "May interrupt",
+        "default": true
+      },
+      "x-ui-entry-noun": "application"
     }
   }
 }

@@ -212,7 +212,7 @@ void Painter::node(const Tree &tree, const Node &node) {
 void Painter::paintNode(const Tree &tree, const Node &node) {
   const auto &e = node.element;
   if (!entered_) {
-    entered_ = tree.entered();
+    entered_ = tree.active() ? tree.entered() : Id{};
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));

@@ -371,8 +371,9 @@ Enter, on the key press, activates `Tree::entered`: the focused push button, ico
 focused text field with an action, as an address bar has, or otherwise the window's default
 button, declared with `ui::defaultButton`. So Enter in any other text field, a checkbox or a radio
 button presses the default rather than editing or toggling, and focusing another push button
-moves Enter, and the default's darker rule, to it. With no enabled default, Enter in a field
-without an action is left to the caller. Repeats do nothing.
+moves Enter, and the default's darker rule, to it. The rule is drawn only while the window has the
+keyboard. With no enabled default, Enter in a field without an action is left to the caller. Repeats
+do nothing.
 
 A pointer press focuses the control under it. Text fields place the caret using their
 measured glyph advances and drag to select (see [text editing](#text-editing)). Any other
@@ -967,7 +968,8 @@ center or end, or below the bottom of the element's window with `belowWindow`, `
 opens a dialog of the element's window, and `ui::hud` opens a
 [HUD surface](../../services/windows.md#hud-surfaces), which only the desktop panel's window can
 open and which the compositor places by `Popup::place`, as the launcher is placed, or over the content
-of the window `Popup::over` names, as keyboard hints are. The popup's `content` is an ordinary
+of the window `Popup::over` names, as keyboard hints are. A toast opens without the keyboard, takes
+it when its window is activated, and stays when it loses it. The popup's `content` is an ordinary
 declaration, which may declare popups of its own. Popup IDs are unique within a declaration. A
 popup with `focus` takes keyboard focus on its first control when it opens, and one with `focusOn`
 on the control that path names, as a file dialog focuses its table or its name field. With
@@ -1009,7 +1011,7 @@ one place. When a declaration leaves a popup out, the host stops its host and re
 once the work drains. A popup that has opened is reachable through `WindowHost::popup`.
 
 The person or the compositor can also close one: an anchored popup or an interactive HUD surface
-that loses focus, one whose
+that loses focus, other than a toast (`HudPlace::Toast`, `HudPlace::LockedToast`), one whose
 close button is pressed or that the compositor withdraws, one with `escape` set when Escape is
 pressed, or one whose window ends. The host then invokes its `dismissed` action and rebuilds,
 and it stays closed while declarations still include it, so a view that ignores the dismissal

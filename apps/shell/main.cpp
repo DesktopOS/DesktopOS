@@ -3,11 +3,13 @@
 #include "hints.h"
 #include "model.h"
 #include "screenshots.h"
+#include "toasts.h"
 #include <algorithm>
 #include <applications/catalog.h>
 #include <automation/automation.h>
 #include <bar/wire.h>
 #include <baritem.rpc.h>
+#include <base/clock.h>
 #include <base/delivery.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -161,10 +163,7 @@ public:
       }
     };
     model_.showStatuses = [this] { openSurface(Surface::Statuses); };
-    model_.showStatus = [this](const Reported &chosen) {
-      closeSurface();
-      executor_.spawn(goToStatus(chosen.window, chosen.serial));
-    };
+    model_.showStatus = [this](const Reported &chosen) { goTo(chosen); };
     model_.unpinCurrent = [this] {
       std::erase(pinned_, model_.current.application);
       savePinned();
@@ -367,6 +366,16 @@ private:
                       edge);
       // In the space between the left of the bar and the right, when it fits there, centered on
       // its ink above the rule as the bar's labels are.
+      for (const auto &each : model_.statuses) {
+        const auto *icon = each.item.empty() ? nullptr : host.tree().find(each.item);
+        if (icon) {
+          auto at = itemMark(icon->bounds);
+          drawing::drawStatus(
+              canvas,
+              SkRect::MakeXYWH(at.x * scale, at.y * scale, at.width * scale, at.height * scale),
+              each.status.state, each.status.progress, colors.text);
+        }
+      }
       if (const auto *gap = host.tree().find("gap"); gap && !status_.empty()) {
         auto x = static_cast<int>(gap->bounds.x) + 8;
         if (faces.measure(status_) <= gap->bounds.width - 16) {
@@ -579,6 +588,7 @@ private:
       executor_.spawn(followOutputs());
       executor_.spawn(followApplicationItems());
       executor_.spawn(followStatuses());
+      executor_.spawn(followLocked());
     }
   }
 
@@ -699,7 +709,7 @@ private:
                                      workspace.getDisplayed()});
       }
       model_.shownWorkspace = answered.results().getShown();
-      placeStatuses();
+      gatherStatuses();
       rebuildLauncher();
       invalidate();
     }
@@ -754,12 +764,13 @@ private:
       if (!answered.ok()) {
         base::logError("Following the windows' statuses failed with %ld.",
                        static_cast<long>(answered.status()));
-        model_.statuses.clear();
+        windowStatuses_.clear();
+        gatherStatuses();
         invalidate();
         co_return;
       }
       generation = answered.results().getGeneration();
-      std::vector<Reported> statuses;
+      windowStatuses_.clear();
       for (auto each : answered.results().getStatuses()) {
         Reported reported;
         reported.window = each.getWindow();
@@ -770,46 +781,301 @@ private:
         reported.serial = each.getSerial();
         reported.since = each.getSince();
         reported.status = window::read(each.getStatus());
-        statuses.push_back(std::move(reported));
+        windowStatuses_.push_back(std::move(reported));
       }
-      rankStatuses(statuses);
-      model_.statuses = std::move(statuses);
-      placeStatuses();
+      gatherStatuses();
       invalidate();
     }
   }
 
-  // Names the workspace each status is in. The list closes with the mark it hangs from.
-  void placeStatuses() {
-    for (auto &each : model_.statuses) {
+  // Everything with a status, the windows and the bar items, ranked, each window's with the name of
+  // the workspace it is in. An item left off the bar has nowhere to show one but the toast. The
+  // list closes with the mark it hangs from.
+  void gatherStatuses() {
+    auto statuses = windowStatuses_;
+    for (auto &each : statuses) {
       each.place = model_.nameOf(each.workspace);
     }
+    for (const auto &item : items_) {
+      auto status = statusOf(*item, letsInterrupt(item->application));
+      if (status.state == window::StatusState::kNone ||
+          (hidden(*item) && status.state != window::StatusState::kCritical)) {
+        continue;
+      }
+      Reported reported;
+      reported.item = item->service;
+      reported.application = item->application;
+      reported.title = item->application.empty() ? item->state.name : item->label;
+      reported.shown = true;
+      reported.since = item->since;
+      reported.status = std::move(status);
+      statuses.push_back(std::move(reported));
+    }
+    rankStatuses(statuses);
+    model_.statuses = std::move(statuses);
     if (shown_ == Surface::Statuses &&
         summarize(model_.statuses).state == window::StatusState::kNone) {
       closeSurface();
     }
+    gatherToasts();
   }
 
-  // Super+;: the most urgent status, or from the window of one, the next. See
-  // services/status.md#the-status-key.
-  void goToNextStatus() {
-    if (const auto *next = nextStatus(model_.statuses, model_.current.window)) {
-      closeSurface();
-      executor_.spawn(goToStatus(next->window, next->serial));
+  // What the toast shows of them. One that was not time-critical before lights a dark screen, and
+  // brings the toast to the display in use. See services/status.md#the-toast.
+  void gatherToasts() {
+    std::set<std::string> critical;
+    auto fresh = false;
+    for (const auto &each : model_.statuses) {
+      if (each.status.state == window::StatusState::kCritical) {
+        fresh = !critical_.contains(each.key()) || fresh;
+        critical.insert(each.key());
+        keepInterrupter(each.application);
+      }
+    }
+    critical_ = std::move(critical);
+
+    toasts_.clear();
+    for (auto &each : toastsOf(model_.statuses)) {
+      Toast toast;
+      if (const auto *item = itemOf(each.item)) {
+        toast.name = each.title;
+        toast.picture = itemPicture(*item);
+        if (item->application.empty() && item->state.icon.set.empty()) {
+          toast.icon = item->state.icon;
+        }
+      } else {
+        toast.name = catalog_.nameOf(each.application);
+        if (toast.name.empty()) {
+          toast.name = each.application.substr(each.application.rfind('/') + 1);
+        }
+        toast.picture = iconOfProgram(each.application);
+      }
+      toast.reported = std::move(each);
+      toasts_.push_back(std::move(toast));
+    }
+    if (toasts_.empty()) {
+      toastFocused_ = false;
+    }
+    if (auto arrangement = arrangementOf(toasts_); arrangement != toastArrangement_) {
+      toastArrangement_ = std::move(arrangement);
+      toastReady_ = std::chrono::steady_clock::now() + kToastPause;
+    }
+    if (fresh) {
+      toastOutput_ = barFor(currentOutput_);
+      executor_.spawn(lightScreen());
     }
   }
 
-  base::Task goToStatus(uint32_t window, uint64_t serial) {
+  base::Task lightScreen() {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto answered = co_await compositorClient_->lightRequest().send();
+    if (running_ && !answered.ok()) {
+      base::logError("Lighting the screen failed with %ld.", static_cast<long>(answered.status()));
+    }
+  }
+
+  // Follows whether the session is locked, when the toast says less and the lock screen keeps the
+  // keyboard.
+  base::Task followLocked() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->lockedRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following whether the session is locked failed with %ld.",
+                       static_cast<long>(answered.status()));
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      locked_ = answered.results().getLocked();
+      toastFocused_ = false;
+      toastReady_ = std::chrono::steady_clock::now() + kToastPause;
+      invalidate();
+    }
+  }
+
+  // Super+;: the toast, if one is up and has not the keyboard; and otherwise the most urgent
+  // status, or from the window or the open menu of one, the next. See
+  // services/status.md#the-status-key.
+  void goToNextStatus() {
+    if (!toasts_.empty() && !toastFocused_ && !locked_) {
+      executor_.spawn(focusToast());
+      return;
+    }
+    auto item = shown_ == Surface::Menu || shown_ == Surface::Level ? shownItem_ : std::string();
+    if (const auto *next = nextStatus(model_.statuses, model_.current.window, item)) {
+      goTo(*next);
+    }
+  }
+
+  // Brings forward the window whose status was chosen, or opens the item's menu.
+  void goTo(Reported chosen) {
+    closeSurface();
+    if (chosen.item.empty()) {
+      executor_.spawn(answerStatus(std::move(chosen), ::StatusAnswer::SHOW));
+    } else if (auto *item = itemOf(chosen.item); item && !hidden(*item)) {
+      pressItem(*item);
+    }
+  }
+
+  // Goes to a window by its status, or tells its program the button a person pressed on the toast
+  // or that they dismissed it.
+  base::Task answerStatus(Reported chosen, ::StatusAnswer answer, std::string action = {}) {
     Work held(*this);
     auto request = compositorClient_->showStatusRequest();
-    request.setWindow(window);
-    request.setSerial(serial);
-    request.setAnswer(::StatusAnswer::SHOW);
+    request.setWindow(chosen.window);
+    request.setSerial(chosen.serial);
+    request.setAnswer(answer);
+    request.setAction(action.c_str());
     auto answered = co_await request.send();
     // One that ended meanwhile has nowhere to go.
     if (running_ && !answered.ok() && answered.status() != SystemCallError::kNotFound) {
-      base::logError("Going to a window's status failed with %ld.",
+      base::logError("Answering a window's status failed with %ld.",
                      static_cast<long>(answered.status()));
+    }
+  }
+
+  base::Task dismissItemStatus(Item &item, std::string line) {
+    Work held(*this);
+    auto connection = connectionOf(item);
+    if (!connection) {
+      co_return;
+    }
+    auto request = connection->client.dismissedRequest();
+    request.setLine(line.c_str());
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok() && answered.status() != SystemCallError::kNotFound) {
+      base::logError("Dismissing the status of the bar item %s failed with %ld.",
+                     item.service.c_str(), static_cast<long>(answered.status()));
+    }
+  }
+
+  // The toast: every time-critical status there is room for, on the bar of the display in use when
+  // the last came, or over the lock screen. It takes the pointer, and the keyboard only from the
+  // status key, and nothing pressed within kToastPause of a change to what is where in it counts.
+  // See services/status.md#the-toast.
+  static constexpr auto kToastPause = std::chrono::milliseconds(500);
+
+  ToastHooks toastHooks() {
+    auto ready = [this] { return std::chrono::steady_clock::now() >= toastReady_; };
+    return {.owner = model_.lifetime.token(),
+            .show =
+                [this, ready](const Reported &chosen) {
+                  if (ready()) {
+                    goTo(chosen);
+                  }
+                },
+            .answer =
+                [this, ready](const Reported &chosen, const std::string &action) {
+                  if (!ready()) {
+                    return;
+                  }
+                  if (chosen.item.empty()) {
+                    executor_.spawn(answerStatus(chosen, ::StatusAnswer::ACTION, action));
+                  } else if (auto *item = itemOf(chosen.item)) {
+                    executor_.spawn(activateItem(*item, action));
+                  }
+                },
+            .dismiss =
+                [this, ready](const Reported &chosen) {
+                  if (ready()) {
+                    dismissToast(chosen);
+                  }
+                }};
+  }
+
+  void dismissToast(const Reported &chosen) {
+    if (chosen.item.empty()) {
+      executor_.spawn(answerStatus(chosen, ::StatusAnswer::DISMISS));
+    } else if (auto *item = itemOf(chosen.item)) {
+      executor_.spawn(dismissItemStatus(*item, chosen.status.line));
+    }
+  }
+
+  static constexpr const char *kToast = "toast";
+  static constexpr const char *kLockedToast = "locked-toast";
+
+  ui::Popup toastPopup(uint32_t output, std::optional<ui::Element> notice) {
+    auto content = toastsView(toasts_, locked_, toastHooks(), model_.measure, std::move(notice));
+    auto height = toastsHeight(content, model_.measure, fonts_.growth());
+    auto popup = ui::hud(locked_ ? kLockedToast : kToast, std::move(content), kToastWidth, height,
+                         locked_ ? ui::HudPlace::LockedToast : ui::HudPlace::Toast,
+                         {model_.lifetime.token(),
+                          [] { base::logError("The toast closed without being answered."); }});
+    popup.title = "Toast";
+    popup.padding = kPadding;
+    popup.colors = surfaceColors_;
+    popup.focusOn = firstControl(toasts_);
+    popup.intercept = [this, output](const window::Event &event) {
+      if (event.kind == window::Input::kFocused || event.kind == window::Input::kUnfocused) {
+        toastFocused_ = event.kind == window::Input::kFocused;
+      } else if (event.kind == window::Input::kKey &&
+                 event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
+                 event.keyAction == static_cast<uint8_t>(::KeyAction::PRESS)) {
+        if (auto *host = hostOf(output).popup(kToast)) {
+          if (const auto *toast = toastAt(toasts_, host->tree().focus())) {
+            dismissToast(toast->reported);
+          }
+        }
+        return true;
+      }
+      return false;
+    };
+    return popup;
+  }
+
+  // Gives the toast the keyboard, on the first button of the newest.
+  base::Task focusToast() {
+    Work held(*this);
+    closeSurface();
+    auto *host = hostOf(barFor(toastOutput_)).popup(kToast);
+    if (!host || !co_await host->window().activate() || !running_) {
+      co_return;
+    }
+    host = hostOf(barFor(toastOutput_)).popup(kToast);
+    if (!host || toasts_.empty()) {
+      co_return;
+    }
+    if (const auto *first = host->tree().find(firstControl(toasts_))) {
+      host->tree().focusOn(first->id);
+      host->invalidate();
+    }
+  }
+
+  // Which applications a person lets interrupt, system.panel.interrupt, which each is added to the
+  // first time it does, so that Settings lists it. The compositor follows it for windows' statuses.
+  static constexpr const char *kInterrupt = "interrupt";
+
+  const settings::Value *interrupters() const {
+    const auto *value = panel_ ? panel_->get(kInterrupt) : nullptr;
+    return value && value->isObject() ? value : nullptr;
+  }
+
+  bool letsInterrupt(const std::string &application) const {
+    const auto *listed = interrupters();
+    const auto *allowed = listed && !application.empty() ? listed->find(application) : nullptr;
+    return !allowed || !allowed->isBoolean() || allowed->asBoolean();
+  }
+
+  void keepInterrupter(const std::string &application) {
+    const auto *listed = interrupters();
+    if (application.empty() || !panel_ || (listed && listed->find(application))) {
+      return;
+    }
+    auto programs = listed ? listed->asObject() : settings::Value::Object();
+    programs.emplace_back(application, settings::Value(true));
+    settings::Diagnostic error;
+    if (!panel_->set(kInterrupt, settings::Value(std::move(programs)), error) ||
+        !panel_->save(error)) {
+      base::logError("Could not save %s.%s: %s", kPanelDomain, kInterrupt, error.format().c_str());
     }
   }
 
@@ -1071,41 +1337,16 @@ private:
   // The notification that a screenshot was saved, which `notice_` names as it names an item's.
   static constexpr const char *kScreenshotNotice = "screenshot";
 
-  ui::Popup screenshotPopup() {
-    auto content = ui::row(
-        "notice",
-        {ui::icon("glyph", ui::Icon::File, "Screenshot"), ui::label("text", "Screenshot saved")},
-        {.gap = 10});
-    auto popup =
-        ui::hud("notice", std::move(content), kNoticeWidth, 22 + fonts_.growth() + 2 * kPadding,
-                ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
-                                               notice_.reset();
-                                               invalidate();
-                                             }});
-    popup.title = "Screenshot";
-    popup.padding = kPadding;
-    popup.colors = surfaceColors_;
-    popup.interactive = false;
-    return popup;
-  }
-
   // The notification an item's announcement shows, as a key's change of a level does: its notice,
-  // at the right under the bar, until kNoticeTime after the last announcement, or
-  // kActionNoticeTime for one with actions to press, which a press ends. See
-  // apps/shell/README.md#notifications.
+  // at the right under the bar, until kNoticeTime after the last announcement. While the toast is
+  // there, it is the toast's last row. See apps/shell/README.md#notifications.
   static constexpr auto kNoticeTime = std::chrono::milliseconds(1500);
-  static constexpr auto kActionNoticeTime = std::chrono::seconds(15);
   static constexpr float kNoticeWidth = 240;
-  static constexpr float kActionNoticeWidth = 320;
 
   void notify(const std::string &service) {
-    const auto *item = itemOf(service);
     notice_ = service;
     noticeOutput_ = barFor(currentOutput_);
-    auto shown = (item && !noticeActions(*item).empty())
-                     ? std::chrono::steady_clock::duration(kActionNoticeTime)
-                     : std::chrono::steady_clock::duration(kNoticeTime);
-    noticeUntil_ = std::chrono::steady_clock::now() + shown;
+    noticeUntil_ = std::chrono::steady_clock::now() + kNoticeTime;
     if (!noticing_) {
       noticing_ = true;
       executor_.spawn(hideNotice());
@@ -1131,28 +1372,34 @@ private:
     noticing_ = false;
   }
 
-  // A notice with actions takes the pointer, though not focus as it opens (services/windows.md#hud-
-  // surfaces), and goes once one of its buttons is pressed or focus leaves it.
-  ui::Popup noticePopup(Item &item) {
-    auto actions = !noticeActions(item).empty();
-    auto content = noticeView(item, model_.measure, itemPicture(item), model_.lifetime.token(),
-                              [this, &item](const bar::Entry &entry) {
-                                notice_.reset();
-                                invalidate();
-                                executor_.spawn(activateItem(item, entry.identifier));
-                              });
-    // A row of a control's height, or two with actions, each growing with the text.
-    auto row = 22 + fonts_.growth();
-    auto popup = ui::hud("notice", std::move(content), actions ? kActionNoticeWidth : kNoticeWidth,
-                         actions ? 2 * row + 8 + 2 * kPadding : row + 2 * kPadding,
-                         ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
-                                                        notice_.reset();
-                                                        invalidate();
-                                                      }});
-    popup.title = item.state.name;
+  // What the notification showing on `output` holds, if one is.
+  std::optional<ui::Element> noticeContent(uint32_t output) {
+    if (!notice_ || noticeOutput_ != output) {
+      return std::nullopt;
+    }
+    if (*notice_ == kScreenshotNotice) {
+      return ui::row(
+          "notice",
+          {ui::icon("glyph", ui::Icon::File, "Screenshot"), ui::label("text", "Screenshot saved")},
+          {.gap = 10});
+    }
+    const auto *item = itemOf(*notice_);
+    return item ? std::optional(noticeView(*item, model_.measure, itemPicture(*item)))
+                : std::nullopt;
+  }
+
+  // A row of a control's height, which grows with the text.
+  ui::Popup noticePopup(ui::Element content) {
+    auto popup =
+        ui::hud("notice", std::move(content), kNoticeWidth, 22 + fonts_.growth() + 2 * kPadding,
+                ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
+                                               notice_.reset();
+                                               invalidate();
+                                             }});
+    popup.title = "Notification";
     popup.padding = kPadding;
     popup.colors = surfaceColors_;
-    popup.interactive = actions;
+    popup.interactive = false;
     return popup;
   }
 
@@ -1173,7 +1420,8 @@ private:
 
   void followItems() {
     for (const auto &service : catalog_.barItems()) {
-      items_.push_back(std::make_unique<Item>(service));
+      items_.push_back(std::make_unique<Item>(service.name));
+      items_.back()->interrupts = service.interrupts;
       executor_.spawn(followItem(*items_.back()));
     }
   }
@@ -1241,6 +1489,7 @@ private:
   void hideItem(Item &item) {
     item.state.shown = false;
     closeItemSurface(item);
+    gatherStatuses();
     invalidate();
   }
 
@@ -1261,6 +1510,7 @@ private:
       }
       auto &item = applicationItem(answered.results().getApplication().cStr());
       item.session = answered.results().getSession();
+      item.interrupts = answered.results().getInterrupts();
       auto connection = std::make_shared<Connection>(executor_, answered.handles.item.take());
       connections_[item.service] = connection;
       executor_.spawn(followApplicationItem(item, std::move(connection)));
@@ -1330,16 +1580,23 @@ private:
         co_return;
       }
       generation = answered.results().getGeneration();
-      receive(item, forApplication(bar::read(answered.results().getState()), item.label));
+      receive(item, bar::read(answered.results().getState()));
     }
   }
 
-  // Shows what an item reported: its icon, the popup open for it, and its notice if it announced.
-  // A popup the item no longer offers closes.
+  // Shows what an item reported: its icon, the popup open for it, its status, and its notice if it
+  // announced. A popup the item no longer offers closes.
   void receive(Item &item, bar::State state) {
-    if (item.receive(std::move(state))) {
+    if (!item.application.empty()) {
+      state = forApplication(std::move(state), item.label);
+    }
+    // In the unit the compositor gives a window's in, since the two are ordered together.
+    auto heard = std::chrono::duration_cast<std::chrono::microseconds>(
+        base::MonotonicClock::now().time_since_epoch());
+    if (item.receive(std::move(state), static_cast<uint64_t>(heard.count()))) {
       notify(item.service);
     }
+    gatherStatuses();
     const auto &now = item.state;
     if (shownItem_ == item.service && shown_) {
       auto offered = now.shown && ((shown_ == Surface::Menu && now.menu(shownMenu_)) ||
@@ -1701,6 +1958,7 @@ private:
         closeItemSurface(*item);
       }
     }
+    gatherStatuses();
   }
 
   bool hidden(const Item &item) const {
@@ -1768,8 +2026,10 @@ private:
       if (!item->shown() || hidden(*item)) {
         continue;
       }
+      auto status = std::ranges::find(model_.statuses, item->service, &Reported::item);
       icons.push_back(itemIcon(*item, {model_.lifetime.token(), [this, item] { pressItem(*item); }},
-                               itemPicture(*item)));
+                               itemPicture(*item),
+                               status == model_.statuses.end() ? "" : lineOf(status->status)));
     }
     return icons;
   }
@@ -2513,6 +2773,11 @@ private:
                         readHidden();
                         invalidate();
                       });
+    panel_->subscribe(kInterrupt,
+                      [this](std::string_view, const settings::Value *, const settings::Value *) {
+                        gatherStatuses();
+                        invalidate();
+                      });
     panel_->subscribe(kQuickLaunch,
                       [this](std::string_view, const settings::Value *, const settings::Value *) {
                         readPinned();
@@ -2931,12 +3196,11 @@ private:
     const auto *own = barOn(output);
     measuringScale_ = own ? own->host->window().configuration().scale : 0;
     auto bar = model_.view(itemIcons(), output, barFor(currentOutput_) == output);
-    if (notice_ && noticeOutput_ == output) {
-      if (auto *item = itemOf(*notice_)) {
-        bar.popups.push_back(noticePopup(*item));
-      } else if (*notice_ == kScreenshotNotice) {
-        bar.popups.push_back(screenshotPopup());
-      }
+    auto notice = noticeContent(output);
+    if (!toasts_.empty() && barFor(toastOutput_) == output) {
+      bar.popups.push_back(toastPopup(output, std::move(notice)));
+    } else if (notice) {
+      bar.popups.push_back(noticePopup(std::move(*notice)));
     }
     if (guide_ && !launcherOpen_ && guideOutput_ == output) {
       bar.popups.push_back(guidePopup());
@@ -3139,6 +3403,7 @@ private:
   uint32_t guideOutput_ = 0;
   uint32_t hintsOutput_ = 0;
   uint32_t noticeOutput_ = 0;
+  uint32_t toastOutput_ = 0;
   // The workspace whose menu its button opened.
   uint32_t menuWorkspace_ = 0;
 
@@ -3187,6 +3452,17 @@ private:
   std::chrono::steady_clock::time_point noticeUntil_;
   bool noticing_ = false;
   base::Timer noticeTimer_;
+
+  // What the windows say they are doing, in the order the compositor lists them; the keys of the
+  // time-critical statuses; those the toast shows; the arrangement of its controls and when a press
+  // on one counts; whether it has the keyboard; and whether the session is locked.
+  std::vector<Reported> windowStatuses_;
+  std::set<std::string> critical_;
+  std::vector<Toast> toasts_;
+  std::string toastArrangement_;
+  std::chrono::steady_clock::time_point toastReady_;
+  bool toastFocused_ = false;
+  bool locked_ = false;
 
   // The launcher: whether it is open, what it shows, the installed programs and settings domains it
   // lists, and their icons.

@@ -32,6 +32,9 @@ struct Listed {
 
   // Its process is still held stopped, so Debug can give it to a debugger.
   bool debuggable = false;
+
+  // The item's menu has been open since it crashed.
+  bool seen = false;
 };
 
 // What an entry's or a form's identifier names: an action and the crash it is for, as
@@ -46,8 +49,8 @@ bool parse(const std::string &identifier, Named &named);
 std::string displayName(const std::string &program);
 
 // The item: absent without crashes; otherwise a warning on the bar, a menu of the crashes, newest
-// first, each opening its own menu of Details, Debug and Dismiss, and a notice for the newest, with
-// Details and, while it can be used, Debug as its buttons. `crashes` is oldest first.
+// first, each opening its own menu of Details, Debug and Dismiss, and a status saying what failed
+// until the menu has been open. `crashes` is oldest first.
 bar::State itemState(const std::vector<Listed> &crashes);
 
 // The dialog Details shows: what happened and where the raising thread was, and where the reports

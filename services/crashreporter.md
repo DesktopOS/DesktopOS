@@ -49,9 +49,8 @@ that keeps it from waiting on what crashed:
 6. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
    memory.
 7. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
-   service's bar item, it holds the process stopped for 15 seconds, as long as the
-   [notice](#on-the-desktop) shows, so Debug can give it to a debugger; Dismiss and Debug end the
-   hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
+   service's [bar item](#on-the-desktop), it holds the process stopped for 15 seconds, so Debug can
+   give it to a debugger; Dismiss and Debug end the hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
    already ended, is not shown on the desktop at all.
 
 ## Helpers
@@ -63,7 +62,7 @@ services ([Provider.connect](loader/service_registry.capnp)), so a bundle's help
 launches from its own program. The launcher sees its helper end, by its exit code, and shows what
 that means itself, as a browser shows a tab whose renderer crashed. So a helper's crash is
 captured, named, logged, written and kept for `recent` as any other, but the process is ended as
-soon as it has been captured, and the crash gets no notice, no place in the bar item's menu and no
+soon as it has been captured, and the crash gets no status, no place in the bar item's menu and no
 Debug. A helper whose launcher has ended is reported as an application.
 
 ## Capturing
@@ -203,11 +202,10 @@ live, reads the platform as generic Unix too.
 ## On the desktop
 
 The service publishes a [bar item](../library/bar/README.md), `bar.crashreporter`
-([item.cpp](crashreporter/item.cpp)), and announces each crash with it:
+([item.cpp](crashreporter/item.cpp)):
 
-- **The notice**: "Shell quit unexpectedly.", with Details… and, while its process is held,
-  Debug; see [notifications](../apps/shell/README.md#notifications).
-  A [helper](#helpers)'s crash has none, and is not in the menu below.
+- **Its [status](status.md)**: Failed, "Shell quit unexpectedly", or how many programs did, until the
+  menu is opened. A [helper](#helpers)'s crash has none, and is not in the menu below.
 - **The icon**, a warning, while there are crashes no one has dismissed. Its tooltip names the
   program, or counts them.
 - **Its menu**: the last 8 such crashes, newest first, each with the time it happened and a menu of
@@ -281,10 +279,8 @@ machine, over memory and objects made in
 minidump was written; that lldb reads one was checked by hand, as
 [Reading a minidump](#reading-a-minidump) describes.
 
-The notice and Details were checked on the screen under QEMU on 2026-11-02, with
-`tools/drive.py` and a Python that aborted. Not covered automatically: the notice, a
-crashed service being ended before its frames are named, the Loader's fallbacks
-when the service is not running or cannot be reached, and a report that cannot be written.
+Not covered automatically: a crashed service being ended before its frames are named, the Loader's
+fallbacks when the service is not running or cannot be reached, and a report that cannot be written.
 
 ## Limitations
 

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -164,6 +165,10 @@ public:
   // window created after an overlay would cover it. Does nothing if the window is already on top or
   // unknown.
   void raise(uint32_t window);
+
+  // Moves live windows to the top together, the last of them topmost. Windows already in that order
+  // are not a change, so it can be called on every pass. Unknown ones are skipped.
+  void raise(std::span<const uint32_t> windows);
 
   // Sets chrome and, with effects, eases its focus colors. Other chrome state changes immediately.
   // Only the caption is damaged. `now` is monotonic microseconds; CPU callers need no clock read.

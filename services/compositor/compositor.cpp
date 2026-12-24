@@ -524,6 +524,49 @@ private:
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
 
+// Which programs given `windows:interrupt` a person has turned off: system.panel's `interrupt`, by
+// application, which the Shell adds each program to as it first interrupts. Read at startup and
+// followed while the compositor runs. See services/status.md, Who may interrupt.
+class InterruptSettings {
+public:
+  InterruptSettings() {
+    desktop::settings::Diagnostic error;
+    store_ = desktop::settings::domain::open({}, "system.panel", error);
+    if (!store_) {
+      desktop::base::logWarning(
+          "Could not read which programs may interrupt (%s); all given it may.",
+          error.format().c_str());
+    }
+  }
+
+  bool allows(const std::string &application) const {
+    const auto *programs = store_ ? store_->get("interrupt") : nullptr;
+    const auto *allowed = programs && programs->isObject() ? programs->find(application) : nullptr;
+    return !allowed || !allowed->isBoolean() || allowed->asBoolean();
+  }
+
+  // Calls `changed` whenever the setting may have, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void()> changed) {
+    if (!store_) {
+      return;
+    }
+    store_->subscribe("interrupt", [changed](std::string_view, const desktop::settings::Value *,
+                                             const desktop::settings::Value *) { changed(); });
+    watcher_ = std::make_unique<desktop::settings::Watcher>(
+        executor, *store_, desktop::settings::Roots{}, "system.panel",
+        [](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("Which programs may interrupt was not applied: %s.",
+                                  error.format().c_str());
+        });
+  }
+
+private:
+  std::unique_ptr<desktop::settings::Store> store_;
+
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> watcher_;
+};
+
 // How mice and touchpads behave: system.mouse and system.touchpad, two domains so the two kinds of
 // device are set separately. A mouse, pointing stick or tablet may have settings of its own, by its
 // identity, in system.mouse.devices, and takes the domain's own for any its entry leaves out. Read
@@ -994,11 +1037,14 @@ int32_t logicalPoint(int32_t pixels, uint32_t scale) {
   return pixels < 0 ? -magnitude : magnitude;
 }
 
-// Who a new window's program is to the focus (Screen::createWindow): the programs that launched it,
-// nearest first, and whether it holds `windows:desktop`.
+// Who a new window's program is (Screen::createWindow): to the focus, the programs that launched
+// it, nearest first, and whether it holds `windows:desktop`.
 struct WindowOpener {
   std::vector<uint64_t> launchers;
   bool desktop = false;
+
+  // Whether it was given `windows:interrupt`, so its window's status may interrupt a person.
+  bool interrupts = false;
 };
 
 // The screen and everything on it.
@@ -1090,6 +1136,8 @@ public:
     uint32_t height = 0;
     // For kOver, the window it lies over.
     uint32_t over = 0;
+
+    bool toast() const { return desktop::compositor::isToast(place); }
   };
 
   // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud. `menu`
@@ -1324,9 +1372,17 @@ public:
   // allowed to. kAccessDenied otherwise. See services/windows.md, Activation.
   desktop::SystemCallError activate(uint32_t window, uint64_t session);
 
+  // Window.activate for the panel's toast, which gives it the keyboard.
+  desktop::SystemCallError activateToast(uint32_t window);
+
   // Handles Window.setStatus for `window`: takes what it says it is doing in place of what it said
   // before, and gives the state it is taken as. See services/status.md.
   desktop::window::StatusState setStatus(uint32_t window, desktop::window::Status status);
+
+  // Says which programs given `windows:interrupt` a person lets interrupt, by application, and that
+  // the answers may have changed. See services/status.md, Who may interrupt.
+  void allowInterrupts(std::function<bool(const std::string &)> allows);
+  void interruptsChanged();
 
   // Answers Compositor.statuses once its generation is not `since`.
   void statuses(desktop::rpc::Compositor::StatusesContext context);
@@ -1337,6 +1393,9 @@ public:
 
   // Visibility after workspace, tab and fullscreen filtering, including the panel and overlays.
   bool visible(uint32_t window);
+
+  // Whether a window is one a locked session shows: the lock screen, or a toast made for it.
+  bool showsLocked(uint32_t window);
 
   // Handles Window.setSize: a floating window takes the size about its middle at once, and any
   // other window with a frame keeps it for when it floats. Fullscreen keeps its normal placement
@@ -1700,6 +1759,10 @@ public:
   // countdown. Called before the batch's events, which the Idle policy may then keep from windows.
   void touched();
 
+  // Handles Compositor.light: lights a blank screen and restarts its countdown as input does, but
+  // leaves the next input to windows.
+  void light();
+
   // A firmware lid reading. Closing keeps the display blank until the lid reopens.
   void lid(bool open);
 
@@ -1793,7 +1856,9 @@ public:
 
   // An item an application put on the bar (Compositor.addBarItem), held until the desktop takes it
   // with Compositor.nextBarItem. False while kMostOfferedItems wait.
-  bool offerBarItem(std::string application, uint64_t session, desktop::base::Channel item);
+  // `interrupts` says whether the program was given `windows:interrupt`.
+  bool offerBarItem(std::string application, uint64_t session, bool interrupts,
+                    desktop::base::Channel item);
   void nextBarItem(desktop::rpc::Compositor::NextBarItemContext context);
   void answerBarItem();
 
@@ -2121,6 +2186,9 @@ private:
     std::string application;
     uint64_t session = 0;
     std::shared_ptr<const desktop::drawing::Icon> icon;
+
+    // Whether its program was given `windows:interrupt`.
+    bool interrupts = false;
 
     // A HUD surface of the panel (Window.hud), how it is placed, and for an interactive one the
     // window that had focus when it opened, which gets it back when it closes.
@@ -2667,6 +2735,7 @@ private:
   struct OfferedItem {
     std::string application;
     uint64_t session;
+    bool interrupts;
     desktop::base::Channel item;
   };
   std::deque<OfferedItem> offeredItems_;
@@ -2915,6 +2984,7 @@ private:
   // generation, counted from 1, and the calls waiting for a change, which noticeCurrent notices as
   // it does the list of windows.
   desktop::compositor::Statuses statuses_;
+  std::function<bool(const std::string &)> interruptAllowed_;
   size_t statusesHash_ = 0;
   uint32_t statusesGeneration_ = 1;
   struct StatusesWait {
@@ -2923,6 +2993,7 @@ private:
   };
   std::vector<StatusesWait> statusesWaits_;
   void noticeStatuses();
+  bool mayInterrupt(const Entry &entry) const;
   void answerStatuses();
 
   // The window a person is looking at: the one with the keyboard focus, or for a popup or a dialog,
@@ -3714,6 +3785,9 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
           return requestFullscreen(identifier, enabled, fullscreen, error);
         });
   }
+  if (hud && hud->toast()) {
+    service->allowActivate([this, identifier] { return activateToast(identifier); });
+  }
   if (!overlay && !panel && !parent) {
     service->allowActivate([this, identifier, session] { return activate(identifier, session); });
     service->allowPlace([this, identifier, session](uint32_t placement) {
@@ -3805,6 +3879,7 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
   windows_.back().channel = channelId;
   windows_.back().launchers = opener.launchers;
   windows_.back().desktop = opener.desktop;
+  windows_.back().interrupts = opener.interrupts;
   // A window opened through a dialog taken over is drawn by the program that took it, and one
   // opened through any window has that window's opener.
   if (auto from = parent ? parent : popupOwner) {
@@ -3832,9 +3907,10 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
   // from whatever the person is using: the trusted window, the desktop's HUD surfaces and a popup,
   // whose owner has the focus, always do. Decided before it is placed, since a stack shows a tab
   // added to it, and passes the focus it had to it.
-  auto focusable = !tooltip && !modeless &&
-                   !(hud && hud->place == desktop::compositor::HudPlace::kNotification) &&
-                   !(panel && previousFocus) && (locked_ == lock);
+  auto focusable =
+      !tooltip && !modeless &&
+      !(hud && (hud->place == desktop::compositor::HudPlace::kNotification || hud->toast())) &&
+      !(panel && previousFocus) && (locked_ == lock);
   auto behind = focusable && !(trusted || hud || popupOwner) && !takesFocus(identifier);
   windows_.back().icon = iconFor(application);
   windows_.back().output = workspaces_.current();
@@ -4121,8 +4197,11 @@ Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
             logicalFor(over->content.width, scale_), logicalFor(over->content.height, scale_)};
   }
   auto screen = logicalArea(key);
+  // Nothing of the session shows while it is locked, the panel included.
   const auto *shown = workspaces_.shownOn(key);
-  auto top = shown && shown->fullScreen() ? 0u : reservedOn(key);
+  auto bare =
+      (shown && shown->fullScreen()) || hud.place == desktop::compositor::HudPlace::kLockedToast;
+  auto top = bare ? 0u : reservedOn(key);
   auto area = desktop::compositor::hudArea({0, 0, screen.width, screen.height}, top, hud.place,
                                            hud.width, hud.height);
   return {screen.x + area.x, screen.y + area.y, area.width, area.height};
@@ -4156,9 +4235,11 @@ desktop::ChannelHandle Screen::openHud(std::string application, uint64_t session
   // A closed HUD surface still counts against the overlay limit until it is swept.
   reap();
   using desktop::compositor::HudPlace;
-  Hud hud{placement == ::HudPlacement::NOTIFICATION ? HudPlace::kNotification
-          : placement == ::HudPlacement::OVER       ? HudPlace::kOver
-                                                    : HudPlace::kLauncher,
+  Hud hud{placement == ::HudPlacement::NOTIFICATION   ? HudPlace::kNotification
+          : placement == ::HudPlacement::OVER         ? HudPlace::kOver
+          : placement == ::HudPlacement::TOAST        ? HudPlace::kToast
+          : placement == ::HudPlacement::LOCKED_TOAST ? HudPlace::kLockedToast
+                                                      : HudPlace::kLauncher,
           width, height, over};
   auto area = hudArea(hud, workspaces_.current());
   // Only over a window listed and on screen.
@@ -6497,14 +6578,35 @@ void Screen::look() {
 
 desktop::window::StatusState Screen::setStatus(uint32_t window, desktop::window::Status status) {
   auto generation = statuses_.generation();
-  auto shown =
-      statuses_.set(window, std::move(status), lookedAt() == window, false, monotonicNow());
+  const auto *entry = entryFor(window);
+  auto shown = statuses_.set(window, std::move(status), lookedAt() == window,
+                             entry && mayInterrupt(*entry), monotonicNow());
   if (statuses_.generation() != generation) {
     redecorate();
     followTip();
     wake();
   }
   return shown;
+}
+
+bool Screen::mayInterrupt(const Entry &entry) const {
+  return entry.interrupts && (!interruptAllowed_ || interruptAllowed_(entry.application));
+}
+
+void Screen::allowInterrupts(std::function<bool(const std::string &)> allows) {
+  interruptAllowed_ = std::move(allows);
+  interruptsChanged();
+}
+
+void Screen::interruptsChanged() {
+  auto generation = statuses_.generation();
+  for (const auto &entry : windows_) {
+    statuses_.permit(entry.service->identifier(), mayInterrupt(entry));
+  }
+  if (statuses_.generation() != generation) {
+    redecorate();
+    wake();
+  }
 }
 
 void Screen::noticeStatuses() {
@@ -7017,8 +7119,9 @@ std::vector<uint32_t> Screen::picturedWith(uint32_t window) {
 std::vector<uint32_t> Screen::unpictured() const {
   std::vector<uint32_t> found;
   for (const auto &entry : windows_) {
-    auto unasked = entry.hud && (entry.tooltip || entry.hudRequest.place ==
-                                                      desktop::compositor::HudPlace::kNotification);
+    auto unasked =
+        entry.hud && (entry.tooltip || entry.hudRequest.toast() ||
+                      entry.hudRequest.place == desktop::compositor::HudPlace::kNotification);
     if (unasked || entry.dragIcon) {
       found.push_back(entry.service->identifier());
     }
@@ -7391,9 +7494,9 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
 
 uint32_t Screen::dialogOf(uint32_t window) {
   // Every other window is modal to the lock screen while the session is locked, and to the trusted
-  // window while it is open.
+  // window while it is open. What interrupts a person over the lock screen can be answered there.
   if (locked_ && lockWindow_ && window != lockWindow_) {
-    return lockWindow_;
+    return showsLocked(window) ? 0 : lockWindow_;
   }
   if (trusted_ && window != trusted_) {
     return trusted_;
@@ -7548,6 +7651,22 @@ desktop::SystemCallError Screen::activate(uint32_t window, uint64_t session) {
     return desktop::SystemCallError::kAccessDenied;
   }
   bringForward(window);
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::activateToast(uint32_t window) {
+  auto *entry = entryFor(window);
+  if (!entry || entry->withdrawn) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (locked_ || trusted_) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  if (seat_.focus() != window) {
+    entry->returnFocus = seat_.focus();
+    focus(window);
+    wake();
+  }
   return desktop::SystemCallError::kSuccess;
 }
 
@@ -8003,14 +8122,21 @@ void Screen::placeBehind(uint32_t window, const std::vector<uint32_t> &shownBefo
   }
 }
 
+bool Screen::showsLocked(uint32_t window) {
+  const auto *entry = entryFor(window);
+  return entry && (entry->lock || (entry->hud && entry->hudRequest.place ==
+                                                     desktop::compositor::HudPlace::kLockedToast));
+}
+
 bool Screen::visible(uint32_t window) {
   const auto *entry = entryFor(window);
   if (!entry || entry->withdrawn || entry->hidden) {
     return false;
   }
-  // A locked session shows the lock screen alone, which shows at no other time.
-  if (locked_ || entry->lock) {
-    return locked_ && entry->lock;
+  // A locked session shows the lock screen and the toast made for it alone, which show at no other
+  // time.
+  if (locked_ || showsLocked(window)) {
+    return locked_ && showsLocked(window);
   }
   if (entry->hud || entry->trusted || entry->dragIcon) {
     return true;
@@ -8581,18 +8707,16 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     if (!entry.tooltip) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
                             dialogOf(identifier), entry.hud ? panelOn(key) : entry.popupOwner,
-                            isDialog(identifier), entry.modeless, sharedArea(output)});
+                            isDialog(identifier), entry.modeless, sharedArea(output),
+                            entry.hud && entry.hudRequest.toast()});
     }
   }
 
   // Floating windows go above the tree, in the order they were raised, and overlays above them.
-  auto toTop = [&placements, this](uint32_t window) {
-    sceneOf(window).raise(window);
-    auto found = std::ranges::find_if(
-        placements, [window](const Placement &placement) { return placement.window == window; });
-    if (found != placements.end()) {
-      std::rotate(found, found + 1, placements.end());
-    }
+  std::vector<uint32_t> top;
+  auto toTop = [&top](uint32_t window) {
+    std::erase(top, window);
+    top.push_back(window);
   };
   for (auto key : workspaces_.outputs()) {
     for (auto window : workspaces_.shownOn(key)->floating.order()) {
@@ -8622,9 +8746,26 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   if (lockWindow_) {
     toTop(lockWindow_);
   }
+  if (locked_) {
+    for (const auto &overlay : overlays_) {
+      if (overlay.window != lockWindow_ && showsLocked(overlay.window)) {
+        toTop(overlay.window);
+      }
+    }
+  }
   // A drag's icon goes above even that, under the pointer it follows.
   if (dragIcon_) {
     toTop(dragIcon_);
+  }
+  for (auto &output : outputs_) {
+    output->scene.raise(top);
+  }
+  for (auto window : top) {
+    auto found = std::ranges::find_if(
+        placements, [window](const Placement &placement) { return placement.window == window; });
+    if (found != placements.end()) {
+      std::rotate(found, found + 1, placements.end());
+    }
   }
 
   // The seat is updated last, since which window is under the pointer depends on where the windows
@@ -10697,6 +10838,15 @@ void Screen::touched() {
   countDown(false);
 }
 
+void Screen::light() {
+  if (idle_.light(monotonicNow())) {
+    desktop::base::logInfo("The screen was lit for something that needs a person.");
+    out().blankWhenShown = false;
+    executor_.spawn(setBlank());
+  }
+  countDown(false);
+}
+
 void Screen::lid(bool open) {
   if (!out().blankable || out().display == nullptr) {
     return;
@@ -10877,7 +11027,7 @@ desktop::base::Task Screen::setBlank() {
       out().blankable = false;
       out().blankWhenShown = false;
       out().dark = false;
-      idle_.light();
+      idle_.fail();
       wake();
       break;
     }
@@ -11216,11 +11366,12 @@ void Screen::answerDisplayHolders() {
   });
 }
 
-bool Screen::offerBarItem(std::string application, uint64_t session, desktop::base::Channel item) {
+bool Screen::offerBarItem(std::string application, uint64_t session, bool interrupts,
+                          desktop::base::Channel item) {
   if (offeredItems_.size() >= kMostOfferedItems) {
     return false;
   }
-  offeredItems_.push_back({std::move(application), session, std::move(item)});
+  offeredItems_.push_back({std::move(application), session, interrupts, std::move(item)});
   answerBarItem();
   return true;
 }
@@ -11243,6 +11394,7 @@ void Screen::answerBarItem() {
   auto &context = *barItemWait_;
   context.results().setApplication(offered.application.c_str());
   context.results().setSession(offered.session);
+  context.results().setInterrupts(offered.interrupts);
   context.handles.item = std::move(offered.item);
   context.reply();
   barItemWait_.reset();
@@ -11479,14 +11631,14 @@ public:
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
                     std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar,
-                    bool media)
+                    bool media, bool interrupt)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
         activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
-        bar_(bar), media_(media) {
+        bar_(bar), media_(media), interrupt_(interrupt) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -11547,8 +11699,8 @@ public:
     auto application = screen_.applicationFor(application_, entry);
     auto window = screen_.createWindow(
         title.cStr(), role, application, session_, payer_, 0, 0, {}, false, presentation, nullptr,
-        false, false, false, context.params().getOutput(), placement, {launchers_, desktop_},
-        Screen::placedAs(application_, entry));
+        false, false, false, context.params().getOutput(), placement,
+        {launchers_, desktop_, interrupt_}, Screen::placedAs(application_, entry));
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
@@ -11879,6 +12031,15 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled light(LightContext context) override {
+    if (!allowed(context, "light the screen")) {
+      co_return;
+    }
+    screen_.light();
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled desktopKeys(DesktopKeysContext context) override {
     if (!allowed(context, "list the desktop's keys")) {
       co_return;
@@ -12060,7 +12221,8 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (!screen_.offerBarItem(application_, session_, context.paramHandles.item.take())) {
+    if (!screen_.offerBarItem(application_, session_, interrupt_,
+                              context.paramHandles.item.take())) {
       context.fail(desktop::SystemCallError::kOutOfBounds);
       co_return;
     }
@@ -12223,6 +12385,9 @@ private:
 
   // `windows:media`: controlling what other programs play, and hearing whether they do.
   bool media_ = false;
+
+  // `windows:interrupt`: statuses that interrupt a person.
+  bool interrupt_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -12307,6 +12472,8 @@ public:
     auto bar = std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "bar"; });
     auto media =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "media"; });
+    auto interrupt =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "interrupt"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -12316,7 +12483,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots, bar, media);
+        std::move(launchers), clipboard, screenshots, bar, media, interrupt);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();
@@ -13590,6 +13757,13 @@ int main(int, char *argv[], char *[]) {
   clipboardSettings.follow(executor, [&screen, &clipboardSettings] {
     screen.keepClipboardHistory(clipboardSettings.history());
   });
+
+  // Which programs given it may interrupt, as the person chose.
+  InterruptSettings interruptSettings;
+  screen.allowInterrupts([&interruptSettings](const std::string &application) {
+    return interruptSettings.allows(application);
+  });
+  interruptSettings.follow(executor, [&screen] { screen.interruptsChanged(); });
   InputDevices input(executor, std::move(devices), screen, inputSettings);
   input.follow();
 

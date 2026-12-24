@@ -419,25 +419,31 @@ void Scene::place(uint32_t window, const Bounds &frame, const Rectangle &content
   damage(footprint(*existing));
 }
 
-void Scene::raise(uint32_t window) {
-  for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
-    if (entry->identifier != window || entry->closing) {
-      continue;
-    }
+void Scene::raise(uint32_t window) { raise(std::span(&window, 1)); }
 
-    if (entry + 1 == windows_.end()) {
-      return;
+void Scene::raise(std::span<const uint32_t> windows) {
+  // Where a window goes among those raised, or below them all.
+  auto rank = [windows](const Window &window) {
+    return windows.rend() - std::find(windows.rbegin(), windows.rend(), window.identifier);
+  };
+  // A closing image keeps its stack position while the live floating windows and overlays are
+  // raised. A window below it may rise up to it; one already above it stays above it.
+  auto closing = [](const Window &window) { return window.closing; };
+  for (auto first = windows_.begin(); first != windows_.end();) {
+    auto top = std::find_if(first, windows_.end(), closing);
+    std::ranges::subrange stack(first, top);
+    if (!std::ranges::is_sorted(stack, {}, rank)) {
+      // Only what comes to cover something it was under changes what is drawn.
+      for (auto entry = first; entry != top; ++entry) {
+        if (std::any_of(entry + 1, top, [&rank, mine = rank(*entry)](const Window &above) {
+              return rank(above) < mine;
+            })) {
+          damage(footprint(*entry));
+        }
+      }
+      std::ranges::stable_sort(stack, {}, rank);
     }
-
-    // A closing image keeps its stack position while arrange() raises the live floating windows
-    // and overlays. A window below it may rise up to it; one already above it stays above it.
-    auto top =
-        std::find_if(entry + 1, windows_.end(), [](const Window &other) { return other.closing; });
-    if (entry + 1 != top) {
-      damage(footprint(*entry));
-      std::rotate(entry, entry + 1, top);
-    }
-    return;
+    first = top == windows_.end() ? top : top + 1;
   }
 }
 

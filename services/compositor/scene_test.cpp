@@ -17,6 +17,7 @@
 #include "wallpaper.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <drawing/raster.h>
 #include <drawing/tone.h>
@@ -2399,6 +2400,15 @@ int main() {
     // Raising the top window changes and damages nothing.
     scene.raise(1);
     check("raising the top window is not a change", !scene.dirty());
+
+    // Nor does raising several that are already in that order.
+    const std::array<uint32_t, 3> raised = {2, 9, 1};
+    scene.raise(raised);
+    check("nor is raising windows in the order they have", !scene.dirty());
+    const std::array<uint32_t, 2> swapped = {1, 2};
+    scene.raise(swapped);
+    (void)scene.composite();
+    checkValue("the last of those raised is on top", count(screen, kRed), 0u);
   }
 
   {

@@ -288,6 +288,10 @@ bool checkLinuxTool(const Declaration &declaration, const Application &applicati
 // needs. See services/network.md#tunnels.
 inline constexpr std::string_view kTunnelUse = "network:tunnel";
 
+// The one that lets a program's status interrupt a person, as an incoming call's does. See
+// services/status.md#who-may-interrupt.
+inline constexpr std::string_view kInterruptUse = "windows:interrupt";
+
 // The name people know an application by: its `application` section's `name`, else its first
 // launch entry's, else `program`, its program's own.
 std::string shownName(const Application &application, std::string_view program);
@@ -432,6 +436,7 @@ inline constexpr std::string_view kFullAccess[] = {"logger",
                                                    "network:internet",
                                                    "network:local",
                                                    "windows:bar",
+                                                   "windows:interrupt",
                                                    "lock"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written

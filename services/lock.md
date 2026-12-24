@@ -49,6 +49,9 @@ goes dark and the machine sleeps sooner while the session is locked, after
 `system.power.idleWhileLocked` minutes without input ([windows.md](windows.md#display-blanking),
 [power.md](power.md#sleeping-when-idle)).
 
+A [toast](status.md#the-toast) shows over the lock screen, at the top right, naming the program and
+what kind of thing it is, with Dismiss. The keyboard stays with the lock screen.
+
 The [trusted](windows.md#the-trusted-path) windows that set a password or convert a volume are the
 application look's, as Policy's sheets are.
 

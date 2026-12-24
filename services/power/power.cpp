@@ -1041,7 +1041,9 @@ private:
         break;
       }
     }
-    battery_.publish(batteryItem(first ? &*first : nullptr, online, present, holds_.holders()));
+    const auto *battery = first ? &*first : nullptr;
+    almostEmpty_ = almostEmpty(battery, online, almostEmpty_);
+    battery_.publish(batteryItem(battery, online, present, holds_.holders(), almostEmpty_));
     co_return true;
   }
 
@@ -1448,6 +1450,8 @@ private:
   // The bar's battery, which only reads.
   bar::Actions batteryActions_;
   bar::Publisher battery_{executor_, batteryActions_};
+  // Whether the bar's battery was almost empty when it was last read.
+  bool almostEmpty_ = false;
   bool batteryFollowed_ = false;
 };
 

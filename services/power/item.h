@@ -15,8 +15,8 @@
 
 // The bar item the Power service publishes as `bar.battery` (library/bar/README.md): the first
 // installed battery's charge, with what powers the machine in its middle, and a tooltip describing
-// it, and what holds the machine awake. A reading only; pressing it does nothing. See
-// services/power.md#the-battery-on-the-bar.
+// it, and what holds the machine awake, and a time-critical status once it is almost empty. A
+// reading only; pressing it does nothing. See services/power.md#the-battery-on-the-bar.
 namespace desktop::power {
 
 // The charge as a fraction, or negative when the firmware reports no reading. A percent of 255 is
@@ -118,10 +118,24 @@ inline std::string batteryTooltip(const Battery &battery, bool mains, bool acPre
   return text;
 }
 
+// The charge, in percent, at which a battery is almost empty.
+inline constexpr uint8_t kAlmostEmpty = 5;
+
+// Whether the battery is almost empty: discharging, with little left by its charge or by the
+// firmware's word, and from then until power is connected, though its reading may go up again.
+// `was` is the last answer.
+inline bool almostEmpty(const Battery *battery, bool mains, bool was) {
+  if (!battery || mains || battery->charging) {
+    return false;
+  }
+  return was || (battery->discharging && (battery->percent <= kAlmostEmpty || battery->critical));
+}
+
 // The item for the first installed battery, or an absent one without a battery. The tooltip ends
-// with what holds the machine or the screen awake, oldest first.
+// with what holds the machine or the screen awake, oldest first. The line of one almost empty stays
+// the same as the charge falls, so that dismissing it lasts; the item's name has the charge.
 inline bar::State batteryItem(const Battery *battery, bool mains, bool acPresent,
-                              const std::vector<Holder> &holders = {}) {
+                              const std::vector<Holder> &holders = {}, bool almostEmpty = false) {
   bar::State state;
   if (!battery) {
     return state;
@@ -134,6 +148,10 @@ inline bar::State batteryItem(const Battery *battery, bool mains, bool acPresent
   state.tooltip = batteryTooltip(*battery, mains, acPresent);
   for (const auto &holder : holders) {
     state.tooltip += "\n" + describe(holder);
+  }
+  if (almostEmpty) {
+    state.status.state = window::StatusState::kCritical;
+    state.status.line = "Connect power.";
   }
   return state;
 }
