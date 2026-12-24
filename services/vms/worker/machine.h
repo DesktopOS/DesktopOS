@@ -256,12 +256,17 @@ private:
   // Waits while the guest is paused, and then sets the processor's time going again. Before it,
   // give hands the processor what the worker left for its next run, by a run that returns at
   // once, so that a save reads its state whole.
-  void park(Processor &processor);
+  void park(VcpuHandle vcpu);
   static void give(VcpuHandle vcpu, VcpuExit &exit);
-  // The host's count the guest's time is kept against: the time stamp counter on x86_64 and the
-  // virtual count on aarch64. Each processor's reads this less zero_.
-  static uint64_t hostCount();
-  void setCount(Processor &processor);
+  // The guest's count, by which it keeps time: the time stamp counter on x86_64 and the virtual
+  // count on aarch64.
+  static uint64_t guestCount(const VcpuSystemState &system);
+  // Reads the state of a processor, none of which is running, for its count.
+  bool readCount(VcpuSystemState &system) const;
+  // Gives a processor the count every other has.
+  void setCount(VcpuHandle vcpu);
+  // Has a saved state's count go on, on a processor made since, from where it was.
+  static SystemCallError keepCount(VcpuHandle vcpu, VcpuSystemState &state);
   // A byte Linux wrote to its serial port, logged a line at a time; under lock_.
   void serial(uint8_t byte);
   // What the host is left available, as a divisor of the memory it has. An eighth is what it needs
@@ -338,16 +343,17 @@ private:
   std::atomic<bool> started_[kGuestMostVcpus] = {};
   std::atomic<uint32_t> running_ = 0;
 
-  // The host's count when the first processor's was zero, which the others' are set from, moved
-  // on by each pause.
-  std::atomic<uint64_t> zero_ = 0;
+  // How far each processor's count is ahead of the host's: the first's as it was made, moved back
+  // by each pause.
+  std::atomic<uint64_t> countOffset_ = 0;
 
   // Pausing: whether the processors are to stop, how many have, and when they all had.
   std::mutex pauseLock_;
   std::condition_variable pauseChanged_;
   std::atomic<bool> pausing_ = false;
   uint32_t parked_ = 0;
-  uint64_t pausedAt_ = 0;
+  // The guest's count when they all had.
+  uint64_t pausedCount_ = 0;
 
 #if defined(__x86_64__)
   Identity identity_;

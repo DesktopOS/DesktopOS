@@ -86,7 +86,7 @@ private:
 struct StateHeader {
   static constexpr char kMagic[8] = {'D', 'E', 'S', 'K', 'G', 'U', 'E', 'S'};
   // Changed whenever what a worker writes changes.
-  static constexpr uint32_t kVersion = 5;
+  static constexpr uint32_t kVersion = 6;
   // The architecture's ELF machine number.
 #if defined(__x86_64__)
   static constexpr uint32_t kArchitecture = 62;

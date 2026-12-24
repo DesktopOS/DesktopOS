@@ -169,7 +169,7 @@ private:
 
   // What the guest's time stamp counter reads at `now`.
   uint64_t guestTime(uint64_t now) const { return now + timeStampOffset_; }
-  void setGuestTime(uint64_t value);
+  void setGuestOffset(uint64_t offset);
 
   Cpu cpu_;
   GuestApic apic_;
@@ -626,7 +626,7 @@ typename Processor<Cpu>::Access Processor<Cpu>::writeModelRegister(uint32_t inde
   auto now = cycles();
   switch (index) {
   case kTimeStampCounter:
-    setGuestTime(value);
+    setGuestOffset(value - now);
     return Access::kDone;
   case kApicBase:
     // The controller neither moves nor changes mode.
@@ -764,10 +764,10 @@ template <typename Cpu> void Processor<Cpu>::handleXsetbv() {
   }
 }
 
-template <typename Cpu> void Processor<Cpu>::setGuestTime(uint64_t value) {
+template <typename Cpu> void Processor<Cpu>::setGuestOffset(uint64_t offset) {
   auto now = cycles();
-  timeStampOffset_ = value - now;
-  apic_.countChanged(value, now);
+  timeStampOffset_ = offset;
+  apic_.countChanged(guestTime(now), now);
 }
 
 template <typename Cpu> SystemCallError Processor<Cpu>::readState(VcpuStateKind kind, void *state) {
@@ -781,6 +781,7 @@ template <typename Cpu> SystemCallError Processor<Cpu>::readState(VcpuStateKind 
     auto &system = *static_cast<VcpuSystemState *>(state);
     cpu_.readSystem(system);
     system.timeStampCounter = guestTime(cycles());
+    system.countOffset = timeStampOffset_;
     return SystemCallError::kSuccess;
   }
 
@@ -824,7 +825,7 @@ SystemCallError Processor<Cpu>::writeState(VcpuStateKind kind, const void *state
     if (!cpu_.writeSystem(system)) {
       return SystemCallError::kInvalid;
     }
-    setGuestTime(system.timeStampCounter);
+    setGuestOffset(system.countOffset);
     return SystemCallError::kSuccess;
   }
 

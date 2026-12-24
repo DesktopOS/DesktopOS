@@ -682,6 +682,7 @@ void testGuest() {
   VcpuSystemState system = {};
   expect("reading the system state", processor.read(VcpuStateKind::kSystem, system));
   check("the guest's time did not go on", system.counter > results.time);
+  testCountOffset(processor, system);
   check("the guest's time did not start with it", results.time < uint64_t{1} << 40);
 }
 

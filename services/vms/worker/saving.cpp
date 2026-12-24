@@ -153,7 +153,7 @@ bool Machine::save(const char *path, uint64_t component) {
   // The guest's time when it paused, which processors started, and the state of each that runs.
   {
     std::lock_guard guard(pauseLock_);
-    saved.put(pausedAt_ - zero_.load());
+    saved.put(pausedCount_);
     uint64_t started = 0;
     static_assert(kGuestMostVcpus <= 64);
     for (uint32_t number = 0; number < kGuestMostVcpus; ++number) {
@@ -321,8 +321,7 @@ bool Machine::restore(SavedGuest &saved) {
   {
     std::lock_guard guard(pauseLock_);
     pausing_ = true;
-    pausedAt_ = hostCount();
-    zero_ = pausedAt_ - count;
+    pausedCount_ = count;
   }
   for (uint32_t number = 0; number < kGuestMostVcpus; ++number) {
     started_[number] = started & (uint64_t{1} << number);

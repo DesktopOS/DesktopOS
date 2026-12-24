@@ -1017,6 +1017,7 @@ void testGuest() {
   expect("reading the system state", processor.read(VcpuStateKind::kSystem, system));
   check("the guest's time did not go on", system.timeStampCounter > results.time);
   check("the guest's time did not start with it", results.time < uint64_t{1} << 40);
+  testCountOffset(processor, system);
 }
 
 // Leaves a guest from another thread: by kicks, while it runs, before it runs and while it is

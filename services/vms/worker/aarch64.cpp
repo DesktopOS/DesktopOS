@@ -99,13 +99,6 @@ uint64_t mask(unsigned size) {
 // The affinity a processor's number gives it: see vcpuCreate.
 uint64_t affinity(uint32_t number) { return ((number / 16) << 8) | (number % 16); }
 
-// What CNTVCT_EL0 reads here, which the kernel lets programs read.
-uint64_t count() {
-  uint64_t value;
-  asm volatile("isb; mrs %0, cntvct_el0" : "=r"(value));
-  return value;
-}
-
 template <typename T> T get(const uint8_t *at) {
   T value;
   memcpy(&value, at, sizeof(value));
@@ -329,29 +322,11 @@ bool Machine::build() {
   return true;
 }
 
-uint64_t Machine::hostCount() { return count(); }
-
-void Machine::setCount(Processor &processor) {
-  VcpuSystemState system = {};
-  auto error = base::vcpuReadState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
-  if (error == SystemCallError::kSuccess) {
-    system.counter = count() - zero_.load();
-    error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
-  }
-  if (error != SystemCallError::kSuccess) {
-    base::logError("Could not set the count of Linux's processor %u (%d).", processor.number,
-                   static_cast<int>(error));
-    stop(1);
-  }
-}
+uint64_t Machine::guestCount(const VcpuSystemState &system) { return system.counter; }
 
 void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
   Processor processor;
   processor.number = number;
-  // A processor's count starts at zero when it is made: the others are set to the first's.
-  if (number == 0) {
-    zero_ = count();
-  }
   auto error = base::vcpuCreate(configuration_.guest, number, &processor.vcpu);
   if (error != SystemCallError::kSuccess) {
     base::logError("Could not make Linux's processor %u (%d).", number, static_cast<int>(error));
@@ -367,9 +342,11 @@ void Machine::run(uint32_t number, uint64_t entry, uint64_t argument) {
       ((error = base::vcpuReadState(processor.vcpu, VcpuStateKind::kGeneral, &general,
                                     sizeof(general))) == SystemCallError::kSuccess)) {
     system.redistributors = kRedistributorsStart;
-    if (number != 0) {
-      system.counter = count() - zero_.load();
+    // A processor's count starts from zero as it is made. The others are given the first's.
+    if (number == 0) {
+      countOffset_ = system.countOffset;
     }
+    system.countOffset = countOffset_;
     general.x[0] = argument;
     general.pc = entry;
     if ((error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system,
@@ -389,6 +366,9 @@ void Machine::restart(SavedProcessor state) {
   Processor processor;
   processor.number = state.number;
   auto error = base::vcpuCreate(configuration_.guest, state.number, &processor.vcpu);
+  if (error == SystemCallError::kSuccess) {
+    error = keepCount(processor.vcpu, state.system);
+  }
   auto write = [&](VcpuStateKind kind, const auto &value) {
     if (error == SystemCallError::kSuccess) {
       error = base::vcpuWriteState(processor.vcpu, kind, &value, sizeof(value));
@@ -436,7 +416,7 @@ void Machine::serve(Processor &processor) {
   for (;;) {
     if (pausing_.load()) {
       give(processor.vcpu, exit);
-      park(processor);
+      park(processor.vcpu);
     }
     auto error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {

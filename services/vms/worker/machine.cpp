@@ -279,7 +279,10 @@ void Machine::pause() {
     }
   }
   pauseChanged_.wait(guard, [&] { return parked_ >= running_.load(); });
-  pausedAt_ = hostCount();
+  VcpuSystemState system;
+  if (readCount(system)) {
+    pausedCount_ = guestCount(system);
+  }
 }
 
 void Machine::resume() {
@@ -288,7 +291,11 @@ void Machine::resume() {
     if (!pausing_.load()) {
       return;
     }
-    zero_ += hostCount() - pausedAt_;
+    // Its time goes on from when it paused.
+    VcpuSystemState system;
+    if (readCount(system)) {
+      countOffset_ = system.countOffset + pausedCount_ - guestCount(system);
+    }
     pausing_.store(false);
     pauseChanged_.notify_all();
   }
@@ -297,6 +304,40 @@ void Machine::resume() {
   auto nanoseconds = static_cast<int64_t>(time.tv_sec) * 1000000000 + time.tv_nsec;
   std::lock_guard guard(lock_);
   sockets_->tell(agent::Writer(agent::Type::kTime).i64(nanoseconds).finish());
+}
+
+bool Machine::readCount(VcpuSystemState &system) const {
+  for (uint32_t number = 0; number < kGuestMostVcpus; ++number) {
+    auto vcpu = static_cast<VcpuHandle>(processors_[number].load());
+    if (live_[number].load() &&
+        (base::vcpuReadState(vcpu, VcpuStateKind::kSystem, &system, sizeof(system)) ==
+         SystemCallError::kSuccess)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Machine::setCount(VcpuHandle vcpu) {
+  VcpuSystemState system;
+  auto error = base::vcpuReadState(vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  if (error == SystemCallError::kSuccess) {
+    system.countOffset = countOffset_;
+    error = base::vcpuWriteState(vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
+  }
+  if (error != SystemCallError::kSuccess) {
+    base::logError("Could not set the time of Linux's processor (%d).", static_cast<int>(error));
+    stop(1);
+  }
+}
+
+SystemCallError Machine::keepCount(VcpuHandle vcpu, VcpuSystemState &state) {
+  VcpuSystemState made;
+  auto error = base::vcpuReadState(vcpu, VcpuStateKind::kSystem, &made, sizeof(made));
+  if (error == SystemCallError::kSuccess) {
+    state.countOffset = made.countOffset + guestCount(state) - guestCount(made);
+  }
+  return error;
 }
 
 void Machine::give(VcpuHandle vcpu, VcpuExit &exit) {
@@ -311,7 +352,7 @@ void Machine::give(VcpuHandle vcpu, VcpuExit &exit) {
   }
 }
 
-void Machine::park(Processor &processor) {
+void Machine::park(VcpuHandle vcpu) {
   {
     std::unique_lock guard(pauseLock_);
     parked_ += 1;
@@ -319,7 +360,7 @@ void Machine::park(Processor &processor) {
     pauseChanged_.wait(guard, [&] { return !pausing_.load(); });
     parked_ -= 1;
   }
-  setCount(processor);
+  setCount(vcpu);
 }
 
 bool Machine::askSave() {

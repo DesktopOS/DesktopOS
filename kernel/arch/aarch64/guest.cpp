@@ -863,6 +863,7 @@ SystemCallError Processor::readState(VcpuStateKind kind, void *state) {
     system.timerControl = hyp_.timerControl;
     system.timerCompare = hyp_.timerCompare;
     system.counter = guestTime(counter());
+    system.countOffset = -hyp_.counterOffset;
     system.redistributors = redistributors_;
     if (hypDescription().keys) {
       memcpy(system.keys, from.keys, sizeof(system.keys));
@@ -1014,7 +1015,7 @@ SystemCallError Processor::writeState(VcpuStateKind kind, const void *state) {
     to.mdscr = system.mdscr;
     hyp_.timerControl = system.timerControl & (kTimerEnable | kTimerMask);
     hyp_.timerCompare = system.timerCompare;
-    hyp_.counterOffset = counter() - system.counter;
+    hyp_.counterOffset = -system.countOffset;
     redistributors_ = system.redistributors;
     if (hypDescription().keys) {
       memcpy(to.keys, system.keys, sizeof(to.keys));

@@ -227,8 +227,14 @@ struct VcpuSystemState {
   uint64_t sysenterEsp;
   uint64_t sysenterEip;
 
-  // What rdtsc reads in the guest now, and what rdtscp puts in ecx.
+  // What rdtsc reads in the guest now, which a write leaves alone, and how far that is ahead of the
+  // host's count, which a write sets. The offset holds until it is next set, so processors given
+  // the same one read the same time. The host's count carries on over a suspend, unlike its own
+  // rdtsc.
   uint64_t timeStampCounter;
+  uint64_t countOffset;
+
+  // What rdtscp puts in ecx.
   uint64_t timeStampCounterAux;
 
   // The page directory pointers of 32-bit PAE paging, which the processor loaded from memory with
@@ -321,11 +327,15 @@ struct VcpuSystemState {
   uint64_t csselr;
   uint64_t mdscr;
 
-  // The virtual timer's CNTV_CTL_EL0 and CNTV_CVAL_EL0, and what CNTVCT_EL0 reads now. The count
-  // starts from zero when the processor is made.
+  // The virtual timer's CNTV_CTL_EL0 and CNTV_CVAL_EL0.
   uint64_t timerControl;
   uint64_t timerCompare;
+
+  // What CNTVCT_EL0 reads in the guest now, which a write leaves alone, and how far that is ahead
+  // of the host's, which a write sets. The offset holds until it is next set, so processors given
+  // the same one read the same time. The count starts from zero when the processor is made.
   uint64_t counter;
+  uint64_t countOffset;
 
   // Where the guest's redistributors are: 128 KB for each processor, in the order of their
   // numbers, which the kernel answers for. Zero for none, which leaves the addresses to the

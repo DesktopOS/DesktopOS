@@ -18,7 +18,6 @@
 #include <string.h>
 #include <thread>
 #include <unistd.h>
-#include <x86intrin.h>
 
 namespace desktop::vms::worker {
 namespace {
@@ -360,21 +359,7 @@ bool Machine::build() {
   return true;
 }
 
-uint64_t Machine::hostCount() { return __rdtsc(); }
-
-void Machine::setCount(Processor &processor) {
-  VcpuSystemState system = {};
-  auto error = base::vcpuReadState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
-  if (error == SystemCallError::kSuccess) {
-    system.timeStampCounter = __rdtsc() - zero_.load();
-    error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system, sizeof(system));
-  }
-  if (error != SystemCallError::kSuccess) {
-    base::logError("Could not set the time stamp counter of Linux's processor %u (%d).",
-                   processor.number, static_cast<int>(error));
-    stop(1);
-  }
-}
+uint64_t Machine::guestCount(const VcpuSystemState &system) { return system.timeStampCounter; }
 
 void Machine::run(uint32_t number, uint8_t vector) {
   Processor processor;
@@ -390,7 +375,7 @@ void Machine::run(uint32_t number, uint8_t vector) {
   VcpuGeneralState general = {};
   general.rflags = 2;
   if (number == 0) {
-    zero_ = __rdtsc();
+    countOffset_ = system.countOffset;
     system.cs = {kCodeSelector, 0xa9b, 0xffffffff, 0};
     system.ds = system.es = system.fs = system.gs =
         system.ss = {kDataSelector, 0xc93, 0xffffffff, 0};
@@ -407,7 +392,7 @@ void Machine::run(uint32_t number, uint8_t vector) {
     // In real mode at the start-up page, with the first processor's time.
     system.cs.selector = static_cast<uint16_t>(vector) << 8;
     system.cs.base = uint64_t{vector} << 12;
-    system.timeStampCounter = __rdtsc() - zero_.load();
+    system.countOffset = countOffset_;
   }
   if ((error != SystemCallError::kSuccess) ||
       ((error = base::vcpuWriteState(processor.vcpu, VcpuStateKind::kSystem, &system,
@@ -427,6 +412,9 @@ void Machine::restart(SavedProcessor state) {
   processor.stealTime = state.stolenTime;
   processor.endOfInterrupt = state.endOfInterrupt;
   auto error = base::vcpuCreate(configuration_.guest, state.number, &processor.vcpu);
+  if (error == SystemCallError::kSuccess) {
+    error = keepCount(processor.vcpu, state.system);
+  }
   auto write = [&](VcpuStateKind kind, const auto &value) {
     if (error == SystemCallError::kSuccess) {
       error = base::vcpuWriteState(processor.vcpu, kind, &value, sizeof(value));
@@ -507,7 +495,7 @@ void Machine::serve(Processor &processor) {
   for (;;) {
     if (pausing_.load()) {
       give(processor.vcpu, exit);
-      park(processor);
+      park(processor.vcpu);
     }
     auto error = base::vcpuRun(processor.vcpu, &exit);
     if (error != SystemCallError::kSuccess) {

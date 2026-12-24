@@ -57,6 +57,26 @@ template <typename Condition> bool waitFor(const char *what, Condition reached) 
 // `options` are guestCreate's, and so is the error, or that of reaching the service.
 SystemCallError createGuest(GuestHandle &guest, VmarHandle &memory, uint32_t options = 0);
 
+// Moves the count a processor that is not running keeps time by, and puts it back. `system` is its
+// state. The Processor is the architecture's.
+template <typename Processor> void testCountOffset(Processor &processor, VcpuSystemState &system) {
+  constexpr uint64_t kAhead = uint64_t{1} << 50;
+#if defined(__x86_64__)
+  constexpr auto kCount = &VcpuSystemState::timeStampCounter;
+#elif defined(__aarch64__)
+  constexpr auto kCount = &VcpuSystemState::counter;
+#endif
+  auto moved = system;
+  moved.countOffset += kAhead;
+  VcpuSystemState now = {};
+  expect("moving the count", processor.write(VcpuStateKind::kSystem, moved));
+  expect("reading the moved count", processor.read(VcpuStateKind::kSystem, now));
+  check("the count's offset is not the one written", now.countOffset == moved.countOffset);
+  auto ahead = now.*kCount - system.*kCount;
+  check("the count did not move", (ahead >= kAhead) && (ahead < kAhead + kAhead / 2));
+  expect("moving the count back", processor.write(VcpuStateKind::kSystem, system));
+}
+
 // Memory the kernel can map in pages of 2 MB, with single pages of them emptied, taken away and
 // made read-only: the guest loses those and nothing beside them. `code` adds up the first byte of
 // each page from kLargeFirst to kLargeEnd, leaving a one in each, and stops for `done` before each

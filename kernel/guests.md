@@ -261,10 +261,13 @@ GICv4 could save.
 
 ## Time
 
-On x86_64, a guest's time stamp counter starts from zero when its processor is created, and can be set through
-`vcpuWriteState` or by the guest. It runs at the rate of the machine's. It is kept against a count
+On x86_64, a guest's time stamp counter starts from zero when its processor is created. It runs at the
+rate of the machine's, and the guest can set it. It is kept as an offset from a count of the host's
 that carries on over a suspend to RAM ([suspend.md](suspend.md)), so a guest sees the time that
 passed, not a counter that restarted.
+
+`vcpuReadState` gives the counter and the offset, and `vcpuWriteState` sets the offset. A monitor
+gives every processor the first's, and they read the same time, however long each call takes.
 
 The local APIC's timer counts at 1 GHz before the guest's divisor, or fires at a value of the time
 stamp counter. While the guest runs, the processor's own timer is set for it; while it is halted, the
@@ -461,9 +464,9 @@ waits with a timeout for the timer.
 
 ### Time
 
-The virtual counter starts from zero when the processor is created and can be set through
-`vcpuWriteState`. It runs at the rate of the machine's counter. The physical counter can be read,
-and the physical timer returns to the monitor.
+The virtual counter starts from zero when the processor is created, and `vcpuWriteState` sets its
+offset from the machine's, as [on x86_64](#time). It runs at the rate of the machine's counter. The
+physical counter can be read, and the physical timer returns to the monitor.
 
 ### The switch
 
