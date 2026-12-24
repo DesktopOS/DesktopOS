@@ -545,7 +545,7 @@ enum class Ownership {
   kCopied, // both, and the entry's copied bit says which
 };
 
-// Pages unmapped before invalidating them and freeing those owned. Bounded and allocation-free, so
+// Owned pages unmapped before invalidating them and freeing them. Bounded and allocation-free, so
 // teardown can run when memory is exhausted; 32 consecutive pages stay under kTlbFlushThreshold, so
 // a small release invalidates them with one shootdown rather than one per page.
 constexpr size_t kReleaseBatch = 32;
@@ -570,6 +570,10 @@ static PageRelease releaseUserPages(UserTables &tables, void *address, size_t si
   // TLB entry still names it could be reallocated and zeroed under a processor still using it. Each
   // shootdown busy-waits for every processor running this address space, so a sparse batch, whose
   // span passes the threshold, becomes one full flush rather than one shootdown per page.
+  //
+  // Pages not owned fill no batch: their pageset frees them, and looks for them here first under
+  // the address space's lock, which the caller holds until they are invalidated. The lock is held
+  // for as long as the shootdowns take, and a guest's memory is gigabytes of such pages.
   auto retire = [&]() {
     if (!taken) {
       return;
@@ -625,7 +629,7 @@ static PageRelease releaseUserPages(UserTables &tables, void *address, size_t si
       owing[owingCount++] = physical;
     }
 
-    if (taken == kReleaseBatch) {
+    if (owingCount == kReleaseBatch) {
       retire();
     }
   });
