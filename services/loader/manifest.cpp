@@ -969,6 +969,9 @@ BundleUse bundleUse(std::string_view entry) {
       // names: what is typed and pointed at is withheld whatever is approved
       // (drivers/i2c.md#programs).
       {"devices:hid", BundleUse::kAsked},
+      // The computer's cameras, which the bar names a program for as long as it uses one
+      // (drivers/camera.md#on-the-bar).
+      {"camera", BundleUse::kAsked},
       // Docker's engine in Linux, whose containers reach what Linux may and the folders shared
       // with it, each of which the person is asked about first (services/vms.md#docker).
       {"vms.docker", BundleUse::kAsked},

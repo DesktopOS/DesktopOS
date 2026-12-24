@@ -46,6 +46,7 @@ template <typename Item> std::string shortName(const Item &item) {
       {"network:internet", "Internet"},
       {"network:local", "Local network"},
       {"wireless", "Wi-Fi"},
+      {"camera", "Camera"},
       {"devices:hid", "Input devices"},
       {"devices:hid:controllers", "Game controllers"},
       {"vms.docker", "Docker"}};

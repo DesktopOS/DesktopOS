@@ -1,0 +1,14 @@
+{
+  "program": "Camera",
+  "uses": ["windows", "open", "camera"],
+  "files": { "/Home/Pictures": "write" },
+  "application": {
+    "launch": [
+      {
+        "name": "Camera",
+        "keywords": ["webcam", "photo", "picture", "selfie", "mirror"],
+        "icon": "camera"
+      }
+    ]
+  }
+}

@@ -274,6 +274,9 @@ program_sources += {
     'testsuite/network.cpp',
     'testsuite/wireless.cpp',
     'testsuite/bluetooth.cpp',
+    'testsuite/cameras.cpp',
+    'camera/picture.cpp',
+    'camera/stream.cpp',
     'testsuite/hid.cpp',
     'testsuite/names.cpp',
     'testsuite/temporary.cpp',
@@ -382,6 +385,7 @@ program_libraries += {
     'settings',
     'ui',
     'gpu',
+    'libturbojpeg',
     'libssl',
     'libcrypto',
     'harfbuzz',
@@ -435,6 +439,8 @@ program_schemas += {
     'bluetooth',
     'bluetoothdevices',
     'bluetoothpasskeys',
+    'camera',
+    'cameras',
     'network',
     'block',
     'volume',
@@ -491,6 +497,8 @@ program_extra_flags += {
     '-I' + src_root / 'drivers',
     # The previews test speaks to a media extension through Previewer's end of the protocol.
     '-I' + src_root / 'library' / 'media' / 'extension',
+    # The cameras test decodes pictures as the Camera application does.
+    '-I' + src_root / 'external' / 'libjpeg-turbo' / 'src',
   ] + amdgpu_protocol_flags + libva_include,
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
@@ -1439,6 +1447,35 @@ program_schemas += {'Viewer': ['keyboard', 'pointer', 'open', 'service_registry'
 program_extra_flags += {'Viewer': skia_public_flags}
 app_programs += ['Viewer']
 package_manifests += files('viewer/viewer.json')
+
+# What a camera sees, with photos of it, and the same from a command line. See
+# drivers/camera.md#the-camera-application.
+camera_sources = files('camera/picture.cpp', 'camera/stream.cpp')
+program_sources += {
+  'Camera': files('camera/main.cpp') + camera_sources,
+  'cam': files('camera/cam.cpp') + camera_sources,
+}
+program_libraries += {
+  'Camera': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open', 'libturbojpeg'],
+  'cam': ['libturbojpeg'],
+}
+program_schemas += {
+  'Camera': ['cameras', 'camera', 'keyboard', 'pointer', 'open', 'service_registry', 'logger'],
+  'cam': ['cameras', 'camera', 'service_registry', 'terminal', 'logger'],
+}
+camera_include_flags = ['-I' + src_root / 'external' / 'libjpeg-turbo' / 'src']
+program_extra_flags += {'Camera': skia_public_flags + camera_include_flags, 'cam': camera_include_flags}
+app_programs += ['Camera']
+tool_programs += ['cam']
+package_manifests += files('camera/camera.json', 'camera/cam.json')
+
+camera_format_test = executable(
+  'camera-format-test',
+  files('camera/format_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('camera formats', camera_format_test)
 
 # The order a Viewer window shows its files in.
 viewer_playlist_test = executable(

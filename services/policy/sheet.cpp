@@ -49,6 +49,7 @@ Meaning meaningOfUse(const std::string &entry) {
        {"Use game controllers and other input devices",
         "Such as security keys, and keyboard and mouse settings. It cannot see what you type or "
         "where you point."}},
+      {"camera", {"Use the camera", "The bar shows a camera while it does."}},
       {kLinuxControllers, {"Use game controllers", {}}},
       {"vms.docker",
        {"Run Docker containers",

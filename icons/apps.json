@@ -1,6 +1,7 @@
 {
   "icons": {
     "activity": { "source": "apps/activity.svg" },
+    "camera": { "source": "apps/camera.svg" },
     "editor": { "source": "apps/editor.svg" },
     "files": { "source": "apps/files.svg" },
     "inspector": { "source": "apps/inspector.svg" },

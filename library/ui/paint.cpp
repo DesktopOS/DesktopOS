@@ -348,6 +348,8 @@ std::string_view glyphName(Icon glyph) {
     return icons::controls::kProcessor;
   case Icon::Memory:
     return icons::controls::kMemory;
+  case Icon::Camera:
+    return icons::controls::kCamera;
   case Icon::Gpu:
     return icons::controls::kGpu;
   case Icon::Restart:

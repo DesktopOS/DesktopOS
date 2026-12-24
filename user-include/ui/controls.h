@@ -276,6 +276,9 @@ enum class Icon : uint8_t {
   Memory,
   Gpu,
 
+  // A video camera, for the bar while a program uses one.
+  Camera,
+
   // The power symbol's ring turned into an arrow, for restarting the machine.
   Restart,
 };

@@ -268,6 +268,17 @@ the compositor. So a hostile application can cost others their work in flight a 
 it loses the GPU, which is the denial of service the [threat model](#threat-model) leaves out.
 VirtioGpu's contexts are as isolated as the host's virglrenderer keeps them.
 
+### Cameras
+
+`camera` gives a program the cameras' pictures, and the review sheet asks about it. While a program
+uses one, and for a few seconds after, the bar shows a camera whose tooltip names the program, which
+only the person's own setting for the bar's items leaves off, beside whatever light the camera has
+of its own. Only the camera
+service opens the devices, and it copies pictures to the programs using a camera at that moment, so
+one that has stopped, or whose access was taken back and that was restarted, sees no more
+([the camera service](drivers/camera.md#the-camera-service)). Programs a person runs from a Terminal
+are not asked about, as with everything else they reach.
+
 ### Input devices
 
 `devices:hid` opens HID devices beside the drivers bound to them, as WebHID in Chromium and tools

@@ -42,6 +42,7 @@
     "processor": { "source": "controls/processor.svg" },
     "memory": { "source": "controls/memory.svg" },
     "gpu": { "source": "controls/gpu.svg" },
+    "camera": { "source": "controls/camera.svg" },
     "restart": { "source": "controls/restart.svg" },
     "disk": { "source": "controls/disk.svg" }
   }

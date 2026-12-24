@@ -1,0 +1,5 @@
+{
+  "program": "Cameras",
+  "services": ["camera", "bar.camera"],
+  "uses": ["devices:camera"]
+}

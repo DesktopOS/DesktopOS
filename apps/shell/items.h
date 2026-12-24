@@ -190,6 +190,8 @@ inline ui::Icon glyphOf(bar::Picture picture) {
     return ui::Icon::Memory;
   case bar::Picture::Gpu:
     return ui::Icon::Gpu;
+  case bar::Picture::Camera:
+    return ui::Icon::Camera;
   }
   return ui::Icon::None;
 }

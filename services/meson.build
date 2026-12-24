@@ -1692,6 +1692,25 @@ program_schemas += {
 service_programs += ['BluetoothDevices']
 package_manifests += files('bluetooth/bluetoothdevices.json')
 
+# The machine's cameras, shared between the programs that use them and named on the bar while one
+# does. See drivers/camera.md#the-camera-service.
+capnp_schemas += {'cameras': 'services/cameras/cameras.capnp'}
+program_sources += {'Cameras': files('cameras/cameras.cpp')}
+program_libraries += {'Cameras': ['bar']}
+program_schemas += {
+  'Cameras': ['cameras', 'camera', 'baritem', 'device', 'service_registry', 'logger'],
+}
+service_programs += ['Cameras']
+package_manifests += files('cameras/cameras.json')
+
+cameras_test = executable(
+  'cameras-test',
+  files('cameras/cameras_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('camera service', cameras_test)
+
 bluetooth_item_test = executable(
   'bluetooth-item-test',
   files('bluetooth/item_test.cpp'),
