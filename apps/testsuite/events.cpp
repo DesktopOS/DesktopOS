@@ -6,6 +6,11 @@
  *   Event pairs
  *   Desktop Test Suite
  **********************************************************/
+// For ppoll().
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <atomic>
 #include <base/clock.h>
 #include <base/handle.h>
@@ -16,6 +21,7 @@
 #include <base/system/object.h>
 #include <base/system/port.h>
 #include <base/system/timer.h>
+#include <errno.h>
 #include <poll.h>
 #include <stdint.h>
 #include <sys/select.h>
@@ -357,6 +363,25 @@ int checkPipeWaits() {
   }
   if (microsecondsSince(started) < 30000) {
     failures += report("a 30 ms poll returned early");
+  }
+
+  // Waits under a millisecond, which ppoll() and pselect() can ask for, wait that long.
+  timespec brief = {0, 400000};
+  clock_gettime(CLOCK_MONOTONIC, &started);
+  if ((ppoll(&reading, 1, &brief, nullptr) != 0) || (microsecondsSince(started) < 400)) {
+    failures += report("a 400 us ppoll did not wait and time out");
+  }
+  fd_set briefly;
+  FD_ZERO(&briefly);
+  FD_SET(ends[0], &briefly);
+  clock_gettime(CLOCK_MONOTONIC, &started);
+  if ((pselect(ends[0] + 1, &briefly, nullptr, nullptr, &brief, nullptr) != 0) ||
+      (microsecondsSince(started) < 400)) {
+    failures += report("a 400 us pselect did not wait and time out");
+  }
+  brief.tv_nsec = 1000000000;
+  if ((ppoll(&reading, 1, &brief, nullptr) != -1) || (errno != EINVAL)) {
+    failures += report("ppoll took a timeout with too many nanoseconds");
   }
 
   // Woken by a write from another thread while waiting with no limit.

@@ -715,7 +715,20 @@ int deadlineAfter(uint64_t nanoseconds, uint64_t *deadline) {
       (nanoseconds > desktop::kDeadlineNever - now) ? desktop::kDeadlineNever : now + nanoseconds;
   return 0;
 }
-} // namespace
+
+// How long a call given `timeout` waits, in nanoseconds: kDeadlineNever for none. Returns an errno.
+int waitOf(const struct timespec *timeout, uint64_t *nanoseconds) {
+  if (!timeout) {
+    *nanoseconds = desktop::kDeadlineNever;
+    return 0;
+  }
+  if ((timeout->tv_sec < 0) || (timeout->tv_nsec < 0) || (timeout->tv_nsec >= 1000000000l)) {
+    return EINVAL;
+  }
+  *nanoseconds = nanosecondsOf(static_cast<uint64_t>(timeout->tv_sec),
+                               static_cast<uint64_t>(timeout->tv_nsec));
+  return 0;
+}
 
 // poll(): every descriptor that can be not ready reports through an event end or, for an epoll
 // descriptor, a port, so waiting is one portWait on a port of this call's own with each source
@@ -723,19 +736,17 @@ int deadlineAfter(uint64_t nanoseconds, uint64_t *deadline) {
 // the timeout passes. See services/files.md and <base/readiness.h>.
 //
 // The descriptor table lock is not held while waiting: the sources are this call's own handles.
-int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
-  if (timeout < -1) {
-    return EINVAL;
-  }
-
+//
+// `nanoseconds` is how long to wait: zero to only look, and kDeadlineNever for no timeout.
+int pollFor(struct pollfd *fds, nfds_t count, uint64_t nanoseconds, int *numEvents) {
   const auto *files = desktop::base::fileOperations();
   if (!files || !files->readinessSource) {
     return ENOSYS;
   }
 
   uint64_t deadline = desktop::kDeadlineNever;
-  if (timeout > 0) {
-    if (auto error = deadlineAfter(static_cast<uint64_t>(timeout) * 1000000, &deadline)) {
+  if (nanoseconds && (nanoseconds != desktop::kDeadlineNever)) {
+    if (auto error = deadlineAfter(nanoseconds, &deadline)) {
       return error;
     }
   }
@@ -753,7 +764,7 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
       return -readyCount;
     }
   }
-  if (readyCount || !timeout) {
+  if (readyCount || !nanoseconds) {
     *numEvents = readyCount;
     return 0;
   }
@@ -795,14 +806,44 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
   }
 }
 
+// pollFor() with `mask`, if there is one, as the calling thread's held signals for the wait (see
+// <base/signal.h>). Nothing is delivered asynchronously, so there is no window between unblocking
+// and waiting to close, but the mask still decides which attention signals end the wait.
+int pollHolding(struct pollfd *fds, nfds_t count, uint64_t nanoseconds, const sigset_t *mask,
+                int *numEvents) {
+  if (!mask) {
+    return pollFor(fds, count, nanoseconds, numEvents);
+  }
+  sigset_t held{};
+  (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
+  auto error = pollFor(fds, count, nanoseconds, numEvents);
+  (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
+  return error;
+}
+} // namespace
+
+int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
+  if (timeout < -1) {
+    return EINVAL;
+  }
+  auto nanoseconds =
+      (timeout < 0) ? desktop::kDeadlineNever : static_cast<uint64_t>(timeout) * 1000000;
+  return pollFor(fds, count, nanoseconds, numEvents);
+}
+
+int Sysdeps<Ppoll>::operator()(struct pollfd *fds, nfds_t count, const struct timespec *timeout,
+                               const sigset_t *mask, int *numEvents) {
+  uint64_t nanoseconds = 0;
+  if (auto error = waitOf(timeout, &nanoseconds)) {
+    return error;
+  }
+  return pollHolding(fds, count, nanoseconds, mask, numEvents);
+}
+
 // select(): poll() with descriptors given as bitmaps rather than a list.
 //
-// Implemented on the Poll sysdep, which holds the waiting, timeout and readiness logic in one loop;
+// Implemented on pollHolding(), which holds the waiting, timeout and readiness logic in one loop;
 // this only converts between the two forms.
-//
-// pselect's mask is the calling thread's held signals for the wait (see <base/signal.h>). Nothing
-// is delivered asynchronously, so there is no window between unblocking and waiting to close, but
-// the mask still decides which attention signals end the wait.
 int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, fd_set *exceptSet,
                                  const struct timespec *timeout, const sigset_t *mask,
                                  int *numEvents) {
@@ -835,30 +876,13 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
     ++used;
   }
 
-  // poll() takes milliseconds; round sub-millisecond waits up to one so a small timeout does not
-  // truncate to zero and stop waiting.
-  int milliseconds = -1;
-  if (timeout) {
-    if ((timeout->tv_sec < 0) || (timeout->tv_nsec < 0) || (timeout->tv_nsec >= 1000000000l)) {
-      return EINVAL;
-    }
-
-    auto total = static_cast<int64_t>(timeout->tv_sec) * 1000ll + (timeout->tv_nsec / 1000000l);
-    if (!total && timeout->tv_nsec) {
-      total = 1;
-    }
-    milliseconds = (total > INT_MAX) ? INT_MAX : static_cast<int>(total);
+  uint64_t nanoseconds = 0;
+  if (auto error = waitOf(timeout, &nanoseconds)) {
+    return error;
   }
 
   int polled = 0;
-  sigset_t held{};
-  if (mask) {
-    (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
-  }
-  auto polledError = sysdep<Poll>(entries, used, milliseconds, &polled);
-  if (mask) {
-    (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
-  }
+  auto polledError = pollHolding(entries, used, nanoseconds, mask, &polled);
   if (polledError) {
     return polledError;
   }
