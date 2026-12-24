@@ -175,9 +175,10 @@ PQ and HLG is taken as sRGB's.
 to the size asked for: each pixel the average of the samples it covers, at most four along each
 side, and the nearest sample when the picture is made larger. Samples become colors by the matrix
 the stream or container names (BT.709, BT.601 or BT.2020's non-constant luminance), BT.601 below
-720 lines and BT.709 at or above when neither says, in the range they say. The pixels keep the
-samples' primaries and transfer function, which the picture's `Color` names for whoever shows them
-to convert ([what its colors are](#what-a-pictures-colors-are)).
+720 lines and BT.709 at or above when neither says, in the range they say, and each is the nearest
+color to samples taken at up to ten bits. The pixels keep the samples' primaries and transfer
+function, which the picture's `Color` names for whoever shows them to convert ([what its colors
+are](#what-a-pictures-colors-are)).
 
 A 4:2:0 picture drawn upright at its own size, as a film is for a surface no smaller than it, takes
 a path without the scaling's arithmetic that gives the same pixels, and a picture of more than a

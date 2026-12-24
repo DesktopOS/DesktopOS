@@ -31,11 +31,11 @@ struct Samples {
 // Makes `width` by `height` samples into opaque 0xFFRRGGBB pixels, `pixelStride` bytes a row: luma
 // `lumaStride` bytes a row, and chroma at half the width and height, rounded up, blue and red
 // interleaved, `chromaStride` bytes a row. Each pixel is its own luma sample with the chroma of the
-// two by two it lies in; colors outside the range clip.
+// two by two it lies in, rounded to the nearest color; colors outside the range clip.
 inline void convertSamples(const Samples &samples, const uint8_t *luma, uint32_t lumaStride,
                            const uint8_t *chroma, uint32_t chromaStride, uint32_t width,
                            uint32_t height, uint32_t *pixels, uint32_t pixelStride) {
-  // ITU-T H.273's numbers, in fixed point with 16 fractional bits, on samples taken to 8 bits.
+  // ITU-T H.273's numbers, in fixed point with 16 fractional bits, from samples of 8 or 10 bits.
   double kr = 0.2126, kb = 0.0722;
   if (samples.matrix == 0) {
     kr = 0.299;
@@ -45,22 +45,25 @@ inline void convertSamples(const Samples &samples, const uint8_t *luma, uint32_t
     kb = 0.0593;
   }
   auto kg = 1 - kr - kb;
-  auto lumaScale = samples.fullRange ? 1.0 : 255.0 / 219.0;
-  auto chromaScale = samples.fullRange ? 1.0 : 255.0 / 224.0;
+  auto extra = samples.tenBits ? 2 : 0;
+  auto most = (256 << extra) - 1;
+  auto lumaScale = 255.0 / (samples.fullRange ? most : 219 << extra);
+  auto chromaScale = 255.0 / (samples.fullRange ? most : 224 << extra);
   auto fixed = [](double value) { return static_cast<int32_t>(std::lround(value * 65536)); };
   auto scale = fixed(lumaScale);
-  auto offset = samples.fullRange ? 0 : 16;
+  auto offset = samples.fullRange ? 0 : 16 << extra;
+  auto center = 128 << extra;
   auto redCr = fixed(2 * (1 - kr) * chromaScale);
   auto blueCb = fixed(2 * (1 - kb) * chromaScale);
   auto greenCb = fixed(2 * (1 - kb) * kb / kg * chromaScale);
   auto greenCr = fixed(2 * (1 - kr) * kr / kg * chromaScale);
   auto channel = [](int32_t value) {
-    return static_cast<uint32_t>(std::clamp(value >> 16, 0, 255));
+    return static_cast<uint32_t>(std::clamp((value + 0x8000) >> 16, 0, 255));
   };
-  // A sample at `index` of a row, taken to 8 bits: the high byte of a sixteen-bit one.
+  // A sample at `index` of a row: the ten highest bits of a sixteen-bit one, little-endian.
   auto at = [&samples](const uint8_t *row, uint32_t index) -> int32_t {
     if (samples.tenBits) {
-      return row[index * 2 + 1];
+      return (row[index * 2 + 1] << 2) | (row[index * 2] >> 6);
     }
     return row[index];
   };
@@ -72,8 +75,8 @@ inline void convertSamples(const Samples &samples, const uint8_t *luma, uint32_t
         reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(pixels) + y * size_t{pixelStride});
     for (uint32_t x = 0; x < width; ++x) {
       int32_t value = (at(lumaRow, x) - offset) * scale;
-      auto blue = at(chromaRow, (x / 2) * 2) - 128;
-      auto red = at(chromaRow, (x / 2) * 2 + 1) - 128;
+      auto blue = at(chromaRow, (x / 2) * 2) - center;
+      auto red = at(chromaRow, (x / 2) * 2 + 1) - center;
       row[x] = 0xff000000u | (channel(value + redCr * red) << 16) |
                (channel(value - greenCb * blue - greenCr * red) << 8) |
                channel(value + blueCb * blue);

@@ -560,6 +560,41 @@ void videoSamples() {
                                       full, 16);
   check("full-range BT.601 samples make white and black",
         near(full[0], 0xffffffff) && near(full[1], 0xff000000));
+
+  // Every gray of either depth and range is the nearest color to it.
+  auto nearest = [](bool fullRange, bool tenBits) {
+    uint32_t count = tenBits ? 1024 : 256, scale = count / 256;
+    auto store = [tenBits](std::vector<uint8_t> &into, uint32_t value) {
+      if (tenBits) {
+        into.push_back(static_cast<uint8_t>((value << 6) & 0xff));
+        into.push_back(static_cast<uint8_t>(value >> 2));
+      } else {
+        into.push_back(static_cast<uint8_t>(value));
+      }
+    };
+    std::vector<uint8_t> luma, chroma;
+    for (uint32_t at = 0; at < count; ++at) {
+      store(luma, at);
+      store(chroma, count / 2);
+    }
+    std::vector<uint32_t> drawn(count);
+    auto stride = static_cast<uint32_t>(luma.size());
+    desktop::compositor::convertSamples(Samples{2, fullRange, tenBits}, luma.data(), stride,
+                                        chroma.data(), stride, count, 1, drawn.data(), count * 4);
+    for (uint32_t at = 0; at < count; ++at) {
+      auto exact = fullRange ? at * 255.0 / (count - 1)
+                             : std::clamp((at - 16.0 * scale) * 255 / (219 * scale), 0.0, 255.0);
+      for (int shift = 0; shift < 24; shift += 8) {
+        if (std::abs(((drawn[at] >> shift) & 0xff) - exact) > 0.52) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  check("every gray of samples is the nearest color to it",
+        nearest(false, false) && nearest(true, false) && nearest(false, true) &&
+            nearest(true, true));
 }
 
 // A window brighter than the screen's white is drawn through its tone map, and so is a surface

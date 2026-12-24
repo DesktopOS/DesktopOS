@@ -700,6 +700,56 @@ void drawing() {
   expect(white(half[0]) && white(half[1]) && gray(half[2]) && gray(half[kWidth / 2]),
          "a picture made smaller lost its corner");
 }
+
+// Every gray of 8 and of 10 bits, in both ranges, drawn as the nearest color to it, by the path for
+// 4:2:0 at its own size and by the one for the rest.
+void nearestColors() {
+  using desktop::media::Picture;
+  auto drawn = [](int bits, bool fullRange, Picture::Chroma chroma) {
+    auto count = 1u << bits;
+    std::vector<uint16_t> luma(count * 2), neutral(count * 2, static_cast<uint16_t>(count / 2));
+    for (uint32_t at = 0; at < count * 2; ++at) {
+      luma[at] = static_cast<uint16_t>(at % count);
+    }
+    std::vector<uint8_t> narrowLuma(luma.begin(), luma.end()),
+        narrowNeutral(neutral.begin(), neutral.end());
+    auto wide = bits > 8;
+    Picture picture;
+    picture.width = count;
+    picture.height = 2;
+    picture.depth = static_cast<uint8_t>(bits);
+    picture.chroma = chroma;
+    picture.color.matrix = 9;
+    picture.color.fullRange = fullRange;
+    for (int plane = 0; plane < 3; ++plane) {
+      auto &deep = plane ? neutral : luma;
+      auto &bytes = plane ? narrowNeutral : narrowLuma;
+      picture.planes[plane] = wide ? reinterpret_cast<const uint8_t *>(deep.data()) : bytes.data();
+      picture.strides[plane] = count * (wide ? 2 : 1);
+    }
+    std::vector<uint32_t> pixels(count * 2);
+    desktop::media::draw(picture, 0, pixels.data(), count, 2, count * 4);
+    for (uint32_t at = 0; at < count; ++at) {
+      auto scale = 1 << (bits - 8);
+      auto exact = fullRange ? at * 255.0 / (count - 1)
+                             : std::clamp((at - 16.0 * scale) * 255 / (219 * scale), 0.0, 255.0);
+      for (int shift = 0; shift < 24; shift += 8) {
+        if (std::abs(((pixels[at] >> shift) & 0xff) - exact) > 0.52) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  for (auto bits : {8, 10}) {
+    for (auto fullRange : {false, true}) {
+      expect(drawn(bits, fullRange, Picture::Chroma::kHalf420) &&
+                 drawn(bits, fullRange, Picture::Chroma::kFull444),
+             "a gray was not drawn as the nearest color");
+    }
+  }
+}
+
 // A 4:2:0 picture's samples copied as a surface takes them: its luma as it is, and its chroma
 // interleaved, blue then red, in a byte each for 8 bits (NV12) and in the highest 10 of 16 for 10
 // (P010), for a picture of odd size, whose chroma rounds up.
@@ -931,6 +981,7 @@ int main() {
   namedCodecs();
   windowsTracks();
   drawing();
+  nearestColors();
   bandedDrawing();
   copyingSamples();
   readingAhead();

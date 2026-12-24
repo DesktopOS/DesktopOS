@@ -24,15 +24,18 @@ constexpr int kMostTaps = 4;
 // Fixed point with 16 fractional bits.
 constexpr int kShift = 16;
 
-// How a matrix's samples, already moved to 8 bits, become red, green and blue: Y' scaled, and
-// each of Cb and Cr's share of each color, from the matrix's own coefficients and the range the
-// samples cover.
+// The bits of a sample drawing keeps: ten of a deeper one, which the fixed point has room for.
+constexpr int kMostBits = 10;
+
+// How a matrix's samples of `bits` bits become red, green and blue of 8: Y' scaled, and each of Cb
+// and Cr's share of each color, from the matrix's own coefficients and the range the samples cover;
+// and what is taken from Y', and from Cb and Cr, first.
 struct Coefficients {
-  int32_t luma = 0, offset = 0;
+  int32_t luma = 0, offset = 0, center = 0;
   int32_t redCr = 0, greenCb = 0, greenCr = 0, blueCb = 0;
 };
 
-Coefficients coefficientsFor(uint8_t matrix, bool fullRange, uint32_t height) {
+Coefficients coefficientsFor(uint8_t matrix, bool fullRange, uint32_t height, int bits) {
   // ITU-T H.273's numbers: BT.709, BT.601 (two of them), and BT.2020's non-constant luminance.
   // Unspecified is BT.601 below 720 lines and BT.709 at or above, as players guess.
   double kr = 0.2126, kb = 0.0722;
@@ -44,14 +47,16 @@ Coefficients coefficientsFor(uint8_t matrix, bool fullRange, uint32_t height) {
     kb = 0.0593;
   }
   auto kg = 1 - kr - kb;
-  auto lumaScale = fullRange ? 1.0 : 255.0 / 219.0;
-  auto chromaScale = fullRange ? 1.0 : 255.0 / 224.0;
+  auto extra = bits - 8;
+  auto lumaScale = 255.0 / (fullRange ? (1 << bits) - 1 : 219 << extra);
+  auto chromaScale = 255.0 / (fullRange ? (1 << bits) - 1 : 224 << extra);
   auto fixed = [](double value) {
     return static_cast<int32_t>(std::lround(value * (1 << kShift)));
   };
   Coefficients coefficients;
   coefficients.luma = fixed(lumaScale);
-  coefficients.offset = fullRange ? 0 : 16;
+  coefficients.offset = fullRange ? 0 : 16 << extra;
+  coefficients.center = 128 << extra;
   coefficients.redCr = fixed(2 * (1 - kr) * chromaScale);
   coefficients.blueCb = fixed(2 * (1 - kb) * chromaScale);
   coefficients.greenCb = fixed(2 * (1 - kb) * kb / kg * chromaScale);
@@ -59,18 +64,19 @@ Coefficients coefficientsFor(uint8_t matrix, bool fullRange, uint32_t height) {
   return coefficients;
 }
 
-// A plane's samples, read as 8 bits whatever their depth.
+// A plane's samples, read as `bits` bits whatever their depth.
 struct Plane {
   const uint8_t *base = nullptr;
   size_t stride = 0;
   int width = 0, height = 0;
-  int shift = 0; // From the sample's depth to 8 bits; 16-bit samples when the depth is over 8.
-  bool wide = false;
+  int bits = 8;
+  int shift = 0;     // From the sample's depth to `bits`.
+  bool wide = false; // 16-bit samples, as they are when the depth is over 8.
 
   int at(int x, int y) const {
     if (wide) {
       auto *row = reinterpret_cast<const uint16_t *>(base + static_cast<size_t>(y) * stride);
-      return std::min(255, row[x] >> shift);
+      return std::min((1 << bits) - 1, row[x] >> shift);
     }
     return base[static_cast<size_t>(y) * stride + static_cast<size_t>(x)];
   }
@@ -96,12 +102,14 @@ struct Plane {
         sum += at(x, y);
       }
     }
-    return sum / (across * down);
+    auto count = across * down;
+    return (sum + count / 2) / count;
   }
 };
 
+// The nearest of a color's 256 values.
 uint32_t clamp8(int32_t value) {
-  return static_cast<uint32_t>(std::clamp(value >> kShift, 0, 255));
+  return static_cast<uint32_t>(std::clamp((value + (1 << (kShift - 1))) >> kShift, 0, 255));
 }
 
 uint32_t pixel(const Coefficients &coefficients, int luma, int blueDifference, int redDifference) {
@@ -238,12 +246,14 @@ template <typename Rows> void banded(uint32_t width, uint32_t height, Rows rows)
 // that scaling takes: each pixel its own luma sample, and the chroma of the samples its footprint
 // halved touches, one to four of them, averaged.
 template <typename Sample>
-void drawHalves(const Picture &picture, const Coefficients &coefficients, int shift, uint32_t *into,
+void drawHalves(const Picture &picture, const Coefficients &coefficients, int bits, uint32_t *into,
                 size_t rowBytes) {
   auto width = picture.width, height = picture.height;
   auto chromaWidth = (width + 1) / 2, chromaHeight = (height + 1) / 2;
-  auto sample = [shift](Sample value) {
-    return shift ? std::min(255, static_cast<int>(value) >> shift) : static_cast<int>(value);
+  auto most = (1 << bits) - 1;
+  auto shift = picture.depth > 8 ? picture.depth - bits : 0;
+  auto sample = [shift, most](Sample value) {
+    return std::min(most, static_cast<int>(value) >> shift);
   };
   auto rowOf = [&](int plane, uint32_t y) {
     return reinterpret_cast<const Sample *>(picture.planes[plane] + y * picture.strides[plane]);
@@ -264,8 +274,8 @@ void drawHalves(const Picture &picture, const Coefficients &coefficients, int sh
       for (uint32_t x = 0; x < width; ++x) {
         auto left = x / 2, right = (x & 1) && left + 1 < chromaWidth ? left + 1 : left;
         // Four taps, some the same, averaged as draw() averages the distinct ones.
-        auto blueDifference = ((blue[left] + blue[right]) >> 2) - 128;
-        auto redDifference = ((red[left] + red[right]) >> 2) - 128;
+        auto blueDifference = ((blue[left] + blue[right] + 2) >> 2) - coefficients.center;
+        auto redDifference = ((red[left] + red[right] + 2) >> 2) - coefficients.center;
         row[x] = pixel(coefficients, sample(luma[x]), blueDifference, redDifference);
       }
     }
@@ -349,10 +359,11 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
   auto scaleY = uprightHeight / static_cast<float>(height);
 
   auto wide = picture.depth > 8;
-  auto shift = wide ? picture.depth - 8 : 0;
+  auto bits = wide ? std::min<int>(picture.depth, kMostBits) : 8;
+  auto shift = wide ? picture.depth - bits : 0;
   auto storedWidth = static_cast<int>(picture.width),
        storedHeight = static_cast<int>(picture.height);
-  Plane luma{picture.planes[0], picture.strides[0], storedWidth, storedHeight, shift, wide};
+  Plane luma{picture.planes[0], picture.strides[0], storedWidth, storedHeight, bits, shift, wide};
   int chromaX = 1, chromaY = 1;
   if (picture.chroma == Picture::Chroma::kHalf420) {
     chromaX = chromaY = 2;
@@ -361,11 +372,11 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
   }
   auto chromaWidth = (storedWidth + chromaX - 1) / chromaX;
   auto chromaHeight = (storedHeight + chromaY - 1) / chromaY;
-  Plane cb{picture.planes[1], picture.strides[1], chromaWidth, chromaHeight, shift, wide};
-  Plane cr{picture.planes[2], picture.strides[2], chromaWidth, chromaHeight, shift, wide};
+  Plane cb{picture.planes[1], picture.strides[1], chromaWidth, chromaHeight, bits, shift, wide};
+  Plane cr{picture.planes[2], picture.strides[2], chromaWidth, chromaHeight, bits, shift, wide};
   auto gray = picture.chroma == Picture::Chroma::kGray || !picture.planes[1] || !picture.planes[2];
   auto coefficients =
-      coefficientsFor(picture.color.matrix, picture.color.fullRange, picture.height);
+      coefficientsFor(picture.color.matrix, picture.color.fullRange, picture.height, bits);
 
   // Rows `from` to `to`, a pixel at a time, each the average of the samples its footprint covers.
   auto drawRows = [&](uint32_t from, uint32_t to) {
@@ -393,8 +404,8 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
         if (!gray) {
           auto cx0 = x0 / chromaX, cx1 = std::max(x1 / chromaX, cx0 + 1);
           auto cy0 = y0 / chromaY, cy1 = std::max(y1 / chromaY, cy0 + 1);
-          blueDifference = cb.average(cx0, cx1, cy0, cy1) - 128;
-          redDifference = cr.average(cx0, cx1, cy0, cy1) - 128;
+          blueDifference = cb.average(cx0, cx1, cy0, cy1) - coefficients.center;
+          redDifference = cr.average(cx0, cx1, cy0, cy1) - coefficients.center;
         }
         row[x] = pixel(coefficients, luma.average(x0, x1, y0, y1), blueDifference, redDifference);
       }
@@ -406,9 +417,9 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
   if (rotation == 0 && !gray && picture.chroma == Picture::Chroma::kHalf420 &&
       width == picture.width && height == picture.height) {
     if (wide) {
-      drawHalves<uint16_t>(picture, coefficients, shift, into, rowBytes);
+      drawHalves<uint16_t>(picture, coefficients, bits, into, rowBytes);
     } else {
-      drawHalves<uint8_t>(picture, coefficients, 0, into, rowBytes);
+      drawHalves<uint8_t>(picture, coefficients, bits, into, rowBytes);
     }
     return true;
   }
