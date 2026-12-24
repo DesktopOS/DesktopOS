@@ -522,13 +522,15 @@ def main() -> int:
     )
     for name, tool, extra in wrappers:
         export.write(os.path.join("bin", name), f'#!/bin/sh\nexec "{tool}"{extra} "$@"\n', executable=True)
-    # The build machine's pkg-config over this SDK's packages alone, for builds that take a
-    # pkg-config program rather than a directory, as Meson's cross file and CMake's toolchain file do.
+    # The build machine's pkg-config over this SDK's packages, for builds that take a pkg-config program
+    # rather than a directory, as Meson's cross file and CMake's toolchain file do. DESKTOP_PKG_CONFIG_PATH
+    # adds directories, for libraries a port builds itself.
     export.write(
         os.path.join("bin", "desktop-pkg-config"),
         "#!/bin/sh\n"
         'sdk="$(cd "$(dirname "$0")/.." && pwd)"\n'
-        'PKG_CONFIG_LIBDIR="$sdk/lib/pkgconfig" PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR= exec pkg-config "$@"\n',
+        'PKG_CONFIG_LIBDIR="$sdk/lib/pkgconfig" PKG_CONFIG_PATH="$DESKTOP_PKG_CONFIG_PATH" PKG_CONFIG_SYSROOT_DIR= '
+        'exec pkg-config "$@"\n',
         executable=True,
     )
 

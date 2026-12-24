@@ -205,8 +205,9 @@ A debugger finds files under `/sdk` with a source map to the SDK's directory, su
 
 Each `.pc` file locates the SDK through `${pcfiledir}`. The Meson cross file and the CMake
 toolchain file point the build machine's `pkg-config` at them; `bin/desktop-pkg-config` runs it
-over this SDK's packages alone, for builds that take a pkg-config program instead, as Chromium's GN
-build does.
+over this SDK's packages, for builds that take a pkg-config program instead, as Chromium's GN
+build does. It ignores the machine's own packages, and searches the directories in
+`DESKTOP_PKG_CONFIG_PATH` first, where a port puts the packages of libraries it builds itself.
 
 - **A library's package** has the name declared in `user_libraries` and requires the libraries
   its public headers use, which each library declares beside its link in
