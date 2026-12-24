@@ -50,7 +50,8 @@ prints each, so the report shows what the stuck processor was doing, or what was
 holding whatever it waited for. That is x86-64 only: aarch64 stops its other
 processors with an interrupt a masked processor does not take. A processor
 stalled on a device access that never completes takes no NMI either, so its
-report has no frame, only what it was running.
+report has no frame, only the process and thread it was running, and the panic
+[leaves the firmware alone](#the-panics-text).
 
 Each kind is warned about partway to its panic, in a line through the debug port
 starting `Lockup watchdog:`: a soft lockup after three checks, at least four
@@ -260,21 +261,26 @@ panic, once it has stopped the other processors, replaces that with its kind
 about: the stuck one for a lockup, otherwise the one that panicked. So the line
 after a hang reads one of:
 
-- `Panic record: the last boot panicked, a hard lockup of processor 3.`
+- `Panic record: the last boot panicked, a hard lockup of processor 3.`, with
+  `Panic record: a processor took no NMI, so the panic wrote no firmware variables.`
+  after it where one did not stop for the panic. A processor in a loop with
+  interrupts masked still takes an NMI, so that points at one stalled on the
+  hardware.
 - `Panic record: the last boot ended without a panic.`: the kernel never
   noticed anything, or noticed but could not finish its panic.
 - `Panic record: none kept, so whether the last boot panicked is not known.`:
   the clock lost its contents, firmware rewrote the alarm, or the last boot ran
   a kernel without the record.
 
-The record is a valid alarm time (23:50 plus the kind, the processor's number as
-the seconds), in the clock's own BCD or binary form, since EDK2's clock driver,
-which QEMU's firmware and the EliteBook's are built on, rewrites an alarm that
-is off and does not hold a valid time at every boot. The alarm itself is never
-turned on, and a clock whose alarm interrupt is on, or which keeps a 12-hour
-clock, keeps no record. The kernel writes the clock's ports only while nothing
-else can: at boot before user space, whose ACPI service's AML may use them, and
-in a panic once the other processors are stopped. The virt board keeps none.
+The record is a valid alarm time (23:50 plus the kind, and five more where a
+processor did not stop, with the processor's number as the seconds), in the
+clock's own BCD or binary form, since EDK2's clock driver, which QEMU's firmware
+and the EliteBook's are built on, rewrites an alarm that is off and does not hold
+a valid time at every boot. The alarm itself is never turned on, and a clock
+whose alarm interrupt is on, or which keeps a 12-hour clock, keeps no record. The
+kernel writes the clock's ports only while nothing else can: at boot before user
+space, whose ACPI service's AML may use them, and in a panic once the other
+processors are stopped. The virt board keeps none.
 
 ## The panic's text
 
@@ -294,6 +300,12 @@ also writes the end of the log, which its report ends, into firmware variables
   space loaded for good and on a 16 KB stack of its own, since the one it panicked on
   may be the stack that overflowed. Where they cannot be called, or the panic came
   during a call, it keeps no text.
+- **Not with a processor that did not stop.** `SetVariable` can enter system
+  management mode, whose handler may wait for every processor, and one that takes
+  no NMI takes no SMI either. So where a lockup's panic asked every processor for
+  its frame and one did not answer within a second, the panic writes no variables
+  and restarts at once, which leaves the report to memory. A machine whose memory
+  does not survive the reset then keeps only the record.
 - **The next boot.** The loader reads the variables, deletes them, and hands
   the text to the kernel, which takes it as the last boot's log only where the
   kept log's pages hold none, since those hold the whole megabyte. `logview -p`

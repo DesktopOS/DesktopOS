@@ -217,23 +217,27 @@ void requestPanicSnapshots(uint64_t processors) {
   PanicIpiTargets.store(processors, std::memory_order_release);
 }
 
-void stopOtherProcessors() {
+bool stopOtherProcessors() {
   sendNmi();
   auto targets = PanicIpiTargets.load(std::memory_order_acquire);
   if (!targets) {
-    return;
+    return true;
   }
 
+  // Up to a second, since what else the panic does depends on whether they all answer, and a busy
+  // host can keep an emulator's processor from running for a while.
+  constexpr uint64_t kAnswerLimit = 1'000'000;
+  bool complete = false;
   auto started = getMonotonicTicks();
-  for (unsigned spins = 0; spins < (1u << 22); ++spins) {
-    bool complete = true;
+  for (unsigned spins = 0; spins < (1u << 26); ++spins) {
+    complete = true;
     for (unsigned i = 0; i < NumProcessors && i < 64; ++i) {
       if ((targets & (uint64_t{1} << i)) &&
           !PanicIpiSnapshots[i].ready.load(std::memory_order_acquire)) {
         complete = false;
       }
     }
-    if (complete || getMonotonicTicks() - started >= 100000) {
+    if (complete || getMonotonicTicks() - started >= kAnswerLimit) {
       break;
     }
     cpuRelax();
@@ -246,7 +250,18 @@ void stopOtherProcessors() {
     }
     const auto &snapshot = PanicIpiSnapshots[i];
     if (!snapshot.ready.load(std::memory_order_acquire)) {
-      snprintf(line, sizeof(line), "CPU %u: no NMI snapshot\n", i);
+      // Its thread is still on it and every other processor has stopped, so nothing frees the
+      // thread while this names it.
+      char name[kThreadNameSize] = "";
+      auto *thread = pcb(static_cast<int>(i))->currentThread;
+      if (thread) {
+        thread->copyNameUnlocked(name);
+      }
+      snprintf(line, sizeof(line), "CPU %u: no NMI snapshot, process %llu thread %llu (%s)\n", i,
+               static_cast<unsigned long long>(
+                   pcb(static_cast<int>(i))->runningProcessId.load(std::memory_order_relaxed)),
+               static_cast<unsigned long long>(thread ? thread->getId() : 0),
+               name[0] ? name : "unnamed");
       panicWrite(line);
       continue;
     }
@@ -270,6 +285,7 @@ void stopOtherProcessors() {
       panicWrite(line);
     }
   }
+  return complete;
 }
 
 void writeThreadPointer(void *address) {

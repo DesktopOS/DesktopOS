@@ -161,9 +161,10 @@ void idleForever() NoReturn;
 // kernel/watchdog.md#restarting-after-a-panic).
 void finishPanic() NoReturn;
 
-// Stops every other processor. Called once, from panic(), and must not wait for them, since they
-// may be the cause of the panic.
-void stopOtherProcessors();
+// Stops every other processor. Called once, from panic(), and waits at most a moment, since they
+// may be the cause of the panic. False if one that requestPanicSnapshots asked did not answer, as
+// one stalled on a device access that never completes does not.
+bool stopOtherProcessors();
 
 // Asks the next panic's stopOtherProcessors to report what each processor in `processors`, a mask
 // of processor numbers, was running when it stopped, for a panic whose cause may be running on

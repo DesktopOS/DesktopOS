@@ -169,14 +169,15 @@ SystemCallError readProcessorTemperatures(SystemProcessorTemperature *, size_t, 
 //
 // The routing mode bit targets every processor except this one, which is exactly what is needed
 // here. The handler halts rather than returning.
-void stopOtherProcessors() {
+bool stopOtherProcessors() {
   if (NumProcessors <= 1) {
-    return;
+    return true;
   }
 
   asm volatile("msr s3_0_c12_c11_5, %0\n"
                "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kHaltInterrupt) << 24))
                : "memory");
+  return true;
 }
 
 // The halt interrupt cannot interrupt a processor that masked it, so there is nothing to ask.

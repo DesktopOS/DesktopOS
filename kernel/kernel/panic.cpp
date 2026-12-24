@@ -142,11 +142,11 @@ void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor)
   printReturnAddresses(frame);
 #endif
 
-  stopOtherProcessors();
+  auto stopped = stopOtherProcessors();
 
   // Only once the others are stopped: what it writes may share registers with what they use.
-  machineRecordPanic(kind,
-                     (processor < 0) ? currentPcb()->number : static_cast<unsigned>(processor));
+  machineRecordPanic(
+      kind, (processor < 0) ? currentPcb()->number : static_cast<unsigned>(processor), stopped);
 
   finishPanic();
 }
