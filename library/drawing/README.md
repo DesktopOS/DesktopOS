@@ -31,6 +31,8 @@ See [composition backends](../../services/windows.md#backends) and the
 [`drawing::toneMap`](../../user-include/drawing/tone.h) is the color filter that draws an image in a
 PQ or HLG color space within an ordinary canvas's range, on the CPU or the GPU. The compositor
 draws HDR windows through it; see [HDR](../../services/color.md#hdr).
+[`drawing::Cube`](../../user-include/drawing/cube.h) is a conversion between color spaces, through
+such a filter or without one, as a table, for converting many pixels on the CPU.
 
 ## Text
 

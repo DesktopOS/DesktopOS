@@ -4,9 +4,12 @@
 #include <cstdlib>
 #include <ctime>
 #include <dlfcn.h>
+#include <drawing/raster.h>
+#include <drawing/tone.h>
 #include <drawing/vulkan.h>
 #include <gpu/native.h>
 #include <string>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
 
@@ -226,6 +229,75 @@ int popupFade(drawing::VulkanContext &context, skgpu::graphite::Recorder &record
   return 0;
 }
 
+// Pictures in PQ and HLG, drawn by the scene through their tone map as an HDR window's buffer is:
+// grays up the picture's height from black to the peak, less one component toward each side.
+int toneMapped(drawing::VulkanContext &context, skgpu::graphite::Recorder &recorder) {
+  // Where a color leaves the gamut a component crosses zero, where sRGB's curve is steepest and
+  // rounding shows, so a few pixels there may differ by more.
+  constexpr int kTolerance = 3;
+  constexpr double kFraction = 0.001;
+  auto info = SkImageInfo::Make(kSize, kSize, kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                                SkColorSpace::MakeSRGB());
+  std::vector<uint32_t> picture(kSize * kSize), cpu(kSize * kSize), gpu(kSize * kSize);
+  // PQ's code for 1000 cd/m², and HLG's highest.
+  for (auto [name, curve, peak] :
+       {std::tuple{"PQ", drawing::pqCurve(), 192}, std::tuple{"HLG", drawing::hlgCurve(), 255}}) {
+    for (int y = 0; y < kSize; ++y) {
+      for (int x = 0; x < kSize; ++x) {
+        auto level = y * peak / (kSize - 1);
+        auto lowered = level * std::abs(x - kSize / 2) / (kSize / 2);
+        picture[static_cast<size_t>(y * kSize + x)] =
+            0xff000000u | static_cast<uint32_t>((x < kSize / 2 ? level - lowered : level) << 16) |
+            static_cast<uint32_t>(level << 8) |
+            static_cast<uint32_t>(x < kSize / 2 ? level : level - lowered);
+      }
+    }
+    auto image = drawing::reinterpretInPlace(
+        drawing::borrowRaster({picture.data(), kSize, kSize, kSize * 4}),
+        SkColorSpace::MakeRGB(curve, SkNamedGamut::kRec2020));
+    auto texture = SkImages::TextureFromImage(&recorder, image.get(), {});
+    auto raster = SkSurfaces::WrapPixels(info, cpu.data(), kSize * sizeof(uint32_t));
+    auto target = SkSurfaces::RenderTarget(&recorder, info);
+    if (!texture || !target) {
+      base::logError("Graphite: no texture or target for a picture in %s.", name);
+      return 1;
+    }
+    auto draw = [&, peak = drawing::kUsualPeak](SkCanvas &canvas, sk_sp<SkImage> shown) {
+      compositor::Scene scene;
+      scene.attach({kSize, kSize, 120});
+      scene.place(1, {0, 0, kSize, kSize}, {0, 0, kSize, kSize});
+      compositor::Buffer buffer{std::move(shown), 120};
+      buffer.toneMap = drawing::toneMap(peak / drawing::kReferenceWhite);
+      scene.show(1, std::move(buffer));
+      (void)scene.composite(canvas);
+    };
+    draw(*raster->getCanvas(), image);
+    draw(*target->getCanvas(), texture);
+    if (!context.readPixels(recorder, *target, SkPixmap(info, gpu.data(), kSize * 4))) {
+      base::logError("Graphite: reading a picture in %s failed.", name);
+      return 1;
+    }
+    auto differing = 0;
+    for (size_t index = 0; index < cpu.size(); ++index) {
+      auto worst = 0;
+      for (int shift = 0; shift < 32; shift += 8) {
+        worst = std::max(worst, std::abs(static_cast<int>((cpu[index] >> shift) & 0xff) -
+                                         static_cast<int>((gpu[index] >> shift) & 0xff)));
+      }
+      differing += worst > kTolerance;
+    }
+    auto white = gpu[(kSize - 1) * kSize + kSize / 2];
+    if (differing > kSize * kSize * kFraction || (white & 0xff) < 250) {
+      base::logError("Graphite: %d pixels of a picture in %s differ from CPU drawing, and its peak "
+                     "is %08x.",
+                     differing, name, white);
+      return 1;
+    }
+    base::logInfo("Graphite: a picture in %s is tone mapped as CPU drawing is, but for %d pixels.",
+                  name, differing);
+  }
+  return 0;
+}
 } // namespace
 
 // Draws the same scene with the CPU and with Skia Graphite on Vulkan, and compares the pixels.
@@ -443,7 +515,8 @@ int testGraphite(bool accelerated) {
     base::logError("Graphite: no context or recorder for popup fades: %s.", why.c_str());
     return failures + 1;
   }
-  return failures + popupFade(*compositorContext, *compositorRecorder);
+  return failures + popupFade(*compositorContext, *compositorRecorder) +
+         toneMapped(*compositorContext, *compositorRecorder);
 }
 
 namespace {

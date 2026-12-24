@@ -233,11 +233,16 @@ public:
         about.width = static_cast<uint32_t>(std::max<long long>(video->GetWidth(), 0));
         about.height = static_cast<uint32_t>(std::max<long long>(video->GetHeight(), 0));
         if (const auto *colour = video->GetColour()) {
-          if (colour->matrix_coefficients >= 0 && colour->matrix_coefficients < 256) {
-            about.matrix = static_cast<uint8_t>(colour->matrix_coefficients);
-          }
-          // Matroska's 2 is the full range.
-          about.fullRange = colour->range == 2;
+          auto said = [](long long value) {
+            return value >= 0 && value < 256 ? static_cast<uint8_t>(value) : Color::kUnsaid;
+          };
+          // Matroska's range 2 is the full one.
+          about.color = {said(colour->primaries), said(colour->transfer_characteristics),
+                         said(colour->matrix_coefficients), colour->range == 2};
+          // Neither is there where the file does not say, as its numbers are the largest there are.
+          const auto *mastering = colour->mastering_metadata;
+          about.color.peak = Color::peakOf(static_cast<double>(colour->max_cll),
+                                           mastering ? mastering->luminance_max : 0);
         }
       } else {
         const auto *audio = static_cast<const mkvparser::AudioTrack *>(track);

@@ -1,7 +1,6 @@
 #pragma once
 #include "buffers.h"
 #include "clip.h"
-#include "cube.h"
 #include "description.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
@@ -22,6 +21,7 @@
 #include <base/worker.h>
 #include <chrono>
 #include <deque>
+#include <drawing/cube.h>
 #include <drawing/raster.h>
 #include <drawing/tone.h>
 #include <filesystem/view.h>
@@ -749,7 +749,7 @@ public:
     // in them by table, since Skia would take longer over each frame than it is shown for.
     if (space && image && memory.samples && memory.converted && !image->isTextureBacked()) {
       if (!cube_ || !cube_->converts(space, toneMap, composition_.space)) {
-        cube_ = Cube::make(space, toneMap, composition_.space);
+        cube_ = desktop::drawing::Cube::make(space, toneMap, composition_.space);
       }
       if (cube_) {
         cube_->apply(memory.converted->data(), memory.converted->size());
@@ -2687,7 +2687,7 @@ private:
   // What the window's buffers are drawn in, and what setColor gave for the next commit.
   Colors colors_;
   // What converts video samples made into pixels on the CPU from those colors to the output's.
-  mutable std::unique_ptr<Cube> cube_;
+  mutable std::unique_ptr<desktop::drawing::Cube> cube_;
   struct Staged {
     bool preferred = false;
     Colors colors;

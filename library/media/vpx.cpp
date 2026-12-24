@@ -33,8 +33,7 @@ public:
   bool open(const Track &track, unsigned threads) {
     interface_ = track.codec == Codec::kVp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx();
     threads_ = std::clamp(threads, 1u, 4u);
-    matrix_ = track.matrix;
-    fullRange_ = track.fullRange;
+    color_ = track.color;
     return start();
   }
 
@@ -85,8 +84,9 @@ public:
     picture.strides[0] = static_cast<size_t>(image->stride[VPX_PLANE_Y]);
     picture.strides[1] = static_cast<size_t>(image->stride[yv12 ? VPX_PLANE_V : VPX_PLANE_U]);
     picture.strides[2] = static_cast<size_t>(image->stride[yv12 ? VPX_PLANE_U : VPX_PLANE_V]);
-    picture.matrix = matrix_ != 2 ? matrix_ : matrixOf(image->cs);
-    picture.fullRange = matrix_ != 2 ? fullRange_ : image->range == VPX_CR_FULL_RANGE;
+    // The stream says its matrix and range alone.
+    picture.color = color_.over(
+        {.matrix = matrixOf(image->cs), .fullRange = image->range == VPX_CR_FULL_RANGE});
     return true;
   }
 
@@ -122,8 +122,7 @@ private:
   vpx_codec_iter_t iterator_ = nullptr;
   bool started_ = false;
   unsigned threads_ = 1;
-  uint8_t matrix_ = 2;
-  bool fullRange_ = false;
+  Color color_;
 };
 } // namespace
 

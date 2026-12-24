@@ -320,6 +320,7 @@ private:
     uint32_t width = 0, height = 0;
     std::optional<window::Samples> samples;
     std::shared_ptr<const media::SharedSamples> shared;
+    media::Color color;
     media::Time pts = 0;
     // Given at once, whatever the clock says: what a seek goes to.
     bool now = false;

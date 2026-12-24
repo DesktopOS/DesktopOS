@@ -310,8 +310,7 @@ public:
     picture.height = described.getHeight();
     picture.depth = depth;
     picture.chroma = static_cast<Picture::Chroma>(chroma);
-    picture.matrix = described.getMatrix();
-    picture.fullRange = described.getFullRange();
+    picture.color = read(described.getColor());
     size_t sample = depth > 8 ? 2 : 1;
     for (unsigned plane = 0; plane < count; ++plane) {
       size_t width = picture.width, rows = picture.height;

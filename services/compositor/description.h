@@ -140,18 +140,9 @@ inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &descri
     }
     auto white =
         described.referenceWhite != 0 ? described.referenceWhite : drawing::kReferenceWhite;
-    if (described.transfer == Description::Transfer::kPq) {
-      transfer = SkNamedTransferFn::kPQ;
-      transfer.a = white;
-      break;
-    }
-    // Skia's HLG takes the peak and the system gamma of the display it is graded for, which
-    // BT.2100 gives a display of 400 to 2000 cd/m².
     auto peak = described.peak != 0 ? described.peak : drawing::kUsualPeak;
-    transfer = SkNamedTransferFn::kHLG;
-    transfer.a = white;
-    transfer.b = peak;
-    transfer.c = 1.2f + 0.42f * std::log10(std::clamp(peak, 400.0f, 2000.0f) / 1000);
+    transfer = described.transfer == Description::Transfer::kPq ? drawing::pqCurve(white)
+                                                                : drawing::hlgCurve(peak, white);
     break;
   }
   }

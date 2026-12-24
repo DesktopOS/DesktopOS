@@ -364,7 +364,8 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
   Plane cb{picture.planes[1], picture.strides[1], chromaWidth, chromaHeight, shift, wide};
   Plane cr{picture.planes[2], picture.strides[2], chromaWidth, chromaHeight, shift, wide};
   auto gray = picture.chroma == Picture::Chroma::kGray || !picture.planes[1] || !picture.planes[2];
-  auto coefficients = coefficientsFor(picture.matrix, picture.fullRange, picture.height);
+  auto coefficients =
+      coefficientsFor(picture.color.matrix, picture.color.fullRange, picture.height);
 
   // Rows `from` to `to`, a pixel at a time, each the average of the samples its footprint covers.
   auto drawRows = [&](uint32_t from, uint32_t to) {

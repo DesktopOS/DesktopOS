@@ -3,11 +3,14 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkPaint.h"
 #include "include/core/SkPixmap.h"
 #include <algorithm>
+#include <array>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/registry.h>
@@ -19,6 +22,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <drawing/raster.h>
+#include <drawing/tone.h>
 #include <functional>
 #include <media.rpc.h>
 #include <media/streams.h>
@@ -26,6 +31,7 @@
 #include <settings/registry.h>
 #include <settings/store.h>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <ui/files/preview.h>
 #include <unistd.h>
@@ -386,7 +392,8 @@ struct Surface {
   SkColor at(uint32_t x, uint32_t y) const { return SkColor(screen[y * 64 + x]); }
 
   std::vector<uint32_t> screen = std::vector<uint32_t>(64 * 64);
-  sk_sp<SkSurface> canvas = drawing::wrapRaster({screen.data(), 64, 64, 64 * 4});
+  sk_sp<SkSurface> canvas =
+      drawing::wrapRaster({screen.data(), 64, 64, 64 * 4}, SkColorSpace::MakeSRGB());
   std::vector<uint32_t> window = std::vector<uint32_t>(64 * 64, 0xff000000);
   compositor::Scene scene;
   compositor::RasterBuffers buffers;
@@ -883,6 +890,82 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                      surface.commits, yellow, red, blue, green);
     }
     (void)co_await previewer.pause();
+  }
+
+  // A film in PQ is shown as its container says it is: its first picture, and what is committed to
+  // its surface, are the same film's that says nothing, taken as PQ's and BT.2020's and tone
+  // mapped.
+  {
+    constexpr const char *kPlain = "bear-320x240-v_frag-vp9.mp4";
+    std::vector<uint8_t> bytes;
+    if (auto *file = std::fopen((media + "/" + kPlain).c_str(), "rb")) {
+      std::array<uint8_t, 4096> part;
+      while (auto got = std::fread(part.data(), 1, part.size(), file)) {
+        bytes.insert(bytes.end(), part.begin(), part.begin() + static_cast<ptrdiff_t>(got));
+      }
+      std::fclose(file);
+    }
+    // Its VP9 configuration's primaries and transfer function, which are unspecified, after its
+    // type, version and flags, profile, level, and depth and range.
+    constexpr std::string_view kConfiguration = "vpcC";
+    auto at = std::ranges::search(bytes, kConfiguration).begin();
+    auto named = bytes.end() - at > 13 && at[11] == 2 && at[12] == 2;
+    if (named) {
+      at[11] = 9;
+      at[12] = 16;
+    }
+    auto path = folder + "/pq.mp4";
+    checks.check(named && write(path, bytes.data(), bytes.size()), "a film in PQ is written");
+
+    auto space = SkColorSpace::MakeRGB(drawing::pqCurve(), SkNamedGamut::kRec2020);
+    auto filter = drawing::toneMap(drawing::kUsualPeak / drawing::kReferenceWhite);
+    auto converted = [&](SkColor color) {
+      uint32_t from = color, into = 0;
+      auto canvas = drawing::wrapRaster({&into, 1, 1, 4}, SkColorSpace::MakeSRGB());
+      SkPaint paint;
+      paint.setColorFilter(filter);
+      canvas->getCanvas()->drawImage(
+          drawing::reinterpretInPlace(drawing::borrowRaster({&from, 1, 1, 4}), space), 0, 0,
+          SkSamplingOptions(), &paint);
+      return SkColor(into);
+    };
+    // Paused at its start, where a seek has it commit its first picture.
+    auto shown = [&](Surface &surface) -> base::Async<bool> {
+      co_return co_await previewer.present(std::move(surface.channel)) &&
+          co_await previewer.seek(0) &&
+          co_await until(executor, [&surface] { return surface.commits >= 1; });
+    };
+    auto plain = co_await previewer.decode(media + "/" + kPlain, 2048, 2048, 1);
+    Surface plainly(executor);
+    auto bothShown = co_await shown(plainly);
+    preview = co_await previewer.decode(path, 2048, 2048, 1);
+    Surface surface(executor);
+    bothShown = co_await shown(surface) && bothShown;
+    auto alike = true, changed = false, alikeOn = true, changedOn = false;
+    for (int y = 1; y < 8; ++y) {
+      for (int x = 1; x < 8; ++x) {
+        auto before = colorAt(plain, x / 8.0f, y / 8.0f),
+             now = colorAt(preview, x / 8.0f, y / 8.0f);
+        alike = alike && near(now, converted(before));
+        changed = changed || !near(now, before);
+        auto across = static_cast<uint32_t>(16 + 4 * x), down = static_cast<uint32_t>(16 + 4 * y);
+        before = plainly.at(across, down);
+        now = surface.at(across, down);
+        alikeOn = alikeOn && near(now, converted(before));
+        changedOn = changedOn || !near(now, before);
+      }
+    }
+    if (!checks.check(plain.status == Status::Decoded && preview.status == Status::Decoded &&
+                          alike && changed,
+                      "a film in PQ has its first picture tone mapped") ||
+        !checks.check(bothShown && alikeOn && changedOn,
+                      "and its pictures on its surface are too")) {
+      base::logError(
+          "pq.mp4: status %d, %08x from %08x, wanting %08x; on a surface %08x from %08x.",
+          static_cast<int>(preview.status), colorAt(preview, 0.5f, 0.5f),
+          colorAt(plain, 0.5f, 0.5f), converted(colorAt(plain, 0.5f, 0.5f)), surface.at(32, 32),
+          plainly.at(32, 32));
+    }
   }
 
   // A film only a media extension reads and decodes, the suite's MediaFixture

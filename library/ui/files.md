@@ -600,7 +600,8 @@ reaches it, a picture the clock has passed giving way to the next once that is d
 picture not turned goes to the surface as its samples, at its own size
 ([video samples](../../services/windows.md#buffers-of-video-samples)), NV12 or P010 as its depth
 says, with its matrix and range, and the compositor makes colors of them and scales them as it
-draws them. Where the GPU decoded it, the helper attaches the memory it was decoded into to the
+draws them. The surface is described with the film's primaries and HDR curve
+([color](../media/README.md#what-a-pictures-colors-are)). Where the GPU decoded it, the helper attaches the memory it was decoded into to the
 surface the first time a picture is decoded there, and from then on commits that buffer for each
 picture decoded into it, holding the picture from the decoder until the compositor stops reading
 it, so nothing is copied; where the compositor takes no such buffer, as where it composes on the

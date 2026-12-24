@@ -25,8 +25,7 @@ public:
     settings.n_threads = static_cast<int>(std::clamp(threads, 1u, 8u));
     settings.max_frame_delay = 0;
     settings.logger.callback = nullptr;
-    matrix_ = track.matrix;
-    fullRange_ = track.fullRange;
+    color_ = track.color;
     return dav1d_open(&context_, &settings) == 0;
   }
 
@@ -104,11 +103,16 @@ public:
       picture.planes[plane] = static_cast<const uint8_t *>(shown_.data[plane]);
       picture.strides[plane] = static_cast<size_t>(shown_.stride[plane == 0 ? 0 : 1]);
     }
-    picture.matrix = matrix_;
-    picture.fullRange = fullRange_;
-    if (shown_.seq_hdr && matrix_ == 2) {
-      picture.matrix = static_cast<uint8_t>(shown_.seq_hdr->mtrx);
-      picture.fullRange = shown_.seq_hdr->color_range != 0;
+    picture.color = color_;
+    if (shown_.seq_hdr) {
+      const auto &header = *shown_.seq_hdr;
+      // The mastering display's light is in 256ths of a cd/m².
+      auto peak = Color::peakOf(
+          shown_.content_light ? shown_.content_light->max_content_light_level : 0,
+          shown_.mastering_display ? shown_.mastering_display->max_luminance / 256.0 : 0);
+      picture.color =
+          color_.over({static_cast<uint8_t>(header.pri), static_cast<uint8_t>(header.trc),
+                       static_cast<uint8_t>(header.mtrx), header.color_range != 0, peak});
     }
     return true;
   }
@@ -173,8 +177,7 @@ private:
   // Whether a packet was sent since a picture was last asked for, and whether the stream ended.
   bool fresh_ = false;
   bool draining_ = false;
-  uint8_t matrix_ = 2;
-  bool fullRange_ = false;
+  Color color_;
 };
 } // namespace
 

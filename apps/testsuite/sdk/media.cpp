@@ -213,7 +213,7 @@ public:
     picture.width = width_;
     picture.height = height_;
     picture.chroma = Picture::Chroma::kHalf420;
-    picture.matrix = 6;
+    picture.color.matrix = 6;
     auto chromaWidth = (width_ + 1) / 2;
     auto luma = static_cast<size_t>(width_) * height_;
     auto chroma = static_cast<size_t>(chromaWidth) * ((height_ + 1) / 2);

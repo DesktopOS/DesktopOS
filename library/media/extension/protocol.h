@@ -75,6 +75,8 @@ private:
 // A track as a message carries it, its configuration written into `buffer` from `offset`, which
 // it moves past.
 void write(const Track &track, ::MediaTrack::Builder into, uint8_t *buffer, size_t &offset);
+void write(const Color &color, ::MediaColor::Builder into);
+Color read(::MediaColor::Reader from);
 
 // The track a message carried, its configuration read from `buffer`; false where the configuration
 // is not in it.

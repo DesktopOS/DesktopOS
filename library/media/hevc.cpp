@@ -34,7 +34,25 @@ struct Hevc {
     create.u4_enable_hbd = 1;
     create.u4_enable_yuv_formats = 1u << 1;
   }
-  static uint8_t matrix(const VuiGot &vui) { return vui.u1_matrix_coefficients; }
+  // The parts of these a stream leaves out are 2, unsaid, as the standard has them.
+  static Color color(const VuiGot &vui) {
+    return {vui.u1_colour_primaries, vui.u1_transfer_characteristics, vui.u1_matrix_coefficients,
+            vui.u1_video_full_range_flag != 0};
+  }
+  // What the display the picture last given was mastered on reaches, in units of 0.0001 cd/m², or
+  // 0. The decoder does not read a content light level.
+  static uint16_t peak(iv_obj_t *codec) {
+    ihevcd_cxa_ctl_get_sei_mastering_params_ip_t input{};
+    ihevcd_cxa_ctl_get_sei_mastering_params_op_t output{};
+    input.e_cmd = IVD_CMD_VIDEO_CTL;
+    input.e_sub_cmd =
+        static_cast<IVD_CONTROL_API_COMMAND_TYPE_T>(IHEVCD_CXA_CMD_CTL_GET_SEI_MASTERING_PARAMS);
+    input.u4_size = sizeof(input);
+    output.u4_size = sizeof(output);
+    return call(codec, &input, &output) == IV_SUCCESS
+               ? Color::peakOf(0, output.u4_max_display_mastering_luminance / 10000.0)
+               : 0;
+  }
   static uint8_t depth(const ivd_video_decode_op_t &output) {
     return output.u4_bit_depth > 8 ? static_cast<uint8_t>(output.u4_bit_depth) : 8;
   }

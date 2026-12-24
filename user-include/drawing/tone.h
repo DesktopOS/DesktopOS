@@ -8,7 +8,10 @@
  **********************************************************/
 #pragma once
 #include "include/core/SkColorFilter.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkRefCnt.h"
+#include <algorithm>
+#include <cmath>
 #include <desktop/export.h>
 
 namespace desktop::drawing {
@@ -18,6 +21,23 @@ namespace desktop::drawing {
 // to.
 inline constexpr float kReferenceWhite = 203;
 inline constexpr float kUsualPeak = 1000;
+
+// The curve of a color space whose pixels are PQ's, SMPTE ST 2084's, or HLG's, ITU-R BT.2100's
+// hybrid log-gamma as graded for a display reaching `peak`. In its linear light one is `white`, and
+// brighter pixels are more.
+inline skcms_TransferFunction pqCurve(float white = kReferenceWhite) {
+  auto curve = SkNamedTransferFn::kPQ;
+  curve.a = white;
+  return curve;
+}
+inline skcms_TransferFunction hlgCurve(float peak = kUsualPeak, float white = kReferenceWhite) {
+  auto curve = SkNamedTransferFn::kHLG;
+  curve.a = white;
+  curve.b = peak;
+  // The system gamma BT.2100 gives a display of 400 to 2000 cd/m².
+  curve.c = 1.2f + 0.42f * std::log10(std::clamp(peak, 400.0f, 2000.0f) / 1000);
+  return curve;
+}
 
 // What a paint drawing an HDR picture filters its colors with to show it on a display of ordinary
 // range: the picture, in a color space of PQ's or HLG's curve, reaches `peak` times its reference

@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <drawing/cube.h>
+#include <drawing/tone.h>
 #include <limits>
 #include <new>
 #include <unistd.h>
@@ -151,14 +153,72 @@ std::optional<window::Samples> samplesOf(const media::Picture &picture, int rota
     return std::nullopt;
   }
   window::Samples samples;
-  samples.fullRange = picture.fullRange;
+  samples.fullRange = picture.color.fullRange;
   samples.tenBits = picture.depth > 8;
-  if (picture.matrix == 5 || picture.matrix == 6 || (picture.matrix == 2 && picture.height < 720)) {
+  auto matrix = picture.color.matrix;
+  if (matrix == 5 || matrix == 6 || (matrix == media::Color::kUnsaid && picture.height < 720)) {
     samples.matrix = window::Samples::Matrix::kBt601;
-  } else if (picture.matrix == 9 || picture.matrix == 10) {
+  } else if (matrix == 9 || matrix == 10) {
     samples.matrix = window::Samples::Matrix::kBt2020;
   }
   return samples;
+}
+
+// What a picture's colors are in, as its samples are and the pixels media::draw() makes of them:
+// a standard space's primaries with sRGB's curve, which every ordinary one's is taken as, or PQ's
+// or HLG's and the brightest its pictures get, 0 where they do not say. BT.2020's primaries go
+// without saying with its matrix or an HDR curve, and BT.709's, which are sRGB's, with the rest.
+struct Colors {
+  window::Window::Color primaries = window::Window::Color::kSrgb;
+  uint8_t curve = 0;
+  float peak = 0;
+  bool operator==(const Colors &) const = default;
+
+  explicit Colors(const media::Color &color = {}) {
+    if (color.hdr()) {
+      curve = color.transfer;
+      // HLG's is graded for a display, which its metadata does not say.
+      peak = curve == media::Color::kPq ? color.peak : 0;
+    }
+    auto wide = color.hdr() || color.matrix == 9 || color.matrix == 10;
+    if (color.primaries == 9 || (color.primaries == media::Color::kUnsaid && wide)) {
+      primaries = window::Window::Color::kBt2020;
+    } else if (color.primaries == 11 || color.primaries == 12) {
+      primaries = window::Window::Color::kDisplayP3;
+    }
+  }
+};
+
+base::Async<bool> describe(window::Window &surface, Colors colors) {
+  if (!colors.curve) {
+    co_return co_await surface.setColor(colors.primaries);
+  }
+  using Hdr = window::Window::Hdr;
+  Hdr hdr;
+  hdr.curve = colors.curve == media::Color::kHlg ? Hdr::Curve::kHlg : Hdr::Curve::kPq;
+  hdr.peak = colors.peak;
+  co_return co_await surface.setColor(colors.primaries, hdr);
+}
+
+// Converts opaque pixels in `colors` to sRGB, as the compositor converts what is committed to the
+// surface for a display of it.
+void toSrgb(const Colors &colors, uint32_t *pixels, size_t count) {
+  if (colors == Colors()) {
+    return;
+  }
+  auto peak = colors.peak != 0 ? colors.peak : drawing::kUsualPeak;
+  auto curve = !colors.curve                        ? SkNamedTransferFn::kSRGB
+               : colors.curve == media::Color::kHlg ? drawing::hlgCurve(peak)
+                                                    : drawing::pqCurve();
+  auto gamut = colors.primaries == window::Window::Color::kBt2020      ? SkNamedGamut::kRec2020
+               : colors.primaries == window::Window::Color::kDisplayP3 ? SkNamedGamut::kDisplayP3
+                                                                       : SkNamedGamut::kSRGB;
+  auto cube = drawing::Cube::make(
+      SkColorSpace::MakeRGB(curve, gamut),
+      colors.curve ? drawing::toneMap(peak / drawing::kReferenceWhite) : nullptr, nullptr);
+  if (cube) {
+    cube->apply(pixels, count);
+  }
 }
 
 // The bytes a row of a picture kept for the surface takes: of its luma and chroma for samples,
@@ -245,8 +305,10 @@ Movie::~Movie() { stop(); }
   if (!pages.make(given_.computeMinByteSize())) {
     return ::PreviewStatus::TOO_LARGE;
   }
-  media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(pages.address), given_.width(),
-              given_.height(), given_.minRowBytes());
+  auto *drawn = reinterpret_cast<uint32_t *>(pages.address);
+  media::draw(picture, rotation_, drawn, given_.width(), given_.height(), given_.minRowBytes());
+  toSrgb(Colors(picture.color), drawn,
+         static_cast<size_t>(given_.width()) * static_cast<size_t>(given_.height()));
   setPixels(answer.initPixels());
   answer.setKind(::PreviewKind::VIDEO);
   answer.setLength(length());
@@ -378,6 +440,7 @@ void Movie::decode() {
       }
       Shown shown;
       shown.pts = picture.pts;
+      shown.color = picture.color;
       shown.now = showKey || (reached && showTarget);
       // A decoder on the GPU draws each until one shows it works.
       if (!shown.now && !trying && passed(picture.pts)) {
@@ -574,10 +637,19 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
     return std::ranges::any_of(held, [buffer](const auto &each) { return each.first == buffer; });
   };
 
+  // What the surface's pictures are said to be, which each committed from then on is.
+  Colors described;
+
   while (surface->valid()) {
     Shown shown;
     if (co_await take(shown) != ::PreviewStatus::DECODED) {
       break;
+    }
+    if (Colors colors(shown.color); colors != described) {
+      if (!(co_await describe(*surface, colors))) {
+        break;
+      }
+      described = colors;
     }
     window::Rectangle all{0, 0, shown.width, shown.height};
 

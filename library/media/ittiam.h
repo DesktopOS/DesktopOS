@@ -42,8 +42,7 @@ public:
     if (!track.config.empty() && !Api::parameters(track.config, header_, lengthSize_)) {
       return false;
     }
-    matrix_ = track.matrix;
-    fullRange_ = track.fullRange;
+    color_ = track.color;
     threads_ = std::clamp(threads, 1u, 4u);
     return create();
   }
@@ -221,11 +220,8 @@ private:
     Api::call(codec_, &input, &output);
   }
 
-  // Where the stream says its colors are, when the container did not.
+  // What the stream says its samples are, where the container did not.
   void colors() {
-    if (matrix_ != 2) {
-      return;
-    }
     typename Api::Vui input{};
     typename Api::VuiGot output{};
     input.e_cmd = IVD_CMD_VIDEO_CTL;
@@ -233,8 +229,7 @@ private:
     input.u4_size = sizeof(input);
     output.u4_size = sizeof(output);
     if (Api::call(codec_, &input, &output) == IV_SUCCESS) {
-      matrix_ = Api::matrix(output);
-      fullRange_ = output.u1_video_full_range_flag != 0;
+      color_ = color_.over(Api::color(output));
     }
   }
 
@@ -309,8 +304,10 @@ private:
     picture.strides[0] = frame.u4_y_strd * sample;
     picture.strides[1] = frame.u4_u_strd * sample;
     picture.strides[2] = frame.u4_v_strd * sample;
-    picture.matrix = matrix_;
-    picture.fullRange = fullRange_;
+    if (color_.hdr() && color_.peak == 0) {
+      color_.peak = Api::peak(codec_);
+    }
+    picture.color = color_;
     pending_.push_back(picture);
     // A picture whose buffers the next calls write over is not kept that long.
     while (pending_.size() >= kBufferSets) {
@@ -322,8 +319,7 @@ private:
   std::vector<uint8_t> header_;
   int lengthSize_ = 0;
   unsigned threads_ = 1;
-  uint8_t matrix_ = 2;
-  bool fullRange_ = false;
+  Color color_;
   bool sized_ = false, draining_ = false;
   uint32_t planes_ = 0;
   std::array<std::array<std::vector<uint8_t>, 3>, kBufferSets> buffers_;

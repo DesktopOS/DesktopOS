@@ -221,6 +221,55 @@ public:
   virtual bool read(uint64_t offset, void *into, size_t size) const = 0;
 };
 
+// What a picture's samples are, each part as ISO/IEC 23091-2 (ITU-T H.273) numbers it, 2 where
+// nothing says: the primaries (1 is BT.709's, 9 BT.2020's, 12 Display P3's), the transfer function
+// (16 is PQ and 18 HLG, and the rest are an ordinary display's), and the matrix they are made into
+// red, green and blue by (1 is BT.709's, 6 BT.601's, 9 BT.2020's); whether they use the full range
+// of values; and the brightest there is, in cd/m², 0 where nothing says.
+struct Color {
+  static constexpr uint8_t kUnsaid = 2;
+  static constexpr uint8_t kPq = 16, kHlg = 18;
+  uint8_t primaries = kUnsaid;
+  uint8_t transfer = kUnsaid;
+  uint8_t matrix = kUnsaid;
+  bool fullRange = false;
+  uint16_t peak = 0;
+
+  bool hdr() const { return transfer == kPq || transfer == kHlg; }
+
+  // This, with what it does not say as `other` says it. The range goes with the matrix.
+  Color over(const Color &other) const {
+    auto both = *this;
+    if (matrix == kUnsaid) {
+      both.matrix = other.matrix;
+      both.fullRange = other.fullRange;
+    }
+    if (primaries == kUnsaid) {
+      both.primaries = other.primaries;
+    }
+    if (transfer == kUnsaid) {
+      both.transfer = other.transfer;
+    }
+    if (peak == 0) {
+      both.peak = other.peak;
+    }
+    return both;
+  }
+
+  // The peak a stream's or container's metadata gives: the brightest its pictures get, its maximum
+  // content light level, or else what the display it was mastered on does, each 0 where it is not
+  // said, and none past the 10000 cd/m² PQ holds.
+  static uint16_t peakOf(double contentLight, double mastering) {
+    for (auto light : {contentLight, mastering}) {
+      if (light >= 1 && light <= 10000) {
+        return static_cast<uint16_t>(light);
+      }
+    }
+    return 0;
+  }
+  bool operator==(const Color &) const = default;
+};
+
 // One stream of a container.
 //
 // `config` is what the decoder is configured with, as MP4 and Matroska carry it, so that a decoder
@@ -234,9 +283,8 @@ public:
 // - MPEG-4 Part 2: its decoder specific information (the visual object sequence and object layer
 //   headers), or none with them in the stream.
 // - Apple Lossless: its 24-byte ALACSpecificConfig.
-// - A codec a BITMAPINFOHEADER or WAVEFORMATEX names (WMV, VC-1, WMA, ADPCM, the Microsoft
-// MPEG-4s):
-//   the bytes after that header, with the FourCC or format tag in `tag`.
+// - A codec a BITMAPINFOHEADER or WAVEFORMATEX names (WMV, VC-1, WMA, ADPCM, Microsoft's
+//   MPEG-4s): the bytes after that header, with the FourCC or format tag in `tag`.
 // - Most others need none.
 struct Track {
   bool video = false;
@@ -252,10 +300,8 @@ struct Track {
   // shows it upright.
   uint32_t width = 0, height = 0;
   int rotation = 0;
-  // How its samples are made into colors, as ISO/IEC 23091-2 numbers them (1 is BT.709, 6 BT.601,
-  // 9 BT.2020), 2 when the container does not say; and whether they use the full range of values.
-  uint8_t matrix = 2;
-  bool fullRange = false;
+  // What its samples are, as the container says.
+  Color color;
 
   // Sound's rate and channels, as the container says them.
   uint32_t rate = 0, channels = 0;
@@ -328,8 +374,7 @@ struct Picture {
   Chroma chroma = Chroma::kHalf420;
   const uint8_t *planes[3] = {};
   size_t strides[3] = {};
-  uint8_t matrix = 2;
-  bool fullRange = false;
+  Color color;
   const Frame *frame = nullptr;
 };
 

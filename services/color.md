@@ -350,16 +350,23 @@ shown at 79% of the display's light, which is what leaves room for highlights. T
 out from the largest of a color's linear BT.2020 components and scales the three alike, so a color
 keeps its hue. A peak no brighter than the reference white is only converted.
 
+Viewer describes a film's surface so, with the curve, primaries and peak its container or stream
+gives ([media](../library/media/README.md#what-a-pictures-colors-are)), and converts the film's
+first picture and thumbnail to sRGB itself.
+
 The same filter draws on the GPU, on the CPU and into workspace snapshots and screenshots, and any
 program can draw an HDR picture through it. On the CPU it takes about 200 ms for a 1920x1080
 picture, so there a buffer of video samples, which is made into pixels at each commit anyway, is
-converted in them by a table of 33 colors a side ([cube.h](compositor/cube.h)), drawn once through
-the same filter and interpolated between; that takes about 14 ms, and does the conversion of films
-in BT.2020 without HDR as well. Both were measured on the build machine, one thread, on 2026-12-24.
-Grays come out within a level of what the filter draws, and saturated colors at the edge of the
-output's gamut several levels out. The `tone mapping` and `Window color descriptions` host tests
-check the curve and the table, and the scene's that windows and embedded surfaces are drawn through
-it.
+converted in them by a table of 33 colors a side
+([`drawing::Cube`](../user-include/drawing/cube.h)), drawn once through the same filter and
+interpolated between; that takes about 14 ms, and does the conversion of films in BT.2020 without
+HDR as well. Both were measured on the build machine, one thread, on 2026-12-24. Grays come out
+within a level of what the filter draws, and saturated colors at the edge of the output's gamut
+several levels out.
+
+The `tone mapping` and `Window color descriptions` host tests check the curve and the table, and the
+scene's that windows and embedded surfaces are drawn through it. The suite's Graphite test checks
+that a GPU draws as the CPU does, and its previews test shows a film in PQ.
 
 ### Window buffers in ten bits
 
@@ -506,10 +513,9 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 ## Limitations
 
 - **HDR displays.** HDR is [tone mapped](#hdr) to an ordinary display's range on every display, and
-  no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. A film
-  in PQ or HLG shows washed out in Viewer, whose pictures' curve and BT.2020 primaries are taken as
-  sRGB's ([media](../library/media/README.md)). The XPS 13's panel takes PQ, up to 500 cd/m², and
-  says so only in its EDID's DisplayID extension, which is not read.
+  no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. The XPS
+  13's panel takes PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is
+  not read.
 - **Half-float window buffers,** which linear spaces and wide translucent windows would need
   ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
 - **Links in 10 bits** from the AMD display engine, and saying a link's range explicitly

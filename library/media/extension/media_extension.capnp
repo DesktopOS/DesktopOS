@@ -17,6 +17,16 @@ struct MediaSpan {
   size @1 :UInt64;
 }
 
+# What a picture's samples are, as <media/streams.h>'s Color says it.
+struct MediaColor {
+  primaries @0 :UInt8 = 2;
+  transfer @1 :UInt8 = 2;
+  matrix @2 :UInt8 = 2;
+  fullRange @3 :Bool;
+  # In cd/m², 0 where nothing says.
+  peak @4 :UInt16;
+}
+
 # A container's track, as <media/streams.h>'s Track says it, with the codec by its manifest name, ""
 # for one the system has no name for.
 struct MediaTrack {
@@ -27,17 +37,16 @@ struct MediaTrack {
   width @4 :UInt32;
   height @5 :UInt32;
   rotation @6 :Int32;
-  matrix @7 :UInt8;
-  fullRange @8 :Bool;
-  rate @9 :UInt32;
-  channels @10 :UInt32;
-  bits @11 :UInt16;
-  bigEndian @12 :Bool;
-  floating @13 :Bool;
-  blockAlign @14 :UInt32;
-  bitRate @15 :UInt32;
-  duration @16 :Int64;
-  delay @17 :UInt64;
+  color @7 :MediaColor;
+  rate @8 :UInt32;
+  channels @9 :UInt32;
+  bits @10 :UInt16;
+  bigEndian @11 :Bool;
+  floating @12 :Bool;
+  blockAlign @13 :UInt32;
+  bitRate @14 :UInt32;
+  duration @15 :Int64;
+  delay @16 :UInt64;
 }
 
 struct MediaPacket {
@@ -58,8 +67,7 @@ struct MediaPicture {
   chroma @4 :UInt8;
   offsets @5 :List(UInt64);
   strides @6 :List(UInt64);
-  matrix @7 :UInt8;
-  fullRange @8 :Bool;
+  color @7 :MediaColor;
 }
 
 # Served by the extension. Each object it opens (a container, a cursor, a decoder) is named by a

@@ -9,9 +9,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <drawing/cube.h>
 #include <vector>
 
-#include "cube.h"
 #include "description.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
@@ -174,7 +174,7 @@ int main() {
   // The table the CPU converts a film with gives what drawing it does.
   auto compare = [&](const char *what, sk_sp<SkColorSpace> from, sk_sp<SkColorFilter> filter,
                      sk_sp<SkColorSpace> to) {
-    auto cube = desktop::compositor::Cube::make(from, filter, to);
+    auto cube = desktop::drawing::Cube::make(from, filter, to);
     check("a conversion has a table", cube != nullptr);
     std::vector<uint32_t> pixels;
     for (uint32_t level = 0; level < 256; ++level) {

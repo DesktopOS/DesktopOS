@@ -877,7 +877,7 @@ subdir('ports/openssh')
 subdir('ports/tz')
 drawing_host_library = static_library(
   'drawing-host',
-  files('library/drawing/text.cpp', 'library/drawing/icons.cpp', 'library/drawing/tone.cpp'),
+  files('library/drawing/text.cpp', 'library/drawing/icons.cpp', 'library/drawing/tone.cpp', 'library/drawing/cube.cpp'),
   cpp_args: skia_flags + font_native_flags + icu_public_flags + first_party_warning_flags + [
     '-DICU_DATA_DIRECTORY="' + icu_data_directory + '"',
   ],

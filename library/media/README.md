@@ -152,15 +152,32 @@ without the rest of libgav1.
 PSNR between each pair of drawings and the time each took, for checking on the laptop, since QEMU
 has no GPU VA-API decodes on.
 
+## What a picture's colors are
+
+`Track::color` and `Picture::color` ([`Color`](../../user-include/media/streams.h)) say what the
+samples are, by ITU-T H.273's numbers: the primaries, the transfer function (PQ and HLG are HDR's),
+the matrix and its range, and the brightest light there is, from the content light level or else the
+display the film was mastered on. An MP4 says them in its `colr`, `clli` and `mdcv` boxes and VP9's
+`vpcC`, Matroska in a track's `Colour`, and the streams of H.264, HEVC and AV1 themselves. A picture
+has the container's, and the stream's for what the container leaves out, except where a GPU decoded
+it, which has them the other way about. VP9's stream says only its matrix and range, H.264's light
+is not read, and of HEVC's the processor's decoder reads only the mastering display's.
+
+Viewer describes the surface it shows a film on with them
+([movie.cpp](../../apps/previewer/movie.cpp)), and the compositor converts the pictures and tone
+maps HDR ([HDR](../../services/color.md#hdr)). BT.2020's and Display P3's primaries are honored and
+the rest taken as sRGB's; BT.2020's go without saying with its matrix or an HDR curve. Any curve but
+PQ and HLG is taken as sRGB's.
+
 ## Drawing
 
 `media::draw` ([draw.cpp](draw.cpp)) draws a picture into 32-bit pixels, turned upright and scaled
 to the size asked for: each pixel the average of the samples it covers, at most four along each
 side, and the nearest sample when the picture is made larger. Samples become colors by the matrix
 the stream or container names (BT.709, BT.601 or BT.2020's non-constant luminance), BT.601 below
-720 lines and BT.709 at or above when neither says, in the range they say. The colors are taken
-as sRGB's, which BT.709's primaries are; BT.2020's wider primaries and HDR's curves are not
-converted.
+720 lines and BT.709 at or above when neither says, in the range they say. The pixels keep the
+samples' primaries and transfer function, which the picture's `Color` names for whoever shows them
+to convert ([what its colors are](#what-a-pictures-colors-are)).
 
 A 4:2:0 picture drawn upright at its own size, as a film is for a surface no smaller than it, takes
 a path without the scaling's arithmetic that gives the same pixels, and a picture of more than a

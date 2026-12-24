@@ -249,20 +249,43 @@ void parseDescriptor(std::span<const uint8_t> contents, Track &track) {
   }
 }
 
-// The colors a visual sample entry's colour information box says the samples are in.
-void parseColor(std::span<const uint8_t> contents, Track &track) {
-  Bytes color(contents);
-  auto type = color.u32();
-  if (type != fourcc("nclx") && type != fourcc("nclc")) {
-    return;
+// What a visual sample entry's boxes say its samples are: its colour information, or for VP9, whose
+// stream says less, its configuration; and the content's light level and mastering display.
+Color colorOf(const std::vector<Box> &boxes, Codec codec) {
+  Color said;
+  if (auto information = find(boxes, fourcc("colr"))) {
+    Bytes fields(information->contents);
+    auto type = fields.u32();
+    if (type == fourcc("nclx") || type == fourcc("nclc")) {
+      auto primaries = fields.u16(), transfer = fields.u16(), matrix = fields.u16();
+      auto full = type == fourcc("nclx") ? (fields.u8() & 0x80) != 0 : false;
+      if (!fields.failed() && primaries < 256 && transfer < 256 && matrix < 256) {
+        said = {static_cast<uint8_t>(primaries), static_cast<uint8_t>(transfer),
+                static_cast<uint8_t>(matrix), full};
+      }
+    }
   }
-  color.skip(4);
-  auto matrix = color.u16();
-  auto full = type == fourcc("nclx") ? (color.u8() & 0x80) != 0 : false;
-  if (!color.failed() && matrix < 256) {
-    track.matrix = static_cast<uint8_t>(matrix);
-    track.fullRange = full;
+  if (auto configuration = find(boxes, fourcc("vpcC")); configuration && codec == Codec::kVp9) {
+    Bytes fields(afterVersion(configuration->contents));
+    fields.skip(2);
+    auto full = (fields.u8() & 1) != 0;
+    auto primaries = fields.u8(), transfer = fields.u8(), matrix = fields.u8();
+    if (!fields.failed()) {
+      said = said.over({primaries, transfer, matrix, full});
+    }
   }
+  double contentLight = 0, mastering = 0;
+  if (auto level = find(boxes, fourcc("clli"))) {
+    contentLight = Bytes(level->contents).u16();
+  }
+  if (auto display = find(boxes, fourcc("mdcv"))) {
+    // After its primaries and white, in units of 0.0001 cd/m².
+    Bytes fields(display->contents);
+    fields.skip(16);
+    mastering = fields.u32() / 10000.0;
+  }
+  said.peak = Color::peakOf(contentLight, mastering);
+  return said;
 }
 
 // What a visual sample entry's type names, of those carrying nothing more to configure a decoder.
@@ -453,9 +476,7 @@ void parseSampleEntry(std::span<const uint8_t> contents, Parsed &parsed) {
       track.codec = visualCodecOf(entry.type);
       break;
     }
-    if (auto color = find(boxes, fourcc("colr"))) {
-      parseColor(color->contents, track);
-    }
+    track.color = colorOf(boxes, track.codec);
     return;
   }
   if (parsed.handler != fourcc("soun")) {

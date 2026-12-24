@@ -1543,6 +1543,7 @@ program_archives += {'Previewer': media_archives}
 program_libraries += {
   'Previewer': [
     'skia',
+    'drawing',
     'harfbuzz',
     'pdfium',
     'opusfile',

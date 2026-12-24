@@ -30,7 +30,11 @@ struct Avc {
   }
   static void *function() { return reinterpret_cast<void *>(&ih264d_api_function); }
   static void creating(Create &) {}
-  static uint8_t matrix(const VuiGot &vui) { return vui.u1_matrix_coeffs; }
+  static Color color(const VuiGot &vui) {
+    return {vui.u1_colour_primaries, vui.u1_tfr_chars, vui.u1_matrix_coeffs,
+            vui.u1_video_full_range_flag != 0};
+  }
+  static uint16_t peak(iv_obj_t *) { return 0; }
   static uint8_t depth(const ivd_video_decode_op_t &) { return 8; }
   // The configuration record's parameter sets (units.h).
   static bool parameters(const std::vector<uint8_t> &config, std::vector<uint8_t> &header,

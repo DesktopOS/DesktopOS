@@ -97,6 +97,19 @@ uint8_t *Incoming::at(uint64_t offset, uint64_t size) const {
   return address_ + offset;
 }
 
+void write(const Color &color, ::MediaColor::Builder into) {
+  into.setPrimaries(color.primaries);
+  into.setTransfer(color.transfer);
+  into.setMatrix(color.matrix);
+  into.setFullRange(color.fullRange);
+  into.setPeak(color.peak);
+}
+
+Color read(::MediaColor::Reader from) {
+  return {from.getPrimaries(), from.getTransfer(), from.getMatrix(), from.getFullRange(),
+          from.getPeak()};
+}
+
 void write(const Track &track, ::MediaTrack::Builder into, uint8_t *buffer, size_t &offset) {
   into.setVideo(track.video);
   auto name = manifestNameOf(track.codec);
@@ -112,8 +125,7 @@ void write(const Track &track, ::MediaTrack::Builder into, uint8_t *buffer, size
   into.setWidth(track.width);
   into.setHeight(track.height);
   into.setRotation(track.rotation);
-  into.setMatrix(track.matrix);
-  into.setFullRange(track.fullRange);
+  write(track.color, into.initColor());
   into.setRate(track.rate);
   into.setChannels(track.channels);
   into.setBits(track.bits);
@@ -142,8 +154,7 @@ bool read(::MediaTrack::Reader from, const Incoming &buffer, Track &track) {
   track.height = from.getHeight();
   auto rotation = from.getRotation();
   track.rotation = rotation == 90 || rotation == 180 || rotation == 270 ? rotation : 0;
-  track.matrix = from.getMatrix();
-  track.fullRange = from.getFullRange();
+  track.color = read(from.getColor());
   track.rate = from.getRate();
   track.channels = from.getChannels();
   track.bits = from.getBits();

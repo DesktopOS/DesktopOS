@@ -449,8 +449,7 @@ public:
       described.setHeight(picture.height);
       described.setDepth(picture.depth);
       described.setChroma(static_cast<uint8_t>(picture.chroma));
-      described.setMatrix(picture.matrix);
-      described.setFullRange(picture.fullRange);
+      write(picture.color, described.initColor());
       auto count = static_cast<unsigned>(result->planes.count);
       auto offsets = described.initOffsets(count);
       auto strides = described.initStrides(count);

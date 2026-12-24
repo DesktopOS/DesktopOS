@@ -226,6 +226,91 @@ private:
   size_t at_ = 0;
 };
 
+// What containers say their samples are: an MP4's colour information, light level and mastering
+// display, VP9's configuration where there is no colour information, and Matroska's colours. The
+// clips' own boxes are written over with others of the same length in all.
+void colors() {
+  using desktop::media::Color;
+  auto read = [](const char *name) {
+    std::ifstream file(clip(name), std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>());
+  };
+  auto colorOf = [](std::vector<uint8_t> bytes) {
+    auto container = desktop::media::open(desktop::media::fromMemory(std::move(bytes)));
+    return container && !container->tracks.empty() ? container->tracks[0].color : Color{0, 0, 0};
+  };
+  // Where a box's type is.
+  auto find = [](std::vector<uint8_t> &bytes, const char *type) {
+    return std::search(bytes.begin(), bytes.end(), type, type + 4);
+  };
+  auto plain = read("four-colors-hevc.mp4");
+  expect(colorOf(plain) == Color{1, 1, 1}, "an MP4's BT.709 was not read");
+
+  auto hdr = plain;
+  auto information = find(hdr, "colr"), after = find(hdr, "pasp");
+  expect(information != hdr.end() && after == information + 19 && find(hdr, "btrt") == after + 16,
+         "four-colors-hevc.mp4 no longer has its colour information, aspect and bit rate together");
+  if (information == hdr.end() || after != information + 19) {
+    return;
+  }
+  const uint8_t bt2020[] = {0, 9, 0, 16, 0, 9, 0x80};
+  std::ranges::copy(bt2020, information + 8);
+  expect(colorOf(hdr) == Color{9, 16, 9, true},
+         "an MP4's BT.2020, PQ and full range were not read");
+  // A light level of 1200 cd/m², and an empty box to fill the 36 bytes.
+  const uint8_t level[] = {0, 0,   0, 12, 'c', 'l', 'l', 'i', 0x04, 0xb0,
+                           0, 100, 0, 0,  0,   24,  'f', 'r', 'e',  'e'};
+  std::ranges::copy(level, after - 4);
+  expect(colorOf(hdr) == Color{9, 16, 9, true, 1200}, "an MP4's content light level was not read");
+  // A mastering display of 4000 cd/m² in place of all three.
+  auto mastered = plain;
+  const uint8_t display[] = {0, 0, 0, 32, 'm', 'd', 'c', 'v', 0,   0,   0,   0,    0,    0,
+                             0, 0, 0, 0,  0,   0,   0,   0,   0,   0,   2,   0x62, 0x5a, 0,
+                             0, 0, 0, 50, 0,   0,   0,   23,  'f', 'r', 'e', 'e'};
+  std::ranges::copy(display, find(mastered, "colr") - 4);
+  expect(colorOf(mastered) == Color{2, 2, 2, false, 4000},
+         "an MP4's mastering display was not read");
+
+  auto vp9 = read("bear-320x240-v_frag-vp9.mp4");
+  expect(colorOf(vp9) == Color{}, "VP9 that says nothing of its colors was read as saying some");
+  auto configuration = find(vp9, "vpcC");
+  expect(configuration != vp9.end(), "bear-320x240-v_frag-vp9.mp4 has no VP9 configuration");
+  if (configuration != vp9.end()) {
+    // After its type, version and flags, profile, level, and depth and range.
+    const uint8_t hlg[] = {9, 18, 9};
+    std::ranges::copy(hlg, configuration + 11);
+    expect(colorOf(vp9) == Color{9, 18, 9}, "VP9's configuration was not read for its colors");
+  }
+
+  Written written(true);
+  mkvmuxer::Segment segment;
+  segment.Init(&written);
+  auto *track = static_cast<mkvmuxer::VideoTrack *>(
+      segment.GetTrackByNumber(segment.AddVideoTrack(320, 240, 0)));
+  track->set_codec_id("V_VP9");
+  mkvmuxer::Colour colour;
+  colour.set_primaries(9);
+  colour.set_transfer_characteristics(16);
+  colour.set_matrix_coefficients(9);
+  colour.set_range(1);
+  mkvmuxer::MasteringMetadata mastering;
+  mastering.set_luminance_max(600);
+  mastering.set_luminance_min(0.01f);
+  colour.SetMasteringMetadata(mastering);
+  track->SetColour(colour);
+  std::vector<uint8_t> frame(5000, 0x55);
+  segment.AddFrame(frame.data(), frame.size(), 1, 0, true);
+  expect(segment.Finalize(), "a Matroska film with colours was not written");
+  expect(colorOf(written.bytes) == Color{9, 16, 9, false, 600}, "Matroska's colours were not read");
+
+  // What the container leaves out is the stream's.
+  expect(
+      (Color{9, 2, 2, false, 0}.over({1, 16, 9, true, 1000}) == Color{9, 16, 9, true, 1000}) &&
+          (Color{9, 16, 9, false, 600}.over({1, 1, 1, true, 1000}) == Color{9, 16, 9, false, 600}),
+      "a stream's colors did not fill in the container's");
+}
+
 // A film as ffmpeg, mkvmerge and libwebm's muxer write them: a cluster from each key picture, one
 // every two seconds, so each cluster is larger than a volume's fault; the sound's packets between
 // the pictures; and cues, after the clusters, naming the key pictures alone. `cued` false leaves
@@ -591,7 +676,7 @@ void drawing() {
   picture.planes[2] = chroma.data();
   picture.strides[0] = kWidth;
   picture.strides[1] = picture.strides[2] = kWidth / 2;
-  picture.matrix = 1;
+  picture.color.matrix = 1;
 
   std::vector<uint32_t> upright(kWidth * kHeight);
   desktop::media::draw(picture, 0, upright.data(), kWidth, kHeight, kWidth * 4);
@@ -710,7 +795,7 @@ void bandedDrawing() {
   picture.planes[2] = chroma.data();
   picture.strides[0] = kWidth;
   picture.strides[1] = picture.strides[2] = kWidth / 2;
-  picture.matrix = 1;
+  picture.color.matrix = 1;
 
   std::vector<uint32_t> first(kWidth * kHeight);
   desktop::media::draw(picture, 0, first.data(), kWidth, kHeight, kWidth * 4);
@@ -838,6 +923,7 @@ void readingAhead() {
 int main() {
   mp4();
   matroska();
+  colors();
   manyClusters();
   adts();
   vocabulary();

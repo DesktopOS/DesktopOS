@@ -455,14 +455,14 @@ private:
 class Output : public Frame {
 public:
   Output(Drawer &drawer, std::shared_ptr<Surface> surface, const VARectangle &visible,
-         uint8_t matrix, bool fullRange, bool tenBits)
-      : drawer_(drawer), surface_(std::move(surface)), visible_(visible), matrix_(matrix),
-        fullRange_(fullRange), tenBits_(tenBits) {}
+         const Color &color, bool tenBits)
+      : drawer_(drawer), surface_(std::move(surface)), visible_(visible), color_(color),
+        tenBits_(tenBits) {}
 
   bool draw(int rotation, uint32_t *into, uint32_t width, uint32_t height,
             size_t rowBytes) const override {
-    return drawer_.draw(surface_->id, visible_, matrix_, fullRange_, rotation, into, width, height,
-                        rowBytes);
+    return drawer_.draw(surface_->id, visible_, color_.matrix, color_.fullRange, rotation, into,
+                        width, height, rowBytes);
   }
 
   bool copySamples(uint8_t *luma, size_t lumaStride, uint8_t *chroma,
@@ -482,15 +482,13 @@ public:
   Time pts = 0;
   uint32_t width() const { return visible_.width; }
   uint32_t height() const { return visible_.height; }
-  uint8_t matrix() const { return matrix_; }
-  bool fullRange() const { return fullRange_; }
+  const Color &color() const { return color_; }
 
 private:
   Drawer &drawer_;
   std::shared_ptr<Surface> surface_;
   VARectangle visible_;
-  uint8_t matrix_;
-  bool fullRange_;
+  Color color_;
   bool tenBits_;
 };
 
@@ -540,8 +538,7 @@ VAProfile firstProfile(Codec codec) {
 class Hardware : public VideoDecoder, public ::media::VaapiDecodeSurfaceHandler {
 public:
   Hardware(std::shared_ptr<Display> display, const Track &track)
-      : display_(std::move(display)), drawer_(display_), codec_(track.codec), matrix_(track.matrix),
-        fullRange_(track.fullRange) {}
+      : display_(std::move(display)), drawer_(display_), codec_(track.codec), color_(track.color) {}
 
   ~Hardware() override {
     // The decoder holds pictures on surfaces of the pool, which goes after it.
@@ -640,8 +637,7 @@ public:
     picture.height = given_->height();
     picture.depth = depth_;
     picture.chroma = Picture::Chroma::kHalf420;
-    picture.matrix = given_->matrix();
-    picture.fullRange = given_->fullRange();
+    picture.color = given_->color();
     picture.frame = given_.get();
     return true;
   }
@@ -704,24 +700,31 @@ public:
   }
 
   void SurfaceReady(VASurfaceID id, int32_t bitstream, const ::gfx::Rect &visible,
-                    const ::media::VideoColorSpace &colors, const ::gfx::HDRMetadata &) override {
+                    const ::media::VideoColorSpace &colors,
+                    const ::gfx::HDRMetadata &metadata) override {
     auto found =
         std::ranges::find_if(pool_, [id](const auto &surface) { return surface->id == id; });
     if (found == pool_.end()) {
       return;
     }
     // The stream's own colors, and the container's where the stream does not say.
-    auto matrix = static_cast<uint8_t>(colors.matrix());
-    if (colors.matrix() == ::media::VideoColorSpace::MatrixID::UNSPECIFIED ||
-        colors.matrix() == ::media::VideoColorSpace::MatrixID::INVALID) {
-      matrix = matrix_;
-    }
-    auto fullRange = colors.range() == ::gfx::ColorSpace::RangeID::FULL ||
-                     (colors.range() != ::gfx::ColorSpace::RangeID::LIMITED && fullRange_);
+    // Chromium numbers each part as the standard does, with one more for what is not valid.
+    auto said = [](auto part) {
+      using Part = decltype(part);
+      return part == Part::INVALID ? Color::kUnsaid : static_cast<uint8_t>(part);
+    };
+    Color color{said(colors.primaries()), said(colors.transfer()), said(colors.matrix()), false,
+                Color::peakOf(metadata.cta_861_3 ? metadata.cta_861_3->fMaxCLL : 0,
+                              metadata.smpte_st_2086
+                                  ? metadata.smpte_st_2086->fMaximumDisplayMasteringLuminance
+                                  : 0)};
+    color = color.over(color_);
+    color.fullRange = colors.range() == ::gfx::ColorSpace::RangeID::FULL ||
+                      (colors.range() != ::gfx::ColorSpace::RangeID::LIMITED && color_.fullRange);
     VARectangle region{static_cast<int16_t>(visible.x()), static_cast<int16_t>(visible.y()),
                        static_cast<uint16_t>(visible.width()),
                        static_cast<uint16_t>(visible.height())};
-    auto output = std::make_unique<Output>(drawer_, *found, region, matrix, fullRange, depth_ > 8);
+    auto output = std::make_unique<Output>(drawer_, *found, region, color, depth_ > 8);
     output->pts = stamps_[static_cast<size_t>(bitstream) % kStamps];
     outputs_.push_back(std::move(output));
   }
@@ -791,8 +794,7 @@ private:
   std::shared_ptr<Display> display_;
   Drawer drawer_;
   Codec codec_;
-  uint8_t matrix_;
-  bool fullRange_;
+  Color color_;
 
   std::vector<uint8_t> header_;
   int lengthSize_ = 0;
