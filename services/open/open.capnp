@@ -234,6 +234,16 @@ interface Open {
   # as `application` fails. See services/restore.md.
   restore @17 (application :Text, id :Text)
       -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
+
+  # Starts what runs the host's commands that the applications of a Linux guest ask for with
+  # `desktop`, `linux --serve`, as VmManager does once the person has allowed the guest them
+  # (services/vms.md#desktop-commands-of-applications). It is opened as itself, with no window and
+  # no Terminal, and asks VmManager for the commands (VmManager.serve). `guest` is Linux as its
+  # programs are named, applications::kLinux or an isolated guest's.
+  #
+  # The process handle can also end it. kAccessDenied unless the caller was given `open:linux`,
+  # which only VmManager declares; kInvalid for another `guest`.
+  linux @18 (guest :Text) -> (process :UInt32 $Rpc.handle(process));
 }
 
 # A launch entry an application keeps for itself (Open.keepEntry). The bounds are

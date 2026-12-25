@@ -796,11 +796,40 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  // Whether the Linux guest `guest` may use the computer's game controllers, asking the person once
-  // no other sheet is shown where nothing kept answers it. Allow and Don't Allow are kept, and
-  // Escape keeps nothing. kSuccess with `allowed` set, or kNoCall if no sheet could be shown.
+  // Whether the Linux guest `guest` may use the computer's game controllers. See letUse.
   base::Async<SystemCallError> useControllers(std::string guest, bool &allowed) {
-    const Item use{Item::Kind::kUse, kLinuxControllers, false};
+    auto name = leafOf(guest);
+    Request request;
+    request.window = name + " and game controllers";
+    request.name = "controllers sheet for " + name;
+    request.title = "Allow " + name + " to use game controllers?";
+    request.introduction =
+        programsIn(guest) + " can read what you press on them, and change their settings.";
+    co_return co_await letUse(std::move(guest), kLinuxControllers, "use game controllers",
+                              std::move(request), allowed);
+  }
+
+  // Whether the applications of the Linux guest `guest` may run the host's commands under the
+  // `Inspect` profile. See letUse.
+  base::Async<SystemCallError> useDesktop(std::string guest, bool &allowed) {
+    auto name = leafOf(guest);
+    Request request;
+    request.window = name + " and this computer";
+    request.name = "desktop sheet for " + name;
+    request.title = "Allow " + name + " to see your settings and what the computer is doing?";
+    request.introduction = programsIn(guest) + " can also ask you to change settings.";
+    co_return co_await letUse(std::move(guest), std::string(loader::kInspectUse),
+                              "run commands under Inspect", std::move(request), allowed);
+  }
+
+  // Whether the Linux guest `guest` has the use named `entry`, asking the person with `request`
+  // once no other sheet is shown where nothing kept answers it. Allow and Don't Allow are kept, and
+  // Escape keeps nothing. kSuccess with `allowed` set, or kNoCall if no sheet could be shown.
+  // `what` says for the log what the guest asked to do.
+  base::Async<SystemCallError> letUse(std::string guest, std::string entry, const char *what,
+                                      Request request, bool &allowed) {
+    const Item use{Item::Kind::kUse, std::move(entry), false};
+    request.footnote = "You can change this in Settings > Privacy.";
     auto settled = [&] {
       auto approvals = load();
       const auto *review = approvals.find(guest);
@@ -812,19 +841,8 @@ public:
         co_await turn_;
         continue;
       }
-      auto name = leafOf(guest);
       std::optional<bool> answer;
-      auto status = co_await ask(
-          {.window = name + " and game controllers",
-           .name = "controllers sheet for " + name,
-           .title = "Allow " + name + " to use game controllers?",
-           .introduction = programsIn(guest) + " can read what you press on them, and change their "
-                                               "settings.",
-           .path = {},
-           .lead = {},
-           .choices = {},
-           .footnote = "You can change this in Settings > Privacy."},
-          answer);
+      auto status = co_await ask(std::move(request), answer);
       if (status != SystemCallError::kSuccess) {
         co_return status;
       }
@@ -836,7 +854,7 @@ public:
                          *answer ? std::vector<Item>{} : std::vector{use});
         keepAnswers(approvals);
       }
-      base::logInfo("%s asked to use game controllers: %s.", name.c_str(),
+      base::logInfo("%s asked to %s: %s.", leafOf(guest).c_str(), what,
                     allowed ? "allowed" : "not allowed");
       break;
     }
@@ -1734,6 +1752,26 @@ public:
     }
     auto allowed = false;
     auto status = co_await keeper_.useControllers(std::move(guest), allowed);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setAllowed(allowed);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled useDesktop(UseDesktopContext context) override {
+    std::string guest = context.params().getGuest().cStr();
+    if (!mayAskFor(context, guest)) {
+      co_return;
+    }
+    if (!applications::isLinux(guest)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto allowed = false;
+    auto status = co_await keeper_.useDesktop(std::move(guest), allowed);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

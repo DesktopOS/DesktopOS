@@ -87,6 +87,15 @@ interface VmManager {
   # `open`.
   restore @8 (guest :Text, window :Text, application :Text) -> (status :Int64);
 
+  # For `linux --serve`, which the Open service starts as this service asks (Open.linux): it runs the
+  # commands of the host's that the applications of `guest`, as Open.linux names it, ask for with
+  # `desktop`, which come on `commands` as `run`'s do, until this service closes it. `profile` is the
+  # sandbox profile they run under. kNotFound for a guest whose applications wait for none. See
+  # services/vms.md#desktop-commands-of-applications.
+  serve @9 (guest :Text)
+      -> (status :Int64, commands :UInt32 $Rpc.handle(channel) $Rpc.speaks("HostCommands"),
+          profile :Text);
+
   # Each isolated guest and Linux tool's guest there is, running or not, in order of name.
   isolated @6 () -> (guests :List(IsolatedGuest));
 

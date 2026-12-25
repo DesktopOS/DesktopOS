@@ -37,6 +37,10 @@ public:
 
   // Whether the program still takes them, and whether nothing refers to this any more.
   bool open() { return !server_.finished(); }
+
+  // Ends them, which tells the program.
+  void close() { server_.close(); }
+
   bool finished() { return server_.finished() && server_.idle(); }
 
   const uint32_t id;

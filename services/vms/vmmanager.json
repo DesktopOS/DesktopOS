@@ -19,6 +19,7 @@
     "audio",
     "open",
     "open:entries",
+    "open:linux",
     "stats"
   ],
   "system": ["vms"],

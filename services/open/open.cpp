@@ -87,6 +87,10 @@ constexpr const char *kTunnelScope = "tunnel";
 // only the Shell holds. See services/restore.md.
 constexpr const char *kRestoreScope = "restore";
 
+// The scope of `open` that lets a caller start what runs the host's commands for Linux's
+// applications, which only VmManager holds. See services/vms.md#desktop-commands-of-applications.
+constexpr const char *kLinuxScope = "linux";
+
 // Where the system's applications are, each named by its catalog name.
 constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
 
@@ -1613,10 +1617,12 @@ bool checkIntent(const Intent &intent) {
 class Connection final : public rpc::Open::Service {
 public:
   Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
-             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel, bool mayRestore)
+             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel, bool mayRestore,
+             bool mayLinux)
       : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
         mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders),
-        mayEntries_(mayEntries), mayTunnel_(mayTunnel), mayRestore_(mayRestore) {}
+        mayEntries_(mayEntries), mayTunnel_(mayTunnel), mayRestore_(mayRestore),
+        mayLinux_(mayLinux) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -2594,6 +2600,36 @@ public:
     co_return;
   }
 
+  // Starts what runs the host's commands for the applications of a Linux guest. See
+  // services/vms.md#desktop-commands-of-applications.
+  base::rpc::Handled linux(LinuxContext context) override {
+    std::string guest = context.params().getGuest().cStr();
+    if (!mayLinux_) {
+      base::logWarning("%s asked to run commands for Linux without open:linux.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!applications::isLinux(guest)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    Asked opening;
+    opening.name = kLinuxCommand;
+    opening.arguments = {kLinuxCommand, "--serve", guest};
+    opening.terminal = false;
+    opening.instance = false;
+    opening.background = true;
+    auto status = SystemCallError::kSuccess;
+    auto process = co_await broker_.open(std::move(opening), status);
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    reply(context, process, ProcessRights::kAttention | ProcessRights::kTerminate);
+    co_return;
+  }
+
   // Opens an application to come back to a window of its own that is asleep, with what it kept for
   // the window through the compositor. See services/restore.md.
   base::rpc::Handled restore(RestoreContext context) override {
@@ -2764,6 +2800,7 @@ private:
   const bool mayEntries_;
   const bool mayTunnel_;
   const bool mayRestore_;
+  const bool mayLinux_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -2779,7 +2816,7 @@ public:
     });
 
     auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false,
-         mayTunnel = false, mayRestore = false;
+         mayTunnel = false, mayRestore = false, mayLinux = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
@@ -2787,13 +2824,14 @@ public:
       mayEntries = mayEntries || (std::string_view(scope.cStr()) == kEntriesScope);
       mayTunnel = mayTunnel || (std::string_view(scope.cStr()) == kTunnelScope);
       mayRestore = mayRestore || (std::string_view(scope.cStr()) == kRestoreScope);
+      mayLinux = mayLinux || (std::string_view(scope.cStr()) == kLinuxScope);
     }
 
     Caller caller;
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), context.params().getApplication().cStr(),
         context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries, mayTunnel,
-        mayRestore);
+        mayRestore, mayLinux);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

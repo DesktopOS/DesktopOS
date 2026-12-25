@@ -46,6 +46,9 @@
 //   linux [--install] --tool PROGRAM [argument ...]
 //   linux --list
 //   linux --remove NAME
+//
+// `linux --serve GUEST` is the Open service's (Open.linux): it runs the host's commands that a
+// guest's applications ask for, until VmManager ends it.
 namespace {
 using namespace desktop;
 using namespace desktop::vms;
@@ -331,6 +334,20 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
   }
 }
 
+// The sandbox profile the host's commands run under, by its name. Exits if it cannot be one.
+settings::sandbox::Profile profileNamed(const std::string &name) {
+  settings::sandbox::Profile profile;
+  std::string error;
+  if (!settings::sandbox::read(name, profile, error)) {
+    error[0] = static_cast<char>(toupper(static_cast<unsigned char>(error[0])));
+    fail(error + ".");
+  }
+  if (profile.full) {
+    fail(profile.name + " limits nothing. Name another profile, such as Inspect.");
+  }
+  return profile;
+}
+
 // Asks for a session for the command, in this directory, which the service shares with Linux where
 // the person allows it, and then names as where the command starts.
 auto ask(rpc::VmManager::Client &manager, const Options &options, bool prepared) {
@@ -420,6 +437,20 @@ int remove(rpc::VmManager::Client &manager, const std::string &name) {
   }
 }
 
+// Runs the host's commands that the applications of `guest` ask for.
+int serve(rpc::VmManager::Client &manager, const std::string &guest) {
+  auto request = manager.serveRequest();
+  request.setGuest(guest.c_str());
+  auto answer = request.send().wait();
+  if (!answer.ok() || !answer.handles.commands.valid()) {
+    fail("Nothing in " + guest + " waits for a command.");
+  }
+  serveCommands(answer.handles.commands.take(), profileNamed(answer.results().getProfile().cStr()))
+      .join();
+  hangUpCommands();
+  return 0;
+}
+
 void help() {
   printf("usage: linux [--isolated NAME [--host HOST] ...] [--environment NAME]\n");
   printf("             [--desktop PROFILE] [--install] [COMMAND [ARGUMENT ...]]\n");
@@ -447,7 +478,7 @@ int main(int argc, char *argv[]) {
   // The options, which come before the command.
   Options options;
   auto listing = false;
-  std::string removing;
+  std::string removing, serving;
   int first = 1;
   // The value of the option at `first`, after it or after its `=`, or null if it is not `name`.
   std::string value;
@@ -500,18 +531,11 @@ int main(int argc, char *argv[]) {
       }
       options.hosts.push_back(value);
     } else if (takes(option, "--desktop")) {
-      settings::sandbox::Profile profile;
-      std::string error;
-      if (!settings::sandbox::read(value, profile, error)) {
-        error[0] = static_cast<char>(toupper(static_cast<unsigned char>(error[0])));
-        fail(error + ".");
-      }
-      if (profile.full) {
-        fail(profile.name + " limits nothing. Name another profile, such as Inspect.");
-      }
-      options.desktop = std::move(profile);
+      options.desktop = profileNamed(value);
     } else if (takes(option, "--remove")) {
       removing = value;
+    } else if (takes(option, "--serve")) {
+      serving = value;
     } else if (option.starts_with("-")) {
       fail("Unknown option " + option + ".");
     } else {
@@ -560,6 +584,9 @@ int main(int argc, char *argv[]) {
   if (!base::startAttentionThread()) {
     fail("Could not start.");
   }
+  if (!serving.empty()) {
+    _exit(serve(manager, serving));
+  }
 
   auto answer = ask(manager, options, false);
   if (answer.results().getPrepare()) {
@@ -579,16 +606,11 @@ int main(int argc, char *argv[]) {
       options.install ? agent::kStartInstall : 0, command, answer.results().getDirectory().cStr(),
       answer.results().getEnvironment().cStr(), answer.results().getAllowed());
   if (answer.handles.commands.valid()) {
-    // A tool's, which the person let it have as the settings have the profile.
-    if (std::string error; !options.desktop) {
-      options.desktop.emplace();
-      if (!settings::sandbox::read(answer.results().getProfile().cStr(), *options.desktop, error) ||
-          options.desktop->full) {
-        fail("The sandbox profile " + std::string(answer.results().getProfile().cStr()) +
-             " cannot be used.");
-      }
+    // A tool's is the one its manifest names.
+    if (!options.desktop) {
+      options.desktop = profileNamed(answer.results().getProfile().cStr());
     }
-    serveCommands(answer.handles.commands.take(), std::move(*options.desktop));
+    serveCommands(answer.handles.commands.take(), std::move(*options.desktop)).detach();
   }
   auto status = carry(answer.handles.session.take(), start, true);
   hangUpCommands();

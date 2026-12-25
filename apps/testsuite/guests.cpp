@@ -735,6 +735,9 @@ const std::string kToolProgram = kTool + "/SuiteTool";
 const std::string kToolFolder = "/Home/LinuxAlone";
 const std::string kToolState = "/User/State/VmManager/Tools/SuiteTool";
 
+// Runs a command of the host's as a program of one of Linux's applications does.
+const std::string kAsApplication = "DESKTOP_COMMAND=4294967294 desktop ";
+
 // Shares kShared to change and kReadOnly to read, each holding a file, and refuses kDeclined, a git
 // work tree, for as long as it lives, putting back what was kept before. kLater, a git work tree
 // too, is allowed once Linux runs. Linux may reach the local network and not the internet. kAlone
@@ -780,15 +783,19 @@ public:
   bool shared() const { return shared_; }
 
   // Writes the answers, with kLater allowed where `later` says, another host for the isolated guest
-  // where `host` does, and the host's commands declined the tool unless `inspect` allows them.
+  // where `host` does, and the host's commands declined the tool and Linux's applications unless
+  // `inspect` allows them.
   bool answer(bool later, bool host = false, bool inspect = true) {
     auto folder = [](const std::string &path, bool write) {
       return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
     };
+    const std::string commands = R"({"uses": "vms:inspect"})";
     auto approved = folder(kShared, true) + ", " + folder(kReadOnly, false) +
                     (later ? ", " + folder(kLater, true) : "") +
-                    R"(, {"uses": "network:local"}, {"uses": "devices:hid:controllers"})";
-    auto declined = folder(kDeclined, true) + R"(, {"uses": "network:internet"})";
+                    R"(, {"uses": "network:local"}, {"uses": "devices:hid:controllers"})" +
+                    (inspect ? ", " + commands : "");
+    auto declined = folder(kDeclined, true) + R"(, {"uses": "network:internet"})" +
+                    (inspect ? "" : ", " + commands);
     auto kept = R"({"applications": {"/User/Apps/Linux/Linux": {"approved": [)" + approved +
                 R"(], "declined": [)" + declined + "]}";
     std::string none = R"({"uses": "network:internet"}, {"uses": "network:local"})";
@@ -800,7 +807,6 @@ public:
               (alone ? folder(kAlone, true) + hosts : "") + R"(], "declined": [)" +
               (alone ? folder(kShared, true) : none) + "]}";
     }
-    const std::string commands = R"({"uses": "vms:inspect"})";
     kept += R"(, ")" + kToolProgram + R"(": {"approved": [)" + folder(kToolFolder, true) +
             R"(, {"uses": "network:internet/host.test"})" + (inspect ? ", " + commands : "") +
             R"(], "declined": [)" + (inspect ? "" : commands) + "]}";
@@ -1699,6 +1705,21 @@ int testLinuxDesktop() {
   }
   expect(kDesktopProfile, folders + network, 0, written);
 
+  // The programs of Linux's applications, which the variable marks, have Inspect as the person
+  // allowed. Nothing else is given their commands.
+  expect("",
+         kAsApplication + "AccessProbe service stats; echo $?; " + kAsApplication +
+             "AccessProbe service volumes; echo $?; " + kAsApplication +
+             "logview >/dev/null 2>&1 && echo read; desktop AccessProbe service stats 2>/dev/null",
+         127, "0\n13\n");
+  std::string output, errors;
+  auto status = runLinux({"--serve", applications::kLinux}, output, 30, nullptr, &errors);
+  if ((status != 1) || (errors.find("waits for a command") == std::string::npos)) {
+    base::logError("Linux: linux --serve that nothing asked for exited with %d and printed \"%s\".",
+                   status, errors.c_str());
+    ++failures;
+  }
+
   // A command ends with what ran it, and with `linux`.
   auto runs = [] { return processNamed("AccessProbe").has_value(); };
   expect(kDesktopProfile,
@@ -1928,6 +1949,14 @@ int testLinuxTool(SharedFolders &folders) {
   status = runLinux({"--tool", kToolProgram}, output, 60, nullptr, &errors, kAlone);
   if ((status != 0) || (output != said("", "127"))) {
     complain("a Linux tool declined the host's commands", status, output, errors);
+  }
+  output.clear();
+  errors.clear();
+  status = runLinux(
+      {"--environment", "system", "sh", "-c", kAsApplication + "AccessProbe service stats"}, output,
+      60, nullptr, &errors);
+  if ((status != 127) || (errors.find("Settings > Privacy") == std::string::npos)) {
+    complain("an application declined the host's commands", status, output, errors);
   }
   status = openCommand({kToolProgram, "two"}, 60);
   if ((status != 0) || (readFile(kAlone + "/tool.txt") != "two\n")) {

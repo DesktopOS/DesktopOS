@@ -560,15 +560,15 @@ base::Task answer(base::Executor &executor, base::Channel channel,
 }
 } // namespace
 
-void serveCommands(base::Channel commands, settings::sandbox::Profile profile) {
-  std::thread([commands = std::move(commands), profile = std::move(profile)]() mutable {
+std::thread serveCommands(base::Channel commands, settings::sandbox::Profile profile) {
+  return std::thread([commands = std::move(commands), profile = std::move(profile)]() mutable {
     base::Executor executor;
     if (!executor.valid()) {
       return;
     }
     executor.spawn(answer(executor, std::move(commands), std::move(profile)));
     executor.run();
-  }).detach();
+  });
 }
 
 void hangUpCommands() {

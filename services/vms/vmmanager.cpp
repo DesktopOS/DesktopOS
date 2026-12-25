@@ -52,6 +52,7 @@
 #include <map>
 #include <memory>
 #include <network/hosts.h>
+#include <open.rpc.h>
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
@@ -104,6 +105,9 @@ constexpr auto kSavingWait = std::chrono::seconds(60);
 // How long what installed an environment is given to leave its guest, which then ends.
 constexpr auto kLeavingWait = std::chrono::seconds(5);
 constexpr auto kLeavingCheck = std::chrono::milliseconds(100);
+
+// How long what runs the host's commands for a guest's applications has to ask for them.
+constexpr auto kServingWait = std::chrono::seconds(10);
 
 // The guest's memory: it starts with half the computer's, up to kStartMemory, and may grow to all
 // but an eighth of it, each at least kLeastMemory. Its pages cost nothing until the guest touches
@@ -215,7 +219,7 @@ struct Guest {
   Guest(base::Executor &executor, Kind kind, std::string name, std::string application,
         std::string state)
       : kind(kind), name(std::move(name)), application(std::move(application)),
-        state(std::move(state)), deciding(executor) {}
+        state(std::move(state)), serving(executor), deciding(executor) {}
 
   Kind kind;
   std::string name;
@@ -228,6 +232,11 @@ struct Guest {
   std::vector<std::string> uses;
   // And whether the person lets its programs run the host's commands.
   bool desktop = false;
+
+  // Held while what runs the host's commands for its applications is found or started, and whether
+  // that was started and has yet to ask for them (VmManager.serve).
+  base::AsyncMutex serving;
+  bool awaited = false;
 
   Worker *current = nullptr;
 
@@ -390,6 +399,7 @@ public:
   base::rpc::Handled prepare(PrepareContext context) override;
   base::rpc::Handled isolated(IsolatedContext context) override;
   base::rpc::Handled remove(RemoveContext context) override;
+  base::rpc::Handled serve(ServeContext context) override;
 
   // Whether the program has gone, or runs a command in `guest`; and the sessions of those that
   // launched it, as Provider.connect gives them.
@@ -402,6 +412,10 @@ public:
   // Answers `run` for `guest`: with `desktop`, the program runs the commands of the host's that
   // programs in the guest ask for as `id`, or as nothing if `id` is 0.
   void answer(RunContext &context, SystemCallError status, const Guest *guest, uint32_t id);
+
+  // Has the program run the commands that programs in `guest` ask for as `id`, and gives the
+  // channel it takes them from, or none if there is no memory for it.
+  base::Channel take(const Guest &guest, uint32_t id);
 
   // The program, as the Loader names it.
   const uint64_t session;
@@ -444,6 +458,7 @@ public:
   base::rpc::Handled prepare(Service::PrepareContext context);
   base::rpc::Handled isolated(Service::IsolatedContext context);
   base::rpc::Handled remove(Service::RemoveContext context);
+  base::rpc::Handled serve(Service::ServeContext context, Caller &caller);
 
   // Pauses each guest as the computer is about to sleep, or resumes each, one at a time.
   base::rpc::Handled sleep(Service::SleepingContext context);
@@ -562,6 +577,14 @@ private:
   base::Task passCommand(Worker *worker, base::Channel session);
   base::Task offerControllers(Worker *worker);
   base::Async<bool> mayControl(const Guest &guest);
+
+  // Whether the person lets the applications of `guest` run the host's commands, and what runs
+  // them, started if nothing does, or null.
+  base::Async<bool> mayCommand(const Guest &guest);
+  base::Async<AllowedCommands *> serverFor(Guest &guest);
+
+  // What runs the commands that programs in `guest` ask for as `id`, which is not 0, or null.
+  AllowedCommands *commandsOf(const Guest &guest, uint32_t id);
 
   Guest &isolatedGuest(const std::string &name);
   Guest &toolGuest(const std::string &bundle);
@@ -903,17 +926,30 @@ base::rpc::Handled Caller::run(RunContext context) {
                                             : manager_.run(std::move(context), *this);
 }
 
+base::rpc::Handled Caller::serve(ServeContext context) {
+  return manager_.serve(std::move(context), *this);
+}
+
+base::Channel Caller::take(const Guest &guest, uint32_t id) {
+  try {
+    auto pair = base::Channel::create();
+    commands_ = std::make_unique<AllowedCommands>(executor_, std::move(pair.first), id);
+    ran_ = &guest;
+    return std::move(pair.second);
+  } catch (const std::exception &) {
+    return base::Channel();
+  }
+}
+
 void Caller::answer(RunContext &context, SystemCallError status, const Guest *guest, uint32_t id) {
   if (guest) {
     ran_ = guest;
   }
   if (id && (status == SystemCallError::kSuccess)) {
-    try {
-      auto pair = base::Channel::create();
-      commands_ = std::make_unique<AllowedCommands>(executor_, std::move(pair.first), id);
-      context.handles.commands = std::move(pair.second);
+    if (auto commands = take(*guest, id); commands.valid()) {
+      context.handles.commands = std::move(commands);
       context.results().setAllowed(id);
-    } catch (const std::exception &) {
+    } else {
       status = SystemCallError::kNoMemory;
       context.handles.session = base::Channel();
     }
@@ -2475,22 +2511,22 @@ base::Task VmManager::passCommand(Worker *worker, base::Channel session) {
     }
     have += received.size;
   }
-  passed();
   agent::Reader reader(bytes, sizeof(bytes));
   auto type = reader.u32();
   auto size = reader.u32();
   auto id = reader.u32();
-  if (!held(worker) || worker->ending || (type != static_cast<uint32_t>(agent::Type::kDesktop)) ||
-      (size != sizeof(id))) {
+  if ((type != static_cast<uint32_t>(agent::Type::kDesktop)) || (size != sizeof(id))) {
+    passed();
     co_return;
   }
 
-  // Only a program running a command in this very guest is asked.
-  AllowedCommands *allowed = nullptr;
-  for (auto &caller : callers_) {
-    if (auto *found = id ? caller->commands(guest, id) : nullptr) {
-      allowed = found;
-    }
+  // Only a program running a command in this very guest is asked, or what runs those of its
+  // applications.
+  auto *allowed =
+      (id == agent::kDesktopApplication) ? co_await serverFor(guest) : commandsOf(guest, id);
+  passed();
+  if (!held(worker) || worker->ending) {
+    co_return;
   }
   auto answer = [&](uint32_t status) {
     auto message = agent::Writer(agent::Type::kDesktopAnswer).u32(status).finish();
@@ -2511,6 +2547,89 @@ base::Task VmManager::passCommand(Worker *worker, base::Channel session) {
   } else if (answer(agent::kDesktopReady)) {
     allowed->give(std::move(session), std::move(reach));
   }
+}
+
+AllowedCommands *VmManager::commandsOf(const Guest &guest, uint32_t id) {
+  AllowedCommands *last = nullptr;
+  for (auto &caller : callers_) {
+    if (auto *found = id ? caller->commands(guest, id) : nullptr) {
+      last = found;
+    }
+  }
+  return last;
+}
+
+base::Async<AllowedCommands *> VmManager::serverFor(Guest &guest) {
+  // A Linux tool's manifest says what its programs may run, and no application is opened where an
+  // environment is installed.
+  if ((guest.kind != Guest::Kind::kShared) && (guest.kind != Guest::Kind::kIsolated)) {
+    co_return nullptr;
+  }
+  auto held = co_await guest.serving.lock();
+  // Asked each time, as the answer may have been taken back since.
+  auto may = co_await mayCommand(guest);
+  auto *found = commandsOf(guest, agent::kDesktopApplication);
+  if (found && !may) {
+    found->close();
+  }
+  if (found || !may) {
+    co_return may ? found : nullptr;
+  }
+
+  // This service holds none of what the commands may use, so what runs them is opened as itself.
+  auto opened = co_await base::openService(executor_, "open");
+  if (!opened.ok()) {
+    co_return nullptr;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+  transport.start();
+  rpc::Open::Client broker(transport);
+  auto request = broker.linuxRequest();
+  request.setGuest(guest.application.c_str());
+  guest.awaited = true;
+  auto started = co_await request.send();
+  transport.stop();
+  auto deadline = std::chrono::steady_clock::now() + kServingWait;
+  executor_.spawn(wake(kServingWait));
+  while (started.ok() && guest.awaited && (std::chrono::steady_clock::now() < deadline)) {
+    co_await changed_;
+  }
+  guest.awaited = false;
+  found = commandsOf(guest, agent::kDesktopApplication);
+  if (!found) {
+    base::logWarning("Nothing runs the host's commands for the applications of %s (%d).",
+                     guest.name.c_str(), static_cast<int>(started.status()));
+  }
+  co_return found;
+}
+
+base::rpc::Handled VmManager::serve(Service::ServeContext context, Caller &caller) {
+  std::string name = context.params().getGuest().cStr();
+  auto answer = [&](SystemCallError status) {
+    context.results().setStatus(static_cast<int64_t>(status));
+    context.reply();
+  };
+  auto *guest = (name == shared_.application) ? &shared_ : nullptr;
+  for (auto &[key, each] : isolated_) {
+    if (each->application == name) {
+      guest = each.get();
+    }
+  }
+  if (!guest || !guest->awaited || !co_await actFor(caller.session, *guest)) {
+    answer(SystemCallError::kNotFound);
+    co_return;
+  }
+  auto commands = caller.take(*guest, agent::kDesktopApplication);
+  if (!commands.valid()) {
+    answer(SystemCallError::kNoMemory);
+    co_return;
+  }
+  context.handles.commands = std::move(commands);
+  context.results().setProfile(std::string(loader::kInspectProfile).c_str());
+  answer(SystemCallError::kSuccess);
+  guest->awaited = false;
+  changed_.notify();
+  co_return;
 }
 
 base::Task VmManager::offerControllers(Worker *worker) {
@@ -2586,6 +2705,27 @@ base::Async<bool> VmManager::mayControl(const Guest &guest) {
   co_return answer.results().getAllowed();
 }
 
+// Whether the person lets the applications of `guest` run the host's commands, asked the same way.
+base::Async<bool> VmManager::mayCommand(const Guest &guest) {
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    co_return false;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  transport.start();
+  rpc::Policy::Client policy(transport);
+  auto request = policy.useDesktopRequest();
+  request.setGuest(guest.application.c_str());
+  auto answer = co_await request.send();
+  transport.stop();
+  if (!answer.ok()) {
+    base::logWarning("Whether %s may run commands could not be asked (%d).", guest.name.c_str(),
+                     static_cast<int>(answer.status()));
+    co_return false;
+  }
+  co_return answer.results().getAllowed();
+}
+
 void VmManager::keepPorts(const std::vector<uint32_t> &ports) {
   auto path = shared_.state + kGuestPortsName;
   if (ports.empty()) {
@@ -2642,6 +2782,9 @@ base::Task VmManager::watch(Worker *worker) {
   }
   retire(*worker);
   worker->ending = true;
+  if (auto *commands = commandsOf(worker->owner, agent::kDesktopApplication)) {
+    commands->close();
+  }
   if (worker->server) {
     worker->server->close();
   }

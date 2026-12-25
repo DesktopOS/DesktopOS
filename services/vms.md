@@ -243,9 +243,25 @@ bytes.
 
 The agent numbers each command it starts, in `DESKTOP_COMMAND` in its environment, and tells
 VmManager which `linux` that is. A program started without the variable, as `sudo` starts one, is
-taken for the last command that allowed any. An application started from the launcher is allowed
-nothing. The variable only finds the right one of a guest's own `linux` commands: VmManager gives a
-connection to none that runs in another guest.
+taken for the last command that allowed any. The variable only finds the right one of a guest's own
+`linux` commands: VmManager gives a connection to none that runs in another guest.
+
+### Desktop commands of applications
+
+An application of Linux's, opened from the launcher, runs under no `linux` command. The first time a
+program in one runs `desktop`, as an agent in an editor's terminal does, the person is asked whether the
+guest may see their settings and what the computer is doing ([Linux](policy.md#linux)). Allowed, its
+commands run under `Inspect`, as the person's settings have that profile, narrowed to what the guest was
+given as any others are. The answer is kept for the guest and is read again for each command, so taking
+it back on the [Privacy page](policy.md#the-privacy-page) has the next one refused.
+
+The agent marks an application's programs with a `DESKTOP_COMMAND` of its own. That says what to ask for and
+keeps no program out: once the guest is allowed, any program in it can have what its applications do. A command
+run by `linux` without `--desktop` is still told that nothing is allowed.
+
+VmManager has the Open service start `linux --serve` (`Open.linux`) for the first command allowed, which is
+opened as itself and so has the person's authority, and passes it that command and those after it
+(`VmManager.serve`). It ends with the guest.
 
 ## Docker
 

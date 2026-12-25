@@ -130,7 +130,7 @@ a list of texts is a 32-bit count and the texts.
 | 56 | GetReport | agent | `u32` ID, `u32` the feature report's ID |
 | 57 | SetReport | agent | `u32` ID, or 0 for no answer, `u32` kind (1 output, 2 feature), `u32` the report's ID, its body |
 | 58 | Report | worker | `u32` ID, `u32` the `errno` value it failed with or 0, the body of the report GetReport asked for |
-| 59 | Desktop | agent | `u32` allowed, or 0 for none |
+| 59 | Desktop | agent | `u32` allowed, 0 for none, or 0xffffffff for an application's programs |
 | 60 | DesktopAnswer | host | `u32` 0 the command may be sent, 1 nothing allows one, 2 too many run |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
@@ -155,7 +155,8 @@ a list of texts is a 32-bit count and the texts.
   commands](../vms.md#desktop-commands-in-linux), or 0. The agent gives the command a number of its own
   in `DESKTOP_COMMAND`, which stays as it is when a command that [kept its
   terminal](#commands-that-keep-their-terminals) is started again by another caller, and sends that
-  caller's `allowed` in Desktop.
+  caller's `allowed` in Desktop. An [application's](#applications) programs have a `DESKTOP_COMMAND`
+  for which it sends 0xffffffff.
 - **An environment that is not installed** is installed without asking with flag 2, and after asking
   on the terminal with flag 1, in Output on stream 2 and the Input that answers. Without either, the
   agent says it is not installed. Input sent while it installs is kept for the command, but for

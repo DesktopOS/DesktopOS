@@ -135,6 +135,10 @@ inline constexpr uint32_t kSaveTerminals = 1u << 0;
 inline constexpr char kDefaultEnvironment[] = "debian:13";
 inline constexpr char kSystemEnvironment[] = "system";
 
+// What Desktop has in place of a command's `allowed` for a program of an application, which no
+// command started: what the person allows the guest's applications.
+inline constexpr uint32_t kDesktopApplication = 0xffffffff;
+
 // DesktopAnswer's statuses: the command goes on with Start, nothing allows one, and there are too
 // many.
 inline constexpr uint32_t kDesktopReady = 0;

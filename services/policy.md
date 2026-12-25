@@ -246,11 +246,16 @@ use game controllers, and says that its programs can read what is pressed on the
 settings. Don't Allow declines the use. Escape and the sheet closing keep nothing, and the guest is
 asked about again once it has next started.
 
+VmManager asks `Policy.useDesktop` each time a program of one of the guest's applications runs one of [the
+host's commands](vms.md#desktop-commands-of-applications). Where nothing kept answers it, the desktop sheet
+asks whether the guest may see the person's settings and what the computer is doing, and says that it can
+ask them to change settings. Escape and the sheet closing refuse that command alone.
+
 The answers are kept as answers to the Linux component, named `/User/Apps/Linux/Linux` as an
 installed bundle's program would be, to the isolated guest, `/User/Apps/Linux/Isolated/NAME`, or to
 the tool's program, in [where answers are kept](#where-answers-are-kept): a folder item to change,
-the uses `network:internet` and `network:local`, and the use `devices:hid:controllers`, which no
-manifest can declare. Allow approves the folder and
+the uses `network:internet` and `network:local`, and the uses `devices:hid:controllers` and
+`vms:inspect`, which no manifest can declare. Allow approves the folder and
 each use checked, and declines each unchecked. Don't Allow declines the folder and keeps nothing of
 the network, which the next sheet asks about again; on the network sheet it declines both. Escape and
 the sheet closing keep nothing, so the next command asks again. When no sheet can be shown,

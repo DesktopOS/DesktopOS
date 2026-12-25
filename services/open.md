@@ -55,6 +55,10 @@ may ask, which only the network service declares and no bundle may, and it is an
 can also ask to stop and end. The service keeps each provider's process, and ends one still running
 before it starts it again.
 
+`Open.linux` starts `linux --serve` for a Linux guest, which runs the [host's commands that its
+applications ask for](vms.md#desktop-commands-of-applications), as itself and in the background. Only a
+caller given `open:linux` may ask, which only VmManager declares, and it chooses nothing but the guest.
+
 ## Intents
 
 An intent is what an opened program is given to act on: a URL, files, each with where in it to

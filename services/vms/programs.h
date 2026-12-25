@@ -10,6 +10,7 @@
 #include <base/channel.h>
 #include <settings/sandbox.h>
 #include <string>
+#include <thread>
 
 // Runs the commands that programs in a guest ask for with `desktop`, for the `linux` command that
 // allowed it, under a sandbox profile narrowed to what the guest was given. See
@@ -17,8 +18,8 @@
 namespace desktop::vms {
 
 // Takes each command from `commands`, a HostCommands channel (vms.capnp), and runs it under
-// `profile`, on a thread of its own, for as long as this process runs.
-void serveCommands(base::Channel commands, settings::sandbox::Profile profile);
+// `profile`, on a thread of its own, until the far end closes.
+std::thread serveCommands(base::Channel commands, settings::sandbox::Profile profile);
 
 // Tells every command that runs that its terminal is gone, as this process ends. From any thread.
 void hangUpCommands();

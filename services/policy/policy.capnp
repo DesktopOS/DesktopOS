@@ -183,6 +183,11 @@ interface Policy {
   # no sheet could be shown.
   useControllers @21 (guest :Text) -> (allowed :Bool);
 
+  # Whether the applications of the Linux guest may run the host's commands with `desktop`, under the
+  # `Inspect` profile (services/vms.md#desktop-commands-of-applications), asked and kept as
+  # useControllers is, and failing as it does.
+  useDesktop @28 (guest :Text) -> (allowed :Bool);
+
   # The three calls below are the compositor's, the one holder of `policy:windows`, and fail with
   # kAccessDenied without it. It keeps here what brings each window's program back to it, where no
   # other program writes. See services/restore.md.
