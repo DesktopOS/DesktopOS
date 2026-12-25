@@ -50,6 +50,8 @@ program_sources += {
   'Terminal': files(
     'terminal/terminal.cpp',
     'terminal/screen.cpp',
+    'terminal/table.cpp',
+    'terminal/tables.cpp',
     'terminal/transcript.cpp',
     'terminal/findbar.cpp',
   ) + terminal_input_source,
@@ -130,7 +132,7 @@ program_sources += {
 # settings through the UI library. The Compositor implements the other side of that interface and
 # does not link the window library.
 program_libraries += {
-  'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui', 'open'],
+  'Terminal': ['window', 'skia', 'drawing', 'settings', 'description', 'ui', 'open'],
   'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications', 'bar', 'open'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.

@@ -73,6 +73,10 @@ public:
   void windowSize(uint16_t &columns, uint16_t &rows) const;
   void setWindowSize(uint16_t columns, uint16_t rows);
 
+  // Whether the master draws tables, which it alone sets.
+  bool describes() const;
+  void setDescribes(bool describes);
+
   // The master end: the process told of interrupts, window changes and the hang-up when this goes
   // (see base::Pseudoterminal::setSession), and posting `events` to it. Returns an errno.
   int setSession(ProcessHandle process);

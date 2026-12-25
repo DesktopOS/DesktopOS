@@ -12,6 +12,8 @@
 #include <base/stats.h>
 #include <cstdio>
 #include <cstring>
+#include <description/terminal.h>
+#include <unistd.h>
 #include <vector>
 
 // Shows how full each volume is.
@@ -58,8 +60,20 @@ int main(int argc, char *argv[], char *[]) {
     return 1;
   }
 
+  // A table in a Terminal that draws one, whose button types the command that goes to the volume
+  // chosen, and text anywhere else.
   using namespace desktop::stats::text;
-  printf("%-18s %10s %10s %10s %6s  %s\n", "MOUNTED ON", "SIZE", "USED", "FREE", "USE%", "SOURCE");
+  desktop::description::Output output;
+  auto &table = output.table;
+  table.columns = {{.key = "volume", .title = "Volume"},
+                   {.key = "size", .title = "Size", .alignEnd = true, .numeric = true},
+                   {.key = "used", .title = "Used", .alignEnd = true, .numeric = true},
+                   {.key = "free", .title = "Free", .alignEnd = true, .numeric = true},
+                   {.key = "full", .title = "Full", .numeric = true, .meter = true},
+                   {.key = "source", .title = "Source"}};
+  table.commands = {{.title = "Go There", .command = "cd", .path = true}};
+  addLine(output.text, "%-18s %10s %10s %10s %6s  %s", "MOUNTED ON", "SIZE", "USED", "FREE", "USE%",
+          "SOURCE");
 
   auto found = 0;
   for (const auto &mount : mounts) {
@@ -73,8 +87,10 @@ int main(int argc, char *argv[], char *[]) {
     if (!desktop::stats::readSpace(mount.target.c_str(), space) || !space.blockSize) {
       // A format that cannot report space gets a row without figures rather than no row, since the
       // volume is still mounted.
-      printf("%-18s %10s %10s %10s %6s  %s\n", mount.target.c_str(), "-", "-", "-", "-",
-             mount.source.c_str());
+      addLine(output.text, "%-18s %10s %10s %10s %6s  %s", mount.target.c_str(), "-", "-", "-", "-",
+              mount.source.c_str());
+      table.rows.push_back(
+          {.cells = {mount.target, "", "", "", "", mount.source}, .identity = mount.target});
       continue;
     }
 
@@ -82,9 +98,19 @@ int main(int argc, char *argv[], char *[]) {
     auto free = space.freeBlocks * space.blockSize;
     auto used = (total > free) ? (total - free) : 0;
 
-    printf("%-18s %10s %10s %10s %6s  %s\n", mount.target.c_str(), formatBytes(total).c_str(),
-           formatBytes(used).c_str(), formatBytes(free).c_str(), formatPercent(used, total).c_str(),
-           mount.source.c_str());
+    addLine(output.text, "%-18s %10s %10s %10s %6s  %s", mount.target.c_str(),
+            formatBytes(total).c_str(), formatBytes(used).c_str(), formatBytes(free).c_str(),
+            formatPercent(used, total).c_str(), mount.source.c_str());
+    auto share = total ? static_cast<double>(used) / static_cast<double>(total) : 0;
+    table.rows.push_back({.cells = {mount.target, formatBytes(total), formatBytes(used),
+                                    formatBytes(free), formatPercent(used, total), mount.source},
+                          .values = {std::nullopt, total, used, free, share, std::nullopt},
+                          .identity = mount.target});
+  }
+
+  table.count = table.rows.size();
+  if (!desktop::description::describe(STDOUT_FILENO, output)) {
+    fputs(output.text.c_str(), stdout);
   }
 
   if (only && !found) {

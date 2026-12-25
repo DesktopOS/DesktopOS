@@ -33,6 +33,7 @@ kept in `/User/State/Terminal/Settings.json`.
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
 | `keepScrollback` | Whether what a Terminal shows is written to disk while it is open, to come back [after a restart](#after-a-restart). On by default. |
+| `tables` | Whether what commands describe as tables is [drawn as tables](#tables) rather than text. On by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 | `shortcuts` | Keys for the [commands](#menu) in place of their own, by id; see [rebinding](../library/ui/commands.md#rebinding). |
 
@@ -197,6 +198,40 @@ not sent. A click without Control selects as it would anywhere.
 
 At most 8,192 distinct URIs of 1 MB in all are kept, the unused freed when that is reached; a link
 that still does not fit is drawn as plain text.
+
+## Tables
+
+`ps`, `df` and `ls` describe what they write as a table
+([commands' output](../library/description/README.md#commands-output)), and the Terminal draws it as
+the toolkit's own [table](../library/ui/README.md#tables), in the desktop's font and colors, in place
+of lines of text. Pressing a header sorts the rows, however long ago the command ended. A table has no
+keyboard: that stays the program's.
+
+Under a table are buttons for what can be done with the row chosen: **End** for a process, **Go
+There** for a volume and **Open** for a file. A button types its command at the shell's prompt,
+`kill 412` for instance, and never runs it: a person presses Enter, or clears it. A second press on a
+row types the first button's. The buttons work only while a shell waits at a prompt it
+[marked](#shell-integration). The command goes after whatever has been typed there, except that one a
+button typed, left as it was, is replaced. A file is named as the command that listed it wrote it, and
+by its whole path once the shell has moved to another directory.
+
+A table is output like any other: it keeps its place among the lines around it and goes into
+scrollback. It takes the lines its rows would, with columns as wide as what they hold, cut to the
+window's width with the widest first. [Finding text](#finding-text) finds its rows, and moving to a
+match chooses the row. A [selection](#copy-and-paste) takes in a table whole, as the text its command
+gave with it. Output written over a table's lines leaves those above them, and none of it where its
+first is written over.
+
+The text is shown in place of the table on an [alternate screen](#the-alternate-screen), between
+[margins](#margins), and with the `tables` setting off, which also has commands write only text from
+then on.
+
+Any output can hold a table, a file shown with `cat` or another computer's included. What a table
+holds is checked before it is drawn, and one that is not sound, or past the limits commands keep to,
+is dropped. Neither a button's command nor what it names can hold a control character.
+
+[table.h](terminal/table.h) draws one table and [tables.cpp](terminal/tables.cpp) keeps them among the
+screen's rows.
 
 ## Finding text
 
@@ -400,6 +435,7 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC c` | Reset: the screen blank, its modes, margins, colors and character set as they began |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
 | `ESC ] 7501 ; key=value:… ST`, `ESC ] 9 ; 4 ; state ; percent ST` | Say what the program is [doing](#status) |
+| `ESC _ describe ; writer ; more ; base64 ST`, and `last` in place of `more` for the last | Give a piece of a [table](#tables) |
 
 An erase leaves blanks in the background color and no style. A newline also moves to the first
 column, whatever the mode of the pseudoterminal, so a program that expects one to keep its column,
@@ -436,8 +472,9 @@ control bytes are ignored. OSC 7 names the program's working directory, which
 [plumbing](#opening-files) takes relative paths from; one that is not a `file://`
 URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands, OSC 8
 makes links, and OSC 7501 and 9;4 say what a program is doing; see
-[Shell integration](#shell-integration), [Links](#links) and [Status](#status). Other control
-strings, such as iTerm2's OSC 1337, are consumed and ignored.
+[Shell integration](#shell-integration), [Links](#links) and [Status](#status). An APC string that
+begins with `describe;` is a piece of a [table](#tables). Other control strings, such as iTerm2's OSC
+1337, are consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector
 and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot
@@ -550,7 +587,8 @@ why. It never falls back to full access.
 What a Terminal keeps is a [draft](../library/settings.md#drafts) under the window's restore id, in
 `/User/State/Terminal/Drafts`: the directory and the command, then the scrollback and the screen as a
 stream of text and escape sequences ([transcript.cpp](terminal/transcript.cpp)), with their colors,
-links and marks, up to 8 MB of the newest. Of a program with an
+links, marks and [tables](#tables), up to 8 MB of the newest. A table keeps the buttons for files and
+folders, and not those for what is gone, such as a process. Of a program with an
 [alternate screen](#the-alternate-screen) it is the screen beneath, and the prompt a shell waits at is
 left out. It is written thirty seconds after output, and at once when the computer stops, so a crash
 loses at most the last half minute. It goes when the window closes. As a Terminal opens, it removes
@@ -584,9 +622,10 @@ Output that rewrites it with the same text leaves it selected.
 Super+C, or **Copy** in the [menu](#menu), puts the selected text on the
 [clipboard](windows.md#clipboard) as `text/plain`. Rows are joined by a newline, except a row whose
 text reached the right edge and wrapped onto the next, and the blank cells that end a row are left
-out. Combining marks are copied with their characters. Text longer than the clipboard's 64 MB is
-cut at the last whole character that fits. Super+X copies too: the screen is the program's output,
-so nothing can be cut from it. With nothing selected, both do nothing.
+out. Combining marks are copied with their characters, and a [table](#tables) as its command's text.
+Text longer than the clipboard's 64 MB is cut at the last whole character that fits. Super+X copies
+too: the screen is the program's output, so nothing can be cut from it. With nothing selected, both do
+nothing.
 
 Super+V, or **Paste** in the menu, types the clipboard's text at the master end as if from the
 keyboard, and returns the view to live output. A line break (CR, LF or CRLF) is Enter and a tab is

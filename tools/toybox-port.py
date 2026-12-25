@@ -32,6 +32,7 @@ REWRITTEN = (
     "toys/pending/hexdump.c",
     "toys/posix/env.c",
     "toys/posix/getconf.c",
+    "toys/posix/ls.c",
     "toys/posix/nice.c",
     "toys/posix/nohup.c",
     "toys/posix/tar.c",
@@ -818,6 +819,119 @@ HEXDUMP_LAST_LINE = (
 )
 
 
+# ls describes a directory's files as a table to a Terminal that draws tables, through
+# ports/toybox/describe.cpp. What an option asks for of text, its form or how names or blocks are
+# written, is text, and so is -R, whose folders would each be a table of their own.
+LS_TABLE = (
+    (
+        """#define FOR_ls
+#include "toys.h"
+""",
+        """#define FOR_ls
+#include "toys.h"
+#include "describe.h"
+
+// ported: see LS_TABLE in tools/toybox-port.py.
+static int tables;
+""",
+    ),
+    (
+        """// Display a list of dirtree entries, according to current format
+""",
+        """// ported: writes the entries as a table. Returns 0 if they are to be text.
+static int print_table(struct dirtree *indir, struct dirtree **sort,
+  unsigned long dtlen)
+{
+  char *when = FLAG(c) ? "Changed" : FLAG(u) ? "Accessed" : "Modified",
+    *by = "name", size[64], mode[16], name[2] = "";
+  int descending = FLAG(r);
+  struct file_table *table;
+  unsigned long ul;
+
+  if (TT.sort || (toys.optflags&(FLAG_U|FLAG_X|FLAG_X21))) by = "";
+  else if (FLAG(S) || FLAG(t) || (!FLAG(l) && (FLAG(c)||FLAG(u)))) {
+    by = FLAG(S) ? "size" : "time";
+    descending = !FLAG(r);
+  }
+  if (!(table = file_table_create(FLAG(l), when, by, descending))) return 0;
+
+  for (ul = 0; ul<dtlen; ul++) {
+    struct dirtree *dt = sort[ul];
+    struct stat *st = &dt->st;
+    int zap = !st->st_blksize && !st->st_dev && !st->st_ino;
+    char *path, *full, *named;
+    struct table_file file = {.size = size, .mode = mode};
+
+    if (S_ISDIR(st->st_mode) && !indir->parent && !FLAG(d)) continue;
+    TT.nl_title = 1;
+
+    mode_to_string(st->st_mode, mode);
+    if (zap) memset(mode+1, '?', 9), strcpy(size, "?");
+    else if (S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode))
+      sprintf(size, "%d, %d", dev_major(st->st_rdev), dev_minor(st->st_rdev));
+    else if (FLAG(l) && !FLAG(h))
+      sprintf(size, "%lld", (long long)st->st_size);
+    else {
+      human_readable(size, st->st_size, HR_SPACE|HR_B);
+      if (st->st_size>999) strcat(size, "B");
+    }
+
+    // What is in the working directory goes by its name alone.
+    path = full = dirtree_path(dt, 0);
+    if (strstart(&path, "./")) while (*path=='/') path++;
+    if (!*path) path = full;
+    *name = endtype(st);
+    file.path = path;
+    file.name = named = xmprintf("%s%s", dt->name, name);
+    if (FLAG(l) && S_ISLNK(st->st_mode)) file.target = dt->symlink;
+    file.owner = zap ? "?" : getusername(st->st_uid);
+    file.group = zap ? "?" : getgroupname(st->st_gid);
+    if (!zap) file.status = st;
+    file_table_add(table, &file);
+    free(named);
+    free(full);
+  }
+  fflush(stdout);
+
+  return file_table_write(table);
+}
+
+// Display a list of dirtree entries, according to current format
+""",
+    ),
+    (
+        """    if (!FLAG(U)) qsort(sort, dtlen, sizeof(void *), (void *)compare);
+""",
+        """    if (!FLAG(U)) qsort(sort, dtlen, sizeof(void *), (void *)compare);
+    if (tables && dtlen && print_table(indir, sort, dtlen)) goto shown;
+""",
+    ),
+    (
+        """  if (width) xputc('\\n');
+
+  // Free directory entries, recursing first if necessary.
+
+""",
+        """  if (width) xputc('\\n');
+
+shown:
+  // Free directory entries, recursing first if necessary.
+
+""",
+    ),
+    (
+        """  // Do we have an implied -1
+""",
+        """  tables = !(toys.optflags&(FLAG_1|FLAG_C|FLAG_N|FLAG_R|FLAG_Z|FLAG_b|FLAG_f|
+    FLAG_g|FLAG_i|FLAG_m|FLAG_n|FLAG_o|FLAG_q|FLAG_s|FLAG_w|FLAG_x|FLAG_full_time|
+    FLAG_show_control_chars)) && TT.l<2 && file_table_wanted();
+
+  // Do we have an implied -1
+""",
+    ),
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -866,6 +980,12 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
     if re.search(r"^CONFIG_GETCONF=y", resolved, re.MULTILINE):
         getconf = replace_once(read(source_root / "toys" / "posix" / "getconf.c"), *GETCONF_NAMES)
 
+    ls = ""
+    if re.search(r"^CONFIG_LS=y", resolved, re.MULTILINE):
+        ls = read(source_root / "toys" / "posix" / "ls.c")
+        for old, new in LS_TABLE:
+            ls = replace_once(ls, old, new)
+
     hexdump = ""
     if re.search(r"^CONFIG_HEXDUMP=y", resolved, re.MULTILINE):
         hexdump = replace_once(read(source_root / "toys" / "pending" / "hexdump.c"), *HEXDUMP_LAST_LINE)
@@ -894,6 +1014,7 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
         "hexdump": hexdump,
         "env": env,
         "getconf": getconf,
+        "ls": ls,
         "nice": nice,
         "nohup": nohup,
         "tar": tar,

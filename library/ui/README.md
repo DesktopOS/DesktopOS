@@ -261,10 +261,14 @@ the width, less the 15-unit scroll bar's room, which is always kept so columns d
 bar appears. Fixed columns that leave the others less than their least widths (`Length::atLeast`)
 shrink in proportion. A column whose cells line up at their end, as sizes do, has its title there
 too. A `numeric` column, such as the file browser's sizes and dates, draws its cells with tabular
-figures, so numbers written alike line up from row to row. A cell's text is cut off at its column's
-edge, and pointing at a cell cut off so shows its text whole in place ([tooltips](#tooltips)). The
-rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
-does, and the wheel scrolls them.
+figures, so numbers written alike line up from row to row. A `meter` column draws each cell's share of
+a whole, from `TableRow::values`, as a [meter](#graphs-and-meters) with its text at the end. A cell's
+text is cut off at its column's edge, and pointing at a cell cut off so shows its text whole in place
+([tooltips](#tooltips)). The rows scroll beneath the header with a bar at the body's right edge that
+works as a scroll region's does, and the wheel scrolls them. A table declared tall enough for all its
+rows can do without the bar and its room (`Table::scrolls`), and `Table::rowHeight` gives the header
+and rows another height, as the Terminal's [tables](../../services/terminal.md#tables) fit theirs to
+lines of text.
 
 A press on a row selects it, a press below the last row selects nothing, and a second press on the
 selected row within the double-click time opens it, as Enter does while the table has focus. Up,

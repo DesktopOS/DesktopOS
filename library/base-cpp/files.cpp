@@ -457,6 +457,7 @@ public:
   int setTerminalMode(int descriptor, const base::TerminalSettings *mode);
   int windowSize(int descriptor, uint16_t *columns, uint16_t *rows);
   int setWindowSize(int descriptor, uint16_t columns, uint16_t rows);
+  bool terminalDescribes(int descriptor);
   int resize(int descriptor, const char *path, uint64_t length);
   int allocate(int descriptor, uint64_t offset, uint64_t length);
   int remove(int directory, const char *path, bool isDirectory);
@@ -5159,6 +5160,11 @@ int Files::setWindowSize(int descriptor, uint16_t columns, uint16_t rows) {
   return 0;
 }
 
+bool Files::terminalDescribes(int descriptor) {
+  auto terminal = terminalFor(descriptor);
+  return terminal && !terminal->master() && terminal->describes();
+}
+
 int Files::setTerminalSession(int descriptor, uint64_t process) {
   auto terminal = terminalFor(descriptor);
   if (!terminal || !terminal->master()) {
@@ -5980,6 +5986,10 @@ struct Install {
 const Install kInstalled;
 } // namespace
 } // namespace desktop::files
+
+namespace desktop::base {
+bool terminalDescribes(int descriptor) { return files::files().terminalDescribes(descriptor); }
+} // namespace desktop::base
 
 namespace desktop::vfs {
 SystemCallError openRoot(base::Channel &root, uint64_t &device) {

@@ -68,6 +68,7 @@ void Screen::remember(uint32_t row) {
     history_.pop_front();
     checkSelection();
     expireCommands();
+    expireTables();
   }
   if (viewOffset_) {
     viewOffset_ = std::min(viewOffset_ + 1, scrollbackRows());
@@ -192,6 +193,18 @@ void Screen::clearSelection() {
 std::string Screen::textOf(Point start, Point end) const {
   std::string text;
   for (auto line = start.line; line <= end.line && line < endLine(); ++line) {
+    // A table is taken whole, as the text its command gave with it.
+    if (const auto *block = blockAt(line); block && Point{line, 0} < end) {
+      text += block->table->output().text;
+      while (text.ends_with('\n')) {
+        text.pop_back();
+      }
+      line = block->end() - 1;
+      if (line < end.line) {
+        text += '\n';
+      }
+      continue;
+    }
     auto width = lineWidth(line);
     auto from = line == start.line ? start.column : 0;
     auto to = line == end.line ? std::min(end.column, width) : width;
@@ -450,6 +463,26 @@ void Screen::searchFrom(uint64_t from) {
   std::u32string text;
   std::vector<Point> places;
   for (auto line = from; line < endLine();) {
+    // A match in a table is all of the line the row is on.
+    if (const auto *block = blockAt(line)) {
+      for (size_t row = 0; row < block->table->rowCount(); ++row) {
+        auto on = lineOf(*block, row);
+        if (on < line || on >= block->end()) {
+          continue;
+        }
+        text.clear();
+        auto written = block->table->textOf(row);
+        for (size_t offset = 0; offset < written.size();) {
+          auto character = desktop::text::next(written, offset);
+          text.push_back(ignoreCase_ ? desktop::text::fold(character) : character);
+        }
+        if (text.find(needle_) != std::u32string::npos) {
+          matches_.push_back({{on, 0}, {on, columns_}});
+        }
+      }
+      line = block->end();
+      continue;
+    }
     text.clear();
     places.clear();
     for (;;) {
@@ -559,12 +592,21 @@ bool Screen::findNext(bool older) {
 
 void Screen::selectMatch(const Match &match) {
   currentMatch_ = match.start;
-  unit_ = Unit::kCharacter;
-  anchorStart_ = match.start;
-  anchorEnd_ = match.end;
-  anchored_ = true;
-  select(match.end);
-  selectedByFind_ = true;
+  if (auto *block = blockAt(match.start.line)) {
+    // The table's row is chosen in place of selecting text.
+    clearSelection();
+    if (auto row = rowOn(*block, match.start.line)) {
+      block->table->choose(*row);
+      repaint();
+    }
+  } else {
+    unit_ = Unit::kCharacter;
+    anchorStart_ = match.start;
+    anchorEnd_ = match.end;
+    anchored_ = true;
+    select(match.end);
+    selectedByFind_ = true;
+  }
 
   // The rows the panel covers do not count as in view. Half a screen of what is around a match is
   // shown when it has to move.
@@ -633,6 +675,11 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   Point here{retired_ + y_, x_};
   auto *last = commands_.empty() ? nullptr : &commands_.back();
   prompted_ = kind == CommandMark::kInput;
+  for (auto &block : blocks_) {
+    if (block.table->ready(prompted_)) {
+      markTable(block);
+    }
+  }
   running_.clear();
   if (kind == CommandMark::kPrompt) {
     reports_.prompt();
@@ -860,6 +907,8 @@ void Screen::setColors(const ui::Colors &colors) {
     repaint();
   }
   colors_ = colors;
+  style_.colors = colors;
+  layoutTables();
   damageBar();
 }
 
@@ -890,8 +939,10 @@ void Screen::setScheme(const Scheme &scheme) {
     return;
   }
   scheme_ = scheme;
-  // Cells name their colors, so every painted cell is now out of date though none changed.
+  // Cells name their colors, so every painted cell is now out of date though none changed, as is
+  // what is beside a table.
   std::fill(painted_.begin(), painted_.end(), Painted{});
+  std::fill(paintedTables_.begin(), paintedTables_.end(), PaintedTable{});
   repaint();
 }
 
@@ -903,6 +954,7 @@ void Screen::setScrollback(uint32_t rows) {
   history_.erase(history_.begin(), history_.end() - rows);
   checkSelection();
   expireCommands();
+  expireTables();
   if (viewOffset_ > scrollbackRows()) {
     lift();
     viewOffset_ = scrollbackRows();
@@ -957,6 +1009,7 @@ bool Screen::repeat() {
 
 void Screen::cancelPointer() {
   dragging_ = false;
+  leaveTable();
   if (heldPart_ != ui::ScrollPart::None || pointed_) {
     heldPart_ = ui::ScrollPart::None;
     pointed_ = false;
@@ -972,6 +1025,7 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     return;
   }
   if (event.kind == Input::kLeave) {
+    leaveTable();
     pointed_ = false;
     pointerX_ = pointerY_ = -1;
     damageBar();
@@ -1002,6 +1056,11 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
   if (pointed != pointed_ || sunk != arrowSunk()) {
     pointed_ = pointed;
     damageBar();
+  }
+
+  if (pointerInTable(event, dragging_ || heldPart_ != ui::ScrollPart::None ||
+                                bar.bar.contains(pointerX_, pointerY_))) {
+    return;
   }
 
   // The button ordinals are drivers/pointer.capnp's left (1), press (1), release (0).
@@ -1070,7 +1129,7 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   if (to == columns_) {
     wrapped_[row] = false;
   }
-  dirty(row);
+  written(row);
 }
 
 void Screen::blankRows(uint32_t row, uint32_t count) {
@@ -1082,11 +1141,16 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
       cellAt(column, row) = blankCell();
     }
     wrapped_[row] = false;
-    dirty(row);
+    written(row);
   }
 }
 
 void Screen::paint(uint32_t row) {
+  if (const auto *block = blockAt(retired_ - viewOffset_ + row)) {
+    paintTable(row, *block);
+    return;
+  }
+  paintedTables_[row] = {};
   auto *painted = &painted_[static_cast<size_t>(row) * columns_];
   auto [selectedFrom, selectedTo] = selectedColumns(row);
   auto badge = badgeFor(row);
@@ -1267,6 +1331,9 @@ void Screen::render() {
       auto moved = painted_.begin() + static_cast<ptrdiff_t>(scrolled_) * columns_;
       auto left = std::move(moved, painted_.end(), painted_.begin());
       std::fill(left, painted_.end(), Painted{});
+      auto tables = std::move(paintedTables_.begin() + scrolled_, paintedTables_.end(),
+                              paintedTables_.begin());
+      std::fill(tables, paintedTables_.end(), PaintedTable{});
     }
     scrolled_ = 0;
   }
@@ -1289,6 +1356,13 @@ void Screen::render() {
 }
 
 void Screen::mark(uint32_t row) { staleRows_[row] = true; }
+
+void Screen::written(uint32_t row) {
+  if (!blocks_.empty()) {
+    cutTable(retired_ + row);
+  }
+  dirty(row);
+}
 
 void Screen::dirty(uint32_t row) {
   if (!needle_.empty()) {
@@ -1348,7 +1422,7 @@ void Screen::draw(char32_t character, int columns) {
     cellAt(x_ + 1, y_) = penCell(U' ');
     cellAt(x_ + 1, y_).tail = true;
   }
-  dirty(y_);
+  written(y_);
 }
 
 void Screen::join(char32_t mark) {
@@ -1377,7 +1451,7 @@ void Screen::join(char32_t mark) {
     marks_.push_back(cluster);
   }
   cell.marks = found->second;
-  dirty(y_);
+  written(y_);
 }
 
 void Screen::moved() {
@@ -1621,7 +1695,7 @@ void Screen::insertCells(unsigned count) {
   }
   std::fill_n(row + x_, inserted, blankCell());
   wrapped_[y_] = false;
-  dirty(y_);
+  written(y_);
 }
 
 void Screen::deleteCells(unsigned count) {
@@ -1635,7 +1709,7 @@ void Screen::deleteCells(unsigned count) {
                     static_cast<size_t>(columns_ - x_ - deleted) * sizeof(Cell));
   std::fill_n(row + columns_ - deleted, deleted, blankCell());
   wrapped_[y_] = false;
-  dirty(y_);
+  written(y_);
 }
 
 void Screen::setMargins(unsigned first, unsigned last) {
@@ -1666,8 +1740,9 @@ void Screen::reverseIndex() {
 
 void Screen::scrollBy(int rows) {
   lift();
-  // Commands marked on rows that move would no longer be where they were marked.
+  // Commands marked and tables on rows that move would no longer be where they were.
   dropCommands({retired_ + marginTop_, 0}, {retired_ + marginBottom_, 0});
+  cutTables(marginTop_, marginBottom_);
   shift(marginTop_, marginBottom_, rows);
 }
 
@@ -1679,6 +1754,7 @@ void Screen::insertLines(unsigned count) {
   pending_ = false;
   x_ = 0;
   dropCommands({retired_ + y_, 0}, {retired_ + marginBottom_, 0});
+  cutTables(y_, marginBottom_);
   shift(y_, marginBottom_, -static_cast<int64_t>(count));
 }
 
@@ -1690,6 +1766,7 @@ void Screen::deleteLines(unsigned count) {
   pending_ = false;
   x_ = 0;
   dropCommands({retired_ + y_, 0}, {retired_ + marginBottom_, 0});
+  cutTables(y_, marginBottom_);
   shift(y_, marginBottom_, count);
 }
 
@@ -1830,6 +1907,7 @@ void Screen::enterAlternate() {
                      std::move(wrapped_),
                      std::move(history_),
                      std::move(commands_),
+                     std::move(blocks_),
                      columns_,
                      rows_,
                      x_,
@@ -1837,6 +1915,7 @@ void Screen::enterAlternate() {
                      saved_};
   history_.clear();
   commands_.clear();
+  blocks_.clear();
   saved_ = {};
   cells_.assign(static_cast<size_t>(columns_) * rows_, blankCell());
   wrapped_.assign(rows_, false);
@@ -1855,6 +1934,7 @@ void Screen::leaveAlternate() {
   wrapped_ = std::move(primary.wrapped);
   history_ = std::move(primary.history);
   commands_ = std::move(primary.commands);
+  blocks_ = std::move(primary.blocks);
   columns_ = primary.columns;
   rows_ = primary.rows;
   x_ = primary.x;
@@ -1863,6 +1943,8 @@ void Screen::leaveAlternate() {
   // The window, or how much is kept, may have changed while the program had its own screen.
   refit(columns, rows);
   setScrollback(scrollback_);
+  expireTables();
+  layoutTables();
   findFrom_ = needle_.empty() ? kNoLine : oldestLine();
   repaint();
 }
@@ -2217,6 +2299,14 @@ void Screen::refit(uint32_t columns, uint32_t rows) {
   if (jumped_ && *jumped_ >= endLine()) {
     jumped_.reset();
   }
+  while (!blocks_.empty() && blocks_.back().end() > endLine()) {
+    auto &block = blocks_.back();
+    if (block.first < endLine()) {
+      block.shown = static_cast<uint32_t>(endLine() - block.first);
+    } else {
+      blocks_.pop_back();
+    }
+  }
 
   auto settle = [&](uint32_t &x, uint32_t &y) {
     x = std::min(x, columns_ - 1);
@@ -2296,6 +2386,7 @@ bool Screen::resize() {
   height_ = height;
   stride_ = width * sizeof(uint32_t);
   painted_.assign(static_cast<size_t>(columns_) * rows_, Painted{});
+  paintedTables_.assign(rows_, PaintedTable{});
   dirtyRows_.assign(rows_, false);
   committed_.clear();
   ++layouts_;
@@ -2319,6 +2410,9 @@ bool Screen::resize() {
   selectionTouched_ = false;
   // A new image holds nothing yet, so every row and the gutter are painted at the next flush.
   repaint();
+  // Tables are drawn at the window's scale, within its width.
+  style_.faces.reset();
+  layoutTables();
   return true;
 }
 

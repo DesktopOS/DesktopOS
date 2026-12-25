@@ -176,6 +176,14 @@ struct Description {
     selected @6 :Bool;
   }
 
+  # What a command writes for the Terminal to draw: a table, all of whose rows it has; the text that
+  # says the same; and the directory it was written in, which its rows' paths are taken from.
+  struct Output {
+    table @0 :Table;
+    text @1 :Text;
+    directory @2 :Text;
+  }
+
   # Something to do with a row of a command's output: `title` on a button, which types `command` and
   # the row's identity at the prompt. `path` is that the identity is a file's path, which is taken
   # from the directory the output was written in.

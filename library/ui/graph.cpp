@@ -66,18 +66,8 @@ public:
   // field filled from its left, or in a flat palette a plain one.
   void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
     const auto b = node.bounds;
-    const auto &colors = p.colors;
     float height = std::min(kBar, b.height);
-    Rect bar = {b.x, b.y + std::floor((b.height - height) / 2), b.width, height};
-    auto inner = colors.flat ? bar : inset(bar, 1);
-    p.box(inner, colors.window);
-    float filled = std::round(inner.width * fraction_);
-    if (filled > 0) {
-      p.box({inner.x, inner.y, filled, inner.height}, color_.value_or(colors.selection));
-    }
-    if (!colors.flat) {
-      p.sink(bar);
-    }
+    p.meter({b.x, b.y + std::floor((b.height - height) / 2), b.width, height}, fraction_, color_);
   }
   // Its level as a percentage, of a range from 0 to 100.
   Semantics semantics(const Tree &tree, const Node &node) const override {
@@ -96,6 +86,19 @@ private:
   std::optional<uint32_t> color_;
 };
 } // namespace
+
+void Painter::meter(Rect bar, float fraction, std::optional<uint32_t> color) {
+  auto inner = colors.flat ? bar : inset(bar, 1);
+  box(inner, colors.window);
+  fraction = std::isfinite(fraction) ? std::clamp(fraction, 0.0f, 1.0f) : 0.0f;
+  float filled = std::round(inner.width * fraction);
+  if (filled > 0) {
+    box({inner.x, inner.y, filled, inner.height}, color.value_or(colors.selection));
+  }
+  if (!colors.flat) {
+    sink(bar);
+  }
+}
 
 // The field, its grid on whole pixels, and each series: a line through its values, newest at the
 // right edge, over a tint of its color filled down to the series below it, or to the bottom.

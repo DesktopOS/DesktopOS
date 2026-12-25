@@ -8,7 +8,7 @@ description_shared_libraries = {}
 foreach build, options : library_builds
   description_library = static_library(
     options['prefix'] + 'description',
-    files('description.cpp', 'wire.cpp'),
+    files('description.cpp', 'terminal.cpp', 'wire.cpp'),
     sources: system_call_generated_headers + [
       capnp_generated['description'][0],
     ],

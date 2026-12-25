@@ -9,6 +9,7 @@
 #include "text.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -578,6 +579,19 @@ constexpr NamedRegion kRegionNames[] = {
      }},
 };
 } // namespace
+
+void addLine(std::string &into, const char *format, ...) {
+  va_list arguments, again;
+  va_start(arguments, format);
+  va_copy(again, arguments);
+  auto length = static_cast<size_t>(std::max(0, vsnprintf(nullptr, 0, format, again)));
+  va_end(again);
+  std::string line(length + 1, '\0');
+  vsnprintf(line.data(), line.size(), format, arguments);
+  va_end(arguments);
+  line.back() = '\n';
+  into += line;
+}
 
 std::string formatBytes(uint64_t bytes) {
   struct Unit {

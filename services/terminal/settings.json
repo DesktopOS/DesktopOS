@@ -55,6 +55,12 @@
       "description": "Saves what is on the screen and above it to disk while a Terminal is open.",
       "default": true
     },
+    "tables": {
+      "type": "boolean",
+      "title": "Show tables",
+      "description": "Draws what ps, df and ls list as tables to sort and choose from.",
+      "default": true
+    },
     "wheelRows": {
       "type": "integer",
       "title": "Rows per wheel notch",

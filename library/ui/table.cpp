@@ -21,6 +21,11 @@ constexpr float kPicture = 16;
 constexpr float kArrowGap = 6;
 constexpr float kArrow = 7;
 
+// How tall a cell's meter is, or less in a shorter row, and the longest text there is room for
+// after one that is cut no shorter than the rest.
+constexpr float kMeter = 10;
+constexpr std::string_view kWhole = "100.0%";
+
 // How long after a letter the next one adds to what typing looks for, rather than starting again.
 constexpr auto kTypeahead = std::chrono::milliseconds(1000);
 
@@ -243,7 +248,7 @@ public:
     auto style = column.numeric ? LabelStyle::Tabular : LabelStyle::Normal;
     auto width = tree.measureStyled(style, row.cells[*c]);
     auto start = textLeft(geometry, *index, *c, row);
-    if (column.alignEnd) {
+    if (column.alignEnd || column.meter) {
       start = cell.x + cell.width - kInset - width;
     }
     auto shownLeft = std::max(cell.x, geometry.body.x);
@@ -636,7 +641,7 @@ public:
   void interrupted(Tree &, Node &node) const override { stateOf<TableState>(node)->typed.clear(); }
 
   std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
-    return by(tree, node, distance);
+    return table_.scrolls ? std::optional(by(tree, node, distance)) : std::nullopt;
   }
 
   // Enter opens the selected row.
@@ -668,7 +673,8 @@ public:
       described.columns.push_back({.key = column.key,
                                    .title = column.title,
                                    .alignEnd = column.alignEnd,
-                                   .numeric = column.numeric});
+                                   .numeric = column.numeric,
+                                   .meter = column.meter});
     }
     auto sort = table_.sort.get();
     described.order = {sort.column, sort.descending};
@@ -685,6 +691,7 @@ public:
       auto row = table_.row(index);
       row.cells.resize(table_.columns.size());
       result.push_back({.cells = std::move(row.cells),
+                        .values = std::move(row.values),
                         .identity = std::move(row.identity),
                         .picture = pictureOf(row.icon),
                         .depth = row.depth,
@@ -726,15 +733,18 @@ public:
     TableGeometry result;
     const auto *state = stateOf<TableState>(node);
     float growth = state ? state->growth : 0;
-    result.rowHeight = TableGeometry::kRow + growth;
+    result.rowHeight = table_.rowHeight > 0 ? table_.rowHeight : TableGeometry::kRow + growth;
     auto inner = inset(node.bounds, 1);
-    float header = table_.header ? std::min(TableGeometry::kHeader + growth, inner.height) : 0;
+    float header = table_.rowHeight > 0 ? table_.rowHeight : TableGeometry::kHeader + growth;
+    header = table_.header ? std::min(header, inner.height) : 0;
     result.header = {inner.x, inner.y, inner.width, header};
     result.body = {inner.x, inner.y + header, inner.width, inner.height - header};
     result.count = table_.count;
     float content = static_cast<float>(table_.count) * result.rowHeight;
-    result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content - result.body.height));
-    result.bar = ScrollBar::in(result.body, content, result.offset);
+    if (table_.scrolls) {
+      result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content - result.body.height));
+      result.bar = ScrollBar::in(result.body, content, result.offset);
+    }
 
     // The fixed columns first, then what is left shared among the fills by weight. Fixed columns
     // that overflow what the fills' least widths leave are shrunk in proportion.
@@ -772,7 +782,7 @@ private:
   // A header's columns keep their place whether or not the bar is shown. A list box's one column
   // takes the whole width while it has no bar.
   bool scrollRoom(const TableGeometry &geometry) const {
-    return table_.header || geometry.bar.shown;
+    return table_.scrolls && (table_.header || geometry.bar.shown);
   }
 
   bool resizable() const { return table_.widths.valid(); }
@@ -1140,6 +1150,13 @@ private:
     auto first = static_cast<size_t>(geometry.offset / geometry.rowHeight);
     auto last = std::min(table_.count, static_cast<size_t>(std::ceil(
                                            (geometry.offset + body.height) / geometry.rowHeight)));
+    // Of those, only the ones being drawn: a table that does not scroll may have many beyond.
+    auto drawn = p.canvas.getLocalClipBounds();
+    auto rowsTo = [&](float y) {
+      return std::max(0.0f, (y - body.y + geometry.offset) / geometry.rowHeight);
+    };
+    first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)));
+    last = std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))));
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
@@ -1193,8 +1210,17 @@ private:
         const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
         auto style = column.numeric ? LabelStyle::Tabular : LabelStyle::Normal;
         float width = p.width(text, style);
-        if (column.alignEnd) {
+        if (column.alignEnd || column.meter) {
           x = cell.x + cell.width - kInset - width;
+        }
+        if (column.meter && c < row.values.size() && row.values[c]) {
+          // Each as long as the next, whatever is written after it.
+          float left = cell.x + kInset;
+          float end = cell.x + cell.width - kInset - std::max(width, p.width(kWhole, style));
+          float height = std::min(kMeter, cell.height - 4);
+          p.meter({left, cell.y + std::floor((cell.height - height) / 2),
+                   std::max(0.0f, end - kInset - left), height},
+                  static_cast<float>(*row.values[c]));
         }
         if (c == 0 && chosen) {
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};

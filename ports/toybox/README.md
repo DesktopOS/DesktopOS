@@ -80,6 +80,15 @@ tail. A file renamed away is no longer followed. `tail -F` reopens files by poll
 does. The suite's `sharesFiles` follows a file through an append, and `useZsh` runs `sed -i` and
 `find -delete`.
 
+`ls` writes a folder's files as a [table](../../services/terminal.md#tables) in a Terminal that
+draws them, with their names, sizes and times, and with `-l` their modes, links, owners and groups
+too. **Open** types [`open`](../../services/open.md#the-open-command) and the file. `ls` writes text
+to a pipe or a file, with an option that chooses the output's form (`-1`, `-C`, `-m`, `-x`, `-g`,
+`-n`, `-o`, `-ll`, `-w`) or how names are written (`-b`, `-q`, `-N`), with `-R`, `-f`, `-i`, `-s` and
+`-Z`, and for more files than
+[a table holds](../../library/description/README.md#commands-output). A table copied is one file to a
+line, as `ls` writes to a pipe, without the total of `-l`.
+
 Writable volumes support file and directory creation, recursive copying, renaming
 and moving within a volume, copy/remove moves between volumes and modification-time
 preservation.
@@ -196,6 +205,7 @@ and `sntp -d` are the built commands that start children.
   archive's, and so passes on only the first 512 bytes; the rewrite moves the archive's descriptor
   first. `hexdump` prints a short last line only for a file named last, so not from standard
   input. Upstream's tests use inputs too small or too plain to show either.
+- `describe.h` and `describe.cpp` make `ls`'s table, which a rewrite of `ls.c` fills in.
 - `watch.h` and `watch.cpp` follow paths with `vfs::PathWatch` for `tail -f`.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers, and an
   `adjtimex()` that fails with `ENOSYS`.

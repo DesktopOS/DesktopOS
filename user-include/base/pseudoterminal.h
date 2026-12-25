@@ -26,7 +26,7 @@
 //   runs in the master's process: canonical editing, echo, and the interrupt character. What it
 //   lets a reader have goes into the input ring, and its echo into the output ring.
 // - What the slave's holders write goes into the output ring, which the master reads.
-// - Either end may set the mode; the master sets the window size.
+// - Either end may set the mode; the master sets the window size and says whether it draws tables.
 // - The master's process posts the interrupt character, its window changes and its going away to
 //   the terminal's session, a process it was given, as attention events (kernel/attention.md).
 //
@@ -108,6 +108,9 @@ struct PseudoterminalHeader {
 
   // Columns in the high 16 bits and rows in the low, zero until the master sets them.
   std::atomic<uint32_t> window{0};
+
+  // Whether the master draws the tables commands describe; see terminalDescribes.
+  std::atomic<bool> describes{false};
 };
 
 // The pages: the header, then the input ring, then the output ring.
@@ -153,6 +156,10 @@ public:
   // Sets the window size, which a change posts to the session as a window change.
   void setWindowSize(uint16_t columns, uint16_t rows);
 
+  // Says whether this terminal draws the tables commands describe, as terminalDescribes tells them.
+  // Not until it is called.
+  void setDescribes(bool describes);
+
   // The process told of what happens at the terminal, as attention events: the interrupt
   // character typed with signals enabled, a window change, and the master going away, which is a
   // hang-up. Usually the program started on the slave end; a shell passes them on to the command
@@ -184,4 +191,9 @@ private:
 
   std::unique_ptr<Ends> ends_;
 };
+
+// Whether a descriptor is a pseudoterminal whose master draws tables a command describes, as the
+// Terminal does; see library/description/README.md#commands-output. Every other master, such as one
+// that keeps what its programs write or sends it to another computer, leaves this false.
+Export bool terminalDescribes(int descriptor);
 } // namespace desktop::base

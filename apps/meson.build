@@ -355,6 +355,8 @@ program_sources += {
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
     '../services/terminal/screen.cpp',
+    '../services/terminal/table.cpp',
+    '../services/terminal/tables.cpp',
     '../services/terminal/transcript.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
@@ -829,6 +831,10 @@ foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
   program_extra_flags += {name: stats_include_flags}
+  # The ones a Terminal draws as tables.
+  if name in ['ps', 'df']
+    program_libraries += {name: ['description']}
+  endif
   tool_programs += [name]
   package_manifests += configure_file(
     input: 'stats/manifest.json.in',
@@ -962,6 +968,7 @@ toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
   files(toybox_port_root / 'watch.cpp'),
+  files(toybox_port_root / 'describe.cpp'),
 ]
 
 toybox_rewritten_sources = []
@@ -975,8 +982,9 @@ program_schemas += {
   'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
-# gzip, zcat and tar's compression, as CONFIG_TOYBOX_LIBZ in the miniconfig chooses.
-program_libraries += {'toybox': ['zlib']}
+# gzip, zcat and tar's compression, as CONFIG_TOYBOX_LIBZ in the miniconfig chooses, and the tables
+# ls writes in a Terminal.
+program_libraries += {'toybox': ['zlib', 'description']}
 
 # The generated headers relative to the build directory, where compilers run, rather than absolute:
 # the depfile then names them as the generator's outputs are named. Absolute, ninja sees two files,
@@ -984,6 +992,7 @@ program_libraries += {'toybox': ['zlib']}
 toybox_include_flags = [
   '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + toybox_port_root / 'include',
+  '-I' + toybox_port_root,
   '-I' + toybox_source_root,
 ] + zlib_include
 

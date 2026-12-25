@@ -12,6 +12,7 @@
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cstring>
+#include <description/terminal.h>
 #include <drawing/raster.h>
 #include <fcntl.h>
 #include <loader.capnp.h>
@@ -2932,6 +2933,155 @@ base::Task terminalSelectionTests(Harness &test) {
   test.executor.stop();
 }
 
+// Tables commands describe, drawn among the text: sorting and choosing with the pointer, the
+// command a button types, and what copying, finding, writing over and a restart make of one. See
+// services/terminal.md#tables.
+base::Task terminalTableTests(Harness &test) {
+  test.service.reconfigure(480, 400, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach table test window");
+  terminal::Screen screen;
+  test.check(screen.attach(test.window, ui::Appearance{}.monospace),
+             "allocate the table test grid");
+  if (!screen.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  terminal::Escape escape(screen);
+  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  description::Output output;
+  output.table.columns = {{.key = "name", .title = "Name"},
+                          {.key = "size", .title = "Size", .alignEnd = true, .numeric = true}};
+  output.table.rows = {
+      {.cells = {"beta file", "20 KB"}, .values = {{}, 20.0}, .identity = "beta file"},
+      {.cells = {"alpha", "3 KB"}, .values = {{}, 3.0}, .identity = "alpha"},
+      {.cells = {"gamma", "100 KB"}, .values = {{}, 100.0}, .identity = "gamma"}};
+  output.table.count = 3;
+  output.table.commands = {{.title = "Open", .command = "open", .path = true},
+                           {.title = "End", .command = "kill"}};
+  output.text = "beta file\nalpha\ngamma\n";
+  output.directory = "/files";
+  auto pieces = description::piecesOf(output, 7);
+  auto describe = [&] {
+    for (const auto &piece : pieces) {
+      write(piece);
+    }
+  };
+
+  // The header is on the second line, and each row on the next.
+  uint64_t now = 1000000;
+  auto press = [&](float x, uint32_t line, bool again = false) {
+    now += again ? 100000 : 1000000;
+    for (uint8_t action : {1, 0}) {
+      window::Event event;
+      event.kind = window::Input::kButton;
+      event.x = static_cast<int32_t>(x);
+      event.y = static_cast<int32_t>(line * screen.cellHeight() + screen.cellHeight() / 2);
+      event.button = 1;
+      event.buttonAction = action;
+      event.time = now;
+      screen.pointer(event, now, false);
+    }
+  };
+  // Selects from past the end of one line, where there is no table, to the same place on another.
+  auto copied = [&](uint32_t from, uint32_t to) {
+    now += 1000000;
+    auto at = [&](window::Input kind, uint32_t line, uint8_t action) {
+      window::Event event;
+      event.kind = kind;
+      event.x = static_cast<int32_t>(screen.textWidth() - 2);
+      event.y = static_cast<int32_t>(line * screen.cellHeight() + screen.cellHeight() / 2);
+      event.button = 1;
+      event.buttonAction = action;
+      screen.pointer(event, now, false);
+    };
+    at(window::Input::kButton, from, 1);
+    at(window::Input::kMotion, to, 0);
+    at(window::Input::kButton, to, 0);
+    return screen.selection();
+  };
+
+  write("\33]133;A\7$ \33]133;B\7");
+  write("ls\r\n\33]133;C\7");
+  test.check(co_await screen.show(false), "present text before a table");
+  auto before = test.pixels;
+  describe();
+  write("after\r\n\33]133;D;0\7");
+  test.check(co_await screen.show(false) && test.pixels != before, "a table is drawn");
+  test.check(copied(0, 12).starts_with("\nbeta file\nalpha\ngamma\nafter"),
+             "a table is copied as its text");
+
+  // A button types nothing until a shell waits at its prompt.
+  press(20, 2);
+  press(20, 2, true);
+  test.check(screen.takeTyped().empty(), "a row opens nothing while a command runs");
+  write("\33]133;A\7$ \33]133;B\7");
+  test.check(screen.typedAtPrompt().empty(), "nothing is typed at a new prompt");
+  // On another row first, or the next presses would go on from the last two.
+  press(20, 4);
+  press(20, 2);
+  press(20, 2, true);
+  test.check(screen.takeTyped() == "open '/files/beta file'",
+             "a second press types the first command, its path whole");
+  write("\33]7;file:///files\7");
+  press(20, 3);
+  press(20, 3, true);
+  test.check(screen.takeTyped() == "open alpha", "a path is as written where the shell is there");
+  test.check(screen.takeTyped().empty(), "a command is typed once");
+
+  // A press on a header sorts, and the row chosen moves with the order.
+  test.check(co_await screen.show(false), "present the row chosen");
+  auto chosen = test.pixels;
+  press(20, 1);
+  test.check(co_await screen.show(false) && test.pixels != chosen, "a header sorts the rows");
+  press(20, 2);
+  press(20, 2, true);
+  test.check(screen.takeTyped() == "open alpha", "the rows are in the new order");
+
+  // Finding takes a row at a time.
+  screen.find("gam");
+  test.check(screen.findStatus() == "1 of 1", "text in a table is found");
+  screen.endFind();
+
+  // A restart keeps it, but not what is said of something other than a file.
+  auto kept = screen.transcript();
+  {
+    terminal::Screen again;
+    test.check(again.attach(test.window, ui::Appearance{}.monospace), "attach a second screen");
+    terminal::Escape rewrite(again);
+    rewrite.write(kept.data(), kept.size());
+    test.check(kept.find("\33_") != std::string::npos && again.transcript() == kept &&
+                   again.jumpPrompt(true) && again.selectOutput() &&
+                   again.selection() == "beta file\nalpha\ngamma\nafter",
+               "a transcript writes a table again");
+  }
+
+  // What writes over a table's rows takes them, and the rest stays while any does.
+  write("\33[4;1Hover");
+  test.check(copied(0, 12).starts_with("\nbeta file\nalpha\ngamma\nover\n"),
+             "writing over a table ends it there");
+  write("\33[H\33[2J");
+  test.check(screen.transcript().find("\33_") == std::string::npos,
+             "erasing the screen takes the tables on it");
+
+  // What is not a table a command could have written is not shown.
+  write("\33_describe;7;last;AAAA\33\\\33_describe;7;last;*\33\\\33_other\33\\");
+  test.check(co_await screen.show(false) && screen.transcript().find("\33_") == std::string::npos,
+             "a table that cannot be read is dropped");
+  auto wrong = output;
+  wrong.table.commands.front().command = "open\n";
+  test.check(description::piecesOf(wrong, 7).empty(), "a command that would run is refused");
+
+  // Text in place of tables, by the setting.
+  screen.setTables(false);
+  write("\33[H\33[2J");
+  describe();
+  write("\33]133;A\7$ \33]133;B\7");
+  test.check(screen.transcript().ends_with("beta file\nalpha\ngamma\n"),
+             "a table is its text where they are not drawn");
+  test.executor.stop();
+}
+
 // What full-screen programs do to the Terminal's cells, read back as the text a copy of the whole
 // screen takes. See services/terminal.md#screen-operations.
 base::Task terminalEditingTests(Harness &test) {
@@ -3574,6 +3724,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(terminalSelectionTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(terminalTableTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

@@ -9,6 +9,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <description/terminal.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -152,6 +153,10 @@ public:
   virtual void report(std::string_view report) = 0;
   virtual void progress(unsigned state, std::optional<unsigned> percent) = 0;
 
+  // A completed `ESC _ describe;... ST` is a piece of a table a command describes, given as what
+  // follows the semicolon. See services/terminal.md#tables.
+  virtual void describe(std::string_view piece) = 0;
+
   // The answer to a question a program asked of the terminal, which reads it as input.
   virtual void answer(std::string_view bytes) = 0;
 };
@@ -173,8 +178,8 @@ private:
   // one choosing a character set, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 133 and 7501 are dispatched; other control
-  // strings are dropped.
+  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 133 and 7501, and an APC that begins as a
+  // table's piece does, are dispatched; other control strings are dropped.
   enum class State { kText, kEscape, kIntermediate, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
@@ -182,8 +187,9 @@ private:
 
   // Past this many payload bytes a control string is abandoned and the rest drawn as text, so a
   // lost terminator costs a garbled line rather than all later output. Shell integration strings
-  // (a host name and a directory) fit with room to spare.
+  // (a host name and a directory) fit with room to spare, and a table's pieces are cut to fit.
   static constexpr size_t kMaximumString = 4096;
+  static_assert(kMaximumString >= description::kMaximumPiece);
 
   unsigned parameter(size_t index, unsigned fallback) const;
   void text(char byte);
@@ -213,8 +219,11 @@ private:
   bool savedLineDrawing_ = false;
   // The character last drawn, which `ESC [ n b` repeats; zero once a control character follows it.
   char32_t last_ = 0;
+  // The control string being read: how long it is, which kind when it is one that may be
+  // dispatched, and its bytes.
+  enum class String { kOther, kSystem, kApplication };
   size_t length_ = 0;
-  bool osc_ = false;
+  String kind_ = String::kOther;
   std::string string_;
 
   // A UTF-8 character may span writes. Only text bytes enter this buffer; an ASCII byte interrupts

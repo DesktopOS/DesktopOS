@@ -79,6 +79,10 @@ public:
   // A graph's field, grid and series inside `area`, with no edge around it: see ui::graph.
   void graph(Rect area, const Graph &graph);
 
+  // A sunken field filled from its left to `fraction` of its width, 0 to 1, in `color` or the
+  // selection's; in a flat palette a plain one.
+  void meter(Rect bar, float fraction, std::optional<uint32_t> color = std::nullopt);
+
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
 

@@ -108,12 +108,13 @@ children this process has collected, not their own children.
 ## ps
 
 `ps` lists running processes, leaving out the kernel and exiting processes unless
-`-a` asks for them or `-p` names them. `-p` and `-o` are POSIX's: `-p` lists only the
-processes whose IDs it is given, and `ps` exits with 1 when none of them exists. `-o`
-writes the fields it names, aligned in columns, in place of the usual ones; a field
-named as `field=header` takes the rest of the argument as its header, and when every
-header is empty no header line is written, so `ps -o comm= -p $$` prints only the
-name. The fields are POSIX's, and some report what this system has rather than what
+`-a` asks for them or `-p` names them. A Terminal draws the usual fields as a
+[table](terminal.md#tables), whose button types `kill` and the process chosen. `-p` and `-o`
+are POSIX's: `-p` lists only the processes whose IDs it is given, and `ps` exits with 1 when
+none of them exists. `-o` writes the fields it names, aligned in columns, in place of the
+usual ones; a field named as `field=header` takes the rest of the argument as its header,
+and when every header is empty no header line is written, so `ps -o comm= -p $$` prints only
+the name. The fields are POSIX's, and some report what this system has rather than what
 Unix does:
 
 | Field | Reports |
@@ -190,7 +191,8 @@ are not listed.
 `df` and `statvfs` use the same volume-space information. Path-based queries resolve the path's
 symbolic links first, so `/Home` measures the volume it reaches, then select the
 longest containing mount path on whole components. Toybox's `statfs` compatibility
-wrapper uses `statvfs` as well.
+wrapper uses `statvfs` as well. A Terminal draws what `df` lists as a
+[table](terminal.md#tables), whose button types `cd` and the volume chosen.
 
 | Format | Space accounting |
 |---|---|

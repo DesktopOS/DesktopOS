@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <description/terminal.h>
 #include <grp.h>
 #include <pwd.h>
 #include <string>
@@ -270,19 +271,46 @@ int listThreads(const char *text) {
   return 0;
 }
 
+// Writes the usual columns: as a table in a Terminal that draws one, whose button types the command
+// that ends the process chosen, and as text anywhere else.
 void writeTable(const std::vector<const Process *> &listed, uint64_t page) {
   using namespace desktop::stats::text;
 
-  printf("%6s %4s %-9s %10s %10s %10s %10s  %s\n", "PID", "THR", "STATE", "RESIDENT", "PRIVATE",
-         "OWNED", "TIME", "NAME");
+  desktop::description::Output output;
+  auto &table = output.table;
+  table.columns = {{.key = "name", .title = "Name"},
+                   {.key = "id", .title = "ID", .alignEnd = true, .numeric = true},
+                   {.key = "threads", .title = "Threads", .alignEnd = true, .numeric = true},
+                   {.key = "state", .title = "State"},
+                   {.key = "resident", .title = "Resident", .alignEnd = true, .numeric = true},
+                   {.key = "private", .title = "Private", .alignEnd = true, .numeric = true},
+                   {.key = "owned", .title = "Owned", .alignEnd = true, .numeric = true},
+                   {.key = "time", .title = "Time", .alignEnd = true, .numeric = true}};
+  table.commands = {{.title = "End", .command = "kill"}};
+  table.count = listed.size();
+  addLine(output.text, "%6s %4s %-9s %10s %10s %10s %10s  %s", "PID", "THR", "STATE", "RESIDENT",
+          "PRIVATE", "OWNED", "TIME", "NAME");
 
   for (const auto *process : listed) {
-    printf("%6llu %4u %-9s %10s %10s %10s %10s  %s\n", static_cast<unsigned long long>(process->id),
-           process->threads, lifecycleName(process->state),
-           formatBytes(process->residentPages * page).c_str(),
-           formatBytes(process->privatePages * page).c_str(),
-           formatBytes(process->ownedPages * page).c_str(),
-           formatDuration(process->processorMicroseconds).c_str(), process->name.c_str());
+    auto id = std::to_string(process->id);
+    auto threads = std::to_string(process->threads);
+    const auto *state = lifecycleName(process->state);
+    auto resident = process->residentPages * page;
+    auto privately = process->privatePages * page;
+    auto owned = process->ownedPages * page;
+    auto time = formatDuration(process->processorMicroseconds);
+    addLine(output.text, "%6s %4s %-9s %10s %10s %10s %10s  %s", id.c_str(), threads.c_str(), state,
+            formatBytes(resident).c_str(), formatBytes(privately).c_str(),
+            formatBytes(owned).c_str(), time.c_str(), process->name.c_str());
+    table.rows.push_back({.cells = {process->name, id, threads, state, formatBytes(resident),
+                                    formatBytes(privately), formatBytes(owned), time},
+                          .values = {std::nullopt, process->id, process->threads, std::nullopt,
+                                     resident, privately, owned, process->processorMicroseconds},
+                          // The kernel does not end.
+                          .identity = process->system ? std::string() : id});
+  }
+  if (!desktop::description::describe(STDOUT_FILENO, output)) {
+    fputs(output.text.c_str(), stdout);
   }
 }
 } // namespace

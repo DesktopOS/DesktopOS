@@ -54,6 +54,9 @@ std::string formatPosixShare(uint64_t part, uint64_t whole);
 // counters: nothing without them, or if it did not run in between. See kernel/performance.md.
 std::optional<uint32_t> busyMegahertz(const Processor &before, const Processor &after);
 
+// Adds a line to `into`, formatted as printf does.
+void addLine(std::string &into, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
 // Memory figures, computed once.
 //
 // `used` is memory neither free nor reclaimable. The cache and lazily freed memory are counted

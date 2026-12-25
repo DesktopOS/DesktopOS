@@ -76,6 +76,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <description/terminal.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <desktop/types.h>
@@ -9066,6 +9067,88 @@ static desktop::base::Task runScript(desktop::base::Executor &executor, Scripted
   executor.stop();
 }
 
+// What df and ls write on a terminal that draws tables, which is a table each describes, and on one
+// that does not, which is text. See library/description/README.md#commands-output.
+static int useDescribedOutput() {
+  debugf("Listing volumes and files as tables and as text:\n");
+  desktop::base::Channel channel;
+  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  int failures = 0;
+  auto check = [&failures](bool held, const char *what) {
+    if (!held) {
+      desktop::base::logError("Described output: %s.", what);
+      ++failures;
+    }
+  };
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  // What a command lists on a terminal, which draws tables or does not: something its text holds,
+  // what one of its table's rows is, and the command its button types.
+  struct Listing {
+    std::vector<std::string> arguments;
+    const char *text, *identity, *command;
+  };
+  const Listing listings[] = {{{"df"}, "MOUNTED ON", "/Desktop", "cd"},
+                              {{"ls", "/Desktop"}, "\nTools\n", "/Desktop/Tools", "open"},
+                              {{"ls", "-l", "/Desktop"}, " Tools\n", "/Desktop/Tools", "open"}};
+  for (const auto &listing : listings) {
+    for (bool describes : {false, true}) {
+      ScriptedTerminal terminal(executor, {});
+      if (!terminal.valid()) {
+        ++failures;
+        break;
+      }
+      terminal.terminal().setDescribes(describes);
+      desktop::base::Process child;
+      executor.spawn(launchOnTerminal(executor, loader, terminal.terminal(), listing.arguments, {},
+                                      child, failures));
+      executor.run();
+      long code = -1;
+      executor.spawn(runScript(executor, terminal, child, 20, code));
+      executor.run();
+      const auto &written = terminal.captured();
+      check(code == 0, "the command ends");
+      if (!describes) {
+        check(!written.empty() && written.find('\33') == std::string::npos,
+              "a terminal that does not draw tables is given text");
+        continue;
+      }
+      desktop::description::OutputReader reader;
+      std::optional<desktop::description::Output> output;
+      std::string_view left = written;
+      while (left.starts_with("\33_describe;")) {
+        auto end = left.find("\33\\");
+        if (end == std::string_view::npos) {
+          break;
+        }
+        output = reader.take(left.substr(11, end - 11));
+        left.remove_prefix(end + 2);
+      }
+      check(output && left.empty(), "one that does is given a table alone");
+      check(output && output->text.contains(listing.text), "the table has its text");
+      check(output && output->table.commands.size() == 1 &&
+                output->table.commands.front().command == listing.command,
+            "the table has its button");
+      check(output && std::ranges::any_of(output->table.rows,
+                                          [&](const desktop::description::Row &row) {
+                                            return row.identity == listing.identity;
+                                          }),
+            "the table has its rows");
+    }
+  }
+  transport.stop();
+  executor.drain();
+  return failures;
+}
+
 // The line editor end to end: completion, a command, navigation, Delete and Enter.
 static int useZle() {
   debugf("Running zsh's line editor on a pseudoterminal of this program's own:\n");
@@ -14049,6 +14132,7 @@ public:
     reports.push_back(std::to_string(state) + (percent ? " at " + std::to_string(*percent) : ""));
   }
   void answer(std::string_view bytes) override { reports.emplace_back(bytes); }
+  void describe(std::string_view piece) override { pieces.emplace_back(piece); }
   void setMode(desktop::terminal::Mode mode, bool enabled) override {
     enabled ? (void)modes.insert(mode) : (void)modes.erase(mode);
     called("mode", static_cast<long>(mode), enabled);
@@ -14083,6 +14167,7 @@ public:
   std::vector<std::pair<desktop::terminal::CommandMark, std::optional<int>>> marks;
   std::vector<std::string> links;
   std::vector<std::string> reports;
+  std::vector<std::string> pieces;
 
   std::u32string row(unsigned row) const {
     return std::u32string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
@@ -14281,6 +14366,14 @@ static int useTerminalEscapes() {
                                                   std::string(desktop::terminal::kReportSupport),
                                                   "1 at 40", "3", "0"}) {
     debugf("  OSC 7501 and 9;4 did not give what was written.\n");
+    ++failures;
+  }
+
+  // Only an APC string that says so is a piece of a table.
+  write(
+      "\33_describe;1;more;QUJD\33\\\33_G1;AAAA\33\\\33]describe;1;last;QQ==\7\33Pdescribe;1\33\\");
+  if (surface.pieces != std::vector<std::string>{"1;more;QUJD"}) {
+    debugf("  A piece of a table did not arrive as it was written.\n");
     ++failures;
   }
   write("\33]1;icon\7\33P2;DCS\33\\\33]02;invalid\7\33]2\7");
@@ -36737,6 +36830,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("usePseudoterminals", usePseudoterminals)) {
+    return result;
+  }
+
+  if (auto result = runTest("useDescribedOutput", useDescribedOutput)) {
     return result;
   }
 

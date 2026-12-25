@@ -376,33 +376,42 @@ void Escape::dispatchStyle() {
 }
 
 void Escape::dispatchString() {
-  if (osc_ && (string_.starts_with("0;") || string_.starts_with("2;"))) {
+  if (kind_ == String::kApplication) {
+    if (string_.starts_with(description::kPiece)) {
+      surface_.describe(std::string_view(string_).substr(description::kPiece.size()));
+    }
+    return;
+  }
+  if (kind_ != String::kSystem) {
+    return;
+  }
+  if (string_.starts_with("0;") || string_.starts_with("2;")) {
     surface_.setTitle(std::string_view(string_).substr(2));
-  } else if (osc_ && string_.starts_with("7;")) {
+  } else if (string_.starts_with("7;")) {
     if (auto path = pathOfFileUrl(std::string_view(string_).substr(2))) {
       surface_.setDirectory(*path);
     }
-  } else if (osc_ && string_.starts_with("8;")) {
+  } else if (string_.starts_with("8;")) {
     // `8;params;URI`, the parameters (an id joining a link's parts) being unused: cells are
     // joined by their URI.
     auto uri = std::string_view(string_).substr(2);
     if (auto semicolon = uri.find(';'); semicolon != std::string_view::npos) {
       surface_.setLink(uri.substr(semicolon + 1));
     }
-  } else if (osc_ && string_.starts_with("7501;")) {
+  } else if (string_.starts_with("7501;")) {
     auto report = std::string_view(string_).substr(5);
     if (report == "?") {
       surface_.answer(kReportSupport);
     } else {
       surface_.report(report);
     }
-  } else if (osc_ && string_.starts_with("9;4;") && string_.size() > 4 && string_[4] >= '0' &&
+  } else if (string_.starts_with("9;4;") && string_.size() > 4 && string_[4] >= '0' &&
              string_[4] <= '4' && (string_.size() == 5 || string_[5] == ';')) {
     // ConEmu's progress, a state and a percentage. The rest of OSC 9 is other programs' messages.
     surface_.progress(
         static_cast<unsigned>(string_[4] - '0'),
         reports::percentage(std::string_view(string_).substr(std::min<size_t>(6, string_.size()))));
-  } else if (osc_ && string_.starts_with("133;") && string_.size() > 4 &&
+  } else if (string_.starts_with("133;") && string_.size() > 4 &&
              (string_.size() == 5 || string_[5] == ';')) {
     // FinalTerm's marks, `133;` and a letter, and for D the exit status. Other options, which some
     // shells add after a semicolon, and other letters are ignored.
@@ -436,7 +445,6 @@ void Escape::dispatchString() {
       break;
     }
   }
-  string_.clear();
 }
 
 void Escape::put(char32_t character) {
@@ -517,7 +525,7 @@ void Escape::write(char byte) {
     if ((byte == ']') || (byte == 'P') || (byte == '_') || (byte == '^') || (byte == 'X')) {
       state_ = State::kString;
       length_ = 0;
-      osc_ = byte == ']';
+      kind_ = byte == ']' ? String::kSystem : byte == '_' ? String::kApplication : String::kOther;
       string_.clear();
       return;
     }
@@ -565,12 +573,12 @@ void Escape::write(char byte) {
       string_.clear();
       state_ = State::kText;
       write(byte);
-    } else if (osc_) {
+    } else if (kind_ != String::kOther) {
       // Reject titles containing control bytes, including embedded NUL. Keep consuming the string
-      // so an invalid or unsupported OSC cannot spill into terminal cells.
+      // so an invalid or unsupported one cannot spill into terminal cells.
       auto value = static_cast<unsigned char>(byte);
       if (value < 0x20 || value == 0x7f) {
-        osc_ = false;
+        kind_ = String::kOther;
         string_.clear();
       } else {
         string_.push_back(byte);

@@ -1,6 +1,7 @@
 #pragma once
 #include "escape.h"
 #include "reports.h"
+#include "table.h"
 #include <array>
 #include <deque>
 #include <drawing/raster.h>
@@ -175,6 +176,7 @@ public:
   void progress(unsigned state, std::optional<unsigned> percent) override {
     reports_.progress(state, percent);
   }
+  void describe(std::string_view piece) override;
   void answer(std::string_view bytes) override { answer_ += bytes; }
 
   // What the programs in the terminal have said they are doing, and the commands its shell ran.
@@ -182,6 +184,20 @@ public:
 
   // Takes what the programs' questions were answered with, to be typed to them.
   std::string takeAnswer() { return std::exchange(answer_, {}); }
+
+  // Whether tables commands describe are drawn as tables, and the font and colors of the desktop
+  // they are drawn in with setColors'. One described while they are not is shown as its text. See
+  // services/terminal.md#tables.
+  void setTables(bool drawn) { tables_ = drawn; }
+  bool tables() const { return tables_; }
+  void setInterface(const ui::Font &font);
+
+  // Takes the command a press on a table's button or row asked to be typed, or empty. A path in it
+  // is taken from where the shell is now.
+  std::string takeTyped() { return std::exchange(typed_, {}); }
+
+  // What has been typed at the prompt the shell waits at, up to the cursor, or empty.
+  std::string typedAtPrompt() const;
 
   // The URI of the link under a pointer position in logical units, or empty.
   std::string linkAt(float x, float y) const;
@@ -336,6 +352,31 @@ private:
     std::optional<int> status;
   };
 
+  // A table a command described and the lines it is drawn over, which are blank: `lines` of them
+  // from `first`, of which the first `shown` are still its own, output having been written over the
+  // rest. `serial` tells it from every other.
+  struct Block {
+    uint64_t serial = 0;
+    uint64_t first = 0;
+    uint32_t lines = 0;
+    uint32_t shown = 0;
+    std::unique_ptr<OutputTable> table;
+
+    uint64_t end() const { return first + shown; }
+  };
+
+  // What a viewport row's pixels show of a table, as Painted is of a cell: which line of which one,
+  // and as what. No table is serial zero.
+  struct PaintedTable {
+    uint64_t serial = 0;
+    uint64_t revision = 0;
+    uint32_t line = 0;
+    bool selected = false;
+    bool matched = false;
+
+    bool operator==(const PaintedTable &) const = default;
+  };
+
   // What a row shows of a finished command's exit status in the blanks at its right: where it
   // starts, the text, and its ink.
   struct Badge {
@@ -426,6 +467,43 @@ private:
   // Shows the URI of the link under the pointer over the corner of the text, or nothing.
   void showLinkTarget();
 
+  // A length in pixels as logical units.
+  float unitsOf(uint32_t pixels) const;
+
+  // Shows a described table, as a table or its text.
+  void place(description::Output output);
+
+  // The table whose line this is, or null, and the one under a pointer position.
+  Block *blockAt(uint64_t line);
+  const Block *blockAt(uint64_t line) const;
+  Block *blockUnder(float x, float y);
+  Block *blockNamed(uint64_t serial);
+
+  // The line one of a table's rows is on, and the row a line shows, if any.
+  uint64_t lineOf(const Block &block, size_t row) const;
+  std::optional<size_t> rowOn(const Block &block, uint64_t line) const;
+
+  // Ends a table at a live line that is written on, taking all of it away at its first line.
+  void cutTable(uint64_t line);
+  void cutTables(uint32_t first, uint32_t last);
+  void expireTables();
+
+  // Whether the selection takes in a table, which it does whole.
+  bool selected(const Block &block) const;
+
+  // Opens what tables are drawn with, and fits every table to it and to the text's width.
+  bool openTableStyle();
+  void layoutTables();
+
+  // Marks the rows a table is on, and has it searched again if its rows moved.
+  void markTable(const Block &block);
+
+  // Gives a pointer event to the table it is over, or that a press holds, and whether there was
+  // one.
+  bool pointerInTable(const window::Event &event, bool elsewhere);
+  void leaveTable();
+  void paintTable(uint32_t row, const Block &block);
+
   // Whether the prompt last moved to is on a viewport row.
   bool jumpedRow(uint32_t row) const;
 
@@ -443,7 +521,7 @@ private:
 
   // Paints the cells of one row that differ from what the image shows, and marks the row dirty if
   // any did. A program redrawing a screen rewrites cells with what they already held, which then
-  // costs a comparison rather than glyph drawing and damage.
+  // costs a comparison rather than glyph drawing and damage. A table's row is painted from it.
   void paint(uint32_t row);
 
   // Paints cells [first, last) of one row, and the cursor if it is among them. Every glyph goes
@@ -527,6 +605,9 @@ private:
   // historical view need no paint.
   void mark(uint32_t row);
   void dirty(uint32_t row);
+
+  // dirty(), for a row whose text a program wrote or erased, which is no longer a table's.
+  void written(uint32_t row);
 
   // The cursor is an inverted cell, painted with its row. It is shown once output pauses and lifted
   // before anything else changes, so it is never visible while the screen changes.
@@ -662,6 +743,7 @@ private:
     std::vector<bool> wrapped;
     std::deque<Line> history;
     std::deque<Command> commands;
+    std::deque<Block> blocks;
     uint32_t columns = 0;
     uint32_t rows = 0;
     uint32_t x = 0;
@@ -705,6 +787,19 @@ private:
   std::deque<Command> commands_;
   std::optional<uint64_t> jumped_;
 
+  // Tables, by their first lines, none over another; the pieces of those still arriving; what they
+  // are drawn with, opened for the first; the one the pointer is over and the one a press holds;
+  // and the command one asked to be typed.
+  std::deque<Block> blocks_;
+  uint64_t serials_ = 0;
+  description::OutputReader described_;
+  bool tables_ = true;
+  ui::Font interface_ = ui::Appearance{}.ui;
+  TableStyle style_;
+  uint64_t hoveredTable_ = 0;
+  uint64_t heldTable_ = 0;
+  std::string typed_;
+
   // What was typed for the command that is running, and whether a prompt waits for one.
   std::string running_;
   bool prompted_ = false;
@@ -731,6 +826,9 @@ private:
 
   // What each viewport cell's pixels show, in reading order. Moves with the pixels.
   std::vector<Painted> painted_;
+
+  // What each viewport row's pixels show of a table, whose cells in painted_ are then invalid.
+  std::vector<PaintedTable> paintedTables_;
 
   // The damage of recent commits, oldest first. A frame of age n lacks what the last n - 1
   // damaged; see window::Frame::age. Cleared when the image is laid out again, which repaints

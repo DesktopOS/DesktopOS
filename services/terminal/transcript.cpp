@@ -23,6 +23,7 @@ std::string Screen::transcript() const {
   const auto &wrapped = primary_ ? primary_->wrapped : wrapped_;
   const auto &history = primary_ ? primary_->history : history_;
   const auto &commands = primary_ ? primary_->commands : commands_;
+  const auto &blocks = primary_ ? primary_->blocks : blocks_;
   const auto columns = primary_ ? primary_->columns : columns_;
   const auto rows = primary_ ? primary_->rows : rows_;
 
@@ -50,6 +51,9 @@ std::string Screen::transcript() const {
   auto end = retired_ + rows;
   while (end > oldest && !writtenIn(end - 1)) {
     --end;
+  }
+  if (!blocks.empty()) {
+    end = std::max(end, blocks.back().end());
   }
   // The prompt it is at is for the next shell to write, unless something has been typed there.
   auto known = commands.size();
@@ -114,8 +118,26 @@ std::string Screen::transcript() const {
 
   std::vector<std::string> lines;
   size_t next = 0;
+  auto table = blocks.begin();
   for (auto line = oldest; line < end; ++line) {
     std::string text;
+    if (table != blocks.end() && line >= table->first && line < end) {
+      // A table as the pieces it came in, which end the lines it is on. What a command says of
+      // something other than a file, such as a process, is not true of anything after a restart.
+      for (; next < marks.size() && marks[next].first <= Point{line, 0}; ++next) {
+        text += marks[next].second;
+      }
+      auto output = table->table->output();
+      std::erase_if(output.table.commands,
+                    [](const description::Command &command) { return !command.path; });
+      for (const auto &piece : description::piecesOf(output, 0)) {
+        text += piece;
+      }
+      lines.push_back(std::move(text));
+      line = table->end() - 1;
+      ++table;
+      continue;
+    }
     auto [cell, width] = rowOf(line);
     auto continues = wraps(line) && line + 1 < end;
     if (!continues) {

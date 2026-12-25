@@ -507,6 +507,9 @@ struct TableColumn {
   // Its cells are numbers, such as sizes and dates: drawn in the tabular face so they line up from
   // row to row, and sorted largest or latest first by the first press on its header.
   bool numeric = false;
+  // Its cells are shares of a whole, each drawn as a meter of its value (TableRow::values) with its
+  // text at the end.
+  bool meter = false;
 };
 
 // A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
@@ -523,6 +526,9 @@ struct TableRow {
   Disclosure disclosure = Disclosure::None;
   bool dimmed = false;
   std::string identity;
+  // What its cells come to where they are numbers: none, or one for each column, empty for a cell
+  // that is only its text. A meter's is from 0 to 1.
+  std::vector<std::optional<double>> values;
 };
 
 // Which column a table is sorted by, and which way. The table only shows it and changes it; the
@@ -603,6 +609,13 @@ struct Table {
   // sort or resize by, and its natural width is its widest first cell (see ui::listBox), which it
   // measures every row for only while its width is its content's.
   bool header = true;
+
+  // How tall its header and each of its rows are, in place of the usual, or 0.
+  float rowHeight = 0;
+
+  // Whether its rows scroll, with a scroll bar beside them. One whose rows do not is declared tall
+  // enough to show them all.
+  bool scrolls = true;
 
   // Whether a press below the last row leaves the selection as it is, as in a list of choices,
   // rather than selecting nothing.

@@ -553,6 +553,12 @@ void TerminalEnd::setWindowSize(uint16_t columns, uint16_t rows) {
   }
 }
 
+bool TerminalEnd::describes() const { return header_->describes.load(std::memory_order_relaxed); }
+
+void TerminalEnd::setDescribes(bool describes) {
+  header_->describes.store(describes, std::memory_order_relaxed);
+}
+
 size_t TerminalEnd::room() const { return master_ ? input().room() : output().room(); }
 
 bool TerminalEnd::takeReading() {
@@ -616,6 +622,8 @@ bool Pseudoterminal::ended() const { return !ends_->slave && ends_->master->ende
 void Pseudoterminal::setWindowSize(uint16_t columns, uint16_t rows) {
   ends_->master->setWindowSize(columns, rows);
 }
+
+void Pseudoterminal::setDescribes(bool describes) { ends_->master->setDescribes(describes); }
 
 int Pseudoterminal::setSession(ProcessHandle process) { return ends_->master->setSession(process); }
 

@@ -3358,6 +3358,36 @@ void cursors() {
   check(tree.cursor() == icons::cursors::kArrow, "and leaving is the arrow again");
 }
 
+// A table as tall as its rows are, of the height asked for, does not scroll: it has no bar or room
+// for one, and leaves the wheel to what it is in.
+void unscrolledTables() {
+  ui::Table table;
+  table.columns = {
+      {.key = "name", .title = "Name"},
+      {.key = "full", .title = "Full", .width = ui::fixed(80), .numeric = true, .meter = true}};
+  table.count = 3;
+  table.row = [](size_t index) {
+    return ui::TableRow{.cells = {"Volume " + std::to_string(index), "50%"},
+                        .values = {std::nullopt, 0.5}};
+  };
+  table.rowHeight = 17.5f;
+  table.scrolls = false;
+  auto rows = ui::table("rows", std::move(table));
+  rows.height = ui::fixed(4 * 17.5f + 2);
+  ui::Tree tree;
+  tree.update(ui::column("root", {std::move(rows)}));
+  tree.layout(200, 72, 0);
+  const auto &node = *tree.find("rows");
+  auto geometry = ui::TableGeometry::of(node);
+  const auto &last = geometry.columns.back();
+  check(geometry.header.height == 17.5f && geometry.rowHeight == 17.5f &&
+            geometry.body.height == 3 * 17.5f && !geometry.bar.shown,
+        "a table's header and rows have the height it gives them");
+  check(last.x + last.width == geometry.body.x + geometry.body.width,
+        "a table that does not scroll keeps no room for a bar");
+  check(!tree.wheel(50, 40, ui::kWheelDetent), "nor takes the wheel");
+}
+
 // A table: selecting and opening rows, moving the selection, finding a row by typing, sorting by
 // its header, and starting again at the top for new contents.
 void tables() {
@@ -5618,6 +5648,7 @@ void displayArrangement() {
 int tests(const char *output) {
   displayArrangement();
   tables();
+  unscrolledTables();
   tableOutlines();
   tableTips();
   splitters();

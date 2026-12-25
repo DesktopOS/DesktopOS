@@ -184,6 +184,9 @@ public:
         }
       }
       screen_.pointer(event, monotonicMicroseconds(), keys_.shifted());
+      if (auto command = screen_.takeTyped(); !command.empty()) {
+        typeCommand(command);
+      }
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
@@ -693,6 +696,29 @@ private:
     return true;
   }
 
+  // Types the command a table's button names, at the prompt it is only offered at, for a person to
+  // run or not. One typed before it goes; anything else typed there stays, with the command after
+  // it. See services/terminal.md#tables.
+  void typeCommand(const std::string &command) {
+    auto typed = screen_.typedAtPrompt();
+    std::string bytes;
+    if (!typed.empty() && typed == chosen_) {
+      // As many times as it has characters, whose bytes after the first continue them.
+      bytes.assign(static_cast<size_t>(std::ranges::count_if(
+                       typed, [](char byte) { return (byte & 0xc0) != 0x80; })),
+                   '\x7f');
+    } else if (!typed.empty() && !typed.ends_with(' ')) {
+      bytes = " ";
+    }
+    bytes += command;
+    if (ended_ || !screen_.prompted() || bytes.size() > terminal_.room()) {
+      return;
+    }
+    (void)terminal_.type(bytes.data(), bytes.size());
+    chosen_ = command;
+    screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
+  }
+
   // What a drop here would do, of the actions offered: a copy, or else a link, of files or text,
   // which leaves them where they are; nothing once the program has ended.
   uint8_t dropAction(uint8_t offered) const {
@@ -931,6 +957,7 @@ private:
   desktop::base::Pseudoterminal &terminal_;
   bool ended_ = false;
   std::string offered_;
+  std::string chosen_;
   std::function<void()> heard_;
   bool presentQueued_ = false;
   char buffer_[16 * 1024];
@@ -1032,6 +1059,9 @@ void applySettings(const desktop::settings::Store &settings, Screen &screen) {
   }
   if (const auto *rows = settings.get("wheelRows"); rows && rows->isInteger()) {
     screen.setWheelRows(static_cast<uint32_t>(rows->asInteger()));
+  }
+  if (const auto *drawn = settings.get("tables"); drawn && drawn->isBoolean()) {
+    screen.setTables(drawn->asBoolean());
   }
 }
 
@@ -1620,6 +1650,7 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
   screen.setColors(appearance.current().colors);
+  screen.setInterface(appearance.current().ui);
   if (settings) {
     applySettings(*settings, screen);
   }
@@ -1634,6 +1665,7 @@ int main(int argc, char *argv[], char *envp[]) {
     desktop::base::logError("Could not create a pseudoterminal.");
     return 1;
   }
+  terminal->setDescribes(screen.tables());
   Session session(executor, window, screen, *terminal, appearance.current());
   std::string directory;
   if (found) {
@@ -1719,6 +1751,7 @@ int main(int argc, char *argv[], char *envp[]) {
     }
     menu.restyle();
     screen.setColors(appearance.current().colors);
+    screen.setInterface(appearance.current().ui);
     if (appearance.current().monospace != font) {
       font = appearance.current().monospace;
       executor.spawn(restyle(executor, screen, session, font));
@@ -1734,6 +1767,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                 const desktop::settings::Value *) {
       if (!stopping) {
         applySettings(*settings, screen);
+        terminal->setDescribes(screen.tables());
         desktop::ui::rebind(commands, settings.get(), "Terminal");
         session.appearanceChanged();
         // Whether the text is kept may have changed.
