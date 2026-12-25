@@ -141,6 +141,9 @@ interface UsbDevice {
   # configuration has no such interface.
   openInterface @6 (number :UInt8) -> (device :UInt32 $Rpc.handle(channel));
 
+  # Begins a stream, which moves what a device sends or takes at its own pace. This describes one on
+  # an IN endpoint; sendBlock describes the other kind, on an isochronous OUT endpoint.
+  #
   # Keeps an isochronous or bulk IN endpoint reading, with transfers always queued ahead, so that
   # nothing a device sends at its own pace, as a camera does, is missed between one transfer and the
   # next. `buffer` is `blocks` blocks of `blockSize` bytes, 2 to 64 of them, which nextBlock hands
@@ -167,11 +170,23 @@ interface UsbDevice {
   #
   # A stream ends by itself, and this fails, with kCanceled when the device goes, the machine
   # suspends or the interface's setting changes; and, on a bulk endpoint, with kNotReady for a stall,
-  # which clearHalt clears, and kUnexpected for another error. kInvalid with no stream.
+  # which clearHalt clears, and kUnexpected for another error. kInvalid with no stream, or one that
+  # sends.
   nextBlock @8 (endpoint :UInt8)
             -> (block :UInt32, packets :List(UsbPacket), time :UInt64, dropped :UInt32);
 
-  # Ends the endpoint's stream, if it has one. A nextBlock waiting fails with kCanceled, and nothing
-  # more is written to the buffer once this answers.
+  # Ends the endpoint's stream, if it has one. A nextBlock or sendBlock waiting fails with kCanceled,
+  # and nothing more is written to the buffer once this answers.
   stopStream @9 (endpoint :UInt8) -> ();
+
+  # Sends packets on an isochronous OUT endpoint that startStream was called on, for a device that
+  # plays what it is sent, as a Bluetooth controller does a voice. They lie one after another from the
+  # start of `block`, are each `lengths` long, up to the most the endpoint takes in an interval, and
+  # number as many as startStream answered, at most. Each takes a service interval of its own, after
+  # those of the blocks sent before; an interval with none carries nothing. Answers once the last
+  # was sent, or the controller missed its interval, and the block may be filled again.
+  #
+  # Fails as nextBlock does when the stream ends. kNotReady for a block still being sent, and kInvalid
+  # with no such stream, or for a block or lengths out of range.
+  sendBlock @10 (endpoint :UInt8, block :UInt32, lengths :List(UInt16)) -> ();
 }

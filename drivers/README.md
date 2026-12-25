@@ -953,7 +953,12 @@ where the controller can hold the others back (xHCI 1.0 on). A controller says n
 it missed until the next transfer it runs, so an event also ends every transfer queued before it as
 lost ([stream.h](xhci/stream.h), which the build machine tests). On a bulk endpoint a stall or an
 error ends the stream. A stream also ends when the device goes, the interface's setting changes, the
-machine suspends or the class driver ends. OUT endpoints have no streams.
+machine suspends or the class driver ends.
+
+An isochronous OUT endpoint has a stream to send on, as a [Bluetooth
+controller](bluetooth.md#a-headsets-microphone) takes voice. The class driver fills a block and gives
+it to `UsbDevice.sendBlock`, which answers once its packets have gone. The controller sends one an
+interval and nothing in an interval with none queued.
 
 ### Selective suspend
 
