@@ -9,6 +9,7 @@
 #include "display.h"
 
 #include "dcn.h"
+#include "modeset.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -180,7 +181,8 @@ void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
   // programmed now.
   cursorProgrammed_ = false;
   programCursor();
-  loadedTable_.reset();
+  loadedDegamma_ = {};
+  loadedRegamma_ = {};
   if (!color_.bypassed()) {
     programColor();
   }
@@ -581,33 +583,61 @@ void Presenter::setColor(const ColorBlocks &blocks) {
   }
 }
 
-// dpp1_set_degamma, dpp1_cm_set_gamut_remap and dpp1_cm_set_regamma_pwl's ROM and coefficient
-// cases, under the update lock so the three change at one vertical update. Pipe::showPlane leaves
+// Where a stage's tables go: its control, whose LUT_MODE says which RAM is in use, the LUT's index,
+// data and write mask, each RAM's first setting, and what in CM_MEM_PWR_CTRL keeps its memory off.
+struct Presenter::CurveRam {
+  Register control;
+  Register index;
+  Register data;
+  Register writeEnable;
+  Register settingsA;
+  Register settingsB;
+  uint32_t powerOff;
+};
+
+// Writes `table` into the RAM the stage does not use, at once rather than at an update, so the
+// stage can switch to it under the update lock with the rest, and answers the LUT_MODE that does.
+// One already there is not written again.
+uint32_t Presenter::loadCurve(const CurveRam &ram, const std::shared_ptr<const CurveTable> &table,
+                              LoadedCurve &loaded) {
+  auto current = mmio_.read(dpp(ram.control)) & kCmCurveMask;
+  if (loaded.table && (*loaded.table == *table) && (current == loaded.mode)) {
+    return loaded.mode;
+  }
+  auto ramB = current == kCmCurveRamA;
+  mmio_.modify(dpp(kCm0MemPwrCtrl), ram.powerOff, 0);
+  mmio_.write(dpp(ram.writeEnable), kLutWriteChannels | (ramB ? kLutWriteRamB : 0));
+  mmio_.write(dpp(ram.index), 0);
+  for (auto word : table->data) {
+    mmio_.write(dpp(ram.data), word);
+  }
+  auto settings = dpp(ramB ? ram.settingsB : ram.settingsA);
+  for (unsigned index = 0; index < table->settings.size(); ++index) {
+    mmio_.write(at(settings, index, 1), table->settings[index]);
+  }
+  loaded = {table, ramB ? kCmCurveRamB : kCmCurveRamA};
+  return loaded.mode;
+}
+
+// dpp1_set_degamma, dpp1_set_degamma_pwl, dpp1_cm_set_gamut_remap and dpp1_cm_set_regamma_pwl,
+// under the update lock so the three stages change at one vertical update. Pipe::showPlane leaves
 // the color blocks on, each stage bypassed, as Linux does; firmware may have bypassed them all
 // (CM_CONTROL), which a conversion turns on.
 void Presenter::programColor() {
-  // A table goes into the regamma RAM not in use, which is written at once rather than at an
-  // update, so the stage switches to it under the lock with the rest. One already there is not
-  // written again.
+  static constexpr CurveRam kDegammaRam = {
+      kCm0DgamControl,        kCm0DgamLutIndex,       kCm0DgamLutData, kCm0DgamLutWriteEnMask,
+      kCm0DgamRamaStartCntlB, kCm0DgamRambStartCntlB, kSharedMemPower};
+  static constexpr CurveRam kRegammaRam = {
+      kCm0RgamControl,        kCm0RgamLutIndex,       kCm0RgamLutData,   kCm0RgamLutWriteEnMask,
+      kCm0RgamRamaStartCntlB, kCm0RgamRambStartCntlB, kRgamMemPowerForce};
+  auto degamma = color_.degamma;
+  if (color_.degammaTable) {
+    mmio_.modify(dpp(kCm0IgamLutRwControl), kIgamLutHostEnable, 0);
+    degamma = loadCurve(kDegammaRam, color_.degammaTable, loadedDegamma_);
+  }
   auto regamma = color_.regamma;
-  if (color_.table) {
-    auto current = mmio_.read(dpp(kCm0RgamControl)) & kCmCurveMask;
-    if (!loadedTable_ || (*loadedTable_ != *color_.table) || (current != loadedRam_)) {
-      auto ramB = current == kRgamRamA;
-      mmio_.modify(dpp(kCm0MemPwrCtrl), kRgamMemPowerForce, 0);
-      mmio_.write(dpp(kCm0RgamLutWriteEnMask), kRgamWriteChannels | (ramB ? kRgamWriteRamB : 0));
-      mmio_.write(dpp(kCm0RgamLutIndex), 0);
-      for (auto word : color_.table->data) {
-        mmio_.write(dpp(kCm0RgamLutData), word);
-      }
-      auto settings = dpp(ramB ? kCm0RgamRambStartCntlB : kCm0RgamRamaStartCntlB);
-      for (unsigned index = 0; index < color_.table->settings.size(); ++index) {
-        mmio_.write(at(settings, index, 1), color_.table->settings[index]);
-      }
-      loadedTable_ = color_.table;
-      loadedRam_ = ramB ? kRgamRamB : kRgamRamA;
-    }
-    regamma = loadedRam_;
+  if (color_.regammaTable) {
+    regamma = loadCurve(kRegammaRam, color_.regammaTable, loadedRegamma_);
   }
   lock();
   if (!color_.bypassed()) {
@@ -618,7 +648,7 @@ void Presenter::programColor() {
       mmio_.modify(dpp(kCm0Control), kCmBypassEnable, 0);
     }
   }
-  mmio_.modify(dpp(kCm0DgamControl), kCmCurveMask, color_.degamma);
+  mmio_.modify(dpp(kCm0DgamControl), kCmCurveMask, degamma);
   for (unsigned index = 0; index < color_.coefficients.size(); ++index) {
     mmio_.write(at(dpp(kCm0GamutRemapC11C12), index, 1), color_.coefficients[index]);
   }
@@ -740,7 +770,8 @@ base::Async<bool> Presenter::resume() {
   // The pipe's registers were lost with the rest of the display engine.
   cursorProgrammed_ = false;
   programCursor();
-  loadedTable_.reset();
+  loadedDegamma_ = {};
+  loadedRegamma_ = {};
   if (!color_.bypassed()) {
     programColor();
   }
@@ -752,12 +783,13 @@ base::Async<bool> Presenter::resume() {
 }
 
 namespace {
-// What Output.setColor's transform asks of the color blocks, or nothing for one they cannot hold: a
-// degamma table, or a regamma table of too few or too many points.
+// What a transform asks of the color blocks, or nothing for one they cannot hold: a degamma table
+// of the caller's own, PQ as a degamma or the extended curve as a regamma, one of the two outside
+// its range, or a regamma table of too few or too many points.
 std::optional<ColorBlocks> blocksOf(::ColorTransform::Reader transform) {
   auto degamma = transform.getDegamma();
   auto regamma = transform.getRegamma();
-  if (degamma.isTable()) {
+  if (degamma.isTable() || degamma.isPq() || regamma.isExtendedSrgb()) {
     return std::nullopt;
   }
   auto matrix = transform.getMatrix();
@@ -767,7 +799,18 @@ std::optional<ColorBlocks> blocksOf(::ColorTransform::Reader transform) {
     numbers.push_back(number);
   }
   auto blocks = colorBlocks(degamma.isSrgb(), numbers, regamma.isSrgb());
-  if (blocks && regamma.isTable()) {
+  if (!blocks) {
+    return std::nullopt;
+  }
+  if (degamma.isExtendedSrgb()) {
+    auto table = extendedSrgbTable(degamma.getExtendedSrgb());
+    if (!table) {
+      return std::nullopt;
+    }
+    blocks->setDegamma(std::move(*table));
+  }
+  std::optional<CurveTable> table;
+  if (regamma.isTable()) {
     constexpr size_t kMostPoints = 4096;
     auto list = regamma.getTable();
     if (list.size() > 3 * kMostPoints) {
@@ -778,13 +821,16 @@ std::optional<ColorBlocks> blocksOf(::ColorTransform::Reader transform) {
     for (auto value : list) {
       curve.push_back(value);
     }
-    auto table = regammaTable(curve);
-    if (!table) {
-      return std::nullopt;
-    }
-    blocks->regamma = kRgamRamA;
-    blocks->table = std::make_shared<const RegammaTable>(std::move(*table));
+    table = regammaTable(curve);
+  } else if (regamma.isPq()) {
+    table = pqTable(regamma.getPq());
+  } else {
+    return blocks;
   }
+  if (!table) {
+    return std::nullopt;
+  }
+  blocks->setRegamma(std::move(*table));
   return blocks;
 }
 } // namespace
@@ -1027,6 +1073,10 @@ void ConnectorOutput::show(uint32_t width, uint32_t height,
   surface_.reset();
   presenter_ = presenter;
   link_ = std::move(link);
+  // Converting before there is a picture to convert.
+  if (presenter_) {
+    presenter_->setColor(color_);
+  }
   if (surface) {
     surface_ = *surface;
     copy(0, 0, width_, height_);
@@ -1036,7 +1086,6 @@ void ConnectorOutput::show(uint32_t width, uint32_t height,
   showing_.framebufferShown();
   blanked_ = false;
   if (presenter_) {
-    presenter_->setColor(color_);
     presenter_->onShown([this](const void *owner) {
       if (owner) {
         showing_.imageShown(owner);
@@ -1202,11 +1251,15 @@ base::rpc::Handled ConnectorOutput::setColor(SetColorContext context) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
-  color_ = *blocks;
+  convert(*blocks);
+  context.reply();
+}
+
+void ConnectorOutput::convert(const ColorBlocks &blocks) {
+  color_ = blocks;
   if (presenter_) {
     presenter_->setColor(color_);
   }
-  context.reply();
 }
 
 void ConnectorOutput::forget(const base::rpc::Server &caller) {
@@ -1216,9 +1269,64 @@ void ConnectorOutput::forget(const base::rpc::Server &caller) {
   showing_.forget(&caller);
 }
 
-std::vector<display::Timing> offeredTimings(const Connector &connector,
-                                            const std::optional<dp::Link> &verified) {
-  std::vector<display::Timing> offered;
+std::optional<Route> routeFor(const Connector &connector, const display::Edid &edid,
+                              const display::Timing &timing, const std::optional<dp::Link> &link,
+                              bool hdr) {
+  Route route;
+  if (hdr) {
+    route.signal.hdr = display::color::hdrOf(edid.color);
+    if (!route.signal.hdr) {
+      return std::nullopt;
+    }
+  }
+  route.signal.rangeSelectable = edid.color.rgbRangeSelectable;
+  // The lower of two limits on the TMDS clock, each zero where there is none.
+  auto lower = [](uint32_t one, uint32_t other) {
+    return one && other ? std::min(one, other) : std::max(one, other);
+  };
+
+  if (connector.tmds()) {
+    auto limit = lower(edid.maxTmdsKhz, connector.adaptor ? connector.adaptor->maxTmdsKhz : 0);
+    auto deep =
+        hdr && edid.deepColor30 && (connector.path.transmitter < std::size(kPhyPllPixclkResync));
+    auto format = tmdsFormatFor(timing, limit, edid.scdc, deep);
+    if (!format) {
+      return std::nullopt;
+    }
+    route.signal.format = *format;
+    return route;
+  }
+
+  if (!connector.sink) {
+    return hdr ? std::nullopt : std::optional(route);
+  }
+  const auto &sink = *connector.sink;
+  if ((sink.tmdsLimitKhz && (timing.pixelClockKhz > sink.tmdsLimitKhz)) ||
+      (hdr && !sink.vscColorimetry)) {
+    return std::nullopt;
+  }
+  // Behind a branch device's HDMI port the display takes HDMI's deep color, at its clock; otherwise
+  // its EDID gives the depth it takes.
+  constexpr uint8_t kHdmiPort = 2;
+  auto deep = edid.color.bitsPerComponent >= 10;
+  if (sink.capabilities.branch() && (sink.capabilities.downstreamType() == kHdmiPort)) {
+    auto format =
+        tmdsFormatFor(timing, lower(edid.maxTmdsKhz, sink.tmdsLimitKhz), true, edid.deepColor30);
+    deep = format && (format->bits == 10);
+  }
+  auto within = link ? link : connector.maxLink();
+  auto stream = within ? dp::streamFor(*within, timing, edid.ycbcr422, hdr && deep) : std::nullopt;
+  if (!stream) {
+    return std::nullopt;
+  }
+  route.signal.format = stream->format;
+  route.link = stream->link;
+  return route;
+}
+
+std::vector<OfferedMode> offeredModes(const Connector &connector,
+                                      const std::optional<dp::Link> &link) {
+  std::vector<OfferedMode> offered;
   if (connector.edid.empty()) {
     return offered;
   }
@@ -1226,54 +1334,22 @@ std::vector<display::Timing> offeredTimings(const Connector &connector,
   if (!edid) {
     return offered;
   }
-  // Over TMDS, a clock past 340 MHz is HDMI 2.0's, scrambled, which the sink must have SCDC for,
-  // and none past what its EDID says it takes.
-  auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
-  auto sinkTakes = [&edid, tmds](const display::Timing &timing) {
-    if (!tmds) {
-      return true;
-    }
-    if (edid->maxTmdsKhz && (timing.pixelClockKhz > edid->maxTmdsKhz)) {
-      return false;
-    }
-    return (timing.pixelClockKhz <= kTmdsUnscrambledKhz) || edid->scdc;
-  };
-  // Over DisplayPort, what the link carries in RGB, or in YCbCr 4:2:2 where the display takes it
-  // (dp::streamFor), and what a branch device's HDMI or DVI port passes, where it says.
-  auto link = verified ? verified : connector.maxLink();
-  auto linkCarries = [&connector, &link, &edid](const display::Timing &timing) {
-    if (!connector.sink) {
-      return true;
-    }
-    return link && dp::streamFor(*link, timing, edid->ycbcr422) &&
-           (!connector.sink->tmdsLimitKhz ||
-            (timing.pixelClockKhz <= connector.sink->tmdsLimitKhz));
-  };
   for (const auto &timing : edid->timings) {
-    auto passes = (!connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz)) &&
-                  sinkTakes(timing) && linkCarries(timing);
     auto fits = (timing.width <= ConnectorOutput::kMaxWidth) &&
                 (timing.height <= ConnectorOutput::kMaxHeight);
-    auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {
-      return (earlier.width == timing.width) && (earlier.height == timing.height) &&
-             (earlier.refreshMillihertz() == timing.refreshMillihertz());
+    auto again = std::ranges::any_of(offered, [&timing](const OfferedMode &earlier) {
+      return (earlier.timing.width == timing.width) && (earlier.timing.height == timing.height) &&
+             (earlier.timing.refreshMillihertz() == timing.refreshMillihertz());
     });
-    if (passes && fits && !timing.interlaced && !again) {
-      offered.push_back(timing);
+    if (!fits || timing.interlaced || again) {
+      continue;
+    }
+    if (auto route = routeFor(connector, *edid, timing, link, false)) {
+      offered.push_back({timing, route->signal.format.encoding != Encoding::kRgb,
+                         routeFor(connector, *edid, timing, link, true).has_value()});
     }
   }
   return offered;
-}
-
-bool subsampled(const Connector &connector, const display::Timing &timing,
-                const std::optional<dp::Link> &verified) {
-  auto link = verified ? verified : connector.maxLink();
-  if (!connector.sink || !link) {
-    return false;
-  }
-  auto edid = display::parseEdid(connector.edid);
-  auto stream = dp::streamFor(*link, timing, edid && edid->ycbcr422);
-  return stream && (stream->encoding != dp::Encoding::kRgb);
 }
 
 AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
@@ -1396,7 +1472,8 @@ base::Async<bool> AmdDisplay::verify(size_t index) {
   co_return true;
 }
 
-base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timing &timing) {
+base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timing &timing,
+                                               bool hdr) {
   const auto &connector = connectors_->all()[index];
   auto &lit = connectorOutputs_[index];
   // A DisplayPort display whose link was not trained since it changed is first, and may then not
@@ -1404,7 +1481,7 @@ base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timi
   if (connector.sink && co_await verify(index)) {
     auto link = verifiedLink(index);
     auto edid = display::parseEdid(connector.edid);
-    if (!link || !dp::streamFor(*link, timing, edid && edid->ycbcr422)) {
+    if (!link || !edid || !routeFor(connector, *edid, timing, link, hdr)) {
       base::logInfo("%s: its link, %s, does not carry %ux%u (%u kHz).", connector.name.c_str(),
                     link ? link->describe().c_str() : "untrained", timing.width, timing.height,
                     timing.pixelClockKhz);
@@ -1412,11 +1489,12 @@ base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timi
     }
   }
   ConnectorLighting::Surface surface;
-  auto result = co_await lighting_->light(connector, timing, verifiedLink(index), surface);
+  auto result = co_await lighting_->light(connector, timing, verifiedLink(index), hdr, surface);
   if (result != SystemCallError::kSuccess) {
     co_return result;
   }
   lit.timing = timing;
+  lit.hdr = hdr;
   lit.edid = connector.edid;
   lit.output->show(
       timing.width, timing.height, &surface, lighting_->presenter(connector),
@@ -1461,7 +1539,7 @@ base::Async<bool> AmdDisplay::resume() {
     const auto &connector = connectors_->all()[index];
     auto &lit = connectorOutputs_[index];
     if (connector.connected && (connector.edid == lit.edid) &&
-        (co_await light(index, lit.timing) == SystemCallError::kSuccess)) {
+        (co_await light(index, lit.timing, lit.hdr) == SystemCallError::kSuccess)) {
       continue;
     }
     base::logInfo("%s's output stays out after waking.", connector.name.c_str());
@@ -1480,7 +1558,7 @@ base::Async<bool> AmdDisplay::resume() {
   co_return true;
 }
 
-// The panel, then each connector: the modes of a connected display are offeredTimings', and an
+// The panel, then each connector: the modes of a connected display are offeredModes', and an
 // output is lit while its connector has the display it was lit for.
 void AmdDisplay::describe(OutputsContext &context) const {
   auto connectors = connectors_ ? connectors_->all() : std::span<const Connector>();
@@ -1523,11 +1601,13 @@ void AmdDisplay::describe(OutputsContext &context) const {
       continue;
     }
     output.setConnected(connector.connected);
+    auto offered = offeredModes(connector, verifiedLink(index));
     if (lit.output->lit() && connector.connected && (connector.edid == lit.edid)) {
+      auto shown = std::ranges::find(offered, lit.timing, &OfferedMode::timing);
       output.setLit(true);
       display::setMode(output.initMode(), lit.timing.width, lit.timing.height,
                        lit.timing.refreshMillihertz(),
-                       subsampled(connector, lit.timing, verifiedLink(index)));
+                       (shown != offered.end()) && shown->subsampled, 0, lit.hdr);
     } else {
       output.initMode();
     }
@@ -1535,12 +1615,11 @@ void AmdDisplay::describe(OutputsContext &context) const {
       continue;
     }
     output.setEdid(capnp::Data::Reader(connector.edid.data(), connector.edid.size()));
-    auto offered = offeredTimings(connector, verifiedLink(index));
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (size_t at = 0; at < offered.size(); ++at) {
-      display::setMode(modes[static_cast<unsigned>(at)], offered[at].width, offered[at].height,
-                       offered[at].refreshMillihertz(),
-                       subsampled(connector, offered[at], verifiedLink(index)));
+      const auto &timing = offered[at].timing;
+      display::setMode(modes[static_cast<unsigned>(at)], timing.width, timing.height,
+                       timing.refreshMillihertz(), offered[at].subsampled, 0, offered[at].hdr);
     }
   }
   context.reply();
@@ -1595,10 +1674,13 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
   struct Change {
     size_t index;
     std::optional<display::Timing> timing;
+    bool hdr = false;
+    std::optional<ColorBlocks> color;
   };
   auto settings = context.params().getOutputs();
   std::vector<bool> named(1 + connectorOutputs_.size());
   std::vector<Change> changes;
+  std::optional<ColorBlocks> panelColor;
   const auto &panelMode = presenter_.mode();
   for (auto setting : settings) {
     auto identifier = setting.getIdentifier();
@@ -1614,40 +1696,50 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    std::optional<ColorBlocks> color;
+    if (setting.getLit() && setting.hasTransform()) {
+      color = blocksOf(setting.getTransform());
+      if (!color) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+    }
     if (identifier == 0) {
       if (!setting.getLit()) {
         context.fail(SystemCallError::kNoCall);
         co_return;
       }
       if ((mode.getWidth() != panelMode.width) || (mode.getHeight() != panelMode.height) ||
-          (refresh && (refresh != presenter_.refreshMillihertz()))) {
+          (refresh && (refresh != presenter_.refreshMillihertz())) || mode.getHdr()) {
         context.fail(SystemCallError::kInvalid);
         co_return;
       }
+      panelColor = color;
       continue;
     }
     const auto &connector = connectors_->all()[identifier - 1];
     if (!setting.getLit()) {
-      changes.push_back({identifier - 1, std::nullopt});
+      changes.push_back({identifier - 1, std::nullopt, false, std::nullopt});
       continue;
     }
     if (!connector.connected || (firmwareShown_ == identifier)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    std::optional<display::Timing> chosen;
-    for (const auto &timing : offeredTimings(connector, verifiedLink(identifier - 1))) {
+    std::optional<OfferedMode> chosen;
+    for (const auto &offered : offeredModes(connector, verifiedLink(identifier - 1))) {
+      const auto &timing = offered.timing;
       if ((timing.width == mode.getWidth()) && (timing.height == mode.getHeight()) &&
           (!refresh || (timing.refreshMillihertz() == refresh))) {
-        chosen = timing;
+        chosen = offered;
         break;
       }
     }
-    if (!chosen) {
+    if (!chosen || (mode.getHdr() && !chosen->hdr)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    changes.push_back({identifier - 1, chosen});
+    changes.push_back({identifier - 1, chosen->timing, mode.getHdr(), std::move(color)});
   }
   auto lighting =
       std::ranges::any_of(changes, [](const Change &change) { return change.timing.has_value(); });
@@ -1673,12 +1765,25 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
       co_await putOut(change.index);
       continue;
     }
-    if (lit.output->lit() && (lit.timing == *change.timing) && (lit.edid == connector.edid)) {
+    if (lit.output->lit() && (lit.timing == *change.timing) && (lit.hdr == change.hdr) &&
+        (lit.edid == connector.edid)) {
+      if (change.color) {
+        lit.output->convert(*change.color);
+      }
       continue;
     }
+    // The transform goes with the mode, so it is given while nothing is shown.
+    auto was = lit.output->lit();
+    auto verified = lit.verifiedAt;
     co_await putOut(change.index);
-    changed = true;
-    result = co_await light(change.index, *change.timing);
+    if (change.color) {
+      lit.output->convert(*change.color);
+    }
+    result = co_await light(change.index, *change.timing, change.hdr);
+    // An output that was out and would not light is as it was, and saying it changed would have the
+    // compositor, which lights what it finds out, try again at once without end.
+    changed =
+        changed || was || (result == SystemCallError::kSuccess) || (lit.verifiedAt != verified);
     if (result != SystemCallError::kSuccess) {
       break;
     }
@@ -1699,6 +1804,9 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
   if (result != SystemCallError::kSuccess) {
     context.fail(result);
     co_return;
+  }
+  if (panelColor) {
+    presenter_.setColor(*panelColor);
   }
   context.reply();
 }

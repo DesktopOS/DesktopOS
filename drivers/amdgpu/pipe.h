@@ -13,6 +13,7 @@
 #include "display.h"
 #include "dplink.h"
 #include "heap.h"
+#include "modeset.h"
 #include "registers.h"
 #include "vbios.h"
 
@@ -58,18 +59,17 @@ public:
   // part of `bandwidth`, scanning out the surface at GPU `surface`, whose rows are `pitch` pixels
   // apart: `bandwidth`'s clocks and watermarks, a display that takes `audio` given its sound's
   // description and the packets to carry it, the timing generator started black, then over TMDS
-  // the stream encoder set up for HDMI with an AVI InfoFrame, the PHY started and the sound let
-  // through, or with `dp`, the DisplayPort link trained to it and the stream started on it, its
-  // pixels in `encoding`; then under the timing generator's update lock the pipe's power, fetch,
-  // format, output matrix and blending, and the picture shown. Logs whether frames are going out
-  // and whether the pipe underflowed. False, after logging what failed, if a step did; what it got
-  // to is put out again.
+  // the stream encoder set up for HDMI with its InfoFrames, the PHY started and the sound let
+  // through, or with `dp`, the DisplayPort link trained to it and the stream started on it, either
+  // sending its pixels as `signal`; then under the timing generator's update lock the pipe's power,
+  // fetch, format, output matrix and blending, and the picture shown. Logs whether frames are going
+  // out and whether the pipe underflowed. False, after logging what failed, if a step did; what it
+  // got to is put out again.
   base::Async<bool> light(const DisplayPath &path, const std::string &name,
                           const display::Timing &timing, const Bandwidth &bandwidth,
                           const Schedule &schedule, uint64_t surface, uint32_t pitch,
                           const std::optional<SinkAudio> &audio,
-                          const std::optional<DisplayPortLink::Settings> &dp,
-                          dp::Encoding encoding = dp::Encoding::kRgb);
+                          const std::optional<DisplayPortLink::Settings> &dp, const Signal &signal);
 
   // The first pipe's, where firmware left `panel` dark and lit a monitor there: the display
   // firmware lit through `path`'s UNIPHY over TMDS or DisplayPort, as its DIG's mode says, fed by
@@ -131,6 +131,12 @@ private:
   base::Async<bool> powerDomains(bool on);
   base::Async<bool> startTiming(const Schedule &schedule);
   bool setUpSink();
+  // The PHY's symbol clock over TMDS: the character rate the signal's format takes.
+  uint32_t characterKhz() const { return tmdsCharacterKhz(timing_.pixelClockKhz, signal_.format); }
+  // The DIG's packet memory powered, and a packet put in one of its places, to be sent on every
+  // frame once its encoder is told to.
+  void powerPackets();
+  void writePacket(unsigned index, const InfoPacket &packet);
   // HDMI audio (see HDMI audio in the README): the endpoint, DTO and stream encoder set up for
   // the display's sound, before the timing; the endpoint enabled and samples sent once the PHY
   // is on; and, as the link stops, the samples and the formatter's clock stopped, and once the PHY
@@ -146,6 +152,8 @@ private:
   // up on the timing generator, the link trained, the DIG fed from the stream encoder, and the
   // stream unblanked.
   base::Async<bool> startDpStream();
+  // In HDR, the packets that say so on a DisplayPort stream.
+  void startDpPackets();
   base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch,
                               bool show = true);
   // putOut's parts: the picture black and out of blending, and its fetch stopped; the stream and
@@ -169,8 +177,8 @@ private:
   // A DisplayPort display's link, and what it was trained to; none over TMDS.
   std::optional<DisplayPortLink> dp_;
   std::optional<DisplayPortLink::Settings> dpSettings_;
-  // How the stream sends its pixels: RGB but for a DisplayPort stream in YCbCr 4:2:2.
-  dp::Encoding encoding_ = dp::Encoding::kRgb;
+  // How the stream sends its pixels, and whether in HDR.
+  Signal signal_;
   display::Timing timing_;
   // The panel lightPanel is lighting, whose pixel clock is the DP DTO and whose stream is DP.
   Panel *panel_ = nullptr;
@@ -179,9 +187,9 @@ private:
   bool linked_ = false;
   // Whether the display was given sound, which the link's stops and starts follow.
   bool audible_ = false;
-  // The DIG's packet memory power as it was before startStream powered it, which stopStream puts
+  // The DIG's packet memory power as it was before powerPackets powered it, which stopStream puts
   // back.
-  std::optional<uint32_t> hdmiMemory_;
+  std::optional<uint32_t> packetMemory_;
   // The hub's watermarks and arbitration settings as they were before the first lighting, which
   // putting the display out goes back to.
   std::vector<uint32_t> aloneWatermarks_;
@@ -223,7 +231,7 @@ public:
                uint32_t panelDisplayClockMhz, uint32_t dpReferenceHz);
 
   base::Async<SystemCallError> light(const Connector &connector, const display::Timing &timing,
-                                     const std::optional<dp::Link> &link,
+                                     const std::optional<dp::Link> &link, bool hdr,
                                      Surface &surface) override;
   base::Async<std::optional<dp::Link>> verifyLink(const Connector &connector) override;
   base::Async<bool> putOut(const Connector &connector) override;
@@ -240,7 +248,8 @@ public:
 
 private:
   // The panel's mode and this display's together.
-  std::vector<FetchedDisplay> displaysWith(const display::Timing &timing, bool hdmi) const;
+  std::vector<FetchedDisplay> displaysWith(const display::Timing &timing, bool hdmi,
+                                           unsigned bits) const;
 
   base::Executor &executor_;
   const Mmio &mmio_;
@@ -253,8 +262,9 @@ private:
   // The connector the pipe shows, by identifier, and the surface it scans out.
   uint32_t owner_ = 0;
   std::optional<CarveOutRange> surface_;
-  // The mode it was lit in, and whether over TMDS.
+  // The mode it was lit in, whether over TMDS, and the bits a component it is sent at.
   display::Timing timing_;
   bool tmds_ = false;
+  unsigned bits_ = 8;
 };
 } // namespace desktop::amdgpu

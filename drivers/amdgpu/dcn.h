@@ -510,21 +510,36 @@ inline constexpr Register kCm0OcscC11C12{Block::kDce, 2, 0x0cb8, "CM0_CM_OCSC_C1
 inline constexpr Register kCm0BnsValuesR{Block::kDce, 2, 0x0cbe, "CM0_CM_BNS_VALUES_R"};
 inline constexpr Register kCm0DgamControl{Block::kDce, 2, 0x0cc1, "CM0_CM_DGAM_CONTROL"};
 inline constexpr Register kCm0RgamControl{Block::kDce, 2, 0x0ced, "CM0_CM_RGAM_CONTROL"};
-// The regamma's table: where the next word goes, the word, which RAM and channels it goes to, and
-// each RAM's settings from its blue start (see RegammaTable in colorblocks.h).
+// The degamma's table and the regamma's: where the next word goes, the word, which RAM and channels
+// it goes to, and each RAM's settings from its blue start (see CurveTable in colorblocks.h). The
+// degamma's memory is the input gamma's too, whose host access is turned off to write it.
+inline constexpr Register kCm0IgamLutRwControl{Block::kDce, 2, 0x0ca0,
+                                               "CM0_CM_IGAM_LUT_RW_CONTROL"};
+inline constexpr uint32_t kIgamLutHostEnable = 0x00001000;
+inline constexpr Register kCm0DgamLutIndex{Block::kDce, 2, 0x0cc2, "CM0_CM_DGAM_LUT_INDEX"};
+inline constexpr Register kCm0DgamLutData{Block::kDce, 2, 0x0cc3, "CM0_CM_DGAM_LUT_DATA"};
+inline constexpr Register kCm0DgamLutWriteEnMask{Block::kDce, 2, 0x0cc4,
+                                                 "CM0_CM_DGAM_LUT_WRITE_EN_MASK"};
+inline constexpr Register kCm0DgamRamaStartCntlB{Block::kDce, 2, 0x0cc5,
+                                                 "CM0_CM_DGAM_RAMA_START_CNTL_B"};
+inline constexpr Register kCm0DgamRambStartCntlB{Block::kDce, 2, 0x0cd9,
+                                                 "CM0_CM_DGAM_RAMB_START_CNTL_B"};
 inline constexpr Register kCm0RgamLutIndex{Block::kDce, 2, 0x0cee, "CM0_CM_RGAM_LUT_INDEX"};
 inline constexpr Register kCm0RgamLutData{Block::kDce, 2, 0x0cef, "CM0_CM_RGAM_LUT_DATA"};
 inline constexpr Register kCm0RgamLutWriteEnMask{Block::kDce, 2, 0x0cf0,
                                                  "CM0_CM_RGAM_LUT_WRITE_EN_MASK"};
-inline constexpr uint32_t kRgamWriteChannels = 0x00000007;
-inline constexpr uint32_t kRgamWriteRamB = 0x00000010;
+// Either's LUT_WRITE_EN_MASK.
+inline constexpr uint32_t kLutWriteChannels = 0x00000007;
+inline constexpr uint32_t kLutWriteRamB = 0x00000010;
 inline constexpr Register kCm0RgamRamaStartCntlB{Block::kDce, 2, 0x0cf1,
                                                  "CM0_CM_RGAM_RAMA_START_CNTL_B"};
 inline constexpr Register kCm0RgamRambStartCntlB{Block::kDce, 2, 0x0d0e,
                                                  "CM0_CM_RGAM_RAMB_START_CNTL_B"};
-// The color blocks' memories' power: RGAM_MEM_PWR_FORCE at zero lets the regamma's RAM be on.
+// The color blocks' memories' power: RGAM_MEM_PWR_FORCE at zero lets the regamma's RAM be on, and
+// SHARED_MEM_PWR_FORCE and _DIS at zero the degamma's, as dpp1_power_on_degamma_lut leaves them.
 inline constexpr Register kCm0MemPwrCtrl{Block::kDce, 2, 0x0d32, "CM0_CM_MEM_PWR_CTRL"};
 inline constexpr uint32_t kRgamMemPowerForce = 0x00000030;
+inline constexpr uint32_t kSharedMemPower = 0x00000007;
 inline constexpr Register kCm0HdrMultCoef{Block::kDce, 2, 0x0d2b, "CM0_CM_HDR_MULT_COEF"};
 inline constexpr Register kCm0CmoutControl{Block::kDce, 2, 0x0d30, "CM0_CM_CMOUT_CONTROL"};
 
@@ -592,15 +607,18 @@ inline constexpr Register kDchubbubArbDfReqOutstand{Block::kDce, 2, 0x0505,
                                                     "DCHUBBUB_ARB_DF_REQ_OUTSTAND"};
 
 // The DIG's HDMI encoder and its packets: general control, the General Control packet (and its
-// AVMUTE), InfoFrames, and the generic packets the AVI InfoFrame goes out in, through the audio
-// formatter's packet memory.
+// AVMUTE), InfoFrames, and the generic packets the AVI and HDR InfoFrames go out in, through the
+// audio formatter's packet memory. Each generic packet control register holds two packets, the
+// first and the second of its pair.
 inline constexpr Register kHdmiControl{Block::kDce, 2, 0x2071, "DIG0_HDMI_CONTROL"};
 inline constexpr uint32_t kHdmiKeepoutMode = 0x00000001;
 inline constexpr uint32_t kHdmiDataScramble = 0x00000002;
 inline constexpr uint32_t kHdmiClockChannelRate = 0x00000004;
 inline constexpr uint32_t kHdmiNoExtraNullPacket = 0x00000008;
 inline constexpr uint32_t kHdmiPacketGenVersion = 0x00000010;
+// Deep color's enable and depth, 24, 30, 36 or 48 bits a pixel from zero, and the value for 30.
 inline constexpr uint32_t kHdmiDeepColor = 0x31000000;
+inline constexpr uint32_t kHdmiDeepColor30 = 0x11000000;
 inline constexpr Register kHdmiVbiPacketControl{Block::kDce, 2, 0x2075,
                                                 "DIG0_HDMI_VBI_PACKET_CONTROL"};
 inline constexpr uint32_t kHdmiNullSend = 0x00000001;
@@ -614,11 +632,12 @@ inline constexpr Register kHdmiInfoframeControl1{Block::kDce, 2, 0x2077,
                                                  "DIG0_HDMI_INFOFRAME_CONTROL1"};
 inline constexpr uint32_t kHdmiAudioInfoLine = 0x00003f00;
 inline constexpr unsigned kHdmiAudioInfoLineShift = 8;
-inline constexpr Register kHdmiGenericPacketControl0{Block::kDce, 2, 0x2078,
-                                                     "DIG0_HDMI_GENERIC_PACKET_CONTROL0"};
 inline constexpr uint32_t kHdmiGeneric0Send = 0x00000001;
 inline constexpr uint32_t kHdmiGeneric0Cont = 0x00000002;
 inline constexpr unsigned kHdmiGeneric0LineShift = 16;
+inline constexpr uint32_t kHdmiGeneric1Send = 0x00000010;
+inline constexpr uint32_t kHdmiGeneric1Cont = 0x00000020;
+inline constexpr unsigned kHdmiGeneric1LineShift = 24;
 inline constexpr Register kHdmiGenericPacketControl[] = {
     {Block::kDce, 2, 0x2078, "DIG0_HDMI_GENERIC_PACKET_CONTROL0"},
     {Block::kDce, 2, 0x2095, "DIG0_HDMI_GENERIC_PACKET_CONTROL1"},
@@ -643,6 +662,7 @@ inline constexpr Register kAfmtVbiPacketControl{Block::kDce, 2, 0x20ab,
 inline constexpr uint32_t kAfmtGenericConflict = 0x00010000;
 inline constexpr uint32_t kAfmtGenericConflictClear = 0x00020000;
 inline constexpr uint32_t kAfmtGenericIndex = 0xf0000000;
+inline constexpr unsigned kAfmtGenericIndexShift = 28;
 inline constexpr Register kAfmtInfoframeControl0{Block::kDce, 2, 0x20ac,
                                                  "DIG0_AFMT_INFOFRAME_CONTROL0"};
 inline constexpr uint32_t kAfmtAudioInfoUpdate = 0x00000080;
@@ -651,6 +671,26 @@ inline constexpr uint32_t kAfmtAudioClockEnable = 0x00000001;
 inline constexpr Register kAfmtVbiPacketControl1{Block::kDce, 2, 0x20e7,
                                                  "DIG0_AFMT_VBI_PACKET_CONTROL1"};
 inline constexpr uint32_t kAfmtGeneric0ImmediateUpdate = 0x00000004;
+inline constexpr uint32_t kAfmtGeneric3ImmediateUpdate = 0x00004000;
+inline constexpr uint32_t kAfmtGeneric5ImmediateUpdate = 0x00400000;
+// A DisplayPort stream's secondary data packets, sent from the same memory: the master enable and
+// generic packets 0 and 3.
+inline constexpr Register kDpSecCntl{Block::kDce, 2, 0x212b, "DP0_DP_SEC_CNTL"};
+inline constexpr uint32_t kDpSecStreamEnable = 0x00000001;
+inline constexpr uint32_t kDpSecGeneric0Enable = 0x00100000;
+inline constexpr uint32_t kDpSecGeneric3Enable = 0x00800000;
+// Each UNIPHY's PLL's pixel clock against its symbol clock, as PHYPLLA_DCCG_DEEP_COLOR_CNTL: zero
+// for the same, 1 where a pixel is 30 bits and the symbol clock 5/4 of the pixel clock.
+inline constexpr Register kPhyPllPixclkResync[] = {
+    {Block::kDce, 1, 0x0040, "PHYPLLA_PIXCLK_RESYNC_CNTL"},
+    {Block::kDce, 1, 0x0041, "PHYPLLB_PIXCLK_RESYNC_CNTL"},
+    {Block::kDce, 1, 0x0042, "PHYPLLC_PIXCLK_RESYNC_CNTL"},
+    {Block::kDce, 1, 0x0043, "PHYPLLD_PIXCLK_RESYNC_CNTL"},
+    {Block::kDce, 1, 0x004c, "PHYPLLE_PIXCLK_RESYNC_CNTL"},
+    {Block::kDce, 1, 0x007e, "PHYPLLF_PIXCLK_RESYNC_CNTL"},
+};
+inline constexpr uint32_t kPhyPllDeepColor = 0x00000030;
+inline constexpr uint32_t kPhyPllDeepColor30 = 0x00000010;
 // HDMI audio: the DIG's audio packets, clock regeneration, channel status and audio source; the
 // audio DTO, which clocks the audio formatter against the pixel clock; and the audio endpoints the
 // GPU's HDA codec reads, which amdgpu pairs with DIGs of the same instance, each reached through

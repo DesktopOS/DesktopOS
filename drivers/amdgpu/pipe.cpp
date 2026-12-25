@@ -28,20 +28,24 @@ constexpr uint32_t kArbMinRequestsOutstandingMask = 0x01ff0000;
 
 // What amdgpu's commits gave the pipe besides the schedule: the output pipe's bit depth reduction
 // (spatial dithering to 8 bits a component with high-pass and RGB randomness, as
-// resource_build_bit_depth_reduction_params gives an 8-bit stream by default, its RGB randomness
-// off for YCbCr), its pixel encoding (opp1_set_pixel_encoding: YCbCr 4:2:2 with
-// subsampling mode 2), and its clamp and dynamic expansion for 8 bits a component, which
-// opp1_set_dyn_expansion gives HDMI and DisplayPort but not eDP, the line buffer's format and
-// partitions for an unscaled picture, and the color blocks' bypasses and the output matrix: the
-// identity for RGB, and for YCbCr 4:2:2 amdgpu's BT.709 limited-range one (output_csc_matrix's
-// COLOR_SPACE_YCBCR709_TYPE), as the 2026-11-18 USB-C capture has them.
+// resource_build_bit_depth_reduction_params gives an 8-bit stream by default, or to 10 as it gives
+// a 10-bit one, its RGB randomness off for YCbCr), its pixel encoding (opp1_set_pixel_encoding:
+// YCbCr 4:2:2 with subsampling mode 2), and its clamp and dynamic expansion for its bits a
+// component, which opp1_set_dyn_expansion gives HDMI and DisplayPort but not eDP, the line buffer's
+// format and partitions for an unscaled picture, and the color blocks' bypasses and the output
+// matrix: the identity for RGB, and for YCbCr 4:2:2 amdgpu's BT.709 limited-range one
+// (output_csc_matrix's COLOR_SPACE_YCBCR709_TYPE), as the 2026-11-18 USB-C capture has them, or in
+// HDR its BT.2020 one (COLOR_SPACE_YCBCR2020_TYPE).
 constexpr uint32_t kFmtBitDepth = 0x0000c900;
 constexpr uint32_t kFmtBitDepthYcbcr = 0x00008900;
+constexpr uint32_t kFmtBitDepth10 = 0x0000d100;
+constexpr uint32_t kFmtBitDepth10Ycbcr = 0x00009100;
 constexpr uint32_t kFmtBitDepthMask = 0x0000ffff;
 constexpr uint32_t kFmtPixelEncodingMask = 0x003f0000;
 constexpr uint32_t kFmtYcbcr422 = 0x00090000;
 constexpr uint32_t kFmtClamp = 0x00000001;
 constexpr uint32_t kFmtDynamicExpansion = 0x00000011;
+constexpr uint32_t kFmtDynamicExpansion10 = 0x00000001;
 constexpr uint32_t kFmtNoDynamicExpansion = 0;
 constexpr uint32_t kLbDataFormat = 0x00001003;
 constexpr uint32_t kLbMemoryCtrl = 0x00003f01;
@@ -50,6 +54,8 @@ constexpr uint32_t kBnsIdentity = 0x20000000;
 constexpr uint32_t kOcscIdentity[] = {0x00002000, 0, 0x20000000, 0, 0, 0x00002000};
 constexpr uint32_t kOcscYcbcr709[] = {0xf3450e04, 0x1004feb7, 0x139905d3,
                                       0x020101fa, 0xf533fcca, 0x10040e04};
+constexpr uint32_t kOcscYcbcr2020[] = {0xf31d0e04, 0x1004fedf, 0x12940733,
+                                       0x020101a0, 0xf5e6fc16, 0x10040e04};
 constexpr uint32_t kOcscMode = 0x00000004;
 constexpr uint32_t kHdrMultIdentity = 0x0001f000;
 constexpr uint32_t kCmoutRounding = 0x00000008;
@@ -66,8 +72,14 @@ constexpr uint8_t kScdcSourceVersion = 0x02;
 constexpr uint8_t kScdcTmdsConfig = 0x20;
 constexpr uint8_t kScdcScrambledQuarterClock = 0x03;
 
-// The line amdgpu sends the audio InfoFrame and the AVI InfoFrame's generic packet on.
+// The line amdgpu sends the audio InfoFrame and the other InfoFrames' generic packets on, and the
+// generic packets it puts each in: over HDMI the AVI InfoFrame and the HDR one, and over
+// DisplayPort the VSC packet and the HDR one.
 constexpr uint32_t kInfoFrameLine = 2;
+constexpr unsigned kAviPacket = 0;
+constexpr unsigned kHdmiHdrPacket = 5;
+constexpr unsigned kVscPacket = 0;
+constexpr unsigned kDpHdrPacket = 3;
 
 // The PHY's lanes for TMDS, and how long amdgpu's display core waits for what it waits on.
 constexpr uint8_t kTmdsLanes = 4;
@@ -142,12 +154,12 @@ bool Pipe::atom(unsigned table, std::span<uint32_t> parameters, const char *what
 }
 
 // transmitter_control_v1_6 as dcn10_link_encoder_enable_tmds_output and _disable_output fill it:
-// four lanes carrying HDMI at the pixel clock, no front end named (the driver connects it).
+// four lanes carrying HDMI at the character rate, no front end named (the driver connects it).
 bool Pipe::transmitter(uint8_t action, const char *what) {
   uint32_t parameters[8] = {
       uint32_t{static_cast<uint8_t>(path_.transmitter)} | (uint32_t{action} << 8) |
           (uint32_t{atom::kModeHdmi} << 16) | (uint32_t{kTmdsLanes} << 24),
-      timing_.pixelClockKhz / 10,
+      characterKhz() / 10,
       uint32_t{static_cast<uint8_t>(path_.hpd + 1)} |
           (uint32_t{static_cast<uint8_t>(path_.connector)} << 16),
   };
@@ -155,8 +167,9 @@ bool Pipe::transmitter(uint8_t action, const char *what) {
 }
 
 // set_pixel_clock_v7: the UNIPHY's own PLL from the crystal, as dce112_program_pix_clk asks for an
-// HDMI stream at 8 bits a color, or, with no clock, powered down as
-// dce110_clock_source_power_down asks.
+// HDMI stream, at its character rate, then dce112_program_pixel_clk_resync, which takes the pixel
+// clock from that in deep color; or, with no clock, powered down as dce110_clock_source_power_down
+// asks.
 bool Pipe::pixelClock(uint32_t kilohertz, const char *what) {
   auto pll = static_cast<uint8_t>(atom::kPllComboPhy0 + path_.transmitter);
   uint32_t parameters[4] = {};
@@ -169,7 +182,17 @@ bool Pipe::pixelClock(uint32_t kilohertz, const char *what) {
     parameters[1] = uint32_t{pll} | (uint32_t{atom::kPixelClockForcePll} << 24);
     parameters[2] = atom::kNoTimingGenerator;
   }
-  return atom(atom::kSetPixelClock, parameters, what);
+  if (!atom(atom::kSetPixelClock, parameters, what)) {
+    return false;
+  }
+  if (path_.transmitter < std::size(kPhyPllPixclkResync)) {
+    const auto &resync = kPhyPllPixclkResync[path_.transmitter];
+    auto deep = kilohertz && (signal_.format.bits == 10) ? kPhyPllDeepColor30 : 0;
+    if ((mmio_.read(resync) & kPhyPllDeepColor) != deep) {
+      mmio_.modify(resync, kPhyPllDeepColor, deep);
+    }
+  }
+  return true;
 }
 
 bool Pipe::dpPixelClock() {
@@ -270,17 +293,20 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
                kOtgRangeTimingUpdateAfterLock | kOtgBlankDataDoubleBuffer);
   mmio_.modify(place(kOdm0InputGlobalControl, kOdmStride), 0, kOptcUnderflowClear);
 
-  auto ycbcr = encoding_ == dp::Encoding::kYcbcr422;
+  auto ycbcr = signal_.format.encoding == Encoding::kYcbcr422;
+  auto deep = signal_.format.bits == 10;
   mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask, 0);
   mmio_.modify(place(kFmt0Control, kOppStride), kFmtPixelEncodingMask, ycbcr ? kFmtYcbcr422 : 0);
   for (const auto *seed : {&kFmt0DitherRandRSeed, &kFmt0DitherRandGSeed, &kFmt0DitherRandBSeed}) {
     mmio_.write(place(*seed, kOppStride), 0);
   }
   mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask,
-               ycbcr ? kFmtBitDepthYcbcr : kFmtBitDepth);
+               deep ? (ycbcr ? kFmtBitDepth10Ycbcr : kFmtBitDepth10)
+                    : (ycbcr ? kFmtBitDepthYcbcr : kFmtBitDepth));
   mmio_.write(place(kFmt0ClampCntl, kOppStride), kFmtClamp);
-  mmio_.write(place(kFmt0DynamicExpCntl, kOppStride),
-              panel_ ? kFmtNoDynamicExpansion : kFmtDynamicExpansion);
+  mmio_.write(place(kFmt0DynamicExpCntl, kOppStride), panel_ ? kFmtNoDynamicExpansion
+                                                      : deep ? kFmtDynamicExpansion10
+                                                             : kFmtDynamicExpansion);
 
   auto inputClock = place(kOdm0InputClockControl, kOdmStride);
   auto otgClock = place(kOtg0ClockControl, kOtgStride);
@@ -297,7 +323,7 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
   }
   auto clocked = panel_ ? panel_->setPixelClock()
                  : dp_  ? dpPixelClock()
-                        : pixelClock(timing_.pixelClockKhz, "the monitor's pixel clock");
+                        : pixelClock(characterKhz(), "the monitor's pixel clock");
   if (!clocked) {
     co_return false;
   }
@@ -349,7 +375,7 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
 // write_scdc_data, before the PHY starts: a sink with SCDC version 1 told the source's version,
 // then its TMDS configuration, scrambled with the clock at a quarter of the character rate past 340
 // MHz and plain otherwise. A sink without SCDC answers nothing, which matters only past 340 MHz,
-// where offeredTimings needs it to have SCDC. False only if a scrambled stream's sink did not take
+// where tmdsFormatFor needs it to have SCDC. False only if a scrambled stream's sink did not take
 // its configuration.
 bool Pipe::setUpSink() {
   DdcLine ddc(mmio_, path_.aux);
@@ -359,7 +385,7 @@ bool Pipe::setUpSink() {
     const uint8_t source = 1;
     (void)ddc.write(kScdcAddress, kScdcSourceVersion, std::span(&source, 1));
   }
-  auto scrambled = timing_.pixelClockKhz > kTmdsUnscrambledKhz;
+  auto scrambled = characterKhz() > kTmdsUnscrambledKhz;
   const uint8_t config = scrambled ? kScdcScrambledQuarterClock : 0;
   auto result = ddc.write(kScdcAddress, kScdcTmdsConfig, std::span(&config, 1));
   if (scrambled && (result != DdcLine::Result::kOk)) {
@@ -375,7 +401,7 @@ bool Pipe::setUpSink() {
 }
 
 // core_link_enable_stream for HDMI: the stream encoder on the timing generator, the DIG in HDMI
-// mode, the video BIOS's encoder setup, HDMI's packets and the AVI InfoFrame
+// mode, the video BIOS's encoder setup, HDMI's packets, the AVI InfoFrame and in HDR its own
 // (enc1_stream_encoder_hdmi_set_stream_attribute and enc1_update_hdmi_info_packets), then the link
 // (enable_link_hdmi). The transmitter's enable table disconnects the DIG from its front end, so
 // dce110_enable_stream connects it again after.
@@ -392,7 +418,7 @@ bool Pipe::startStream() {
   uint32_t encoder[4] = {
       frontEnd_ | (uint32_t{atom::kEncoderStreamSetup} << 8) | (uint32_t{atom::kModeHdmi} << 16) |
           (uint32_t{kTmdsLanes} << 24),
-      timing_.pixelClockKhz / 10,
+      characterKhz() / 10,
   };
   if (!atom(atom::kDigEncoderControl, encoder, "setting up the monitor's stream encoder")) {
     return false;
@@ -401,11 +427,13 @@ bool Pipe::startStream() {
 
   // Past 340 MHz, HDMI 2.0's scrambling, with the clock channel at a quarter of the character rate.
   auto scrambled =
-      timing_.pixelClockKhz > kTmdsUnscrambledKhz ? kHdmiDataScramble | kHdmiClockChannelRate : 0u;
+      characterKhz() > kTmdsUnscrambledKhz ? kHdmiDataScramble | kHdmiClockChannelRate : 0u;
+  auto deep = signal_.format.bits == 10 ? kHdmiDeepColor30 : 0u;
   mmio_.modify(dig(kHdmiControl),
                kHdmiKeepoutMode | kHdmiDataScramble | kHdmiClockChannelRate |
                    kHdmiNoExtraNullPacket | kHdmiPacketGenVersion | kHdmiDeepColor,
-               kHdmiKeepoutMode | kHdmiNoExtraNullPacket | kHdmiPacketGenVersion | scrambled);
+               kHdmiKeepoutMode | kHdmiNoExtraNullPacket | kHdmiPacketGenVersion | scrambled |
+                   deep);
   mmio_.modify(dig(kHdmiVbiPacketControl), kHdmiGcCont | kHdmiGcSend | kHdmiNullSend | kHdmiAcpSend,
                kHdmiGcCont | kHdmiGcSend | kHdmiNullSend);
   mmio_.modify(dig(kHdmiInfoframeControl0), 0, kHdmiAudioInfoSend);
@@ -414,33 +442,20 @@ bool Pipe::startStream() {
                kInfoFrameLine << kHdmiAudioInfoLineShift);
   mmio_.modify(dig(kHdmiGc), kHdmiGcAvmute, 0);
 
-  // The packet memory powered, which the InfoFrames and the sound are sent from: amdgpu's
-  // dcn10_init_hw powers every DIG's ("power AFMT HDMI memory") where firmware forced them off.
-  auto memoryShift = kHdmiMemPwrShift + kHdmiMemPwrStride * frontEnd_;
-  hdmiMemory_ = (mmio_.read(kDioMemPwrCtrl) >> memoryShift) & kHdmiMemPwr;
-  mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, 0);
-
-  // enc1_update_generic_info_packet into the first generic packet, sent on every frame.
-  auto frame = aviInfoFrame(timing_);
+  // enc1_update_hdmi_info_packet, each sent on every frame.
+  powerPackets();
   mmio_.modify(dig(kHdmiDbControl), 0, kHdmiDbDisable);
-  mmio_.modify(dig(kAfmtCntl), 0, kAfmtAudioClockEnable);
-  for (unsigned tries = 0; mmio_.read(dig(kAfmtVbiPacketControl)) & kAfmtGenericConflict; ++tries) {
-    if (tries * 10 > static_cast<unsigned>(kAfmtConflictTimeout.count())) {
-      base::logWarning("The stream encoder's packet memory stayed busy.");
-      break;
-    }
-    usleep(10);
-  }
-  mmio_.modify(dig(kAfmtVbiPacketControl), 0, kAfmtGenericConflictClear);
-  mmio_.modify(dig(kAfmtVbiPacketControl), kAfmtGenericIndex, 0);
-  mmio_.write(dig(kAfmtGenericHdr), frame.header);
-  for (unsigned index = 0; index < 8; ++index) {
-    mmio_.write(at(dig(kAfmtGeneric0), index, 1), frame.payload[index]);
-  }
-  mmio_.modify(dig(kAfmtVbiPacketControl1), 0, kAfmtGeneric0ImmediateUpdate);
-  mmio_.modify(dig(kHdmiGenericPacketControl0),
+  writePacket(kAviPacket, aviInfoFrame(timing_, signal_));
+  mmio_.modify(dig(kHdmiGenericPacketControl[kAviPacket / 2]),
                kHdmiGeneric0Send | kHdmiGeneric0Cont | (0x3fu << kHdmiGeneric0LineShift),
                kHdmiGeneric0Send | kHdmiGeneric0Cont | (kInfoFrameLine << kHdmiGeneric0LineShift));
+  if (signal_.hdr) {
+    writePacket(kHdmiHdrPacket, hdrInfoFrame(*signal_.hdr));
+    mmio_.modify(dig(kHdmiGenericPacketControl[kHdmiHdrPacket / 2]),
+                 kHdmiGeneric1Send | kHdmiGeneric1Cont | (0x3fu << kHdmiGeneric1LineShift),
+                 kHdmiGeneric1Send | kHdmiGeneric1Cont |
+                     (kInfoFrameLine << kHdmiGeneric1LineShift));
+  }
 
   auto connected = (1u << frontEnd_) << kDigFeSourceSelectShift;
   if (!setUpSink()) {
@@ -459,12 +474,59 @@ bool Pipe::startStream() {
   return true;
 }
 
+// The DIG's packet memory, which InfoFrames, secondary data packets and the sound are sent from:
+// amdgpu's dcn10_init_hw powers every DIG's ("power AFMT HDMI memory") where firmware forced them
+// off.
+void Pipe::powerPackets() {
+  auto memoryShift = kHdmiMemPwrShift + kHdmiMemPwrStride * frontEnd_;
+  if (!packetMemory_) {
+    packetMemory_ = (mmio_.read(kDioMemPwrCtrl) >> memoryShift) & kHdmiMemPwr;
+  }
+  mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, 0);
+}
+
+// enc1_update_generic_info_packet.
+void Pipe::writePacket(unsigned index, const InfoPacket &packet) {
+  mmio_.modify(dig(kAfmtCntl), 0, kAfmtAudioClockEnable);
+  for (unsigned tries = 0; mmio_.read(dig(kAfmtVbiPacketControl)) & kAfmtGenericConflict; ++tries) {
+    if (tries * 10 > static_cast<unsigned>(kAfmtConflictTimeout.count())) {
+      base::logWarning("The stream encoder's packet memory stayed busy.");
+      break;
+    }
+    usleep(10);
+  }
+  mmio_.modify(dig(kAfmtVbiPacketControl), 0, kAfmtGenericConflictClear);
+  mmio_.modify(dig(kAfmtVbiPacketControl), kAfmtGenericIndex, index << kAfmtGenericIndexShift);
+  mmio_.write(dig(kAfmtGenericHdr), packet.header);
+  for (unsigned word = 0; word < std::size(packet.payload); ++word) {
+    mmio_.write(at(dig(kAfmtGeneric0), word, 1), packet.payload[word]);
+  }
+  mmio_.modify(dig(kAfmtVbiPacketControl1), 0,
+               index == kHdmiHdrPacket ? kAfmtGeneric5ImmediateUpdate
+               : index == kDpHdrPacket ? kAfmtGeneric3ImmediateUpdate
+                                       : kAfmtGeneric0ImmediateUpdate);
+}
+
+// enc1_stream_encoder_update_dp_info_packets, before the link is trained: how the pixels are
+// encoded and what the picture was made for.
+void Pipe::startDpPackets() {
+  if (!signal_.hdr) {
+    return;
+  }
+  powerPackets();
+  writePacket(kVscPacket, colorimetryPacket(signal_.format));
+  writePacket(kDpHdrPacket, hdrPacket(*signal_.hdr));
+  mmio_.modify(dig(kDpSecCntl), 0, kDpSecGeneric0Enable | kDpSecGeneric3Enable);
+  mmio_.modify(dig(kDpSecCntl), 0, kDpSecStreamEnable);
+}
+
 base::Async<bool> Pipe::startDpStream() {
   auto &link = *dp_;
   if (!link.initialize()) {
     co_return false;
   }
-  link.setStreamAttributes(frontEnd_, instance_, timing_, encoding_);
+  link.setStreamAttributes(frontEnd_, instance_, timing_, signal_);
+  startDpPackets();
   if (!co_await link.train(*dpSettings_, kTrainingAttempts)) {
     co_return false;
   }
@@ -670,10 +732,11 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
   }
 
   mmio_.write(place(kCm0GamutRemapControl, kDppStride), 0);
-  for (unsigned index = 0; index < 6; ++index) {
-    mmio_.write(at(place(kCm0OcscC11C12, kDppStride), index, 1),
-                (encoding_ == dp::Encoding::kYcbcr422) ? kOcscYcbcr709[index]
-                                                       : kOcscIdentity[index]);
+  const auto &matrix = signal_.format.encoding == Encoding::kRgb ? kOcscIdentity
+                       : signal_.hdr                             ? kOcscYcbcr2020
+                                                                 : kOcscYcbcr709;
+  for (unsigned index = 0; index < std::size(matrix); ++index) {
+    mmio_.write(at(place(kCm0OcscC11C12, kDppStride), index, 1), matrix[index]);
   }
   mmio_.write(place(kCm0OcscControl, kDppStride), kOcscMode);
 
@@ -771,25 +834,26 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const std::string &name,
                               const Schedule &schedule, uint64_t surface, uint32_t pitch,
                               const std::optional<SinkAudio> &audio,
                               const std::optional<DisplayPortLink::Settings> &dp,
-                              dp::Encoding encoding) {
+                              const Signal &signal) {
   path_ = path;
   timing_ = timing;
   frontEnd_ = path.transmitter;
   audible_ = false;
   dp_.reset();
   dpSettings_ = dp;
-  encoding_ = dp ? encoding : dp::Encoding::kRgb;
+  signal_ = signal;
   if (dp) {
     dp_.emplace(executor_, mmio_, bios_, path, name);
   }
   auto refresh = timing.refreshMillihertz();
-  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as %s.", instance_,
-                timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
-                static_cast<char>('A' + path.transmitter),
-                dp ? ("DisplayPort, " + dp->link.describe() +
-                      ((encoding_ == dp::Encoding::kYcbcr422) ? ", in YCbCr 4:2:2" : ""))
-                         .c_str()
-                   : "HDMI");
+  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as %s, in %s%s.",
+                instance_, timing.width, timing.height, refresh / 1000, refresh % 1000,
+                timing.pixelClockKhz, static_cast<char>('A' + path.transmitter),
+                dp ? ("DisplayPort, " + dp->link.describe()).c_str() : "HDMI",
+                signal.format.describe(), signal.hdr ? ", HDR10" : "");
+  if (signal.hdr) {
+    base::logInfo("%s is told of HDR content up to %.0f cd/m².", name.c_str(), signal.hdr->peak);
+  }
 
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
   budget(bandwidth);
@@ -819,7 +883,7 @@ base::Async<bool> Pipe::lightPanel(Panel &panel, const Bandwidth &bandwidth,
   timing_ = panel.mode();
   frontEnd_ = instance_;
   panel_ = &panel;
-  encoding_ = dp::Encoding::kRgb;
+  signal_ = {};
   auto refresh = timing_.refreshMillihertz();
   base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as eDP.", instance_,
                 timing_.width, timing_.height, refresh / 1000, refresh % 1000,
@@ -849,6 +913,7 @@ base::Async<bool> Pipe::putOutFirmware(const DisplayPath &path, unsigned frontEn
   frontEnd_ = frontEnd;
   timing_ = {};
   timing_.pixelClockKhz = pixelClockKhz;
+  signal_ = {};
   lit_ = true;
   linked_ = true;
   // DIG_BE_CNTL's mode is 0 for DisplayPort.
@@ -884,6 +949,10 @@ base::Async<bool> Pipe::stopLink() {
   // to sleep and the PHY off (dp_disable_link_phy), and the DIG let go of its front end.
   if (dp_) {
     co_await dp_->blank(frontEnd_);
+    // enc1_stream_encoder_stop_dp_info_packets.
+    if (signal_.hdr) {
+      mmio_.write(dig(kDpSecCntl), 0);
+    }
     dp_->disable();
     dp_->disconnect(frontEnd_);
     base::logInfo("Pipe %u's link is off, so its display can sleep.", instance_);
@@ -907,6 +976,7 @@ base::Async<bool> Pipe::startLink() {
     co_return true;
   }
   if (dp_) {
+    startDpPackets();
     if (!co_await dp_->train(*dpSettings_, kTrainingAttempts)) {
       co_return false;
     }
@@ -986,17 +1056,16 @@ base::Async<bool> Pipe::blankPlane() {
 // core_link_disable_stream: the link stopped, if a blank had not stopped it, then HDMI's packets.
 base::Async<bool> Pipe::stopStream() {
   co_await stopLink();
-  if (dp_) {
-    co_return true;
-  }
-  for (const auto &reg : kHdmiGenericPacketControl) {
-    mmio_.write(dig(reg), 0);
+  if (!dp_) {
+    for (const auto &reg : kHdmiGenericPacketControl) {
+      mmio_.write(dig(reg), 0);
+    }
   }
   // The packet memory's power back as it was before the stream started.
-  if (hdmiMemory_) {
+  if (packetMemory_) {
     auto memoryShift = kHdmiMemPwrShift + kHdmiMemPwrStride * frontEnd_;
-    mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, *hdmiMemory_ << memoryShift);
-    hdmiMemory_.reset();
+    mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, *packetMemory_ << memoryShift);
+    packetMemory_.reset();
   }
   co_return true;
 }
@@ -1079,8 +1148,8 @@ PipePlan planPipe(std::span<const FetchedDisplay> displays, size_t index,
 
 // The panel's mode as it is lit in the first timing generator, beside `timing`, each in a linear
 // surface.
-std::vector<FetchedDisplay> PipeLighting::displaysWith(const display::Timing &timing,
-                                                       bool hdmi) const {
+std::vector<FetchedDisplay> PipeLighting::displaysWith(const display::Timing &timing, bool hdmi,
+                                                       unsigned bits) const {
   TimingRegisters registers;
   registers.horizontalTotal = mmio_.read(kOtg0HTotal);
   registers.horizontalSync = mmio_.read(kOtg0HSyncA);
@@ -1092,42 +1161,40 @@ std::vector<FetchedDisplay> PipeLighting::displaysWith(const display::Timing &ti
   registers.verticalSyncNegative = mmio_.read(kOtg0VSyncACntl);
   return {
       {timingOf(registers, panelPixelClockKhz_), false, SurfaceTiling::kLinear, 0},
-      {timing, hdmi, SurfaceTiling::kLinear, 0},
+      {timing, hdmi, SurfaceTiling::kLinear, 0, bits},
   };
 }
 
 base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
                                                  const display::Timing &timing,
-                                                 const std::optional<dp::Link> &link,
+                                                 const std::optional<dp::Link> &link, bool hdr,
                                                  Surface &surface) {
   if (pipe_.lit() && (owner_ != connector.identifier)) {
     co_return SystemCallError::kOutOfBounds;
   }
-  auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
   auto refresh = timing.refreshMillihertz();
   // A DisplayPort display at the slowest link that carries the mode, within what training found,
-  // as decide_dp_link_settings chooses it, in RGB or, where that does not fit and the display
-  // takes it, YCbCr 4:2:2 (dp::streamFor).
+  // as decide_dp_link_settings chooses it.
+  auto edid = display::parseEdid(connector.edid);
+  auto route = edid ? routeFor(connector, *edid, timing, link, hdr) : std::nullopt;
+  if (!route || (!connector.tmds() && !route->link)) {
+    base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz)%s: %s.", connector.name.c_str(),
+                  timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
+                  hdr ? " in HDR" : "",
+                  !connector.tmds() && !connector.sink
+                      ? "no HDMI adaptor or DisplayPort sink answered"
+                      : "its link does not carry it");
+    co_return SystemCallError::kNoCall;
+  }
+  auto tmds = connector.tmds();
+  const auto &signal = route->signal;
   std::optional<DisplayPortLink::Settings> dp;
-  auto encoding = dp::Encoding::kRgb;
-  if (!tmds) {
-    auto within = link ? link : connector.maxLink();
-    auto edid = display::parseEdid(connector.edid);
-    auto chosen = within ? dp::streamFor(*within, timing, edid && edid->ycbcr422) : std::nullopt;
-    if (!connector.sink || !chosen) {
-      base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz): %s.", connector.name.c_str(),
-                    timing.width, timing.height, refresh / 1000, refresh % 1000,
-                    timing.pixelClockKhz,
-                    !connector.sink ? "no HDMI adaptor or DisplayPort sink answered"
-                                    : "its link does not carry it");
-      co_return SystemCallError::kNoCall;
-    }
-    dp = settingsFor(connector, chosen->link);
-    encoding = chosen->encoding;
+  if (route->link) {
+    dp = settingsFor(connector, *route->link);
   }
 
   // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one.
-  auto plan = planPipe(displaysWith(timing, tmds), kLightingPipe, levels_);
+  auto plan = planPipe(displaysWith(timing, tmds, signal.format.bits), kLightingPipe, levels_);
   const auto &bandwidth = plan.bandwidth;
   const auto &schedule = plan.schedule;
   if (!bandwidth.supported) {
@@ -1173,11 +1240,11 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   // Sound only for a display whose EDID says it takes some, as amdgpu gives a stream audio only
   // where its sink lists audio modes, and only over TMDS (see HDMI audio in the README).
   std::optional<SinkAudio> audio;
-  if (auto edid = display::parseEdid(connector.edid); edid && tmds) {
+  if (tmds) {
     audio = sinkAudio(*edid);
   }
   if (!co_await pipe_.light(connector.path, connector.name, timing, bandwidth, schedule,
-                            surface_->gpu, pitch, audio, dp, encoding)) {
+                            surface_->gpu, pitch, audio, dp, signal)) {
     heap_.free(*surface_);
     surface_.reset();
     owner_ = 0;
@@ -1185,6 +1252,7 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   }
   timing_ = timing;
   tmds_ = tmds;
+  bits_ = signal.format.bits;
   presenter_.setDeadlines(schedule.hub, std::move(plan.tiledDeadlines),
                           std::move(plan.compressedDeadlines));
   presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
@@ -1197,7 +1265,7 @@ std::optional<FetchedDisplay> PipeLighting::shown() const {
   if (!owner_ || !pipe_.lit()) {
     return std::nullopt;
   }
-  return FetchedDisplay{timing_, tmds_, SurfaceTiling::kLinear, 0};
+  return FetchedDisplay{timing_, tmds_, SurfaceTiling::kLinear, 0, bits_};
 }
 
 base::Async<bool> PipeLighting::putOut(const Connector &connector) {

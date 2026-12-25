@@ -155,7 +155,9 @@ struct PhysicalMapping {
   size_t size = 0;
 };
 
-color::Curve curveOf(::ColorCurve::Reader curve) {
+// One of a transform's curves, or nothing for one the pipe does not hold: HDR's, which no output of
+// this driver offers.
+std::optional<color::Curve> curveOf(::ColorCurve::Reader curve) {
   color::Curve made;
   if (curve.isSrgb()) {
     made.kind = color::Curve::Kind::kSrgb;
@@ -164,6 +166,8 @@ color::Curve curveOf(::ColorCurve::Reader curve) {
     for (auto value : curve.getTable()) {
       made.table.push_back(value);
     }
+  } else if (!curve.isIdentity()) {
+    return std::nullopt;
   }
   return made;
 }
@@ -175,8 +179,12 @@ std::optional<color::PipeColor> pipeColorOf(::ColorTransform::Reader transform) 
   for (auto number : transform.getMatrix()) {
     numbers.push_back(number);
   }
-  return color::pipeColor(curveOf(transform.getDegamma()), numbers,
-                          curveOf(transform.getRegamma()));
+  auto degamma = curveOf(transform.getDegamma());
+  auto regamma = curveOf(transform.getRegamma());
+  if (!degamma || !regamma) {
+    return std::nullopt;
+  }
+  return color::pipeColor(*degamma, numbers, *regamma);
 }
 } // namespace
 

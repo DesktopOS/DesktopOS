@@ -24,15 +24,17 @@ namespace desktop::amdgpu {
 
 // A DisplayPort display, or the branch device in front of one, as its DPCD describes it over the
 // connector's AUX channel: its receiver capabilities, how many displays a branch device has
-// behind it, and the TMDS clock a branch device's HDMI or DVI port is limited to, if it says.
+// behind it, the TMDS clock a branch device's HDMI or DVI port is limited to, if it says, and
+// whether it takes a VSC packet's word for how pixels are encoded, which it is sent BT.2020 with.
 struct DisplayPortSink {
   dp::Capabilities capabilities;
   unsigned sinkCount = 0;
   uint32_t tmdsLimitKhz = 0;
+  bool vscColorimetry = false;
 
   bool operator==(const DisplayPortSink &other) const {
     return (capabilities.bytes == other.capabilities.bytes) && (sinkCount == other.sinkCount) &&
-           (tmdsLimitKhz == other.tmdsLimitKhz);
+           (tmdsLimitKhz == other.tmdsLimitKhz) && (vscColorimetry == other.vscColorimetry);
   }
 };
 
@@ -56,6 +58,9 @@ struct Connector {
   // Moves on each time what is connected changes, so what was learned of a display by training its
   // link can be kept until then.
   uint32_t changes = 0;
+
+  // Whether its display is sent TMDS, as an HDMI connector's and an adaptor's are.
+  bool tmds() const { return (path.type() == DisplayPath::kHdmi) || adaptor.has_value(); }
 
   // The fastest link the connector and its DisplayPort display both take, before training says
   // otherwise. Nothing without such a display.

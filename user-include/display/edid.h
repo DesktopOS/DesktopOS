@@ -162,6 +162,8 @@ struct Edid {
   // past 340 MHz needs.
   uint32_t maxTmdsKhz = 0;
   bool scdc = false;
+  // Whether HDMI 1.4's says it takes RGB in ten bits a component, HDMI's 30-bit deep color.
+  bool deepColor30 = false;
   // Whether a digital display takes YCbCr 4:2:2 besides RGB, as Linux's drm_add_display_info reads
   // it from EDID 1.3 on: a CTA-861 extension of revision 2 or later says so in its fourth byte, or
   // from EDID 1.4 the base block's feature support byte does.
@@ -276,10 +278,11 @@ inline std::optional<Timing> timing(std::span<const uint8_t> descriptor) {
 }
 
 // What a CTA-861 extension's vendor data blocks say of HDMI: HDMI 1.4's (OUI 00-0C-03), whose
-// eighth byte is the fastest TMDS clock in 5 MHz steps, and the HDMI Forum's (C4-5D-D8), whose
-// sixth is the fastest TMDS character rate in the same steps and whose seventh's top bit says the
-// sink has SCDC.
-inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &scdc) {
+// seventh byte says which deep colors it takes and whose eighth is the fastest TMDS clock in 5 MHz
+// steps, and the HDMI Forum's (C4-5D-D8), whose sixth is the fastest TMDS character rate in the
+// same steps and whose seventh's top bit says the sink has SCDC.
+inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &scdc,
+                    bool &deepColor30) {
   if ((block[0] != kCtaExtension) || (block[1] < 3)) {
     return;
   }
@@ -288,6 +291,7 @@ inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &
     return;
   }
   constexpr uint8_t kVendorTag = 3;
+  constexpr uint8_t kDeepColor30 = 0x10;
   constexpr uint32_t kStepKhz = 5000;
   uint32_t hdmi = 0;
   uint32_t forum = 0;
@@ -300,8 +304,9 @@ inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &
     auto data = block.subspan(at + 1, length);
     if ((tag == kVendorTag) && (length >= 3)) {
       auto oui = data[0] | (data[1] << 8) | (data[2] << 16);
-      if ((oui == 0x000c03) && (length >= 7)) {
-        hdmi = data[6] * kStepKhz;
+      if (oui == 0x000c03) {
+        deepColor30 = deepColor30 || ((length >= 6) && (data[5] & kDeepColor30));
+        hdmi = length >= 7 ? data[6] * kStepKhz : 0;
       } else if ((oui == 0xc45dd8) && (length >= 6)) {
         forum = data[4] * kStepKhz;
         scdc = scdc || (data[5] & 0x80);
@@ -524,7 +529,7 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
     auto block = bytes.subspan(index * kBlock, kBlock);
     if (summed(block)) {
       ctaTimings(block, result.timings);
-      ctaHdmi(block, result.maxTmdsKhz, result.scdc);
+      ctaHdmi(block, result.maxTmdsKhz, result.scdc, result.deepColor30);
       ctaAudio(block, result.audio);
       ctaColor(block, result.color);
       if (digital && (block[0] == kCtaExtension) && (block[1] >= 2) && (block[3] & kCtaYcbcr422)) {

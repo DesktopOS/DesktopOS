@@ -108,7 +108,7 @@ int main() {
   lenovo.verticalSyncOffset = 3;
   lenovo.verticalSyncWidth = 5;
   lenovo.horizontalSyncPositive = true;
-  auto subsampled = dpStreamAttributes(lenovo, dp::Encoding::kYcbcr422);
+  auto subsampled = dpStreamAttributes(lenovo, {{Encoding::kYcbcr422, 8}, std::nullopt, false});
   check("the Lenovo's DP_PIXEL_FORMAT matches", subsampled.pixelFormat == 0x01000001);
   check("its DP_MSA_COLORIMETRY matches", subsampled.colorimetry == 0x3a000000);
   check("its DP_MSA_MISC matches", subsampled.misc == 0);
@@ -128,6 +128,84 @@ int main() {
     snprintf(what, sizeof(what), "AFMT_GENERIC_%u matches", index);
     check(what, frame.payload[index] == kPayload[index]);
   }
+
+  // HDR over DisplayPort: the depth in both the encoder's format and MISC0, and MISC1 leaving the
+  // encoding and colorimetry to the VSC packet.
+  display::color::HdrDisplay television{display::color::kDisplayP3, 743.3, 0.0203};
+  auto deep = dpStreamAttributes(lenovo, {{Encoding::kRgb, 10}, television, false});
+  check("RGB at 10 bits is a component depth of 2", deep.pixelFormat == 0x02000000);
+  check("and MISC0's 10 bits a color", deep.colorimetry == 0x40000000);
+  check("MISC1 names the VSC packet in HDR", deep.misc == 0x40);
+  auto narrow = dpStreamAttributes(lenovo, {{Encoding::kYcbcr422, 8}, television, false});
+  check("4:2:2 in HDR has no BT.709 colorimetry",
+        (narrow.pixelFormat == 0x01000001) && (narrow.colorimetry == 0x20000000));
+
+  // The bytes of a packet, as the registers hold them.
+  auto byteOf = [](const InfoPacket &packet, size_t at) {
+    return static_cast<uint8_t>(packet.payload[at / 4] >> (8 * (at % 4)));
+  };
+  auto wordOf = [&byteOf](const InfoPacket &packet, size_t at) {
+    return byteOf(packet, at) | (byteOf(packet, at + 1) << 8);
+  };
+  auto sums = [&byteOf](const InfoPacket &packet) {
+    auto sum = (packet.header & 0xff) + ((packet.header >> 8) & 0xff) + (packet.header >> 16);
+    for (size_t at = 0; at < 32; ++at) {
+      sum += byteOf(packet, at);
+    }
+    return (sum & 0xff) == 0;
+  };
+  auto bright = aviInfoFrame(monitor(), {{Encoding::kRgb, 10}, television, true});
+  check("the AVI InfoFrame in HDR says BT.2020 RGB in the full range",
+        (byteOf(bright, 2) == 0xc8) && (byteOf(bright, 3) == 0xe8) && sums(bright));
+  auto unranged = aviInfoFrame(monitor(), {{Encoding::kRgb, 10}, television, false});
+  check("and names no range to a display that takes none",
+        (byteOf(unranged, 3) == 0xe0) && sums(unranged));
+
+  auto metadata = hdrInfoFrame(television);
+  check("the HDR InfoFrame's header", metadata.header == 0x001a0187);
+  check("it sums to zero", sums(metadata));
+  check("it says PQ, with metadata of type 1",
+        (byteOf(metadata, 1) == 2) && (byteOf(metadata, 2) == 0));
+  check("its red is Display P3's",
+        (wordOf(metadata, 3) == 34000) && (wordOf(metadata, 5) == 16000));
+  check("its white is D65", (wordOf(metadata, 15) == 15635) && (wordOf(metadata, 17) == 16450));
+  check("its brightest is the display's", wordOf(metadata, 19) == 743);
+  check("its darkest is in ten thousandths", wordOf(metadata, 21) == 203);
+  check("its brightest pixel is too", wordOf(metadata, 23) == 743);
+  check("its brightest frame is unknown", wordOf(metadata, 25) == 0);
+
+  auto secondary = hdrPacket(television);
+  check("DisplayPort's HDR packet's header", secondary.header == 0x4c1d8700);
+  check("it starts with the InfoFrame's version and length",
+        (byteOf(secondary, 0) == 1) && (byteOf(secondary, 1) == 26));
+  check("then carries the same metadata", (byteOf(secondary, 2) == 2) &&
+                                              (wordOf(secondary, 4) == 34000) &&
+                                              (wordOf(secondary, 20) == 743));
+  auto vsc = colorimetryPacket({Encoding::kRgb, 10});
+  check("the VSC packet's header", vsc.header == 0x13050700);
+  check("it says RGB in BT.2020 at 10 bits", vsc.payload[4] == 0x00000206);
+  check("and YCbCr 4:2:2 in the limited range at 8",
+        colorimetryPacket({Encoding::kYcbcr422, 8}).payload[4] == 0x00008127);
+
+  // Deep color over HDMI: a character rate 5/4 of the pixel clock, within the sink's limit.
+  auto at = [](uint32_t khz) {
+    display::Timing timing;
+    timing.pixelClockKhz = khz;
+    return timing;
+  };
+  auto bitsOf = [](const std::optional<PixelFormat> &format) { return format ? format->bits : 0; };
+  check("10 bits make 594 MHz of 475.2",
+        tmdsCharacterKhz(475'200, {Encoding::kRgb, 10}) == 594'000);
+  check("1920x1080 at 60 Hz goes at 10 bits within 300 MHz",
+        bitsOf(tmdsFormatFor(at(148'500), 300'000, false, true)) == 10);
+  check("and at 8 to a display without deep color",
+        bitsOf(tmdsFormatFor(at(148'500), 300'000, false, false)) == 8);
+  check("3840x2160 at 60 Hz goes at 8 within HDMI 2.0's 600 MHz",
+        bitsOf(tmdsFormatFor(at(594'000), 600'000, true, true)) == 8);
+  check("3840x2160 at 30 Hz at 10 bits needs SCDC",
+        (bitsOf(tmdsFormatFor(at(297'000), 600'000, true, true)) == 10) &&
+            (bitsOf(tmdsFormatFor(at(297'000), 600'000, false, true)) == 8));
+  check("a mode past the limit goes in neither", !tmdsFormatFor(at(594'000), 300'000, true, true));
 
   if (failures) {
     printf("%d failed\n", failures);

@@ -454,13 +454,13 @@ bool DisplayPortLink::lost(uint8_t lanes) {
 }
 
 void DisplayPortLink::setStreamAttributes(unsigned frontEnd, unsigned generator,
-                                          const display::Timing &timing, dp::Encoding encoding) {
+                                          const display::Timing &timing, const Signal &signal) {
   // enc1_setup_stereo_sync and the source: the front end, its symbol clock on, on the timing
   // generator.
   auto stream = [frontEnd](const Register &first) { return at(first, frontEnd, kDigStride); };
   mmio_.write(stream(kDigFeCntl), kDigSymclkFeOn | kDigStereosyncGate |
                                       (generator << kDigStereosyncSelectShift) | generator);
-  auto attributes = dpStreamAttributes(timing, encoding);
+  auto attributes = dpStreamAttributes(timing, signal);
   const uint32_t values[] = {
       attributes.pixelFormat, attributes.colorimetry, attributes.misc,      attributes.timing[0],
       attributes.timing[1],   attributes.timing[2],   attributes.timing[3], 0};

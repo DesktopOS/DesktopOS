@@ -183,6 +183,56 @@ int main() {
   check("an EDID's own primaries are described by them",
         describe(lenovoColor).starts_with("its EDID's primaries: red 0.683 0.311"));
 
+  // HDR10: offered by a display that takes both PQ and BT.2020 RGB, up to the brightest its EDID
+  // says, within its own primaries where they are wide.
+  auto television = dell.color;
+  check("a display without HDR metadata takes no HDR", !hdrOf(television));
+  television.hdrTransfers = edid::kHdrSdr | edid::kHdrPq;
+  check("nor one that takes PQ without BT.2020", !hdrOf(television));
+  television.colorimetry = edid::kColorimetryBt2020Rgb;
+  auto usual = hdrOf(television);
+  check("an EDID without luminances is taken to reach the usual peak",
+        usual && (usual->peak == kUsualPeak) && (usual->black == 0));
+  check("a display whose primaries are sRGB's composes in Display P3's",
+        usual && (usual->primaries == kDisplayP3));
+  television.maxLuminanceCode = 0;
+  check("a luminance code of zero says nothing",
+        hdrOf(television) && (hdrOf(television)->peak == kUsualPeak));
+  television.maxLuminanceCode = 96;
+  television.minLuminanceCode = 64;
+  auto bright = hdrOf(television);
+  check("its luminances are its peak and black",
+        bright && close(bright->peak, 400, 0.01) && close(bright->black, 0.252, 0.001));
+  auto wideOne = lenovo.color;
+  wideOne.hdrTransfers = edid::kHdrPq;
+  wideOne.colorimetry = edid::kColorimetryBt2020Rgb;
+  check("a wide display composes in its own primaries",
+        hdrOf(wideOne) && (hdrOf(wideOne)->primaries == lenovoColor.primaries));
+
+  // ST 2084's reference points, and that decoding undoes encoding.
+  check("PQ encodes 100 cd/m² as 0.508", close(pqEncode(100), 0.5081, 0.0001));
+  check("PQ encodes 10000 as one", close(pqEncode(10000), 1, 1e-9));
+  check("PQ's black is zero", close(pqEncode(0), 0, 1e-6) && (pqDecode(0) == 0));
+  for (double light : {0.01, 1.0, 203.0, 1000.0, 4000.0}) {
+    check("PQ decodes what it encoded", close(pqDecode(pqEncode(light)) / light, 1, 1e-6));
+  }
+
+  // What an output in HDR composes in: one is the brightest, ordinary white the same share of it
+  // whatever the headroom, and ordinary values each a constant times what they are elsewhere.
+  for (double white : {80.0, 203.0, 480.0}) {
+    auto range = rangeOf({kDisplayP3, 1000, 0}, white);
+    auto headroom = range.headroom();
+    check("one is the brightest", close(headroomDecode(1, headroom), 1, 1e-9));
+    check("ordinary white is as bright as asked",
+          close(headroomDecode(1 / headroomScale(headroom), headroom) * range.peak, white, 1e-6));
+    check("ordinary gray is too",
+          close(headroomDecode(0.5 / headroomScale(headroom), headroom) * headroom, srgbDecode(0.5),
+                1e-9));
+  }
+  auto dim = rangeOf({kDisplayP3, 250, 0}, 300);
+  check("ordinary white is no brighter than the brightest",
+        (dim.white == 250) && (dim.headroom() == 1) && close(headroomScale(1), 1, 1e-9));
+
   if (failures) {
     printf("%d display color check%s failed.\n", failures, failures == 1 ? "" : "s");
     return 1;

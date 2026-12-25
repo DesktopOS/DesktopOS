@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "pixelformat.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -51,12 +53,15 @@ inline constexpr uint32_t kSinkStatus = 0x205;
 inline constexpr uint32_t kSetPower = 0x600;
 inline constexpr uint32_t kEdpRevision = 0x700;
 inline constexpr uint32_t kExtendedCapabilities = 0x2200;
+inline constexpr uint32_t kFeatureEnumeration = 0x2210;
 
 // SET_POWER's states.
 inline constexpr uint8_t kPowerD0 = 1;
 inline constexpr uint8_t kPowerD3 = 2;
 // DOWNSPREAD_CTRL's 0.5% spread, which amdgpu tells every DisplayPort sink of.
 inline constexpr uint8_t kSpreadAmp = 0x10;
+// DPRX_FEATURE_ENUMERATION_LIST's VSC SDP extension for colorimetry, which BT.2020 is sent with.
+inline constexpr uint8_t kVscColorimetry = 0x08;
 } // namespace dpcd
 
 // A link's rate (LINK_BW_SET) and lane count.
@@ -208,35 +213,33 @@ inline std::optional<Link> leastCarrying(const Link &verified, const display::Ti
   return std::nullopt;
 }
 
-// How a DisplayPort stream's pixels are sent: RGB at 8 bits a color, or YCbCr 4:2:2 at 8 bits a
-// component, 16 bits a pixel, BT.709 in the limited range, as amdgpu sends a mode the link does not
-// carry in RGB where the display takes it.
-enum class Encoding { kRgb, kYcbcr422 };
-
-inline unsigned bitsPerPixel(Encoding encoding) {
-  return (encoding == Encoding::kYcbcr422) ? 16 : 24;
-}
-
-// What a mode is sent with: the slowest link that carries it, and how its pixels are encoded.
+// What a mode is sent with: the slowest link that carries it, and its pixels' format.
 struct Stream {
   Link link;
-  Encoding encoding = Encoding::kRgb;
+  PixelFormat format;
 };
 
 // amdgpu_dm's create_validate_stream_for_sink for a DisplayPort display, as far as this driver
-// follows it: RGB at 8 bits a color over the slowest link within `verified` that carries it, or
-// where none does and the display takes YCbCr 4:2:2 (`ycbcr422`), that over the slowest that
-// carries it. None if neither fits.
+// follows it: RGB over the slowest link within `verified` that carries it, or where none does and
+// the display takes YCbCr 4:2:2 (`ycbcr422`), that over the slowest that carries it. With `deep`,
+// each at 10 bits a component where a link carries that, and otherwise at 8: RGB at 8 bits comes
+// before 4:2:2 at 10, since text loses more to the second than a dithered gradient to the first.
+// None if nothing fits.
 inline std::optional<Stream> streamFor(const Link &verified, const display::Timing &timing,
-                                       bool ycbcr422) {
-  if (auto link = leastCarrying(verified, timing, bitsPerPixel(Encoding::kRgb))) {
-    return Stream{*link, Encoding::kRgb};
-  }
-  if (!ycbcr422) {
-    return std::nullopt;
-  }
-  if (auto link = leastCarrying(verified, timing, bitsPerPixel(Encoding::kYcbcr422))) {
-    return Stream{*link, Encoding::kYcbcr422};
+                                       bool ycbcr422, bool deep = false) {
+  for (auto encoding : {Encoding::kRgb, Encoding::kYcbcr422}) {
+    if ((encoding == Encoding::kYcbcr422) && !ycbcr422) {
+      break;
+    }
+    for (auto bits : {10u, 8u}) {
+      PixelFormat format{encoding, bits};
+      if ((bits == 10) && !deep) {
+        continue;
+      }
+      if (auto link = leastCarrying(verified, timing, format.bitsPerPixel())) {
+        return Stream{*link, format};
+      }
+    }
   }
   return std::nullopt;
 }

@@ -33,6 +33,14 @@ struct OutputMode {
   # is nonzero while the output is lit with variable refresh; in OutputSetting.mode it asks for
   # variable refresh, and must be what the mode offers.
   minimumRefreshMillihertz @4 :UInt32;
+
+  # HDR: the display takes the picture as HDR10, each number a luminance on SMPTE ST 2084's curve
+  # (PQ) and its color in BT.2020's primaries, rather than as a share of its own white. In
+  # OutputInfo.modes it says the mode offers it, which the display, its link and its driver must all
+  # take; in OutputInfo.mode it says the output is lit with it; in OutputSetting.mode it asks for it,
+  # and the mode must offer it. The display is told the brightest it is sent from its own EDID. See
+  # services/color.md, HDR displays.
+  hdr @5 :Bool;
 }
 
 # One output of a display engine: a connector, and the display plugged into it, if any.
@@ -76,7 +84,8 @@ struct OutputInfo {
 }
 
 # A transfer function a display engine applies: none, sRGB's (IEC 61966-2-1), decoding it to linear
-# light before the matrix and encoding linear light with it after, or a table.
+# light before the matrix and encoding linear light with it after, a table, or one of the two an
+# output in HDR converts with. An engine that does not take a curve for a stage answers kInvalid.
 struct ColorCurve {
   union {
     identity @0 :Void;
@@ -85,8 +94,16 @@ struct ColorCurve {
     # What each channel's value from 0 to 1 becomes, at evenly spaced points from 0 to 1: red's,
     # then green's, then blue's, each from 2 to 4096 points, each a fraction of one in sixteen bits.
     # As a regamma, it encodes for a display whose own response a profile measured, with its
-    # calibration curves. An engine that takes no table for a stage answers kInvalid.
+    # calibration curves.
     table @2 :List(UInt16);
+
+    # As a degamma, sRGB's curve carried on past one to this many times ordinary white, from 1 to
+    # 128, scaled so that one is decoded to one: what an output in HDR composes in. See
+    # <display/color.h>, headroomDecode.
+    extendedSrgb @3 :Float32;
+
+    # As a regamma, SMPTE ST 2084's curve (PQ), one encoded as this many cd/m², from 1 to 10000.
+    pq @4 :Float32;
   }
 }
 
@@ -111,9 +128,14 @@ struct OutputSetting {
 
   # Lit at `mode`, which must be one of the output's modes; a refresh rate of zero takes the first of
   # the modes with that size. A minimum refresh rate asks for variable refresh, which that mode must
-  # offer, and zero for fixed. Unlit, `mode` is ignored.
+  # offer, and zero for fixed; `hdr` asks for HDR, which it must offer too. Unlit, `mode` is ignored.
   lit @1 :Bool;
   mode @2 :OutputMode;
+
+  # How the engine converts the picture from the first frame in this mode, as Output.setColor sets
+  # it, for an output whose engine converts what it shows. Absent leaves the output's transform as it
+  # is. Going between HDR and not needs it, or the display would show frames encoded for the other.
+  transform @3 :ColorTransform;
 }
 
 # The display device class: a display engine and its outputs.
@@ -139,8 +161,9 @@ interface Display {
 
   # Lights, changes or puts out the outputs named, all of them or, on a failure, none: kInvalid for
   # an output the display does not have, one named twice, a mode the output does not offer, variable
-  # refresh the mode does not offer, or lighting an output with nothing connected; kOutOfBounds for a combination the engine cannot
-  # drive at once; kNoCall for a change the driver cannot make at all, as the firmware framebuffer
+  # refresh or HDR the mode does not offer, a transform Output.setColor would refuse, or lighting an
+  # output with nothing connected; kOutOfBounds for a combination the engine cannot drive at once;
+  # kNoCall for a change the driver cannot make at all, as the firmware framebuffer
   # can neither put its output out nor change its mode. Outputs not named stay as they are, and
   # naming an output as it is changes nothing.
   configure @2 (outputs :List(OutputSetting)) -> ();
@@ -269,6 +292,7 @@ interface Output {
   # converts as before. A transform with neither curve nor matrix converts nothing.
   #
   # kNoCall where the output's engine converts nothing (OutputInfo.colorTransform), and kInvalid
-  # for a matrix of other than twelve numbers or none, or with a number out of range.
+  # for a matrix of other than twelve numbers or none, or with a number out of range, or for a curve
+  # the engine does not take where it is given.
   setColor @10 (transform :ColorTransform) -> ();
 }

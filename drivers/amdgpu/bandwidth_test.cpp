@@ -373,6 +373,18 @@ void otherModes() {
     }
   }
 
+  // HDMI's deep color takes a faster symbol clock, which needs no more of the hub.
+  {
+    const FetchedDisplay displays[] = {
+        {panel(), false, SurfaceTiling::kLinear, 0},
+        {uhd30, true, SurfaceTiling::kLinear, 0, 10},
+    };
+    auto bandwidth = calculateBandwidth(displays, laptop());
+    check("the panel beside 3840x2160 at 30 Hz at 10 bits a component is supported: " +
+              bandwidth.why,
+          bandwidth.supported);
+  }
+
   // The panel alone, as the driver lights it after starting with the lid closed, in each layout:
   // no capture has it, since amdgpu splits a display alone across two pipes.
   for (auto [tiling, name, metaPitch] :

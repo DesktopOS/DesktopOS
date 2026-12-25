@@ -93,11 +93,11 @@ public:
   void disable(bool edp = false);
 
   // For a stream encoder `frontEnd` on timing generator `generator`, as
-  // enc1_stream_encoder_dp_set_stream_attribute sets a DisplayPort stream up for a picture at 8
-  // bits a component in `encoding`, with the front end's symbol clock on: the stream's attributes
-  // for `timing`.
+  // enc1_stream_encoder_dp_set_stream_attribute sets a DisplayPort stream up for a picture sent as
+  // `signal`, with the front end's symbol clock on: the stream's attributes for `timing`, and no
+  // secondary data packets.
   void setStreamAttributes(unsigned frontEnd, unsigned generator, const display::Timing &timing,
-                           dp::Encoding encoding = dp::Encoding::kRgb);
+                           const Signal &signal = {});
 
   // dce110_enable_stream's connection, once the link is up, which the transmitter's enable
   // rewrites: the path's DIG fed from `frontEnd`, in DisplayPort mode, on the path's hot plug pin.

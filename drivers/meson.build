@@ -496,7 +496,10 @@ amdgpu_colorblocks_test = executable(
   'amdgpu-colorblocks-test',
   files('amdgpu/colorblocks_test.cpp'),
   native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
 )
 test('AMD GPU color blocks', amdgpu_colorblocks_test)
 

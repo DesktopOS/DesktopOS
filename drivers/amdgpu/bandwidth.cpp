@@ -284,7 +284,7 @@ void describePlane(dcn_bw_internal_vars &v, int k, const FetchedDisplay &display
   v.dcc_rate[k] = 1;
   v.output_format[k] = dcn_bw_444;
   v.output[k] = display.hdmi ? dcn_bw_hdmi : dcn_bw_dp;
-  v.output_deep_color[k] = dcn_bw_encoder_8bpc;
+  v.output_deep_color[k] = display.bits == 10 ? dcn_bw_encoder_10bpc : dcn_bw_encoder_8bpc;
 }
 
 // The plane's pipe as pipe_ctx_to_e2e_pipe_params describes it to the deadlines, with the global

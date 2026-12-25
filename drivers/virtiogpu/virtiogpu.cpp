@@ -2359,7 +2359,7 @@ public:
         if (setting.getLit() &&
             (!scanout.connected || (mode.getWidth() != scanout.reportedWidth) ||
              (mode.getHeight() != scanout.reportedHeight) || mode.getRefreshMillihertz() ||
-             mode.getMinimumRefreshMillihertz())) {
+             mode.getMinimumRefreshMillihertz() || mode.getHdr() || setting.hasTransform())) {
           context.fail(desktop::SystemCallError::kInvalid);
           co_return;
         }

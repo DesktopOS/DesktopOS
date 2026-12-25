@@ -7,7 +7,9 @@
  *   Desktop Display Drivers
  **********************************************************/
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <display/edid.h>
 #include <memory>
@@ -492,6 +494,92 @@ inline std::array<double, 3> nightGains(const Primaries &primaries, double kelvi
     gain = largest > 0 ? (gain > 0 ? gain / largest : 0) : 1;
   }
   return gains;
+}
+
+// sRGB's transfer function (IEC 61966-2-1), carried on past one: a value decoded to linear light,
+// and linear light encoded.
+inline double srgbDecode(double value) {
+  return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+inline double srgbEncode(double light) {
+  return light <= 0.0031308 ? light * 12.92 : 1.055 * std::pow(light, 1 / 2.4) - 0.055;
+}
+
+// SMPTE ST 2084's transfer function (PQ): a light in cd/m², up to 10000, encoded from 0 to 1, and
+// decoded.
+inline double pqEncode(double light) {
+  auto power = std::pow(std::clamp(light / 10000, 0.0, 1.0), 2610.0 / 16384);
+  return std::pow((3424.0 / 4096 + 2413.0 / 128 * power) / (1 + 2392.0 / 128 * power), 2523.0 / 32);
+}
+inline double pqDecode(double code) {
+  auto power = std::pow(std::clamp(code, 0.0, 1.0), 32 / 2523.0);
+  return 10000 *
+         std::pow(std::max(power - 3424.0 / 4096, 0.0) / (2413.0 / 128 - 2392.0 / 128 * power),
+                  16384 / 2610.0);
+}
+
+// The light an HDR display gives ordinary white unless a person says otherwise, as ITU-R BT.2408
+// has it, and the brightest a display is taken to reach where its EDID does not say, which most
+// content is mastered to, both in cd/m².
+inline constexpr double kOrdinaryWhite = 203;
+inline constexpr double kUsualPeak = 1000;
+
+// What a display that takes HDR is sent and told to expect: colors within `primaries`, no brighter
+// than `peak` and no darker than `black`, in cd/m².
+struct HdrDisplay {
+  Primaries primaries = kDisplayP3;
+  double peak = kUsualPeak;
+  double black = 0;
+
+  bool operator==(const HdrDisplay &) const = default;
+};
+
+// It from an EDID, or nothing for a display that does not say it takes PQ (its CTA-861 HDR static
+// metadata block) and RGB in BT.2020 (its colorimetry block). The primaries are the display's own
+// where its EDID gives a wide gamut, and otherwise Display P3's, which most HDR content stays
+// within, since a television's EDID may give BT.709's whatever it shows. The peak is what the EDID
+// would like content to reach, or kUsualPeak where it does not say.
+inline std::optional<HdrDisplay> hdrOf(const EdidColor &color) {
+  if (!(color.hdrTransfers & edid::kHdrPq) || !(color.colorimetry & edid::kColorimetryBt2020Rgb)) {
+    return std::nullopt;
+  }
+  HdrDisplay display;
+  if (auto own = characterize(&color, false, std::nullopt); wide(own)) {
+    display.primaries = own.primaries;
+  }
+  // CTA-861.3 has a code of zero say nothing.
+  if (color.maxLuminanceCode.value_or(0)) {
+    display.peak = color.maxLuminance();
+    display.black = color.minLuminance();
+  }
+  return display;
+}
+
+// The range an output shows in HDR, in cd/m²: ordinary white, and the brightest anything gets.
+struct HdrRange {
+  double white = kOrdinaryWhite;
+  double peak = kUsualPeak;
+
+  // How many times brighter than ordinary white the brightest is.
+  double headroom() const { return peak / white; }
+
+  bool operator==(const HdrRange &) const = default;
+};
+
+// The range of a display lit in HDR, its ordinary white at `white` or at its brightest if that is
+// less.
+inline HdrRange rangeOf(const HdrDisplay &display, double white) {
+  return {std::min(white, display.peak), display.peak};
+}
+
+// An output in HDR composes values from 0 to 1 on sRGB's curve carried on to `headroom` times
+// ordinary white, all scaled so that this is one: ordinary windows' values are what they are on
+// another output divided by a constant, so they blend to the same colors, and what is brighter has
+// room above them. This is that constant, and the light a value stands for as a share of the
+// brightest. See services/color.md, HDR displays.
+inline double headroomScale(double headroom) { return srgbEncode(headroom); }
+inline double headroomDecode(double value, double headroom) {
+  return srgbDecode(value * headroomScale(headroom)) / headroom;
 }
 
 // What a characterization says, for a person: "sRGB, as its EDID says it shows by default", or its

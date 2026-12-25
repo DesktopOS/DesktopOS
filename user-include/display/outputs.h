@@ -56,17 +56,19 @@ private:
 
 inline void setMode(::OutputMode::Builder mode, uint32_t width, uint32_t height,
                     uint32_t refreshMillihertz, bool subsampled = false,
-                    uint32_t minimumRefreshMillihertz = 0) {
+                    uint32_t minimumRefreshMillihertz = 0, bool hdr = false) {
   mode.setWidth(width);
   mode.setHeight(height);
   mode.setRefreshMillihertz(refreshMillihertz);
   mode.setSubsampled(subsampled);
   mode.setMinimumRefreshMillihertz(minimumRefreshMillihertz);
+  mode.setHdr(hdr);
 }
 
 // Display for an engine with one output, connected and lit at one mode for as long as the driver
 // runs, as the firmware's framebuffer is. Display.output serves `output`, and Display.configure
-// accepts only that output lit at that mode. Where the description offers variable refresh,
+// accepts only that output lit at that mode, without HDR or a transform, which Output.setColor sets
+// on an engine that converts. Where the description offers variable refresh,
 // configure turns it on and off through `variable`, and Display.outputs reports the change;
 // otherwise the description never changes. Display.accelerator answers kNoCall unless a driver
 // overrides it.
@@ -136,7 +138,8 @@ public:
       auto minimum = mode.getMinimumRefreshMillihertz();
       if ((mode.getWidth() != description_.width) || (mode.getHeight() != description_.height) ||
           (refresh && (refresh != description_.refreshMillihertz)) ||
-          (minimum && (minimum != description_.minimumRefreshMillihertz))) {
+          (minimum && (minimum != description_.minimumRefreshMillihertz)) || mode.getHdr() ||
+          setting.hasTransform()) {
         context.fail(SystemCallError::kInvalid);
         co_return;
       }

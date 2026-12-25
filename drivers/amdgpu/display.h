@@ -13,6 +13,7 @@
 #include "colorblocks.h"
 #include "connectors.h"
 #include "cursor.h"
+#include "pixelformat.h"
 #include "registers.h"
 #include "surfaces.h"
 
@@ -251,6 +252,15 @@ private:
   // color_ into the color blocks, under the update lock.
   void programColor();
 
+  // A table in one of a stage's RAMs, and the LUT_MODE that uses it.
+  struct LoadedCurve {
+    std::shared_ptr<const CurveTable> table;
+    uint32_t mode = kCmCurveBypass;
+  };
+  struct CurveRam;
+  uint32_t loadCurve(const CurveRam &ram, const std::shared_ptr<const CurveTable> &table,
+                     LoadedCurve &loaded);
+
   base::Executor &executor_;
   const Mmio &mmio_;
   unsigned instance_;
@@ -282,11 +292,11 @@ private:
   base::Waiters settled_{executor_};
   std::function<void(const void *)> onShown_;
 
-  // How the color blocks convert what the pipe shows, and the regamma table written into one of its
-  // RAMs, which a start or resume loses.
+  // How the color blocks convert what the pipe shows, and the tables last written into the
+  // degamma's and the regamma's RAMs, which a start or resume loses.
   ColorBlocks color_;
-  std::shared_ptr<const RegammaTable> loadedTable_;
-  uint32_t loadedRam_ = kRgamRamA;
+  LoadedCurve loadedDegamma_;
+  LoadedCurve loadedRegamma_;
 
   // The cursor's memory, and what it shows. The registers go back to their defaults across a
   // suspend, so a resume writes them all again.
@@ -367,10 +377,6 @@ private:
   display::Showing showing_;
 };
 
-// The fastest TMDS clock HDMI sends without scrambling, in kHz; past it, HDMI 2.0 scrambles, with
-// the sink told so through its SCDC registers.
-inline constexpr uint32_t kTmdsUnscrambledKhz = 340'000;
-
 // What lights a connector's output, which the driver implements once it can: the pipes, the video
 // BIOS and the frame buffer memory a pipe scans out are the driver's. Calls come one at a time.
 class ConnectorLighting {
@@ -382,15 +388,15 @@ public:
     uint32_t pitch = 0;
   };
 
-  // Lights `connector`'s display at `timing`, showing black until the caller copies a picture into
-  // `surface`. A DisplayPort display is lit at the slowest link within `link`, what verifyLink
-  // found its link carries, that carries `timing`. kSuccess, or kNoCall when the driver has
+  // Lights `connector`'s display at `timing`, in HDR with `hdr`, showing black until the caller
+  // copies a picture into `surface`, over the route routeFor gives, `link` being what verifyLink
+  // found a DisplayPort display's link carries. kSuccess, or kNoCall when the driver has
   // nothing to light that mode with (see Lighting a connector in the README), kOutOfBounds when
   // no pipe is free, kNoMemory without the frame buffer memory, kUnexpected when the hardware did
   // not light.
   virtual base::Async<SystemCallError> light(const Connector &connector,
                                              const display::Timing &timing,
-                                             const std::optional<dp::Link> &link,
+                                             const std::optional<dp::Link> &link, bool hdr,
                                              Surface &surface) = 0;
 
   // Trains `connector`'s DisplayPort display's link from the fastest link both ends take down,
@@ -464,6 +470,10 @@ public:
   base::rpc::Handled setCursor(SetCursorContext context) override;
   base::rpc::Handled moveCursor(MoveCursorContext context) override;
   base::rpc::Handled setColor(SetColorContext context) override;
+
+  // What Output.setColor does with a transform, for Display.configure: how the picture is converted
+  // from now on.
+  void convert(const ColorBlocks &blocks);
 
   void forget(const base::rpc::Server &caller);
 
@@ -565,13 +575,15 @@ public:
   void forget(const base::rpc::Server &caller);
 
 private:
-  // A connector's output and the display and mode it was lit for, and for a DisplayPort display
+  // A connector's output and the display and mode it was lit for, and whether in HDR, and for a
+  // DisplayPort display
   // the fastest link training found it takes (ConnectorLighting::verifyLink), no lanes where none
   // trained, as of the connector's `changes` then.
   struct Lit {
     std::unique_ptr<ConnectorOutput> output;
     std::unique_ptr<display::OutputChannels> channels;
     display::Timing timing;
+    bool hdr = false;
     std::vector<uint8_t> edid;
     std::optional<uint32_t> verifiedAt;
     dp::Link verified;
@@ -590,7 +602,7 @@ private:
   // One change at a time: configure, reconcile, suspend and resume wait their turn.
   base::Async<bool> acquire();
   void release();
-  base::Async<SystemCallError> light(size_t index, const display::Timing &timing);
+  base::Async<SystemCallError> light(size_t index, const display::Timing &timing, bool hdr);
   base::Async<bool> putOut(size_t index);
 
   base::Executor &executor_;
@@ -619,16 +631,33 @@ private:
   std::vector<size_t> sleeping_;
 };
 
-// The modes a connector's display can be lit at, as Display.outputs lists them: the detailed
-// timings its EDID gives, preferred first, without interlaced ones, ones faster than the adaptor in
-// front of it passes or, for a DisplayPort display, than its link carries, or another of the same
-// size and refresh rate. A DisplayPort display's link is `link` where training found it, and
-// otherwise the fastest both ends take (Connector::maxLink).
-std::vector<display::Timing> offeredTimings(const Connector &connector,
-                                            const std::optional<dp::Link> &link = std::nullopt);
+// How `connector`'s display, whose EDID is `edid`, is sent `timing`: over TMDS at the depth its
+// clock leaves room for (tmdsFormatFor), or to a DisplayPort display over the slowest link that
+// carries it (dp::streamFor). None where nothing carries it: over TMDS, past what the display or
+// the adaptor in front of it says it takes, or over DisplayPort, past what the link, `link` where
+// training found it and otherwise the fastest both ends take (Connector::maxLink), or a branch
+// device's HDMI port carries. In HDR (`hdr`), also none for a display that does not take HDR10, or
+// one on DisplayPort that does not read what says so, and with 10 bits a component where the
+// display takes them and they fit. A display on a DisplayPort connector whose AUX channel did not
+// answer has a route without a link, which cannot be lit.
+struct Route {
+  Signal signal;
+  std::optional<dp::Link> link;
+};
+std::optional<Route> routeFor(const Connector &connector, const display::Edid &edid,
+                              const display::Timing &timing, const std::optional<dp::Link> &link,
+                              bool hdr);
 
-// Whether `timing` goes to `connector`'s DisplayPort display with its color subsampled, in YCbCr
-// 4:2:2 since the link does not carry it in RGB (dp::streamFor), `link` as for offeredTimings.
-bool subsampled(const Connector &connector, const display::Timing &timing,
-                const std::optional<dp::Link> &link = std::nullopt);
+// A mode a connector's display can be lit at, whether its color is sent subsampled, in YCbCr 4:2:2
+// since the link does not carry it in RGB, and whether it can be lit in HDR.
+struct OfferedMode {
+  display::Timing timing;
+  bool subsampled = false;
+  bool hdr = false;
+};
+
+// Those modes, as Display.outputs lists them: the detailed timings its EDID gives that have a
+// route, preferred first, without interlaced ones or another of the same size and refresh rate.
+std::vector<OfferedMode> offeredModes(const Connector &connector,
+                                      const std::optional<dp::Link> &link = std::nullopt);
 } // namespace desktop::amdgpu

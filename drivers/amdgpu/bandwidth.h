@@ -32,12 +32,14 @@ enum class SurfaceTiling { kLinear, kTiled, kCompressed };
 // A display the hub fetches for: its mode, whether the stream is HDMI (or DisplayPort), and the
 // layout of the surface it scans out, unscaled at the mode's size. `metaPitch` is the pitch of a
 // compressed surface's DCC metadata, in pixels, as amdgpu's dcc.meta_pitch
-// (TiledFormat::metaPitch), and zero for the others.
+// (TiledFormat::metaPitch), and zero for the others. `bits` is how many bits a component the stream
+// is sent at, which sets the symbol clock HDMI needs.
 struct FetchedDisplay {
   display::Timing timing;
   bool hdmi = false;
   SurfaceTiling tiling = SurfaceTiling::kLinear;
   uint32_t metaPitch = 0;
+  unsigned bits = 8;
 };
 
 // The clocks the calculation chooses among, from the SMU's clock table (ClockLimits::read), each a

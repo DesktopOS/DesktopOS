@@ -184,8 +184,14 @@ std::optional<DisplayPortSink> Connectors::readSink(const Connector &connector,
     return failed("its DPCD did not answer");
   }
   uint8_t extended[dp::Capabilities::kSize] = {};
-  auto hasExtended = (first[0x0e] & 0x80) && aux.read(dp::dpcd::kExtendedCapabilities, extended);
+  auto saysExtended = (first[0x0e] & 0x80) != 0;
+  auto hasExtended = saysExtended && aux.read(dp::dpcd::kExtendedCapabilities, extended);
   DisplayPortSink sink;
+  // Its features are in the extended field too, which a sink without one leaves undefined.
+  uint8_t features = 0;
+  sink.vscColorimetry = saysExtended &&
+                        aux.read(dp::dpcd::kFeatureEnumeration, std::span(&features, 1)) &&
+                        (features & dp::dpcd::kVscColorimetry);
   sink.capabilities = dp::Capabilities::from(first, hasExtended ? std::span<const uint8_t>(extended)
                                                                 : std::span<const uint8_t>());
   uint8_t count = 0;

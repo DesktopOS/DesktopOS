@@ -713,8 +713,8 @@ U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at 59.950 Hz through Par
 modes are its EDID's detailed timings, preferred first, without interlaced ones, those faster than
 its adaptor passes, those larger than 3840x2160, over TMDS, those faster than its EDID's HDMI
 vendor blocks say it takes and those past 340 MHz where the HDMI Forum's block does not say it has
-SCDC, and over DisplayPort, those its link does not carry (`offeredTimings` in
-[display.cpp](display.cpp)).
+SCDC, and over DisplayPort, those its link does not carry (`offeredModes` and `routeFor` in
+[display.cpp](display.cpp)). Each says whether it can be lit in [HDR](#hdr).
 
 Starting with a laptop's lid closed, firmware lights a monitor on the first pipe instead of the
 panel, which it leaves dark. The driver tells this by the connector whose UNIPHY's DIG is enabled
@@ -808,7 +808,8 @@ amdgpu's BT.709 limited-range one, and the stream encoder's `DP_PIXEL_FORMAT` an
 Those are the values amdgpu wrote on 2026-11-18 for a Lenovo T32p-20 on the laptop's USB-C port,
 which says it takes two lanes at HBR2 there: 3840x2160 at 60 Hz
 (533.25 MHz) needs 1600 MB/s in RGB and 1067 MB/s in 4:2:2, and the link carries 1080 MB/s. The
-modes offered are those that fit either way. amdgpu tries RGB at 6 bits a color before 4:2:2 and
+modes offered are those that fit either way. In [HDR](#hdr) each is tried at 10 bits a component
+first. amdgpu tries RGB at 6 bits a color before 4:2:2 and
 then YCbCr 4:2:0 for a mode the EDID allows in it; neither is done here.
 
 ### Short pulses
@@ -901,9 +902,9 @@ wrote the same registers with the same values, in the same order, as amdgpu's ca
 | Its disable | hotplug, 27362-27412 | 76 `04030001 00005e56 00130002` |
 | The PLL powered down: no clock or timing generator, `FORCE_PROG_PPLL` | hotplug, 32111-32195 | 12 `00000000 01000015 000000ff` |
 
-The `AMD GPU mode arithmetic` host test checks the timing and the InfoFrame against what amdgpu
-wrote for the monitor and the panel, and the panel's DisplayPort stream attributes
-([Starting with the lid closed](#starting-with-the-lid-closed)).
+The `AMD GPU mode arithmetic` host test checks the timing and the AVI InfoFrame against what amdgpu
+wrote for the monitor and the panel, the panel's DisplayPort stream attributes
+([Starting with the lid closed](#starting-with-the-lid-closed)), and what [HDR](#hdr) adds.
 
 A DisplayPort display's parts differ ([Verifying and lighting a
 link](#verifying-and-lighting-a-link)). Only pipe 1 is used, so one connector is lit at a time.
@@ -1450,16 +1451,23 @@ DCN 1.0's DPP gives each pipe, before its planes are blended, a degamma stage, a
 matrix and a regamma stage (Linux's `dcn10_dpp_cm.c`). The driver uses the sRGB curve in the
 degamma's and the regamma's ROM (`CM_DGAM_CONTROL` and `CM_RGAM_CONTROL` mode 1), the gamut remap's
 own coefficients (`CM_GAMUT_REMAP_C11_C12` to `C33_C34`, mode 1), S2.13 in two's complement, two to
-a register, and for a regamma given as a table, the regamma's RAM. A table is laid out as
-`cm_helper_translate_curve_to_hw_format` lays out an SDR output's: 194 points, sixteen to each power
-of two from 2^-12 to 1 and two from 1 to 2, each point's base and step to the next for each channel
-in a 19-bit float (sign, six exponent bits, twelve fraction bits), written through
-`CM_RGAM_LUT_INDEX` and `CM_RGAM_LUT_DATA`, and the RAM's 29 settings registers (start, slope and end
-of each channel, then where each of the 34 regions starts and how many points it has). It goes into
-whichever of the two RAMs is not in use (`CM_RGAM_LUT_WRITE_EN_MASK`), with the RAMs' memory let
-on (`CM_MEM_PWR_CTRL`), and the stage switches to it (mode 3 or 4). The degamma takes no table.
-[colorblocks.h](colorblocks.h) turns a transform into these values, and `AMD GPU color blocks`
-checks them, a table by evaluating it as the stage would against sRGB's curve it was made from.
+a register, and for any other curve, the stage's RAM. A table is each point's base and step to the
+next for each channel in a 19-bit float (sign, six exponent bits, twelve fraction bits), written
+through the stage's `LUT_INDEX` and `LUT_DATA`, and the RAM's settings registers: the start, slope
+and end of each channel, then where each of its regions, a power of two each, starts and how many
+points it has. It goes into whichever of the stage's two RAMs is not in use (`LUT_WRITE_EN_MASK`),
+with the RAMs' memory let on (`CM_MEM_PWR_CTRL`), and the stage switches to it (mode 3 or 4).
+
+| Curve | Stage | Points, as Linux lays them out |
+|---|---|---|
+| A table the caller gives | Regamma | 194: sixteen to each power of two from 2^-12 to 1 and two from 1 to 2, as `cm_helper_translate_curve_to_hw_format` gives an SDR output |
+| PQ | Regamma | 202: eight to each power of two from 2^-25 to 1 and two from 1 to 2, as it gives PQ, but with one the brightest the display is sent rather than 80 cd/m² |
+| sRGB's carried on past one | Degamma | 192: sixteen to each power of two from 2^-12 to 1, as `cm_helper_translate_curve_to_degamma_hw_format` gives any |
+
+The degamma takes no table of the caller's. [colorblocks.h](colorblocks.h) turns a transform into
+these values, and `AMD GPU color blocks` checks them by evaluating the tables as the stages would:
+the first against sRGB's curve it was made from, and the other two with a matrix between them
+against the light an HDR output's values stand for, within half a ten-bit step of PQ.
 
 A transform is its output's rather than its pipe's: a connector's output keeps it while dark and
 gives it to the pipe that lights it, and the panel's output gives it to the first pipe. The
@@ -1469,13 +1477,43 @@ update; and again whenever the pipe is lit or wakes, since `Pipe::showPlane` and
 stage bypassed and the RAM empty. A pipe firmware lit may have every block bypassed (`CM_CONTROL`'s
 `CM_BYPASS_EN`), which a conversion turns off and the log says. The output matrix, which converts
 to YCbCr for the [4:2:2 fallback](#verifying-and-lighting-a-link), follows the regamma and is not
-touched. Each change is logged at debug, as `Pipe 1 converts what it shows: degamma 1, gamut remap
+touched. A transform given with a mode (`OutputSetting.transform`) is given to the output while it
+is dark, so a pipe never shows a picture through another's. Each change is logged at debug, as `Pipe 1 converts what it shows: degamma 1, gamut remap
 ...` with the six coefficient registers, or `Pipe 1 converts nothing of what it shows.`; the
 compositor logs the matrix it asks for at info.
 
 The compositor assumes the hardware cursor passes through these stages, as Linux scaling it for an
 FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests. The night light shows whether it does: a
 white pointer then warms with the screen.
+
+## HDR
+
+A connector's display that takes HDR10 can be lit in it (`OutputMode.hdr`): what is sent is then
+PQ-encoded RGB in BT.2020, which the caller's transform makes of the picture ([Color](#color)), and
+the display is told so. Which displays and modes offer it, and what they are sent, is `routeFor`'s in
+[display.cpp](display.cpp):
+
+- The EDID's CTA-861 extension says the display takes PQ (its HDR static metadata block) and BT.2020
+  RGB (its colorimetry block), and a DisplayPort sink says it reads colorimetry from a VSC packet
+  (DPCD 2210h), as amdgpu asks of one before it sends BT.2020. The panel offers no HDR.
+- Over HDMI, ten bits a component where the EDID says it takes 30-bit deep color and the character
+  rate, 5/4 of the pixel clock, is within what the display and its adaptor take
+  (`tmdsFormatFor`); otherwise eight, dithered, which is all HDMI 2.0 carries of 3840x2160 at 60 Hz
+  in RGB. The UNIPHY's PLL then runs at the character rate, which scrambling goes by, with
+  `PHYPLL*_PIXCLK_RESYNC_CNTL` taking the pixel clock from it, and `HDMI_CONTROL` packs the deeper
+  pixels.
+- Over DisplayPort, ten bits where the EDID says the display takes them and the link carries them,
+  then RGB at eight, then YCbCr 4:2:2 at ten and at eight, with BT.2020's matrix (`dp::streamFor`).
+
+Over HDMI the AVI InfoFrame says BT.2020 RGB, in the full range where the display lets the source
+choose one, and a second, the Dynamic Range and Mastering InfoFrame, goes out in generic packet 5.
+Over DisplayPort the main stream attributes' MISC1 leaves the encoding to a VSC packet (generic packet
+0), with the same metadata in another (generic packet 3), both sent from the DIG's packet memory,
+powered for them (`Pipe::startDpPackets`). [modeset.h](modeset.h) builds them. The metadata is the
+display's own: its primaries where they are wide and otherwise Display P3's, and its brightest and
+darkest from its EDID, 1000 cd/m² where it does not say (`display::color::hdrOf`), since the
+compositor fits every picture to those. It does not change with what is shown. HDR10+, Dolby Vision
+and HLG are not sent.
 
 ## Reference data
 
@@ -1988,10 +2026,12 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   its linear one. No surface is scaled or split across two pipes as amdgpu splits a display
   alone. See
   [Multiple displays](../../services/displays.md#limitations).
+- **Eight bits a component outside HDR.** A display that is not lit in [HDR](#hdr) is sent eight bits
+  a component, dithered, even where it takes ten.
 - **DisplayPort without sound, several streams or repeaters.** A DisplayPort display is lit as one
-  stream in RGB at 24 bits a pixel, or YCbCr 4:2:2 where RGB does not fit, with no audio, no Multi-Stream Transport (a sink that takes it is
-  put in single-stream mode), and no repeaters trained in non-transparent mode; DSC and DisplayPort
-  2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
+  stream in RGB, or YCbCr 4:2:2 where RGB does not fit, with no audio, no Multi-Stream Transport (a
+  sink that takes it is put in single-stream mode), and no repeaters trained in non-transparent mode;
+  DSC and DisplayPort 2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
   assumes four lanes, so a link at HBR3 (810 MHz) can run at a level whose PHY clock is 800 MHz.
   See [Verifying and lighting a link](#verifying-and-lighting-a-link).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in

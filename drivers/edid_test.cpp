@@ -123,6 +123,11 @@ int main() {
     auto truncated = parseEdid(bytes);
     check("without it, HDMI 1.4's block gives the TMDS limit",
           truncated && (truncated->maxTmdsKhz == 300'000) && !truncated->scdc);
+    check("HDMI 1.4's block without deep color says so", truncated && !truncated->deepColor30);
+    bytes[128 + 4 + 6] = 0x30;
+    fixChecksum(bytes, 1);
+    auto deep = parseEdid(bytes);
+    check("and with 30-bit deep color that too", deep && deep->deepColor30);
   }
 
   // Without the extension, as a display that sends only its base block.
