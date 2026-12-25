@@ -216,6 +216,10 @@ inline ui::Icon glyphOf(bar::Picture picture) {
     return ui::Icon::Gpu;
   case bar::Picture::Camera:
     return ui::Icon::Camera;
+  case bar::Picture::Microphone:
+    return ui::Icon::Microphone;
+  case bar::Picture::MicrophoneMuted:
+    return ui::Icon::MicrophoneMuted;
   }
   return ui::Icon::None;
 }

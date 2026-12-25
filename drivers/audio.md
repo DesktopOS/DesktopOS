@@ -166,6 +166,9 @@ playback alone. A suspend holds a recording where it is, and it goes on after wa
 VirtioSound lists one input, `Microphone`, and gives the device eight buffers of a period each
 in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones.
 
+The [microphone service](../services/microphones.md) is the client of every one of them, and
+shares their sound between programs.
+
 ## Trying sound
 
 Attach a sound device explicitly. `--audio-device` defaults to `virtio`; `hda`
@@ -181,7 +184,9 @@ tools/run.py production x86_64 --audio coreaudio --audio-device hda
 
 Open Terminal and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
 diagnostic submits a quiet 440 Hz stereo tone through the [Audio service](../services/audio.md),
-which owns device prebuffering, mixing, and consumption replies.
+which owns device prebuffering, mixing, and consumption replies. `mic test` shows how loud what a
+microphone hears is, and `mic record FILE` saves it
+([from a command line](../services/microphones.md#from-a-command-line)).
 
 `--audio none` attaches a device with QEMU's silent backend, which also records silence, as
 the `useMicrophones` test does. `--microphone` with `--audio coreaudio` records from the

@@ -27,6 +27,8 @@ interface BarItem {
     memory @12;
     gpu @13;
     camera @14;
+    microphone @15;
+    microphoneMuted @16;
   }
 
   # What a battery shows in its middle: the percentage `value` stands for, a charging bolt or a

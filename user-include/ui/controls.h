@@ -270,8 +270,11 @@ enum class Icon : uint8_t {
   Memory,
   Gpu,
 
-  // A video camera, for the bar while a program uses one.
+  // A video camera and a microphone, for the bar while a program uses one, and a microphone crossed
+  // out while it is muted.
   Camera,
+  Microphone,
+  MicrophoneMuted,
 
   // The power symbol's ring turned into an arrow, for restarting the machine.
   Restart,

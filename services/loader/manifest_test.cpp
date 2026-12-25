@@ -606,7 +606,8 @@ int run() {
         !loader::covers(full, "windows:interrupt") || !loader::covers(full, "devices:gpu") ||
         !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
         !loader::covers(full, "sockets:dev/Doom") || !loader::covers(full, "bluetooth.passkeys") ||
-        !loader::covers(full, "camera") || !loader::allows(full, "devices", scopes) ||
+        !loader::covers(full, "camera") || !loader::covers(full, "microphone") ||
+        !loader::allows(full, "devices", scopes) ||
         (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
@@ -1036,6 +1037,9 @@ int run() {
              std::pair{"devices:hid", BundleUse::kAsked},
              std::pair{"camera", BundleUse::kAsked},
              std::pair{"devices:camera", BundleUse::kRefused},
+             std::pair{"microphone", BundleUse::kAsked},
+             std::pair{"microphone.control", BundleUse::kRefused},
+             std::pair{"devices:audio-input", BundleUse::kRefused},
              std::pair{"vms.docker", BundleUse::kAsked},
              std::pair{"vms.guests", BundleUse::kAsked},
              std::pair{"vms", BundleUse::kRefused},

@@ -43,6 +43,8 @@
     "memory": { "source": "controls/memory.svg" },
     "gpu": { "source": "controls/gpu.svg" },
     "camera": { "source": "controls/camera.svg" },
+    "microphone": { "source": "controls/microphone.svg" },
+    "microphone-muted": { "source": "controls/microphone-muted.svg" },
     "restart": { "source": "controls/restart.svg" },
     "disk": { "source": "controls/disk.svg" }
   }

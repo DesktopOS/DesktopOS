@@ -185,7 +185,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   person's programs do on a system without sandboxes, and executable memory: the services they
   use, `network:internet` and `network:local`, the person's keys and passwords (`keys:ssh`,
   `keys:password`, `keys:ntlm`, `keys:manage`), `keys:secret` and `keys:own` for its own secrets and
-  keys, `logger:read` and `logger:levels`, `devices:gpu`, `devices:hid`, `camera`, `sockets:dev` for connecting to
+  keys, `logger:read` and `logger:levels`, `devices:gpu`, `devices:hid`, `camera`, `microphone` and
+  `microphone.control`, `sockets:dev` for connecting to
   [applications' sockets](../services/local-sockets.md#application-sockets), `windows:bar` for an
   [item on the bar](bar/README.md#items-of-applications), `windows:interrupt` for
   [interrupting a person](../services/status.md#who-may-interrupt), `policy:propose` for [asking a
@@ -828,6 +829,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `devices:hid` | Asked: HID devices, such as game controllers and security keys, whose keyboards', pointers' and digitizers' input and output are withheld ([HID devices for programs](../drivers/i2c.md#programs)) |
 | `windows:interrupt` | Asked: showing a [toast](../services/status.md#who-may-interrupt) over whatever the person is doing and over the lock screen, which Settings can turn off |
 | `camera` | Asked: the cameras' pictures, through the [camera service](../drivers/camera.md#the-camera-service), while the bar names it |
+| `microphone` | Asked: sound from the microphones, through the [microphone service](../services/microphones.md#who-may-record), while the bar names it; muting them and setting their level is `microphone.control`, which no installed application has |
 | `vms.docker` | Asked: [Docker's engine](../services/vms.md#docker) in Linux, whose containers reach what Linux may, and which asks the person before Linux is given a folder a container binds |
 | `vms.guests` | Asked: [virtual machines](../services/vms.md#other-monitors) it runs itself, which reach only what it does |
 

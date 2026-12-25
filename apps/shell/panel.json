@@ -16,7 +16,7 @@
       "type": "array",
       "title": "Bar items",
       "description": "Order of the status icons before the clock, each by its service's name or its application's program path. Unlisted icons follow by name.",
-      "default": ["bar.processor", "bar.memory", "bar.gpu", "bar.camera", "bar.battery", "bar.brightness", "bar.volume", "bar.bluetooth", "bar.wireless"],
+      "default": ["bar.processor", "bar.memory", "bar.gpu", "bar.camera", "bar.microphone", "bar.battery", "bar.brightness", "bar.volume", "bar.bluetooth", "bar.wireless"],
       "items": {"type": "string"}
     },
     "hidden": {

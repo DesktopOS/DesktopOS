@@ -1812,6 +1812,25 @@ cameras_test = executable(
 )
 test('camera service', cameras_test)
 
+# The machine's microphones, shared between the programs that record and named on the bar while one
+# does. The mixer's resampler gives each program the rate it asked for. See services/microphones.md.
+capnp_schemas += {'microphones': 'services/microphones/microphones.capnp'}
+program_sources += {'Microphones': files('microphones/microphones.cpp', 'audio/mixer.cpp')}
+program_libraries += {'Microphones': ['settings', 'bar']}
+program_schemas += {
+  'Microphones': ['microphones', 'audio', 'baritem', 'device', 'power', 'service_registry', 'logger'],
+}
+service_programs += ['Microphones']
+package_manifests += files('microphones/microphones.json')
+
+microphones_test = executable(
+  'microphones-test',
+  files('microphones/microphones_test.cpp', 'audio/mixer.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('microphone service', microphones_test)
+
 bluetooth_item_test = executable(
   'bluetooth-item-test',
   files('bluetooth/item_test.cpp'),

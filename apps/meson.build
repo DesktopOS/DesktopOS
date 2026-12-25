@@ -271,6 +271,7 @@ program_sources += {
     'testsuite/testsuite.cpp',
     'testsuite/audio.cpp',
     'testsuite/microphones.cpp',
+    'microphone/recording.cpp',
     'testsuite/iommu.cpp',
     'testsuite/network.cpp',
     'testsuite/wireless.cpp',
@@ -450,6 +451,7 @@ program_schemas += {
     'bluetoothpasskeys',
     'camera',
     'cameras',
+    'microphones',
     'network',
     'block',
     'volume',
@@ -1498,6 +1500,12 @@ program_extra_flags += {'Camera': skia_public_flags + camera_include_flags, 'cam
 app_programs += ['Camera']
 tool_programs += ['cam']
 package_manifests += files('camera/camera.json', 'camera/cam.json')
+
+# Recording, muting and choosing a microphone from a command line. See services/microphones.md.
+program_sources += {'mic': files('microphone/mic.cpp', 'microphone/recording.cpp')}
+program_schemas += {'mic': ['microphones', 'service_registry', 'terminal', 'logger']}
+tool_programs += ['mic']
+package_manifests += files('microphone/mic.json')
 
 camera_format_test = executable(
   'camera-format-test',

@@ -34,6 +34,8 @@ public:
   void retarget(uint32_t outputRate);
   void clear();
   void mix(std::span<int64_t> stereo);
+  // How many frames mix can give of the input queued, before it would run out and pad with silence.
+  uint32_t available() const;
   // Whether the last mix added anything but silence, after this source's gain.
   bool sounded() const { return sounded_; }
   std::vector<uint32_t> completed;

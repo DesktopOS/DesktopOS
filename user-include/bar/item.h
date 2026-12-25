@@ -42,7 +42,9 @@ enum class Picture : uint8_t {
   Processor,
   Memory,
   Gpu,
-  Camera
+  Camera,
+  Microphone,
+  MicrophoneMuted
 };
 enum class Supply : uint8_t { Battery, Charging, Mains };
 enum class Mark : uint8_t { None, Check, Radio };

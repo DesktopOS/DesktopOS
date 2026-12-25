@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Microphone",
+  "description": "Sound input.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "level": {
+      "type": "number",
+      "title": "Level",
+      "description": "50% is the microphone's own level.",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 50,
+      "x-ui-unit": "%",
+      "x-ui-control": "slider"
+    },
+    "muted": {
+      "type": "boolean",
+      "title": "Mute",
+      "description": "Every program that records hears silence.",
+      "default": false
+    },
+    "input": {
+      "type": "string",
+      "title": "Input",
+      "description": "The microphone to record from while it is connected. Empty uses a headset's when one is plugged in, and otherwise the built-in one.",
+      "default": "",
+      "x-ui-hidden": true
+    }
+  }
+}

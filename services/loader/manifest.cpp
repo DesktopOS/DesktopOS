@@ -986,6 +986,9 @@ BundleUse bundleUse(std::string_view entry) {
       // The computer's cameras, which the bar names a program for as long as it uses one
       // (drivers/camera.md#on-the-bar).
       {"camera", BundleUse::kAsked},
+      // Its microphones, which the bar names a program for alike. Muting them is
+      // `microphone.control`, the system's own (services/microphones.md#who-may-record).
+      {"microphone", BundleUse::kAsked},
       // Showing a toast over whatever the person is doing, and over the lock screen, for what
       // cannot wait (services/status.md#who-may-interrupt).
       {kInterruptUse, BundleUse::kAsked},

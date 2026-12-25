@@ -105,6 +105,20 @@ void Source::push() {
   --head_;
   history_[head_] = history_[head_ + taps_] = value;
 }
+uint32_t Source::available() const {
+  uint64_t queued = 0;
+  for (const auto &packet : packets_)
+    queued += packet.frames;
+  queued -= cursor_;
+  if (!taps_ || !queued)
+    return static_cast<uint32_t>(queued);
+  // The first frame takes advance_ of the input, and the nth a further
+  // (phase_ + (n - 1) * rate_) / outputRate_ in all.
+  if (queued < advance_)
+    return 0;
+  auto spare = (queued - advance_ + 1) * outputRate_ - 1;
+  return spare < phase_ ? 0 : static_cast<uint32_t>((spare - phase_) / rate_ + 1);
+}
 void Source::mix(std::span<int64_t> stereo) {
   sounded_ = false;
   for (size_t frame = 0; frame < stereo.size() / 2 && !empty(); ++frame) {

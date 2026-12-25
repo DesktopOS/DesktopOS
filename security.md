@@ -279,6 +279,16 @@ one that has stopped, or whose access was taken back and that was restarted, see
 ([the camera service](drivers/camera.md#the-camera-service)). Programs a person runs from a Terminal
 are not asked about, as with everything else they reach.
 
+### Microphones
+
+`microphone` gives a program sound, and the review sheet asks about it as it does about cameras: only
+the microphone service opens the devices, it copies sound to the programs recording at that moment,
+and the bar names them while they do and for a few seconds after. A person can mute the microphones
+for every program at once from the bar, and no installed application may unmute them, since that is a
+name of its own ([who may record](services/microphones.md#who-may-record)). Playing sound, which
+`audio` gives without asking, does not include recording: a driver serves the two as separate
+devices.
+
 ### Input devices
 
 `devices:hid` opens HID devices beside the drivers bound to them, as WebHID in Chromium and tools

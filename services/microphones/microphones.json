@@ -1,0 +1,6 @@
+{
+  "program": "Microphones",
+  "services": ["microphone", "microphone.control", "bar.microphone"],
+  "uses": ["devices:audio-input", "power.hold"],
+  "priority": "high"
+}

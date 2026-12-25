@@ -3,6 +3,8 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include "../microphone/recording.h"
+
 #include <algorithm>
 #include <atomic>
 #include <audio.capnp.h>
@@ -331,6 +333,67 @@ private:
   std::thread thread_;
 };
 
+// Records through the microphone service on a thread of its own, to check that a recording carries
+// on across a suspend.
+class SilentRecording {
+public:
+  SilentRecording() {
+    thread_ = std::thread([this] {
+      executor_.spawn(record());
+      executor_.run();
+      recording_.reset();
+      executor_.drain();
+    });
+  }
+  ~SilentRecording() {
+    executor_.post([this] { executor_.stop(); });
+    thread_.join();
+  }
+
+  // Whether the machine has a microphone, once that is known.
+  bool present() const {
+    while (!failed_ && !heard_) {
+      usleep(1000);
+    }
+    return !absent_;
+  }
+
+  // Whether `count` more periods come in the time they could take many times over.
+  bool goesOn(uint64_t count) const {
+    auto target = heard_ + count;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (heard_ < target) {
+      if (failed_ || (std::chrono::steady_clock::now() >= deadline)) {
+        return false;
+      }
+      usleep(1000);
+    }
+    return true;
+  }
+
+private:
+  base::Task record() {
+    recording_.emplace(executor_);
+    auto status = co_await recording_->open();
+    if (status == SystemCallError::kSuccess) {
+      status = co_await recording_->start("", {});
+      absent_ = status == SystemCallError::kNotFound;
+    }
+    while (status == SystemCallError::kSuccess) {
+      microphone::Sound sound;
+      status = co_await recording_->next(sound);
+      heard_ += status == SystemCallError::kSuccess;
+    }
+    failed_ = true;
+  }
+
+  base::Executor executor_;
+  std::optional<microphone::Recording> recording_;
+  std::atomic<bool> absent_{false}, failed_{false};
+  std::atomic<uint64_t> heard_{0};
+  std::thread thread_;
+};
+
 // Unlocks the session, which stays locked over a suspend.
 int unlockSession() {
   base::Executor executor;
@@ -541,6 +604,16 @@ int useSuspend(const std::string &dataRoot) {
     }
   }
 
+  // A recording, on a machine with a microphone, which goes on after waking too.
+  std::optional<SilentRecording> recording(std::in_place);
+  if (!recording->present()) {
+    recording.reset();
+  } else if (!recording->goesOn(1)) {
+    base::logError("Suspend: a recording did not start before the suspend.");
+    ++failures;
+    recording.reset();
+  }
+
   // The harness waits for QEMU to report the guest asleep, which follows this by the flush and
   // the devices suspending, then wakes it a second later.
   base::logInfo("SUSPEND requested");
@@ -565,6 +638,15 @@ int useSuspend(const std::string &dataRoot) {
       base::logError("Suspend: a stream did not start after the one playing across the suspend.");
       ++failures;
     }
+  }
+
+  if (recording) {
+    base::logInfo("Suspend: recording as the machine slept.");
+    if (!recording->goesOn(50)) {
+      base::logError("Suspend: the recording going on as the machine slept stopped after waking.");
+      ++failures;
+    }
+    recording.reset();
   }
 
   // The Device Manager has logged which.

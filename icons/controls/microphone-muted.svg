@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The microphone with a cross at its right, as the muted volume speaker has. -->
+  <path d="M5 2.5 V7.5" fill="none" stroke="#000000" stroke-width="4" stroke-linecap="round"/>
+  <path d="M1 7 C1 12.4 9 12.4 9 7 M5 11 V14 M2.5 14.3 H7.5" fill="none"
+        stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M11 3.5 L15 7.5 M15 3.5 L11 7.5" fill="none"
+        stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

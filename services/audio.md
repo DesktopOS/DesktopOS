@@ -99,7 +99,8 @@ device. Muted streams still consume input. All sources accumulate with wide sign
 final saturation to S16; clipping therefore does not depend on stream order.
 The master volume is applied to the summed samples before final saturation, unless
 the output takes it itself ([Master volume](#master-volume)). There is no limiter,
-channel routing, recording, or output per application.
+channel routing, or output per application. Recording is the
+[microphone service's](microphones.md).
 
 ## Latency
 

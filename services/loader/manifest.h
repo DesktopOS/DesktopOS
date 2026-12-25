@@ -397,14 +397,14 @@ inline constexpr size_t kMaximumShared = 64;
 // What full access has, as `uses` entries: the person's own authority, what any program they run
 // may do on a system without sandboxes, rather than the system's. It opens the services a person's
 // programs use, reaches the network, uses the person's keys, keeps secrets and keys of its own,
-// reads and sets the log, draws on the GPU, uses the cameras, talks to applications through their
-// sockets, puts items on the bar, ends other programs as it would elsewhere and proposes changes to
-// settings, and passes on what it was started with (`loader:delegate`, `loader:profile`). A launch
-// from full access gives a program what its declaration and this list both name, so a terminal
-// cannot start a system program with the system's privileges: the partition layer, file systems and
-// drivers, the trusted path, policy, opening programs as themselves, presenting on the display or
-// driving other windows. A service or scope added later is the system's until it is added here. See
-// library/loader.md#bounded-launches.
+// reads and sets the log, draws on the GPU, uses the cameras and microphones, talks to applications
+// through their sockets, puts items on the bar, ends other programs as it would elsewhere and
+// proposes changes to settings, and passes on what it was started with (`loader:delegate`,
+// `loader:profile`). A launch from full access gives a program what its declaration and this list
+// both name, so a terminal cannot start a system program with the system's privileges: the
+// partition layer, file systems and drivers, the trusted path, policy, opening programs as
+// themselves, presenting on the display or driving other windows. A service or scope added later is
+// the system's until it is added here. See library/loader.md#bounded-launches.
 inline constexpr std::string_view kFullAccess[] = {"logger",
                                                    "vfs",
                                                    "loader",
@@ -413,6 +413,8 @@ inline constexpr std::string_view kFullAccess[] = {"logger",
                                                    "bluetooth",
                                                    "bluetooth.passkeys",
                                                    "camera",
+                                                   "microphone",
+                                                   "microphone.control",
                                                    "crashreporter",
                                                    "devices",
                                                    "keys",

@@ -15,6 +15,7 @@ person does with it.
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
 | `bar.bluetooth` | [BluetoothDevices](../../drivers/bluetooth.md#the-bar-item) | a menu of paired devices, and of devices to pair with |
 | `bar.camera` | [Cameras](../../drivers/camera.md#on-the-bar) | a menu of the programs using a camera, while one does |
+| `bar.microphone` | [Microphones](../../services/microphones.md#on-the-bar) | the level, Mute, and the microphones to record from, while a program records or they are muted |
 | `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
 | `bar.processor`, `bar.memory`, `bar.gpu` | [Meters](../../services/meters.md) | a menu of the figures behind the meter's graph, Open Activity, and Hide from the Bar |
 

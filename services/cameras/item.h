@@ -9,6 +9,7 @@
 #pragma once
 #include <algorithm>
 #include <bar/item.h>
+#include <bar/programs.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,13 +26,6 @@ struct Use {
   bool operator==(const Use &) const = default;
 };
 
-// A program's name as a person knows it.
-inline std::string nameOf(const std::string &program) {
-  auto slash = program.rfind('/');
-  auto name = (slash == std::string::npos) ? program : program.substr(slash + 1);
-  return name.empty() ? "The system" : name;
-}
-
 // What the bar shows for `uses`, or once they are over, for the `last` ones while it is
 // `lingering`.
 inline bar::State stateOf(const std::vector<Use> &uses, const std::vector<Use> &last,
@@ -46,23 +40,17 @@ inline bar::State stateOf(const std::vector<Use> &uses, const std::vector<Use> &
   std::vector<Use> named;
   std::vector<std::string> programs;
   for (const auto &use : shown) {
-    Use one{nameOf(use.program), use.camera};
+    Use one{bar::programName(use.program), use.camera};
     if (std::ranges::find(named, one) == named.end()) {
       named.push_back(one);
     }
-    if (std::ranges::find(programs, one.program) == programs.end()) {
-      programs.push_back(one.program);
-    }
-  }
-
-  std::string list;
-  for (const auto &program : programs) {
-    list += (list.empty() ? "" : ", ") + program;
+    programs.push_back(use.program);
   }
   state.shown = true;
   state.name = "Camera";
   state.icon.picture = bar::Picture::Camera;
-  state.tooltip = (uses.empty() ? "Camera was used by " : "Camera in use by ") + list;
+  state.tooltip =
+      (uses.empty() ? "Camera was used by " : "Camera in use by ") + bar::programNames(programs);
   state.popup = bar::Popup::Menus;
   bar::Menu menu{"uses", {}, 0, 0};
   for (size_t index = 0; index < named.size(); ++index) {

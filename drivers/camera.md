@@ -12,7 +12,8 @@ cameras through the camera service, which shares them and names on the bar the p
 | [Cameras](../services/cameras/cameras.cpp) | The `camera` service: lists cameras, shares each between programs, and shows on the bar who uses one |
 | [Camera](../apps/camera/main.cpp) and [cam](../apps/camera/cam.cpp) | Show what a camera sees and take photos |
 
-A microphone beside a camera is an audio device of its own, and no part of this.
+A microphone beside a camera is an audio device of its own
+([Microphones](../services/microphones.md)), and no part of this.
 
 ## The driver
 

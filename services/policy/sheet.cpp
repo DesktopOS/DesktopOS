@@ -51,6 +51,7 @@ Meaning meaningOfUse(const std::string &entry) {
         "Such as security keys, and keyboard and mouse settings. It cannot see what you type or "
         "where you point."}},
       {"camera", {"Use the camera", "The bar shows a camera while it does."}},
+      {"microphone", {"Use the microphone", "The bar shows a microphone while it does."}},
       {"windows:interrupt",
        {"Interrupt you", "For what cannot wait, such as a call, over the lock screen too."}},
       {kLinuxControllers, {"Use game controllers", {}}},

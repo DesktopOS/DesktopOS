@@ -2378,6 +2378,7 @@ settings_schemas = {
   'system.lock': files('services/lock/settings.json')[0],
   'system.clipboard': files('services/compositor/clipboard.json')[0],
   'system.media': files('services/media/settings.json')[0],
+  'system.microphone': files('services/microphones/settings.json')[0],
   'system.meters': files('services/meters/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
