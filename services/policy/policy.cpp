@@ -6,6 +6,7 @@
  *   What a person has approved applications to do
  *   Desktop Policy Service
  **********************************************************/
+#include "../../library/window/restore.h"
 #include "../loader/manifest.h"
 #include "allowsheet.h"
 #include "approvals.h"
@@ -15,6 +16,7 @@
 #include "keysheet.h"
 #include "pairingsheet.h"
 #include "recents.h"
+#include "restores.h"
 #include "sheet.h"
 #include "stamp.h"
 
@@ -57,13 +59,15 @@ namespace {
 // service holds, the one that lets it ask whether a sandbox may use one of the person's keys, which
 // only the key agent holds, the one that lets it show a Bluetooth pairing's passkey, which only the
 // bluetooth service holds, the one that lets it list and take back what is kept, which only
-// Settings holds for its Privacy page, and the one that lets it ask which folders Linux sees, which
-// only VmManager holds.
+// Settings holds for its Privacy page, the one that lets it ask which folders Linux sees, which
+// only VmManager holds, and the one that lets it keep what brings programs back to their windows,
+// which only the compositor holds.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
 constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
 constexpr const char *kVmsScope = "vms";
+constexpr const char *kWindowsScope = "windows";
 
 // What a Linux guest given no hosts is asked about of the network, each a use as a bundle's
 // manifest writes it. See services/policy.md#linux.
@@ -85,6 +89,10 @@ constexpr const char *kRecentFile = "Recent.json";
 constexpr size_t kMostKept = 64;
 constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
+constexpr const char *kWindowsFile = "Windows.json";
+
+// The most windows one retainWindows names.
+constexpr size_t kMostWindows = 1024;
 
 // The entries applications keep for themselves, and the folder of the icon sets they name, which
 // the application catalog reads (Roots::kept in user-include/applications/catalog.h).
@@ -338,6 +346,38 @@ public:
   bool forgetRecent(const std::string &application, const std::string &path) {
     auto recents = loadRecents();
     return recents.forget(application, path) && keepRecents(recents);
+  }
+
+  // Keeps, forgets and finds how programs come back to their windows, for the compositor and the
+  // Open service.
+  SystemCallError keepWindow(const std::string &application, window::Restore restore) {
+    if (application.empty() || !window::acceptable(restore)) {
+      return SystemCallError::kInvalid;
+    }
+    auto restores = loadRestores();
+    if (!restores.keep(application, std::move(restore)) || keepRestores(restores)) {
+      return SystemCallError::kSuccess;
+    }
+    return SystemCallError::kUnexpected;
+  }
+  SystemCallError forgetWindow(const std::string &application, const std::string &id) {
+    auto restores = loadRestores();
+    if (!restores.forget(application, id)) {
+      return SystemCallError::kNotFound;
+    }
+    return keepRestores(restores) ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+  }
+  SystemCallError retainWindows(const std::vector<std::pair<std::string, std::string>> &windows) {
+    auto restores = loadRestores();
+    if (!restores.retain(windows) || keepRestores(restores)) {
+      return SystemCallError::kSuccess;
+    }
+    return SystemCallError::kUnexpected;
+  }
+  std::optional<window::Restore> window(const std::string &application, const std::string &id) {
+    auto restores = loadRestores();
+    const auto *found = restores.find(application, id);
+    return found ? std::optional(*found) : std::nullopt;
   }
 
   // Keeps `path` for `application` to see whenever it is opened, setting `kept` unless it is a
@@ -1062,6 +1102,32 @@ private:
     return recents;
   }
 
+  // How programs come back to their windows, read for each use as the recent documents are.
+  Restores loadRestores() {
+    Restores restores;
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(settings::state::file(kProgram, kWindowsFile), value, missing,
+                              error) &&
+        !restores.load(value)) {
+      base::logWarning("What windows hold could not be read, so none is kept.");
+    } else if (!missing && !error.message.empty()) {
+      base::logWarning("What windows hold could not be read: %s.", error.format().c_str());
+    }
+    return restores;
+  }
+
+  bool keepRestores(const Restores &restores) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kWindowsFile), restores.save(),
+                                error)) {
+      base::logWarning("What windows hold could not be kept: %s.", error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
   bool keepFolders(const Folders &folders) {
     settings::Diagnostic error;
     if (!settings::state::write(settings::state::file(kProgram, kFoldersFile), folders.save(),
@@ -1135,9 +1201,10 @@ private:
 class Connection final : public rpc::Policy::Service {
 public:
   Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayBluetooth,
-             bool mayManage, bool mayVms)
+             bool mayManage, bool mayVms, bool mayWindows)
       : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
-        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayVms_(mayVms) {}
+        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayVms_(mayVms),
+        mayWindows_(mayWindows) {}
 
   base::rpc::Handled review(ReviewContext context) override {
     std::string program = context.params().getProgram().cStr();
@@ -1593,6 +1660,70 @@ public:
     co_return;
   }
 
+  base::rpc::Handled keepWindow(KeepWindowContext context) override {
+    if (!mayWindows(context)) {
+      co_return;
+    }
+    auto status = keeper_.keepWindow(context.params().getApplication().cStr(),
+                                     window::read(context.params().getRestore()));
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetWindow(ForgetWindowContext context) override {
+    if (!mayWindows(context)) {
+      co_return;
+    }
+    auto status = keeper_.forgetWindow(context.params().getApplication().cStr(),
+                                       context.params().getId().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled retainWindows(RetainWindowsContext context) override {
+    if (!mayWindows(context)) {
+      co_return;
+    }
+    auto named = context.params().getWindows();
+    if (named.size() > kMostWindows) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    std::vector<std::pair<std::string, std::string>> windows;
+    for (auto window : named) {
+      windows.emplace_back(window.getApplication().cStr(), window.getId().cStr());
+    }
+    if (auto status = keeper_.retainWindows(windows); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled window(WindowContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto found =
+        keeper_.window(context.params().getApplication().cStr(), context.params().getId().cStr());
+    if (!found) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    desktop::window::write(*found, context.results().initRestore());
+    context.reply();
+    co_return;
+  }
+
 private:
   static void fillEntry(::KeptEntry::Builder into, const loader::KeptEntry &entry) {
     into.setId(entry.id.c_str());
@@ -1645,6 +1776,16 @@ private:
     return mayManage_;
   }
 
+  // Whether the caller was given policy:windows, failing the call if not.
+  template <typename Context> bool mayWindows(Context &context) {
+    if (!mayWindows_) {
+      base::logWarning("%s asked for what the compositor asks without policy:windows.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+    }
+    return mayWindows_;
+  }
+
   // Whether the caller was given policy:vms and `guest` is a Linux guest, failing the call if not.
   template <typename Context> bool mayAskFor(Context &context, const std::string &guest) {
     if (!mayVms_) {
@@ -1666,6 +1807,7 @@ private:
   const bool mayBluetooth_;
   const bool mayManage_;
   const bool mayVms_;
+  const bool mayWindows_;
 
   // The pairing sheet pairDevice is showing, or waiting to show.
   std::shared_ptr<PairingSheet> pairing_;
@@ -1681,19 +1823,21 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false, mayVms = false;
+    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false, mayVms = false,
+         mayWindows = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
       mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
       mayBluetooth = mayBluetooth || (std::string_view(scope.cStr()) == kBluetoothScope);
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
       mayVms = mayVms || (std::string_view(scope.cStr()) == kVmsScope);
+      mayWindows = mayWindows || (std::string_view(scope.cStr()) == kWindowsScope);
     }
 
     Caller caller;
     caller.connection =
         std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen,
-                                     mayKeys, mayBluetooth, mayManage, mayVms);
+                                     mayKeys, mayBluetooth, mayManage, mayVms, mayWindows);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

@@ -36,6 +36,10 @@ declares anything a person is asked about, and answers with what the person appr
 carries that to the Loader. Declining the sheet
 fails the call with `kCanceled`.
 
+`Open.restore` opens an application to come back to one of its windows that is asleep, with what the
+application itself kept for the window ([restore.md](restore.md)). Only the Shell may call it
+(`open:restore`), and it names only the application and the window's id.
+
 `Open.command` runs a command line as a person typing it would: the first argument names the
 program, as a bare name or an absolute path, and the rest are passed without expansion. Arguments
 are a way to drive a program, so only a caller given `open:command` may: the Shell, for the

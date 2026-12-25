@@ -183,8 +183,9 @@ public:
   bool available() const { return bool(options_.decode); }
 
   // Shows `item`, asking for it to be decoded unless it is a folder, or that nothing is selected
-  // for null, ending what was shown before.
-  void show(const Item *item);
+  // for null, ending what was shown before. A document starts at its page `page`, counted from
+  // zero.
+  void show(const Item *item, uint32_t page = 0);
 
   // Shows nothing, ending what was shown, and forgets the size it was given.
   void clear();
@@ -215,6 +216,10 @@ public:
   // Shows a document's previous or next page, as its buttons do; false when there is none there,
   // or what is shown is not a document.
   bool turn(int pages);
+
+  // The page of a document it shows or is turning to, counted from zero; nothing for what is not a
+  // document.
+  std::optional<uint32_t> page() const;
 
   // Where playing the recording or film the decode `request` answered has got to. One for a
   // request no longer shown is ignored.

@@ -38,6 +38,7 @@ void fill(::Opening::Builder built, const Opening &opening) {
     files[index].setLine(file.line);
     files[index].setColumn(file.column);
   }
+  built.setRestore(opening.restore.c_str());
   auto arguments = built.initArguments(static_cast<unsigned>(opening.arguments.size()));
   for (unsigned index = 0; index < arguments.size(); ++index) {
     arguments.set(index, opening.arguments[index].c_str());
@@ -56,6 +57,7 @@ Opening parse(::Opening::Reader given) {
   for (auto argument : given.getArguments()) {
     opening.arguments.emplace_back(argument.cStr());
   }
+  opening.restore = given.getRestore().cStr();
   return opening;
 }
 
@@ -285,6 +287,13 @@ std::optional<Intent> takeIntent() {
   }
   state.firstGiven = true;
   return state.first->intent;
+}
+
+std::string restoring() {
+  auto &state = process();
+  std::lock_guard lock(state.mutex);
+  takeStarted(state);
+  return state.first ? state.first->restore : std::string();
 }
 
 Joined join(const Opening &forwarded) {

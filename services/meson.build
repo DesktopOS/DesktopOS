@@ -58,6 +58,7 @@ program_sources += {
     'compositor/floating.cpp',
     'compositor/workspaces.cpp',
     'compositor/workspace-file.cpp',
+    'compositor/restores.cpp',
     'compositor/clipboard-pins.cpp',
     'compositor/seat.cpp',
     'compositor/idle.cpp',
@@ -147,6 +148,7 @@ capnp_schemas += {
   'window': 'services/compositor/window.capnp',
   # Imported by window and by the bar's baritem; see services/status.md.
   'status': 'library/window/status.capnp',
+  'restore': 'library/window/restore.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
   'filesystem': 'services/filesystem.capnp',
@@ -188,6 +190,7 @@ program_schemas += {
   # program the files dropped on its window.
   'Compositor': [
     'window',
+    'policy',
     'open',
     'baritem',
     'playback',
@@ -368,6 +371,7 @@ program_sources += {
     'policy/approvals.cpp',
     'policy/entries.cpp',
     'policy/recents.cpp',
+    'policy/restores.cpp',
     'policy/folders.cpp',
     'policy/keyanswers.cpp',
     'policy/allowsheet.cpp',
@@ -804,6 +808,25 @@ recents_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy recent documents', recents_test)
+
+# The records of how programs come back to their windows, tested the same way.
+restores_test = executable(
+  'restores-test',
+  files(
+    'policy/restores_test.cpp',
+    'policy/restores.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy restore records', restores_test)
 
 # The folders the Policy service keeps for applications, tested the same way.
 folders_test = executable(

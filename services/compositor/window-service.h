@@ -1,4 +1,5 @@
 #pragma once
+#include "../../library/window/restore.h"
 #include "../../library/window/status.h"
 #include "buffers.h"
 #include "clip.h"
@@ -589,6 +590,12 @@ public:
   using Report = std::function<window::StatusState(window::Status)>;
   void allowStatus(Report report) { report_ = std::move(report); }
 
+  // Takes how this window's program comes back to it, checked, or a record with no id to take that
+  // back; every tiled or floating window other than a dialog is given this. See
+  // services/restore.md.
+  using Remember = std::function<desktop::SystemCallError(window::Restore)>;
+  void allowRestore(Remember remember) { remember_ = std::move(remember); }
+
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
   void setClipboardGate(std::function<bool()> gate) { clipboardGate_ = std::move(gate); }
@@ -921,6 +928,12 @@ public:
     event.kind = desktop::compositor::Input::kClose;
     event.stopping = stopping;
     post(event);
+  }
+
+  // Asks for a close as another takes this one's window over, and shows nothing more it draws.
+  void retire() {
+    retired_ = true;
+    close();
   }
 
   // Queues one event, and completes a read waiting for one.
@@ -1745,6 +1758,24 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled setRestore(SetRestoreContext context) override {
+    if (embedded_ || !remember_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto restore = desktop::window::read(context.params().getRestore());
+    if (!restore.id.empty() && !desktop::window::acceptable(restore)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (auto status = remember_(std::move(restore)); status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
     if (embedded_) {
       context.fail(desktop::SystemCallError::kNoCall);
@@ -2122,7 +2153,7 @@ public:
 
   desktop::base::rpc::Handled commit(CommitContext context) override {
     auto wanted = context.params().getBuffer();
-    const auto *buffer = find(wanted);
+    const auto *buffer = retired_ ? nullptr : find(wanted);
 
     if (buffer == nullptr) {
       context.fail(desktop::SystemCallError::kNotFound);
@@ -2671,6 +2702,7 @@ private:
   Activate activateRequest_;
   Place placeRequest_;
   Report report_;
+  Remember remember_;
   ClipboardHost *clipboard_;
   std::function<bool()> clipboardGate_;
 
@@ -2719,6 +2751,9 @@ private:
   uint32_t showingScale_ = kUnitScale;
   // The shown commit said its translucent buffer is opaque around the surfaces embedded in it.
   bool opaqueAround_ = false;
+
+  // Its window is another service's now (retire).
+  bool retired_ = false;
   // What the window's buffers are drawn in, and what setColor gave for the next commit.
   Colors colors_;
   // What converts video samples made into pixels on the CPU from those colors to the output's.

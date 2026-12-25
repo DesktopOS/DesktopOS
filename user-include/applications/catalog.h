@@ -61,6 +61,11 @@ inline std::string entryIdentity(std::string_view application, std::string_view 
   return std::string(application) + std::string(kEntrySeparator) + std::string(id);
 }
 
+// The program an entry's identity is of, or for a program's own name or path, that.
+inline std::string programOf(std::string_view identity) {
+  return std::string(identity.substr(0, identity.find(kEntrySeparator)));
+}
+
 // The name of a bundle's own icon set, beside its program, compiled with the SDK's mkicons.py.
 inline constexpr const char *kBundleIcons = "Icons.icons";
 

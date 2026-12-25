@@ -361,11 +361,16 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   // windows on screen with none focused would swallow every key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
     if (const auto *named = placementOf(successor); !named || named->aside()) {
+      auto takes = [&within](const Placement &placement) {
+        return !placement.aside() && (within.empty() || !placement.shown().meet(within).empty());
+      };
       auto newest =
-          std::find_if(windows_.rbegin(), windows_.rend(), [&within](const Placement &placement) {
-            return !placement.aside() &&
-                   (within.empty() || !placement.shown().meet(within).empty());
+          std::find_if(windows_.rbegin(), windows_.rend(), [&takes](const Placement &placement) {
+            return takes(placement) && !placement.panel;
           });
+      if (newest == windows_.rend()) {
+        newest = std::find_if(windows_.rbegin(), windows_.rend(), takes);
+      }
       successor = newest == windows_.rend() ? 0 : newest->window;
     }
     refocus(successor, into);

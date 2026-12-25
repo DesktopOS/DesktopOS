@@ -204,6 +204,12 @@ A time-critical status is shown in the [toast](../../services/status.md#the-toas
 `Compositor.locked` to show less of it over the lock screen, asks the compositor to light a dark display
 for a new one, and adds each application that shows one to `system.panel.interrupt`.
 
+## Sleeping windows
+
+The shell draws what each window whose program is not running says, and has the Open service start
+the programs of those on screen ([restore.md](../../services/restore.md#waking-a-window)). It follows
+`Compositor.asleep`, and [asleep.cpp](asleep.cpp) does the rest.
+
 ## Bar items
 
 Every icon between the spacer and the clock is a [bar item](../../library/bar/README.md): a service

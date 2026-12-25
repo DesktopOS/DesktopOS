@@ -252,7 +252,10 @@ int run(int argc, char **argv) {
                name->second = catalog.titleOf(application);
              }
              return name->second;
-           }});
+           },
+       .restore = [](const std::string &shown) -> window::Restore {
+         return {.id = "settings", .url = open::kSettingsScheme + shown};
+       }});
   about.attach(application.host);
   privacy.attach(application.host);
   encryption.attach(application.host);

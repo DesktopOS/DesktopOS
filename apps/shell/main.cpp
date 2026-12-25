@@ -1,5 +1,6 @@
 #include "../../library/window/color.h"
 #include "../../library/window/status.h"
+#include "asleep.h"
 #include "hints.h"
 #include "model.h"
 #include "screenshots.h"
@@ -175,6 +176,7 @@ public:
     closeSurface();
     closeLauncher();
     closeHints();
+    asleep_.stop();
     desktop_.stop();
     // Following the catalog and the settings keeps directory watches waiting.
     catalogWatcher_.reset();
@@ -427,7 +429,7 @@ private:
   }
   void stopIfIdle() {
     auto idle = std::ranges::all_of(bars_, [](const auto &bar) { return bar->host->idle(); });
-    if (!running_ && !work_ && idle) {
+    if (!running_ && !work_ && idle && asleep_.idle()) {
       executor_.stop();
     }
   }
@@ -589,6 +591,7 @@ private:
       executor_.spawn(followApplicationItems());
       executor_.spawn(followStatuses());
       executor_.spawn(followLocked());
+      executor_.spawn(followAsleep());
     }
   }
 
@@ -785,6 +788,28 @@ private:
       }
       gatherStatuses();
       invalidate();
+    }
+  }
+
+  // Follows the windows whose programs are not running, opening the programs of those a person can
+  // see. See services/restore.md.
+  base::Task followAsleep() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->asleepRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the sleeping windows failed with %ld.",
+                       static_cast<long>(answered.status()));
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      asleep_.take(answered.results().getWindows(), *compositorClient_);
     }
   }
 
@@ -2976,6 +3001,7 @@ private:
     model_.current.icon = iconOfProgram(model_.current.application);
     resolvePinned();
     rebuildLauncher();
+    asleep_.invalidate();
     invalidate();
   }
 
@@ -3381,6 +3407,7 @@ private:
     barColors_ = ui::hudColors(appearance_.current().colors, ui::HudSurface::Bar);
     surfaceColors_ = std::make_shared<const ui::Colors>(
         ui::hudColors(appearance_.current().colors, ui::HudSurface::Popup));
+    asleep_.invalidate();
     invalidate();
   }
 
@@ -3455,6 +3482,20 @@ private:
       ui::hudColors(appearance_.current().colors, ui::HudSurface::Popup));
   // A bar for each output that has been in use, the first opened first.
   std::vector<std::unique_ptr<Bar>> bars_;
+
+  // The windows whose programs are not running, which look as a window does.
+  Asleep asleep_{
+      executor_,
+      fonts_,
+      pictures_,
+      appearance_.current().colors,
+      {.installed =
+           [this](const std::string &application) {
+             return catalog_.forProgram(application) != nullptr;
+           },
+       .titleOf = [this](const std::string &application) { return catalog_.titleOf(application); },
+       .iconOf = [this](const std::string &application) { return iconOfProgram(application); },
+       .idle = [this] { stopIfIdle(); }}};
 
   // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the
   // menus and the slider are overlays, surfaces above the tiled windows that take no space, and the

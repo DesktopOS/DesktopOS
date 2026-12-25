@@ -172,6 +172,7 @@ bool WindowHost::start() {
   executor_.spawn(configure());
   exportCommands();
   tellStatus();
+  tellRestore();
   if (options_.automation) {
     ++work_;
     executor_.spawn(offerAutomation());
@@ -227,6 +228,33 @@ base::Task WindowHost::tellingStatus() {
     }
   }
   tellingStatus_ = false;
+}
+
+void WindowHost::setRestore(window::Restore restore) {
+  if (restore == restore_) {
+    return;
+  }
+  restore_ = std::move(restore);
+  restorePending_ = true;
+  tellRestore();
+}
+
+// Tells the compositor how the window is restored, as tellStatus does its status.
+void WindowHost::tellRestore() {
+  if (!running_ || !started_ || !restorePending_ || tellingRestore_) {
+    return;
+  }
+  tellingRestore_ = true;
+  ++work_;
+  executor_.spawn(tellingRestore());
+}
+
+base::Task WindowHost::tellingRestore() {
+  Work held(*this);
+  while (running_ && std::exchange(restorePending_, false)) {
+    (void)co_await window_.setRestore(*restore_);
+  }
+  tellingRestore_ = false;
 }
 
 // A popup's content comes from the declaration that declares it, so every rebuild starts there.

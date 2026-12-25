@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem/name.h>
+#include <functional>
 #include <map>
 #include <optional>
 #include <settings/value.h>
@@ -47,6 +48,22 @@ struct Remembered {
   // When it was remembered, which no other place shares, so a window that went back to it is
   // known by it and the stalest is forgotten first.
   uint64_t used = 0;
+};
+
+// What save() keeps of an open window beside where it is, and restore() gives back, for the window
+// to be shown asleep there until its program comes back to it. See services/restore.md.
+struct Sleeper {
+  // Whose window it is, as its frame names it, and its title.
+  std::string application;
+  std::string title;
+
+  // The id its program gave it (Window.setRestore), or empty.
+  std::string id;
+
+  // Whether its program starts only once a person asks for it.
+  bool waits = false;
+
+  bool operator==(const Sleeper &) const = default;
 };
 
 // One task context: its own tree of stacks, its own floating layer, and the window that had focus
@@ -376,7 +393,11 @@ public:
   // and the records of the sets of displays, the one connected now as it is. Each window still open
   // counts as closed where it is, so its application goes back there, the one focused last in its
   // workspace counting as the last to close.
-  settings::Value save() const;
+  //
+  // And the windows `describe` gives something for, where each is, in the order of their tabs and
+  // the order they float in. Without it, none.
+  using Describe = std::function<std::optional<Sleeper>(uint32_t window)>;
+  settings::Value save(const Describe &describe = {}) const;
 
   // Replaces the workspaces and records with saved ones, all the workspaces on the first output,
   // which shows the one that was shown and becomes current; every other output shows a new
@@ -387,7 +408,15 @@ public:
   // workspace that was shown asks to be again. False, changing nothing, with `why` set, for an
   // invalid document. Case variants of an application are merged, with the last entry's places or
   // float choice used.
-  bool restore(const settings::Value &saved, std::string &why);
+  //
+  // The windows saved with it are given to `settle`, before those open now are placed. One it gives
+  // an identifier for is put where it was, as it was: the tab its stack shows, fullscreen, or
+  // focused last. It has gone back to the place remembered for it.
+  using Settle = std::function<uint32_t(const Sleeper &)>;
+  bool restore(const settings::Value &saved, std::string &why, const Settle &settle = {});
+
+  // The most windows one workspace is saved with.
+  static constexpr size_t kMaximumSaved = 256;
 
   // How many sets of displays have records, for tests.
   size_t sets() const { return sets_.size(); }
@@ -480,6 +509,20 @@ private:
 
   // Where a window is in a workspace, as a place remembered at `used`.
   static Remembered placeOf(const Workspace &workspace, uint32_t window, uint64_t used);
+
+  // A window as saved: what is kept of it, where it was, what its places are remembered by, or
+  // empty for one that asked to float, and whether its stack showed it and it was focused last.
+  struct Saved {
+    Sleeper window;
+    std::string placedAs;
+    Remembered place;
+    bool shown = false;
+    bool focused = false;
+  };
+  static std::optional<Saved> savedOf(const settings::Value &value);
+
+  // Puts the windows saved with the workspace `identifier` names where they were.
+  void settle(uint32_t identifier, const std::vector<Saved> &windows, const Settle &settle);
 
   // Records `place` first among `places`, replacing the place whose `used` is `took`, if there is
   // one, and dropping the stalest past kMaximumPlaces.

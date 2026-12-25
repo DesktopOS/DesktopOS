@@ -535,12 +535,13 @@ private:
     }
   }
 
-  // The window is titled with the folder it shows.
+  // The window is titled with the folder it shows, which is what it comes back to.
   void titled() {
     const auto &folder = browser_.folder();
     if (folder.empty() || folder == title_) {
       return;
     }
+    host.setRestore({.files = {{folder}}});
     title_ = folder;
     auto name = folder == "/" ? std::string("/") : ui::files::leaf(folder);
     host.perform([this, name = std::move(name)] { return host.window().setTitle(name); });

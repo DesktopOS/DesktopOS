@@ -33,6 +33,11 @@ struct Opening {
   Intent intent;
   std::vector<std::string> arguments;
 
+  // The id of the window the application is to come back to, one of its own that is asleep, for it
+  // to open a window with (window::Window::open); empty for any other opening. See
+  // services/restore.md.
+  std::string restore;
+
   bool empty() const { return intent.empty() && arguments.empty(); }
   bool operator==(const Opening &) const = default;
 };
@@ -75,6 +80,11 @@ struct Joined {
   // The opening went to the instance already running, so this program should end.
   bool delivered = false;
 };
+
+// The id of the window this process was opened to come back to, its first opening's `restore`, or
+// empty. The window library gives it to the process's first ordinary window; a program asks to find
+// what else it keeps for the window.
+Export std::string restoring();
 
 // Joins this process to its application's instance, once: later calls, from any thread, answer as
 // the first did. Started by the Open service, the process takes the channel it was started with,

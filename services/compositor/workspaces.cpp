@@ -74,6 +74,40 @@ Value shapeValue(const Layout::Shape &shape) {
   return Value(std::move(object));
 }
 
+// Adds where a window is, or goes back to, to what is saved of it.
+void addPlace(Value::Object &entry, const Remembered &place) {
+  if (place.stack != 0) {
+    entry.emplace_back("stack", Value(static_cast<int64_t>(place.stack)));
+  } else {
+    entry.emplace_back("area", rectangleValue(place.area));
+  }
+  if (place.fullscreen) {
+    entry.emplace_back("fullscreen", Value(true));
+  }
+}
+
+// The place addPlace saved, or none.
+std::optional<Remembered> placeIn(const Value &entry) {
+  Remembered place;
+  if (!entry.isObject()) {
+    return std::nullopt;
+  }
+  if (auto stack = unsignedOf(entry.find("stack"), 1)) {
+    place.stack = *stack;
+  } else if (auto area = rectangleOf(entry.find("area"))) {
+    place.area = *area;
+  } else {
+    return std::nullopt;
+  }
+  if (const auto *fullscreen = entry.find("fullscreen")) {
+    if (!fullscreen->isBoolean()) {
+      return std::nullopt;
+    }
+    place.fullscreen = fullscreen->asBoolean();
+  }
+  return place;
+}
+
 // The shape a value describes, or null. Layout::restore checks what is left: identifiers, ratios
 // and whole splits. Bounded in depth, since a file could nest without end.
 std::unique_ptr<Layout::Shape> shapeOf(const Value &value, size_t depth = 0) {
@@ -771,7 +805,7 @@ bool Workspaces::reset(size_t position) {
   return true;
 }
 
-settings::Value Workspaces::save() const {
+settings::Value Workspaces::save(const Describe &describe) const {
   Value::Array workspaces;
   for (const auto &workspace : workspaces_) {
     // What is remembered, with every window still open counted as closed where it is. They close
@@ -799,14 +833,7 @@ settings::Value Workspaces::save() const {
       Value::Array entries;
       for (const auto &place : list) {
         Value::Object entry;
-        if (place.stack != 0) {
-          entry.emplace_back("stack", Value(static_cast<int64_t>(place.stack)));
-        } else {
-          entry.emplace_back("area", rectangleValue(place.area));
-        }
-        if (place.fullscreen) {
-          entry.emplace_back("fullscreen", Value(true));
-        }
+        addPlace(entry, place);
         entries.push_back(Value(std::move(entry)));
       }
       places.emplace_back(application, Value(std::move(entries)));
@@ -825,6 +852,41 @@ settings::Value Workspaces::save() const {
       choices.emplace_back(application, Value(floats));
     }
     saved.emplace_back("floats", Value(std::move(choices)));
+
+    Value::Array open;
+    auto held = workspace.layout.windows();
+    held.insert(held.end(), floating.begin(), floating.end());
+    for (auto window : held) {
+      auto described = describe && (open.size() < kMaximumSaved) ? describe(window) : std::nullopt;
+      if (!described) {
+        continue;
+      }
+      Value::Object entry;
+      entry.emplace_back("application", Value(described->application));
+      entry.emplace_back("title", Value(described->title));
+      if (!described->id.empty()) {
+        entry.emplace_back("id", Value(described->id));
+      }
+      if (described->waits) {
+        entry.emplace_back("waits", Value(true));
+      }
+      if (auto found = applications_.find(window); found == applications_.end()) {
+        entry.emplace_back("apart", Value(true));
+      } else if (found->second.application != described->application) {
+        entry.emplace_back("placed", Value(found->second.application));
+      }
+      addPlace(entry, placeOf(workspace, window, 0));
+      if (workspace.layout.shown(window)) {
+        entry.emplace_back("shown", Value(true));
+      }
+      if (workspace.focus == window) {
+        entry.emplace_back("focused", Value(true));
+      }
+      open.push_back(Value(std::move(entry)));
+    }
+    if (!open.empty()) {
+      saved.emplace_back("windows", Value(std::move(open)));
+    }
     workspaces.push_back(Value(std::move(saved)));
   }
 
@@ -872,7 +934,91 @@ settings::Value Workspaces::save() const {
   return Value(std::move(document));
 }
 
-bool Workspaces::restore(const settings::Value &saved, std::string &why) {
+std::optional<Workspaces::Saved> Workspaces::savedOf(const settings::Value &value) {
+  auto place = value.isObject() ? placeIn(value) : std::nullopt;
+  if (!place) {
+    return std::nullopt;
+  }
+  auto whole = true;
+  auto text = [&](std::string_view key) {
+    const auto *found = value.find(key);
+    whole = whole && (!found || found->isString());
+    return found && found->isString() ? found->asString() : std::string();
+  };
+  auto flag = [&](std::string_view key) {
+    const auto *found = value.find(key);
+    whole = whole && (!found || found->isBoolean());
+    return found && found->isBoolean() && found->asBoolean();
+  };
+  Saved saved;
+  saved.window = {text("application"), text("title"), text("id"), flag("waits")};
+  saved.place = *place;
+  saved.placedAs = text("placed");
+  if (saved.placedAs.empty() && !flag("apart")) {
+    saved.placedAs = saved.window.application;
+  }
+  saved.shown = flag("shown");
+  saved.focused = flag("focused");
+  if (!whole || saved.window.application.empty()) {
+    return std::nullopt;
+  }
+  return saved;
+}
+
+void Workspaces::settle(uint32_t identifier, const std::vector<Saved> &windows,
+                        const Settle &settle) {
+  auto position = find(identifier);
+  if (position >= workspaces_.size()) {
+    return;
+  }
+  auto &workspace = workspaces_[position];
+  std::vector<uint32_t> shown;
+  for (const auto &saved : windows) {
+    auto window = settle ? settle(saved.window) : 0;
+    if (window == 0) {
+      continue;
+    }
+    if (saved.place.stack != 0) {
+      (void)workspace.layout.place(window, saved.place.stack);
+    } else {
+      workspace.floating.add(window, saved.place.area);
+    }
+    if (!saved.placedAs.empty()) {
+      // The place remembered for it, which counted it as closed there as it was saved.
+      auto &belonging = applications_[window] = {saved.placedAs, 0};
+      auto found = workspace.remembered.find(saved.placedAs);
+      if (found != workspace.remembered.end()) {
+        for (const auto &place : found->second) {
+          auto taken = std::ranges::any_of(applications_, [&](const auto &entry) {
+            return (entry.first != window) && (entry.second.place == place.used);
+          });
+          if (!taken && (place.stack == saved.place.stack) && (place.area == saved.place.area) &&
+              (place.fullscreen == saved.place.fullscreen)) {
+            belonging.place = place.used;
+            break;
+          }
+        }
+      }
+    }
+    if (saved.shown) {
+      shown.push_back(window);
+    }
+    if (saved.place.fullscreen) {
+      workspace.fullscreen = window;
+    }
+    if (saved.focused) {
+      workspace.focus = window;
+    }
+  }
+  for (auto window : shown) {
+    workspace.layout.select(window);
+  }
+  for (auto stack : workspace.layout.stacks()) {
+    release(workspace, stack);
+  }
+}
+
+bool Workspaces::restore(const settings::Value &saved, std::string &why, const Settle &settle) {
   auto refuse = [&why](const char *reason) {
     why = reason;
     return false;
@@ -893,6 +1039,7 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
   }
 
   std::vector<Workspace> restored;
+  std::vector<std::vector<Saved>> asleep;
   for (const auto &value : list->asArray()) {
     const auto *name = value.isObject() ? value.find("name") : nullptr;
     const auto *places = value.isObject() ? value.find("remembered") : nullptr;
@@ -931,30 +1078,41 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
       }
       std::vector<Remembered> list(entries.size());
       for (size_t index = entries.size(); index-- > 0;) {
-        const auto &entry = entries[index];
-        auto &place = list[index];
-        if (auto stack = unsignedOf(entry.isObject() ? entry.find("stack") : nullptr)) {
-          if (!std::ranges::contains(stacks, *stack)) {
-            return refuse("a place names a stack its tree does not have");
-          }
-          place.stack = *stack;
-        } else if (auto area = rectangleOf(entry.isObject() ? entry.find("area") : nullptr)) {
-          place.area = *area;
-        } else {
-          return refuse("a place is neither a stack nor an area");
+        auto place = placeIn(entries[index]);
+        if (!place) {
+          return refuse("a place is neither a stack nor an area, or fullscreen neither way");
         }
-        if (const auto *fullscreen = entry.find("fullscreen")) {
-          if (!fullscreen->isBoolean()) {
-            return refuse("a place's fullscreen is not true or false");
-          }
-          place.fullscreen = fullscreen->asBoolean();
+        if ((place->stack != 0) && !std::ranges::contains(stacks, place->stack)) {
+          return refuse("a place names a stack its tree does not have");
         }
-        place.used = ++clock_;
+        list[index] = *place;
+        list[index].used = ++clock_;
       }
       workspace.remembered[application] = std::move(list);
     }
+
+    // Its windows, whose stacks are kept until they are in them.
+    auto &windows = asleep.emplace_back();
+    if (const auto *open = value.find("windows")) {
+      if (!open->isArray() || open->asArray().size() > kMaximumSaved) {
+        return refuse("a workspace's windows are not a short list");
+      }
+      for (const auto &window : open->asArray()) {
+        auto saved = savedOf(window);
+        if (!saved) {
+          return refuse("a window has no application or place");
+        }
+        if ((saved->place.stack != 0) && !std::ranges::contains(stacks, saved->place.stack)) {
+          return refuse("a window is in a stack its tree does not have");
+        }
+        windows.push_back(std::move(*saved));
+      }
+    }
     for (auto stack : stacks) {
-      release(workspace, stack);
+      if (!std::ranges::contains(windows, stack,
+                                 [](const Saved &window) { return window.place.stack; })) {
+        release(workspace, stack);
+      }
     }
 
     if (const auto *floats = value.find("floats")) {
@@ -1061,6 +1219,10 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
       workspace.identifier = nextIdentifier_++;
     }
   }
+  std::vector<uint32_t> identifiers;
+  for (const auto &workspace : restored) {
+    identifiers.push_back(workspace.identifier);
+  }
   workspaces_ = std::move(restored);
   sets_ = std::move(sets);
   connections_ = sets_.size();
@@ -1072,6 +1234,9 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
   }
   connect();
   ++generation_;
+  for (size_t index = 0; index < identifiers.size(); ++index) {
+    this->settle(identifiers[index], asleep[index], settle);
+  }
 
   // A window that floats by its application's choice floats in the middle, at half the size.
   Rectangle middle{static_cast<int32_t>(first.width / 4), static_cast<int32_t>(first.height / 4),

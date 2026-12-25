@@ -24,6 +24,7 @@
 #include <window/cursor.h>
 #include <window/drag.h>
 #include <window/geometry.h>
+#include <window/restore.h>
 #include <window/status.h>
 
 // The client side of services/compositor/window.capnp: connecting to the compositor, creating
@@ -531,9 +532,14 @@ public:
   // (open::join, services/open.md#single-instances): a copy started while the instance runs hands
   // it an empty opening and ends here, and the instance's later openings bring its newest tiled
   // window forward unless the program follows them itself (open::follow).
+  //
+  // `restore`, for a tiled window, is the restore id of a window of the program's that is asleep,
+  // as an opening given to its running instance names one (open::Opening::restore): this window
+  // takes that one's place, whatever else it asks for. The first tiled window of a program opened
+  // to come back to one (open::restoring) does without being told. See setRestore.
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
                          Presentation presentation = Presentation::kNormal, uint32_t placement = 0,
-                         std::string entry = {});
+                         std::string entry = {}, std::string restore = {});
 
   // Opens the panel of one output, by the identifier Compositor.outputs gives it, as a shell does
   // for each output in use. open() with Role::kPanel opens the first output's.
@@ -660,6 +666,21 @@ public:
   // is nothing to tell them. Nothing if the compositor refused it, as it does one problemOf
   // objects to, or for the panel, an overlay or a dialog. See services/status.md.
   base::Async<std::optional<StatusState>> setStatus(Status status);
+
+  // Says how this program comes back to this window after the computer restarts, in place of what
+  // it said before: what it is then opened with, under an id that stays the window's, which
+  // restoreId() gives when `restore` has none. Call it whenever that changes; it is forgotten as
+  // the window closes, and nothing is kept for a program not opened as itself. False if the
+  // compositor refused it, as it does one acceptable() objects to, an id another open window of the
+  // program's has, or for the panel, an overlay or a dialog. forgetRestore() takes it back. See
+  // services/restore.md.
+  base::Async<bool> setRestore(Restore restore);
+  base::Async<bool> forgetRestore();
+
+  // The id this window is restored by: the one it was opened with, the last setRestore was given,
+  // or one made for it. The same each time the window comes back, and fit for a file's name, so
+  // what else the window held can be kept under it.
+  const std::string &restoreId();
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // granted width and height. A floating window or dialog takes it at once, which arrives
@@ -876,11 +897,14 @@ private:
   void noteReleased(std::span<const uint32_t> identifiers);
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation, uint32_t output,
-                           uint32_t placement = 0, std::string entry = {});
+                           uint32_t placement = 0, std::string entry = {},
+                           std::string restore = {});
   // The channel of a new window, as Compositor.createWindow gives it.
   static base::Async<base::Channel> make(base::Executor &executor, const char *title, Role role,
                                          Presentation presentation, uint32_t output,
-                                         uint32_t placement, std::string entry);
+                                         uint32_t placement, std::string entry,
+                                         std::string restore);
+  base::Async<bool> tellRestore(Restore restore);
   struct State;
 
   base::Executor &executor_;
@@ -897,5 +921,6 @@ private:
   bool stopped_ = false;
   bool translucent_ = false;
   bool opaqueAround_ = false;
+  std::string restoreId_;
 };
 } // namespace desktop::window

@@ -221,6 +221,19 @@ interface Open {
   # for a path no installed tunnel provider has; kCanceled as for `application`; kNotReady once the
   # machine has begun to stop.
   tunnel @16 (path :Text) -> (process :UInt32 $Rpc.handle(process));
+
+  # Opens `application`, as Compositor.asleep names what a sleeping window is for, to come back to
+  # the window with the restore id `id`. It is opened as itself with what its window's restore record
+  # holds, which it alone could have put there, or with nothing where there is none: its arguments,
+  # URL and files, of which it is given again those it was given before (services/open.md#recent-documents).
+  # An application of a single instance that is running is given the opening instead, which sets
+  # `delivered`. It does not come forward: the window is where it was.
+  #
+  # kAccessDenied unless the caller was given `open:restore`, which only the Shell declares; kInvalid
+  # for an `id` that cannot be one; kNotFound for an application that is not installed; and otherwise
+  # as `application` fails. See services/restore.md.
+  restore @17 (application :Text, id :Text)
+      -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
 }
 
 # A launch entry an application keeps for itself (Open.keepEntry). The bounds are
@@ -316,6 +329,11 @@ struct Opening {
   # a caller of the Open service passes, so a program can trust them as its own. Empty in the first
   # opening, whose arguments the program was started with.
   arguments @1 :List(Text);
+
+  # The id of the window the application is to come back to, one of its own that is asleep, which its
+  # window opened with it takes the place of (Compositor.createWindow's `restore`); empty for any
+  # other opening. See services/restore.md.
+  restore @2 :Text;
 }
 
 struct IntentFile {

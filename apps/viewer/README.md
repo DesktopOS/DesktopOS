@@ -4,7 +4,8 @@
 time: whatever a [preview](../../library/ui/files.md#previews) shows, through the same
 `PreviewPane` ([preview_pane.h](../../user-include/ui/files/preview_pane.h)) and the same helper,
 Previewer, started for each file restricted to reading only that file. It is opened from the
-launcher, run as `Viewer [file or folder...]`, or opened with files. It declares each type it
+launcher, run as `Viewer [--at file] [file or folder...]`, where `--at` names the file among them to
+show first, or opened with files; the line an opening names is a document's page. It declares each type it
 shows ([viewer.json](viewer.json), and `kShown` in [playlist.h](playlist.h)): pictures (`image/*`),
 the fonts and PDFs Previewer draws, and the recordings and films in the containers the
 [media engine](../../library/media/README.md) reads and in those it identifies for
@@ -13,7 +14,9 @@ extension installed that reads one, such a file shows its format and that it can
 [Open service](../../services/open.md#choosing-an-application) chooses the system's program before
 a bundle declaring the same type, so the Viewer opens them before Chromium, which declares many of
 them too. It declares folders (`inode/directory`) as well, which Files, first by name, still opens
-unless a person chooses the Viewer in Open With. Each opening starts a window of its own.
+unless a person chooses the Viewer in Open With. Each opening starts a window of its own, which after
+a restart [comes back](../../services/restore.md) with what it was opened with, showing the same file
+and page.
 
 It reads nothing it was not given. An opened program sees the files it was opened with and
 nothing else ([the powerbox](../../services/open.md#the-powerbox)), and the Viewer declares no

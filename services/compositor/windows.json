@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Windows",
+  "description": "How windows behave.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "restore": {
+      "type": "boolean",
+      "title": "Reopen windows",
+      "description": "Bring back the open windows after the computer restarts or shuts down. Turning this off takes effect at the next start.",
+      "default": true
+    }
+  }
+}

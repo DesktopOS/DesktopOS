@@ -45,6 +45,9 @@ unsaved, such as one never given a name, is under Open Unsaved in the menu, name
 first words, the nine latest first. One in use by another window is not listed. A draft no one opens
 is removed after 30 days.
 
+After a restart the window [comes back](../../services/restore.md) with its file at the line it was
+at, and with what was not saved.
+
 ## Commands
 
 The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run, in

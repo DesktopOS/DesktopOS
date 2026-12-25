@@ -807,6 +807,111 @@ int main() {
     check("and it stays fullscreen", later.shown().fullScreen() == 7);
   }
 
+  // Windows saved with an arrangement come back where they were, holding their applications'
+  // places.
+  {
+    using desktop::compositor::Sleeper;
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    auto &here = workspaces.shown();
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Terminal", 1, middle);
+    workspaces.open(3, "Editor", 1, middle);
+    here.layout.select(1);
+    workspaces.open(4, "Settings", 1, middle, Workspaces::Request::kFloating);
+    workspaces.open(5, "Shop//cart", 2, middle);
+    workspaces.open(6, "Tool", 2, middle);
+    here.layout.select(5);
+    here.focus = 3;
+    workspaces.create("Mail");
+    workspaces.show(1);
+    workspaces.open(7, "Mail", 0, middle, Workspaces::Request::kFullscreen);
+    workspaces.show(0);
+    const auto &before = workspaces.at(0);
+
+    auto describe = [](uint32_t window) -> std::optional<Sleeper> {
+      switch (window) {
+      case 1:
+        return Sleeper{"Editor", "one.txt", "a"};
+      case 2:
+        return Sleeper{"Terminal", "Terminal", "b"};
+      case 3:
+        return Sleeper{"Editor", "three.txt", "c", true};
+      case 4:
+        return Sleeper{"Settings", "Settings", "settings"};
+      case 5:
+        return Sleeper{"Shop", "Cart", ""};
+      case 7:
+        return Sleeper{"Mail", "Inbox", "d"};
+      default:
+        return std::nullopt;
+      }
+    };
+    auto saved = workspaces.save(describe);
+    check("windows are saved only when they are described",
+          workspaces.save().find("workspaces")->asArray()[0].find("windows") == nullptr &&
+              saved.find("workspaces")->asArray()[0].find("windows")->asArray().size() == 5);
+
+    Workspaces restored;
+    restored.resize(0, 1000, 800);
+    std::vector<Sleeper> seen;
+    std::string why;
+    check("an arrangement restores with its windows",
+          restored.restore(saved, why, [&](const Sleeper &window) {
+            seen.push_back(window);
+            return static_cast<uint32_t>(100 + seen.size());
+          }));
+    auto identifierOf = [&](std::string_view title) {
+      auto found = std::ranges::find(seen, title, &Sleeper::title);
+      return found == seen.end() ? 0 : static_cast<uint32_t>(101 + (found - seen.begin()));
+    };
+    auto one = identifierOf("one.txt"), two = identifierOf("Terminal"),
+         three = identifierOf("three.txt"), four = identifierOf("Settings"),
+         five = identifierOf("Cart"), seven = identifierOf("Inbox");
+    check("as they were described",
+          seen.size() == 6 && seen[one - 101] == describe(1) && seen[three - 101] == describe(3));
+    auto &first = restored.at(0);
+    check("each where it was", first.areaOf(one) == before.areaOf(1) &&
+                                   first.areaOf(two) == before.areaOf(2) &&
+                                   first.areaOf(four) == before.areaOf(4));
+    check("in the order of its tabs", first.layout.tabs(one) == std::vector<uint32_t>{one, three} &&
+                                          first.layout.shown(one) && !first.layout.shown(three));
+    check("focused last as it was", first.focus == three);
+    check("in its own workspace, fullscreen if it was",
+          restored.at(1).fullScreen() == seven && restored.at(1).layout.holds(seven));
+    check("each holds the place remembered for its application",
+          restored.applicationOf(five) == "Shop//cart" && restored.applicationOf(four).empty());
+
+    auto again = restored.save([&](uint32_t window) -> std::optional<Sleeper> {
+      return window > 100 ? std::optional(seen[window - 101]) : std::nullopt;
+    });
+    check("and is saved again as it was", again == saved);
+
+    restored.open(9, "Mail", 0, middle);
+    check("a new window of an application whose place is held opens elsewhere",
+          first.layout.holds(9));
+    restored.show(1);
+    restored.open(10, "Mail", seven, middle);
+    check("beside it",
+          restored.shown().layout.stack(10) != 0 && restored.shown().fullScreen() == seven);
+
+    // One not taken leaves no stack behind, but where its application's windows go back to.
+    Workspaces without;
+    without.resize(0, 1000, 800);
+    check("windows may be left out", without.restore(saved, why));
+    check("with the stacks they were in kept for their applications",
+          without.at(0).layout.order().empty() && !without.at(0).layout.stacks().empty());
+
+    auto changed = saved;
+    changed.find("workspaces")
+        ->asArray()[0]
+        .find("windows")
+        ->asArray()[0]
+        .set("stack", desktop::settings::Value(999));
+    check("a window in a stack that does not exist is refused", !restored.restore(changed, why));
+  }
+
   // Each output shows one of its own workspaces, and showing one on an output leaves the others.
   {
     Workspaces workspaces;

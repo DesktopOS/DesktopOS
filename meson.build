@@ -951,11 +951,11 @@ foreach path : capnp_import_paths
   capnp_rpc_import_flags += ['--import-path', path]
 endforeach
 
-# The status schema first, and every other after it: the window and baritem interfaces both carry its
-# record, so whatever includes either's header includes this one's.
+# The status and restore schemas first, and every other after them: several interfaces carry their
+# records, so whatever includes the header of one includes theirs.
 foreach first : [true, false]
   foreach name, schema : capnp_schemas
-    if (name == 'status') != first
+    if (name in ['status', 'restore']) != first
       continue
     endif
 
@@ -964,7 +964,7 @@ foreach first : [true, false]
         name + '-schema',
         input: files(schema),
         output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
-        depends: first ? [] : [capnp_generated['status']],
+        depends: first ? [] : [capnp_generated['status'], capnp_generated['restore']],
         depend_files: capnp_version_header,
         command: [
           capnp_tool,
@@ -2385,6 +2385,7 @@ settings_schemas = {
   'system.shares': files('services/smbfs/settings.json')[0],
   'system.time': files('services/time/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
+  'system.windows': files('services/compositor/windows.json')[0],
   'system.wireless': files('services/wireless/settings.json')[0],
 }
 

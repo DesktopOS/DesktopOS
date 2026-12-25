@@ -35,7 +35,8 @@ reason. Steps that need the service that ended fail, are logged, and the sequenc
 continues; the Loader restarts the machine itself if this one has not within 30 seconds.
 See [When a service ends](../library/loader.md#when-a-service-ends).
 
-`Compositor.closeAll` sends an advisory close to every window. The Shell exits
+`Compositor.closeAll` sends an advisory close to every window, once the compositor has saved which
+windows [come back](restore.md) after the start that follows. The Shell exits
 when its panel receives that event, as other windowed apps do. The command-line
 `shutdown` utility finishes its output before requesting the stop and sets
 `readyToStop`, as `sysinstall --reboot` does once its install is flushed; the

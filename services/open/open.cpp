@@ -6,6 +6,7 @@
  *   Opening programs as themselves
  *   Desktop Open Service
  **********************************************************/
+#include "../../library/window/restore.h"
 #include "../loader/manifest.h"
 #include "chooser.h"
 #include "sniffer.h"
@@ -80,6 +81,10 @@ constexpr const char *kFoldersScope = "folders";
 // The scope of `open` that lets a caller start tunnel providers, which only the network service
 // holds. See services/network.md#providers.
 constexpr const char *kTunnelScope = "tunnel";
+
+// The scope of `open` that lets a caller open applications to come back to their windows, which
+// only the Shell holds. See services/restore.md.
+constexpr const char *kRestoreScope = "restore";
 
 // Where the system's applications are, each named by its catalog name.
 constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
@@ -320,6 +325,12 @@ struct Asked {
 
   // Whether it runs with no window and no Terminal (Loader.launch's `background`).
   bool background = false;
+
+  // For an application coming back to a window of its own (Open.restore), the window's id. The
+  // intent is then what the application said was open in it, and `held` the files of it that it was
+  // given before, which alone it is given again. See services/restore.md.
+  std::string restore;
+  std::vector<std::pair<std::string, bool>> held;
 };
 
 // Opens programs through the Loader, for every caller.
@@ -925,12 +936,13 @@ public:
     if (single) {
       held.emplace(co_await instancesLock_.lock());
       if (auto *running = instance(application)) {
-        Opening given{.intent = opening.intent};
+        Opening given{.intent = opening.intent, .restore = opening.restore};
         if (!opening.arguments.empty()) {
           given.arguments.assign(opening.arguments.begin() + 1, opening.arguments.end());
         }
-        status =
-            co_await deliver(*running, given, opening.grantor, opening.asker, opening.requester);
+        status = co_await deliver(*running, given,
+                                  opening.restore.empty() ? filesOf(opening.intent) : opening.held,
+                                  opening.grantor, opening.asker, opening.requester);
         if (status != SystemCallError::kPeerClosed) {
           if ((status != SystemCallError::kSuccess) &&
               (!opening.retried || (status != SystemCallError::kAccessDenied))) {
@@ -961,6 +973,19 @@ public:
     // What it sees whenever it is opened, as the person chose it.
     auto asked = SystemCallError::kSuccess;
     auto kept = co_await chosenFolders(application, asked);
+
+    // And what it had open in a window it comes back to, with the files beside them it reads with
+    // them.
+    if (!opening.held.empty()) {
+      std::vector<std::string> paths;
+      for (const auto &file : opening.held) {
+        kept.push_back(file);
+        paths.push_back(file.first);
+      }
+      for (auto &sibling : related(application, paths)) {
+        kept.emplace_back(std::move(sibling), false);
+      }
+    }
 
     auto request = loader.launchRequest();
     request.setName(opening.name.c_str());
@@ -994,7 +1019,7 @@ public:
     // it has openings to take, which a Terminal could not pass on.
     request.setTerminal(opening.terminal && opening.intent.empty() && !single);
     request.setBackground(opening.background);
-    if (!opening.intent.empty()) {
+    if (!opening.intent.empty() && opening.restore.empty()) {
       auto grants = request.initGrants(static_cast<unsigned>(opening.intent.files.size()));
       for (unsigned index = 0; index < grants.size(); ++index) {
         grants[index].setPath(opening.intent.files[index].path.c_str());
@@ -1018,7 +1043,7 @@ public:
     // The intent, as the program's first opening. A single instance is always given the channel,
     // and its other end is kept for the openings after.
     base::Channel openings;
-    if (single || !opening.intent.empty()) {
+    if (single || !opening.intent.empty() || !opening.restore.empty()) {
       base::ChannelPair pair;
       try {
         pair = base::Channel::create();
@@ -1027,7 +1052,8 @@ public:
         status = base::errorOf(thrown);
         co_return base::Process();
       }
-      if (auto written = writeOpening(pair.first, {.intent = opening.intent});
+      if (auto written =
+              writeOpening(pair.first, {.intent = opening.intent, .restore = opening.restore});
           written != SystemCallError::kSuccess) {
         transport.stop();
         status = written;
@@ -1043,12 +1069,8 @@ public:
 
     auto launched = co_await request.send();
     transport.stop();
-    if (launched.ok() && !opening.intent.files.empty()) {
-      std::vector<std::pair<std::string, bool>> given;
-      for (const auto &file : opening.intent.files) {
-        given.emplace_back(file.path, file.write);
-      }
-      (void)co_await remember(application, given);
+    if (launched.ok() && !opening.intent.files.empty() && opening.restore.empty()) {
+      (void)co_await remember(application, filesOf(opening.intent));
     }
     if (!launched.ok()) {
       status = launched.status();
@@ -1187,7 +1209,8 @@ public:
       } else if (rejoin && (running->openings.peerId() != 0)) {
         co_return SystemCallError::kBusy;
       } else if (!rejoin) {
-        auto status = co_await deliver(*running, opening, session, 0, session);
+        auto status =
+            co_await deliver(*running, opening, filesOf(opening.intent), session, 0, session);
         if (status != SystemCallError::kPeerClosed) {
           delivered = (status == SystemCallError::kSuccess);
           co_return status;
@@ -1244,6 +1267,57 @@ public:
     return applications::isLinux(application) || catalog_.readLinuxTool(application);
   }
 
+  // The installed application a sleeping window is for, named as Catalog::forProgram names one: the
+  // entry it keeps for itself, or its first, or null. Reads the catalog for the request (refresh).
+  const applications::Entry *installedFor(const std::string &application) {
+    refresh();
+    return catalog_.forProgram(application);
+  }
+
+  // Sets what `opening` comes back to the window it names with: what its application kept for the
+  // window, and of the files in it, those on its recent documents, which it was given before. False
+  // where it kept nothing.
+  base::Async<bool> recall(const std::string &application, Asked &opening) {
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await policy(status);
+    if (!connection) {
+      base::logWarning("What a window of %s held could not be read: %ld.", application.c_str(),
+                       static_cast<long>(status));
+      co_return false;
+    }
+    auto request = connection->policy.windowRequest();
+    request.setApplication(application.c_str());
+    request.setId(opening.restore.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    auto kept = window::read(answer.results().getRestore());
+    opening.arguments.insert(opening.arguments.end(), kept.arguments.begin(), kept.arguments.end());
+    opening.intent.url = kept.url;
+    if (kept.files.empty()) {
+      co_return true;
+    }
+    auto recentRequest = connection->policy.recentRequest();
+    recentRequest.setApplication(application.c_str());
+    auto recent = co_await recentRequest.send();
+    for (const auto &file : kept.files) {
+      auto &opened =
+          opening.intent.files.emplace_back(IntentFile{file.path, false, file.line, file.column});
+      if (!recent.ok()) {
+        continue;
+      }
+      for (auto given : recent.results().getFiles()) {
+        if (filesystem::view::same(given.getPath().cStr(), file.path)) {
+          opened.write = given.getWrite();
+          opening.held.emplace_back(file.path, opened.write);
+          break;
+        }
+      }
+    }
+    co_return true;
+  }
+
   // The folders a person chose for `application`, each a path and whether it may be changed, as
   // the Policy service keeps them; none, with `status` set, if it could not be asked.
   base::Async<std::vector<std::pair<std::string, bool>>>
@@ -1296,22 +1370,31 @@ private:
     });
   }
 
-  // Gives the running instance an opening: first the intent's files, as `grantor` sees them when it
-  // is not zero, for `asker`, with the files beside them it declares it reads with them; then it
-  // lets the instance bring a window forward, where `requester` is a program a person is using, and
-  // writes the opening itself. kPeerClosed when it has ended or stopped taking openings, so another
-  // is to be started; kBusy when it has left too many unread.
-  base::Async<SystemCallError> deliver(Running &running, const Opening &opening, uint64_t grantor,
-                                       uint64_t asker, uint64_t requester) {
+  // An intent's files, each its path and whether it may be changed.
+  static std::vector<std::pair<std::string, bool>> filesOf(const Intent &intent) {
+    std::vector<std::pair<std::string, bool>> files;
+    for (const auto &file : intent.files) {
+      files.emplace_back(file.path, file.write);
+    }
+    return files;
+  }
+
+  // Gives the running instance an opening: first `files`, each a path and whether it may be
+  // changed, as `grantor` sees them when it is not zero, for `asker`, with the files beside them it
+  // declares it reads with them; then it lets the instance bring a window forward, where
+  // `requester` is a program a person is using, and writes the opening itself. kPeerClosed when it
+  // has ended or stopped taking openings, so another is to be started; kBusy when it has left too
+  // many unread.
+  base::Async<SystemCallError> deliver(Running &running, const Opening &opening,
+                                       std::vector<std::pair<std::string, bool>> files,
+                                       uint64_t grantor, uint64_t asker, uint64_t requester) {
     if (running.openings.peerId() == 0) {
       co_return SystemCallError::kPeerClosed;
     }
     // The list changes only under the lock, which the caller holds throughout, so `running` stays.
-    std::vector<std::pair<std::string, bool>> files;
     std::vector<std::string> paths;
-    for (const auto &file : opening.intent.files) {
-      files.emplace_back(file.path, file.write);
-      paths.push_back(file.path);
+    for (const auto &file : files) {
+      paths.push_back(file.first);
     }
     if (!files.empty()) {
       auto status =
@@ -1337,7 +1420,7 @@ private:
     if (status != SystemCallError::kSuccess) {
       co_return status;
     }
-    if (!files.empty()) {
+    if (!files.empty() && opening.restore.empty()) {
       (void)co_await remember(running.application, files);
     }
     co_return SystemCallError::kSuccess;
@@ -1456,10 +1539,10 @@ bool checkIntent(const Intent &intent) {
 class Connection final : public rpc::Open::Service {
 public:
   Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
-             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel)
+             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel, bool mayRestore)
       : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
         mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders),
-        mayEntries_(mayEntries), mayTunnel_(mayTunnel) {}
+        mayEntries_(mayEntries), mayTunnel_(mayTunnel), mayRestore_(mayRestore) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -2437,6 +2520,51 @@ public:
     co_return;
   }
 
+  // Opens an application to come back to a window of its own that is asleep, with what it kept for
+  // the window through the compositor. See services/restore.md.
+  base::rpc::Handled restore(RestoreContext context) override {
+    std::string application = context.params().getApplication().cStr();
+    std::string id = context.params().getId().cStr();
+    if (!mayRestore_) {
+      base::logWarning("%s asked to restore a window without open:restore.", application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!window::usableRestoreId(id)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    const auto *entry = broker_.installedFor(application);
+    if (!entry) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Asked opening;
+    opening.name = entry->path;
+    opening.terminal = false;
+    opening.restore = id;
+    opening.arguments.push_back(entry->program);
+    auto arguments = entry->arguments;
+    if (!co_await broker_.recall(applications::programOf(application), opening)) {
+      opening.arguments.insert(opening.arguments.end(), arguments.begin(), arguments.end());
+    }
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto delivered = false;
+    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    if (!process.valid() && !delivered) {
+      context.fail(status);
+      co_return;
+    }
+    reply(context, process, delivered);
+    co_return;
+  }
+
   // The caller's connection has ended: any dialog it is waiting on is closed.
   void ended() {
     ended_ = true;
@@ -2551,6 +2679,7 @@ private:
   const bool mayFolders_;
   const bool mayEntries_;
   const bool mayTunnel_;
+  const bool mayRestore_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -2566,19 +2695,21 @@ public:
     });
 
     auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false,
-         mayTunnel = false;
+         mayTunnel = false, mayRestore = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
       mayFolders = mayFolders || (std::string_view(scope.cStr()) == kFoldersScope);
       mayEntries = mayEntries || (std::string_view(scope.cStr()) == kEntriesScope);
       mayTunnel = mayTunnel || (std::string_view(scope.cStr()) == kTunnelScope);
+      mayRestore = mayRestore || (std::string_view(scope.cStr()) == kRestoreScope);
     }
 
     Caller caller;
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), context.params().getApplication().cStr(),
-        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries, mayTunnel);
+        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries, mayTunnel,
+        mayRestore);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

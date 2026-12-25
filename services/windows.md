@@ -42,6 +42,7 @@ displays, from the model to the drivers.
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
 | `Statuses` | Hold what each window says it is doing; see [status.md](status.md) |
+| `RestoreRecords` | Pass how each program comes back to its windows to the Policy service; see [restore.md](restore.md) |
 | Compositor service | Serve clients and coordinate display flushes |
 
 Scene, layout, floating, workspace, frame and seat logic is tested on the host without a display
@@ -1104,8 +1105,9 @@ The workspace keeps the window's normal tile or floating rectangle, so toggling 
 restores its placement. Moving or floating the window, selecting another tab,
 focusing an unrelated window, closing the fullscreen window or sending it to another
 workspace leaves fullscreen. Switching workspaces keeps each workspace's fullscreen
-state until it is shown again. Which window is fullscreen is not saved across compositor
-restarts, but whether each application's windows were is, as part of where they go back to.
+state until it is shown again. Which window is fullscreen is saved with
+[the workspaces](#keeping-workspaces), and whether each application's windows were, as part of where
+they go back to.
 Presentation uses the physical display extent, including at fractional density;
 clients receive the resulting content size through the ordinary configure event.
 
@@ -1478,7 +1480,8 @@ build machine.
 
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
 identifier, name and tree of stacks, with their dividers, where each application goes back to in
-it and whether fullscreen, and its float choices, with which is shown and the records of the sets
+it and whether fullscreen, its float choices, and the windows in it that are to
+[come back](restore.md), with which is shown and the records of the sets
 of displays, in `/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. Each window still open counts as closed where it is,
@@ -1489,9 +1492,9 @@ read once and rewritten whole needs nothing more than this.
 The compositor reads the file once `/User` appears, which can be after it starts, and writes
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
 Restored workspaces keep their identifiers and start on the primary output, and the record of the
-displays connected then puts back what it names, as each later display arriving does. Their
-stacks are all collapsed, so the screen is empty and no application is started; each window then
-opens where its application goes back to. Windows already open when
+displays connected then puts back what it names, as each later display arriving does. The windows
+that were in them are [asleep](restore.md) where they were, and the stacks with none are collapsed,
+where each window opens as its application goes back to it. Windows already open when
 the file is read are placed again in the workspace shown, and the one fullscreen there asks to
 be again. A file that cannot be read, is not
 JSON, or does not describe workspaces is logged and replaced at the next save.

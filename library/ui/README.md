@@ -945,7 +945,10 @@ runs.
 
 `setStatus` says what the window's program is doing, for the marks the desktop shows
 ([status.md](../../services/status.md)). The host tells the compositor the latest, and `status` is
-none again once a person has looked at one that only says there is something to see.
+none again once a person has looked at one that only says there is something to see. `setRestore`
+says how the program comes back to the window after a restart
+([restore.md](../../services/restore.md#restore-records)), and likewise tells the compositor the latest;
+a view can call it as it builds, since what has not changed is not told again.
 
 When the compositor asks the window to close, its input or configuration connection ends, or a
 frame cannot be acquired, painted or presented, the host stops itself and reports which through

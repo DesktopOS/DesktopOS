@@ -1370,6 +1370,7 @@ private:
 
   ui::Element view() {
     auto page = page_.get();
+    host.setRestore({.id = "activity", .url = std::string(kScheme) + page});
     auto tabs = ui::tabs("tabs", kPages, page_.bind(), pageFor(page),
                          {lifetime_.token(), [this] { turned(); }});
     tabs.height = ui::fill();

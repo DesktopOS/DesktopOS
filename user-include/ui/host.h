@@ -159,6 +159,11 @@ public:
   void setStatus(window::Status status);
   const window::Status &status() const { return status_; }
 
+  // Says how the program comes back to the window after the computer restarts, as
+  // window::Window::setRestore does, in place of what was said before; the latest is told to the
+  // compositor. Call it as what is open in the window changes. See services/restore.md.
+  void setRestore(window::Restore restore);
+
   // Frames presented since start.
   unsigned frames() const { return frames_; }
 
@@ -228,6 +233,8 @@ private:
   base::Task exporting();
   void tellStatus();
   base::Task tellingStatus();
+  void tellRestore();
+  base::Task tellingRestore();
   // Serves the channels programs asked for to reach the controls, as the compositor hands them
   // over, and rebuilds after one of them acted on the tree.
   base::Task offerAutomation();
@@ -307,6 +314,11 @@ private:
   window::Status status_;
   bool statusPending_ = false;
   bool tellingStatus_ = false;
+
+  // And how its program comes back to it, likewise, once it has said.
+  std::optional<window::Restore> restore_;
+  bool restorePending_ = false;
+  bool tellingRestore_ = false;
 
   // The channels to the controls programs hold, the declarations applied since start, which
   // automation reports as its generation, and the work perform runs that has not finished.

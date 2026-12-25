@@ -3,6 +3,7 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 using Loader = import "/loader.capnp";
 using Open = import "/open.capnp";
+using Restores = import "/restore.capnp";
 
 # What a person has approved applications to do, which this service alone keeps and changes, asking
 # on the trusted path. A program reaches it as the `policy` service; the scopes it was given there
@@ -181,6 +182,33 @@ interface Policy {
   # kAccessDenied without `policy:vms`; kInvalid for a Linux tool or another `guest`; kNoCall when
   # no sheet could be shown.
   useControllers @21 (guest :Text) -> (allowed :Bool);
+
+  # The three calls below are the compositor's, the one holder of `policy:windows`, and fail with
+  # kAccessDenied without it. It keeps here what brings each window's program back to it, where no
+  # other program writes. See services/restore.md.
+
+  # Keeps `restore` for the window of `application`, as the Loader names it to its services, that
+  # `restore.id` names, in place of what was kept for that window. An application keeps at most
+  # policy::Restores::kPerApplication (64), past which the one kept longest ago goes. kInvalid for
+  # a record past window/restore.h's bounds.
+  keepWindow @22 (application :Text, restore :Restores.RestoreRecord) -> ();
+
+  # Forgets what was kept for a window, as it closes for good. kNotFound if nothing was.
+  forgetWindow @23 (application :Text, id :Text) -> ();
+
+  # Forgets what was kept for every window but these, as the compositor starts with the windows it
+  # had. kInvalid for more than 1024.
+  retainWindows @24 (windows :List(WindowName)) -> ();
+
+  # What was kept for the window `id` names, to open its program with. kAccessDenied without
+  # `policy:open`; kNotFound if nothing was.
+  window @25 (application :Text, id :Text) -> (restore :Restores.RestoreRecord);
+}
+
+# A window as its application and the id its restore record gives it name it.
+struct WindowName {
+  application @0 :Text;
+  id @1 :Text;
 }
 
 

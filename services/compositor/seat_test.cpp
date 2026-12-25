@@ -281,6 +281,14 @@ int main() {
     checkValue("with none there, none has it", seat.focus(), 0);
     seat.place({there}, out);
     checkValue("with no area, the newest anywhere does", seat.focus(), 2);
+    Placement bar{4, {0, 0, 400, 30}, {0, 0, 400, 30}, 120};
+    bar.panel = true;
+    seat.place({here, going, bar}, out);
+    seat.focusOn(3, out);
+    seat.place({here, bar}, out);
+    checkValue("the panel does not, though it is newer", seat.focus(), 1);
+    seat.place({bar}, out);
+    checkValue("unless there is nothing else", seat.focus(), 4);
   }
 
   // Keyboard capture: only the focused window, ended by focus moving, and after an emergency

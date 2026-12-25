@@ -14,6 +14,7 @@
 #include <ui/host.h>
 #include <ui/settings/form.h>
 #include <utility>
+#include <window/restore.h>
 
 namespace desktop::settings {
 // A window showing a Form over a registry's domains: the Settings window over the system's, or an
@@ -49,6 +50,9 @@ public:
     std::function<std::vector<Form::Choice>()> applications;
     // An application's name, if a map of applications has any (Form::applicationName).
     std::function<std::string(const std::string &)> applicationName;
+    // How the program comes back to the window (ui::WindowHost::setRestore) while it shows the
+    // domain or page given; without it, the window does not come back.
+    std::function<window::Restore(const std::string &)> restore;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -145,7 +149,12 @@ private:
   uint32_t height() const { return paged() ? 620 : 540; }
 
   // The form. A file dialog over it is the Open service's, in a dialog of this window.
-  ui::Element view() { return form.view(); }
+  ui::Element view() {
+    if (options_.restore) {
+      host.setRestore(options_.restore(form.selected()));
+    }
+    return form.view();
+  }
 
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;

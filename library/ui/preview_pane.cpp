@@ -81,7 +81,7 @@ Element filler(std::string key) {
 
 PreviewPane::PreviewPane(Options options) : options_(std::move(options)) {}
 
-void PreviewPane::show(const Item *item) {
+void PreviewPane::show(const Item *item, uint32_t page) {
   if (!available()) {
     return;
   }
@@ -90,6 +90,7 @@ void PreviewPane::show(const Item *item) {
     item_ = *item;
   }
   preview_ = Preview();
+  preview_.page = page;
   turning_.reset();
   playback_ = Playback();
   heard_ = false;
@@ -270,6 +271,13 @@ bool PreviewPane::turn(int pages) {
   }
   options_.ask(answered_, {.kind = Asking::Kind::Page, .page = *turning_});
   return true;
+}
+
+std::optional<uint32_t> PreviewPane::page() const {
+  if (preview_.kind != Preview::Kind::Document || preview_.status != Preview::Status::Decoded) {
+    return std::nullopt;
+  }
+  return turning_.value_or(preview_.page);
 }
 
 void PreviewPane::played(uint64_t request, Playback playback) {

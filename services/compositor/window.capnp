@@ -4,6 +4,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 using Keys = import "/keyboard.capnp";
 using Pointers = import "/pointer.capnp";
 using Statuses = import "/status.capnp";
+using Restores = import "/restore.capnp";
 
 # A changed rectangle of a buffer, in the buffer's pixels.
 #
@@ -847,6 +848,33 @@ struct WindowStatus {
   status @7 :Statuses.StatusRecord;
 }
 
+# Why a window is asleep: shown in its place without its program. See services/restore.md.
+enum SleepReason {
+  # The computer restarted, or was shut down, while it was open.
+  restarted @0;
+}
+
+# A window asleep, as Compositor.asleep lists it.
+struct SleepingWindow {
+  # As Compositor.current names it, what it is for, as WindowListing.application, and its title.
+  window @0 :UInt32;
+  application @1 :Text;
+  title @2 :Text;
+
+  # Names it to Open.restore, beside its application, for as long as it is asleep: the id of its
+  # restore record, or one of the compositor's own for a window with none, which `recorded` says.
+  id @3 :Text;
+  recorded @4 :Bool;
+
+  why @5 :SleepReason;
+
+  # Whether its program starts only once a person asks for it, rather than as the window is shown.
+  waits @6 :Bool;
+
+  # Whether it is on screen, with the session unlocked.
+  shown @7 :Bool;
+}
+
 # Owns the display and decides what is on screen. See services/windows.md.
 #
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
@@ -894,8 +922,13 @@ interface Compositor {
   # the program, wherever the program's own windows are (services/windows.md, Where windows go back
   # to). One the program does not keep is the program's window, which goes back where others of that
   # name were. It changes nothing the window may do.
+  #
+  # `restore`, when not empty, is the id of a window of this program's that is asleep, as the program
+  # was opened to come back to it (Opening.restore in services/open/open.capnp): the window takes its
+  # place, as the same window, keeping its size, tab, workspace and focus whatever `presentation` and
+  # `placement` ask. Ignored where the program has no such window asleep. See services/restore.md.
   createWindow @0 (title :Text, role :WindowRole = tiled, presentation :Presentation = normal,
-                   output :UInt32 = 0, placement :UInt32 = 0, entry :Text)
+                   output :UInt32 = 0, placement :UInt32 = 0, entry :Text, restore :Text)
       -> (window :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
 
   # Asks every window to close and returns how many were asked.
@@ -1221,6 +1254,24 @@ interface Compositor {
   # Lights the screen if it is dark, and starts its countdown over, as a key pressed would. A closed
   # lid keeps it dark. For what interrupts a person. kAccessDenied without `windows:desktop`.
   light @48 () -> ();
+
+  # The windows that are asleep, in the order they were made, answered at once when `since` differs
+  # from the current generation, and otherwise once what it lists changes, as brightness does. The
+  # Shell opens the program of each that is shown and does not wait (Open.restore), and draws what
+  # each shown one says meanwhile. kAccessDenied without `windows:desktop`. See services/restore.md.
+  asleep @49 (since :UInt32) -> (windows :List(SleepingWindow), generation :UInt32);
+
+  # A channel to draw the sleeping window `window` with and read its input, which goes on until its
+  # program takes its place, when it is asked to close and what it draws no longer shows. Until
+  # something is drawn, its content is blank.
+  # It can open no dialog, popup or menu. kNotFound for a window that is not asleep, kBusy while
+  # another channel draws it, and kAccessDenied without `windows:desktop`.
+  drawAsleep @50 (window :UInt32)
+      -> (channel :UInt32 $Rpc.handle(channel) $Rpc.speaks("Window"));
+
+  # Closes a sleeping window, as its frame's close button does, forgetting its restore record.
+  # kNotFound for a window that is not asleep, and kAccessDenied without `windows:desktop`.
+  closeAsleep @51 (window :UInt32) -> ();
 }
 
 # What Compositor.showStatus does.
@@ -1776,6 +1827,16 @@ interface Window {
   # kIllegalSequence for text that is not UTF-8; and kNoCall for the panel, an overlay or a dialog. A
   # refusal leaves what was said before. See services/status.md.
   setStatus @37 (status :Statuses.StatusRecord) -> (shown :Statuses.StatusState);
+
+  # Says how this window's program comes back to it after the computer restarts, in place of what it
+  # said before; one with no id takes that back. A person closing the window, or the program closing
+  # it, forgets it. A window of the program's asleep under the same id goes, since this one is it.
+  #
+  # A program that was not opened as itself (security.md#identity), as one run from a shell, is
+  # answered and nothing is kept. kInvalid for a record past window/restore.h's bounds, kExists when
+  # another of the program's open windows has the id, and kNoCall for the panel, an overlay or a
+  # dialog. See services/restore.md.
+  setRestore @38 (restore :Restores.RestoreRecord) -> ();
 
   # Offers this window's controls to programs given `windows:automate`: answers once one asks
   # (Compositor.automate) with this window's end of a channel that program holds the other end of,

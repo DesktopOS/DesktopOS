@@ -33,6 +33,7 @@
 #include <unistd.h>
 #include <vector>
 #include <window/media.h>
+#include <window/restore.h>
 #include <window/window.h>
 
 // The Viewer application: a window showing the files it was opened with, and what can be shown of
@@ -181,9 +182,17 @@ class Viewer {
   };
 
 public:
-  Viewer(base::Executor &executor, std::vector<std::string> given, bool smoke)
-      : executor_(executor), given_(std::move(given)), smoke_(smoke),
-        playlist_(std::random_device{}()),
+  // What the window starts with: files and folders, the one of the files in them shown first, or
+  // empty for the first, and for a document, its page, counted from one.
+  struct Start {
+    std::vector<std::string> given;
+    std::string at;
+    uint32_t page = 0;
+  };
+
+  Viewer(base::Executor &executor, Start start, bool smoke)
+      : executor_(executor), given_(std::move(start.given)), at_(std::move(start.at)),
+        page_(start.page), smoke_(smoke), playlist_(std::random_device{}()),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
@@ -261,7 +270,7 @@ public:
     executor_.spawn(paced());
     stir();
     executor_.spawn(rests());
-    executor_.spawn(gather(std::exchange(given_, {}), generation_));
+    executor_.spawn(gather(given_, generation_));
   }
 
   void stop() {
@@ -323,7 +332,27 @@ private:
 
   // ---- What is shown ----
 
+  // What the window comes back to: what it was given, showing what it shows now.
+  void remember() {
+    window::Restore restore;
+    for (size_t index = 0; index < std::min(given_.size(), window::kMaximumRestoreFiles); ++index) {
+      restore.files.push_back({given_[index]});
+    }
+    if (const auto *entry = playlist_.current(); entry && !restore.files.empty()) {
+      if (auto page = pane_.page()) {
+        restore.files.front().line = *page + 1;
+      }
+      if (given_.size() > 1 || entry->path != given_.front()) {
+        restore.arguments = {"--at", entry->path};
+      }
+    }
+    host.setRestore(std::move(restore));
+  }
+
   ui::Element view() {
+    if (!gathering_) {
+      remember();
+    }
     const auto &configuration = host.window().configuration();
     auto full = configuration.fullscreen;
     pane_.bare(full);
@@ -620,7 +649,8 @@ private:
     item.path = entry->path;
     item.size = entry->size;
     item.modified = entry->modified;
-    pane_.show(&item);
+    auto page = std::exchange(page_, 0);
+    pane_.show(&item, page ? page - 1 : 0);
     ended_ = false;
     ahead();
     pace();
@@ -1138,7 +1168,9 @@ private:
       pane_.show(nullptr);
       slideshow(false);
       opened_ = 0;
-      executor_.spawn(gather({chosen.path}, generation_));
+      given_ = {chosen.path};
+      at_.clear();
+      executor_.spawn(gather(given_, generation_));
     };
     dialog_.show(std::move(request));
   }
@@ -1174,6 +1206,10 @@ private:
     }
     add(std::move(files));
     gathering_ = false;
+    // The file to show first is no longer among them.
+    if (!std::exchange(at_, {}).empty() && !playlist_.empty()) {
+      showCurrent();
+    }
     commands_.refresh();
     host.invalidate();
   }
@@ -1259,13 +1295,24 @@ private:
     });
   }
 
-  // Adds `entries` to the playlist, showing the first if nothing was shown.
+  // Adds `entries` to the playlist, showing the first if nothing was shown, or while there is a
+  // file to show first, that one once it is added.
   void add(std::vector<viewer::Entry> entries) {
     if (entries.empty()) {
       return;
     }
     auto first = playlist_.empty();
     playlist_.add(std::move(entries));
+    if (!at_.empty()) {
+      const auto &all = playlist_.entries();
+      auto found = std::ranges::find(all, at_, &viewer::Entry::path);
+      if (found == all.end()) {
+        return;
+      }
+      playlist_.select(static_cast<size_t>(found - all.begin()));
+      at_.clear();
+      first = true;
+    }
     if (first) {
       showCurrent();
     } else {
@@ -1297,7 +1344,11 @@ private:
   }
 
   base::Executor &executor_;
+  // The files and folders shown, the file in them to show first until it is, and for a document,
+  // the page it starts at, counted from one.
   std::vector<std::string> given_;
+  std::string at_;
+  uint32_t page_ = 0;
   bool smoke_ = false;
   bool running_ = true;
   unsigned work_ = 0;
@@ -1402,39 +1453,47 @@ int settingsWindow(bool smoke) {
 }
 
 // What the window shows: the files it was opened with, or those named on the command line,
-// relative to the working directory.
-std::vector<std::string> given(const std::vector<const char *> &named) {
-  std::vector<std::string> paths;
-  if (auto intent = open::takeIntent(); intent && !intent->files.empty()) {
-    for (const auto &file : intent->files) {
-      paths.push_back(file.path);
-    }
-    return paths;
-  }
+// relative to the working directory, starting at the one `at` names, if any. The line an opening
+// names is the page of a document.
+Viewer::Start starting(const std::vector<const char *> &named, const char *at) {
+  Viewer::Start start;
   char cwd[1024];
   std::string base = getcwd(cwd, sizeof(cwd)) ? cwd : "/";
-  for (const auto *path : named) {
-    paths.push_back(ui::files::normalize(path, base));
+  if (at) {
+    start.at = ui::files::normalize(at, base);
   }
-  return paths;
+  if (auto intent = open::takeIntent(); intent && !intent->files.empty()) {
+    for (const auto &file : intent->files) {
+      start.given.push_back(file.path);
+    }
+    start.page = intent->files.front().line;
+    return start;
+  }
+  for (const auto *path : named) {
+    start.given.push_back(ui::files::normalize(path, base));
+  }
+  return start;
 }
 } // namespace
 
-// Viewer [--smoke] [file or folder...] | Viewer --settings [--smoke]
+// Viewer [--smoke] [--at file] [file or folder...] | Viewer --settings [--smoke]
 int run(int argc, char **argv) {
   if (argc > 1 && std::strcmp(argv[1], "--settings") == 0) {
     return settingsWindow(argc > 2 && std::strcmp(argv[2], "--smoke") == 0);
   }
   bool smoke = false;
+  const char *at = nullptr;
   std::vector<const char *> named;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--smoke") == 0) {
       smoke = true;
+    } else if (std::strcmp(argv[i], "--at") == 0 && i + 1 < argc) {
+      at = argv[++i];
     } else if (argv[i][0] != '-') {
       named.push_back(argv[i]);
     } else {
-      std::fprintf(stderr,
-                   "Usage: Viewer [--smoke] [file or folder...]\n       Viewer --settings\n");
+      std::fprintf(stderr, "Usage: Viewer [--smoke] [--at file] [file or folder...]\n"
+                           "       Viewer --settings\n");
       return 1;
     }
   }
@@ -1442,7 +1501,7 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  Viewer application(executor, given(named), smoke);
+  Viewer application(executor, starting(named, at), smoke);
   executor.spawn(application.start());
   executor.run();
   application.stop();

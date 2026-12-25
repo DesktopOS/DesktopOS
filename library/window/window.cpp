@@ -8,6 +8,7 @@
  **********************************************************/
 #include "buffer-state.h"
 #include "color.h"
+#include "restore.h"
 #include "status.h"
 #include <algorithm>
 #include <base/channel.h>
@@ -23,6 +24,7 @@
 #include <exception>
 #include <mutex>
 #include <open/instance.h>
+#include <random>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <unistd.h>
@@ -186,6 +188,13 @@ void joinInstance(base::Executor &executor) {
   open::follow(
       executor, [&executor](open::Opening) { executor.spawn(bringNewestForward()); }, false);
 }
+
+// The id of the window this program was opened to come back to, for its first ordinary window.
+std::string takeRestoring() {
+  static bool taken = false;
+  std::lock_guard lock(windowsMutex);
+  return std::exchange(taken, true) ? std::string() : open::restoring();
+}
 } // namespace
 
 Window::Window(base::Executor &executor) : executor_(executor) {}
@@ -253,12 +262,14 @@ namespace {
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation,
-                               uint32_t placement, std::string entry) {
+                               uint32_t placement, std::string entry, std::string restore) {
   if (role != Role::kTiled) {
     co_return co_await create(title, role, presentation, 0);
   }
   joinInstance(executor_);
-  if (!co_await create(title, role, presentation, 0, placement, std::move(entry))) {
+  auto restoring = takeRestoring();
+  restoreId_ = restore.empty() ? restoring : std::move(restore);
+  if (!co_await create(title, role, presentation, 0, placement, std::move(entry), restoreId_)) {
     co_return false;
   }
   std::lock_guard lock(windowsMutex);
@@ -271,22 +282,24 @@ base::Async<bool> Window::openPanel(const char *title, uint32_t output) {
 }
 
 base::Async<bool> Window::create(const char *title, Role role, Presentation presentation,
-                                 uint32_t output, uint32_t placement, std::string entry) {
+                                 uint32_t output, uint32_t placement, std::string entry,
+                                 std::string restore) {
   if (state_ || acquiring_) {
     co_return false;
   }
   stopped_ = false;
-  co_return co_await attach(
-      co_await make(executor_, title, role, presentation, output, placement, std::move(entry)));
+  co_return co_await attach(co_await make(executor_, title, role, presentation, output, placement,
+                                          std::move(entry), std::move(restore)));
 }
 
 base::Async<base::Channel> Window::makeWindow(base::Executor &executor, const char *title) {
-  return make(executor, title, Role::kTiled, Presentation::kFloating, 0, 0, {});
+  return make(executor, title, Role::kTiled, Presentation::kFloating, 0, 0, {}, {});
 }
 
 base::Async<base::Channel> Window::make(base::Executor &executor, const char *title, Role role,
                                         Presentation presentation, uint32_t output,
-                                        uint32_t placement, std::string entry) {
+                                        uint32_t placement, std::string entry,
+                                        std::string restore) {
   if (!base::bootstrapChannel().isValid()) {
     base::logWarning("No bootstrap channel; cannot reach the compositor.");
     co_return base::Channel();
@@ -317,6 +330,7 @@ base::Async<base::Channel> Window::make(base::Executor &executor, const char *ti
     request.setOutput(output);
     request.setPlacement(placement);
     request.setEntry(entry.c_str());
+    request.setRestore(restore.c_str());
 
     auto made = co_await request.send();
     if (made.ok()) {
@@ -814,6 +828,43 @@ base::Async<std::optional<StatusState>> Window::setStatus(Status status) {
     co_return std::nullopt;
   }
   co_return static_cast<StatusState>(answer.results().getShown());
+}
+
+base::Async<bool> Window::setRestore(Restore restore) {
+  if (restore.id.empty()) {
+    restore.id = restoreId();
+  }
+  if (!acceptable(restore)) {
+    co_return false;
+  }
+  restoreId_ = restore.id;
+  co_return co_await tellRestore(std::move(restore));
+}
+
+base::Async<bool> Window::forgetRestore() { co_return co_await tellRestore({}); }
+
+base::Async<bool> Window::tellRestore(Restore restore) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.setRestoreRequest();
+  write(restore, request.initRestore());
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logWarning("The compositor refused how the window is restored with %ld.",
+                     static_cast<long>(answer.status()));
+  }
+  co_return answer.ok();
+}
+
+const std::string &Window::restoreId() {
+  if (restoreId_.empty()) {
+    std::random_device random;
+    char id[33];
+    std::snprintf(id, sizeof(id), "%08x%08x%08x%08x", random(), random(), random(), random());
+    restoreId_ = id;
+  }
+  return restoreId_;
 }
 
 base::Async<bool> Window::openMenu(Window &menu, uint32_t width, uint32_t height,

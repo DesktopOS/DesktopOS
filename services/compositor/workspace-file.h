@@ -31,10 +31,10 @@ public:
   static std::string path() { return settings::state::file("Compositor", "Workspaces.json"); }
 
   using Save = std::function<settings::Value()>;
-  using Restore = std::function<void(const settings::Value &)>;
+  using Restore = std::function<void(const settings::Value *)>;
 
-  // `save` makes what is written; `restore` is given what was read, once, if there was a file.
-  // `files` is the worker, which must outlive this.
+  // `save` makes what is written; `restore` is given what was read, once, or null for no usable
+  // file. `files` is the worker, which must outlive this.
   WorkspaceFile(base::Executor &executor, base::Worker &files, Save save, Restore restore);
   ~WorkspaceFile();
 
@@ -50,6 +50,7 @@ public:
   // back, not the empty screen their closing leaves.
   base::Async<bool> hold();
   void resume();
+  bool held() const { return held_; }
 
 private:
   static constexpr uint64_t kSaveDelay = 1'000'000;

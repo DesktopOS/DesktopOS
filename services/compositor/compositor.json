@@ -10,7 +10,8 @@
     "devices:pointer",
     "devices:touchpad",
     "devices:touchscreen",
-    "open:give"
+    "open:give",
+    "policy:windows"
   ],
   "priority": "above-normal",
   "essential": true,

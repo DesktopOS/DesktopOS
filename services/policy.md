@@ -8,8 +8,10 @@ connection the Loader made, and its scopes decide what the caller may ask: `poli
 the [Open service](open.md) declares, lets it ask what an application may have, keep, read and
 forget its [recent documents](#recent-documents), keep and read the folders chosen for one
 ([chosen folders](#chosen-folders)), keep, read and forget the entries it keeps for itself
-([kept entries](#kept-entries)), and ask whether an application may change a file on a boot
-partition ([boot files](#boot-files)); `policy:keys`, which only the
+([kept entries](#kept-entries)), read what one had open in a [window](#windows), and ask whether an
+application may change a file on a boot
+partition ([boot files](#boot-files)); `policy:windows`, which only the compositor declares, lets it
+keep and forget that; `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:vms`, which only the
@@ -157,6 +159,16 @@ set no entry names is removed. `entries` answers an application's, and `forgetEn
 for the Open service or the Privacy page. The [application catalog](../apps/shell/launcher.md#application-catalog)
 reads the file and the sets themselves, and follows the file. [entries.h](policy/entries.h) holds
 the rules, which the `policy entries` host test checks.
+
+## Windows
+
+How an application comes back to each of its windows after a restart
+([restore records](restore.md#restore-records)) is kept by `keepWindow`, as the compositor passes it on,
+under the application and the window's id, in `/User/State/Policy/Windows.json`, which only the
+service writes. An application keeps at most `Restores::kPerApplication` (64), past which the one
+kept longest ago goes. `forgetWindow` forgets one, as its window closes, and `retainWindows` all but
+those named, as the compositor starts. `window` answers one, for the Open service.
+[restores.h](policy/restores.h) holds the rules, which the `policy restores` host test checks.
 
 ## Keys
 

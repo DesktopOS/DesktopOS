@@ -22,7 +22,8 @@ where what failed is listed too, and closing the window meanwhile asks first
 ([progress and errors](../../library/ui/files.md#progress-and-errors)).
 
 The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
-for every Files window, by column key, and read as a window opens.
+for every Files window, by column key, and read as a window opens. After a restart each window
+[comes back](../../services/restore.md) with the folder it showed.
 
 ## Commands
 

@@ -1574,7 +1574,9 @@ capnp_schemas += {'baritem': 'library/bar/baritem.capnp'}
 # libautomation.so carries; see library/automation/README.md. Registered here for the same reason.
 capnp_schemas += {'automation': 'library/automation/automation.capnp'}
 
-program_sources += {'Shell': files('shell/main.cpp', 'shell/screenshots.cpp')}
+program_sources += {
+  'Shell': files('shell/asleep.cpp', 'shell/main.cpp', 'shell/screenshots.cpp'),
+}
 program_libraries += {
   'Shell': [
     'settings',

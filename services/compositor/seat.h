@@ -303,6 +303,9 @@ struct Placement {
   Rectangle within;
   bool quiet = false;
 
+  // The panel, which focus passes on to only where no other window can take it.
+  bool panel = false;
+
   // Whether a press on it leaves focus where it is.
   bool aside() const { return keyless || quiet; }
 

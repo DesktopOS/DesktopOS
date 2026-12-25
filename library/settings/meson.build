@@ -106,6 +106,7 @@ test(
     '../../services/compositor/display.json',
     '../../services/compositor/mouse.json',
     '../../services/compositor/touchpad.json',
+    '../../services/compositor/windows.json',
     '../../services/network/settings.json',
     '../../services/power/settings.json',
     '../../services/terminal/settings.json',

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem/view.h>
+#include <open/instance.h>
 #include <open/intent.h>
 #include <open/recent.h>
 #include <optional>
@@ -27,6 +28,7 @@
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
 #include <unistd.h>
+#include <window/restore.h>
 
 // The Editor application: a window editing one text file. See apps/editor/README.md.
 namespace desktop {
@@ -257,6 +259,9 @@ public:
 
     // Whether it is read as it is on disk, without changes a window left unsaved.
     bool fresh = false;
+
+    // The draft of the window it comes back to, if it does.
+    std::string left;
   };
 
   Editor(base::Executor &executor, Start start, bool smoke)
@@ -283,7 +288,9 @@ public:
     }
     options_ = optionsFrom(settings_.get());
     ui::rebind(commands_, settings_.get(), "Editor");
-    load(start_);
+    if (start_.left.empty() || !comeBack(start_.left)) {
+      load(start_);
+    }
     readUnsaved();
     auto named = title();
     auto opened = co_await host.window().open(named.c_str());
@@ -339,6 +346,7 @@ public:
       ui::editor::Editor::say(host.tree(), "text", std::exchange(loaded_, {}));
     }
     title_ = title();
+    titled();
     readRecent();
   }
 
@@ -387,6 +395,9 @@ private:
         readUnsaved();
       }
       titled();
+      if (event.kind == window::Input::kUnfocused) {
+        remember();
+      }
       if (document_->revision() != kept_) {
         kept_ = document_->revision();
         draft_.changed();
@@ -469,11 +480,14 @@ private:
     // What windows that ended without saving left. See apps/editor/README.md#unsaved-changes.
     for (size_t index = 0; index < std::min(leftBehind_.size(), kUnsavedShown); ++index) {
       const auto &draft = leftBehind_[index];
-      auto of = textOf(draft.about, "path");
+      std::vector<std::string> keywords{"unsaved", "recover", "draft"};
+      if (auto of = textOf(draft.about, "path"); !of.empty()) {
+        keywords.push_back(std::move(of));
+      }
       commands.push_back({.id = "unsaved-" + std::to_string(index + 1),
                           .title = std::to_string(index + 1) + " " + textOf(draft.about, "title"),
                           .menu = "Open Unsaved",
-                          .keywords = {"unsaved", "recover", "draft", of},
+                          .keywords = std::move(keywords),
                           .run = [this, id = draft.id] {
                             guard(false, [this, id] { openUnsaved(id); });
                             host.invalidate();
@@ -784,6 +798,35 @@ private:
     loaded_ = "\"" + name() + "\" has unsaved changes";
   }
 
+  // Shows what the window this one comes back to had not saved, whose draft `id` is this window's
+  // from here on. False when there is none, and what is on disk is shown.
+  bool comeBack(const std::string &id) {
+    std::optional<settings::drafts::Draft> found;
+    if (draft_.take(id, found) && found) {
+      restore(*found);
+      return true;
+    }
+    start_.fresh = true;
+    return false;
+  }
+
+  // Tells the compositor what the window comes back to: its file, at the line it is at, and its
+  // draft, whose name the window has too. Done as the file changes and as the window loses the
+  // keyboard, since telling it of every move of the caret would write a file each time.
+  void remember() {
+    window::Restore restore{.id = draft_.id()};
+    if (!path_.empty()) {
+      window::RestoreFile file{path_};
+      if (const auto *text = host.tree().find("text")) {
+        auto [line, column] = ui::editor::Editor::place(*text);
+        file.line = static_cast<uint32_t>(line);
+        file.column = static_cast<uint32_t>(column);
+      }
+      restore.files.push_back(std::move(file));
+    }
+    host.setRestore(std::move(restore));
+  }
+
   // Shows the changes to the file `opening` names that a window left, if one did.
   bool loadUnsaved(const Start &opening) {
     for (const auto &draft : settings::drafts::list(settings::drafts::directory("Editor"))) {
@@ -947,8 +990,15 @@ private:
   // The window is titled with the file's name, marked while it has changes not saved.
   std::string title() const { return (document_->modified() ? "*" : "") + name(); }
   void titled() {
+    if (!running_) {
+      return;
+    }
+    if (auto kept = draft_.id() + path_; kept != remembered_) {
+      remembered_ = std::move(kept);
+      remember();
+    }
     auto wanted = title();
-    if (wanted == title_ || !running_) {
+    if (wanted == title_) {
       return;
     }
     title_ = wanted;
@@ -1003,6 +1053,8 @@ private:
   // What is not saved, kept as it is typed; the text's revision it last heard of; and where a
   // person was in the draft last read back.
   ui::Draft draft_;
+  // The draft's name and the file as remember last told them.
+  std::string remembered_;
   uint64_t kept_ = 0;
   Start left_;
   bool leaving_ = false;
@@ -1044,9 +1096,13 @@ int settingsWindow(bool smoke) {
 // What the window starts with: the file it was opened with, at the line the opening named, or one
 // named on the command line, relative to the working directory, or nothing.
 Editor::Start starting(const char *named) {
+  auto left = open::restoring();
   if (auto intent = open::takeIntent(); intent && !intent->files.empty()) {
     const auto &file = intent->files.front();
-    return {file.path, file.line, file.column, file.write};
+    return {file.path, file.line, file.column, file.write, false, std::move(left)};
+  }
+  if (!left.empty()) {
+    return {.left = std::move(left)};
   }
   if (!named) {
     return {};

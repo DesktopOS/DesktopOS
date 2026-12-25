@@ -21,6 +21,7 @@
 #include "gestures.h"
 #include "gpu-backend.h"
 #include "idle.h"
+#include "include/core/SkBitmap.h"
 #include "layout.h"
 #include "media-players.h"
 #include "night.h"
@@ -30,6 +31,7 @@
 #include "popup.h"
 #include "profile.h"
 #include "recovery.h"
+#include "restores.h"
 #include "scene.h"
 #include "seat.h"
 #include "selection.h"
@@ -42,6 +44,7 @@
 #include "workspace-file.h"
 #include "workspaces.h"
 #include <applications/catalog.h>
+#include <applications/identity.h>
 #include <bar/publisher.h>
 #include <sys/stat.h>
 
@@ -460,6 +463,20 @@ private:
   // Declared after the store so it is destroyed first.
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
+
+// Whether windows come back after a restart: system.windows' `restore`, read as they would, once
+// /User is there with the person's settings. See services/restore.md.
+bool restoresWindows() {
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, "system.windows", error);
+  if (!store) {
+    desktop::base::logWarning("Could not read the window settings (%s); windows come back.",
+                              error.format().c_str());
+    return true;
+  }
+  const auto *restore = store->get("restore");
+  return !restore || !restore->isBoolean() || restore->asBoolean();
+}
 
 class IdleSettings {
 public:
@@ -1045,6 +1062,9 @@ struct WindowOpener {
 
   // Whether it was given `windows:interrupt`, so its window's status may interrupt a person.
   bool interrupts = false;
+
+  // Whether it was opened as itself, and so may say how it comes back to its windows.
+  bool kept = false;
 };
 
 // The screen and everything on it.
@@ -1154,13 +1174,15 @@ public:
   // opener's.
   //
   // `placedAs` is what a tiled window's places are remembered by, where that is not `application`.
+  // `waking` is the sleeping window this one is, in place of one of its own.
   desktop::ChannelHandle
   createWindow(std::string title, ::WindowRole role, std::string application, uint64_t session,
                Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0, Rectangle popup = {},
                bool tooltip = false, ::Presentation presentation = ::Presentation::NORMAL,
                const Hud *hud = nullptr, bool menu = false, bool dragIcon = false,
                bool modeless = false, uint32_t panelOutput = 0, uint32_t placement = 0,
-               const WindowOpener &opener = {}, const std::string &placedAs = {});
+               const WindowOpener &opener = {}, const std::string &placedAs = {},
+               uint32_t waking = 0);
 
   // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
   // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
@@ -1384,6 +1406,24 @@ public:
   void allowInterrupts(std::function<bool(const std::string &)> allows);
   void interruptsChanged();
 
+  // Handles Window.setRestore for `window`: takes how its program comes back to it, or with no id,
+  // that it does not. See services/restore.md.
+  desktop::SystemCallError setRestore(uint32_t window, desktop::window::Restore restore);
+
+  // The window of `program` asleep under the id `restore`, or zero.
+  uint32_t asleepAs(const std::string &program, std::string_view restore);
+
+  // Answers Compositor.asleep once its generation is not `since`.
+  void asleep(desktop::rpc::Compositor::AsleepContext context);
+
+  // Handle Compositor.drawAsleep and Compositor.closeAsleep, the last giving false for a window
+  // that is not asleep.
+  desktop::ChannelHandle drawAsleep(uint32_t window, desktop::SystemCallError &error);
+  bool closeAsleep(uint32_t window);
+
+  // Whether windows come back after a restart: system.windows' `restore`, asked when they would.
+  void restoreWindows(std::function<bool()> wanted) { restoring_ = std::move(wanted); }
+
   // Answers Compositor.statuses once its generation is not `since`.
   void statuses(desktop::rpc::Compositor::StatusesContext context);
 
@@ -1419,8 +1459,9 @@ public:
   // Compositor.closeAll.
   uint32_t closeAllWindows();
 
-  // Saves the workspaces as they are and then no more until another window opens, since this is how
-  // a stop begins and the stop may not wait for a later save. Gives true once they are written.
+  // Saves the workspaces and what brings programs back to their windows as they are, and the
+  // workspaces then no more until another window opens, since this is how a stop begins and the
+  // stop may not wait for a later save. Gives true once they are written.
   desktop::base::Async<bool> keepForStop();
 
   // Sets a window's content cursor by name, as in Window.setCursor. False if the Cursors set lacks
@@ -2096,6 +2137,8 @@ private:
 
   struct Entry {
     std::unique_ptr<WindowService> service;
+
+    // Null for a window asleep that nothing draws.
     std::unique_ptr<desktop::rpc::Window::Server> server;
 
     // The window served on other channels, from Window.connect, which go with it.
@@ -2108,6 +2151,30 @@ private:
       std::unique_ptr<desktop::rpc::Window::Server> server;
     };
     std::vector<Embedded> embedded;
+
+    // Whether its program was opened as itself, which is when anything is kept for it, and how it
+    // comes back to the window, with no id for one that has not said (Window.setRestore). See
+    // services/restore.md.
+    bool kept = false;
+    desktop::window::Restore restore;
+
+    // Set while it has no program, and is shown in its place until one comes back to it. `restore`
+    // is then only the id Open.restore takes, one of the compositor's own unless it is `recorded`.
+    struct Asleep {
+      ::SleepReason why = ::SleepReason::RESTARTED;
+      bool recorded = false;
+      bool waits = false;
+
+      // A person closed it, and reap() sweeps it.
+      bool closed = false;
+
+      // The output whose scene has its blank content, once one does.
+      std::optional<uint32_t> blankOn;
+    };
+    std::optional<Asleep> asleep;
+
+    // Whether reap() is to sweep it.
+    bool gone() const { return asleep ? asleep->closed : server->finished(); }
 
     // The title its caption shows; see captionTitle().
     std::string caption;
@@ -2996,6 +3063,45 @@ private:
   bool mayInterrupt(const Entry &entry) const;
   void answerStatuses();
 
+  // Windows without their programs (services/restore.md). settle() makes one asleep for the
+  // arrangement being restored, and gives its identifier; wakeAsleep() gives one the program that
+  // came back to it, whose window `woken` serves; and sleeperOf() is what is saved of a window, or
+  // nothing for one that does not come back.
+  uint32_t settle(const desktop::compositor::Sleeper &sleeper);
+  void wakeAsleep(Entry &asleep, Entry woken);
+  std::optional<desktop::compositor::Sleeper> sleeperOf(uint32_t window);
+
+  // Forgets how a window's program comes back to it, as the window closes for good or its program
+  // takes that back.
+  void forgetRestore(Entry &entry);
+
+  // Fills a sleeping window with the window face, in the scene it is placed in, until something
+  // draws it.
+  void blank(Entry &entry);
+
+  // What served sleeping windows whose programs came back, until each channel has closed.
+  std::vector<Entry> retired_;
+  desktop::compositor::RestoreRecords records_{executor_};
+  std::function<bool()> restoring_;
+
+  // Whether windows were restored within kSettling, saved with them so that a restart in that time
+  // starts no program: one may be what ended the last start.
+  static constexpr auto kSettling = std::chrono::seconds(60);
+  bool settling_ = false;
+  desktop::base::Task endSettling();
+
+  // A hash of what Compositor.asleep lists, its generation, counted from 1, and the calls waiting
+  // for a change, which noticeCurrent notices as it does the list of windows.
+  size_t asleepHash_ = 0;
+  uint32_t asleepGeneration_ = 1;
+  struct AsleepWait {
+    desktop::rpc::Compositor::AsleepContext context;
+    uint32_t since = 0;
+  };
+  std::vector<AsleepWait> asleepWaits_;
+  void noticeAsleep();
+  void answerAsleep();
+
   // The window a person is looking at: the one with the keyboard focus, or for a popup or a dialog,
   // the one it belongs to.
   uint32_t lookedAt();
@@ -3113,9 +3219,9 @@ private:
   // Answers the workspace waits that are behind, and saves the workspaces a second later.
   void answerWorkspaces();
 
-  // Puts back the workspaces read from the file, with the windows already open placed again in the
-  // one shown.
-  void restoreWorkspaces(const desktop::settings::Value &saved);
+  // Puts back the workspaces read from the file, or null for none, with the windows they held
+  // asleep and those already open placed again in the one shown.
+  void restoreWorkspaces(const desktop::settings::Value *saved);
 
   // The window to focus in a workspace being shown: the one focused when it was left if it is still
   // there, else the floating window on top, else the newest stack's. Zero for an empty workspace.
@@ -3306,7 +3412,7 @@ uint32_t Screen::panelOn(uint32_t key) const {
   }
   auto identifier = outputAt(key).identifier;
   for (const auto &entry : windows_) {
-    if (entry.panelOutput == identifier && !entry.server->finished()) {
+    if (entry.panelOutput == identifier && !entry.gone()) {
       return entry.service->identifier();
     }
   }
@@ -3549,8 +3655,15 @@ desktop::base::Async<bool> Screen::mayOfferAgain(uint64_t id) {
 
 void Screen::keepWorkspaces() {
   file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
-      executor_, files_, [this] { return workspaces_.save(); },
-      [this](const desktop::settings::Value &saved) { restoreWorkspaces(saved); });
+      executor_, files_,
+      [this] {
+        auto saved = workspaces_.save([this](uint32_t window) { return sleeperOf(window); });
+        if (settling_) {
+          saved.set("settling", desktop::settings::Value(true));
+        }
+        return saved;
+      },
+      [this](const desktop::settings::Value *saved) { restoreWorkspaces(saved); });
 }
 
 void Screen::followApplications() {
@@ -3653,12 +3766,14 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle
-Screen::createWindow(std::string title, ::WindowRole role, std::string application,
-                     uint64_t session, Payer payer, uint32_t parent, uint32_t popupOwner,
-                     Rectangle popup, bool tooltip, ::Presentation presentation, const Hud *hud,
-                     bool menu, bool dragIcon, bool modeless, uint32_t panelOutput,
-                     uint32_t placement, const WindowOpener &opener, const std::string &placedAs) {
+desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
+                                            std::string application, uint64_t session, Payer payer,
+                                            uint32_t parent, uint32_t popupOwner, Rectangle popup,
+                                            bool tooltip, ::Presentation presentation,
+                                            const Hud *hud, bool menu, bool dragIcon, bool modeless,
+                                            uint32_t panelOutput, uint32_t placement,
+                                            const WindowOpener &opener, const std::string &placedAs,
+                                            uint32_t waking) {
   auto panel = role == ::WindowRole::PANEL;
   auto lock = role == ::WindowRole::LOCK;
   auto trusted = role == ::WindowRole::TRUSTED || lock;
@@ -3692,7 +3807,7 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
     return {};
   }
 
-  auto identifier = nextWindow_++;
+  auto identifier = waking ? waking : nextWindow_++;
   auto channelId = pair.first.id();
   WindowService::Reposition placer;
   if (overlay && !popupOwner && !hud && !trusted && !dragIcon) {
@@ -3752,8 +3867,8 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
   }
 
   auto service = std::make_unique<WindowService>(
-      executor_, out().scene, *this, [this] { wake(); }, identifier, std::move(title),
-      std::move(placer),
+      executor_, waking ? sceneOf(waking) : out().scene, *this, [this] { wake(); }, identifier,
+      std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
       std::move(dialog), std::move(resize), std::move(capture), std::move(popper), this,
       [this] { redecorate(); }, std::move(keyboard),
@@ -3795,6 +3910,9 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
     });
     service->allowStatus([this, identifier](desktop::window::Status status) {
       return setStatus(identifier, std::move(status));
+    });
+    service->allowRestore([this, identifier](desktop::window::Restore restore) {
+      return setRestore(identifier, std::move(restore));
     });
   }
   if (!overlay) {
@@ -3866,6 +3984,19 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
   server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
   server->start();
 
+  if (auto *asleep = waking ? entryFor(waking) : nullptr) {
+    Entry woken{std::move(service), std::move(server)};
+    woken.application = application;
+    woken.session = session;
+    woken.channel = channelId;
+    woken.launchers = opener.launchers;
+    woken.desktop = opener.desktop;
+    woken.interrupts = opener.interrupts;
+    woken.kept = opener.kept;
+    wakeAsleep(*asleep, std::move(woken));
+    return pair.second.release();
+  }
+
   // Who had focus before an interactive HUD surface takes it, which is read before focus() below.
   auto previousFocus = seat_.focus();
   windows_.push_back(Entry{std::move(service), std::move(server)});
@@ -3880,6 +4011,7 @@ Screen::createWindow(std::string title, ::WindowRole role, std::string applicati
   windows_.back().launchers = opener.launchers;
   windows_.back().desktop = opener.desktop;
   windows_.back().interrupts = opener.interrupts;
+  windows_.back().kept = opener.kept;
   // A window opened through a dialog taken over is drawn by the program that took it, and one
   // opened through any window has that window's opener.
   if (auto from = parent ? parent : popupOwner) {
@@ -4349,7 +4481,7 @@ desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::Syste
   constexpr size_t kMaximumConnections = 8;
 
   auto *entry = entryFor(identifier);
-  if (!entry || entry->server->finished()) {
+  if (!entry || entry->gone()) {
     error = desktop::SystemCallError::kNotFound;
     return {};
   }
@@ -4375,7 +4507,7 @@ desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::Syste
 desktop::ChannelHandle Screen::embedSurface(uint32_t identifier, Payer payer, uint32_t &surface,
                                             desktop::SystemCallError &error) {
   auto *entry = entryFor(identifier);
-  if (!entry || entry->server->finished()) {
+  if (!entry || entry->gone()) {
     error = desktop::SystemCallError::kNotFound;
     return {};
   }
@@ -4429,8 +4561,23 @@ void Screen::placeSurface(uint32_t identifier, uint32_t surface, Rectangle area)
 void Screen::reap() {
   uint32_t successor = 0;
   auto motion = Motion::kSnap;
+  // What served a window whose program came back to it goes as a window's does.
+  std::erase_if(retired_, [](const Entry &entry) {
+    if (!entry.server->finished()) {
+      return false;
+    }
+    entry.service->disconnected(&entry.server->transport());
+    return entry.server->idle();
+  });
   for (auto entry = windows_.begin(); entry != windows_.end();) {
-    if (!entry->server->finished()) {
+    // What drew a sleeping window may go, as the Shell starting again does, and another draws it.
+    if (entry->asleep && entry->server && entry->server->finished()) {
+      entry->service->disconnected(&entry->server->transport());
+      if (entry->server->idle()) {
+        entry->server.reset();
+      }
+    }
+    if (!entry->gone()) {
       // A closed connection's buffers go once nothing shows them; its server goes once no call on
       // it is still being answered.
       std::erase_if(entry->connections, [&entry](const auto &connection) {
@@ -4469,7 +4616,7 @@ void Screen::reap() {
     if ((entry->hud || entry->trusted) && seat_.focus() == identifier && entry->returnFocus &&
         entry->returnFocus != identifier) {
       auto *returning = entryFor(entry->returnFocus);
-      if (returning && !returning->server->finished() && visible(entry->returnFocus)) {
+      if (returning && !returning->gone() && visible(entry->returnFocus)) {
         successor = entry->returnFocus;
       }
     }
@@ -4496,6 +4643,11 @@ void Screen::reap() {
 
     statuses_.forget(identifier);
 
+    // Closed for good, unless the computer is stopping, when what is open is to come back.
+    if (!file_ || !file_->held()) {
+      forgetRestore(*entry);
+    }
+
     // Harmless for an overlay or the panel, which no workspace holds. A tab that closed leaves its
     // stack showing another, which takes focus if it had it.
     if (auto shown = workspaces_.forget(identifier)) {
@@ -4511,12 +4663,19 @@ void Screen::reap() {
   noteFocus();
 }
 
-desktop::base::Async<bool> Screen::keepForStop() { co_return !file_ || co_await file_->hold(); }
+desktop::base::Async<bool> Screen::keepForStop() {
+  auto saved = !file_ || co_await file_->hold();
+  co_return co_await records_.flush() && saved;
+}
 
 uint32_t Screen::closeAllWindows() {
   command(desktop::compositor::Command::kReleaseCapture);
   uint32_t asked = 0;
   for (auto &entry : windows_) {
+    // One asleep has no program to ask, and stays as it is for the next start.
+    if (entry.asleep) {
+      continue;
+    }
     // Including the panel: it is a client like any other, and a stop that left it running would
     // leave a launcher on screen.
     entry.service->close(true);
@@ -4531,7 +4690,7 @@ void Screen::closeWindow(uint32_t identifier) {
     command(desktop::compositor::Command::kReleaseCapture);
   }
   auto *service = windowFor(identifier);
-  if (service == nullptr) {
+  if (service == nullptr || closeAsleep(identifier)) {
     return;
   }
 
@@ -4615,7 +4774,7 @@ Screen::sessionOffers(uint64_t session, std::vector<std::string> paths, bool wri
 desktop::ChannelHandle Screen::adopt(uint64_t peer, std::string application, uint64_t session,
                                      desktop::SystemCallError &error) {
   auto found = std::ranges::find_if(windows_, [peer](const Entry &entry) {
-    return peer && (entry.channel == peer) && !entry.server->finished();
+    return peer && (entry.channel == peer) && !entry.gone();
   });
   // A dialog or a tiled window: neither a panel nor an overlay of any kind.
   if ((found == windows_.end()) || found->panelOutput || overlayFor(found->service->identifier())) {
@@ -6295,6 +6454,11 @@ bool Screen::resetWorkspace(size_t position) {
   if (!workspaces_.reset(position)) {
     return false;
   }
+  for (auto &entry : windows_) {
+    if (entry.asleep && workspaces_.at(position).holds(entry.service->identifier())) {
+      (void)closeAsleep(entry.service->identifier());
+    }
+  }
   outputAt(workspaces_.at(position).output).scene.settleWorkspace();
   arrange();
   return true;
@@ -6553,6 +6717,250 @@ void Screen::noticeCurrent() {
   // After the current window, which the list shows.
   noticeWindows();
   noticeStatuses();
+  noticeAsleep();
+}
+
+uint32_t Screen::settle(const desktop::compositor::Sleeper &sleeper) {
+  auto identifier = nextWindow_++;
+  Entry entry{
+      std::make_unique<WindowService>(
+          executor_, out().scene, *this, [this] { wake(); }, identifier, sleeper.title,
+          WindowService::Reposition{},
+          [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
+          WindowService::Dialog{}, WindowService::Resize{}, WindowService::Capture{},
+          WindowService::Popup{}, nullptr, [this] { redecorate(); }),
+      nullptr};
+  entry.application = sleeper.application;
+  entry.restore.id = sleeper.id.empty() ? "window-" + std::to_string(identifier) : sleeper.id;
+  entry.asleep = Entry::Asleep{};
+  entry.asleep->recorded = !sleeper.id.empty();
+  entry.asleep->waits = sleeper.waits || sleeper.id.empty();
+  entry.icon = iconFor(sleeper.application);
+  entry.output = workspaces_.current();
+  windows_.push_back(std::move(entry));
+  return identifier;
+}
+
+std::optional<desktop::compositor::Sleeper> Screen::sleeperOf(uint32_t window) {
+  const auto *entry = entryFor(window);
+  if (!entry || entry->gone() || entry->parent || entry->drawerSession) {
+    return std::nullopt;
+  }
+  if (entry->asleep) {
+    return desktop::compositor::Sleeper{entry->application, entry->service->title(),
+                                        entry->asleep->recorded ? entry->restore.id : std::string(),
+                                        entry->asleep->waits};
+  }
+  // One with no record comes back only as a program to start afresh, so it has to be an application
+  // a person knows, and one that asked to float is a part of its program's others.
+  auto recorded = !entry->restore.id.empty();
+  auto program = desktop::applications::programOf(entry->application);
+  if (!entry->kept || (!recorded && (workspaces_.applicationOf(window).empty() ||
+                                     desktop::applications::isLinux(program) ||
+                                     !catalog_.forProgram(entry->application)))) {
+    return std::nullopt;
+  }
+  return desktop::compositor::Sleeper{entry->application, entry->service->title(),
+                                      entry->restore.id, !recorded};
+}
+
+uint32_t Screen::asleepAs(const std::string &program, std::string_view restore) {
+  for (const auto &entry : windows_) {
+    if (entry.asleep && !entry.asleep->closed && (entry.restore.id == restore) &&
+        (desktop::applications::programOf(entry.application) == program)) {
+      return entry.service->identifier();
+    }
+  }
+  return 0;
+}
+
+desktop::SystemCallError Screen::setRestore(uint32_t window, desktop::window::Restore restore) {
+  auto *entry = entryFor(window);
+  if (!entry || !entry->kept || (entry->restore == restore)) {
+    return desktop::SystemCallError::kSuccess;
+  }
+  auto program = desktop::applications::programOf(entry->application);
+  if (restore.id != entry->restore.id) {
+    for (const auto &other : windows_) {
+      if (!restore.id.empty() && !other.asleep && (&other != entry) &&
+          (other.restore.id == restore.id) &&
+          (desktop::applications::programOf(other.application) == program)) {
+        return desktop::SystemCallError::kExists;
+      }
+    }
+    forgetRestore(*entry);
+    // The program came back to it in this window, so the one asleep is no longer anything. It goes
+    // without its record, which this window's replaces.
+    if (auto *asleep = entryFor(restore.id.empty() ? 0 : asleepAs(program, restore.id))) {
+      asleep->restore.id.clear();
+      asleep->asleep->closed = true;
+      wake();
+    }
+  }
+  if (!restore.id.empty()) {
+    records_.keep(program, restore);
+  }
+  auto named = restore.id != entry->restore.id;
+  entry->restore = std::move(restore);
+  if (named) {
+    arranged();
+  }
+  return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::forgetRestore(Entry &entry) {
+  if (!entry.restore.id.empty() && (!entry.asleep || entry.asleep->recorded)) {
+    records_.forget(desktop::applications::programOf(entry.application), entry.restore.id);
+  }
+}
+
+void Screen::wakeAsleep(Entry &asleep, Entry woken) {
+  auto identifier = asleep.service->identifier();
+  if (asleep.asleep->recorded) {
+    woken.restore.id = asleep.restore.id;
+  }
+  // Where it is stays as it was, so the size its program asks for as it opens is kept for later.
+  woken.returned = true;
+  woken.icon = iconFor(woken.application);
+  woken.output = asleep.output;
+  woken.placedOn = asleep.placedOn;
+  woken.attention = asleep.attention;
+  woken.content = asleep.content;
+  woken.ownContent = asleep.ownContent;
+  woken.menuAnchor = asleep.menuAnchor;
+
+  // What was drawn meanwhile stays on screen until the program draws.
+  auto old = std::exchange(asleep, std::move(woken));
+  if (old.server) {
+    old.service->retire();
+    retired_.push_back(std::move(old));
+  }
+  if (seat_.focus() == identifier) {
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kFocused;
+    asleep.service->post(event);
+  }
+  if (file_) {
+    file_->resume();
+  }
+  arrange();
+  noteFocus();
+  wake();
+}
+
+desktop::ChannelHandle Screen::drawAsleep(uint32_t window, desktop::SystemCallError &error) {
+  auto *entry = entryFor(window);
+  if (!entry || !entry->asleep || entry->gone()) {
+    error = desktop::SystemCallError::kNotFound;
+    return {};
+  }
+  if (entry->server) {
+    error = desktop::SystemCallError::kBusy;
+    return {};
+  }
+  try {
+    auto pair = desktop::base::ChannelRef::create();
+    entry->server = std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first),
+                                                                   *entry->service);
+    entry->server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
+    entry->server->start();
+    return pair.second.release();
+  } catch (const std::exception &) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+}
+
+bool Screen::closeAsleep(uint32_t window) {
+  auto *entry = entryFor(window);
+  if (!entry || !entry->asleep) {
+    return false;
+  }
+  entry->asleep->closed = true;
+  wake();
+  return true;
+}
+
+void Screen::blank(Entry &entry) {
+  if (entry.service->drawn() || (entry.asleep->blankOn == entry.placedOn)) {
+    return;
+  }
+  // One pixel, which the scene stretches over the content, and the face around it once the window
+  // changes size.
+  SkBitmap pixel;
+  pixel.allocPixels(SkImageInfo::MakeN32Premul(1, 1));
+  pixel.eraseColor(desktop::drawing::opaque(appearance_.colors.face));
+  outputAt(entry.placedOn)
+      .scene.show(entry.service->identifier(),
+                  desktop::compositor::Buffer(pixel.asImage(), desktop::window::kUnitScale));
+  entry.asleep->blankOn = entry.placedOn;
+}
+
+desktop::base::Task Screen::endSettling() {
+  auto timer = desktop::base::Timer::create();
+  timer.setAfter(kSettling);
+  (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+  settling_ = false;
+  arranged();
+}
+
+void Screen::noticeAsleep() {
+  size_t hash = 0;
+  for (const auto &entry : windows_) {
+    if (!entry.asleep || entry.asleep->closed) {
+      continue;
+    }
+    auto mix = [&hash](size_t value) { hash = hash * 1000003 ^ value; };
+    auto window = entry.service->identifier();
+    mix(window);
+    mix(std::hash<std::string>()(entry.service->title()));
+    mix(static_cast<size_t>(entry.asleep->why) * 4 + (entry.asleep->waits ? 2 : 0) +
+        (!locked_ && visible(window) ? 1 : 0));
+  }
+  if (hash == asleepHash_) {
+    return;
+  }
+  asleepHash_ = hash;
+  ++asleepGeneration_;
+  answerAsleep();
+}
+
+void Screen::answerAsleep() {
+  std::erase_if(asleepWaits_, [this](AsleepWait &wait) {
+    if (wait.since == asleepGeneration_) {
+      return false;
+    }
+    std::vector<const Entry *> listed;
+    for (const auto &entry : windows_) {
+      if (entry.asleep && !entry.asleep->closed) {
+        listed.push_back(&entry);
+      }
+    }
+    auto results = wait.context.results();
+    auto list = results.initWindows(static_cast<unsigned>(listed.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &entry = *listed[index];
+      auto window = entry.service->identifier();
+      list[index].setWindow(window);
+      list[index].setApplication(entry.application);
+      list[index].setTitle(entry.service->title());
+      list[index].setId(entry.restore.id);
+      list[index].setRecorded(entry.asleep->recorded);
+      list[index].setWhy(entry.asleep->why);
+      list[index].setWaits(entry.asleep->waits);
+      list[index].setShown(!locked_ && visible(window));
+    }
+    results.setGeneration(asleepGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
+void Screen::asleep(desktop::rpc::Compositor::AsleepContext context) {
+  noticeCurrent();
+  auto since = context.params().getSince();
+  asleepWaits_.push_back({std::move(context), since});
+  answerAsleep();
 }
 
 uint32_t Screen::lookedAt() {
@@ -6784,7 +7192,7 @@ void Screen::noticeCurrentWindow() {
     next = isPanel(next) ? 0 : next;
   }
   const auto *entry = next ? entryFor(next) : nullptr;
-  if (!entry || entry->server->finished() || !visible(next)) {
+  if (!entry || entry->gone() || !visible(next)) {
     next = 0;
     entry = nullptr;
   }
@@ -6823,8 +7231,7 @@ std::vector<Screen::Listed> Screen::listed() {
   std::vector<Listed> list;
   auto focused = seat_.focus();
   for (const auto &entry : windows_) {
-    if (entry.trusted || entry.tooltip || entry.dragIcon || entry.withdrawn ||
-        entry.server->finished()) {
+    if (entry.trusted || entry.tooltip || entry.dragIcon || entry.withdrawn || entry.gone()) {
       continue;
     }
     Listed listing;
@@ -6929,7 +7336,7 @@ void Screen::placeHighlight() {
   uint32_t key = 0;
   if (highlight_) {
     const auto *entry = entryFor(highlight_->window);
-    if (!entry || entry->server->finished()) {
+    if (!entry || entry->gone()) {
       highlight_.reset();
     } else if (visible(highlight_->window) && !entry->ownContent.empty()) {
       using desktop::compositor::pixelsAt;
@@ -7109,8 +7516,8 @@ std::vector<uint32_t> Screen::picturedWith(uint32_t window) {
   auto on = outputOf(window);
   for (const auto &entry : windows_) {
     auto identifier = entry.service->identifier();
-    if (entry.placedOn == on && !entry.dragIcon && !entry.server->finished() &&
-        visible(identifier) && belongsTo(identifier, window)) {
+    if (entry.placedOn == on && !entry.dragIcon && !entry.gone() && visible(identifier) &&
+        belongsTo(identifier, window)) {
       found.push_back(identifier);
     }
   }
@@ -7471,11 +7878,42 @@ bool Screen::currentMenu(int32_t left, uint32_t width) {
   return true;
 }
 
-void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
+void Screen::restoreWorkspaces(const desktop::settings::Value *saved) {
+  // Nothing starts by itself when the computer went down within kSettling of windows coming back.
+  const auto *settling = saved && saved->isObject() ? saved->find("settling") : nullptr;
+  auto again = settling && settling->isBoolean() && settling->asBoolean();
+  auto wanted = !restoring_ || restoring_();
   std::string why;
-  if (!workspaces_.restore(saved, why)) {
-    desktop::base::logWarning("The saved workspaces were not used, since %s.", why.c_str());
+  auto restored =
+      saved && workspaces_.restore(*saved, why, [&](const desktop::compositor::Sleeper &sleeper) {
+        auto waiting = sleeper;
+        waiting.waits = waiting.waits || again;
+        return wanted ? settle(waiting) : 0;
+      });
+
+  // What brings back a window that is not here is no longer wanted.
+  std::vector<desktop::compositor::RestoreRecords::Name> held;
+  auto asleep = 0u;
+  for (const auto &entry : windows_) {
+    if (!entry.restore.id.empty() && (!entry.asleep || entry.asleep->recorded)) {
+      held.emplace_back(desktop::applications::programOf(entry.application), entry.restore.id);
+    }
+    asleep += entry.asleep ? 1 : 0;
+  }
+  records_.retain(std::move(held));
+  if (!restored) {
+    if (saved) {
+      desktop::base::logWarning("The saved workspaces were not used, since %s.", why.c_str());
+    }
     return;
+  }
+  if (asleep) {
+    desktop::base::logInfo("Restored %u window(s)%s.", asleep,
+                           again ? ", which wait, as the computer restarted soon after the last "
+                                   "were"
+                                 : "");
+    settling_ = true;
+    executor_.spawn(endSettling());
   }
   // The displays connected may have a saved place, read after they were arranged without one.
   arrangeOutputs();
@@ -7506,7 +7944,7 @@ uint32_t Screen::dialogOf(uint32_t window) {
   for (auto over = window; over;) {
     uint32_t next = 0;
     for (const auto &entry : windows_) {
-      if (entry.parent == over && !entry.modeless && !entry.server->finished()) {
+      if (entry.parent == over && !entry.modeless && !entry.gone()) {
         next = entry.service->identifier();
       }
     }
@@ -7583,7 +8021,7 @@ uint32_t Screen::successorOf(uint32_t popup) {
     if (!entry) {
       break;
     }
-    if (!entry->server->finished() && visible(owner)) {
+    if (!entry->gone() && visible(owner)) {
       return owner;
     }
   }
@@ -8686,6 +9124,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     scene.place(identifier, sceneFrame, sceneContent, surface,
                 surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
                 entry.parent && isPanel(rootOf(identifier)), ease);
+    if (entry.asleep) {
+      blank(entry);
+    }
     auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
@@ -8709,7 +9150,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
                             dialogOf(identifier), entry.hud ? panelOn(key) : entry.popupOwner,
                             isDialog(identifier), entry.modeless, sharedArea(output),
-                            entry.hud && entry.hudRequest.toast()});
+                            entry.hud && entry.hudRequest.toast(), isPanel(identifier)});
     }
   }
 
@@ -10285,6 +10726,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(statusesWaits_, [&caller](const StatusesWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(asleepWaits_, [&caller](const AsleepWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
   std::erase_if(clipboardHistoryWaits_, [&caller](const ClipboardHistoryWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
@@ -11632,14 +12076,14 @@ public:
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
                     std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar,
-                    bool media, bool interrupt)
+                    bool media, bool interrupt, bool kept)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
         activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
-        bar_(bar), media_(media), interrupt_(interrupt) {
+        bar_(bar), media_(media), interrupt_(interrupt), kept_(kept) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -11698,10 +12142,16 @@ public:
     // Only a tiled window is for an entry: what it is for decides where it goes back to.
     std::string entry = role == ::WindowRole::TILED ? context.params().getEntry().cStr() : "";
     auto application = screen_.applicationFor(application_, entry);
+    // Nothing is kept for a program not opened as itself, so none of the windows asleep is its.
+    std::string_view restore;
+    if (kept_ && (role == ::WindowRole::TILED)) {
+      restore = {context.params().getRestore().cStr(), context.params().getRestore().size()};
+    }
     auto window = screen_.createWindow(
         title.cStr(), role, application, session_, payer_, 0, 0, {}, false, presentation, nullptr,
         false, false, false, context.params().getOutput(), placement,
-        {launchers_, desktop_, interrupt_}, Screen::placedAs(application_, entry));
+        {launchers_, desktop_, interrupt_, kept_}, Screen::placedAs(application_, entry),
+        restore.empty() ? 0 : screen_.asleepAs(application_, restore));
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
@@ -12013,6 +12463,42 @@ public:
       co_return;
     }
     screen_.statuses(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled asleep(AsleepContext context) override {
+    if (!allowed(context, "follow the sleeping windows")) {
+      co_return;
+    }
+    screen_.asleep(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled drawAsleep(DrawAsleepContext context) override {
+    if (!allowed(context, "draw a sleeping window")) {
+      co_return;
+    }
+    screen_.reap();
+    auto error = desktop::SystemCallError::kSuccess;
+    auto channel = screen_.drawAsleep(context.params().getWindow(), error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    context.handles.channel = desktop::base::Channel(channel);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled closeAsleep(CloseAsleepContext context) override {
+    if (!allowed(context, "close a sleeping window")) {
+      co_return;
+    }
+    if (!screen_.closeAsleep(context.params().getWindow())) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
     co_return;
   }
 
@@ -12390,6 +12876,7 @@ private:
 
   // `windows:interrupt`: statuses that interrupt a person.
   bool interrupt_ = false;
+  bool kept_ = false;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -12485,7 +12972,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots, bar, media, interrupt);
+        std::move(launchers), clipboard, screenshots, bar, media, interrupt, parameters.getKept());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();
@@ -13675,6 +14162,7 @@ int main(int, char *argv[], char *[]) {
   ProviderImplementation answering(executor, screen, displaySettings, brightnessItem);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
+  screen.restoreWindows(restoresWindows);
   screen.keepWorkspaces();
   screen.keepPinnedCopies();
   screen.followApplications();

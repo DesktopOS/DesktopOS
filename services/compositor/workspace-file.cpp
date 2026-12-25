@@ -50,11 +50,12 @@ base::Task WorkspaceFile::read() {
   });
   loaded_ = true;
   if (!file.found) {
+    restore_(nullptr);
     changed();
     co_return;
   }
   written_ = file.saved;
-  restore_(file.saved);
+  restore_(&file.saved);
 }
 
 void WorkspaceFile::changed() {
