@@ -23,8 +23,8 @@ thread that moves sockets' bytes to its main thread. What Linux sends is checked
 a message that makes no sense ends the connection, and closes its windows.
 
 The bridge connects again whenever its connection ends, as it does when a [saved
-guest](../vms.md#saved-guests) resumes in another worker, and opens every window again. Popups are
-not opened again.
+guest](../vms.md#saved-guests) resumes in another worker, and opens every window again, which then
+[come back](#windows-that-come-back) to their places. Popups are not opened again.
 
 A guest with a window open or a [tray icon](#tray-icons) on the bar is in use: it is not [paused or
 saved](../vms.md#idle-guests) for being idle. The connection alone does not count.
@@ -59,7 +59,7 @@ were.
 - **Fullscreen** works from either side: a program may ask, and Super+Enter tells it. One that asks as
   it opens gets it even where the host [remembers](../windows.md#where-windows-go-back-to) its last
   window in a tile, as it does a game that leaves fullscreen before it ends.
-- **Closing** a window, or stopping the computer, asks the program, which may first ask a person.
+- **Closing** a window asks the program, which may first ask a person.
 
 A program draws at the scale of its window's display. A picture drawn for a size the window no longer
 has is not shown: the bridge waits for the program to draw the new one, up to 200 ms, after which it
@@ -112,6 +112,27 @@ and gives the popup the keys itself. Chromium closes a menu whose window loses t
 A program that is running already asks for its window to come forward (`ACTIVATE`), as when a second
 start of it hands over a file, and the compositor decides by the same rule. Every program has the
 bridge's standing token for that in `XDG_ACTIVATION_TOKEN`, and in `DESKTOP_STARTUP_ID` for GTK 3.
+
+## Windows that come back
+
+After the computer restarts, Linux's windows [come back](../restore.md) as the host's do, asleep in
+their places, and the guest resumes as the first of them is shown.
+
+As the computer stops, no program is asked to close its windows: the guest is
+[saved](../vms.md#as-the-computer-stops) with them open. A window's restore id is made of a number the
+bridge draws at random as it starts, which it tells each worker (`HELLO`), and the window's own number,
+so it is the same in the worker the guest resumes in. There the bridge asks for every window again, then
+says that it has (`ASKED`), and each takes the place of the one asleep under its id. All of the guest's
+windows come back at once, since its programs do, though only one was shown.
+
+To wake a window, the Open service asks VmManager (`VmManager.restore`), which starts the guest and
+asks its worker whether the window is open there (`VmGuest.returns`). Where it is not, because an update
+[discarded the saved guest](../vms.md#as-the-computer-stops) or the computer lost its power, the window's
+application is opened afresh, and its first window takes the sleeping one's place. A window whose
+program has no [entry](#applications), and one of an [isolated guest](../vms.md#isolated-guests) or a
+[Linux tool](../vms.md#linux-tools), then cannot be opened, and says so.
+
+With **Reopen windows** turned off, each program is asked to close its windows as the computer stops.
 
 ## Applications
 

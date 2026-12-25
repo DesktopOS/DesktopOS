@@ -274,6 +274,8 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
       variables.push_back(std::string(name) + "=" + value);
     }
   }
+  // The Terminal this runs in, which comes back with the same one after a restart.
+  const char *window = terminal ? getenv("TERM_SESSION_ID") : nullptr;
   auto start = agent::Writer(agent::Type::kStart)
                    .u32(flags)
                    .u16(rows)
@@ -282,6 +284,7 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
                    .texts(variables)
                    .text(directory)
                    .text(environment)
+                   .text(window ? window : "")
                    .finish();
   if (start.empty()) {
     fail("The command is too long.");

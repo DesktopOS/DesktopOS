@@ -93,7 +93,7 @@ constexpr char kGuestsService[] = "vms.guests";
 constexpr std::string_view kPowerScope = "power";
 
 // The scope the Open service opens the service with (`vms:open`), which may open Linux's
-// applications.
+// applications and bring back its windows.
 constexpr std::string_view kOpenScope = "open";
 
 // How long the computer's stopping waits for the guests to be saved.
@@ -244,7 +244,8 @@ struct AppearanceFont {
 
 // How long a guest goes unused before it is paused and before it is saved, in milliseconds, 0 for
 // never, as `system.linux` has them; whether the color scheme is a dark one; the time zone's name;
-// the fonts of window text and terminal text; and how many times they have changed.
+// the fonts of window text and terminal text; whether windows come back after a restart; and how
+// many times they have changed.
 struct Rules {
   uint64_t generation = 0;
   uint64_t pause = 0;
@@ -253,6 +254,7 @@ struct Rules {
   std::string zone;
   AppearanceFont ui;
   AppearanceFont monospace;
+  bool restore = true;
 };
 
 // Answers a worker's wait for the rules with `rules`.
@@ -262,6 +264,7 @@ void setRules(::VmHost::RulesResults::Builder results, const Rules &rules) {
   results.setSave(rules.save);
   results.setDark(rules.dark);
   results.setZone(rules.zone);
+  results.setRestore(rules.restore);
   auto fonts = results.initFonts();
   fonts.setUi(rules.ui.family);
   fonts.setUiSize(rules.ui.size);
@@ -375,6 +378,7 @@ public:
   base::rpc::Handled sleeping(SleepingContext context) override;
   base::rpc::Handled stopping(StoppingContext context) override;
   base::rpc::Handled open(OpenContext context) override;
+  base::rpc::Handled restore(RestoreContext context) override;
   base::rpc::Handled prepare(PrepareContext context) override;
   base::rpc::Handled isolated(IsolatedContext context) override;
   base::rpc::Handled remove(RemoveContext context) override;
@@ -410,6 +414,7 @@ public:
   base::rpc::Handled runIsolated(Service::RunContext context, const Guest *&ran);
   base::rpc::Handled guests(Service::GuestsContext context);
   base::rpc::Handled open(Service::OpenContext context);
+  base::rpc::Handled restore(Service::RestoreContext context);
   base::rpc::Handled prepare(Service::PrepareContext context);
   base::rpc::Handled isolated(Service::IsolatedContext context);
   base::rpc::Handled remove(Service::RemoveContext context);
@@ -507,7 +512,9 @@ private:
                                                 std::vector<std::string> arguments);
   Worker *makeWorker(Guest &guest);
   base::Async<bool> begin(Worker *started);
+  base::Async<std::pair<SystemCallError, Worker *>> runningWorker(Guest &guest);
   base::Async<Session> sessionOf(Guest &guest, ::SessionKind kind, uint32_t port, bool ipv6);
+  base::Async<SystemCallError> startSaved(Guest &guest);
   base::Async<Access> approved(const Guest &guest);
   base::Async<Access> policyAccess(const Guest &guest);
   base::Async<bool> share(Guest &guest, std::string folder, std::vector<std::string> hosts);
@@ -621,6 +628,9 @@ private:
   std::unique_ptr<settings::Watcher> appearanceWatcher_;
   std::unique_ptr<settings::Store> time_;
   std::unique_ptr<settings::Watcher> timeWatcher_;
+  // `system.windows`, which says whether windows come back after a restart.
+  std::unique_ptr<settings::Store> windows_;
+  std::unique_ptr<settings::Watcher> windowsWatcher_;
   Rules rules_;
 };
 
@@ -875,6 +885,14 @@ base::rpc::Handled Caller::open(OpenContext context) {
   return manager_.open(std::move(context));
 }
 
+base::rpc::Handled Caller::restore(RestoreContext context) {
+  if (!allowed_.open) {
+    context.fail(SystemCallError::kAccessDenied);
+    return {};
+  }
+  return manager_.restore(std::move(context));
+}
+
 base::rpc::Handled Caller::sleeping(SleepingContext context) {
   if (!allowed_.power) {
     context.fail(SystemCallError::kAccessDenied);
@@ -1088,6 +1106,16 @@ const Rules &VmManager::rules() {
           base::logWarning("The appearance settings were not applied: %s.", error.format().c_str());
         });
   }
+  windows_ = settings::domain::open({}, "system.windows", error);
+  if (windows_) {
+    windows_->subscribe("restore", [this](std::string_view, const settings::Value *,
+                                          const settings::Value *) { readRules(); });
+    windowsWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *windows_, settings::Roots{}, "system.windows",
+        [](const settings::Diagnostic &error) {
+          base::logWarning("The window settings were not applied: %s.", error.format().c_str());
+        });
+  }
   time_ = settings::domain::open({}, "system.time", error);
   if (time_) {
     time_->subscribe("zone", [this](std::string_view, const settings::Value *,
@@ -1119,9 +1147,11 @@ void VmManager::readRules() {
   if (zone && zone->isString()) {
     read.zone = zone->asString();
   }
+  const auto *restore = windows_ ? windows_->get("restore") : nullptr;
+  read.restore = !restore || !restore->isBoolean() || restore->asBoolean();
   if (rules_.generation && (read.pause == rules_.pause) && (read.save == rules_.save) &&
       (read.dark == rules_.dark) && (read.zone == rules_.zone) && (read.ui == rules_.ui) &&
-      (read.monospace == rules_.monospace)) {
+      (read.monospace == rules_.monospace) && (read.restore == rules_.restore)) {
     return;
   }
   rules_ = read;
@@ -1163,6 +1193,7 @@ base::Async<SystemCallError> VmManager::startApplication(base::Channel session,
                    .u16(0)
                    .texts(arguments)
                    .texts({})
+                   .text({})
                    .text({})
                    .text({})
                    .finish();
@@ -1252,6 +1283,85 @@ base::rpc::Handled VmManager::open(Service::OpenContext context) {
       (void)co_await activate(shared_.current->session, {asker});
     }
     status = co_await startApplication(std::move(session), std::move(arguments));
+  }
+  answer(status);
+  co_return;
+}
+
+// Starts `guest`, unless it is running, to come back to a window it was saved with. An isolated
+// guest or a tool's has nothing to come back with unless it was saved.
+base::Async<SystemCallError> VmManager::startSaved(Guest &guest) {
+  if (guest.kind == Guest::Kind::kShared) {
+    if (!guest.current) {
+      (void)co_await share(guest, {}, {});
+    }
+    co_return (co_await runningWorker(guest)).first;
+  }
+  auto deciding = co_await guest.deciding.lock();
+  if (!guest.current && (access((guest.state + kGuestStateName).c_str(), F_OK) != 0)) {
+    co_return SystemCallError::kNotFound;
+  }
+  if (guest.kind == Guest::Kind::kTool) {
+    auto tool = catalog_.readLinuxTool(guest.application);
+    if (!tool) {
+      co_return SystemCallError::kNotFound;
+    }
+    guest.name = tool->program;
+    guest.application = tool->path;
+    if (auto status = co_await review(guest, *tool); status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+  }
+  if (!guest.current) {
+    (void)co_await share(guest, {}, {});
+  }
+  co_return (co_await runningWorker(guest)).first;
+}
+
+base::rpc::Handled VmManager::restore(Service::RestoreContext context) {
+  auto params = context.params();
+  std::string name = params.getGuest().cStr();
+  std::string application = params.getApplication().cStr();
+  auto answer = [&](SystemCallError status) {
+    context.results().setStatus(static_cast<int64_t>(status));
+    context.reply();
+  };
+  if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
+    answer(SystemCallError::kNotFound);
+    co_return;
+  }
+  auto *guest = name.empty() ? &shared_ : guestNamed(name);
+  if (!guest) {
+    answer(SystemCallError::kInvalid);
+    co_return;
+  }
+  (void)co_await holdWhileStopping();
+  if (auto status = co_await startSaved(*guest); status != SystemCallError::kSuccess) {
+    answer(status);
+    co_return;
+  }
+  // Only the shared guest's applications can be opened afresh.
+  if (guest != &shared_) {
+    application.clear();
+  }
+  if (auto client = guest->current ? guest->current->guest : nullptr) {
+    rpc::VmGuest::Client asked(*client);
+    auto request = asked.returnsRequest();
+    request.setWindow(params.getWindow());
+    request.setApplication(application.c_str());
+    auto returned = co_await request.send();
+    if (returned.ok() && returned.results().getOpen()) {
+      answer(SystemCallError::kSuccess);
+      co_return;
+    }
+  }
+  if (application.empty()) {
+    answer(SystemCallError::kNotFound);
+    co_return;
+  }
+  auto [status, session] = co_await openSession(::SessionKind::COMMAND);
+  if (status == SystemCallError::kSuccess) {
+    status = co_await startApplication(std::move(session), {application});
   }
   answer(status);
   co_return;
@@ -1347,15 +1457,15 @@ base::Async<VmManager::Session> VmManager::openSession(::SessionKind kind, uint3
   co_return co_await sessionOf(shared_, kind, port, ipv6);
 }
 
-// A session of `kind` to `guest`, which is started for it if it is not running.
-base::Async<VmManager::Session> VmManager::sessionOf(Guest &guest, ::SessionKind kind,
-                                                     uint32_t port, bool ipv6) {
-  (void)co_await holdWhileStopping();
+// The worker of `guest`, which is started if it is not running, once it has the guest, or why there
+// is none.
+base::Async<std::pair<SystemCallError, Worker *>> VmManager::runningWorker(Guest &guest) {
+  using Found = std::pair<SystemCallError, Worker *>;
   // Twice, for a guest that was stopping as it was asked.
   for (int attempt = 0; attempt < 2; ++attempt) {
     auto failures = guest.failures;
     if (!guest.current && !co_await begin(makeWorker(guest))) {
-      co_return Session{SystemCallError::kUnexpected, base::Channel()};
+      co_return Found{SystemCallError::kUnexpected, nullptr};
     }
     auto *worker = guest.current;
     while (worker && held(worker) && !worker->started && !worker->ending) {
@@ -1363,20 +1473,31 @@ base::Async<VmManager::Session> VmManager::sessionOf(Guest &guest, ::SessionKind
     }
     if (!worker || !held(worker) || worker->ending) {
       if (guest.failures != failures) {
-        co_return Session{guest.failure, base::Channel()};
+        co_return Found{guest.failure, nullptr};
       }
       continue;
     }
-    base::ChannelPair pair;
-    try {
-      pair = base::Channel::create();
-    } catch (const std::exception &) {
-      co_return Session{SystemCallError::kNoMemory, base::Channel()};
-    }
-    worker->pass(std::move(pair.first), kind, port, ipv6);
-    co_return Session{SystemCallError::kSuccess, std::move(pair.second)};
+    co_return Found{SystemCallError::kSuccess, worker};
   }
-  co_return Session{SystemCallError::kUnexpected, base::Channel()};
+  co_return Found{SystemCallError::kUnexpected, nullptr};
+}
+
+// A session of `kind` to `guest`, which is started for it if it is not running.
+base::Async<VmManager::Session> VmManager::sessionOf(Guest &guest, ::SessionKind kind,
+                                                     uint32_t port, bool ipv6) {
+  (void)co_await holdWhileStopping();
+  auto [status, worker] = co_await runningWorker(guest);
+  if (status != SystemCallError::kSuccess) {
+    co_return Session{status, base::Channel()};
+  }
+  base::ChannelPair pair;
+  try {
+    pair = base::Channel::create();
+  } catch (const std::exception &) {
+    co_return Session{SystemCallError::kNoMemory, base::Channel()};
+  }
+  worker->pass(std::move(pair.first), kind, port, ipv6);
+  co_return Session{SystemCallError::kSuccess, std::move(pair.second)};
 }
 
 Guest &VmManager::isolatedGuest(const std::string &name) {

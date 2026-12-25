@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #pragma once
+#include <applications/identity.h>
 #include <stdint.h>
 
 namespace desktop::vms {
@@ -21,7 +22,7 @@ inline constexpr uint32_t kHostStartupHandle = 1;
 inline constexpr uint32_t kGuestStartupHandle = 2;
 
 // Where the Linux component is installed, and its files.
-inline constexpr char kLinuxKernel[] = "/User/Apps/Linux/Kernel";
+using applications::kLinuxKernel;
 inline constexpr char kLinuxImage[] = "/User/Apps/Linux/System.img";
 
 // The time zones, which the worker reads Linux's from (services/time.md#the-database).

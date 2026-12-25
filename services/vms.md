@@ -35,7 +35,9 @@ options. `--isolated`, `--host`, `--list` and `--remove` are for
   signals the command there. `linux` puts the terminal back as it exits, and when it is ended.
 - **Otherwise** its input, output and errors are pipes: what `linux` reads is the command's input,
   and the end of it closes the command's, and the command's output and errors are `linux`'s.
-- **Ending `linux`** hangs up on the command: Linux sends its process group `SIGHUP`.
+- **Ending `linux`** hangs up on the command: Linux sends its process group `SIGHUP`, two seconds
+  later where the command is on a [Terminal](terminal.md), in case the computer is stopping, when it is
+  [kept](#as-the-computer-stops).
 
 Commands run as a user named for the computer's ([the user name](storage.md#the-user-name)), with
 user and group ID 1000. A command starts in the folder `linux` runs in, which is first [shared with
@@ -408,8 +410,18 @@ each worker has ended, or after 60 s. Until the computer stops, no guest starts 
 waits, unless the stop is refused and Power says so (`stopping` false).
 
 The next start, after a restart too, resumes the guest with what it had in memory and the programs
-it ran. A command's program in it has lost its connection to `linux`, and the agent hangs up on it
-as the guest resumes. A system update that replaces the worker or the Linux component discards
+it ran, whose windows [come back](vms/bridge.md#windows-that-come-back) to their places. A command's
+program in it has lost its connection to `linux`:
+
+- **On a Terminal**, the command keeps its terminal in Linux. The Terminal [comes
+  back](terminal.md#after-a-restart) with the `linux` command it was running typed at its prompt, and
+  running it goes on with the same program, whose screen is drawn again, rather than starting another.
+  The Terminal is known by its `TERM_SESSION_ID`, and the command by its arguments, its environment and
+  its guest. A program that writes more than Linux's terminal holds waits until then. The agent keeps
+  up to 16, past which it hangs up on the oldest.
+- **Otherwise**, and with **Reopen windows** turned off, the agent hangs up on it as the guest resumes.
+
+A system update that replaces the worker or the Linux component discards
 the saved guest: the next start boots Linux from its disk, to which the agent wrote what Linux had
 not as the guest was saved.
 
@@ -1118,19 +1130,18 @@ removals, and a directory the host watches tells it of a file Linux adds, that m
 filled comes back once it ends, that Linux grows as fast as a command fills one buffer nearly as
 large as the memory it may have, that with all but 1 GB of the computer's memory taken Linux kills a
 command that fills more than is left, before and after it has grown, and its other programs go on,
-that a busy command on a busy host has stolen time, that `linux`
-with no input ends on SIGTERM and Linux hangs up on its command, that a server in Linux is reached
-at its port on the host's loopback, both ways and with each end ending its sending in turn, and by a
-program in another sandbox with `network:local`, and that `VmManager.guests` lists the agent but not
-Linux's kernel threads. At `/dev/docker`, `linux` checks that the engine answers, loads an image
-made in `system` of its BusyBox and musl, and runs a container from it that serves a shared folder
-at the port it publishes on the host's loopback, and one that looks a name up and writes to a shared
-folder, that a container binding a declined folder is refused with a message naming it, and that
-`exec` carries input and output on its upgraded connection, with each end's end of sending. `linux`
-also runs a program that [uses the GPU](#testing-the-gpu), and
-[windowtest](../apps/testsuite/linux/windowtest.c), one like it that draws in shared memory, whose
-window `linux` finds on the desktop as Linux's, answering the notification it sends with the button
-it has, and has closed. Where the run attaches a network,
+that a busy command on a busy host has stolen time, that `linux` with no input ends on SIGTERM and
+Linux hangs up on its command, that a server in Linux is reached at its port on the host's loopback,
+both ways and with each end ending its sending in turn, and by a program in another sandbox with
+`network:local`, and that `VmManager.guests` lists the agent but not Linux's kernel threads. At
+`/dev/docker`, `linux` checks that the engine answers, loads an image made in `system` of its
+BusyBox and musl, and runs a container from it that serves a shared folder at the port it publishes
+on the host's loopback, and one that looks a name up and writes to a shared folder, that a container
+binding a declined folder is refused with a message naming it, and that `exec` carries input and
+output on its upgraded connection, with each end's end of sending. `linux` also runs a program that
+[uses the GPU](#testing-the-gpu), and [windowtest](../apps/testsuite/linux/windowtest.c), one like
+it that draws in shared memory, whose window `linux` finds on the desktop as Linux's, answering the
+notification it sends with the button it has, and has closed. Where the run attaches a network,
 Linux may reach the local network and not the internet, and `linux` checks that it fetches a page
 and 4 MB from the run's HTTP server, posts 2.5 MB that come back the same, asks the run's DNS server
 over UDP, looks up `localhost` through the host, is refused a name and an address on the internet,
@@ -1157,19 +1168,20 @@ x86_64 on 2026-12-19 with `tools/drive.py`: Claude Code, installed in an isolate
 hosts, saw the one folder it was allowed and was refused every other host it asked for, and a Linux
 tool was opened from the launcher and from zsh, and was asked about again once its bundle's files
 had been replaced. Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that
-it unplugged some of what it grew by and that a command resumes it with the time of day. Before its
-Docker checks, with `saveAfter` set to 15 seconds, `linux` waits for the guest to be saved, checks
-that a command resumes it with what it wrote to `/tmp`, that its stolen time has not gone backward,
-that a program it left running reads the files it held open in a shared folder, one mapped, and that
-the saved guest is removed, waits for it to be saved again, and removes it to check that a command
-then resumes Linux as it first started, in which the Docker checks run. It ends leaving the guest
-running. On x86_64, a run with `--power restart` boots again after the restart, and `linuxRestarted`
-checks that a command then resumes the guest the computer saved as it stopped with what it wrote to
-`/tmp`. These skip themselves when the Linux component is not installed, when the machine runs no
-guests, and under QEMU's x86_64 emulation with more than one processor, as `guests` does
-([kernel/guests.md](../kernel/guests.md#testing)). The test machine's 2 GB give Linux little room to
-grow, so the checks that it grows and runs short skip themselves unless the run has `--memory 4G` or
-more.
+it unplugged some of what it grew by and that a command resumes it with the time of day, then leaves
+one waiting for a line on a terminal. Before its Docker checks, with `saveAfter` set to 15 seconds,
+`linux` waits for the guest to be saved, checks that a command resumes it with what it wrote to
+`/tmp`, that its stolen time has not gone backward, that a program it left running reads the files
+it held open in a shared folder, one mapped, and that the saved guest is removed, waits for it to be
+saved again, and removes it to check that a command then resumes Linux as it first started, in which
+the Docker checks run. It ends leaving the guest running. On x86_64, a run with `--power restart`
+boots again after the restart, and `linuxRestarted` checks that a command then resumes the guest the
+computer saved as it stopped with what it wrote to `/tmp`, and that the command `linuxPauses` left
+waiting is given a line by the same command on the same terminal. These skip themselves when the
+Linux component is not installed, when the machine runs no guests, and under QEMU's x86_64 emulation
+with more than one processor, as `guests` does ([kernel/guests.md](../kernel/guests.md#testing)).
+The test machine's 2 GB give Linux little room to grow, so the checks that it grows and runs short
+skip themselves unless the run has `--memory 4G` or more.
 
 Where run.py passed `btports=`, `linux` pairs the
 [simulated gamepad](../drivers/bluetooth.md#testing-under-qemu), and checks that a button pressed on

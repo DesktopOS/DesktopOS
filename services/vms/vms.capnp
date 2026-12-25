@@ -69,6 +69,14 @@ interface VmManager {
   # are copies of that disk. `status` is as for `run`.
   prepare @5 (environment :Text) -> (status :Int64, session :UInt32 $Rpc.handle(channel));
 
+  # The Open service's (`vms:open`): brings back a window of Linux's that is asleep
+  # (services/restore.md), whose restore id is `window`, starting its guest if it is not running.
+  # `guest` is as for `run`. Where the guest did not resume with the window open, `application`, the
+  # id its entry is kept with, is opened afresh, and its first window takes that one's place; it is
+  # empty for a window without an entry. Answered once the window is on its way. `status` is as for
+  # `open`.
+  restore @8 (guest :Text, window :Text, application :Text) -> (status :Int64);
+
   # Each isolated guest and Linux tool's guest there is, running or not, in order of name.
   isolated @6 () -> (guests :List(IsolatedGuest));
 
@@ -195,12 +203,13 @@ interface VmHost {
 
   # How long the guest goes unused before it is paused and before it is saved, in milliseconds, 0
   # for never: `system.linux` (services/vms.md#idle-guests); whether the color scheme is a dark
-  # one, and the window and terminal text's fonts, which Linux's programs follow; and the name of
-  # the time zone, which Linux has too. Answered at once if `known` is not the `generation` they
-  # have, and otherwise when they next change.
+  # one, and the window and terminal text's fonts, which Linux's programs follow; the name of the
+  # time zone, which Linux has too; and whether windows come back after the computer restarts
+  # (services/restore.md). Answered at once if `known` is not the `generation` they have, and
+  # otherwise when they next change.
   rules @3 (known :UInt64)
       -> (generation :UInt64, pause :UInt64, save :UInt64, dark :Bool, zone :Text,
-          fonts :AppearanceFonts);
+          fonts :AppearanceFonts, restore :Bool);
 
   # Lets a window of Linux's take the focus as it opens, or come forward, where a person is using a
   # program that runs a command in Linux (services/vms/bridge.md#focus), and says whether it may.
@@ -275,4 +284,9 @@ interface VmGuest {
   # Gives Linux a game controller, which speaks HidDevice (drivers/hid.capnp), until it is
   # unplugged. See services/vms.md#game-controllers.
   controller @4 (device :UInt32 $Rpc.handle(channel)) -> ();
+
+  # Whether Linux has the window open whose restore id is `window`, as it does once a guest saved
+  # with it open has resumed. Answered once the window bridge has said which it has, or has had time
+  # to. If not, the next window of the launch entry `application` takes its place.
+  returns @5 (window :Text, application :Text) -> (open :Bool);
 }

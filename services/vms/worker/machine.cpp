@@ -363,9 +363,10 @@ void Machine::park(VcpuHandle vcpu) {
   setCount(vcpu);
 }
 
-bool Machine::askSave() {
+bool Machine::askSave(bool terminals) {
   std::lock_guard guard(lock_);
-  return sockets_->tell(agent::Writer(agent::Type::kSave).finish());
+  return sockets_->tell(
+      agent::Writer(agent::Type::kSave).u32(terminals ? agent::kSaveTerminals : 0).finish());
 }
 
 bool Machine::saveable() {

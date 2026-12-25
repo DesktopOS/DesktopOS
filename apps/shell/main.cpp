@@ -7,6 +7,7 @@
 #include "toasts.h"
 #include <algorithm>
 #include <applications/catalog.h>
+#include <applications/identity.h>
 #include <automation/automation.h>
 #include <bar/wire.h>
 #include <baritem.rpc.h>
@@ -48,6 +49,7 @@
 #include <ui/control.h>
 #include <ui/host.h>
 #include <ui/launcher/panel.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -3491,7 +3493,10 @@ private:
       appearance_.current().colors,
       {.installed =
            [this](const std::string &application) {
-             return catalog_.forProgram(application) != nullptr;
+             auto program = applications::programOf(application);
+             return catalog_.forProgram(application) ||
+                    (applications::isLinux(program) ? access(applications::kLinuxKernel, F_OK) == 0
+                                                    : catalog_.readLinuxTool(program).has_value());
            },
        .titleOf = [this](const std::string &application) { return catalog_.titleOf(application); },
        .iconOf = [this](const std::string &application) { return iconOfProgram(application); },

@@ -18,6 +18,7 @@
 #include <base/system/object.h>
 #include <base/waiters.h>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <icons/cursors.h>
@@ -94,6 +95,14 @@ window::PopupPlacement placementOf(const desktop_bridge_anchor &anchor) {
                                                 : window::PopupPlacement::kBelow;
 }
 
+// The restore id of the window a run of the bridge numbered so.
+std::string restoreId(uint64_t instance, uint32_t window) {
+  char id[40];
+  (void)snprintf(id, sizeof(id), "linux-%016llx-%u", static_cast<unsigned long long>(instance),
+                 window);
+  return id;
+}
+
 // A window of Linux's, shown in one of the host's.
 struct Shown {
   Shown(base::Executor &executor, uint32_t id, uint32_t kind)
@@ -105,6 +114,9 @@ struct Shown {
   const uint32_t id;
   const uint32_t kind;
   window::Window window;
+
+  // The restore id of a window that is not a dialog, or empty. See services/restore.md.
+  std::string restore;
 
   // Opened on the host; and gone, in Linux or on the host. `changed` says when either comes.
   bool opened = false;
@@ -167,10 +179,18 @@ void copyArea(const Shown &shown, const window::Surface &surface, const window::
 // once it has, so it lasts as long as any of them.
 class Bridge::Link : public std::enable_shared_from_this<Bridge::Link> {
 public:
-  Link(base::Executor &executor, std::shared_ptr<Host> host, base::Channel channel,
-       Appearance appearance, std::vector<uint64_t> layouts)
-      : executor_(executor), host_(std::move(host)), channel_(std::move(channel)),
-        appearance_(std::move(appearance)), layouts_(std::move(layouts)) {}
+  Link(base::Executor &executor, std::shared_ptr<Host> host, std::shared_ptr<Returning> returning,
+       base::Channel channel, Appearance appearance, std::vector<uint64_t> layouts)
+      : executor_(executor), host_(std::move(host)), returning_(std::move(returning)),
+        channel_(std::move(channel)), appearance_(std::move(appearance)),
+        layouts_(std::move(layouts)) {}
+
+  bool asked() const { return asked_ && !ended_; }
+
+  bool has(std::string_view id) const {
+    return std::ranges::any_of(
+        windows_, [&](const auto &each) { return !id.empty() && (each.second->restore == id); });
+  }
 
   void start() {
     host_->tray.listen(
@@ -388,6 +408,7 @@ private:
         return false;
       }
       greeted_ = true;
+      instance_ = hello.instance;
       if (hello.version != DESKTOP_BRIDGE_VERSION) {
         base::logError("Linux's window bridge speaks version %u, not %u.", hello.version,
                        DESKTOP_BRIDGE_VERSION);
@@ -402,6 +423,11 @@ private:
 
     auto self = shared_from_this();
     switch (type) {
+    case DESKTOP_BRIDGE_ASKED:
+      asked_ = true;
+      host_->asked();
+      return true;
+
     case DESKTOP_BRIDGE_OPEN: {
       desktop_bridge_open message;
       if (!take(payload, message) || !message.window || windows_.contains(message.window) ||
@@ -415,6 +441,9 @@ private:
         return true;
       }
       windows_[message.window] = shown;
+      if ((shown->kind == DESKTOP_BRIDGE_WINDOW) && instance_) {
+        shown->restore = restoreId(instance_, message.window);
+      }
       if (shown->framed()) {
         host_->showing(++framed_);
       }
@@ -904,6 +933,11 @@ private:
     window::PopupArea granted;
     if (shown->kind == DESKTOP_BRIDGE_WINDOW) {
       auto entry = co_await link->host_->entry(std::move(name));
+      // The window's own place, if it is asleep, or that of one its program was opened again for.
+      auto place = shown->restore;
+      if (auto expected = link->returning_->expected.extract(entry)) {
+        place = std::move(expected.mapped());
+      }
       // A program a person has just started comes forward, as the host's own does.
       if (!link->focused_.lock()) {
         (void)co_await link->host_->forward();
@@ -913,7 +947,10 @@ private:
           : (message.flags & DESKTOP_BRIDGE_FLOATING) ? window::Presentation::kFloating
                                                       : window::Presentation::kNormal;
       opened = co_await window.open(title.c_str(), window::Role::kTiled, presentation, 0,
-                                    std::move(entry));
+                                    std::move(entry), std::move(place));
+      if (opened && !shown->restore.empty()) {
+        (void)co_await window.setRestore({.id = shown->restore});
+      }
       // The host has a window be as its program's last was left, and a game leaves fullscreen as it
       // ends, so its next start would be in a tile.
       if (opened && (presentation == window::Presentation::kFullscreen) &&
@@ -1335,7 +1372,10 @@ private:
       sendInput(*shown, DESKTOP_BRIDGE_SHOWN, 0, event.kind == window::Input::kShown);
       break;
     case window::Input::kClose:
-      sendInput(*shown, DESKTOP_BRIDGE_ASKED_TO_CLOSE);
+      // As the computer stops, the guest is saved with the window open, to come back with it.
+      if (!event.stopping || !returning_->restoring) {
+        sendInput(*shown, DESKTOP_BRIDGE_ASKED_TO_CLOSE);
+      }
       break;
     case window::Input::kReset:
       shift_ = false;
@@ -1831,10 +1871,14 @@ private:
 
   base::Executor &executor_;
   std::shared_ptr<Host> host_;
+  std::shared_ptr<Returning> returning_;
   base::Channel channel_;
   bool ended_ = false;
   bool greeted_ = false;
   bool welcomed_ = false;
+  // The bridge's run (desktop_bridge_hello), and whether it has asked for the windows it had.
+  uint64_t instance_ = 0;
+  bool asked_ = false;
   Appearance appearance_;
   std::vector<uint64_t> layouts_;
 
@@ -1885,9 +1929,14 @@ void Bridge::connect(base::Channel channel) {
   if (link_) {
     link_->end();
   }
-  link_ = std::make_shared<Link>(executor_, host_, std::move(channel), appearance_, layouts_);
+  link_ = std::make_shared<Link>(executor_, host_, returning_, std::move(channel), appearance_,
+                                 layouts_);
   link_->start();
 }
+
+bool Bridge::asked() const { return link_ && link_->asked(); }
+
+bool Bridge::has(std::string_view id) const { return link_ && link_->has(id); }
 
 void Bridge::setLayouts(std::vector<uint64_t> layouts) { layouts_ = std::move(layouts); }
 

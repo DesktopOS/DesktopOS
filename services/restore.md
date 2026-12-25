@@ -53,7 +53,8 @@ restores it.
    and the window's id.
 4. The Open service asks the Policy service for the record and opens the application with what it holds,
    as itself. A [single instance](open.md#single-instances) that is running is handed the opening
-   instead.
+   instead. For a window of Linux's the Open service asks VmManager, which
+   [resumes the guest](vms/bridge.md#windows-that-come-back).
 5. The program opens a window with the id its opening carries (`open::Opening::restore`). The compositor
    gives it the sleeping window: the same tab, area and focus. What the Shell drew stays until the
    program's first frame. The window library does this by itself for the first ordinary window of a
@@ -67,7 +68,8 @@ A window waits for a person to press **Open** in it rather than starting its pro
 
 An application that has been uninstalled leaves a window that says so. A program that ends, or has not
 opened its window within thirty seconds, leaves the window saying it could not be opened, with Open to
-try again.
+try again. A window of Linux's that [nothing there can open again](vms/bridge.md#windows-that-come-back)
+says that it was not kept.
 
 A window with no record is saved only where its program is an application in the
 [catalog](open.md) opened as itself, and only when it is tiled as that application's
@@ -100,4 +102,5 @@ back empty. It is read as the windows would be restored.
 | Editor | The file, with the caret's line and column | A [draft](../apps/editor/README.md#unsaved-changes) of what is not saved, under the window's id |
 | Settings | The page shown | |
 | Activity | The page shown | |
+| Linux's programs | An id alone | The [saved guest](vms/bridge.md#windows-that-come-back), with the programs running in it |
 | Terminal | Its sandbox profile, and a file it was opened with | A [draft](terminal.md#after-a-restart) of its scrollback, directory and running command, under the window's id |

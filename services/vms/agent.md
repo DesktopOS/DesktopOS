@@ -30,7 +30,8 @@ The guest's address is 3 and the host's 2.
   moves bytes between the session's channel and the connection unchanged, so a caller of
   `VmManager.run` speaks to the agent directly. The caller sends Start first; the agent answers
   with Output and, once the command has ended, Exit, and closes the connection. If the connection
-  ends first, the agent sends the command's process group `SIGHUP`.
+  ends first, the agent sends the command's process group `SIGHUP`, unless the command [keeps its
+  terminal](#commands-that-keep-their-terminals).
 - **Relays.** Once told Network, for each connection a program in Linux makes elsewhere, and each
   exchange of UDP datagrams between two endpoints, the agent connects to the host's port 1025 and
   sends Connect. The worker makes it with a socket of its own and answers Connected, until when the
@@ -64,9 +65,9 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 17, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 18, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
-| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image |
+| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image, text the Terminal's ID |
 | 4 | Input | caller | the bytes |
 | 5 | InputEnd | caller | none |
 | 6 | Resize | caller | `u16` rows, `u16` columns |
@@ -107,7 +108,7 @@ a list of texts is a 32-bit count and the texts.
 | 41 | Containers | agent | `u32` 1 when a container runs, 0 when none does |
 | 42 | Pressure | agent | nothing |
 | 43 | Prepare | worker | nothing |
-| 44 | Save | worker | nothing |
+| 44 | Save | worker | `u32` flags: 1 [commands keep their terminals](#commands-that-keep-their-terminals) |
 | 45 | Saving | agent | nothing |
 | 46 | Random | worker | the bytes |
 | 47 | Application | agent | text ID, text name, texts keywords, texts windows, texts types, texts schemes, `u32` count, then for each picture `u32` side and `side` × `side` × 4 bytes of pixels |
@@ -202,6 +203,16 @@ worker also resets a relay whose first message is not a well-formed Connect, and
 that carries a message too long to be one. Each closes a game controller's connection on a message
 it cannot read. A version the worker does not speak is logged as an
 error.
+
+## Commands that keep their terminals
+
+A command on a terminal whose Start names the Terminal it runs in keeps its terminal where its
+connection ends as the guest is saved: when the last Save, with flag 1, came since the command was
+connected, or comes within two seconds. Nothing reads the terminal meanwhile. The next Start that names
+the same Terminal, image and arguments is that command again: the agent first sends the private modes
+(DECSET) the program had set, the alternate screen among them, and what was read and not sent, then has
+the terminal be another size and its own again, at which a program draws its screen again. Where the
+command ended meanwhile, what it last wrote and its Exit follow.
 
 ## Applications
 

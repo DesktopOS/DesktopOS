@@ -1135,6 +1135,38 @@ public:
                           : answer.status();
   }
 
+  // Has Linux bring back the window of `application`'s, named as the compositor names one, whose
+  // restore id is `id` (VmManager.restore).
+  base::Async<SystemCallError> restoreLinux(const std::string &application, const std::string &id) {
+    auto guest = applications::programOf(application);
+    auto entry = application.substr(
+        std::min(guest.size() + applications::kEntrySeparator.size(), application.size()));
+    if (guest.starts_with(applications::kIsolatedLinux)) {
+      guest.erase(0, applications::kIsolatedLinux.size());
+    } else if (applications::isLinux(guest)) {
+      guest.clear();
+    }
+    auto opened = co_await base::openService(executor_, "vms");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::VmManager::kInterfaceId);
+    rpc::VmManager::Client vms(transport);
+    transport.start();
+    auto request = vms.restoreRequest();
+    request.setGuest(guest.c_str());
+    request.setWindow(id.c_str());
+    // A window without an entry has the name its program gave it there.
+    refresh();
+    const auto *kept = catalog_.forProgram(application);
+    request.setApplication(kept && !kept->kept.empty() ? entry.c_str() : "");
+    auto answer = co_await request.send();
+    transport.stop();
+    co_return answer.ok() ? static_cast<SystemCallError>(answer.results().getStatus())
+                          : answer.status();
+  }
+
   // The tunnel provider installed at `path`, or null, from the catalog as it is now.
   const applications::TunnelProvider *tunnelProvider(const std::string &path) {
     refresh();
@@ -2532,6 +2564,16 @@ public:
     }
     if (!window::usableRestoreId(id)) {
       context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    // Linux's programs are its guest's to bring back.
+    if (broker_.inLinux(applications::programOf(application))) {
+      if (auto status = co_await broker_.restoreLinux(application, id);
+          status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
+      reply(context, base::Process(), true);
       co_return;
     }
     const auto *entry = broker_.installedFor(application);

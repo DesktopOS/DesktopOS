@@ -105,7 +105,7 @@ public:
   // Asks the agent to ready Linux to be saved, which writes what Linux has not yet written to its
   // disk, and says whether it could ask: not before the agent is ready. `saving` is called on a
   // processor's thread once Linux is ready.
-  bool askSave();
+  bool askSave(bool terminals);
   // Whether Linux has only connections a saved guest can do without (Sockets::saveable), and no
   // program using the GPU.
   bool saveable();

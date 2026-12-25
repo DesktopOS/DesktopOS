@@ -13,8 +13,10 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::vms::worker {
@@ -43,6 +45,9 @@ public:
     // The id of the launch entry a window is for, by the name Linux gives its application, or that
     // name (Applications::entryFor).
     std::function<base::Async<std::string>(std::string name)> entry;
+
+    // Says that Linux has asked for each window it had open before the bridge connected.
+    std::function<void()> asked;
 
     // What Linux's programs and the host's hand each other.
     Exchange &exchange;
@@ -78,11 +83,35 @@ public:
   // processor. For the connections made from then on.
   void setLayouts(std::vector<uint64_t> layouts);
 
+  // Whether windows come back after the computer restarts, when it stopping asks no program of
+  // Linux's to close its own: the guest is saved with them open. See
+  // services/vms/bridge.md#windows-that-come-back.
+  void setRestoring(bool restoring) { returning_->restoring = restoring; }
+
+  // Whether Linux has asked for each window it had open as the bridge connected, and whether one of
+  // them, or one opened since, has the restore id `id`.
+  bool asked() const;
+  bool has(std::string_view id) const;
+
+  // Has the next window for the launch entry `entry` take the place of the one that is asleep with
+  // the restore id `id`.
+  void expect(std::string entry, std::string id) {
+    returning_->expected[std::move(entry)] = std::move(id);
+  }
+
 private:
   class Link;
 
+  // What is known of the windows that come back, which outlives a connection.
+  struct Returning {
+    bool restoring = true;
+    // The restore id the next window of each launch entry takes the place of.
+    std::map<std::string, std::string> expected;
+  };
+
   base::Executor &executor_;
   std::shared_ptr<Host> host_;
+  std::shared_ptr<Returning> returning_ = std::make_shared<Returning>();
   std::shared_ptr<Link> link_;
   Appearance appearance_;
   std::vector<uint64_t> layouts_;

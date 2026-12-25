@@ -22,7 +22,7 @@ extern "C" {
 // A message is a header, then its structure, then whatever bytes follow it. Every field is
 // little-endian. Sizes and positions are in logical units unless they say pixels, and a scale is in
 // 120ths.
-#define DESKTOP_BRIDGE_VERSION 4u
+#define DESKTOP_BRIDGE_VERSION 5u
 #define DESKTOP_BRIDGE_PORT 1028u
 
 typedef struct desktop_bridge_header {
@@ -67,6 +67,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_TRAY = 29,
   DESKTOP_BRIDGE_TRAY_MENU = 30,
   DESKTOP_BRIDGE_TRAY_GONE = 31,
+  DESKTOP_BRIDGE_ASKED = 32,
 
   // From the worker.
   DESKTOP_BRIDGE_WELCOME = 64,
@@ -84,12 +85,18 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_TRAY_USED = 76,
 };
 
-// HELLO: the first message, sent once the bridge is connected.
+// HELLO: the first message, sent once the bridge is connected. `instance` is a number the bridge
+// drew at random as it started, the same on each connection it makes, or zero if it had none. A
+// window's number is never used again in one run of the bridge, so the two name a window even where
+// the guest was saved with it open and resumed in another worker.
 typedef struct desktop_bridge_hello {
   uint32_t version;
   // Reserved, zero.
   uint32_t flags;
+  uint64_t instance;
 } desktop_bridge_hello;
+
+// ASKED: the bridge has asked, after WELCOME, for every window it had open. It has no structure.
 
 // WELCOME: the worker's answer, which APPEARANCE follows. The screen programs are told they are on,
 // the host's first output. `modifiers` DRM format modifiers follow, eight bytes each, the layouts
@@ -114,8 +121,8 @@ typedef struct desktop_bridge_appearance {
   uint32_t monospace_length;
 } desktop_bridge_appearance;
 
-// OPEN: makes a host window, which `window`, a number the bridge has not used on this connection,
-// names from then on. `title_length` bytes of its title follow, then `application_length` of the
+// OPEN: makes a host window, which `window`, a number the bridge has not used for another, names
+// from then on. `title_length` bytes of its title follow, then `application_length` of the
 // identifier of the program it is for, both UTF-8. The worker answers with CONFIGURE, after PLACED
 // for a popup, or with CLOSED.
 enum desktop_bridge_kind {

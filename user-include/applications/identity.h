@@ -31,6 +31,9 @@ inline constexpr std::string_view kSystemPrograms[] = {"/Desktop/Apps", "/Deskto
 // services/policy.md#linux.
 inline constexpr char kLinux[] = "/User/Apps/Linux/Linux";
 
+// Its kernel, which is there where Linux is installed.
+inline constexpr char kLinuxKernel[] = "/User/Apps/Linux/Kernel";
+
 // An isolated Linux guest, named so too: this, then its name. What a person answers about one is
 // kept for it alone. See services/vms.md#isolated-guests.
 inline constexpr std::string_view kIsolatedLinux = "/User/Apps/Linux/Isolated/";

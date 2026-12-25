@@ -58,8 +58,10 @@ public:
   bool idle() const { return !work_; }
 
 private:
-  // How opening a window's program goes: not asked for, asked for, or it came to nothing.
-  enum class Phase { Resting, Opening, Failed };
+  // How opening a window's program goes: not asked for, asked for, or it came to nothing. A lost
+  // window is one nothing can open again, as that of a command in Linux whose guest ended without
+  // being saved.
+  enum class Phase { Resting, Opening, Failed, Lost };
 
   struct Window {
     uint32_t identifier = 0;
@@ -103,7 +105,7 @@ private:
   base::Task opening(Held window, unsigned attempt);
   base::Task awaitEnd(Held window, unsigned attempt);
   base::Task awaitTimer(Held window, unsigned attempt, bool delivered);
-  void failed(Window &window);
+  void failed(Window &window, bool lost = false);
   void release(const Held &window);
   ui::Element view(const std::weak_ptr<Window> &held);
 

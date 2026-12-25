@@ -498,7 +498,7 @@ void Sockets::control(Connection &connection, const uint8_t *payload, size_t siz
     // An agent of another version may not know Save.
     if (saveFirst && (version == agent::kVersion)) {
       saveFirst = false;
-      connection.toGuest += agent::Writer(agent::Type::kSave).finish();
+      connection.toGuest += agent::Writer(agent::Type::kSave).u32(0).finish();
     } else {
       answer(connection);
     }

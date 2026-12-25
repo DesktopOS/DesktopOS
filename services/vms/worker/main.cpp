@@ -60,6 +60,10 @@ constexpr auto kUnplugCheck = std::chrono::milliseconds(250);
 // The least memory Linux is to give back because programs on the host have taken it.
 constexpr uint64_t kLeastExcess = uint64_t{32} << 20;
 
+// How long the window bridge is given to say which windows Linux has open, once a guest has
+// resumed.
+constexpr auto kWindowsWait = std::chrono::seconds(5);
+
 // How long saving waits for the agent to ready Linux to be saved.
 constexpr auto kSavingWait = std::chrono::seconds(30);
 
@@ -145,7 +149,7 @@ public:
                  },
                  [this] { return forward(); }, [this](uint32_t number) { return buffer(number); },
                  [this](std::string name) { return applications_.entryFor(std::move(name)); },
-                 exchange_, tray_}),
+                 [this] { changed_.notify(); }, exchange_, tray_}),
         tray_(executor, {[this](size_t icons) {
                            icons_ = icons;
                            showing();
@@ -284,6 +288,12 @@ public:
       }
       Machine::stop(1);
     }
+    if (resuming && !image) {
+      windowsDue_ = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kWindowsWait);
+      executor_.spawn(wake(kWindowsWait));
+    }
+    ready_ = true;
+    changed_.notify();
     executor_.spawn(rules());
     executor_.spawn(pressure());
     // Before any session is taken, after which the service does not take what is saved.
@@ -387,6 +397,24 @@ public:
     co_return;
   }
 
+  base::rpc::Handled returns(ReturnsContext context) override {
+    std::string window = context.params().getWindow().cStr();
+    std::string application = context.params().getApplication().cStr();
+    while (!ready_) {
+      co_await changed_;
+    }
+    while (!bridge_.asked() && (nanoseconds(CLOCK_MONOTONIC) < windowsDue_)) {
+      co_await changed_;
+    }
+    auto open = bridge_.has(window);
+    if (!open && !application.empty()) {
+      bridge_.expect(std::move(application), std::move(window));
+    }
+    context.results().setOpen(open);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled sleep(SleepContext context) override {
     auto sleeping = context.params().getSleeping();
     if (machine_ && (sleeping != asleep_)) {
@@ -459,7 +487,7 @@ private:
     // Saving runs the guest, which the idle rules pause again if it is not saved.
     resume();
     auto savings = savings_;
-    if (machine_->askSave()) {
+    if (machine_->askSave(restoring_)) {
       auto deadline = nanoseconds(CLOCK_MONOTONIC) + inNanoseconds(kSavingWait);
       executor_.spawn(wake(kSavingWait));
       while ((savings_ == savings) && (nanoseconds(CLOCK_MONOTONIC) < deadline)) {
@@ -735,6 +763,8 @@ private:
     bridge_.setAppearance({answer.results().getDark(), fonts.getUi(), fonts.getUiSize(),
                            fonts.getMonospace(), fonts.getMonospaceSize()});
     zone_ = answer.results().getZone().cStr();
+    restoring_ = answer.results().getRestore();
+    bridge_.setRestoring(restoring_);
     co_return true;
   }
 
@@ -874,6 +904,12 @@ private:
   uint64_t refused_ = 0;
   bool saving_ = false;
   bool stopping_ = false;
+
+  // Whether the guest runs, until when the window bridge may yet say which windows it has open, by
+  // the monotonic clock, and whether windows come back after a restart (VmHost.rules).
+  bool ready_ = false;
+  uint64_t windowsDue_ = 0;
+  bool restoring_ = true;
 
   // Whether unplug and takeBack run, which wait.
   bool unplugging_ = false;

@@ -2190,6 +2190,32 @@ std::optional<automation::Window> linuxWindow(const char *title, bool close = fa
   return found;
 }
 
+// Closes the window of Linux's called `title`. Every window is asked to close as when the computer
+// stops, which Linux's programs hear of only where windows are not to come back.
+int closeLinuxWindow(const char *title) {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.windows", error);
+  if (!store || !store->set("restore", settings::Value(false), error) || !store->save(error)) {
+    base::logError("Linux: the window settings could not be changed: %s.", error.format().c_str());
+    return 1;
+  }
+  int failures = 0;
+  // The setting takes a moment to reach the guest.
+  for (int tries = 0; linuxWindow(title, true); ++tries) {
+    if (tries == 100) {
+      base::logError("Linux: a program's window stayed once asked to close.");
+      ++failures;
+      break;
+    }
+    usleep(100'000);
+  }
+  if (!store->reset("restore", error) || !store->save(error)) {
+    base::logError("Linux: the window settings could not be put back: %s.", error.format().c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 // Waits for the window of Linux's called `title` to have a status that interrupts, whose line it
 // returns, and presses the status's first button.
 std::string pressLinuxButton(const char *title) {
@@ -2273,23 +2299,13 @@ int testLinuxWindow() {
       {"sh", "-c",
        "while [ $(wc -l </tmp/window) -lt 2 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
       0, "pressed answer\n", 30);
-  auto window = linuxWindow(kTitle, true);
+  auto window = linuxWindow(kTitle);
   if (!window || (window->kind != automation::Kind::Window) || !window->shown) {
     base::logError("Linux: a program's window is %s.", !window ? "not listed" : "not on screen");
     ++failures;
   }
-  failures += expectLinux(
-      {"sh", "-c",
-       "while [ $(wc -l </tmp/window) -lt 3 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
-      0, "closed\n", 30);
-  for (int tries = 0; linuxWindow(kTitle); ++tries) {
-    if (tries == 50) {
-      base::logError("Linux: a program's window stayed once the program ended.");
-      ++failures;
-      break;
-    }
-    usleep(100'000);
-  }
+  failures += closeLinuxWindow(kTitle);
+  failures += expectLinux({"tail", "-n", "1", "/tmp/window"}, 0, "closed\n", 30);
   return failures + expectLinux({"sh", "-c", "xdg-open nothing-opens:this 2>&1; echo $?"}, 0,
                                 "xdg-open: nothing opens nothing-opens:this\n4\n", 30);
 }
@@ -2512,9 +2528,106 @@ int testLinuxSaves(unsigned long long stolen) {
 // Left by a run of `linux` with the guest running, which the computer's next stop saves and the
 // boot after a restart resumes (testLinuxRestarted).
 constexpr char kRestarted[] = "/User/State/LinuxRestarted";
+// Left by leaveWaiting() with a command waiting on a terminal, for expectWaiting().
+constexpr char kWaiting[] = "/User/State/LinuxWaiting";
+
+// Runs `linux` on a terminal, as in one Terminal window each time, with a command that waits for a
+// line. Returns the other end of the terminal, or -1.
+int startWaiting(pid_t &pid) {
+  char program[] = "linux", option[] = "--environment", system[] = "system", shell[] = "sh",
+       flag[] = "-c", script[] = "printf ready; read line; echo \"got $line\"; exit 7";
+  char *arguments[] = {program, option, system, shell, flag, script, nullptr};
+  char window[] = "TERM_SESSION_ID=suite";
+  char *environment[] = {window, nullptr};
+  int master = -1, slave = -1;
+  if (openpty(&master, &slave, nullptr, nullptr, nullptr)) {
+    return -1;
+  }
+  (void)fcntl(master, F_SETFD, FD_CLOEXEC);
+  (void)fcntl(master, F_SETFL, O_NONBLOCK);
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addchdir(&actions, "/");
+  for (auto descriptor : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
+    posix_spawn_file_actions_adddup2(&actions, slave, descriptor);
+  }
+  auto error = posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, arguments, environment);
+  posix_spawn_file_actions_destroy(&actions);
+  close(slave);
+  if (error) {
+    close(master);
+    return -1;
+  }
+  return master;
+}
+
+// Reads what `linux` prints until it has printed `expected`.
+bool printsOn(int master, std::string_view expected, std::string &printed, int seconds) {
+  for (int waited = 0; waited < seconds * 100; ++waited) {
+    char buffer[256];
+    for (ssize_t bytes; (bytes = read(master, buffer, sizeof(buffer))) > 0;) {
+      printed.append(buffer, static_cast<size_t>(bytes));
+    }
+    if (printed.find(expected) != std::string::npos) {
+      return true;
+    }
+    usleep(10'000);
+  }
+  return false;
+}
+
+// Leaves a command waiting for a line on a terminal, which it keeps in Linux as the guest is saved.
+int leaveWaiting() {
+  pid_t pid = 0;
+  std::string printed;
+  // Held until the suite ends.
+  auto master = startWaiting(pid);
+  if ((master < 0) || !printsOn(master, "ready", printed, 30)) {
+    base::logError("Linux: a command could not be left waiting on a terminal: \"%s\".",
+                   printed.c_str());
+    return 1;
+  }
+  if (!writeFile(kWaiting, "")) {
+    base::logError("Linux: %s could not be written (%s).", kWaiting, strerror(errno));
+    return 1;
+  }
+  return 0;
+}
+
+// The same command on the same terminal goes on after a restart, rather than starting again.
+int expectWaiting() {
+  pid_t pid = 0;
+  std::string printed;
+  auto master = startWaiting(pid);
+  constexpr std::string_view kLine = "again\n";
+  auto went = (master >= 0) &&
+              (write(master, kLine.data(), kLine.size()) == static_cast<ssize_t>(kLine.size())) &&
+              printsOn(master, "got again", printed, 60);
+  int status = 0;
+  for (int waited = 0; went && (waitpid(pid, &status, WNOHANG) != pid); ++waited) {
+    if (waited == 3000) {
+      (void)kill(pid, SIGKILL);
+      (void)waitpid(pid, &status, 0);
+      break;
+    }
+    usleep(10'000);
+  }
+  if (master >= 0) {
+    close(master);
+  }
+  if (!went || (printed.find("ready") != std::string::npos) || !WIFEXITED(status) ||
+      (WEXITSTATUS(status) != 7)) {
+    base::logError("Linux: a command did not go on where it was on its terminal: it printed "
+                   "\"%s\" and ended with %#x.",
+                   printed.c_str(), status);
+    return 1;
+  }
+  return 0;
+}
 
 int testLinux() {
   (void)unlink(kRestarted);
+  (void)unlink(kWaiting);
   if (access("/User/Apps/Linux/Kernel", F_OK)) {
     base::logInfo("Linux: skipped. It is not installed.");
     return 0;
@@ -2616,6 +2729,7 @@ int testLinuxRestarted() {
   struct stat status = {};
   auto left = (stat(kRestarted, &status) == 0) && (time(nullptr) - status.st_mtime < 600);
   (void)unlink(kRestarted);
+  auto waiting = unlink(kWaiting) == 0;
   if (!base::commandLineOption("previouslog") || !left) {
     base::logInfo("Linux restarted: skipped. No guest ran as the computer last restarted.");
     return 0;
@@ -2630,6 +2744,9 @@ int testLinuxRestarted() {
   }
   auto started = std::chrono::steady_clock::now();
   auto failures = expectLinux({"cat", "/tmp/restarted"}, 0, "kept across a restart\n", 120);
+  if (waiting) {
+    failures += expectWaiting();
+  }
   if (linuxHasGpu()) {
     failures += expectLinuxGpu("lost");
   }
@@ -2694,7 +2811,8 @@ int testLinuxPauses() {
                    !paused ? "not listed" : (*paused ? "still paused" : "running"));
     return 1;
   }
-  return 0;
+  // Last, since a command keeps the guest from pausing.
+  return leaveWaiting();
 }
 
 // Guests of random code (fuzzing.md#guests).

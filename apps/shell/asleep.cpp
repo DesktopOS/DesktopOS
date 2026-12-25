@@ -181,7 +181,8 @@ base::Task Asleep::draw(Held window) {
 }
 
 void Asleep::open(const Held &window) {
-  if (window->phase == Phase::Opening || !hooks_.installed(window->application)) {
+  if (window->phase == Phase::Opening || window->phase == Phase::Lost ||
+      !hooks_.installed(window->application)) {
     return;
   }
   window->phase = Phase::Opening;
@@ -207,7 +208,7 @@ base::Task Asleep::opening(Held window, unsigned attempt) {
   if (!answer.ok()) {
     base::logWarning("Could not open %s for its window (%ld).", window->application.c_str(),
                      static_cast<long>(answer.status()));
-    failed(*window);
+    failed(*window, answer.status() == SystemCallError::kNotFound);
     co_return;
   }
   if (window->gone) {
@@ -250,8 +251,8 @@ base::Task Asleep::awaitTimer(Held window, unsigned attempt, bool delivered) {
   (void)co_await request.send();
 }
 
-void Asleep::failed(Window &window) {
-  window.phase = Phase::Failed;
+void Asleep::failed(Window &window, bool lost) {
+  window.phase = lost ? Phase::Lost : Phase::Failed;
   if (!window.gone && window.host) {
     window.host->invalidate();
   }
@@ -272,6 +273,8 @@ ui::Element Asleep::view(const std::weak_ptr<Window> &held) {
     line = "Opening…";
   } else if (window->phase == Phase::Failed) {
     line = "Could not open " + name + ".";
+  } else if (window->phase == Phase::Lost) {
+    line = name + " did not keep this window.";
   }
   std::vector<ui::Element> text{
       ui::label("title", window->title.empty() ? name : window->title, ui::LabelStyle::Heading)};
@@ -286,7 +289,7 @@ ui::Element Asleep::view(const std::weak_ptr<Window> &held) {
   std::vector<ui::Element> rows{
       ui::row("said", {std::move(picture), ui::column("text", std::move(text), {.gap = 0})},
               {.gap = 10, .alignTop = true})};
-  if (installed && window->phase != Phase::Opening) {
+  if (installed && window->phase != Phase::Opening && window->phase != Phase::Lost) {
     rows.push_back(
         ui::row("buttons", {ui::spacer("before"),
                             ui::defaultButton("open", "Open", {window->alive, [this, held] {

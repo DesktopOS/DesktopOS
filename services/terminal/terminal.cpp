@@ -1656,6 +1656,12 @@ int main(int argc, char *argv[], char *envp[]) {
     }
   }
   environment.push_back(colors.data());
+  // Which Terminal this is, the same one when it comes back, for `linux` to go on in.
+  auto identity = "TERM_SESSION_ID=" + draft.id();
+  std::erase_if(environment, [](const char *entry) {
+    return std::string_view(entry).starts_with("TERM_SESSION_ID=");
+  });
+  environment.push_back(identity.data());
   // Where the shell was, if that is still there. The working directory is the environment's PWD.
   std::string workingDirectory;
   if (struct stat about{};

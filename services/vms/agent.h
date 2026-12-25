@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::vms::agent {
 
-inline constexpr uint32_t kVersion = 17;
+inline constexpr uint32_t kVersion = 18;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -122,6 +122,9 @@ inline constexpr uint32_t kStartTerminal = 1u << 0;
 inline constexpr uint32_t kStartInstall = 1u << 1;
 inline constexpr uint32_t kStartApplication = 1u << 2;
 inline constexpr uint32_t kStartPrepare = 1u << 3;
+
+// Save's flags: a command on a terminal keeps it, for the Terminal it ran in to come back to.
+inline constexpr uint32_t kSaveTerminals = 1u << 0;
 
 // The environment commands run in where none is named, and the image's own userland, as Start names
 // them.

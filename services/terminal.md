@@ -539,6 +539,11 @@ prompt appears drops it. A command of more than one line is not typed, and neith
 shell in the same way, with the command line that ran it typed. A shell that writes no marks comes back
 without a command, and one that writes no OSC 7 where the Terminal itself started.
 
+A program keeps running where it was only in Linux: the `linux` command typed goes on with [the program
+it was running](vms.md#as-the-computer-stops) where the guest was saved. `linux` knows the Terminal by
+`TERM_SESSION_ID`, which the Terminal gives its program: the window's restore id, the same one each time
+it comes back.
+
 If the sandbox profile is no longer there, or cannot be used, nothing runs in the window, which says
 why. It never falls back to full access.
 
