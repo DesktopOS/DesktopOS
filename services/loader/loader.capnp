@@ -12,7 +12,8 @@ interface Loader {
   # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active. A file
   # starting with #! is started by the interpreter it names (library/loader.md#interpreter-lines).
   # Returns kNotFound for a name that is absent and for an image that cannot be started alike, and
-  # kBusy for a program or library something has open for writing (library/loader.md#code-files).
+  # kBusy for a program or library something has open for writing (library/loader.md#code-files), and
+  # kUnexpected for one that cannot be read (library/loader.md#files-that-cannot-be-read).
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.
   # Optional Stream channels supply stdin/stdout/stderr. A program given none has no terminal: its
   # output goes to the log and its input is unavailable. A Stream is never a terminal. See

@@ -11,6 +11,7 @@
 #include "image.h"
 #include "interpreter.h"
 #include "manifest.h"
+#include "reading.h"
 
 #include <algorithm>
 #include <applications/identity.h>
@@ -353,7 +354,7 @@ struct MappedImage {
   std::string name;
   loader::Payload payload;
   desktop::base::Pageset pages;
-  desktop::base::Vmar reservation;
+  loader::FileMapping mapping;
 
   // The file's permission bits, and whether mapping failed because its owner may not read it. A
   // program needs its owner's execute bit as well (services/files.md#permissions).
@@ -475,7 +476,7 @@ void prefetchCode(desktop::rpc::File::Client &file, const loader::Payload &paylo
     return;
   }
 
-  auto &header = *static_cast<const Elf64_Ehdr *>(payload.data);
+  const auto header = *static_cast<const Elf64_Ehdr *>(payload.data);
   if (memcmp(header.e_ident, ELFMAG, SELFMAG) || (header.e_phentsize != sizeof(Elf64_Phdr)) ||
       (header.e_phoff > payload.size) ||
       (header.e_phnum > (payload.size - header.e_phoff) / sizeof(Elf64_Phdr))) {
@@ -523,14 +524,9 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
     // Mapped from the start of the pageset, not just the file's pages, so a pageset offset is also
     // an offset into this mapping.
     into.pages = desktop::base::Pageset(placed.handles.pages.release());
-    into.reservation =
-        desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, static_cast<size_t>(extent));
+    into.mapping.map(into.pages, static_cast<size_t>(extent));
 
-    auto at = into.reservation.map(into.pages, static_cast<size_t>(extent),
-                                   desktop::MemoryPermissions::kRead,
-                                   desktop::MemoryCache::kWriteBack, 0, into.reservation.start());
-
-    into.payload.data = reinterpret_cast<const void *>(at + window);
+    into.payload.data = reinterpret_cast<const void *>(into.mapping.start() + window);
     into.payload.offset = static_cast<size_t>(window);
     into.payload.size = static_cast<size_t>(size);
   } catch (const std::exception &thrown) {
@@ -540,6 +536,8 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
 
   if (size >= kPrefetchSegment) {
     prefetchCode(file, into.payload);
+    // Whoever loads the file finds out that it cannot be read.
+    (void)loader::restoreLostFiles();
   }
   transport.close();
   co_return true;
@@ -1214,6 +1212,11 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       loader::loadGraph(launched.space, launched.process.handle(), images, objects, launched.image,
                         launched.graph, layout.entryPoint, launched.debugged);
     });
+    for (const auto &object : objects) {
+      if (object.executable) {
+        layout.phdrs = object.phdrs;
+      }
+    }
 
     // One reservation per object, so far.
     giveImage(launched, 0, launched.image.size());
@@ -1232,9 +1235,14 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   uintptr_t stackTop = 0;
   launched.stack = phase("Building the initial stack", [&] {
-    return loader::buildStack(launched.space, launched.process.handle(), payload, layout, name,
+    return loader::buildStack(launched.space, launched.process.handle(), layout, name,
                               launched.path.c_str(), arguments, environment, bootstrap, stackTop);
   });
+
+  // The last read of the files the process was made from.
+  if (loader::fileLost()) {
+    throw desktop::UnexpectedException();
+  }
 
   desktop::base::logDebug(
       "%s is at %llx-%llx, entered at %llx with a stack at %llx, holding %llu, %llu and "
@@ -1770,8 +1778,19 @@ public:
       if (options.refusal) {
         *options.refusal = desktop::SystemCallError::kBusy;
       }
+      (void)loader::restoreLostFiles();
       return nullptr;
     } catch (const std::exception &thrown) {
+      // What a file that could not be read did to the launch depends on what was made of its
+      // zeroes, so that is asked rather than taken from the exception.
+      if (loader::restoreLostFiles()) {
+        desktop::base::logError("%s was not started: it or a library it uses could not be read.",
+                                name);
+        if (options.refusal) {
+          *options.refusal = desktop::SystemCallError::kUnexpected;
+        }
+        return nullptr;
+      }
       desktop::base::logError("Starting %s failed: %s.", name, thrown.what());
       return nullptr;
     }
@@ -2183,6 +2202,13 @@ public:
     // library/loader.md#interpreter-lines.
     auto line = readInterpreterLine(
         std::string_view(static_cast<const char *>(program->payload.data), program->payload.size));
+    if (loader::restoreLostFiles()) {
+      desktop::base::logWarning("%s was not started: it could not be read.", path.c_str());
+      if (options.refusal) {
+        *options.refusal = SystemCallError::kUnexpected;
+      }
+      co_return nullptr;
+    }
     if (line.present) {
       if (!line.valid || interpreted || asService) {
         desktop::base::logWarning("%s was not started: %s.", path.c_str(),
@@ -3286,9 +3312,10 @@ public:
     size_t root = 0;
     if (!loader::extendGraph(source, name, global, launched.objects, added, root)) {
       launched.objects.resize(before);
-      desktop::base::logWarning("%s asked for %s, which could not be resolved.",
-                                session->name.c_str(), name.c_str());
-      context.fail(SystemCallError::kNotFound);
+      auto lost = loader::restoreLostFiles();
+      desktop::base::logWarning("%s asked for %s, which could not be %s.", session->name.c_str(),
+                                name.c_str(), lost ? "read" : "resolved");
+      context.fail(lost ? SystemCallError::kUnexpected : SystemCallError::kNotFound);
       co_return;
     }
 
@@ -3298,9 +3325,10 @@ public:
                         launched.image, launched.debugged);
     } catch (const std::exception &thrown) {
       launched.objects.resize(before);
+      auto lost = loader::restoreLostFiles();
       desktop::base::logWarning("%s asked for %s, which failed to load: %s.", session->name.c_str(),
-                                name.c_str(), thrown.what());
-      context.fail(desktop::base::errorOf(thrown));
+                                name.c_str(), lost ? "it could not be read" : thrown.what());
+      context.fail(lost ? SystemCallError::kUnexpected : desktop::base::errorOf(thrown));
       co_return;
     }
 
@@ -3331,7 +3359,7 @@ public:
       entry.setName(object.name.c_str());
       entry.setBase(object.base);
       entry.setPhdrs(object.placedHeaders());
-      entry.setPhdrCount(object.phdrCount);
+      entry.setPhdrCount(object.phdrs.size());
       entry.setInitArray(object.initArray ? object.base + object.initArray : 0);
       entry.setInitCount(object.initCount);
       entry.setTlsImageSize(object.tlsImageSize);
@@ -3339,7 +3367,7 @@ public:
       entry.setTlsAlign(object.tlsAlign);
       entry.setTlsBias(object.tlsBias);
       entry.setTlsIndex(object.tlsIndex);
-      for (size_t i = 0; object.tlsSize && i < object.phdrCount; ++i) {
+      for (size_t i = 0; object.tlsSize && i < object.phdrs.size(); ++i) {
         if (object.phdrs[i].p_type == PT_TLS) {
           entry.setTlsImage(object.base + object.phdrs[i].p_vaddr);
           break;
@@ -3587,8 +3615,13 @@ private:
     auto text =
         std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
     loader::Declaration parsed;
-    if (!loader::parseManifest(text, parsed, error) ||
-        !loader::checkBundleDeclaration(parsed, name, error)) {
+    auto valid = loader::parseManifest(text, parsed, error) &&
+                 loader::checkBundleDeclaration(parsed, name, error);
+    if (loader::restoreLostFiles()) {
+      desktop::base::logError("%s could not be read.", path.c_str());
+      co_return false;
+    }
+    if (!valid) {
       desktop::base::logError("%s is not a bundle manifest: %s.", path.c_str(), error.c_str());
       co_return false;
     }
@@ -3715,7 +3748,12 @@ private:
       std::string error;
       auto text =
           std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
-      if (!loader::parseManifest(text, declaration, error)) {
+      auto valid = loader::parseManifest(text, declaration, error);
+      if (loader::restoreLostFiles()) {
+        desktop::base::logError("%s could not be read.", path.c_str());
+        co_return false;
+      }
+      if (!valid) {
         desktop::base::logError("%s is not a manifest: %s.", path.c_str(), error.c_str());
         co_return false;
       }
@@ -4639,6 +4677,9 @@ int run() {
     desktop::base::logWarning("Could not create an executor.");
     return 1;
   }
+
+  // Before any file but the archive, whose pages are all in memory, is read.
+  loader::watchFiles();
 
   LoaderService service(executor, archive);
   service.readManifests();

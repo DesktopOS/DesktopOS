@@ -7,6 +7,8 @@
  *   Desktop Loader
  **********************************************************/
 #include "dynamic.h"
+#include "reading.h"
+
 #include <algorithm>
 
 #include <base/handle.h>
@@ -43,18 +45,13 @@ uint32_t hashName(const char *name) {
 // across a graph cheap: a name absent from an object, the common case, is usually rejected by two
 // bit tests without walking a chain.
 const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash) {
-  auto buckets = object.hash[0];
-  auto firstSymbol = object.hash[1];
-  auto filterWords = object.hash[2];
-  auto filterShift = object.hash[3];
-
-  if (!buckets) {
+  const auto &table = object.hash;
+  if (!table.bucketCount) {
     return nullptr;
   }
 
-  auto filter = reinterpret_cast<const uint64_t *>(object.hash + 4);
-  auto word = filter[(hash / 64) % filterWords];
-  auto mask = (uint64_t{1} << (hash % 64)) | (uint64_t{1} << ((hash >> filterShift) % 64));
+  auto word = table.filter[(hash / 64) % table.filterWords];
+  auto mask = (uint64_t{1} << (hash % 64)) | (uint64_t{1} << ((hash >> table.filterShift) % 64));
 
   // If either bit is clear, the name is certainly absent. Both bits set does not prove presence,
   // since other names can set the same bits.
@@ -62,22 +59,19 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
     return nullptr;
   }
 
-  auto bucket = reinterpret_cast<const uint32_t *>(filter + filterWords);
-  auto chain = bucket + buckets;
-
-  auto index = bucket[hash % buckets];
-  if (index < firstSymbol) {
+  size_t index = table.buckets[hash % table.bucketCount];
+  if (index < table.firstSymbol) {
     return nullptr;
   }
 
-  for (;;) {
-    auto entry = chain[index - firstSymbol];
+  for (; index - table.firstSymbol < table.chainCount; ++index) {
+    auto entry = table.chains[index - table.firstSymbol];
 
     // The low bit marks the end of a chain rather than being part of the hash, so it is masked out
     // of both.
     if (((entry | 1) == (hash | 1))) {
-      const auto &symbol = object.symbols[index];
-      if (!strcmp(object.strings + symbol.st_name, name)) {
+      const auto &symbol = object.symbol(index);
+      if (!strcmp(object.string(symbol.st_name), name)) {
         return &symbol;
       }
     }
@@ -85,9 +79,10 @@ const Elf64_Sym *lookupIn(const Object &object, const char *name, uint32_t hash)
     if (entry & 1) {
       return nullptr;
     }
-
-    ++index;
   }
+
+  // A chain with no end, which no linker makes.
+  return nullptr;
 }
 
 // The objects a name is looked up in, in order.
@@ -191,66 +186,127 @@ const Elf64_Sym *resolve(const Scope &scope, const char *name, const Object *&de
   return nullptr;
 }
 
+// How many entries of `size` bytes the file holds from `table`, which is in it.
+size_t entriesFrom(const Object &object, const void *table, size_t size) {
+  auto end = static_cast<const uint8_t *>(object.payload.data) + object.payload.size;
+  return static_cast<size_t>(end - static_cast<const uint8_t *>(table)) / size;
+}
+
+// Fills in an object's hash table from its address. False if its parts are not within the file.
+bool readHash(Object &object, uintptr_t address) {
+  constexpr size_t kHeaderWords = 4;
+  uint32_t header[kHeaderWords];
+  auto table = static_cast<const uint32_t *>(object.at(address, sizeof(header)));
+  if (!table) {
+    return false;
+  }
+  memcpy(header, table, sizeof(header));
+
+  auto &hash = object.hash;
+  hash.bucketCount = header[0];
+  hash.firstSymbol = header[1];
+  hash.filterWords = header[2];
+  hash.filterShift = header[3] % 32;
+
+  // In words of four bytes, which no sum of these counts of 32 bits overflows.
+  auto words = entriesFrom(object, table + kHeaderWords, sizeof(uint32_t));
+  auto before = 2 * size_t{hash.filterWords} + hash.bucketCount;
+  if (!hash.filterWords || (before > words)) {
+    return false;
+  }
+  hash.filter = reinterpret_cast<const uint64_t *>(table + kHeaderWords);
+  hash.buckets = table + kHeaderWords + 2 * size_t{hash.filterWords};
+  hash.chains = hash.buckets + hash.bucketCount;
+  hash.chainCount = words - before;
+  return true;
+}
+
+// A table of `size` bytes at `address`, or null, with the count of its entries, for one the object
+// does not have. False if it has one outside its segments.
+template <typename Entry>
+bool readTable(const Object &object, uintptr_t address, size_t size, const Entry *&table,
+               size_t &count) {
+  count = size / sizeof(Entry);
+  table = count ? static_cast<const Entry *>(object.at(address, size)) : nullptr;
+  if (count && !table) {
+    desktop::base::logError("%s has relocations outside its own segments.", object.name.c_str());
+    return false;
+  }
+  return true;
+}
+
 // Reads the dynamic section of an object whose headers are already read, filling in what the tables
 // describe. False if a tag points outside every PT_LOAD, meaning the object is malformed.
-bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
-  auto entries = static_cast<const Elf64_Dyn *>(object.at(dynamic->p_vaddr));
-  if (!entries) {
+bool readDynamic(Object &object, const Elf64_Phdr &dynamic) {
+  auto section = static_cast<const Elf64_Dyn *>(object.at(dynamic.p_vaddr, dynamic.p_filesz));
+  if (!section) {
     desktop::base::logError("%s has a dynamic section outside its own segments.",
                             object.name.c_str());
     return false;
   }
 
+  std::vector<Elf64_Dyn> entries(section, section + dynamic.p_filesz / sizeof(Elf64_Dyn));
+  entries.erase(std::find_if(entries.begin(), entries.end(),
+                             [](const auto &entry) { return entry.d_tag == DT_NULL; }),
+                entries.end());
+
   // Two passes, since DT_NEEDED and DT_SONAME are string table offsets and DT_STRTAB may come after
   // them.
-  const char *strings = nullptr;
-  for (auto entry = entries; entry->d_tag != DT_NULL; ++entry) {
-    if (entry->d_tag == DT_STRTAB) {
-      strings = static_cast<const char *>(object.at(entry->d_un.d_ptr));
+  uintptr_t stringAddress = 0;
+  size_t stringSize = 0;
+  for (const auto &entry : entries) {
+    if (entry.d_tag == DT_STRTAB) {
+      stringAddress = entry.d_un.d_ptr;
+    } else if (entry.d_tag == DT_STRSZ) {
+      stringSize = entry.d_un.d_val;
     }
   }
 
-  if (!strings) {
+  auto strings =
+      stringSize ? static_cast<const char *>(object.at(stringAddress, stringSize)) : nullptr;
+  if (!strings || strings[stringSize - 1]) {
     desktop::base::logError("%s has no string table.", object.name.c_str());
     return false;
   }
 
   object.strings = strings;
+  object.stringSize = stringSize;
 
+  uintptr_t hashAddress = 0;
+  uintptr_t relocationAddress = 0;
+  size_t relocationSize = 0;
+  uintptr_t pltAddress = 0;
+  size_t pltSize = 0;
   uintptr_t packedAddress = 0;
   size_t packedSize = 0;
-  for (auto entry = entries; entry->d_tag != DT_NULL; ++entry) {
-    auto address = entry->d_un.d_ptr;
+  for (const auto &entry : entries) {
+    auto address = entry.d_un.d_ptr;
 
-    switch (entry->d_tag) {
-    case DT_STRSZ:
-      object.stringSize = entry->d_un.d_val;
-      break;
-
+    switch (entry.d_tag) {
     case DT_SYMTAB:
       object.symbols = static_cast<const Elf64_Sym *>(object.at(address));
       break;
 
     case DT_GNU_HASH:
-      object.hash = static_cast<const uint32_t *>(object.at(address));
+      hashAddress = address;
       break;
 
     case DT_RELA:
-      object.relocations = static_cast<const Elf64_Rela *>(object.at(address));
+      relocationAddress = address;
       break;
 
     case DT_RELASZ:
-      object.relocationCount = entry->d_un.d_val / sizeof(Elf64_Rela);
+      relocationSize = entry.d_un.d_val;
       break;
 
     // The count of leading relative relocations. These need no symbol lookup, so knowing where they
     // end lets most of the work skip lookups.
     case DT_RELACOUNT:
-      object.relativeCount = entry->d_un.d_val;
+      object.relativeCount = entry.d_un.d_val;
       break;
 
     case DT_JMPREL:
-      object.pltRelocations = static_cast<const Elf64_Rela *>(object.at(address));
+      pltAddress = address;
       break;
 
     case DT_RELR:
@@ -258,21 +314,21 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       break;
 
     case DT_RELRSZ:
-      packedSize = entry->d_un.d_val;
+      packedSize = entry.d_un.d_val;
       break;
 
     // The only entry size there is. Another would be a format this does not know.
     case DT_RELRENT:
-      if (entry->d_un.d_val != sizeof(Elf64_Relr)) {
+      if (entry.d_un.d_val != sizeof(Elf64_Relr)) {
         desktop::base::logError("%s has packed relocations of %llu bytes each.",
                                 object.name.c_str(),
-                                static_cast<unsigned long long>(entry->d_un.d_val));
+                                static_cast<unsigned long long>(entry.d_un.d_val));
         return false;
       }
       break;
 
     case DT_PLTRELSZ:
-      object.pltRelocationCount = entry->d_un.d_val / sizeof(Elf64_Rela);
+      pltSize = entry.d_un.d_val;
       break;
 
     case DT_INIT_ARRAY:
@@ -280,22 +336,22 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       break;
 
     case DT_INIT_ARRAYSZ:
-      object.initCount = entry->d_un.d_val / sizeof(uintptr_t);
+      object.initCount = entry.d_un.d_val / sizeof(uintptr_t);
       break;
 
     case DT_SONAME:
       // The object's own name, which DT_NEEDED entries elsewhere refer to. It overrides the archive
       // entry name, which is currently the same but need not be.
-      object.name = strings + entry->d_un.d_val;
+      object.name = object.string(entry.d_un.d_val);
       break;
 
     case DT_NEEDED:
-      object.needed.emplace_back(strings + entry->d_un.d_val);
+      object.needed.emplace_back(object.string(entry.d_un.d_val));
       break;
 
     // A position-independent executable is ET_DYN like a library; only this flag tells them apart.
     case DT_FLAGS_1:
-      object.executable = object.executable || (entry->d_un.d_val & DF_1_PIE);
+      object.executable = object.executable || (entry.d_un.d_val & DF_1_PIE);
       break;
 
     default:
@@ -303,25 +359,17 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
     }
   }
 
-  if (!object.symbols || !object.hash) {
+  if (!object.symbols || !readHash(object, hashAddress)) {
     desktop::base::logError("%s has no symbol table to resolve against.", object.name.c_str());
     return false;
   }
+  object.symbolCount = entriesFrom(object, object.symbols, sizeof(Elf64_Sym));
 
-  // Checked whole, since every word of it is read, unlike the other tables, whose entries are
-  // reached one at a time through at().
-  if (packedSize) {
-    object.packedRelocations =
-        static_cast<const Elf64_Relr *>(object.at(packedAddress, packedSize));
-    if (!object.packedRelocations || (packedSize % sizeof(Elf64_Relr))) {
-      desktop::base::logError("%s has packed relocations outside its own segments.",
-                              object.name.c_str());
-      return false;
-    }
-    object.packedRelocationCount = packedSize / sizeof(Elf64_Relr);
-  }
-
-  return true;
+  return readTable(object, relocationAddress, relocationSize, object.relocations,
+                   object.relocationCount) &&
+         readTable(object, pltAddress, pltSize, object.pltRelocations, object.pltRelocationCount) &&
+         readTable(object, packedAddress, packedSize, object.packedRelocations,
+                   object.packedRelocationCount);
 }
 
 // Reads an object's headers from wherever it was found: its type, its segment layout, and its
@@ -338,7 +386,8 @@ bool readObject(const Located &image, const char *name, Object &object) {
     return false;
   }
 
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
+  const auto copied = *static_cast<const Elf64_Ehdr *>(payload.data);
+  const auto *header = &copied;
   if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0 || (header->e_ident[EI_CLASS] != ELFCLASS64) ||
       (header->e_ident[EI_DATA] != ELFDATA2LSB) || (header->e_machine != kElfMachine)) {
     desktop::base::logError("%s is not a little-endian 64-bit %s object.", name, kElfMachineName);
@@ -366,17 +415,17 @@ bool readObject(const Located &image, const char *name, Object &object) {
     return false;
   }
 
-  object.phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
-                                                      header->e_phoff);
-  object.phdrCount = header->e_phnum;
+  auto phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
+                                                    header->e_phoff);
+  object.phdrs.assign(phdrs, phdrs + header->e_phnum);
+  object.headersOffset = header->e_phoff;
+  object.entry = header->e_entry;
 
   // The object's address span, which must be reserved before placing it. Measured from zero rather
   // than the lowest segment, so a fixed object's bias stays zero and a placed object's span
   // includes any gap before its first segment.
   const Elf64_Phdr *dynamic = nullptr;
-  for (size_t i = 0; i < object.phdrCount; ++i) {
-    const auto &phdr = object.phdrs[i];
-
+  for (const auto &phdr : object.phdrs) {
     if (phdr.p_type == PT_DYNAMIC) {
       dynamic = &phdr;
       continue;
@@ -402,6 +451,14 @@ bool readObject(const Located &image, const char *name, Object &object) {
       continue;
     }
 
+    // Arranged so no sum can wrap.
+    if ((phdr.p_offset > payload.size) || (phdr.p_filesz > payload.size - phdr.p_offset) ||
+        (phdr.p_filesz > phdr.p_memsz) || (phdr.p_vaddr > SIZE_MAX / 2) ||
+        (phdr.p_memsz > SIZE_MAX / 2)) {
+      desktop::base::logError("%s has a segment outside itself.", name);
+      return false;
+    }
+
     auto end = phdr.p_vaddr + phdr.p_memsz;
     object.span = end > object.span ? end : object.span;
   }
@@ -416,13 +473,21 @@ bool readObject(const Located &image, const char *name, Object &object) {
     return false;
   }
 
-  return readDynamic(object, dynamic);
+  return readDynamic(object, *dynamic);
 }
 } // namespace
 
+const Elf64_Sym &Object::symbol(size_t index) const {
+  if (index >= symbolCount) {
+    desktop::base::logError("%s refers to symbol %llu, which it does not have.", name.c_str(),
+                            static_cast<unsigned long long>(index));
+    throw desktop::InvalidFormatException();
+  }
+  return symbols[index];
+}
+
 const void *Object::at(uintptr_t address, size_t size) const {
-  for (size_t i = 0; i < phdrCount; ++i) {
-    const auto &phdr = phdrs[i];
+  for (const auto &phdr : phdrs) {
     if (phdr.p_type != PT_LOAD) {
       continue;
     }
@@ -441,18 +506,16 @@ const void *Object::at(uintptr_t address, size_t size) const {
 uintptr_t Object::placedHeaders() const {
   // PT_PHDR gives the address directly. Without it, the headers are wherever the segment covering
   // their file offset places them.
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   uintptr_t placed = 0;
 
-  for (size_t i = 0; i < phdrCount; ++i) {
-    const auto &phdr = phdrs[i];
+  for (const auto &phdr : phdrs) {
     if (phdr.p_type == PT_PHDR) {
       return base + phdr.p_vaddr;
     }
 
-    if ((phdr.p_type == PT_LOAD) && (header->e_phoff >= phdr.p_offset) &&
-        (header->e_phoff - phdr.p_offset < phdr.p_filesz)) {
-      placed = base + phdr.p_vaddr + (header->e_phoff - phdr.p_offset);
+    if ((phdr.p_type == PT_LOAD) && (headersOffset >= phdr.p_offset) &&
+        (headersOffset - phdr.p_offset < phdr.p_filesz)) {
+      placed = base + phdr.p_vaddr + (headersOffset - phdr.p_offset);
     }
   }
 
@@ -873,7 +936,7 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
   // Which writable segment comes next, counting in program header order, as Image::segments does.
   size_t writable = 0;
 
-  for (size_t i = 0; i < object.phdrCount; ++i) {
+  for (size_t i = 0; i < object.phdrs.size(); ++i) {
     const auto &phdr = object.phdrs[i];
     if (phdr.p_type != PT_LOAD) {
       continue;
@@ -1004,7 +1067,8 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
     auto index = ELF64_R_SYM(entry.r_info);
 
     if (index) {
-      auto name = object.strings + object.symbols[index].st_name;
+      const auto &reference = object.symbol(index);
+      auto name = object.string(reference.st_name);
 
       // A copy relocation always takes its value from another object: the executable reserved room
       // for the object, and the definition being copied is the library's. Searching the executable
@@ -1018,7 +1082,7 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
       // graph rooted at a library is legitimately incomplete until the executable completes it (the
       // executable provides the runtime the C library needs), so the count is reported. Calling
       // through such a slot faults.
-      if (!symbol && (ELF64_ST_BIND(object.symbols[index].st_info) != STB_WEAK)) {
+      if (!symbol && (ELF64_ST_BIND(reference.st_info) != STB_WEAK)) {
         ++unresolved;
       }
     }
@@ -1036,9 +1100,10 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
         throw desktop::NotFoundException();
       }
 
-      auto source = placement.read(definer->base + symbol->st_value, symbol->st_size);
+      size_t size = symbol->st_size;
+      auto source = placement.read(definer->base + symbol->st_value, size);
       if (!source) {
-        source = definer->at(symbol->st_value);
+        source = definer->at(symbol->st_value, size);
       }
 
       if (!source) {
@@ -1049,7 +1114,7 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
 
       // Copied out first, since storing can make a page of the source's segment this process's own.
       auto bytes = static_cast<const uint8_t *>(source);
-      std::vector<uint8_t> copied(bytes, bytes + symbol->st_size);
+      std::vector<uint8_t> copied(bytes, bytes + size);
       put(copied.data(), copied.size());
       ++applied;
       return;
@@ -1214,12 +1279,19 @@ void label(const desktop::base::Vmar &reservation, const Object &object) {
 // Maps every span into the process, which until now has seen none of its writable segments, and
 // drops this process's write access to each as it goes.
 //
+// Every byte the spans were made from has been read by now, so this is where a file that could not
+// be fails the load: before its image is given a reference copy that later processes would share.
+//
 // A private span is mapped as it is. A span that built its image's reference copy gives the image
 // its pages first, and is then mapped like any span reading a reference copy: its file pages run by
 // run from the copy or from this process's own copies of them, both read-only and as images, so
 // nothing can map them writable, and then the whole segment made copy-on-write, its zero-filled
 // part included.
 void handOver(Placement &placement) {
+  if (fileLost()) {
+    throw desktop::UnexpectedException();
+  }
+
   for (auto &span : placement.spans) {
     if (!span.image) {
       mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
@@ -1297,8 +1369,7 @@ void protectRelocated(const std::vector<Object> &objects,
   for (size_t i = first; i < objects.size(); ++i) {
     const auto &object = objects[i];
 
-    for (size_t j = 0; j < object.phdrCount; ++j) {
-      const auto &phdr = object.phdrs[j];
+    for (const auto &phdr : object.phdrs) {
       if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
         continue;
       }
@@ -1400,9 +1471,9 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     // A fixed executable goes at its link address; anything else at its file's base.
     uintptr_t start = 0;
     if (object.fixed) {
-      for (size_t i = 0; i < object.phdrCount; ++i) {
-        if (object.phdrs[i].p_type == PT_LOAD) {
-          start = alignDown(object.phdrs[i].p_vaddr);
+      for (const auto &phdr : object.phdrs) {
+        if (phdr.p_type == PT_LOAD) {
+          start = alignDown(phdr.p_vaddr);
           break;
         }
       }
@@ -1420,8 +1491,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     reservations[index] = std::move(reservation);
 
     if (object.executable) {
-      auto header = static_cast<const Elf64_Ehdr *>(object.payload.data);
-      entryPoint = object.base + header->e_entry;
+      entryPoint = object.base + object.entry;
     }
   };
 
@@ -1674,7 +1744,7 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
     auto &module = table->modules[i];
 
     module.base = object.base;
-    module.phdrCount = object.phdrCount;
+    module.phdrCount = object.phdrs.size();
     module.initArray = object.initArray ? object.base + object.initArray : 0;
     module.initCount = object.initCount;
 
@@ -1704,9 +1774,9 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
     if (object.tlsSize) {
       // The template's address in the loaded image, so later threads can copy it from the process's
       // own memory.
-      for (size_t j = 0; j < object.phdrCount; ++j) {
-        if (object.phdrs[j].p_type == PT_TLS) {
-          module.tlsImage = object.base + object.phdrs[j].p_vaddr;
+      for (const auto &phdr : object.phdrs) {
+        if (phdr.p_type == PT_TLS) {
+          module.tlsImage = object.base + phdr.p_vaddr;
           break;
         }
       }

@@ -64,11 +64,6 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 // Whether an image's header describes something loadable. Everything below reads the program
 // headers, so this checks that they are where the header says.
 bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
-  if (payload.size < sizeof(Elf64_Ehdr)) {
-    desktop::base::logError("The image is too small to carry an ELF header.");
-    return false;
-  }
-
   if (memcmp(header->e_ident, ELFMAG, SELFMAG) != 0) {
     desktop::base::logError("The image does not begin with the ELF magic.");
     return false;
@@ -102,22 +97,22 @@ bool isLoadable(const Payload &payload, const Elf64_Ehdr *header) {
   return true;
 }
 
-const Elf64_Phdr *programHeaders(const Payload &payload) {
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
-  return reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
-                                              header->e_phoff);
+// The headers of an image isLoadable passed, copied out of the file, which can turn to zeroes while
+// it is read (FileMapping).
+std::vector<Elf64_Phdr> programHeaders(const Payload &payload, const Elf64_Ehdr &header) {
+  auto phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
+                                                    header.e_phoff);
+  return {phdrs, phdrs + header.e_phnum};
 }
 
 // The page-aligned bounds of everything the image loads. The limit is zero if there is nothing to
 // load or a segment has invalid addresses.
-bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
-  auto phdrs = programHeaders(payload);
-
+bool imageBounds(const Payload &payload, const std::vector<Elf64_Phdr> &phdrs, uintptr_t &base,
+                 uintptr_t &limit) {
   base = UINTPTR_MAX;
   limit = 0;
 
-  for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
+  for (Elf64_Half i = 0; i < phdrs.size(); ++i) {
     const auto &phdr = phdrs[i];
     if (phdr.p_type != PT_LOAD) {
       continue;
@@ -244,17 +239,26 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::ProcessHandle pay
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                const Located &image, Layout &layout, bool debugged) {
   const auto &payload = image.payload;
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
-  if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
+  if (payload.size < sizeof(Elf64_Ehdr)) {
+    desktop::base::logError("The image is too small to carry an ELF header.");
+    throw desktop::InvalidFormatException();
+  }
+  const auto header = *static_cast<const Elf64_Ehdr *>(payload.data);
+  if (!isLoadable(payload, &header)) {
+    throw desktop::InvalidFormatException();
+  }
+  auto phdrs = programHeaders(payload, header);
+  if (!imageBounds(payload, phdrs, layout.base, layout.limit)) {
     throw desktop::InvalidFormatException();
   }
 
-  if (!header->e_entry || (header->e_entry < layout.base) || (header->e_entry >= layout.limit)) {
+  if (!header.e_entry || (header.e_entry < layout.base) || (header.e_entry >= layout.limit)) {
     desktop::base::logError("The image's entry point is outside the image.");
     throw desktop::InvalidFormatException();
   }
 
-  layout.entryPoint = header->e_entry;
+  layout.entryPoint = header.e_entry;
+  layout.phdrs = phdrs;
 
   // One reservation over the whole image rather than one per segment, since adjacent segments would
   // otherwise need a gap page the linker did not leave.
@@ -263,8 +267,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
   // than leaving the caller with an unreported reservation.
   auto vmar = desktop::base::Vmar::reserve(space, layout.limit - layout.base, layout.base);
 
-  auto phdrs = programHeaders(payload);
-  for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
+  for (Elf64_Half i = 0; i < phdrs.size(); ++i) {
     const auto &phdr = phdrs[i];
     if (phdr.p_type != PT_LOAD) {
       continue;
@@ -293,8 +296,8 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
 }
 
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-                               const Payload &payload, const Layout &layout, const char *name,
-                               const char *path, const std::vector<std::string> &arguments,
+                               const Layout &layout, const char *name, const char *path,
+                               const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop) {
   // System V auxiliary vector tags, fixed by the ABI; the C library's <elf.h> uses the same values.
@@ -311,22 +314,19 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
   // by the ABI.
   constexpr size_t kRandomSize = 16;
 
-  // The image and program-header table have already been validated by placeImage
-  // or the dynamic loader. Only the executable's request sets its initial stack.
+  // Only the executable's request sets its initial stack.
   size_t stackSize = kStackSize;
-  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
-  auto phdrs = programHeaders(payload);
   bool foundStack = false;
-  for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
-    if (phdrs[i].p_type != PT_GNU_STACK)
+  for (const auto &phdr : layout.phdrs) {
+    if (phdr.p_type != PT_GNU_STACK)
       continue;
     constexpr size_t kMaximumStackSize = 64 * 1024 * 1024;
-    if (foundStack || phdrs[i].p_memsz > kMaximumStackSize) {
+    if (foundStack || phdr.p_memsz > kMaximumStackSize) {
       throw desktop::InvalidFormatException();
     }
     foundStack = true;
-    if (phdrs[i].p_memsz > stackSize)
-      stackSize = alignUp(phdrs[i].p_memsz);
+    if (phdr.p_memsz > stackSize)
+      stackSize = alignUp(phdr.p_memsz);
   }
 
   // The stack's location in the new process. The image does not specify one, so the address space

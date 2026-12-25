@@ -208,6 +208,7 @@ int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
 int testMappedCopies();
+int testDamagedImages();
 int testSignals();
 int attentionChild(const char *scenario);
 int testAttention();
@@ -34102,6 +34103,69 @@ static int readsAroundDamage(const char *target) {
   return failures;
 }
 
+// A program or library with a page the disk cannot read is not started or loaded, which the
+// caller is told, and the Loader, which reads both, goes on. Hello is loaded from its first two
+// pages; the third holds what no program is loaded from, so with that one damaged it runs. See
+// library/loader.md#files-that-cannot-be-read.
+static int startsUnreadable(const char *target) {
+  constexpr const char *kHello = "/Desktop/Tools/Hello";
+  constexpr const char *kPlugin = "/Desktop/Libraries/libtestplugin.so";
+  constexpr int kHelloExitCode = 7;
+  const struct {
+    const char *from;
+    const char *name;
+    uint32_t page;
+  } files[] = {{kHello, "Hello0", 0},
+               {kHello, "Hello1", 1},
+               {kHello, "Hello2", 2},
+               {kPlugin, "plugin.so", 0}};
+
+  int failures = 0;
+  auto expect = [&](bool right, const char *name, const char *what, int error) {
+    if (!right) {
+      desktop::base::logError("Formatting: %s: %s (%d).", name, what, error);
+      ++failures;
+    }
+  };
+  for (const auto &file : files) {
+    auto path = std::string(target) + "/" + file.name;
+    std::ofstream(path, std::ios::binary) << contentsOf(file.from);
+    chmod(path.c_str(), 0755);
+  }
+  sync();
+  for (const auto &file : files) {
+    if (!withdrawMount(target, false, file.name, true, file.page)) {
+      return failures + 1;
+    }
+  }
+
+  for (const auto &file : files) {
+    auto path = std::string(target) + "/" + file.name;
+    if (file.from == kPlugin) {
+      expect(!dlopen(path.c_str(), RTLD_NOW), file.name, "a damaged library was loaded", 0);
+      continue;
+    }
+    char *arguments[] = {path.data(), nullptr};
+    pid_t child = 0;
+    int status = 0;
+    auto error = posix_spawn(&child, path.c_str(), nullptr, nullptr, arguments, environ);
+    if (file.page < 2) {
+      expect(error == EIO, file.name, "a damaged program did not fail with EIO", error);
+    } else {
+      expect(!error, file.name, "a program with damage nothing loads was not started", error);
+    }
+    if (!error) {
+      expect((waitpid(child, &status, 0) == child) && WIFEXITED(status) &&
+                 (WEXITSTATUS(status) == kHelloExitCode),
+             file.name, "it did not run", status);
+    }
+  }
+  for (const auto &file : files) {
+    unlink((std::string(target) + "/" + file.name).c_str());
+  }
+  return failures;
+}
+
 // A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
 // root directory spoiled on the device, the directory reads from its copy, so a file committed in
 // it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
@@ -34723,6 +34787,7 @@ static int useFormatting() {
   failures += keepsSnapshots(kMount);
   failures += keepsReplicas(kMount);
   failures += readsAroundDamage(kMount);
+  failures += startsUnreadable(kMount);
   failures += readsFromCopies(kMount, *partition);
   failures += marksUserVolumes(kMount);
   failures += labelsVolume(kMount, "Étiquette", "Étiquette", "/Volumes/Étiquette");
@@ -36965,6 +37030,9 @@ int main(int argc, char *argv[], char *[]) {
   // opening an object uses the same walk as a launch, so a failure here points at that walk rather
   // than at whatever comes next.
   if (auto result = runTest("runtime objects", desktop::testRuntimeObjects)) {
+    return result;
+  }
+  if (auto result = runTest("useDamagedImages", desktop::testDamagedImages)) {
     return result;
   }
 

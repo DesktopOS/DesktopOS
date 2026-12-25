@@ -287,8 +287,8 @@ struct Given {
 }
 
 // What a refused launch means to a POSIX caller. The Loader answers kNotFound both for a name it
-// cannot resolve and for an image it cannot start, and kBusy for one something has open for
-// writing, as execve's ETXTBSY.
+// cannot resolve and for an image it cannot start, kBusy for one something has open for writing, as
+// execve's ETXTBSY, and kUnexpected for one that could not be read.
 int launchError(SystemCallError status) {
   switch (status) {
   case SystemCallError::kInvalid:
@@ -299,6 +299,8 @@ int launchError(SystemCallError status) {
     return ETXTBSY;
   case SystemCallError::kOutOfBounds:
     return E2BIG;
+  case SystemCallError::kUnexpected:
+    return EIO;
   default:
     return ENOENT;
   }

@@ -341,6 +341,7 @@ program_sources += {
     'testsuite/window.cpp',
     'testsuite/strings.cpp',
     'testsuite/mappedcopies.cpp',
+    'testsuite/badimages.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',
     'testsuite/gpusharing.cpp',

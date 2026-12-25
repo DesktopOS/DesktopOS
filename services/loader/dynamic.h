@@ -11,6 +11,8 @@
 #include "images.h"
 
 #include <elf.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,10 @@ namespace desktop::loader {
 // dynamic section's entries are virtual addresses in the loaded image, so reading them from the
 // file means translating back through the program headers. `at` below does that, and nothing in
 // this structure points into the process being built.
+//
+// The file can hold anything, and can turn to zeroes while it is read (FileMapping), so what says
+// where to read is copied out and checked once: the headers and the counts here are copies, and the
+// tables they describe lie within the file. A table's entries are still the file's.
 struct Object {
   // The object's name: the soname for a library, since that is what DT_NEEDED refers to, or the
   // archive entry name for the executable.
@@ -55,12 +61,17 @@ struct Object {
   // can only be a graph's root, never needed or opened, and its thread-local block comes first.
   bool executable = false;
 
-  // The program headers, in the file image.
-  const Elf64_Phdr *phdrs = nullptr;
-  size_t phdrCount = 0;
+  // The program headers, whose PT_LOAD segments lie within the file, where in it they were, and the
+  // entry point the ELF header gives.
+  std::vector<Elf64_Phdr> phdrs;
+  size_t headersOffset = 0;
+  uintptr_t entry = 0;
 
   // Tables PT_DYNAMIC points to, translated to this process's view of the file. Null if absent.
+  // The symbol table does not say its size, so `symbolCount` is how many fit in the file after its
+  // start. The string table ends with a null.
   const Elf64_Sym *symbols = nullptr;
+  size_t symbolCount = 0;
   const char *strings = nullptr;
   size_t stringSize = 0;
 
@@ -80,8 +91,20 @@ struct Object {
   const Elf64_Relr *packedRelocations = nullptr;
   size_t packedRelocationCount = 0;
 
-  // The GNU hash table used for name lookup. Every object here has one.
-  const uint32_t *hash = nullptr;
+  // The GNU hash table used for name lookup, which every object here has: a Bloom filter, buckets
+  // naming each chain's first symbol, and the chains, which hold a hash for each symbol from
+  // `firstSymbol` on. Like the symbol table's, the chains' size is how many fit in the file.
+  struct Hash {
+    const uint64_t *filter = nullptr;
+    const uint32_t *buckets = nullptr;
+    const uint32_t *chains = nullptr;
+    uint32_t filterWords = 0;
+    uint32_t filterShift = 0;
+    uint32_t bucketCount = 0;
+    uint32_t firstSymbol = 0;
+    size_t chainCount = 0;
+  };
+  Hash hash;
 
   // The thread-local template, if any. `tlsSize` is the whole block and `tlsImageSize` the
   // initialized part.
@@ -121,6 +144,12 @@ struct Object {
   // file.
   const void *at(uintptr_t address, size_t size = 1) const;
 
+  // A string of the string table, or an empty one for an offset outside it.
+  const char *string(size_t offset) const { return offset < stringSize ? strings + offset : ""; }
+
+  // The symbol at `index`. Throws InvalidFormatException if the file does not hold that many.
+  const Elf64_Sym &symbol(size_t index) const;
+
   // The address of this object's program headers once placed, which is neither where they were read
   // from nor the ELF header's file offset. Zero if the object does not load them.
   uintptr_t placedHeaders() const;
@@ -135,7 +164,8 @@ bool isDynamic(const Payload &payload);
 //
 // Dependencies are resolved by name against `libraries`, since DT_NEEDED gives only a soname: the
 // archive during bootstrap and a namespace directory after the handover. Returns false, after
-// logging the name, if something is missing or cannot be loaded.
+// logging the name, if something is missing or cannot be loaded. The caller asks restoreLostFiles
+// (reading.h) whether that was for a file that could not be read, here and of the calls below.
 bool resolveGraph(const Source &libraries, const Located &program, const char *programName,
                   std::vector<Object> &objects);
 
@@ -160,7 +190,8 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 // while the process runs, or null for a graph with an object placed elsewhere.
 //
 // reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
-// On exception, the caller releases reservations already accumulated.
+// On exception, the caller releases reservations already accumulated. Throws UnexpectedException,
+// having kept nothing in `images`, if a file could not be read.
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                ImageRegistry &images, std::vector<Object> &objects,
                std::vector<desktop::base::Vmar> &reservations, std::shared_ptr<Graph> &graph,

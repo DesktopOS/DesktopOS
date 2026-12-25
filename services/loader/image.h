@@ -67,12 +67,13 @@ public:
   virtual const char *describe() const = 0;
 };
 
-// Where an image was placed. The entry point is used to create its first thread;
-// the bounds are for logging.
+// Where an image was placed. The entry point is used to create its first thread; the bounds are for
+// logging, and the executable's program headers for its stack.
 struct Layout {
   uintptr_t entryPoint;
   uintptr_t base;
   uintptr_t limit;
+  std::vector<Elf64_Phdr> phdrs;
 };
 
 // The handles a process is created with, as numbered in the new process's table (as processCreate
@@ -121,9 +122,9 @@ struct Bootstrap {
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                const Located &image, Layout &layout, bool debugged);
 
-// Builds a process's initial stack from an already validated executable payload
-// and returns the reservation holding it; `stackTop` receives the initial stack
-// pointer. PT_GNU_STACK may request a larger stack within the Loader's bound.
+// Builds a process's initial stack for the executable `layout` describes and returns the
+// reservation holding it; `stackTop` receives the initial stack pointer. PT_GNU_STACK may request a
+// larger stack within the Loader's bound.
 //
 // The System V layout the C library reads before main: argument count, argument pointers, a null,
 // environment pointers, a null, then tag/value pairs ending with AT_NULL, with the strings above
@@ -132,8 +133,8 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
 // The addresses are the new process's; the bytes are written through a local mapping of the same
 // pages, since there is no way to write into another address space directly.
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-                               const Payload &payload, const Layout &layout, const char *name,
-                               const char *path, const std::vector<std::string> &arguments,
+                               const Layout &layout, const char *name, const char *path,
+                               const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop);
 } // namespace desktop::loader

@@ -1011,6 +1011,31 @@ Object-local `__dso_handle` values associate registered destructors with their o
 find `PT_GNU_EH_FRAME` across shared objects. Tests exercise exceptions through
 mlibc and Cap'n Proto and compare type information across object boundaries.
 
+### Files that cannot be read
+
+The Loader reads programs, libraries and manifests through mappings of the files, for every program
+at once, so a file a disk cannot read, or that a share's server no longer supplies, must not end it
+as [it ends a program](../services/files.md#reads-that-fail). The Loader handles `SIGBUS`
+([reading.cpp](../services/loader/reading.cpp)): when a page of a file it reads cannot be had, it
+puts zeroes in place of its whole mapping of that file and goes on, so it waits once for each such
+file. Before anything made from what it read is used, it asks whether a file was lost that way.
+If one was, the launch or open fails with `kUnexpected`, which `posix_spawn` reports as `EIO` and
+`dlopen` as a failure, the Loader logs which program it was for, and maps the file again for the
+next attempt. The [reference copies and graphs](address-randomization.md#shared-relocated-copies)
+later launches share are only kept from files that were read whole.
+
+What a file holds is not trusted either. The ELF headers, segment bounds, table addresses and
+counts are copied out of it and checked against its size once
+([dynamic.h](../services/loader/dynamic.h)), and a relocation's symbol, a symbol's name and a hash
+chain are each checked as they are followed, so a damaged or crafted file fails its own launch.
+
+Code is not read by the Loader but by the program, a page at a time as it runs, so a program with a
+damaged page of code starts, and ends with `SIGBUS` if it reaches that page.
+
+`useFormatting` starts programs, and opens a library, each with one page spoiled on the disk, and
+`useDamagedImages` in [badimages.cpp](../apps/testsuite/badimages.cpp) opens libraries whose tables
+lead outside the file.
+
 ## Loading objects after start-up
 
 `dlopen`, `dlsym`, `dladdr`, `dlclose` and `dlerror` are supported. Work that needs
