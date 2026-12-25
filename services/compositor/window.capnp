@@ -1832,11 +1832,15 @@ interface Window {
   # said before; one with no id takes that back. A person closing the window, or the program closing
   # it, forgets it. A window of the program's asleep under the same id goes, since this one is it.
   #
-  # A program that was not opened as itself (security.md#identity), as one run from a shell, is
-  # answered and nothing is kept. kInvalid for a record past window/restore.h's bounds, kExists when
+  # `kept` is whether it was kept: a program that was not opened as itself (security.md#identity), as
+  # one run from a shell, is answered and nothing is. kInvalid for a record past window/restore.h's bounds, kExists when
   # another of the program's open windows has the id, and kNoCall for the panel, an overlay or a
   # dialog. See services/restore.md.
-  setRestore @38 (restore :Restores.RestoreRecord) -> ();
+  setRestore @38 (restore :Restores.RestoreRecord) -> (kept :Bool);
+
+  # The restore ids of this window's program's windows that are asleep, so that it can let go of
+  # what else it keeps for windows that are no more.
+  asleep @39 () -> (ids :List(Text));
 
   # Offers this window's controls to programs given `windows:automate`: answers once one asks
   # (Compositor.automate) with this window's end of a channel that program holds the other end of,

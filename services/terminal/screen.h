@@ -158,6 +158,18 @@ public:
   // The program's working directory, as it last told it with OSC 7, or empty.
   const std::string &directory() const { return directory_; }
   void commandMark(CommandMark mark, std::optional<int> status) override;
+
+  // The scrollback and the screen as the bytes that write them again, in a window of any width:
+  // the text with its colors, links and the shell's marks, but not the prompt a shell waits at. Of
+  // a program with a screen of its own, the screen beneath it. See
+  // services/terminal.md#after-a-restart.
+  std::string transcript() const;
+
+  // What was typed for the command that is running, as the shell's marks tell it, or empty.
+  const std::string &running() const { return running_; }
+
+  // Whether the shell has written its prompt and no command runs.
+  bool prompted() const { return prompted_; }
   void setLink(std::string_view uri) override;
   void report(std::string_view report) override { reports_.report(report); }
   void progress(unsigned state, std::optional<unsigned> percent) override {
@@ -692,6 +704,10 @@ private:
   // Marked commands, oldest first, and the line of the prompt last moved to.
   std::deque<Command> commands_;
   std::optional<uint64_t> jumped_;
+
+  // What was typed for the command that is running, and whether a prompt waits for one.
+  std::string running_;
+  bool prompted_ = false;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

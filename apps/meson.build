@@ -354,6 +354,7 @@ program_sources += {
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
     '../services/terminal/screen.cpp',
+    '../services/terminal/transcript.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
   ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources + desktopfs_layout_source + desktopfs_cipher_source + lock_slots_source + lock_tpm_source + gpuservice_sources,

@@ -47,7 +47,12 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp', 'volumes/guidtable.cpp', 'volumes/bootentry.cpp'),
-  'Terminal': files('terminal/terminal.cpp', 'terminal/screen.cpp', 'terminal/findbar.cpp') + terminal_input_source,
+  'Terminal': files(
+    'terminal/terminal.cpp',
+    'terminal/screen.cpp',
+    'terminal/transcript.cpp',
+    'terminal/findbar.cpp',
+  ) + terminal_input_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
   # tested on the build machine, like the terminal's line discipline.
   'Compositor': files(

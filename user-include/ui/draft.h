@@ -26,8 +26,10 @@ public:
   using Make = std::function<std::optional<settings::drafts::Draft>()>;
 
   // `directory` is settings::drafts::directory of the program. The window's draft has a new name
-  // until take gives it another's.
-  Draft(base::Executor &executor, std::string directory, Make make);
+  // until take gives it another's. `delay` is how long after a change it is written, for one that
+  // changes all the time.
+  Draft(base::Executor &executor, std::string directory, Make make,
+        std::chrono::seconds delay = kDelay);
   ~Draft();
   Draft(const Draft &) = delete;
   Draft &operator=(const Draft &) = delete;
@@ -40,7 +42,7 @@ public:
   // changing nothing, while another window has it.
   bool take(std::string_view id, std::optional<settings::drafts::Draft> &found);
 
-  // Something worth keeping changed. It is written kDelay after the first change not yet written,
+  // Something worth keeping changed. It is written `delay` after the first change not yet written,
   // or later for a long one, which takes longer to write.
   void changed();
 
@@ -69,6 +71,7 @@ private:
   base::Executor &executor_;
   std::string directory_, id_;
   Make make_;
+  std::chrono::seconds delay_;
   std::function<void()> idled_;
   std::shared_ptr<settings::drafts::Hold> hold_;
   base::Timer timer_;

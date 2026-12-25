@@ -830,7 +830,7 @@ base::Async<std::optional<StatusState>> Window::setStatus(Status status) {
   co_return static_cast<StatusState>(answer.results().getShown());
 }
 
-base::Async<bool> Window::setRestore(Restore restore) {
+base::Async<bool> Window::setRestore(Restore restore, bool *kept) {
   if (restore.id.empty()) {
     restore.id = restoreId();
   }
@@ -838,12 +838,12 @@ base::Async<bool> Window::setRestore(Restore restore) {
     co_return false;
   }
   restoreId_ = restore.id;
-  co_return co_await tellRestore(std::move(restore));
+  co_return co_await tellRestore(std::move(restore), kept);
 }
 
 base::Async<bool> Window::forgetRestore() { co_return co_await tellRestore({}); }
 
-base::Async<bool> Window::tellRestore(Restore restore) {
+base::Async<bool> Window::tellRestore(Restore restore, bool *kept) {
   if (!state_) {
     co_return false;
   }
@@ -853,8 +853,25 @@ base::Async<bool> Window::tellRestore(Restore restore) {
   if (!answer.ok()) {
     base::logWarning("The compositor refused how the window is restored with %ld.",
                      static_cast<long>(answer.status()));
+  } else if (kept) {
+    *kept = answer.results().getKept();
   }
   co_return answer.ok();
+}
+
+base::Async<std::optional<std::vector<std::string>>> Window::asleep() {
+  if (!state_) {
+    co_return std::nullopt;
+  }
+  auto answer = co_await state_->window.asleepRequest().send();
+  if (!answer.ok()) {
+    co_return std::nullopt;
+  }
+  std::vector<std::string> ids;
+  for (auto id : answer.results().getIds()) {
+    ids.emplace_back(id.cStr());
+  }
+  co_return ids;
 }
 
 const std::string &Window::restoreId() {

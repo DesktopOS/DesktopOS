@@ -39,14 +39,18 @@
 #include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
+#include <open/instance.h>
 #include <open/intent.h>
+#include <settings/drafts.h>
 #include <settings/registry.h>
 #include <settings/sandbox.h>
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/commands.h>
+#include <ui/draft.h>
 #include <ui/files/browser.h>
 #include <ui/input.h>
 #include <ui/launcher/menu.h>
@@ -71,6 +75,10 @@ using desktop::terminal::Screen;
 constexpr uint64_t kOutputQuiet = 5000;
 constexpr uint64_t kOutputHeld = 25000;
 
+// How long after output what is shown is written to disk for the window to come back with. The
+// computer stopping writes it at once, so this is what a crash loses.
+constexpr auto kSavedAfter = std::chrono::seconds(30);
+
 // The master end of the pseudoterminal the program runs on, and what is drawn from it. Keys become
 // bytes and are typed at the master end, whose line discipline echoes them; whatever the program,
 // its descendants and the discipline write is read back and drawn. See
@@ -91,6 +99,29 @@ public:
                             static_cast<uint16_t>(screen_.rows()));
     output_.reset(new desktop::base::Async<bool>(watchOutput()));
   }
+
+  // Shows what a window this one comes back to showed, before the program starts, and types the
+  // command that was running there, if any, at the first prompt, for a person to run or not. See
+  // services/terminal.md#after-a-restart.
+  void restore(std::string_view transcript, std::string command) {
+    escape_.write(transcript.data(), transcript.size());
+    // What the shell's marks in it say ended was told then.
+    screen_.reports() = {};
+    offered_ = std::move(command);
+  }
+
+  // Says why nothing runs in the window, which stays open to be read.
+  void refuse(const std::string &why) {
+    ended_ = true;
+    escape_.write(why.data(), why.size());
+    queuePresent();
+  }
+
+  // Hears each time there was output.
+  void whenOutput(std::function<void()> heard) { heard_ = std::move(heard); }
+
+  // Whether the program has ended, in a window kept open afterward.
+  bool over() const { return ended_; }
 
   // Called when the screen changes size: the slave end's readers hear of it as a window change.
   desktop::base::Async<bool> resized() {
@@ -211,6 +242,7 @@ public:
       refreshFindBar();
       // Once the program has ended, keys only move the view: there is no one to read them.
       if (!ended_ && !bytes.empty()) {
+        offered_.clear();
         (void)terminal_.type(bytes.data(), bytes.size());
       }
     }
@@ -353,6 +385,9 @@ private:
           refreshFindBar();
           answer();
           tellStatus();
+          if (heard_) {
+            heard_();
+          }
         }
         return drew;
       }
@@ -869,8 +904,18 @@ private:
     co_return true;
   }
 
+  // Types the command a window this one comes back to was running, once the shell waits at a
+  // prompt. It is one line, so nothing runs until a person presses Enter.
+  void offer() {
+    if (!offered_.empty() && !ended_ && screen_.prompted()) {
+      auto command = std::exchange(offered_, {});
+      (void)terminal_.type(command.data(), command.size());
+    }
+  }
+
   // Presents at once with the cursor shown, ending any held output.
   desktop::base::Async<bool> settle() {
+    offer();
     if (pacing_) {
       pacing_ = false;
       (void)paceTimer_.cancel();
@@ -885,6 +930,8 @@ private:
   desktop::terminal::Keys keys_;
   desktop::base::Pseudoterminal &terminal_;
   bool ended_ = false;
+  std::string offered_;
+  std::function<void()> heard_;
   bool presentQueued_ = false;
   char buffer_[16 * 1024];
   std::unique_ptr<desktop::base::Async<bool>> output_;
@@ -988,11 +1035,67 @@ void applySettings(const desktop::settings::Store &settings, Screen &screen) {
   }
 }
 
-// Asks the compositor for a window, then stops the executor so main can continue.
+// Asks the compositor for a window that comes back as `restore` says, then stops the executor so
+// main can continue. `kept` is whether it does come back, which one a program started does not.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
-                               bool &opened) {
+                               desktop::window::Restore restore, bool &opened, bool &kept) {
   opened = co_await window.open("Terminal");
+  if (opened) {
+    (void)co_await window.setRestore(std::move(restore), &kept);
+  }
   executor.stop();
+}
+
+// Removes what was kept for Terminals that are no more: those neither open, which hold theirs, nor
+// asleep.
+desktop::base::Task forgetClosed(desktop::window::Window &window) {
+  using namespace desktop::settings;
+  auto asleep = co_await window.asleep();
+  if (!asleep) {
+    co_return;
+  }
+  auto directory = drafts::directory("Terminal");
+  for (const auto &left : drafts::list(directory)) {
+    if (!left.held && !std::ranges::contains(*asleep, left.id)) {
+      drafts::Hold::take(directory, left.id).remove();
+    }
+  }
+}
+
+// Writes what the window comes back with, then stops the executor so main can continue.
+desktop::base::Task keepDraft(desktop::base::Executor &executor, desktop::ui::Draft &draft,
+                              bool &written) {
+  (void)co_await draft.keep();
+  written = true;
+  executor.stop();
+}
+
+// What the window comes back with: where the shell was, the command that was running, and the text
+// if it is to be kept.
+desktop::settings::drafts::Draft keptOf(std::string directory, std::string command,
+                                        std::string transcript) {
+  desktop::settings::Value about(desktop::settings::Value::Object{});
+  about.set("directory", desktop::settings::Value(std::move(directory)));
+  about.set("command", desktop::settings::Value(std::move(command)));
+  return {std::move(about), std::move(transcript)};
+}
+
+std::string textIn(const desktop::settings::Value &about, std::string_view key) {
+  const auto *value = about.find(key);
+  return value && value->isString() ? value->asString() : std::string();
+}
+
+// Whether a command can be typed for a person to run again: one line of text, and not what stopped
+// the computer.
+bool offerable(const std::string &command) {
+  auto name = desktop::terminal::commandName(command);
+  return !command.empty() && command.size() <= desktop::base::kTerminalLine &&
+         std::ranges::none_of(command,
+                              [](char character) {
+                                auto byte = static_cast<unsigned char>(character);
+                                return byte < 0x20 || byte == 0x7f;
+                              }) &&
+         name != "shutdown" && name != "sysinstall";
 }
 
 // Reads this window's events while the terminal runs.
@@ -1000,9 +1103,11 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // Keys come from the compositor rather than the keyboard device, since the compositor decides which
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
+//
+// `stopping` is set where the window closes because the computer is stopping.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
                               Session &session, desktop::ui::launcher::ApplicationMenu &menu,
-                              desktop::ui::CommandExport &exported) {
+                              desktop::ui::CommandExport &exported, bool &stopping) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
@@ -1016,6 +1121,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
     for (const auto &event : events) {
       if (event.kind == desktop::window::Input::kClose) {
         desktop::base::logInfo("The window was closed; exiting.");
+        stopping = event.stopping;
         executor.stop();
         co_return;
       }
@@ -1388,11 +1494,22 @@ int main(int argc, char *argv[], char *envp[]) {
   // See services/terminal.md#opening-files.
   std::string editing;
   uint32_t line = 0, column = 0;
+  // One that comes back to a window runs a shell, whatever the window ran, and has the file again.
+  // See services/terminal.md#after-a-restart.
+  auto left = desktop::open::restoring();
+  std::vector<desktop::window::RestoreFile> given;
+  if (!left.empty()) {
+    arguments.clear();
+  }
   if (arguments.empty()) {
     if (auto intent = desktop::open::takeIntent(); intent && !intent->files.empty()) {
-      editing = intent->files.front().path;
-      line = intent->files.front().line;
-      column = intent->files.front().column;
+      const auto &file = intent->files.front();
+      given.push_back({file.path, file.line, file.column});
+      if (left.empty()) {
+        editing = file.path;
+        line = file.line;
+        column = file.column;
+      }
     }
   }
   // Where the file is to be edited from, for an editor that can be told: `lineArgument` with
@@ -1435,8 +1552,12 @@ int main(int argc, char *argv[], char *envp[]) {
   if (!desktop::settings::sandbox::read(profileWanted, profile, profileError)) {
     desktop::base::logError("The Terminal's profile %s cannot be used: %s.", profileWanted.c_str(),
                             profileError.c_str());
-    return 1;
+    if (left.empty()) {
+      return 1;
+    }
   }
+  // Whether it runs something other than a shell of its own.
+  auto asked = !arguments.empty() || !editing.empty();
   // The name the program is told it was started by: the last part of its path.
   const auto told = configured.substr(configured.rfind('/') + 1);
   if (arguments.empty()) {
@@ -1447,6 +1568,10 @@ int main(int argc, char *argv[], char *envp[]) {
       }
       arguments.push_back(editing.c_str());
     }
+  }
+  std::string ran;
+  for (const auto *argument : arguments) {
+    ran += (ran.empty() ? "" : " ") + desktop::terminal::shellQuoted(argument);
   }
 
   auto bootstrap = desktop::base::bootstrapChannel();
@@ -1464,8 +1589,23 @@ int main(int argc, char *argv[], char *envp[]) {
   // Kept for the program's lifetime: the terminal copies what changed in its private image into
   // frames acquired through this window, then commits the changed rows.
   desktop::window::Window window(executor);
-  auto opened = false;
-  executor.spawn(openWindow(executor, window, opened));
+  auto opened = false, kept = false;
+
+  // What the window comes back with, kept under the window's restore id, and held before the window
+  // opens, so that no other Terminal takes it for one of a window that is no more. See
+  // services/terminal.md#after-a-restart.
+  desktop::ui::Draft::Make make;
+  desktop::ui::Draft draft(
+      executor, desktop::settings::drafts::directory("Terminal"),
+      [&make] { return make ? make() : std::nullopt; }, kSavedAfter);
+  std::optional<desktop::settings::drafts::Draft> found;
+  if (!left.empty()) {
+    (void)draft.take(left, found);
+  }
+  executor.spawn(openWindow(
+      executor, window,
+      {.id = draft.id(), .arguments = {"--profile", profileWanted}, .files = std::move(given)},
+      opened, kept));
   executor.run();
 
   if (!opened) {
@@ -1495,6 +1635,12 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
   Session session(executor, window, screen, *terminal, appearance.current());
+  std::string directory;
+  if (found) {
+    session.restore(found->text, textIn(found->about, "command"));
+    directory = textIn(found->about, "directory");
+    found.reset();
+  }
   session.start();
   desktop::base::Process child;
   int result = 0;
@@ -1510,9 +1656,41 @@ int main(int argc, char *argv[], char *envp[]) {
     }
   }
   environment.push_back(colors.data());
+  // Where the shell was, if that is still there. The working directory is the environment's PWD.
+  std::string workingDirectory;
+  if (struct stat about{};
+      !directory.empty() && ::stat(directory.c_str(), &about) == 0 && S_ISDIR(about.st_mode)) {
+    workingDirectory = "PWD=" + directory;
+    std::erase_if(environment,
+                  [](const char *entry) { return std::string_view(entry).starts_with("PWD="); });
+    environment.push_back(workingDirectory.data());
+  }
   environment.push_back(nullptr);
-  executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments),
-                          environment.data(), profile, hold, child, result, stopping));
+  if (profileError.empty()) {
+    executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments),
+                            environment.data(), profile, hold, child, result, stopping));
+  } else {
+    session.refuse("The sandbox profile cannot be used: " + profileError + ".\n");
+  }
+
+  if (kept) {
+    make = [&]() -> std::optional<desktop::settings::drafts::Draft> {
+      const auto *wanted = settings ? settings->get("keepScrollback") : nullptr;
+      auto text = !wanted || !wanted->isBoolean() || wanted->asBoolean();
+      auto command = screen.running();
+      if (command.empty() && asked && !session.over()) {
+        command = ran;
+      }
+      const char *started = std::getenv("PWD");
+      auto where = !screen.directory().empty() ? screen.directory()
+                   : !directory.empty()        ? directory
+                                               : std::string(started ? started : "");
+      return keptOf(std::move(where), offerable(command) ? command : std::string(),
+                    text ? screen.transcript() : std::string());
+    };
+    session.whenOutput([&draft] { draft.changed(); });
+    executor.spawn(forgetClosed(window));
+  }
 
   executor.spawn(watchWindow(executor, window, screen, session, stopping));
 
@@ -1552,6 +1730,10 @@ int main(int argc, char *argv[], char *envp[]) {
         applySettings(*settings, screen);
         desktop::ui::rebind(commands, settings.get(), "Terminal");
         session.appearanceChanged();
+        // Whether the text is kept may have changed.
+        if (make) {
+          draft.changed();
+        }
       }
     });
     watcher = std::make_unique<desktop::settings::Watcher>(
@@ -1585,8 +1767,27 @@ int main(int argc, char *argv[], char *envp[]) {
     }
   });
   exportCommands();
-  executor.spawn(readInput(executor, window, session, menu, exported));
+  auto computerStops = false;
+  executor.spawn(readInput(executor, window, session, menu, exported, computerStops));
   executor.run();
+
+  // Before the program hears that its terminal has gone, what is there is kept for when the
+  // computer starts again, or let go as the window closes for good.
+  session.whenOutput({});
+  if (kept && computerStops) {
+    auto written = false;
+    executor.spawn(keepDraft(executor, draft, written));
+    while (!written) {
+      executor.run();
+    }
+  } else {
+    draft.discard();
+  }
+  draft.whenIdle([&executor] { executor.stop(); });
+  draft.stop();
+  while (!draft.idle()) {
+    executor.run();
+  }
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either
   // way there is nowhere to draw, so the terminal exits.

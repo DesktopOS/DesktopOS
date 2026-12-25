@@ -31,7 +31,9 @@ hold, [`<window/restore.h>`](../user-include/window/restore.h):
 A program built with the toolkit calls `ui::WindowHost::setRestore`, and one without
 `window::Window::setRestore`. Either makes up an id for a record that has none. A program that keeps
 something of its own for a window, such as a draft, uses that id for both, so what it finds at the next
-start is that window's.
+start is that window's. `Window.setRestore` answers whether the record was kept, and `Window.asleep`
+lists the ids of the program's sleeping windows, so that a program can let go of what it kept for
+windows that are no more.
 
 The compositor keeps a record only from a program that was [opened as itself](open.md): one started by
 another program, such as a command run in a Terminal, has its record ignored, since opening it as
@@ -98,3 +100,4 @@ back empty. It is read as the windows would be restored.
 | Editor | The file, with the caret's line and column | A [draft](../apps/editor/README.md#unsaved-changes) of what is not saved, under the window's id |
 | Settings | The page shown | |
 | Activity | The page shown | |
+| Terminal | Its sandbox profile, and a file it was opened with | A [draft](terminal.md#after-a-restart) of its scrollback, directory and running command, under the window's id |

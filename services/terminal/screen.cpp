@@ -632,11 +632,16 @@ bool Screen::jumpedRow(uint32_t row) const {
 void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   Point here{retired_ + y_, x_};
   auto *last = commands_.empty() ? nullptr : &commands_.back();
+  prompted_ = kind == CommandMark::kInput;
+  running_.clear();
   if (kind == CommandMark::kPrompt) {
     reports_.prompt();
   } else if (kind == CommandMark::kOutput) {
-    auto typed = last && !last->output && last->input <= here;
-    reports_.began(commandName(typed ? textOf(last->input, here) : ""), monotonicMicroseconds());
+    if (last && !last->output && last->input <= here) {
+      running_ = textOf(last->input, here);
+      running_.erase(running_.find_last_not_of('\n') + 1);
+    }
+    reports_.began(commandName(running_), monotonicMicroseconds());
   } else if (kind == CommandMark::kFinished) {
     reports_.finished(status, monotonicMicroseconds());
   }

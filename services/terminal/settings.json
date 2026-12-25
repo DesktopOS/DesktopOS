@@ -49,6 +49,12 @@
       "x-ui-control": "spin",
       "x-ui-step": 100
     },
+    "keepScrollback": {
+      "type": "boolean",
+      "title": "Keep scrollback across restarts",
+      "description": "Saves what is on the screen and above it to disk while a Terminal is open.",
+      "default": true
+    },
     "wheelRows": {
       "type": "integer",
       "title": "Rows per wheel notch",

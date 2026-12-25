@@ -837,6 +837,11 @@ struct StartOptions {
   // Whether it sees something other than what its launcher sees: Session::ownView.
   bool ownView = false;
 
+  // Whether its launcher, an application of its own (Session::kept), asks for a program with all
+  // that a person's opening it gives, as a Terminal does for another. The same program started so
+  // is an application of its own too, since what chooses its arguments and environment is itself.
+  bool again = false;
+
   // Whether it runs with no window and no Terminal: Session::background.
   bool background = false;
 
@@ -1688,7 +1693,7 @@ public:
       // starts it chooses its arguments and environment and may hold its process to debug: what
       // is kept for an application is never given to what another program can drive.
       session->application = name;
-      session->kept = options.opened || !options.launcherSession;
+      session->kept = options.opened || options.again || !options.launcherSession;
       session->declared = std::move(bounds.declared);
       session->declined = std::move(bounds.declined);
       session->permissions = std::move(bounds.permissions);
@@ -2296,6 +2301,7 @@ public:
     }
 
     loader::Located image{program->payload, program->pages, sealedPath(path)};
+    auto startedBy = options.again ? options.launcher : std::string();
     desktop::base::traceBegin(kTrace, "startWith");
     auto *session = startWith(name.c_str(), path, asService, grants, std::move(bounds), image,
                               std::move(libraries), std::move(program), std::move(options),
@@ -2305,7 +2311,8 @@ public:
       session->application = path;
     }
     if (session) {
-      session->kept = session->kept && kept;
+      session->kept =
+          session->kept && kept && (startedBy.empty() || (startedBy == session->application));
     }
 
     co_return session;
@@ -2498,6 +2505,8 @@ public:
     if (context.params().getProfile() && hasScope(*starter, loader::kProfileScope)) {
       options.ceiling = starter->startedUnder.value_or(loader::fullAccess());
       options.ownView = true;
+      options.again = starter->kept && !starter->startedUnder && !options.restriction &&
+                      !context.params().getDebug();
     }
     if (options.restriction && !options.restriction->files.full) {
       options.ownView = true;

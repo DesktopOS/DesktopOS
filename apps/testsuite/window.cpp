@@ -2851,6 +2851,40 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(screen.linkAt(in(0), y) == "https://example/19999",
              "links no cell uses are collected to make room for new ones");
 
+  // What a Terminal keeps to come back with writes the same again: text, colors, links and the
+  // shell's marks, a line that wrapped as one line, and not the prompt the shell waits at.
+  screen.setScrollback(0);
+  screen.setScrollback(terminal::Screen::kDefaultScrollback);
+  write("\33[0m\33[H\33[2J");
+  std::string wide(screen.columns() + 3, 'w');
+  run("kept",
+      "\33[1;31mred\33[0m \33[38;2;1;2;3;44mown\33[0m \33]8;;https://example/k\7link\33]8;;\7\r\n",
+      "3");
+  run("wide", wide + "\r\n", "0");
+  write("\33]133;A\7$ \33]133;B\7");
+  test.check(screen.prompted() && screen.running().empty(), "a shell at its prompt runs nothing");
+  auto transcript = screen.transcript();
+  {
+    terminal::Screen again;
+    test.check(again.attach(test.window, ui::Appearance{}.monospace), "attach a second screen");
+    terminal::Escape rewrite(again);
+    rewrite.write(transcript.data(), transcript.size());
+    test.check(again.transcript() == transcript, "a transcript writes the same text again");
+    test.check(again.jumpPrompt(true) && again.selectOutput() && again.selection() == wide &&
+                   again.jumpPrompt(true) && again.selectOutput() &&
+                   again.selection() == "red own link" && !again.jumpPrompt(true),
+               "a transcript keeps the shell's marks and leaves out the waiting prompt");
+  }
+  write("sleep 9\r\n\33]133;C\7");
+  test.check(!screen.prompted() && screen.running() == "sleep 9",
+             "a running command is known by what was typed");
+  write("\33[?1049hover it");
+  test.check(screen.transcript().starts_with(transcript) &&
+                 screen.transcript().ends_with("\33]133;D\33\\"),
+             "a transcript is of the screen beneath, its running command ended");
+  write("\33[?1049l\33]133;D;0\7");
+  test.check(screen.running().empty(), "a finished command no longer runs");
+
   // Finding text searches the scrollback and the screen, follows output, and leaves its current
   // match selected.
   screen.setScrollback(0);

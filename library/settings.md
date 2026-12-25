@@ -296,8 +296,8 @@ name a state file `Settings`.
 What a window would lose if its program ended, the work a person has not saved, is a draft, kept as
 they work rather than at the end: a program has no last chance to save when it crashes, and a few
 seconds when the computer stops. [`ui::Draft`](../user-include/ui/draft.h) keeps one for a window. It
-asks the program what there is to keep three seconds after the first change not yet written, or later
-for a long document, and at once where the program asks, as it does when the
+asks the program what there is to keep three seconds after the first change not yet written, or
+however long the program chose, later for a long document, and at once where the program asks, as it does when the
 [computer is stopping](../services/power.md). A program that says there is nothing to keep, as once a
 person has saved, has the draft removed.
 

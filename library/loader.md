@@ -235,6 +235,10 @@ program has what its opening gives it. A profile launch from a program without t
 as a Terminal started by a program that lacks it and so could not pass it on, is bounded by the
 launcher's own authority, as any launch is.
 
+An [application of its own](#opened-programs) that starts itself again by a profile launch, with no
+restriction and not to be debugged, starts another: what is kept for the application is given to the
+new one too. The desktop's Terminal starts another with New Terminal Here this way.
+
 ### Sandbox profiles
 
 A sandbox profile is a named [restriction](#restricted-launch): services, `jit`, a

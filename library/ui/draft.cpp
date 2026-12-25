@@ -23,9 +23,9 @@ struct Draft::Work {
   }
 };
 
-Draft::Draft(base::Executor &executor, std::string directory, Make make)
+Draft::Draft(base::Executor &executor, std::string directory, Make make, std::chrono::seconds delay)
     : executor_(executor), directory_(std::move(directory)), id_(settings::drafts::newId()),
-      make_(std::move(make)), files_(executor, "drafts") {}
+      make_(std::move(make)), delay_(delay), files_(executor, "drafts") {}
 Draft::~Draft() = default;
 
 // Holds this window's name, which is left until there is something to write so that a window that
@@ -70,7 +70,7 @@ void Draft::changed() {
     if (!timer_.valid()) {
       timer_ = base::Timer::create();
     }
-    auto wait = kDelay + std::chrono::seconds(std::min(length_ / kPerSecond, kLongestWait));
+    auto wait = delay_ + std::chrono::seconds(std::min(length_ / kPerSecond, kLongestWait));
     timer_.setAfter(wait, std::chrono::seconds(1));
   } catch (const std::exception &thrown) {
     base::logWarning("Unsaved work cannot be kept: %s.", thrown.what());
@@ -121,13 +121,16 @@ base::Async<bool> Draft::keep() {
 void Draft::discard() {
   length_ = 0;
   if (hold_) {
-    // After any write given before it, on the same thread.
+    // After any write given before it, on the same thread. Counted from here, since it starts only
+    // on a later turn.
+    ++work_;
     executor_.spawn(removing(hold_));
   }
 }
 
 base::Task Draft::removing(std::shared_ptr<settings::drafts::Hold> hold) {
   Work held(*this);
+  --work_;
   (void)co_await files_.run([hold = std::move(hold)] { hold->remove(); });
 }
 

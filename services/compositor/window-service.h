@@ -593,8 +593,14 @@ public:
   // Takes how this window's program comes back to it, checked, or a record with no id to take that
   // back; every tiled or floating window other than a dialog is given this. See
   // services/restore.md.
-  using Remember = std::function<desktop::SystemCallError(window::Restore)>;
-  void allowRestore(Remember remember) { remember_ = std::move(remember); }
+  // `kept` is whether it is brought back; `sleeping` gives the ids of its program's that are
+  // asleep.
+  using Remember = std::function<desktop::SystemCallError(window::Restore, bool &kept)>;
+  using Sleeping = std::function<std::vector<std::string>()>;
+  void allowRestore(Remember remember, Sleeping sleeping) {
+    remember_ = std::move(remember);
+    sleeping_ = std::move(sleeping);
+  }
 
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
@@ -1768,9 +1774,26 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (auto status = remember_(std::move(restore)); status != desktop::SystemCallError::kSuccess) {
+    auto kept = false;
+    if (auto status = remember_(std::move(restore), kept);
+        status != desktop::SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
+    }
+    context.results().setKept(kept);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled asleep(AsleepContext context) override {
+    if (embedded_ || !sleeping_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto found = sleeping_();
+    auto ids = context.results().initIds(static_cast<unsigned>(found.size()));
+    for (unsigned index = 0; index < ids.size(); ++index) {
+      ids.set(index, found[index]);
     }
     context.reply();
     co_return;
@@ -2703,6 +2726,7 @@ private:
   Place placeRequest_;
   Report report_;
   Remember remember_;
+  Sleeping sleeping_;
   ClipboardHost *clipboard_;
   std::function<bool()> clipboardGate_;
 

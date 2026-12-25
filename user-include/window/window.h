@@ -670,12 +670,16 @@ public:
   // Says how this program comes back to this window after the computer restarts, in place of what
   // it said before: what it is then opened with, under an id that stays the window's, which
   // restoreId() gives when `restore` has none. Call it whenever that changes; it is forgotten as
-  // the window closes, and nothing is kept for a program not opened as itself. False if the
-  // compositor refused it, as it does one acceptable() objects to, an id another open window of the
-  // program's has, or for the panel, an overlay or a dialog. forgetRestore() takes it back. See
-  // services/restore.md.
-  base::Async<bool> setRestore(Restore restore);
+  // the window closes, and nothing is kept for a program not opened as itself, which `kept`, if
+  // given, says. False if the compositor refused it, as it does one acceptable() objects to, an id
+  // another open window of the program's has, or for the panel, an overlay or a dialog.
+  // forgetRestore() takes it back. See services/restore.md.
+  base::Async<bool> setRestore(Restore restore, bool *kept = nullptr);
   base::Async<bool> forgetRestore();
+
+  // The restore ids of this program's windows that are asleep, so that it can let go of what else
+  // it keeps for windows that are no more; nothing if the compositor could not say.
+  base::Async<std::optional<std::vector<std::string>>> asleep();
 
   // The id this window is restored by: the one it was opened with, the last setRestore was given,
   // or one made for it. The same each time the window comes back, and fit for a file's name, so
@@ -904,7 +908,7 @@ private:
                                          Presentation presentation, uint32_t output,
                                          uint32_t placement, std::string entry,
                                          std::string restore);
-  base::Async<bool> tellRestore(Restore restore);
+  base::Async<bool> tellRestore(Restore restore, bool *kept = nullptr);
   struct State;
 
   base::Executor &executor_;

@@ -32,6 +32,7 @@ kept in `/User/State/Terminal/Settings.json`.
 | `scheme` | The color scheme in `schemes` the window draws in, `Lamplight` by default. |
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
+| `keepScrollback` | Whether what a Terminal shows is written to disk while it is open, to come back [after a restart](#after-a-restart). On by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 | `shortcuts` | Keys for the [commands](#menu) in place of their own, by id; see [rebinding](../library/ui/commands.md#rebinding). |
 
@@ -135,7 +136,9 @@ It is not part of the row's text and is neither copied nor selected.
 
 The directory a program names with OSC 7 ([Opening files](#opening-files)) is where
 **Control+Shift+N** (**New Terminal Here** in the menu) starts another Terminal, its shell having the
-window's sandbox profile; before any OSC 7 it starts where this Terminal started.
+window's sandbox profile; before any OSC 7 it starts where this Terminal started. Under Full access
+the new Terminal is an application of its own, as one opened from the desktop is, and comes back
+[after a restart](#after-a-restart) too. Under any other profile it is not.
 
 ## Status
 
@@ -523,6 +526,37 @@ History survives changes to the window size, scale and terminal font. Saved rows
 keep their original column count: a narrower view clips them, and a wider view
 fills the extra columns with default blank cells. Neither history nor live rows
 are reflowed.
+
+## After a restart
+
+A Terminal's window [comes back](restore.md) with its scrollback, a new shell in the directory the last
+one was in, and its sandbox profile. The programs that ran in it are gone.
+
+The command that was running, as the shell's [marks](#shell-integration) tell it, is typed at the new
+shell's first prompt and not run: a person presses Enter, or clears it. Typing anything before the
+prompt appears drops it. A command of more than one line is not typed, and neither are `shutdown` and
+`sysinstall`. A Terminal opened with a file for an editor, or given a program to run, comes back as a
+shell in the same way, with the command line that ran it typed. A shell that writes no marks comes back
+without a command, and one that writes no OSC 7 where the Terminal itself started.
+
+If the sandbox profile is no longer there, or cannot be used, nothing runs in the window, which says
+why. It never falls back to full access.
+
+What a Terminal keeps is a [draft](../library/settings.md#drafts) under the window's restore id, in
+`/User/State/Terminal/Drafts`: the directory and the command, then the scrollback and the screen as a
+stream of text and escape sequences ([transcript.cpp](terminal/transcript.cpp)), with their colors,
+links and marks, up to 8 MB of the newest. Of a program with an
+[alternate screen](#the-alternate-screen) it is the screen beneath, and the prompt a shell waits at is
+left out. It is written thirty seconds after output, and at once when the computer stops, so a crash
+loses at most the last half minute. It goes when the window closes. As a Terminal opens, it removes
+those of windows that are neither open nor asleep.
+
+What is on a Terminal's screen may be private, a printed key for instance. `keepScrollback` turned off
+keeps only the directory and the command. An open Terminal's draft loses its text within half a minute,
+and a sleeping one's as it is opened.
+
+A Terminal a program started, as one run from a shell, keeps nothing and does not come back. New
+Terminal Here is the [exception](#shell-integration).
 
 ## Copy and paste
 

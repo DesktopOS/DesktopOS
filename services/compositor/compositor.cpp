@@ -1408,7 +1408,11 @@ public:
 
   // Handles Window.setRestore for `window`: takes how its program comes back to it, or with no id,
   // that it does not. See services/restore.md.
-  desktop::SystemCallError setRestore(uint32_t window, desktop::window::Restore restore);
+  desktop::SystemCallError setRestore(uint32_t window, desktop::window::Restore restore,
+                                      bool &kept);
+
+  // Handles Window.asleep for `window`: the restore ids of its program's windows that are asleep.
+  std::vector<std::string> asleepWith(uint32_t window);
 
   // The window of `program` asleep under the id `restore`, or zero.
   uint32_t asleepAs(const std::string &program, std::string_view restore);
@@ -3911,9 +3915,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     service->allowStatus([this, identifier](desktop::window::Status status) {
       return setStatus(identifier, std::move(status));
     });
-    service->allowRestore([this, identifier](desktop::window::Restore restore) {
-      return setRestore(identifier, std::move(restore));
-    });
+    service->allowRestore(
+        [this, identifier](desktop::window::Restore restore, bool &kept) {
+          return setRestore(identifier, std::move(restore), kept);
+        },
+        [this, identifier] { return asleepWith(identifier); });
   }
   if (!overlay) {
     service->setMenu([this, identifier, application, session,
@@ -6774,8 +6780,26 @@ uint32_t Screen::asleepAs(const std::string &program, std::string_view restore) 
   return 0;
 }
 
-desktop::SystemCallError Screen::setRestore(uint32_t window, desktop::window::Restore restore) {
+std::vector<std::string> Screen::asleepWith(uint32_t window) {
+  std::vector<std::string> ids;
+  const auto *entry = entryFor(window);
+  if (!entry) {
+    return ids;
+  }
+  auto program = desktop::applications::programOf(entry->application);
+  for (const auto &each : windows_) {
+    if (each.asleep && !each.asleep->closed && each.asleep->recorded &&
+        (desktop::applications::programOf(each.application) == program)) {
+      ids.push_back(each.restore.id);
+    }
+  }
+  return ids;
+}
+
+desktop::SystemCallError Screen::setRestore(uint32_t window, desktop::window::Restore restore,
+                                            bool &kept) {
   auto *entry = entryFor(window);
+  kept = entry && entry->kept && !restore.id.empty();
   if (!entry || !entry->kept || (entry->restore == restore)) {
     return desktop::SystemCallError::kSuccess;
   }
