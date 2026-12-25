@@ -89,6 +89,10 @@ public:
   bool modified() const;
   void saved();
 
+  // Says the text differs from what was last saved, though nothing here changed it, as a draft
+  // read back does. Undoing cannot make it the saved text again.
+  void unsaved();
+
   // The steps kept to undo; the oldest go first.
   static constexpr size_t kHistory = 1000;
 

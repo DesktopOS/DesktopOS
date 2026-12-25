@@ -291,6 +291,25 @@ directory here and no other program's; see [opened programs](loader.md#opened-pr
 directory also holds its application domain's user file, `Settings.json`, so a program does not
 name a state file `Settings`.
 
+### Drafts
+
+What a window would lose if its program ended, the work a person has not saved, is a draft, kept as
+they work rather than at the end: a program has no last chance to save when it crashes, and a few
+seconds when the computer stops. [`ui::Draft`](../user-include/ui/draft.h) keeps one for a window. It
+asks the program what there is to keep three seconds after the first change not yet written, or later
+for a long document, and at once where the program asks, as it does when the
+[computer is stopping](../services/power.md). A program that says there is nothing to keep, as once a
+person has saved, has the draft removed.
+
+[`settings/drafts.h`](../user-include/settings/drafts.h) has the files, in `Drafts` in the program's
+state directory, `/User/State/Editor/Drafts`. Each draft has a name of its own, which its window
+holds for as long as it is open, by a lock that goes with the process however that ends. So another
+window can tell a draft left behind from one in use, and takes it over by its name. A draft is a line
+of JSON, whatever the program needs to know to open the work again, and then the work as it is, and
+is replaced in one request, so a stop part way leaves the last one whole.
+
+A program keeps nothing secret in a draft: what is typed in a password field is left out.
+
 ## Other JSON
 
 Manifests are JSON too, under `/Desktop/Manifests` and as a bundle's `Manifest.json`, but are read

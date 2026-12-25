@@ -1,3 +1,4 @@
+#include <settings/drafts.h>
 #include <settings/json.h>
 #include <settings/path.h>
 #include <settings/registry.h>
@@ -294,6 +295,64 @@ void stateTests() {
   check(!state::read(file, read, missing, error) && !missing && error.source == file,
         "a state file that is not JSON was not reported");
   ::unlink(file.c_str());
+  ::rmdir((std::string(root) + "/Program").c_str());
+  ::rmdir(root);
+}
+
+// Drafts: a window's is its alone while it holds it, stays when the window goes, and reads back
+// whatever its text is.
+void draftTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Value;
+  namespace drafts = desktop::settings::drafts;
+
+  check(drafts::directory("Editor") == "/User/State/Editor/Drafts",
+        "a program's drafts were not in its state");
+  check(drafts::usable(drafts::newId()) && (drafts::newId() != drafts::newId()),
+        "a new draft's name was not a name of its own");
+  check(!drafts::usable("") && !drafts::usable("../Settings") && !drafts::usable("a.b") &&
+            !drafts::usable(std::string(65, 'a')),
+        "a name that could reach another file was accepted");
+
+  char root[128];
+  std::snprintf(root, sizeof(root), "/tmp/desktopos-drafts-test-%ld",
+                static_cast<long>(::getpid()));
+  const std::string directory = std::string(root) + "/Program/Drafts";
+  Diagnostic error;
+  const drafts::Draft kept{Value(Value::Object{{"path", Value("/Home/notes.txt")}}),
+                           std::string("first\nsecond \xff\0 third\n", 23)};
+  check(drafts::list(directory).empty(), "an absent directory listed drafts");
+  {
+    auto hold = drafts::Hold::take(directory, "one");
+    check(hold.valid() && !hold.read(error) && error.message.empty(),
+          "a new draft was not held, or was not empty");
+    check(hold.write(kept, error) && (hold.read(error) == kept), "a draft did not read back");
+    check(!drafts::Hold::take(directory, "one").valid(), "a draft in use was taken");
+    auto listed = drafts::list(directory);
+    check((listed.size() == 1) && listed[0].held && (listed[0].id == "one") &&
+              (listed[0].about == kept.about) && (listed[0].size == kept.text.size()),
+          "a draft in use was not listed as it is");
+    auto moved = std::move(hold);
+    check(moved.valid() && !hold.valid(), "a hold did not move");
+    check(!drafts::Hold::take(directory, "one").valid(), "moving a hold let it go");
+  }
+  auto listed = drafts::list(directory);
+  check((listed.size() == 1) && !listed[0].held, "a draft whose window went did not stay");
+  {
+    auto hold = drafts::Hold::take(directory, "one");
+    check(hold.valid() && (hold.read(error) == kept), "a draft left behind was not taken");
+    check(!hold.write({Value("text"), {}}, error), "a draft with no object was written");
+    check(hold.read(error) == kept, "a refused draft replaced the last one");
+    hold.remove();
+    check(!hold.read(error) && drafts::list(directory).empty(), "a draft was not removed");
+  }
+  check(::access((directory + "/one.lock").c_str(), F_OK) != 0,
+        "a name with no draft left a file behind");
+  check(writeSeed((directory + "/two.draft").c_str(), "not a draft") &&
+            drafts::list(directory).empty(),
+        "a file that is not a draft was listed");
+  ::unlink((directory + "/two.draft").c_str());
+  ::rmdir(directory.c_str());
   ::rmdir((std::string(root) + "/Program").c_str());
   ::rmdir(root);
 }
@@ -658,6 +717,7 @@ int main(int argc, char **argv) {
   layerTests();
   pathTests();
   stateTests();
+  draftTests();
   bundleTests();
   for (int index = 1; index < argc; ++index) {
     schemaFileTests(argv[index]);

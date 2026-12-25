@@ -18,6 +18,7 @@ foreach build, options : library_builds
       'context.cpp',
       'control.cpp',
       'controls.cpp',
+      'draft.cpp',
       'editor/control.cpp',
       'editor/document.cpp',
       'editor/emacs.cpp',

@@ -17,6 +17,7 @@ foreach build, options : library_builds
       'json.cpp',
       'registry.cpp',
       'state.cpp',
+      'drafts.cpp',
       'watcher.cpp',
       'application.cpp',
     ),
@@ -81,6 +82,7 @@ settings_test = executable(
     'json.cpp',
     'registry.cpp',
     'state.cpp',
+    'drafts.cpp',
   ),
   native: true,
   cpp_args: [

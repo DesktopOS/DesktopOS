@@ -7,15 +7,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem/view.h>
 #include <open/intent.h>
 #include <open/recent.h>
 #include <optional>
+#include <settings/drafts.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
 #include <sys/exchange.h>
 #include <sys/stat.h>
+#include <text/utf8.h>
 #include <ui/appearance.h>
+#include <ui/draft.h>
 #include <ui/editor/editor.h>
 #include <ui/files/browser.h>
 #include <ui/files/listing.h>
@@ -250,6 +254,9 @@ public:
     std::string path;
     uint32_t line = 0, column = 0;
     bool writable = true;
+
+    // Whether it is read as it is on disk, without changes a window left unsaved.
+    bool fresh = false;
   };
 
   Editor(base::Executor &executor, Start start, bool smoke)
@@ -257,9 +264,12 @@ public:
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
-        dialog_(executor, host), menu_(executor, host.window(), commands_, appearance_.current(),
-                                       {.program = "Editor", .idle = [this] { stopIfIdle(); }}) {
+        dialog_(executor, host),
+        draft_(executor, settings::drafts::directory("Editor"), [this] { return unsaved(); }),
+        menu_(executor, host.window(), commands_, appearance_.current(),
+              {.program = "Editor", .idle = [this] { stopIfIdle(); }}) {
     commands_.declare([this] { return commands(); });
+    draft_.whenIdle([this] { stopIfIdle(); });
   }
 
   int result = 0;
@@ -274,6 +284,7 @@ public:
     options_ = optionsFrom(settings_.get());
     ui::rebind(commands_, settings_.get(), "Editor");
     load(start_);
+    readUnsaved();
     auto named = title();
     auto opened = co_await host.window().open(named.c_str());
     if (!running_) {
@@ -317,6 +328,10 @@ public:
     if (const auto *text = host.tree().find("text")) {
       host.tree().focusOn(text->id);
     }
+    if (!start_.line) {
+      start_.line = left_.line;
+      start_.column = left_.column;
+    }
     if (start_.line) {
       ui::editor::Editor::moveTo(host.tree(), "text", start_.line, start_.column);
     }
@@ -333,11 +348,12 @@ public:
     dialog_.cancel();
     menu_.stop();
     watcher_.reset();
+    draft_.stop();
     host.stop();
     stopIfIdle();
   }
   void close() { host.close(); }
-  bool drained() const { return work_ == 0 && host.idle() && menu_.idle(); }
+  bool drained() const { return work_ == 0 && host.idle() && menu_.idle() && draft_.idle(); }
 
 private:
   ui::WindowHost::Options hostOptions() {
@@ -348,10 +364,17 @@ private:
       if (menu_.accept(event)) {
         return true;
       }
+      // The computer stopping leaves no time for a question: what is not saved is kept as it is.
+      if (event.kind == window::Input::kClose && event.stopping) {
+        if (!std::exchange(leaving_, true)) {
+          executor_.spawn(leave());
+        }
+        return true;
+      }
       // Closing a changed document asks first, and asking again keeps the question.
-      if (event.kind == window::Input::kClose && document_->modified()) {
+      if (event.kind == window::Input::kClose) {
         if (!asking_) {
-          guard(false, [this] { stop(); });
+          guard(false, [this] { finish(); });
           host.invalidate();
         }
         return true;
@@ -359,7 +382,16 @@ private:
       return false;
     };
     options.commands = &commands_;
-    options.handled = [this](const window::Event &, bool) { titled(); };
+    options.handled = [this](const window::Event &event, bool) {
+      if (event.kind == window::Input::kFocused) {
+        readUnsaved();
+      }
+      titled();
+      if (document_->revision() != kept_) {
+        kept_ = document_->revision();
+        draft_.changed();
+      }
+    };
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
         result = 1;
@@ -434,6 +466,19 @@ private:
                           .keywords = {"recent", "forget"},
                           .run = [this] { clearRecent(); }});
     }
+    // What windows that ended without saving left. See apps/editor/README.md#unsaved-changes.
+    for (size_t index = 0; index < std::min(leftBehind_.size(), kUnsavedShown); ++index) {
+      const auto &draft = leftBehind_[index];
+      auto of = textOf(draft.about, "path");
+      commands.push_back({.id = "unsaved-" + std::to_string(index + 1),
+                          .title = std::to_string(index + 1) + " " + textOf(draft.about, "title"),
+                          .menu = "Open Unsaved",
+                          .keywords = {"unsaved", "recover", "draft", of},
+                          .run = [this, id = draft.id] {
+                            guard(false, [this, id] { openUnsaved(id); });
+                            host.invalidate();
+                          }});
+    }
     commands.push_back(
         {.id = "save", .title = "Save", .chord = chord("Super+S"), .run = request(Kind::Save)});
     commands.push_back({.id = "save-as",
@@ -481,8 +526,9 @@ private:
     return commands;
   }
 
-  // How many recent documents the commands list.
+  // How many recent documents, and how many unsaved ones, the commands list.
   static constexpr size_t kRecentShown = 9;
+  static constexpr size_t kUnsavedShown = 9;
 
   // Reads the recent documents again, as Open Recent lists them, once one may have joined them.
   void readRecent() {
@@ -566,6 +612,7 @@ private:
         path_.clear();
         format_ = {};
         writable_ = true;
+        draft_.discard();
         titled();
       });
       break;
@@ -573,13 +620,14 @@ private:
       if (!path_.empty()) {
         guard(request.force, [this] {
           Start reopened{path_};
+          reopened.fresh = true;
           load(reopened);
           say(std::exchange(loaded_, {}));
         });
       }
       break;
     case Kind::Close:
-      guard(request.force, [this] { stop(); });
+      guard(request.force, [this] { finish(); });
       break;
     }
     host.invalidate();
@@ -624,10 +672,13 @@ private:
     return ui::files::normalize(path, folder());
   }
 
-  // Reads a file into the document. One that is not there starts empty under its name, as vi starts
-  // a new file.
+  // Reads a file into the document, or in place of what it holds, the changes a window that ended
+  // left unsaved. One that is not there starts empty under its name, as vi starts a new file.
   void load(const Start &opening) {
     if (opening.path.empty()) {
+      return;
+    }
+    if (!opening.fresh && loadUnsaved(opening)) {
       return;
     }
     std::string bytes;
@@ -635,6 +686,7 @@ private:
     if (!readFile(opening.path, bytes, error)) {
       if (error == ENOENT) {
         document_->reset({});
+        draft_.discard();
         path_ = opening.path;
         format_ = {};
         writable_ = opening.writable;
@@ -645,11 +697,150 @@ private:
       return;
     }
     document_->reset(decode(std::move(bytes), format_));
+    draft_.discard();
     path_ = opening.path;
     writable_ = opening.writable;
     auto lines = document_->lines() - (document_->text().ends_with('\n') ? 1 : 0);
     loaded_ = "\"" + name() + "\" " + std::to_string(lines) + (lines == 1 ? " line" : " lines") +
               (format_.crlf ? " [CR LF]" : "");
+  }
+
+  // ---- Unsaved changes ----
+  //
+  // What a person has not saved is kept as they type, so that the computer stopping or the program
+  // ending loses at most the last few seconds. See apps/editor/README.md#unsaved-changes.
+
+  static std::string textOf(const settings::Value &about, std::string_view key) {
+    const auto *value = about.find(key);
+    return value && value->isString() ? value->asString() : std::string();
+  }
+  static bool flagOf(const settings::Value &about, std::string_view key) {
+    const auto *value = about.find(key);
+    return value && value->isBoolean() && value->asBoolean();
+  }
+  static uint32_t numberOf(const settings::Value &about, std::string_view key) {
+    const auto *value = about.find(key);
+    return value && value->isInteger()
+               ? static_cast<uint32_t>(std::clamp<int64_t>(value->asInteger(), 0, UINT32_MAX))
+               : 0;
+  }
+
+  // How the menu names a document that has no file: by its first line with anything in it.
+  std::string firstWords() const {
+    constexpr size_t kLines = 20, kLength = 40;
+    for (size_t line = 0; line < std::min(document_->lines(), kLines); ++line) {
+      auto start = document_->lineStart(line);
+      auto text = document_->text(start, std::min(document_->lineEnd(line), start + 4 * kLength));
+      auto first = text.find_first_not_of(" \t");
+      if (first == std::string::npos) {
+        continue;
+      }
+      text.erase(0, first);
+      if (text.size() > kLength) {
+        auto end = kLength;
+        while (end && (static_cast<uint8_t>(text[end]) & 0xc0) == 0x80) {
+          --end;
+        }
+        text = text.substr(0, end) + "\u2026";
+      }
+      auto plain = desktop::text::valid(text) && std::ranges::none_of(text, [](char character) {
+                     return static_cast<uint8_t>(character) < 0x20;
+                   });
+      return plain ? "Untitled: " + text : "Untitled";
+    }
+    return "Untitled";
+  }
+
+  // What this window would lose, for its draft: nothing while everything is saved.
+  std::optional<settings::drafts::Draft> unsaved() {
+    if (!document_->modified()) {
+      return std::nullopt;
+    }
+    settings::Value about(settings::Value::Object{});
+    about.set("title", settings::Value(path_.empty() ? firstWords() : name()));
+    about.set("path", settings::Value(path_));
+    about.set("writable", settings::Value(writable_));
+    about.set("crlf", settings::Value(format_.crlf));
+    about.set("bom", settings::Value(format_.bom));
+    if (const auto *text = host.tree().find("text")) {
+      auto [line, column] = ui::editor::Editor::place(*text);
+      about.set("line", settings::Value(static_cast<int64_t>(line)));
+      about.set("column", settings::Value(static_cast<int64_t>(column)));
+    }
+    return settings::drafts::Draft{std::move(about), document_->text()};
+  }
+
+  // Shows a draft in place of the document, as changes not saved to the file it is of.
+  void restore(const settings::drafts::Draft &draft) {
+    path_ = textOf(draft.about, "path");
+    writable_ = path_.empty() || flagOf(draft.about, "writable");
+    format_ = {.crlf = flagOf(draft.about, "crlf"), .bom = flagOf(draft.about, "bom")};
+    left_ = {.path = path_,
+             .line = numberOf(draft.about, "line"),
+             .column = numberOf(draft.about, "column")};
+    document_->reset(draft.text);
+    document_->unsaved();
+    kept_ = document_->revision();
+    loaded_ = "\"" + name() + "\" has unsaved changes";
+  }
+
+  // Shows the changes to the file `opening` names that a window left, if one did.
+  bool loadUnsaved(const Start &opening) {
+    for (const auto &draft : settings::drafts::list(settings::drafts::directory("Editor"))) {
+      if (draft.held || !filesystem::view::same(textOf(draft.about, "path"), opening.path)) {
+        continue;
+      }
+      std::optional<settings::drafts::Draft> found;
+      if (draft_.take(draft.id, found) && found) {
+        restore(*found);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Shows the draft the menu listed as `id`.
+  void openUnsaved(const std::string &id) {
+    std::optional<settings::drafts::Draft> found;
+    if (!draft_.take(id, found) || !found) {
+      say("The unsaved changes are open in another window or gone");
+      readUnsaved();
+      return;
+    }
+    restore(*found);
+    ui::editor::Editor::moveTo(host.tree(), "text", std::max(left_.line, 1u), left_.column);
+    say(std::exchange(loaded_, {}));
+    readUnsaved();
+    titled();
+  }
+
+  // Finds what windows that have gone left unsaved, forgetting what is older than kUnsavedKept.
+  void readUnsaved() {
+    auto now = static_cast<int64_t>(::time(nullptr));
+    auto directory = settings::drafts::directory("Editor");
+    auto found = settings::drafts::list(directory);
+    std::erase_if(found, [&](const settings::drafts::Listed &draft) {
+      if (!draft.held && (draft.written < now - kUnsavedKept)) {
+        settings::drafts::Hold::take(directory, draft.id).remove();
+        return true;
+      }
+      return draft.held;
+    });
+    leftBehind_ = std::move(found);
+    commands_.refresh();
+  }
+
+  // Closes the window with nothing left to keep.
+  void finish() {
+    draft_.discard();
+    stop();
+  }
+
+  // Closes the window as the computer stops, with what is not saved kept.
+  base::Task leave() {
+    Work held(*this);
+    (void)co_await draft_.keep();
+    stop();
   }
 
   // Opens a file in this window: one named, or one chosen in the Open dialog, which it falls back
@@ -701,6 +892,7 @@ private:
     path_ = path;
     writable_ = true;
     document_->saved();
+    draft_.discard();
     auto lines = document_->lines() - (text.ends_with('\n') ? 1 : 0);
     say("\"" + name() + "\" " + std::to_string(lines) + (lines == 1 ? " line" : " lines") +
         " written");
@@ -709,7 +901,7 @@ private:
       then();
     }
     if (closing) {
-      stop();
+      finish();
     }
     return true;
   }
@@ -807,6 +999,19 @@ public:
 
 private:
   ui::files::SystemFileDialog dialog_;
+
+  // What is not saved, kept as it is typed; the text's revision it last heard of; and where a
+  // person was in the draft last read back.
+  ui::Draft draft_;
+  uint64_t kept_ = 0;
+  Start left_;
+  bool leaving_ = false;
+
+  // What windows that have gone left unsaved, the latest first, and how long one is kept, in
+  // seconds.
+  std::vector<settings::drafts::Listed> leftBehind_;
+  static constexpr int64_t kUnsavedKept = 30 * 24 * 60 * 60;
+
   ui::launcher::ApplicationMenu menu_;
   // This application's recent documents, most recent first, as the Open service last listed them.
   std::vector<desktop::open::RecentFile> recent_;

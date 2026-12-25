@@ -15,7 +15,7 @@ through `watch` as `stageChanged`.
 
 | Stage | What happens |
 |---|---|
-| `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button, marked `stopping`, so that a program that would ask a person first can clean up instead, as [Files](../library/ui/files.md#progress-and-errors) does with a copy under way. Clients may ignore it. |
+| `closingWindows` | `Compositor.closeAll` sends every window the same advisory close request as its frame's close button, marked `stopping`, so that a program that would ask a person first can clean up instead, as [Files](../library/ui/files.md#progress-and-errors) does with a copy under way, or keep what is not saved as a [draft](../library/settings.md#drafts), as the Editor does. Clients may ignore it. |
 | `savingGuests` | `VmManager.stopping` has each Linux guest saved for the next start to resume ([vms.md](vms.md#as-the-computer-stops)). VmManager answers once each is, or after 60 s, and starts no guest until the machine stops or Power tells it the stop failed. |
 | `endingPrograms` | `Loader.endPrograms(apps, grace = 5s)` asks apps running in the [background](../library/loader.md#background-programs) to terminate, waits for every app to exit, ends the rest, and waits for their memory to be freed. A caller that declares `readyToStop` does not consume the grace wait. |
 | `flushing` | `logSync` has the Logger store the [kept log](output.md#kept-logs) so far on a boot that keeps it, then `Vfs.flush` writes every mounted volume to its device and waits for the device. |

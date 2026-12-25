@@ -33,6 +33,18 @@ another file, or starting a new one while there are changes not saved asks wheth
 first, unless the request was forced, as `:q!` is. The window's title is the file's name, after a `*` while it has
 changes not saved.
 
+## Unsaved changes
+
+What is not saved is kept as it is typed, in a [draft](../../library/settings.md#drafts) of the
+window's own, and forgotten once it is saved or let go. So a crash loses at most the last few seconds,
+and when the computer is stopping the window asks nothing: it keeps what is not saved and closes.
+
+Opening a file that a window left with unsaved changes shows those changes, saying so in the status
+line, with the file still as it was on disk; Revert reads the file. Any other document a window left
+unsaved, such as one never given a name, is under Open Unsaved in the menu, named by its file or its
+first words, the nine latest first. One in use by another window is not listed. A draft no one opens
+is removed after 30 days.
+
 ## Commands
 
 The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run, in
@@ -44,6 +56,7 @@ this order:
 | Open… | `open` | Super+O | Open another file in this window |
 | Open Recent › 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
 | Open Recent › Clear Recent Documents | `clear-recent` | | |
+| Open Unsaved › 1 *name* … 9 *name* | `unsaved-1` … `unsaved-9` | | Open [changes a window left unsaved](#unsaved-changes) |
 | Save | `save` | Super+S | |
 | Save As… | `save-as` | Super+Shift+S | |
 | Revert | `revert` | | Read the file again; disabled for a document never saved |
@@ -53,7 +66,7 @@ this order:
 | Keys › Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use chosen |
 | Settings | `settings` | Super+, | |
 
-Open Recent is there only while there are recent documents.
+Open Recent and Open Unsaved are there only while they have something to list.
 
 The commands have these keys whichever keys edit the text. vi's and Emacs's own ways to save and open
 (`:w`, `C-x C-s`) reach the same requests ([editor.md](../../library/ui/editor.md#requests)).

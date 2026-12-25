@@ -189,6 +189,13 @@ void documents() {
   check(f.caret() == 0, "a reset document starts again at the top");
   f.keys("<C-End>");
   check(f.caret() == 5, "Control+End goes to the end");
+  f.document->unsaved();
+  check(f.document->modified(), "a draft read back is not what was last saved");
+  f.keys("x<C-z>");
+  check(f.document->modified() && f.document->text() == "other",
+        "undoing does not make a draft the saved text");
+  f.document->saved();
+  check(!f.document->modified(), "saving a draft leaves nothing unsaved");
   Fixture lines("  one\ntwo");
   lines.keys("<Right><Right><Right><C-e>");
   check(lines.caret() == 5, "Control+E goes to the end of the line");

@@ -252,4 +252,5 @@ uint64_t Document::top() const {
 }
 bool Document::modified() const { return top() != saved_; }
 void Document::saved() { saved_ = top(); }
+void Document::unsaved() { saved_ = 0; }
 } // namespace desktop::ui::editor
