@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import base64
+import contextlib
 import errno
 import fcntl
 import functools
@@ -1559,15 +1560,17 @@ def install_drive(disk: str) -> list[str]:
     return ["-drive", drive, "-device", "nvme,drive=install0,serial=install0"]
 
 
-def installed_command(directory: str, disk: str, bluetooth: int | None, cameras: tuple[int, ...] | None) -> list[str]:
+def installed_command(
+    directory: str, disk: str, bluetooth: int | None, usb: bool, cameras: tuple[int, ...] | None
+) -> list[str]:
     """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
-    network and, when the first boot had them, the Bluetooth controller at RootCanal's HCI port `bluetooth` and the
+    network and, when the first boot had them, the Bluetooth controller at `bluetooth`, over `usb` or not, and the
     simulated `cameras`, which the installed command line expects, and Install.disk in place of the boot disk and the
     system volume. No device has a bootindex, which would be tried first, so the firmware goes by its own entries, as a
     PC does. The data volume stays, since the suite writes to it."""
     command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
     if bluetooth:
-        command = add_bluetooth(command, bluetooth)
+        command = add_bluetooth(command, bluetooth, usb)
     if cameras:
         command = add_cameras(command, cameras)
     kept = []
@@ -2048,6 +2051,12 @@ def main() -> int:
         help="sound controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
     )
     parser.add_argument(
+        "--bluetooth",
+        choices=("console", "usb"),
+        default="console",
+        help="how the simulated Bluetooth controller is reached: a virtio console, or a USB adapter",
+    )
+    parser.add_argument(
         "--microphone",
         action="store_true",
         help="record from the host's microphone through --audio's backend (--audio none always records silence)",
@@ -2407,10 +2416,15 @@ def main() -> int:
             # With Bluetooth, the suite steers the simulated peripherals at the ports btports lists; without, it skips
             # those checks.
             if bluetooth := start_bluetooth(directory):
-                command = add_bluetooth(command, bluetooth[0])
+                if arguments.bluetooth == "usb":
+                    adapter = start_usb(directory, command[0], "bluetooth", "--controller", str(bluetooth[0]))
+                    if not adapter:
+                        sys.exit("--bluetooth usb needs a QEMU with usb-redir.")
+                    bluetooth = (*adapter, *bluetooth[1:])
+                command = add_bluetooth(command, bluetooth[0], arguments.bluetooth == "usb")
                 line = (line + " btports=" + ",".join(str(port) for port in bluetooth[1:])).strip()
             # With the simulated cameras, the suite steers them at the port camport names.
-            if cameras := start_cameras(directory, command[0]):
+            if cameras := start_usb(directory, command[0], "cameras"):
                 command = add_cameras(command, cameras)
                 line = (line + f" camport={cameras[-1]}").strip()
         if software:
@@ -2551,7 +2565,9 @@ def main() -> int:
             if arguments.install and result == 0:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
-                second = installed_command(directory, install_disk, bluetooth and bluetooth[0], cameras)
+                second = installed_command(
+                    directory, install_disk, bluetooth and bluetooth[0], arguments.bluetooth == "usb", cameras
+                )
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)
@@ -2565,7 +2581,9 @@ def main() -> int:
                 spend_boot_count(
                     install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
                 )
-                third = installed_command(directory, install_disk, bluetooth and bluetooth[0], cameras)
+                third = installed_command(
+                    directory, install_disk, bluetooth and bluetooth[0], arguments.bluetooth == "usb", cameras
+                )
                 if arguments.memory:
                     set_memory(third, arguments.memory)
                 result = run_qemu([*third, "-display", "none"], directory, arguments, environment)
@@ -2716,10 +2734,43 @@ def free_port() -> int:
 PERIPHERALS = ("mouse", "keyboard", "phone", "gamepad", "headphones")
 
 
+def relay_promptly(port: int) -> int:
+    """Relays each connection to the port returned to `port` on this machine, acknowledging what comes from there at
+    once. RootCanal writes a packet's kind and then the packet, which TCP holds back until the kind is acknowledged.
+    That takes 40 ms when left to Linux, too long for a voice. macOS has no option for it."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def pump(source: socket.socket, sink: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                if hasattr(socket, "TCP_QUICKACK"):
+                    source.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+                sink.sendall(data)
+        for end in (source, sink):
+            with contextlib.suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def accept() -> None:
+        while True:
+            near, _ = server.accept()
+            try:
+                far = socket.create_connection(("127.0.0.1", port))
+            except OSError:
+                near.close()
+                continue
+            for end in (near, far):
+                end.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            for ends in ((near, far), (far, near)):
+                threading.Thread(target=pump, args=ends, daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    return server.getsockname()[1]
+
+
 def start_bluetooth(output: str) -> tuple[int, ...] | None:
     """Starts RootCanal and PERIPHERALS, logging to rootcanal.log and <peripheral>.log beside run.log. Returns
-    RootCanal's HCI port, for QEMU's console port to connect to, then each peripheral's control port in order, for the
-    suite to steer them through; nothing if any did not start. All end with this program."""
+    RootCanal's HCI port, relayed, for QEMU's console port to connect to, then each peripheral's control port in order,
+    for the suite to steer them through; nothing where they cannot be installed. All end with this program."""
     python = bluetooth_python()
     if not python:
         return None
@@ -2737,19 +2788,22 @@ def start_bluetooth(output: str) -> tuple[int, ...] | None:
     atexit.register(stop, rootcanal)
 
     # Ready once its test port listens, which it opens with the others. Probing the HCI port instead would make a
-    # controller for each probe. It greets whoever connects to the test port, and aborts if the greeting cannot be
-    # written, so the probe stays until it has some of it.
+    # controller for each probe. It greets whoever connects to the test port, with a length and then as much text, and
+    # aborts if the greeting cannot be written, so the probe stays until it has the whole of it.
     deadline = time.monotonic() + 30
     while True:
         try:
-            with socket.create_connection(("127.0.0.1", test), timeout=1) as probe:
-                probe.recv(1)
+            with (
+                socket.create_connection(("127.0.0.1", test), timeout=1) as probe,
+                probe.makefile("rb") as greeting,
+            ):
+                greeting.read(int.from_bytes(greeting.read(4), "little"))
             break
         except OSError:
             if rootcanal.poll() is not None or time.monotonic() > deadline:
-                print("RootCanal did not start; see rootcanal.log.", file=sys.stderr)
-                return None
+                sys.exit("RootCanal did not start; see rootcanal.log.")
             time.sleep(0.2)
+    hci = relay_promptly(hci)
 
     ports = []
     for peripheral in PERIPHERALS:
@@ -2765,21 +2819,24 @@ def start_bluetooth(output: str) -> tuple[int, ...] | None:
         atexit.register(stop, started)
         ready = started.stdout.readline().split()
         if len(ready) != 2 or ready[0] != "ready":
-            print(f"The simulated {peripheral} did not start; see {peripheral}.log.", file=sys.stderr)
-            return None
+            sys.exit(f"The simulated {peripheral} did not start; see {peripheral}.log.")
         ports.append(int(ready[1]))
     return (hci, *ports)
 
 
-def add_bluetooth(command: list[str], hci_port: int) -> list[str]:
-    """Adds a virtio console beside the first virtio network device, on the same transport, with one port named for
-    Bluetooth and connected to RootCanal's HCI port."""
+def add_bluetooth(command: list[str], hci_port: int, usb: bool) -> list[str]:
+    """Adds a Bluetooth controller. With `usb` it is the adapter tools/usb/bluetooth.py listens for at `hci_port`, in
+    the first xHCI controller. Otherwise it is RootCanal's HCI port, through a virtio console beside the first virtio
+    network device, on the same transport, with one port named for Bluetooth."""
+    chardev = f"socket,id=bluetooth,host=127.0.0.1,port={hci_port},nodelay=on"
+    if usb:
+        return [*command, "-chardev", chardev, "-device", "usb-redir,id=bluetooth,chardev=bluetooth,bus=xhci.0,port=6"]
     for index in range(1, len(command)):
         if command[index - 1] == "-device" and command[index].startswith("virtio-net-"):
             transport = command[index].split(",")[0].removeprefix("virtio-net-")
             console = [
                 "-chardev",
-                f"socket,id=bluetooth,host=127.0.0.1,port={hci_port}",
+                chardev,
                 "-device",
                 f"virtio-serial-{transport},id=bluetoothserial,max_ports=2",
                 "-device",
@@ -2789,15 +2846,15 @@ def add_bluetooth(command: list[str], hci_port: int) -> list[str]:
     return command
 
 
-def start_cameras(output: str, qemu: str) -> tuple[int, ...] | None:
-    """Starts tools/usb/cameras.py, logging to cameras.log beside run.log. Returns the port of each camera, for
-    add_cameras, then their control port, for the suite to steer them through; nothing where `qemu` has no usb-redir or
-    the program did not start. It ends with this one."""
+def start_usb(output: str, qemu: str, name: str, *options: str) -> tuple[int, ...] | None:
+    """Starts tools/usb/<name>.py, which plays USB devices, logging to usb-<name>.log beside run.log. Returns the ports
+    it says it listens on; nothing where `qemu` has no usb-redir. It ends with this one."""
     if subprocess.run([qemu, "-device", "usb-redir,help"], capture_output=True, check=False).returncode != 0:
         return None
-    with open(os.path.join(output, "cameras.log"), "w") as log:
+    with open(os.path.join(output, f"usb-{name}.log"), "w") as log:
+        # Not isolated from its own directory, where the module they share is.
         started = subprocess.Popen(
-            [sys.executable, "-I", os.path.join(ROOT, "tools", "usb", "cameras.py")],
+            [sys.executable, "-E", "-s", os.path.join(ROOT, "tools", "usb", f"{name}.py"), *options],
             stdout=subprocess.PIPE,
             stderr=log,
             text=True,
@@ -2805,14 +2862,14 @@ def start_cameras(output: str, qemu: str) -> tuple[int, ...] | None:
         )
     atexit.register(stop, started)
     ready = started.stdout.readline().split()
-    if len(ready) != 4 or ready[0] != "ready":
-        print("The simulated cameras did not start; see cameras.log.", file=sys.stderr)
-        return None
+    if not ready or ready[0] != "ready":
+        sys.exit(f"tools/usb/{name}.py did not start; see usb-{name}.log.")
     return tuple(int(port) for port in ready[1:])
 
 
 def add_cameras(command: list[str], cameras: tuple[int, ...]) -> list[str]:
-    """Plugs the cameras start_cameras started into the first xHCI controller's last two root ports."""
+    """Plugs the cameras cameras.py listens for at the first two ports into the first xHCI controller's last two root
+    ports. Its third is where the suite steers them."""
     added = []
     for name, port, root in zip(("color", "infrared"), cameras, (7, 8)):
         added += [

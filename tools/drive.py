@@ -453,14 +453,14 @@ class Machine:
         if arguments.bluetooth:
             started = run.start_bluetooth(self.directory)
             if not started:
-                raise SystemExit("The Bluetooth simulation did not start; see rootcanal.log beside drive.log.")
-            command = run.add_bluetooth(command, started[0])
+                raise SystemExit("RootCanal and Bumble could not be installed.")
+            command = run.add_bluetooth(command, started[0], False)
             listening = ", ".join(f"the {name} on {port}" for name, port in zip(run.PERIPHERALS, started[1:]))
             print(f"The simulated Bluetooth peripherals listen for control: {listening}.", flush=True)
         if arguments.camera:
-            cameras = run.start_cameras(self.directory, command[0])
+            cameras = run.start_usb(self.directory, command[0], "cameras")
             if not cameras:
-                raise SystemExit("The simulated cameras did not start, or this QEMU has no usb-redir.")
+                raise SystemExit("This QEMU has no usb-redir, which the simulated cameras need.")
             command = run.add_cameras(command, cameras)
             print(f"The simulated cameras listen for control on {cameras[-1]}.", flush=True)
         if arguments.audio_device:

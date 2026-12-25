@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""USB cameras for the test suite, on QEMU's usb-redir.
+"""USB cameras for the test suite, on QEMU's usb-redir (usbredir.py).
 
-Each is a device of the USB Video Class that this program plays by speaking the usbredir protocol
-(https://gitlab.freedesktop.org/spice/usbredir) to QEMU, which connects over TCP and shows the guest the device. There
-are two (drivers/camera.md#testing-under-qemu):
+Each is a device of the USB Video Class. There are two (drivers/camera.md#testing-under-qemu):
 
     color     isochronous, Motion JPEG at 1280x720 and 640x480 and YUYV at 320x240, UVC 1.1
     infrared  bulk, 8-bit luma at 320x240, UVC 1.5
@@ -36,46 +34,23 @@ import struct
 import sys
 from dataclasses import dataclass, field
 
-# usbredir's packet types, the ones used here.
-HELLO = 0
-DEVICE_CONNECT = 1
-DEVICE_DISCONNECT = 2
-RESET = 3
-INTERFACE_INFO = 4
-EP_INFO = 5
-SET_CONFIGURATION = 6
-GET_CONFIGURATION = 7
-CONFIGURATION_STATUS = 8
-SET_ALT_SETTING = 9
-GET_ALT_SETTING = 10
-ALT_SETTING_STATUS = 11
-START_ISO_STREAM = 12
-STOP_ISO_STREAM = 13
-ISO_STREAM_STATUS = 14
-CANCEL_DATA_PACKET = 21
-CONTROL_PACKET = 100
-BULK_PACKET = 101
-ISO_PACKET = 102
-
-SUCCESS = 0
-CANCELLED = 1
-IO_ERROR = 3
-STALL = 4
-
-# Capabilities: the device's version in its connect packet, and the three QEMU needs behind an xHCI controller, which
-# are packet sizes in its endpoints', 64-bit identifiers and 32-bit bulk lengths.
-CAPABILITIES = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6
-
-# A packet's type, length and identifier. The hello, which comes before either side knows the other's capabilities, has
-# a 32-bit identifier.
-HEADER = struct.Struct("<IIQ")
-HELLO_HEADER = struct.Struct("<III")
-
-TYPE_CONTROL = 0
-TYPE_ISO = 1
-TYPE_BULK = 2
-TYPE_NONE = 255
-SPEED_HIGH = 2
+from usbredir import (
+    BULK_PACKET,
+    CANCEL_DATA_PACKET,
+    CANCELLED,
+    HEADER,
+    IO_ERROR,
+    ISO_PACKET,
+    ISO_STREAM_STATUS,
+    STALL,
+    START_ISO_STREAM,
+    STOP_ISO_STREAM,
+    SUCCESS,
+    TYPE_BULK,
+    TYPE_ISO,
+    Device,
+    Endpoint,
+)
 
 MICROFRAMES_PER_SECOND = 8000
 
@@ -312,12 +287,17 @@ def describe(model: Model) -> None:
     model.configuration = struct.pack("<BBHBBBBB", 9, 2, 9 + len(body), 2, 1, 0, 0x80, 250) + body
 
 
-class Camera:
+class Camera(Device):
+    TITLE = b"DesktopOS simulated camera"
+    CLASS = (0xEF, 2, 1)
+
     def __init__(self, model: Model) -> None:
+        name = f"{model.name}: {model.name}"
+        super().__init__(model.vendor, model.product, model.descriptor, model.configuration, name)
         self.model = model
-        self.writer: asyncio.StreamWriter | None = None
-        self.plugged = True
-        self.setting = 0
+        protocol = 1 if model.version >= 0x0150 else 0
+        self.INTERFACES = ((0x0E, 1, protocol), (0x0E, 2, protocol))
+        self.settings = 0 if model.bulk else len(model.packets)
         self.probe = self.proposed(model.frames[0], model.frames[0].intervals[0])
         self.committed: tuple[Frame, int] | None = None
         self.sending: asyncio.Task | None = None
@@ -328,90 +308,13 @@ class Camera:
         self.pictures = 0
         self.coders: dict[tuple[int, int], Jpeg] = {}
 
-    # The protocol.
+    def endpoints(self) -> list[Endpoint]:
+        if self.model.bulk:
+            return [Endpoint(ENDPOINT, TYPE_BULK, 0, 1, self.model.packets[0])]
+        return [Endpoint(ENDPOINT, TYPE_ISO, 1, 1, self.model.packets[self.setting - 1])] if self.setting else []
 
-    def send(self, kind: int, identifier: int, body: bytes) -> None:
-        if self.writer:
-            header = HELLO_HEADER if kind == HELLO else HEADER
-            self.writer.write(header.pack(kind, len(body), identifier) + body)
-
-    def endpoints(self) -> bytes:
-        types = [TYPE_NONE] * 32
-        intervals = [0] * 32
-        interfaces = [0] * 32
-        packets = [0] * 32
-        types[0] = types[16] = TYPE_CONTROL
-        packets[0] = packets[16] = 64
-        if self.model.bulk or self.setting:
-            types[17] = TYPE_BULK if self.model.bulk else TYPE_ISO
-            intervals[17] = 0 if self.model.bulk else 1
-            interfaces[17] = 1
-            packets[17] = self.model.packets[0 if self.model.bulk else self.setting - 1]
-        return bytes(types + intervals + interfaces) + struct.pack("<32H", *packets)
-
-    def connect(self) -> None:
-        protocol = 1 if self.model.version >= 0x0150 else 0
-        self.setting = 0
-        self.send(
-            INTERFACE_INFO,
-            0,
-            struct.pack("<I", 2)
-            + bytes((0, 1)).ljust(32, b"\0")
-            + bytes((0x0E, 0x0E)).ljust(32, b"\0")
-            + bytes((1, 2)).ljust(32, b"\0")
-            + bytes((protocol, protocol)).ljust(32, b"\0"),
-        )
-        self.send(EP_INFO, 0, self.endpoints())
-        self.send(
-            DEVICE_CONNECT,
-            0,
-            struct.pack("<BBBBHHH", SPEED_HIGH, 0xEF, 2, 1, self.model.vendor, self.model.product, 0x0100),
-        )
-
-    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self.writer = writer
-        self.send(HELLO, 0, b"DesktopOS simulated camera".ljust(64, b"\0") + struct.pack("<I", CAPABILITIES))
-        try:
-            header = HELLO_HEADER
-            while True:
-                kind, length, identifier = header.unpack(await reader.readexactly(header.size))
-                header = HEADER
-                body = await reader.readexactly(length)
-                self.received(kind, identifier, body)
-                await writer.drain()
-        except (asyncio.IncompleteReadError, ConnectionError):
-            pass
-        finally:
-            self.stop()
-            if self.writer is writer:
-                self.writer = None
-            writer.close()
-
-    def received(self, kind: int, identifier: int, body: bytes) -> None:
-        if kind == HELLO:
-            if self.plugged:
-                self.connect()
-        elif kind == RESET:
-            self.stop()
-            self.setting = 0
-        elif kind == SET_CONFIGURATION:
-            self.stop()
-            self.setting = 0
-            self.send(EP_INFO, 0, self.endpoints())
-            self.send(CONFIGURATION_STATUS, identifier, bytes((SUCCESS, body[0])))
-        elif kind == GET_CONFIGURATION:
-            self.send(CONFIGURATION_STATUS, identifier, bytes((SUCCESS, 1)))
-        elif kind == SET_ALT_SETTING:
-            interface, setting = body[0], body[1]
-            okay = setting == 0 or (interface == 1 and not self.model.bulk and setting <= len(self.model.packets))
-            if okay and interface == 1:
-                self.stop()
-                self.setting = setting
-                self.send(EP_INFO, 0, self.endpoints())
-            self.send(ALT_SETTING_STATUS, identifier, bytes((SUCCESS if okay else STALL, interface, setting)))
-        elif kind == GET_ALT_SETTING:
-            self.send(ALT_SETTING_STATUS, identifier, bytes((SUCCESS, body[0], self.setting if body[0] else 0)))
-        elif kind == START_ISO_STREAM:
+    def handle(self, kind: int, identifier: int, body: bytes) -> None:
+        if kind == START_ISO_STREAM:
             okay = self.setting and self.committed
             self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS if okay else STALL, body[0])))
             if okay:
@@ -419,8 +322,6 @@ class Camera:
         elif kind == STOP_ISO_STREAM:
             self.stop()
             self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS, body[0])))
-        elif kind == CONTROL_PACKET:
-            self.control(identifier, body[:10], body[10:])
         elif kind == BULK_PACKET:
             endpoint, _, length = struct.unpack_from("<BBH", body)
             if endpoint == ENDPOINT:
@@ -438,40 +339,7 @@ class Camera:
 
     # The device's requests.
 
-    def control(self, identifier: int, header: bytes, data: bytes) -> None:
-        endpoint, request, kind, _, value, index, length = struct.unpack("<BBBBHHH", header)
-        answer = self.answer(kind, request, value, index, data)
-        status = STALL if answer is None else SUCCESS
-        answer = (answer or b"")[:length]
-        taken = len(answer) if kind & 0x80 else len(data)
-        self.send(
-            CONTROL_PACKET,
-            identifier,
-            struct.pack("<BBBBHHH", endpoint, request, kind, status, value, index, taken)
-            + (answer if kind & 0x80 else b""),
-        )
-
-    def answer(self, kind: int, request: int, value: int, index: int, data: bytes) -> bytes | None:
-        if kind == 0x80 and request == 6:
-            if value == 0x0100:
-                return self.model.descriptor
-            if value == 0x0200:
-                return self.model.configuration
-            if value == 0x0300:
-                return bytes((4, 3, 0x09, 0x04))
-            if value >> 8 == 3:
-                text = {1: "DesktopOS", 2: f"{self.model.name}: {self.model.name}"}.get(value & 0xFF, "")
-                coded = text.encode("utf-16-le")
-                return bytes((2 + len(coded), 3)) + coded
-            return None
-        if kind == 0x80 and request == 0:
-            return b"\0\0"
-        if kind == 0x02 and request == 1:
-            # An endpoint's halt cleared, which is how a bulk camera is stopped.
-            self.stop()
-            return b""
-        if kind in (0x00, 0x01) and request in (1, 3):
-            return b""
+    def request(self, kind: int, request: int, value: int, index: int, data: bytes) -> bytes | None:
         if index & 0xFF == 1 and value in (0x0100, 0x0200):
             return self.negotiate(kind, request, value, data)
         return None
@@ -612,13 +480,10 @@ class Camera:
             self.silent = True
             return "ok"
         if words == ["unplug"]:
-            self.plugged = False
-            self.stop()
-            self.send(DEVICE_DISCONNECT, 0, b"")
+            self.unplug()
             return "ok"
         if words == ["plug"]:
-            self.plugged = True
-            self.connect()
+            self.plug()
             return "ok"
         return "error unknown command"
 
