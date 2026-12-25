@@ -25,10 +25,11 @@ own, unless it is given an intent, which a Terminal could not pass on. An applic
 a Terminal.
 
 Every program the service starts, by any of its calls, may come forward: the service asks the
-compositor to let its first window take the focus (`Compositor.allowActivation`), naming the caller,
-which the compositor allows only while a person is using it, so the launcher, Files or a Terminal's
-`open` brings what they open to the front, while a program in the background opening itself or
-another gets a window that waits behind ([activation](windows.md#activation)).
+compositor to let its first window take the focus (`Compositor.allowActivation`), naming the caller
+and then each program that launched it, one of which the compositor must find a person using. So the
+launcher, Files and [`open`](#the-open-command) in a Terminal bring what they open to the front, while a
+program in the background opening itself or another gets a window that waits behind
+([activation](windows.md#activation)).
 
 An installed bundle, opened this way or by a command line that names it, first goes through the
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
@@ -392,6 +393,15 @@ sees the file and, by the launches' `asker`, that the caller launched it (see
 answers with the process, the application, and the URL or file opened; `kNotFound` when no rule
 matches, the file is not there or nothing installed opens it.
 
+## The open command
+
+`open <file or URL>...` ([open.cpp](../apps/open/open.cpp)) opens files, folders and URLs from a shell as
+Files opens them: with the application the person chose for the type or scheme, or the one the system
+would. An application may change a file where the command could. Files given together open together in
+one application that [opens them all](#handlers), and otherwise each on its own. An argument is a file
+where one of that name exists, and otherwise a URL if it begins with a scheme. The command does not
+wait for what it opens.
+
 ## The powerbox
 
 `Open.choose` shows an open or save dialog for a program and gives the program the file chosen,
@@ -454,7 +464,7 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   to end without holding up anything else it serves.
 - **Size.** Every file dialog opens at the size a person last gave one by its frame, whichever
   program showed it, and with its columns as wide as they were last dragged. The service keeps both
-  in `/User/State/Open/FileDialog.json` (`Remembered` in [chooser.h](open/chooser.h)), read as the
+  in `/User/State/Opener/FileDialog.json` (`Remembered` in [chooser.h](open/chooser.h)), read as the
   first dialog opens and written as one that changed them closes.
 - **Ending.** Cancel, Escape and the dialog's close button fail the call with `kCanceled`. A program
   that closes its connection while the dialog is shown, as `SystemFileDialog::cancel` does, closes

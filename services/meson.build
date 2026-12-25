@@ -335,9 +335,9 @@ capnp_schemas += {'power': 'services/power/power.capnp'}
 
 # Opens programs as themselves and gives them the files a person chooses for them; see open.md. Its
 # file dialogs are the UI library's, drawn in a dialog of the caller's window.
-program_sources += {'Open': files('open/open.cpp', 'open/chooser.cpp')}
+program_sources += {'Opener': files('open/open.cpp', 'open/chooser.cpp')}
 program_schemas += {
-  'Open': [
+  'Opener': [
     'open',
     'crashreporter',
     'vms',
@@ -352,11 +352,11 @@ program_schemas += {
   ],
 }
 program_libraries += {
-  'Open': ['applications', 'open', 'settings', 'ui', 'window', 'skia', 'drawing', 'locale'],
+  'Opener': ['applications', 'open', 'settings', 'ui', 'window', 'skia', 'drawing', 'locale'],
 }
-program_extra_flags += {'Open': skia_public_flags}
-service_programs += ['Open']
-package_manifests += files('open/open.json')
+program_extra_flags += {'Opener': skia_public_flags}
+service_programs += ['Opener']
+package_manifests += files('open/opener.json')
 capnp_schemas += {'open': 'services/open/open.capnp'}
 
 # The Open service's helper, which reads files' contents for their types so the service parses none

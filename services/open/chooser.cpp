@@ -22,7 +22,7 @@
 
 namespace desktop::open {
 namespace {
-std::string rememberedFile() { return settings::state::file("Open", Remembered::kFile); }
+std::string rememberedFile() { return settings::state::file("Opener", Remembered::kFile); }
 
 // Takes over the dialog a program made for the service to draw (Compositor.adopt), so the program
 // can no longer draw it, read its input or lay anything over it, and what is copied, dragged or

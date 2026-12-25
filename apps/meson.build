@@ -742,6 +742,13 @@ program_schemas += {'hey': ['service_registry']}
 tool_programs += ['hey']
 package_manifests += files('hey/hey.json')
 
+# Opens files and URLs as Files does; see services/open.md#the-open-command.
+program_sources += {'open': files('open/open.cpp')}
+program_libraries += {'open': ['open']}
+program_schemas += {'open': ['open', 'service_registry']}
+tool_programs += ['open']
+package_manifests += files('open/open.json')
+
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
 program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}

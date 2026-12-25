@@ -310,9 +310,10 @@ struct Asked {
   uint64_t grantor = 0;
   uint64_t asker = 0;
 
-  // The program that asked the Open service, which must be one a person is using for what opens to
-  // come forward (Compositor.allowActivation); zero for none.
-  uint64_t requester = 0;
+  // The program that asked the Open service, then those that launched it, nearest first, as a
+  // Terminal launched the command run in it: a person must be using one of them for what opens to
+  // come forward (Compositor.allowActivation). Empty for none.
+  std::vector<uint64_t> requesters;
 
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
@@ -947,7 +948,7 @@ public:
         }
         status = co_await deliver(*running, given,
                                   opening.restore.empty() ? filesOf(opening.intent) : opening.held,
-                                  opening.grantor, opening.asker, opening.requester);
+                                  opening.grantor, opening.asker, opening.requesters);
         if (status != SystemCallError::kPeerClosed) {
           if ((status != SystemCallError::kSuccess) &&
               (!opening.retried || (status != SystemCallError::kAccessDenied))) {
@@ -1098,7 +1099,7 @@ public:
     // already.
     auto process = launched.handles.process.take();
     (void)co_await allowActivation(application.empty() ? opening.name : application, session,
-                                   opening.requester);
+                                   opening.requesters);
     status = SystemCallError::kSuccess;
     co_return process;
   }
@@ -1135,7 +1136,7 @@ public:
     for (unsigned index = 0; index < files.size(); ++index) {
       files.set(index, paths[index].c_str());
     }
-    request.setAsker(opening.requester);
+    request.setAsker(opening.requesters.empty() ? 0 : opening.requesters.front());
     auto answer = co_await request.send();
     transport.stop();
     co_return answer.ok() ? static_cast<SystemCallError>(answer.results().getStatus())
@@ -1249,7 +1250,7 @@ public:
         co_return SystemCallError::kBusy;
       } else if (!rejoin) {
         auto status =
-            co_await deliver(*running, opening, filesOf(opening.intent), session, 0, session);
+            co_await deliver(*running, opening, filesOf(opening.intent), session, 0, {session});
         if (status != SystemCallError::kPeerClosed) {
           delivered = (status == SystemCallError::kSuccess);
           co_return status;
@@ -1441,13 +1442,14 @@ private:
 
   // Gives the running instance an opening: first `files`, each a path and whether it may be
   // changed, as `grantor` sees them when it is not zero, for `asker`, with the files beside them it
-  // declares it reads with them; then it lets the instance bring a window forward, where
-  // `requester` is a program a person is using, and writes the opening itself. kPeerClosed when it
+  // declares it reads with them; then it lets the instance bring a window forward, where one of
+  // `requesters` is a program a person is using, and writes the opening itself. kPeerClosed when it
   // has ended, crashed or stopped taking openings, so another is to be started; kBusy when it has
   // left too many unread.
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening,
                                        std::vector<std::pair<std::string, bool>> files,
-                                       uint64_t grantor, uint64_t asker, uint64_t requester) {
+                                       uint64_t grantor, uint64_t asker,
+                                       const std::vector<uint64_t> &requesters) {
     if ((running.openings.peerId() == 0) || co_await crashed(running.session)) {
       co_return SystemCallError::kPeerClosed;
     }
@@ -1470,7 +1472,7 @@ private:
 
     // Allowed first, so an instance quick to bring its window forward as it reads the opening is
     // not refused.
-    (void)co_await allowActivation(running.application, running.session, requester);
+    (void)co_await allowActivation(running.application, running.session, requesters);
     auto status = writeOpening(running.openings, opening);
     if (status == SystemCallError::kNotReady) {
       base::logWarning("%s's running instance has left its openings unread.",
@@ -1505,10 +1507,11 @@ private:
   }
 
   // Lets a program it opened, or the running instance given an opening, bring one of its windows
-  // forward, as a person opening it expects, when `requester` is a program a person is using
-  // (services/windows.md, Activation). One that cannot still runs, or has its opening.
-  base::Async<bool> allowActivation(std::string application, uint64_t session, uint64_t requester) {
-    if (!requester) {
+  // forward, as a person opening it expects, when one of `requesters` is a program a person is
+  // using (services/windows.md, Activation). One that cannot still runs, or has its opening.
+  base::Async<bool> allowActivation(std::string application, uint64_t session,
+                                    std::vector<uint64_t> requesters) {
+    if (requesters.empty()) {
       co_return false;
     }
     auto opened = co_await base::openService(executor_, "windows");
@@ -1522,19 +1525,25 @@ private:
                                 rpc::Compositor::kInterfaceId);
     rpc::Compositor::Client compositor(transport);
     transport.start();
-    auto request = compositor.allowActivationRequest();
-    request.setSession(session);
-    request.setAsker(requester);
-    auto answer = co_await request.send();
+    auto status = SystemCallError::kNotReady;
+    for (auto requester : requesters) {
+      auto request = compositor.allowActivationRequest();
+      request.setSession(session);
+      request.setAsker(requester);
+      status = (co_await request.send()).status();
+      if (status != SystemCallError::kNotReady) {
+        break;
+      }
+    }
     transport.stop();
-    if (!answer.ok() && (answer.status() == SystemCallError::kNotReady)) {
+    if (status == SystemCallError::kNotReady) {
       // Routine: the program that asked is not one a person is using, so what opens stays behind.
       base::logDebug("%s opens without coming forward.", application.c_str());
-    } else if (!answer.ok()) {
+    } else if (status != SystemCallError::kSuccess) {
       base::logWarning("%s may not bring its window forward: %ld.", application.c_str(),
-                       static_cast<long>(answer.status()));
+                       static_cast<long>(status));
     }
-    co_return answer.ok();
+    co_return status == SystemCallError::kSuccess;
   }
 
   bool readRegistry() {
@@ -1616,13 +1625,14 @@ bool checkIntent(const Intent &intent) {
 // One caller's connection, which knows who the caller is from what the Loader said as it connected.
 class Connection final : public rpc::Open::Service {
 public:
-  Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
-             bool mayGive, bool mayFolders, bool mayEntries, bool mayTunnel, bool mayRestore,
-             bool mayLinux)
-      : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
-        mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders),
-        mayEntries_(mayEntries), mayTunnel_(mayTunnel), mayRestore_(mayRestore),
-        mayLinux_(mayLinux) {}
+  // `requesters` are the session's own and those of the programs that launched it, nearest first.
+  Connection(Broker &broker, uint64_t session, std::vector<uint64_t> requesters,
+             std::string application, bool kept, bool mayCommand, bool mayGive, bool mayFolders,
+             bool mayEntries, bool mayTunnel, bool mayRestore, bool mayLinux)
+      : broker_(broker), session_(session), requesters_(std::move(requesters)),
+        application_(std::move(application)), kept_(kept), mayCommand_(mayCommand),
+        mayGive_(mayGive), mayFolders_(mayFolders), mayEntries_(mayEntries), mayTunnel_(mayTunnel),
+        mayRestore_(mayRestore), mayLinux_(mayLinux) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -1630,7 +1640,7 @@ public:
     std::string kept = context.params().getKept().cStr();
 
     Asked opening;
-    opening.requester = session_;
+    opening.requesters = requesters_;
     opening.grantor = session_;
     auto given = context.params().getIntent();
     opening.intent.url = given.getUrl().cStr();
@@ -1711,7 +1721,7 @@ public:
 
   base::rpc::Handled files(FilesContext context) override {
     Asked opening;
-    opening.requester = session_;
+    opening.requesters = requesters_;
     opening.grantor = session_;
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
@@ -1821,7 +1831,7 @@ public:
     const auto &rule = rules[static_cast<size_t>(matched)];
 
     Asked opening;
-    opening.requester = session_;
+    opening.requesters = requesters_;
     std::string chosen;
     auto results = context.results();
     if (!rule.url.empty()) {
@@ -1927,7 +1937,7 @@ public:
     }
 
     Asked opening;
-    opening.requester = session_;
+    opening.requesters = requesters_;
     opening.grantor = session_;
     std::string chosen = ranked.front().handler->application();
     openWith(opening, *ranked.front().handler);
@@ -1976,7 +1986,7 @@ public:
     }
 
     Asked opening;
-    opening.requester = session_;
+    opening.requesters = requesters_;
     for (auto argument : context.params().getArguments()) {
       opening.arguments.emplace_back(argument.cStr());
     }
@@ -2790,6 +2800,7 @@ private:
 
   Broker &broker_;
   const uint64_t session_;
+  const std::vector<uint64_t> requesters_;
   const std::string application_;
   // Whether the caller is an application of its own, which recent documents and chosen folders are
   // kept for (Provider.connect's `kept`).
@@ -2827,11 +2838,16 @@ public:
       mayLinux = mayLinux || (std::string_view(scope.cStr()) == kLinuxScope);
     }
 
+    std::vector<uint64_t> requesters{context.params().getSession()};
+    for (auto launcher : context.params().getLaunchers()) {
+      requesters.push_back(launcher);
+    }
+
     Caller caller;
     caller.connection = std::make_unique<Connection>(
-        broker_, context.params().getSession(), context.params().getApplication().cStr(),
-        context.params().getKept(), mayCommand, mayGive, mayFolders, mayEntries, mayTunnel,
-        mayRestore, mayLinux);
+        broker_, context.params().getSession(), std::move(requesters),
+        context.params().getApplication().cStr(), context.params().getKept(), mayCommand, mayGive,
+        mayFolders, mayEntries, mayTunnel, mayRestore, mayLinux);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

@@ -32,8 +32,8 @@ namespace desktop::open {
 
 // What file dialogs remember from one to the next, whichever program shows it: the size a person
 // last gave one by its frame, none until one does, and the widths its columns were last dragged
-// to. Kept in the service's state, /User/State/Open/FileDialog.json, read as the first dialog opens
-// and written as a dialog that changed them closes.
+// to. Kept in the service's state, /User/State/Opener/FileDialog.json, read as the first dialog
+// opens and written as a dialog that changed them closes.
 struct Remembered {
   static constexpr const char *kFile = "FileDialog.json";
   uint32_t width = 0, height = 0;
