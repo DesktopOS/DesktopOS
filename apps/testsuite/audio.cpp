@@ -58,7 +58,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     co_return false;
   }
   if (!listed.results().getDevices().size()) {
-    bool required = base::commandLineOption("audiotest") == "required";
+    bool required = base::commandLineOption("audiotest").has_value();
     check(!required, "audio controller was requested but no output driver bound");
     co_return !required;
   }

@@ -465,7 +465,11 @@ class Machine:
             print(f"The simulated cameras listen for control on {cameras[-1]}.", flush=True)
         if arguments.audio_device:
             run.attach_audio(
-                command, self.architecture, "none", run.audio_controllers(arguments.audio_device, self.architecture)
+                command,
+                self.architecture,
+                "none",
+                run.audio_controllers(arguments.audio_device, self.architecture),
+                microphone=True,
             )
         self.qmp_path = os.path.join(self.private, "qmp.sock")
         self.vnc_path = os.path.join(self.private, "vnc.sock")

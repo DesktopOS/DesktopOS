@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Virtio sound playback driver
+ *   Virtio sound driver
  *   Desktop Drivers
  **********************************************************/
 #include <virtio/pci.h>
@@ -35,6 +35,7 @@
 #include <string>
 #include <vector>
 
+#include "../audio/input.h"
 #include "protocol.h"
 #include <array>
 #include <base/timer.h>
@@ -49,7 +50,17 @@ constexpr uint32_t kMaxFrames = 1024;
 constexpr size_t kSlotExtent = 64;
 constexpr size_t kPayloadStride = kPageSize;
 constexpr size_t kPayloadSize = kSlots * kPayloadStride;
+// The private pool: four queues, the control page, events, the headers and statuses of the periods
+// played, those of the periods recorded, and the memory a recording is written to.
 constexpr size_t kPoolOffset = 6 * kPageSize;
+constexpr size_t kInputOffset = 7 * kPageSize;
+constexpr size_t kInputPayloadOffset = 8 * kPageSize;
+constexpr size_t kDmaSize = kInputPayloadOffset + kPayloadSize;
+// The queues, whose transfers take three descriptors each on the last two.
+constexpr unsigned kControlQueue = 0, kEventQueue = 1, kOutputQueue = 2, kInputQueue = 3;
+constexpr uint16_t queueSize(unsigned queue) { return queue >= kOutputQueue ? 64 : 8; }
+// How long a recording may give nothing before it is given up on.
+constexpr uint64_t kInputPatience = 2000000;
 uint64_t now() {
   timespec time{};
   clock_gettime(CLOCK_MONOTONIC, &time);
@@ -75,7 +86,7 @@ struct Completion {
   uint64_t deadline = 0;
   std::coroutine_handle<> waiter;
 };
-struct BoundDevice {
+struct BoundDevice : audio_input::Recorder {
   std::string name;
 
   // One of the two transports, used through the common interface. The bus is decided here and
@@ -108,7 +119,8 @@ struct BoundDevice {
   desktop::base::Vmar dmaMapping;
 
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), resumed(executor), ended(executor) {}
+      : executor(executor), controls(executor), resumed(executor), ended(executor),
+        input(executor, *this) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   base::Timer timer;
@@ -135,7 +147,26 @@ struct BoundDevice {
   // the device's one output never does.
   base::Waiters ended;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+
+  // The input stream, if the device has one. While `recording`, the device has every buffer of the
+  // input queue but the one being taken; `inputHeads` says which of the queue's transfers each is.
+  struct Recording {
+    bool present = false, recording = false;
+    uint32_t stream = 0, periodBytes = 0, rate = 0;
+    uint64_t rates = 0;
+    // When a period last arrived, and whether what the device still holds has to come back.
+    uint64_t arrivedAt = 0;
+    std::array<std::optional<uint16_t>, kSlots> heads;
+  } capture;
+  audio_input::InputDevice input;
+  base::Async<SystemCallError> startRecording(const std::string &, uint32_t rate,
+                                              uint32_t frames) override;
+  base::Async<bool> stopRecording() override;
 };
+constexpr const char *kInputClass = "audio-input", *kInput = "microphone";
+unsigned rateIndex(uint32_t rate) {
+  return static_cast<unsigned>(std::find(std::begin(kRates), std::end(kRates), rate) - kRates);
+}
 // The one output: the stream the driver selected, which plays wherever the host sends it.
 constexpr const char *kOutput = "speakers";
 constexpr uint32_t kOutputsGeneration = 1;
@@ -171,7 +202,7 @@ void shutdown(BoundDevice &device) {
   if (device.dead)
     return;
   device.dead = true;
-  device.accepting = device.running = device.prepared = false;
+  device.accepting = device.running = device.prepared = device.capture.recording = false;
   device.transport->begin();
   device.transport->fail();
   retirePayload(device);
@@ -184,6 +215,7 @@ void shutdown(BoundDevice &device) {
     wake(device, slot);
   }
   device.ended.notify();
+  device.input.shutdown();
 }
 class Completed {
 public:
@@ -197,6 +229,44 @@ private:
   BoundDevice &device_;
   Completion &completion_;
 };
+// Gives the device buffer `index` of a recording to fill.
+bool offerInput(BoundDevice &device, unsigned index) {
+  auto &capture = device.capture;
+  auto offset = kInputOffset + index * kSlotExtent;
+  memcpy(device.pool + offset, &capture.stream, 4);
+  virtio::Queue::Buffer buffers[] = {
+      {device.address + offset, 4, false},
+      {device.address + kInputPayloadOffset + index * kPayloadStride, capture.periodBytes, true},
+      {device.address + offset + 8, sizeof(TransferStatus), true}};
+  uint16_t head;
+  if (!device.queues[kInputQueue].offer(buffers, 3, head))
+    return false;
+  capture.heads[index] = head;
+  return true;
+}
+// A buffer the device filled, or gave back as the recording stopped. False if it is not one it had.
+bool takeInput(BoundDevice &device, uint16_t head, uint32_t length) {
+  auto &capture = device.capture;
+  auto found = std::find(capture.heads.begin(), capture.heads.end(), head);
+  if (found == capture.heads.end())
+    return false;
+  found->reset();
+  if (!capture.recording)
+    return true;
+  auto index = static_cast<unsigned>(found - capture.heads.begin());
+  auto status = reinterpret_cast<volatile TransferStatus *>(device.pool + kInputOffset +
+                                                            index * kSlotExtent + 8)
+                    ->status;
+  auto period = uint64_t{capture.periodBytes / 4} * 1000000 / capture.rate;
+  capture.arrivedAt = now();
+  if (status == kOk && length == capture.periodBytes + sizeof(TransferStatus))
+    device.input.deliver(device.pool + kInputPayloadOffset + index * kPayloadStride,
+                         capture.arrivedAt - period);
+  if (!offerInput(device, index))
+    return false;
+  device.transport->notify(kInputQueue);
+  return true;
+}
 base::Task pump(BoundDevice &device) {
   while (!device.dead) {
     auto status = co_await base::Awaitable(device.executor, device.interrupt.handle());
@@ -217,27 +287,35 @@ base::Task pump(BoundDevice &device) {
       uint16_t head;
       uint32_t length;
       while (device.queues[queue].take(head, length)) {
-        if (queue == 1) {
-          // No stream event features are negotiated. Keep writable event buffers posted for jack
-          // notifications; jack routing and recording are outside this playback contract.
+        if (queue == kInputQueue) {
+          if (!takeInput(device, head, length)) {
+            shutdown(device);
+            co_return;
+          }
+          continue;
+        }
+        if (queue == kEventQueue) {
+          // No stream event features are negotiated. Writable event buffers stay posted for jack
+          // notifications, which nothing here acts on.
           if (length != sizeof(Event) || head >= 8) {
             shutdown(device);
             co_return;
           }
           uint16_t next;
           auto offset = 5 * kPageSize + head * sizeof(Event);
-          if (!device.queues[1].offer(device.address + offset, sizeof(Event), true, next) ||
+          if (!device.queues[kEventQueue].offer(device.address + offset, sizeof(Event), true,
+                                                next) ||
               next != head) {
             shutdown(device);
             co_return;
           }
-          device.transport->notify(1);
+          device.transport->notify(kEventQueue);
           continue;
         }
         Completion *completion = nullptr;
-        if (queue == 0 && device.control.busy && device.control.head == head)
+        if (queue == kControlQueue && device.control.busy && device.control.head == head)
           completion = &device.control;
-        if (queue == 2) {
+        if (queue == kOutputQueue) {
           for (auto &slot : device.slots) {
             if (slot.busy && slot.head == head && !slot.done) {
               completion = &slot;
@@ -258,6 +336,7 @@ base::Task pump(BoundDevice &device) {
     }
   }
 }
+base::Task abandonInput(BoundDevice &device);
 base::Task watchdog(BoundDevice &device) {
   while (!device.dead) {
     device.timer.setAfter(std::chrono::microseconds(100000));
@@ -277,6 +356,9 @@ base::Task watchdog(BoundDevice &device) {
       shutdown(device);
       co_return;
     }
+    if (device.capture.recording && !device.suspended &&
+        at - device.capture.arrivedAt >= kInputPatience)
+      device.executor.spawn(abandonInput(device));
   }
 }
 // The caller holds controls across this await. One control request uses its own page, so PCM
@@ -292,11 +374,11 @@ base::Async<SystemCallError> command(BoundDevice &device, const void *request, u
   memset(device.pool + offset + 256, 0xff, responseSize);
   virtio::Queue::Buffer buffers[] = {{device.address + offset, size, false},
                                      {device.address + offset + 256, responseSize, true}};
-  if (!device.queues[0].offer(buffers, 2, completion.head))
+  if (!device.queues[kControlQueue].offer(buffers, 2, completion.head))
     co_return SystemCallError::kNotReady;
   completion.busy = true;
   completion.deadline = now() + 2000000;
-  device.transport->notify(0);
+  device.transport->notify(kControlQueue);
   co_await Completed(device, completion);
   completion.busy = false;
   if (device.dead)
@@ -309,14 +391,20 @@ base::Async<SystemCallError> command(BoundDevice &device, const void *request, u
   memcpy(&code, device.pool + offset + 256, sizeof(code));
   co_return result(code);
 }
-base::Async<SystemCallError> command(BoundDevice &device, uint32_t code) {
-  Command request{code, device.stream};
+base::Async<SystemCallError> commandStream(BoundDevice &device, uint32_t code, uint32_t stream) {
+  Command request{code, stream};
   co_return co_await command(device, &request, sizeof(request));
 }
+base::Async<SystemCallError> command(BoundDevice &device, uint32_t code) {
+  co_return co_await commandStream(device, code, device.stream);
+}
+// The first output stream that plays stereo signed 16-bit samples, which there must be, and the
+// first input stream that records them, if there is one.
 base::Async<bool> discover(BoundDevice &device) {
   auto count = device.transport->readConfiguration(4);
   if (!count || count > 128)
     co_return false;
+  bool plays = false;
   for (uint32_t stream = 0; stream < count; ++stream) {
     Query query{kPcmInfo, stream, 1, sizeof(PcmInfo)};
     if (co_await command(device, &query, sizeof(query), 4 + sizeof(PcmInfo)) !=
@@ -325,14 +413,28 @@ base::Async<bool> discover(BoundDevice &device) {
     PcmInfo info;
     memcpy(&info, device.pool + 4 * kPageSize + 260, sizeof(info));
     auto rates = info.rates & ((uint64_t{1} << std::size(kRates)) - 1);
-    if (!info.direction && info.channelsMin <= 2 && info.channelsMax >= 2 &&
-        (info.formats & (uint64_t{1} << kSigned16)) && rates) {
+    if (info.channelsMin > 2 || info.channelsMax < 2 ||
+        !(info.formats & (uint64_t{1} << kSigned16)) || !rates)
+      continue;
+    if (info.direction == kOutputDirection && !plays) {
+      plays = true;
       device.stream = stream;
       device.rates = rates;
-      co_return true;
+    } else if (info.direction == kInputDirection && !device.capture.present) {
+      device.capture.present = true;
+      device.capture.stream = stream;
+      device.capture.rates = rates;
     }
   }
-  co_return false;
+  if (device.capture.present) {
+    audio_input::Limits limits{{}, 1, kMaxFrames};
+    for (unsigned rate = 0; rate < std::size(kRates); ++rate)
+      if (device.capture.rates & (uint64_t{1} << rate))
+        limits.rates.push_back(kRates[rate]);
+    device.input.describe(std::move(limits));
+    device.input.publish({{kInput, "Microphone", "virtio-sound:" + device.name}});
+  }
+  co_return plays;
 }
 // Caller holds controls. RELEASE's response is the protocol fence that returns all outstanding
 // PCM descriptors, whereas STOP alone need not return them.
@@ -354,7 +456,7 @@ base::Async<SystemCallError> release(BoundDevice &device) {
   if (!device.dead && device.prepared && status == SystemCallError::kSuccess) {
     uint16_t head;
     uint32_t length;
-    while (device.queues[2].take(head, length)) {
+    while (device.queues[kOutputQueue].take(head, length)) {
       Completion *completed = nullptr;
       for (auto &slot : device.slots)
         if (slot.busy && !slot.done && slot.head == head) {
@@ -398,7 +500,7 @@ bool configure(BoundDevice &device) {
   if (!device.transport->negotiate(0, settled))
     return false;
   for (unsigned index = 0; index < 4; ++index) {
-    uint16_t size = index == 2 ? 64 : 8;
+    auto size = queueSize(index);
     if (device.transport->queueSizeMax(index) < size)
       return false;
     auto offset = index * kPageSize;
@@ -410,33 +512,112 @@ bool configure(BoundDevice &device) {
   }
   for (unsigned index = 0; index < 8; ++index) {
     uint16_t head;
-    if (!device.queues[1].offer(device.address + 5 * kPageSize + index * sizeof(Event),
-                                sizeof(Event), true, head))
+    if (!device.queues[kEventQueue].offer(device.address + 5 * kPageSize + index * sizeof(Event),
+                                          sizeof(Event), true, head))
       return false;
     // Queue's initial free list numbers these buffers in order.
     if (head != index)
       return false;
   }
   device.transport->finish();
-  device.transport->notify(1);
+  device.transport->notify(kEventQueue);
   return true;
 }
 
-// The stream's parameters as its owner configured them, from `rate` and `periodBytes`.
-base::Async<SystemCallError> setParameters(BoundDevice &device) {
-  Params params{kSetParams,
-                device.stream,
-                static_cast<uint32_t>(device.periodBytes * kSlots),
-                device.periodBytes,
-                0,
-                2,
-                kSigned16,
-                device.rate,
-                0};
+// A stream's parameters, for periods of `periodBytes` at the rate numbered `rate`.
+base::Async<SystemCallError> setParameters(BoundDevice &device, uint32_t stream,
+                                           uint32_t periodBytes, uint8_t rate) {
+  Params params{kSetParams,  stream, static_cast<uint32_t>(periodBytes * kSlots),
+                periodBytes, 0,      2,
+                kSigned16,   rate,   0};
   co_return co_await command(device, &params, sizeof(params));
 }
 
-// Stops playback where it is, holding every control until resume, and resets the device. The
+// Has the input stream record, with every buffer given to the device before it starts. The caller
+// holds controls, here and below.
+base::Async<SystemCallError> startInput(BoundDevice &device) {
+  auto &capture = device.capture;
+  auto status = co_await setParameters(device, capture.stream, capture.periodBytes,
+                                       static_cast<uint8_t>(rateIndex(capture.rate)));
+  if (status == SystemCallError::kSuccess)
+    status = co_await commandStream(device, kPrepare, capture.stream);
+  if (status != SystemCallError::kSuccess)
+    co_return status;
+  for (unsigned index = 0; index < kSlots; ++index) {
+    if (!offerInput(device, index)) {
+      shutdown(device);
+      co_return SystemCallError::kUnexpected;
+    }
+  }
+  device.transport->notify(kInputQueue);
+  capture.arrivedAt = now();
+  capture.recording = true;
+  status = co_await commandStream(device, kStart, capture.stream);
+  if (status != SystemCallError::kSuccess)
+    capture.recording = false;
+  co_return status;
+}
+
+// Stops the input stream. RELEASE returns the buffers the device holds, as it does for playback.
+base::Async<bool> stopInput(BoundDevice &device) {
+  auto &capture = device.capture;
+  capture.recording = false;
+  if (device.dead)
+    co_return true;
+  auto status = co_await commandStream(device, kStop, capture.stream);
+  if (status == SystemCallError::kSuccess)
+    status = co_await commandStream(device, kRelease, capture.stream);
+  if (device.dead)
+    co_return true;
+  uint16_t head;
+  uint32_t length;
+  while (device.queues[kInputQueue].take(head, length))
+    (void)takeInput(device, head, length);
+  auto held = std::any_of(capture.heads.begin(), capture.heads.end(),
+                          [](const auto &each) { return each.has_value(); });
+  if (status != SystemCallError::kSuccess || held) {
+    base::logError("%s did not stop recording.", device.name.c_str());
+    shutdown(device);
+  }
+  co_return true;
+}
+
+base::Async<SystemCallError> BoundDevice::startRecording(const std::string &, uint32_t rate,
+                                                         uint32_t frames) {
+  auto held = co_await controls.lock();
+  if (dead)
+    co_return SystemCallError::kCanceled;
+  capture.rate = rate;
+  capture.periodBytes = frames * audio_input::kFrameBytes;
+  auto status = co_await startInput(*this);
+  if (status != SystemCallError::kSuccess) {
+    base::logWarning("%s would not record (%ld).", name.c_str(), static_cast<long>(status));
+    if (!dead)
+      co_await stopInput(*this);
+    status = SystemCallError::kNotReady;
+  }
+  co_return status;
+}
+
+base::Async<bool> BoundDevice::stopRecording() {
+  auto held = co_await controls.lock();
+  if (capture.recording)
+    co_await stopInput(*this);
+  co_return true;
+}
+
+// Ends a recording the device stopped giving anything for.
+base::Task abandonInput(BoundDevice &device) {
+  auto held = co_await device.controls.lock();
+  if (!device.capture.recording || device.dead || now() - device.capture.arrivedAt < kInputPatience)
+    co_return;
+  base::logWarning("%s stopped recording.", device.name.c_str());
+  co_await stopInput(device);
+  device.input.ended(SystemCallError::kTimedOut);
+}
+
+// Stops playback and recording where they are, holding every control until resume, and resets the
+// device. A recording goes on after waking as if no time had passed. The
 // periods the device holds are dropped, a gap of at most the queue's length, and their
 // submissions complete as played, so the producer carries on after waking rather than seeing
 // playback fail.
@@ -452,7 +633,17 @@ base::Async<bool> suspend(BoundDevice &device) {
     (void)co_await command(device, kStop);
     device.running = false;
   }
+  // Released too, so the device gives back the buffers it holds before its reset: QEMU gives them
+  // back after it, on the new queues.
+  if (device.capture.recording) {
+    if (co_await commandStream(device, kStop, device.capture.stream) == SystemCallError::kSuccess)
+      (void)co_await commandStream(device, kRelease, device.capture.stream);
+  }
+  if (device.dead) {
+    co_return true;
+  }
   device.transport->reset();
+  device.capture.heads = {};
 
   for (auto &slot : device.slots) {
     if (slot.busy && !slot.done) {
@@ -473,7 +664,7 @@ base::Async<bool> resume(BoundDevice &device) {
   if (!device.dead && configure(device)) {
     auto status = SystemCallError::kSuccess;
     if (device.prepared) {
-      status = co_await setParameters(device);
+      status = co_await setParameters(device, device.stream, device.periodBytes, device.rate);
       if (status == SystemCallError::kSuccess) {
         status = co_await command(device, kPrepare);
       }
@@ -481,6 +672,9 @@ base::Async<bool> resume(BoundDevice &device) {
     if ((status == SystemCallError::kSuccess) && device.resumeRunning) {
       status = co_await command(device, kStart);
       device.running = status == SystemCallError::kSuccess;
+    }
+    if ((status == SystemCallError::kSuccess) && device.capture.recording) {
+      status = co_await startInput(device);
     }
     started = status == SystemCallError::kSuccess;
   }
@@ -552,9 +746,7 @@ public:
       co_return;
     }
     auto frames = context.params().getPeriodFrames();
-    unsigned rate = 0;
-    while (rate < std::size(kRates) && kRates[rate] != context.params().getSampleRate())
-      ++rate;
+    auto rate = rateIndex(context.params().getSampleRate());
     if (!frames || frames > kMaxFrames || rate == std::size(kRates) ||
         !(device_.rates & (uint64_t{1} << rate))) {
       context.fail(SystemCallError::kInvalid);
@@ -576,7 +768,8 @@ public:
     device_.payloadAddress = address;
     device_.periodBytes = frames * 4;
     device_.rate = static_cast<uint8_t>(rate);
-    auto status = co_await setParameters(device_);
+    auto status =
+        co_await setParameters(device_, device_.stream, device_.periodBytes, device_.rate);
     if (status == SystemCallError::kSuccess)
       status = co_await command(device_, kPrepare);
     if (status != SystemCallError::kSuccess) {
@@ -687,13 +880,13 @@ public:
         {device_.address + offset, 4, false},
         {device_.payloadAddress + index * kPayloadStride, device_.periodBytes, false},
         {device_.address + offset + 8, sizeof(TransferStatus), true}};
-    if (!device_.queues[2].offer(buffers, 3, slot.head)) {
+    if (!device_.queues[kOutputQueue].offer(buffers, 3, slot.head)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
     slot.busy = true;
     slot.deadline = now() + 5000000;
-    device_.transport->notify(2);
+    device_.transport->notify(kOutputQueue);
     co_await Completed(device_, slot);
     auto error =
         slot.canceled || device_.dead ? SystemCallError::kCanceled : result(status->status);
@@ -797,6 +990,11 @@ public:
     base::Channel client = context.paramHandles.client.take();
     if (device_.dead) {
       context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (context.params().getClass() == kInputClass) {
+      device_.input.connect(std::move(client));
+      context.reply();
       co_return;
     }
     // Callers that have gone, with no call still being answered, and whose stop of the device has
@@ -1033,6 +1231,8 @@ public:
     // configure() began with a reset, so nothing a driver before this one left the device doing
     // still runs.
     context.results().setReset(true);
+    if (devicePointer->capture.present)
+      context.results().initPresents(1).set(0, kInputClass);
 
     context.reply();
     co_return;
@@ -1041,7 +1241,7 @@ public:
 private:
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
-    if (extent < kPoolOffset + kSlots * kSlotExtent)
+    if (extent < kDmaSize)
       return false;
     device.dmaMapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
     device.pool = reinterpret_cast<uint8_t *>(

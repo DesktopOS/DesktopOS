@@ -1,6 +1,7 @@
-# HDA playback
+# HDA sound
 
-[Hda](hda/hda.cpp) publishes `audio-output` and implements [AudioOutput](audio.capnp).
+[Hda](hda/hda.cpp) publishes `audio-output` and implements [AudioOutput](audio.capnp), and
+[AudioInput](audio.md#recording) for a codec with a microphone ([Inputs](#inputs)).
 Applications use the [Audio service](../services/audio.md), including its mixing,
 resampling, master volume, and per-stream gain. Buffer leases, exclusive connection
 ownership, submission ordering, client rights, and pool revocation follow the
@@ -14,7 +15,8 @@ PCI subsystem `103c:8584`, Realtek ALC215 codec `10ec:0215`, codec subsystem
 `1002:aa01` plays to displays ([HDMI and DisplayPort](#hdmi-and-displayport)). The
 AMD Audio Coprocessor is not claimed. The
 [manifest](hda/hda.json) also admits QEMU's Intel HDA controller `8086:2668`
-with its output-only codec `1af4:0012` for controller and playback testing.
+with its codecs for testing: `1af4:0012` plays, and `1af4:0022` and `1af4:0032` also
+record.
 Other codecs and ALC215 subsystem IDs are declined.
 
 The driver queries function groups, widget capabilities, pin defaults, and
@@ -36,11 +38,11 @@ the boot line. The laptop's headphone pin can. A detected headphone mutes the sp
 and enables the headphone pin; unplugging reverses that routing. ALC215 headphone activation includes the
 amplifier's low-power transition and settling waits, so switching can take longer
 than the polling interval. The hardware route remains independent of the master
-volume and mute settings. Microphone recording, headset buttons, mute LEDs,
+volume and mute settings. Headset buttons, mute LEDs,
 and in-place recovery after failure are not implemented. Suspend and resume are in
 [the drivers' table](README.md#suspend-and-resume).
 
-Once nothing has played for ten seconds, the analog codec's audio function group goes to
+Once nothing has played or recorded for ten seconds, the analog codec's audio function group goes to
 D3, as Linux's runtime power saving takes a codec down. On the ALC215 it first follows
 Linux's `alc225_shutup`: the headset jack's pull-down on and, with headphones in, their
 output muted and then their pin off, with its settling waits. Then each routed pin's
@@ -107,15 +109,39 @@ display that goes, or is put out or blanked, leaves the list; a session already 
 its pin goes on, its samples going nowhere, until the [Audio
 service](../services/audio.md#choosing-the-output) moves it.
 
+## Inputs
+
+The driver lists the analog codec's microphones and line inputs: each input pin that firmware's
+configuration does not mark unconnected and that a converter able to record stereo S16 at
+48 kHz reaches, directly or through mixers and selectors. It finds the way from each
+converter's connection lists, long ones and ranges included, and logs it as it binds. The
+laptop's codec has a built-in microphone at pin `0x12` and a headset's at `0x19`. A built-in
+one is always listed, as `Microphone`. One behind a jack that can sense presence is listed, as
+`Headset microphone` and ahead of the built-in one, while something is plugged in; the jack
+announces changes or is polled as the headphones' is.
+
+Starting a recording powers the codec up if it was down, then opens the way: each selector
+set, each amplifier on it at 0 dB, a mixer's other inputs muted, and the pin's input on, with
+bias for a microphone. The pin's own amplifier boosts a built-in microphone by 10 dB and one
+behind a jack by 20 dB, or as near as its steps allow. The converter takes stream tag 2.
+Stopping releases the converter and turns the pin off.
+
+A recording runs on the controller's first input stream, through a second ring like
+[playback's](#playback-memory-and-completion) of 16 periods, whose places the driver reads as
+the link position passes them. AMD's controllers report a position up to 32 frames ahead of
+what they have written to memory (Linux's `AMD_FIFO_SIZE`), so a period counts as complete
+once the link is that far past it, on every controller. A driver held up for as long as the
+ring loses periods, which the recording's `position` accounts for.
+
 ## Playback memory and completion
 
 `info` reports 48,000 Hz, `minPeriodFrames=128`, `maxPeriodFrames=1024`, and
 `queuePeriods=8`. `configure` allocates a new 32 KB ordinary pageset, split into
 eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
 ring. Each period holds exactly the requested number of stereo S16 frames.
-The producer pool is not device memory. Only the driver's private 128 KB
+The producer pool is not device memory. Only the driver's private 256 KB
 allocation is DMA-addressable; it contains CORB commands, RIRB responses,
-the buffer descriptor list, and PCM storage. The driver uses a read-only mapping
+the buffer descriptor lists, and PCM storage. The driver uses a read-only mapping
 of the producer pool and copies each submitted period into private PCM storage.
 RPC messages contain handles and metadata, never samples.
 
@@ -201,7 +227,7 @@ while a tone is playing. With a monitor that takes sound on the HDMI port, the v
 popup offers it below Mute; choose it and run `sound-tone 5` again, then unplug the
 monitor while a tone is playing, which moves the tone to the speakers. The log says which
 pin plays to which monitor (`pin 0x5 plays to LG TV SSCR2`); an LG TV played this way on
-2026-11-17 ([HDMI audio](amdgpu/README.md#hdmi-audio)). [PCM playback](audio.md#trying-playback) describes the
+2026-11-17 ([HDMI audio](amdgpu/README.md#hdmi-audio)). [Sound devices](audio.md#trying-sound) describes the
 same diagnostic and emulator backends. Emulator success alone does not establish
 audible laptop playback or jack switching. On the laptop, a suspend to RAM on
 2026-10-08 woke with HDA playing (see [Suspend and resume](README.md#suspend-and-resume)).

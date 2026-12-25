@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   HDA cyclic playback accounting
+ *   HDA cyclic stream accounting
  **********************************************************/
 #pragma once
 #include <algorithm>
@@ -17,7 +17,7 @@ namespace desktop::hda {
 // progress, so advance also takes the bytes the wall clock says played since the last
 // observation: from half the ring on, the movement is the one nearest that. A position of the
 // ring's whole length, which AMD's HDMI controller reports as it wraps, is its start, as Linux's
-// azx_get_position takes it.
+// azx_get_position takes it. A recording's periods have no submissions, and complete alike.
 class Ring {
 public:
   static constexpr unsigned kPeriods = 16;
@@ -57,6 +57,9 @@ public:
     next_ = period + 1;
     return static_cast<int>(index);
   }
+  // The bytes the link has moved, and the periods complete, since reset.
+  uint64_t total() const { return total_; }
+  uint64_t completed() const { return completed_; }
   uint32_t latencyFrames() const {
     return next_ * bytes_ > total_ ? static_cast<uint32_t>((next_ * bytes_ - total_) / 4) : 0;
   }

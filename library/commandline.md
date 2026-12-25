@@ -26,7 +26,7 @@ the log and trace settings to child environments.
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
 | `user=desktopfs:<uuid>` | none | The volume mounted at `/User`, in place of the one volume marked as a user volume or the lock screen's question when several are; if it is encrypted, the lock screen starts at it. `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
-| `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound |
+| `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound. `audiotest=recording`, set where the device also records, runs the microphone suite as well |
 | `audiodevices=N` | none | Set by `tools/run.py test --audio` with more than one `--audio-device`; with two or more, the audio suite chooses between their outputs |
 | `nettest=required` | none | Set by `tools/run.py test` when the machine has a virtio network device; the ethernet suite fails if no driver bound |
 | `netecho=49152` | none | Set by `tools/run.py test` beside `nettest=`: the port of the TCP echo server it runs on the host, which the sockets suite reaches at 10.0.2.2 |

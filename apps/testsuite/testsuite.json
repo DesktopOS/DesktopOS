@@ -62,6 +62,7 @@
     "filesystem.desktopfs",
     "bar.*",
     "camera",
+    "devices:audio-input",
     "devices:audio-output",
     "devices:block",
     "devices:bluetooth",

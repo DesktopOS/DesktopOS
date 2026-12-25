@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   High Definition Audio playback driver
+ *   High Definition Audio driver
  *   Desktop Drivers
  **********************************************************/
 #include <algorithm>
@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 
+#include "../audio/input.h"
 #include "ring.h"
 
 namespace desktop::hda {
@@ -49,7 +50,10 @@ constexpr size_t kPageSize = 4096, kSlots = 8;
 constexpr uint32_t kMaxFrames = 1024, kMinFrames = 128;
 constexpr size_t kPayloadSize = kSlots * kPageSize;
 constexpr size_t kBdlOffset = 2 * kPageSize, kPcmOffset = 3 * kPageSize;
-constexpr size_t kDmaSize = kPcmOffset + Ring::kPeriods * kPageSize;
+// The recording's descriptor list, in the rest of the playback one's page, and its samples.
+constexpr size_t kInputBdlOffset = kBdlOffset + kPageSize / 2;
+constexpr size_t kInputPcmOffset = kPcmOffset + Ring::kPeriods * kPageSize;
+constexpr size_t kDmaSize = kInputPcmOffset + Ring::kPeriods * kPageSize;
 constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
 // The 24 MHz wall clock's ticks in one frame of that format.
 constexpr uint32_t kTicksPerFrame = 500;
@@ -59,6 +63,11 @@ constexpr size_t kCorbCtl = 0x4c, kCorbStatus = 0x4d, kCorbSize = 0x4e;
 constexpr size_t kRirbBase = 0x50, kRirbWp = 0x58, kRirbCount = 0x5a;
 constexpr size_t kRirbCtl = 0x5c, kRirbStatus = 0x5d, kRirbSize = 0x5e;
 constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
+constexpr uint8_t kDescriptorError = 0x10, kFifoError = 8;
+constexpr uint8_t kOutputTag = 1, kInputTag = 2;
+// How far a recording's link position may be ahead of what is in memory, as Linux takes AMD's
+// controllers to be (AMD_FIFO_SIZE): 32 frames.
+constexpr uint32_t kInputFifoBytes = 32 * audio_input::kFrameBytes;
 // How long the analog codec stays powered with nothing playing.
 constexpr uint64_t kCodecIdleMicroseconds = 10'000'000;
 uint64_t now() {
@@ -81,10 +90,11 @@ struct Completion {
   uint64_t lease = 0;
   std::coroutine_handle<> waiter;
 };
-struct BoundDevice {
+struct BoundDevice : audio_input::Recorder {
   explicit BoundDevice(base::Executor &executor)
       : executor(executor), controls(executor), idleChanged(executor), pinsChanged(executor),
-        resumed(executor), streamStarted(executor), outputsChanged(executor) {}
+        resumed(executor), streamStarted(executor), outputsChanged(executor),
+        input(executor, *this) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -163,8 +173,8 @@ struct BoundDevice {
   bool suspended = false, resumeRunning = false;
   std::optional<base::AsyncMutex::Guard> suspendHeld;
   base::Waiters resumed;
-  // Told when `running` becomes true, and when the device fails. The position timer waits here
-  // while nothing plays, so an idle device takes no timer wakeups for it.
+  // Told when `running` or a recording starts, and when the device fails. The position timer waits
+  // here while neither runs, so an idle device takes no timer wakeups for it.
   base::Waiters streamStarted;
   // What AudioOutput.outputs lists, its generation, and those waiting for it to change, which a
   // failure and a connection ending also wake.
@@ -193,6 +203,39 @@ struct BoundDevice {
     publishOutputs({{kAnalog, label, "hda:" + name, false}});
   }
   static constexpr const char *kAnalog = "analog";
+
+  // The analog codec's inputs: a pin, the converter that samples it, and the widgets between them,
+  // the converter first, each with the connection it takes.
+  struct Step {
+    uint8_t node, selection;
+    std::vector<uint8_t> connections;
+    uint32_t caps;
+  };
+  struct Microphone {
+    uint8_t pin;
+    uint32_t pinCaps, pinWidget;
+    // Built in rather than behind a jack, whose changes it may announce as a headphone jack does,
+    // and a line input rather than a microphone.
+    bool fixed, line, announces;
+    // Whether anything is plugged into the jack, true of an input that cannot tell.
+    bool present;
+    std::vector<Step> path;
+    bool senses() const { return !fixed && (pinCaps & 4); }
+  };
+  std::vector<Microphone> microphones;
+  // The recording: the controller's first input stream, or none with an offset of zero, the input
+  // it records and its place in the ring, which `observedClock` and `progressedAt` say of it as
+  // they do of playback. `settled` is set once the link is past what its FIFO holds, `soon` when a
+  // period waits only for that, and `failing` once it is being given up on.
+  struct Recording {
+    size_t stream = 0;
+    uint8_t pin = 0;
+    bool recording = false, settled = false, soon = false, failing = false;
+    uint32_t periodBytes = 0, observedClock = 0;
+    uint64_t progressedAt = 0;
+    Ring ring;
+  } capture;
+  audio_input::InputDevice input;
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
@@ -246,10 +289,13 @@ struct BoundDevice {
       return;
     dead = true;
     accepting = running = prepared = false;
+    capture.recording = false;
     if (mmio) {
       write<uint32_t>(kIntctl, 0);
       if (stream)
         write<uint8_t>(stream, 0);
+      if (capture.stream)
+        write<uint8_t>(capture.stream, 0);
       write<uint8_t>(kCorbCtl, 0);
       write<uint8_t>(kRirbCtl, 0);
     }
@@ -272,6 +318,7 @@ struct BoundDevice {
     outputsChanged.notify();
     pinsChanged.notify();
     idleChanged.notify();
+    input.shutdown();
   }
   // Reads every response the controller has written since the last read: the codec's reply to the
   // command waiting, or an unsolicited response, kept for watchPins.
@@ -382,9 +429,38 @@ struct BoundDevice {
     co_await updateCoefficient(0x20, 0x4a, 0x8000, 0);
     co_return true;
   }
-  // Reads the headphone jack, publishes the output it names, and routes the codec for it unless
-  // the codec is powered down, in which case powerUp routes it.
+  // The analog codec's inputs that can record now, one plugged in ahead of one built in.
+  void publishInputs() {
+    std::vector<audio_input::Input> now;
+    for (auto fixed : {false, true}) {
+      for (const auto &each : microphones) {
+        if (!each.present || each.fixed != fixed)
+          continue;
+        char identity[16];
+        snprintf(identity, sizeof(identity), ":pin-%x", each.pin);
+        auto label = each.line ? "Line in" : each.senses() ? "Headset microphone" : "Microphone";
+        now.push_back({identity + 1, label, "hda:" + name + identity});
+      }
+    }
+    input.publish(std::move(now));
+  }
+  // Reads each input's jack.
+  base::Async<bool> senseInputs() {
+    for (auto &each : microphones) {
+      if (!each.senses())
+        continue;
+      // A pin whose sense must be triggered is told to measure first.
+      if (each.pinCaps & 2)
+        co_await verb(each.pin, 0x709, 0);
+      each.present = (co_await verb(each.pin, 0xf09) & 0x80000000) != 0;
+    }
+    publishInputs();
+    co_return true;
+  }
+  // Reads the jacks, publishes the inputs and the output they name, and routes the codec for the
+  // headphones' unless the codec is powered down, in which case powerUp routes it.
   base::Async<bool> route() {
+    co_await senseInputs();
     bool present = false;
     for (auto &output : routes)
       if (output.headphone && (output.pinCaps & 4))
@@ -433,6 +509,145 @@ struct BoundDevice {
       if (output.dacAmp)
         co_await verb(output.dac, 0x300, 0xb000 | output.gain);
     }
+    for (auto &each : microphones)
+      co_await verb(each.pin, 0x708,
+                    each.announces ? static_cast<uint16_t>(0x80 | (each.pin & 0x3f)) : 0);
+    co_return true;
+  }
+  // The nodes a widget connects to, in the order its selection numbers them, from short entries or
+  // long ones, with a range's written out.
+  base::Async<std::vector<uint8_t>> connections(uint8_t node) {
+    std::vector<uint8_t> found;
+    auto length = co_await parameter(node, 0x0e);
+    bool longForm = length & 0x80;
+    unsigned entries = length & 0x7f, each = longForm ? 2 : 4, bits = longForm ? 16 : 8;
+    uint32_t list = 0;
+    for (unsigned index = 0; index < entries; ++index) {
+      if (index % each == 0)
+        list = co_await verb(node, 0xf02, static_cast<uint16_t>(index));
+      auto entry = (list >> (bits * (index % each))) & ((1u << bits) - 1);
+      auto range = entry & (1u << (bits - 1));
+      auto to = entry & ~(1u << (bits - 1));
+      // An analog codec's nodes are numbered below 128.
+      if (to > 0x7f)
+        co_return std::vector<uint8_t>();
+      for (unsigned from = range && !found.empty() ? found.back() + 1u : to; from <= to; ++from)
+        found.push_back(static_cast<uint8_t>(from));
+    }
+    co_return found;
+  }
+  // The way from `node` to `pin` through mixers and selectors, each widget on it added to `path`.
+  base::Async<bool> findPath(uint8_t node, uint8_t pin, std::vector<Step> &path) {
+    constexpr size_t kLongest = 4;
+    auto caps = co_await parameter(node, 9);
+    auto kind = (caps >> 20) & 0xf;
+    if (path.size() == kLongest || (!path.empty() && kind != 2 && kind != 3))
+      co_return false;
+    auto to = co_await connections(node);
+    for (size_t index = 0; index < to.size(); ++index) {
+      path.push_back({node, static_cast<uint8_t>(index), to, caps});
+      if (to[index] == pin || co_await findPath(to[index], pin, path))
+        co_return true;
+      path.pop_back();
+    }
+    co_return false;
+  }
+  // The analog codec's inputs: each microphone or line input firmware says is connected that a
+  // converter able to record stereo at 48 kHz reaches.
+  base::Async<bool> discoverInputs(unsigned begin, unsigned count) {
+    microphones.clear();
+    if (!capture.stream)
+      co_return true;
+    std::vector<uint8_t> converters;
+    for (unsigned at = begin; at < begin + count; ++at) {
+      auto node = static_cast<uint8_t>(at);
+      auto caps = co_await parameter(node, 9);
+      if (((caps >> 20) & 0xf) != 1 || !(caps & 1) || (caps & (1 << 9)))
+        continue;
+      auto from = caps & (1 << 4) ? node : afg;
+      auto pcm = co_await parameter(from, 0x0a), formats = co_await parameter(from, 0x0b);
+      if ((pcm & (1 << 6)) && (pcm & (1 << 17)) && (formats & 1))
+        converters.push_back(node);
+    }
+    for (unsigned at = begin; at < begin + count; ++at) {
+      auto node = static_cast<uint8_t>(at);
+      auto caps = co_await parameter(node, 9);
+      if (((caps >> 20) & 0xf) != 4 || (caps & (1 << 9)))
+        continue;
+      auto pinCaps = co_await parameter(node, 0x0c);
+      auto config = co_await verb(node, 0xf1c);
+      auto kind = (config >> 20) & 0xf;
+      if (!(pinCaps & 0x20) || (config >> 30) == 1 || (kind != 0xa && kind != 8))
+        continue;
+      Microphone found{node, pinCaps, caps, (config >> 30) >= 2, kind == 8, false, true, {}};
+      found.announces = found.senses() && (caps & (1 << 7));
+      for (auto converter : converters) {
+        if (co_await findPath(converter, node, found.path))
+          break;
+      }
+      if (found.path.empty())
+        continue;
+      std::string way;
+      for (const auto &step : found.path) {
+        char text[16];
+        snprintf(text, sizeof(text), " -> %#x", step.node);
+        way.insert(0, text);
+      }
+      base::logInfo("%s: %s pin %#x%s, %s.", name.c_str(), found.line ? "line input" : "microphone",
+                    node, way.c_str(),
+                    found.fixed       ? "built in"
+                    : found.announces ? "jack announces changes"
+                    : found.senses()  ? "jack polled"
+                                      : "jack cannot be sensed");
+      microphones.push_back(std::move(found));
+    }
+    co_return true;
+  }
+  // An input amplifier's setting nearest `decibels` above its zero.
+  base::Async<uint8_t> inputGain(uint8_t node, uint32_t caps, int decibels) {
+    auto amp = co_await parameter(caps & 8 ? node : afg, 0x0d);
+    int offset = amp & 0x7f, steps = (amp >> 8) & 0x7f, quarters = ((amp >> 16) & 0x7f) + 1;
+    auto gain = offset + (decibels * 4 + quarters / 2) / quarters;
+    co_return static_cast<uint8_t>(std::min(gain, steps));
+  }
+  // Opens the way from an input's pin to its converter: every amplifier on it at 0 dB but the
+  // pin's boost, a mixer's other inputs muted, and the pin's bias on for a microphone. The boost
+  // is what makes speech at arm's length loud enough, more of it for an analog microphone.
+  base::Async<bool> openInput(const Microphone &each) {
+    constexpr uint16_t kSetInput = 0x7000, kMute = 0x80, kSetOutput = 0xb000;
+    constexpr int kBuiltInBoost = 10, kJackBoost = 20;
+    for (const auto &step : each.path) {
+      auto kind = (step.caps >> 20) & 0xf;
+      if (kind != 2 && step.connections.size() > 1)
+        co_await verb(step.node, 0x701, step.selection);
+      if (step.caps & 2) {
+        auto gain = co_await inputGain(step.node, step.caps, 0);
+        for (size_t index = 0; index < (kind == 1 ? 1 : step.connections.size()); ++index)
+          co_await verb(
+              step.node, 0x300,
+              static_cast<uint16_t>(kSetInput | index << 8 |
+                                    (kind == 1 || index == step.selection ? gain : kMute)));
+      }
+      if (kind != 1 && (step.caps & 4)) {
+        auto amp = co_await parameter(step.caps & 8 ? step.node : afg, 0x12);
+        co_await verb(step.node, 0x300, static_cast<uint16_t>(kSetOutput | (amp & 0x7f)));
+      }
+    }
+    if (each.pinWidget & 2)
+      co_await verb(
+          each.pin, 0x300,
+          static_cast<uint16_t>(kSetInput | co_await inputGain(each.pin, each.pinWidget,
+                                                               each.line    ? 0
+                                                               : each.fixed ? kBuiltInBoost
+                                                                            : kJackBoost)));
+    // The bias voltages a pin can give, in its capabilities, and what selects each: 80%, or half
+    // or all of the supply, in the order Linux prefers them.
+    uint16_t control = 0x20;
+    if (!each.line) {
+      auto bias = each.pinCaps >> 8;
+      control |= bias & 0x10 ? 4 : bias & 2 ? 1 : bias & 0x20 ? 5 : 0;
+    }
+    co_await verb(each.pin, 0x707, control);
     co_return true;
   }
   // Puts the analog codec's function group in D3, after Linux's alc225_shutup on the ALC215: the
@@ -459,7 +674,8 @@ struct BoundDevice {
     powered = false;
     routed = false;
     if (!poweredDownBefore)
-      base::logInfo("%s: powered the codec down after %llu s with nothing playing.", name.c_str(),
+      base::logInfo("%s: powered the codec down after %llu s with nothing playing or recording.",
+                    name.c_str(),
                     static_cast<unsigned long long>(kCodecIdleMicroseconds / 1000000));
     else
       base::logDebug("%s: powered the codec down.", name.c_str());
@@ -701,7 +917,9 @@ struct BoundDevice {
       co_await discoverHdmi(begin, count);
       co_return true;
     }
-    require(codecId == 0x10ec0215 || codecId == 0x1af40012,
+    // QEMU's codecs: output alone, with a line input, and with a microphone.
+    require(codecId == 0x10ec0215 || codecId == 0x1af40012 || codecId == 0x1af40022 ||
+                codecId == 0x1af40032,
             "HDA codec is not a supported analog or HDMI codec");
     auto subsystem = co_await verb(afg, 0xf20);
     if (codecId == 0x10ec0215)
@@ -761,6 +979,7 @@ struct BoundDevice {
                               [](const Route &r) { return r.pin == 0x21 && r.dac == 3; }),
               "ALC215 speaker/headphone topology does not match this laptop");
     }
+    co_await discoverInputs(begin, count);
     co_await configureRoutes();
     for (auto &output : routes) {
       base::logInfo("%s: codec %#x subsystem %#x, %s pin %#x -> DAC %#x (gain %u%s).", name.c_str(),
@@ -770,10 +989,14 @@ struct BoundDevice {
                     : (output.pinCaps & 4) != 0 ? ", jack polled"
                                                 : "");
     }
-    jackPolled = std::any_of(routes.begin(), routes.end(), [](const Route &r) {
-      return r.headphone && (r.pinCaps & 4) &&
-             (!r.announces || base::commandLineOption("jackpoll") == "1");
-    });
+    auto poll = base::commandLineOption("jackpoll") == "1";
+    jackPolled = std::any_of(routes.begin(), routes.end(),
+                             [poll](const Route &r) {
+                               return r.headphone && (r.pinCaps & 4) && (!r.announces || poll);
+                             }) ||
+                 std::any_of(microphones.begin(), microphones.end(), [poll](const Microphone &m) {
+                   return m.senses() && (!m.announces || poll);
+                 });
     // Enable EAPD and establish the DAC paths before the vendor amplifier settling sequence.
     if (codecId == 0x10ec0215)
       co_await initializeHeadphone();
@@ -805,6 +1028,8 @@ struct BoundDevice {
             "HDA controller cannot address its DMA allocation");
     streamIndex = (caps >> 8) & 0xf;
     stream = 0x80 + streamIndex * 0x20;
+    // The input streams come first.
+    capture.stream = streamIndex ? 0x80 : 0;
     // Leave the optional position-buffer engine disabled; use the link position register.
     writeAddress(0x70, 0);
     memset(pool, 0, kDmaSize);
@@ -840,13 +1065,15 @@ struct BoundDevice {
     // Unsolicited responses, an HDMI codec's saying a display came or went and a headphone jack's
     // that it changed, interrupt as the controller's own.
     write<uint32_t>(kIntctl, uint32_t{1} << 31 | (announces() ? uint32_t{1} << 30 : 0) |
-                                 uint32_t{1} << streamIndex);
+                                 uint32_t{1} << streamIndex | (capture.stream ? 1 : 0));
     co_return true;
   }
   // Whether any pin sends unsolicited responses.
   bool announces() const {
     return hdmi ||
-           std::any_of(routes.begin(), routes.end(), [](const Route &r) { return r.announces; });
+           std::any_of(routes.begin(), routes.end(), [](const Route &r) { return r.announces; }) ||
+           std::any_of(microphones.begin(), microphones.end(),
+                       [](const Microphone &m) { return m.announces; });
   }
 
   // AMD's controller needs coherent DMA snooping for write-back cached rings and samples, and
@@ -863,7 +1090,8 @@ struct BoundDevice {
     }
   }
 
-  // Stops playback where it is, holding every control until resume. The periods queued are
+  // Stops playback and recording where they are, holding every control until resume. A recording
+  // goes on after waking as if no time had passed. The playback periods queued are
   // dropped, a gap of at most the queue's length, and their submissions complete as played, so
   // the producer carries on after waking rather than seeing playback fail.
   base::Async<bool> suspend() {
@@ -879,6 +1107,10 @@ struct BoundDevice {
       running = false;
       write<uint8_t>(stream, 0);
       (void)co_await wait<uint8_t>(stream, kRun, 0);
+    }
+    if (capture.recording) {
+      write<uint8_t>(capture.stream, 0);
+      (void)co_await wait<uint8_t>(capture.stream, kRun, 0);
     }
 
     for (auto &slot : slots) {
@@ -917,6 +1149,8 @@ struct BoundDevice {
           write<uint8_t>(stream, 0x1c | kRun);
           require(co_await wait<uint8_t>(stream, kRun, kRun), "HDA stream did not start");
         }
+        if (capture.recording)
+          co_await startInput();
         started = true;
         idleSince = now();
         idleChanged.notify();
@@ -931,27 +1165,34 @@ struct BoundDevice {
     resumed.notify();
     co_return started;
   }
+  // Resets the stream at `offset` and gives it a ring of periods of `bytes`: its descriptors at
+  // `descriptors` and its samples, silent, at `pcm`, a page to a period.
+  base::Async<bool> layOut(size_t offset, uint8_t tag, size_t descriptors, size_t pcm,
+                           uint32_t bytes) {
+    write<uint8_t>(offset, 0);
+    require(co_await wait<uint8_t>(offset, kRun, 0), "HDA stream did not stop");
+    write<uint8_t>(offset, 1);
+    require(co_await wait<uint8_t>(offset, 1, 1), "HDA stream did not enter reset");
+    write<uint8_t>(offset, 0);
+    require(co_await wait<uint8_t>(offset, 1, 0), "HDA stream did not leave reset");
+    memset(pool + pcm, 0, Ring::kPeriods * kPageSize);
+    auto *bdl = reinterpret_cast<Descriptor *>(pool + descriptors);
+    for (unsigned index = 0; index < Ring::kPeriods; ++index)
+      bdl[index] = {address + pcm + index * kPageSize, bytes, 1};
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    writeAddress(offset + 0x18, address + descriptors);
+    write<uint32_t>(offset + 8, bytes * Ring::kPeriods);
+    write<uint16_t>(offset + 0x0c, Ring::kPeriods - 1);
+    write<uint16_t>(offset + 0x12, kFormat);
+    write<uint8_t>(offset + 2, static_cast<uint8_t>(tag << 4));
+    write<uint8_t>(offset + 3, kStreamStatus);
+    write<uint8_t>(offset, 0x1c); // Completion, FIFO and descriptor error interrupts.
+    co_return true;
+  }
   base::Async<bool> configureStream(uint32_t frames) {
-    write<uint8_t>(stream, 0);
-    require(co_await wait<uint8_t>(stream, kRun, 0), "HDA stream did not stop");
-    write<uint8_t>(stream, 1);
-    require(co_await wait<uint8_t>(stream, 1, 1), "HDA stream did not enter reset");
-    write<uint8_t>(stream, 0);
-    require(co_await wait<uint8_t>(stream, 1, 0), "HDA stream did not leave reset");
     periodBytes = frames * 4;
     ring.reset(periodBytes);
-    memset(pool + kPcmOffset, 0, Ring::kPeriods * kPageSize);
-    auto *bdl = reinterpret_cast<Descriptor *>(pool + kBdlOffset);
-    for (unsigned index = 0; index < Ring::kPeriods; ++index)
-      bdl[index] = {address + kPcmOffset + index * kPageSize, periodBytes, 1};
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    writeAddress(stream + 0x18, address + kBdlOffset);
-    write<uint32_t>(stream + 8, periodBytes * Ring::kPeriods);
-    write<uint16_t>(stream + 0x0c, Ring::kPeriods - 1);
-    write<uint16_t>(stream + 0x12, kFormat);
-    write<uint8_t>(stream + 2, 0x10); // Stream tag 1.
-    write<uint8_t>(stream + 3, kStreamStatus);
-    write<uint8_t>(stream, 0x1c); // Completion, FIFO and descriptor error interrupts.
+    co_await layOut(stream, kOutputTag, kBdlOffset, kPcmOffset, periodBytes);
     if (hdmi) {
       co_await configurePort(ports.at(port));
     }
@@ -961,13 +1202,146 @@ struct BoundDevice {
     }
     co_return true;
   }
+  // Sets the recording's stream, its input's way through the codec and its converter up, and starts
+  // it. The caller holds controls, here and in stopInput.
+  base::Async<bool> startInput() {
+    auto found = std::find_if(microphones.begin(), microphones.end(),
+                              [this](const Microphone &each) { return each.pin == capture.pin; });
+    require(found != microphones.end(), "HDA input is gone");
+    co_await layOut(capture.stream, kInputTag, kInputBdlOffset, kInputPcmOffset,
+                    capture.periodBytes);
+    co_await openInput(*found);
+    auto converter = found->path.front().node;
+    co_await verb(converter, 0x200, kFormat);
+    co_await verb(converter, 0x706, kInputTag << 4); // Channels 0 and 1.
+    capture.ring.reset(capture.periodBytes);
+    capture.settled = capture.soon = capture.failing = false;
+    capture.observedClock = read<uint32_t>(kWallClock);
+    capture.progressedAt = now();
+    capture.recording = true;
+    streamStarted.notify();
+    write<uint8_t>(capture.stream, 0x1c | kRun);
+    require(co_await wait<uint8_t>(capture.stream, kRun, kRun), "HDA input stream did not start");
+    co_return true;
+  }
+  base::Async<bool> stopInput() {
+    capture.recording = false;
+    write<uint8_t>(capture.stream, 0);
+    require(co_await wait<uint8_t>(capture.stream, kRun, 0), "HDA input stream did not stop");
+    for (const auto &each : microphones) {
+      if (each.pin != capture.pin)
+        continue;
+      co_await verb(each.path.front().node, 0x706, 0);
+      co_await verb(each.pin, 0x707, 0);
+    }
+    idleSince = now();
+    idleChanged.notify();
+    co_return true;
+  }
+  base::Async<SystemCallError> startRecording(const std::string &identifier, uint32_t,
+                                              uint32_t frames) override {
+    auto held = co_await controls.lock();
+    if (dead)
+      co_return SystemCallError::kCanceled;
+    capture.pin = static_cast<uint8_t>(strtoul(identifier.c_str() + strlen("pin-"), nullptr, 16));
+    capture.periodBytes = frames * audio_input::kFrameBytes;
+    try {
+      if (!powered)
+        co_await powerUp();
+      co_await startInput();
+    } catch (const std::exception &error) {
+      base::logError("%s: recording did not start: %s.", name.c_str(), error.what());
+      shutdown();
+      co_return SystemCallError::kNotReady;
+    }
+    co_return SystemCallError::kSuccess;
+  }
+  base::Async<bool> stopRecording() override {
+    auto held = co_await controls.lock();
+    if (dead || !capture.recording)
+      co_return true;
+    try {
+      co_await stopInput();
+    } catch (const std::exception &error) {
+      base::logError("%s: recording did not stop: %s.", name.c_str(), error.what());
+      shutdown();
+    }
+    co_return true;
+  }
+  // Ends a recording that failed, leaving playback alone.
+  base::Task abandonInput() {
+    auto held = co_await controls.lock();
+    if (dead || !capture.recording || !capture.failing)
+      co_return;
+    try {
+      co_await stopInput();
+    } catch (const std::exception &error) {
+      base::logError("%s: recording did not stop: %s.", name.c_str(), error.what());
+      shutdown();
+    }
+    input.ended(SystemCallError::kTimedOut);
+  }
+  // Hands over the periods recorded since the last look, from where progress is called and as it
+  // counts wraps. A period counts once the link is past it by what its FIFO may still hold.
+  void collectInput() {
+    if (!capture.recording || capture.failing || suspended || dead)
+      return;
+    auto fail = [this](const char *what, uint32_t value) {
+      base::logError("%s: recording failed: %s (%#x).", name.c_str(), what, value);
+      capture.failing = true;
+      executor.spawn(abandonInput());
+    };
+    auto status = read<uint8_t>(capture.stream + 3);
+    if (status & kDescriptorError)
+      return fail("the HDA stream failed", status);
+    if (status & kFifoError)
+      base::logDebug("%s: the HDA input stream overran.", name.c_str());
+    auto clock = read<uint32_t>(kWallClock);
+    auto elapsed = static_cast<uint32_t>(clock - capture.observedClock);
+    auto length = capture.periodBytes * Ring::kPeriods;
+    auto position = read<uint32_t>(capture.stream + 4);
+    if (position > length)
+      return fail("its link position is outside its ring", position);
+    position %= length;
+    if (!capture.settled && position < kInputFifoBytes)
+      position = 0;
+    else {
+      capture.settled = true;
+      position = (position + length - kInputFifoBytes) % length;
+    }
+    std::array<unsigned, Ring::kPeriods> periods;
+    uint64_t count = 0;
+    capture.ring.advance(position, uint64_t{elapsed} / kTicksPerFrame * 4,
+                         [&](unsigned index, int) { periods[count++ % periods.size()] = index; });
+    capture.observedClock = clock;
+    auto at = now();
+    std::atomic_thread_fence(std::memory_order_acquire);
+    // The link may be writing the oldest of a whole ring again, so that one is lost with those
+    // before it.
+    auto lost = count > Ring::kPeriods - 1 ? count - (Ring::kPeriods - 1) : 0;
+    if (lost)
+      base::logWarning("%s: %llu recorded periods were lost.", name.c_str(),
+                       static_cast<unsigned long long>(lost));
+    for (auto each = lost; each < count; ++each) {
+      auto begin = (capture.ring.completed() - (count - each)) * capture.periodBytes;
+      auto age = (capture.ring.total() + kInputFifoBytes - begin) / 4 * 1000000 / 48000;
+      input.deliver(pool + kInputPcmOffset + periods[each % periods.size()] * kPageSize, at - age,
+                    each == lost ? lost * capture.periodBytes / 4 : 0);
+    }
+    if (count)
+      capture.progressedAt = at;
+    capture.soon =
+        capture.ring.total() % capture.periodBytes >= capture.periodBytes - kInputFifoBytes;
+    if (at - capture.progressedAt >= 500000)
+      fail("its link position stopped advancing", position);
+  }
   // Called from both the interrupt pump and timer on the single executor. The wall clock counts
   // the wraps a late observation cannot see in the position.
   bool progress() {
     if (!running || dead)
       return !dead;
     auto status = read<uint8_t>(stream + 3);
-    if (status & 0x18) {
+    if (status & (kDescriptorError | kFifoError)) {
       base::logError("%s: the HDA stream failed (status %#x).", name.c_str(), status);
       shutdown();
       return false;
@@ -1055,7 +1429,13 @@ base::Task pump(BoundDevice &device) {
     }
     if (!device.progress())
       co_return;
+    device.collectInput();
     device.write<uint8_t>(device.stream + 3, kStreamStatus);
+    if (device.capture.stream)
+      device.write<uint8_t>(device.capture.stream + 3, kStreamStatus);
+    // The wait in watchdog moves with the timer.
+    if (device.capture.recording && device.capture.soon)
+      device.timer.setAfter(std::chrono::microseconds(1000));
     // A response arrived: a command's reply, which its verb takes too, or an unsolicited one.
     if (device.read<uint8_t>(kRirbStatus) & 1) {
       device.write<uint8_t>(kRirbStatus, 1);
@@ -1072,12 +1452,17 @@ base::Task pump(BoundDevice &device) {
 }
 base::Task watchdog(BoundDevice &device) {
   while (!device.dead) {
-    if (!device.running) {
+    auto recording = device.capture.recording && !device.suspended;
+    if (!device.running && !recording) {
       co_await device.streamStarted;
       continue;
     }
     // Also collect positions if a device coalesces or loses completion interrupts.
-    auto delay = std::clamp<uint32_t>(device.periodBytes * 1000000ull / 4 / 48000 / 2, 1000, 10000);
+    auto bytes = std::min(device.running ? device.periodBytes : UINT32_MAX,
+                          recording ? device.capture.periodBytes : UINT32_MAX);
+    auto delay = std::clamp<uint32_t>(bytes * 1000000ull / 4 / 48000 / 2, 1000, 10000);
+    if (recording && device.capture.soon)
+      delay = 1000;
     device.timer.setAfter(std::chrono::microseconds(delay));
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());
     if (device.dead)
@@ -1086,9 +1471,10 @@ base::Task watchdog(BoundDevice &device) {
       device.shutdown();
       co_return;
     }
+    device.collectInput();
   }
 }
-// A headphone jack that does not announce its changes is read every 100 ms.
+// A jack that does not announce its changes is read every 100 ms.
 base::Task watchJack(BoundDevice &device) {
   try {
     while (!device.dead) {
@@ -1102,7 +1488,7 @@ base::Task watchJack(BoundDevice &device) {
         co_await device.route();
     }
   } catch (const std::exception &error) {
-    base::logError("%s: headphone detection failed: %s.", device.name.c_str(), error.what());
+    base::logError("%s: reading its jacks failed: %s.", device.name.c_str(), error.what());
     device.shutdown();
   }
 }
@@ -1127,16 +1513,16 @@ base::Task watchPins(BoundDevice &device) {
     }
   } catch (const std::exception &error) {
     base::logError("%s: %s failed: %s.", device.name.c_str(),
-                   device.hdmi ? "reading its displays" : "headphone detection", error.what());
+                   device.hdmi ? "reading its displays" : "reading its jacks", error.what());
     device.shutdown();
   }
 }
-// Powers the analog codec down once nothing has played for kCodecIdleMicroseconds; configuring
-// the next stream powers it up.
+// Powers the analog codec down once nothing has played or recorded for kCodecIdleMicroseconds; the
+// next stream powers it up.
 base::Task sleepWhenIdle(BoundDevice &device) {
   try {
     while (!device.dead) {
-      if (device.owner || !device.powered || device.suspended) {
+      if (device.owner || device.capture.recording || !device.powered || device.suspended) {
         co_await device.idleChanged;
         continue;
       }
@@ -1150,8 +1536,8 @@ base::Task sleepWhenIdle(BoundDevice &device) {
         continue;
       }
       auto held = co_await device.controls.lock();
-      if (!device.dead && !device.owner && device.powered && !device.suspended &&
-          now() - device.idleSince >= kCodecIdleMicroseconds)
+      if (!device.dead && !device.owner && !device.capture.recording && device.powered &&
+          !device.suspended && now() - device.idleSince >= kCodecIdleMicroseconds)
         co_await device.powerDown();
     }
   } catch (const std::exception &error) {
@@ -1180,6 +1566,7 @@ base::Task pollPins(BoundDevice &device) {
     device.shutdown();
   }
 }
+constexpr const char *kInputClass = "audio-input";
 } // namespace
 
 class AudioService : public rpc::AudioOutput::Service {
@@ -1484,6 +1871,11 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
+    if (context.params().getClass() == kInputClass) {
+      device_.input.connect(std::move(client));
+      context.reply();
+      co_return;
+    }
     // Callers that have gone, with no call still being answered, and whose stop of the device has
     // run.
     std::erase_if(callers_, [](const auto &caller) {
@@ -1604,6 +1996,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    bound->input.describe({{48000}, kMinFrames, kMaxFrames});
     auto pair = base::Channel::create();
     servers_.push_back(std::make_unique<DeviceServer>(executor_, *bound));
     bound->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
@@ -1629,6 +2022,8 @@ public:
     context.handles.provider = std::move(pair.second);
     // initialize() put the controller through a reset before giving it anything.
     context.results().setReset(true);
+    if (!bound->microphones.empty())
+      context.results().initPresents(1).set(0, kInputClass);
     context.reply();
     co_return;
   }

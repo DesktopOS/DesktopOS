@@ -66,3 +66,45 @@ interface AudioOutput {
     bluetooth @2;
   }
 }
+
+# Low-level recording device, which one driver may offer beside AudioOutput under a class of its own.
+# It has stereo signed 16-bit little-endian PCM too; a single microphone sounds the same on both
+# sides. See drivers/audio.md#recording.
+interface AudioInput {
+  # Choose a period within the inclusive minPeriodFrames..maxPeriodFrames range.
+  info @0 () -> (sampleRates :List(UInt32), minPeriodFrames :UInt32, maxPeriodFrames :UInt32);
+
+  # The inputs the device can record from now, in the order it prefers them, which may be none.
+  # Generations and waiting are as AudioOutput.outputs has them.
+  inputs @1 (since :UInt32) -> (inputs :List(Input), generation :UInt32);
+
+  # Records from the input `input` names, or the device's first with an empty name. Sound goes in
+  # `pages`, `places` places of `placeSize` bytes each, which the caller may read; every session has
+  # its own. One connection records at a time: kBusy for another, and kInvalid for a rate or period
+  # out of info's range or a connection already recording. kNotFound for an input not listed, and
+  # kNotReady if the device would not start.
+  start @2 (input :Text, sampleRate :UInt32, periodFrames :UInt32)
+    -> (pages :UInt32 $Rpc.handle(pageset), placeSize :UInt32, places :UInt32);
+
+  # Waits for the next period, and gives back the place of the one the previous call answered. A
+  # caller that is slow loses the oldest ones. `position` is how many frames were recorded before
+  # the place's first, lost ones included, so a gap says how many are missing. `time` is when the
+  # first was taken, in microseconds on the monotonic clock. A suspend of the machine only makes it
+  # wait longer. One call waits at a time; another answers kNotReady.
+  #
+  # kInvalid when the connection is not recording, kCanceled once it stops or the device is gone,
+  # and kTimedOut when the device stopped sending.
+  next @3 () -> (place :UInt32, frames :UInt32, time :UInt64, position :UInt64);
+
+  # Stops recording. Closing the connection does too.
+  stop @4 () -> ();
+
+  struct Input {
+    # Names the input to start while the device is bound.
+    identifier @0 :Text;
+    # What a person calls it: "Microphone", or "Headset microphone" for one plugged in.
+    name @1 :Text;
+    # Names it across restarts, so a choice of it can be remembered.
+    identity @2 :Text;
+  }
+}

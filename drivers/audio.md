@@ -1,18 +1,20 @@
-# PCM playback
+# Sound devices
 
 `VirtioSound`, [Hda](hda.md) and [IntelAudio](intelaudio/README.md) publish an
 `audio-output` device through Device Manager, and the
 [Bluetooth driver](bluetooth.md#audio-devices) one for each audio device it is paired with. The [Audio service](../services/audio.md)
 opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
-applications submit PCM through the service.
-The sections below describe VirtioSound; [HDA playback](hda.md) and
+applications submit PCM through the service. A device that records is an `audio-input` one as
+well ([Recording](#recording)).
+The sections below describe VirtioSound; [HDA](hda.md) and
 [IntelAudio](intelaudio/README.md) describe their native controllers, routing, and DMA
 differences. All use the buffer lease and exclusive connection ownership rules below.
 
 The [VirtioSound driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
 It selects the first output stream supporting stereo signed 16-bit little-endian
-PCM and at least one recognized sample rate. Other streams are not exposed.
+PCM and at least one recognized sample rate, and the first such input stream if there is
+one. Other streams are not exposed.
 
 ## Shared PCM buffers
 
@@ -135,15 +137,39 @@ receive neither the handle nor device addresses.
 
 The driver configures all four queues. It keeps event buffers posted but does not
 negotiate virtio's optional shared-memory transport features or stream events,
-select jacks, expose channel maps, record audio, or recover a failed device in place.
+select jacks, expose channel maps, or recover a failed device in place.
 Shared guest pagesets are independent of those optional virtio features: ordinary
 TX descriptors already address the shared PCM allocation.
 The wire structures follow [Virtio 1.2, section 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
 
-## Trying playback
+## Recording
+
+A driver that also records presents `audio-input` beside its `audio-output`, over the one
+device, so a program may be given either without the other. It serves
+[AudioInput](audio.capnp), whose connections, session and memory
+[one implementation](audio/input.h) has for every driver: a driver lists its inputs, starts and
+stops them, and hands over each period as it arrives.
+
+`inputs(since)` lists what the device can record from now, in the order it prefers, as
+`outputs` does for playback. `start` records one of them for its connection, one session to a
+device, and answers a pageset the caller may only read: eight places of one period each. The
+driver copies each finished period out of its private DMA memory into a place, so a caller
+never sees memory the device writes. `next` waits for the oldest period not yet read and gives
+back the place read before it. A caller seven periods late loses the oldest ones, and never
+the one it is reading; `position` counts every frame recorded, so a gap in it is what was
+lost. `stop` ends the session, and closing the connection does too.
+
+Recording and playback run side by side and stop separately: a recording that fails, or gives
+nothing for half a second on HDA or two seconds on virtio, ends with `kTimedOut` and leaves
+playback alone. A suspend holds a recording where it is, and it goes on after waking.
+
+VirtioSound lists one input, `Microphone`, and gives the device eight buffers of a period each
+in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones.
+
+## Trying sound
 
 Attach a sound device explicitly. `--audio-device` defaults to `virtio`; `hda`
-attaches an Intel HDA controller with QEMU's output-only codec on x86_64, and a
+attaches an Intel HDA controller and one of QEMU's codecs on x86_64, and a
 comma-separated list, such as `virtio,hda`, attaches one device for each, all playing
 into the one host backend:
 
@@ -157,7 +183,9 @@ Open Terminal and run `sound-tone`, or `sound-tone 5` for five seconds. This man
 diagnostic submits a quiet 440 Hz stereo tone through the [Audio service](../services/audio.md),
 which owns device prebuffering, mixing, and consumption replies.
 
-`--audio none` attaches a device with QEMU's silent backend. `--audio wav
+`--audio none` attaches a device with QEMU's silent backend, which also records silence, as
+the `useMicrophones` test does. `--microphone` with `--audio coreaudio` records from the
+Mac's microphone, which macOS asks about. `--audio wav
 --audio-file /tmp/playback.wav` writes the host backend output to a WAV file when
 QEMU exits. Some QEMU builds leave the WAV size fields unset on exit even
 though PCM data was captured; inspect the payload separately in that case.
@@ -169,7 +197,7 @@ of the viewer's SPICE connection.
 
 ## Further audio work (proposal)
 
-A USB audio driver could implement the same playback device contract.
-Recording, output per application, and capabilities beyond stereo S16 need an extension.
+A USB audio driver could implement the same device contracts.
+Output per application, and capabilities beyond stereo S16, need an extension.
 Application mixing and its current limitations are described in
 [the Audio service contract](../services/audio.md).

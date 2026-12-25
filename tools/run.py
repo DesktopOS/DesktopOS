@@ -1414,9 +1414,12 @@ def audio_controllers(text: str, architecture: str) -> list[str]:
     return controllers
 
 
-def attach_audio(command: list[str], architecture: str, backend: str, controllers: list[str]) -> None:
+def attach_audio(
+    command: list[str], architecture: str, backend: str, controllers: list[str], microphone: bool = False
+) -> None:
     """Attaches one sound device for each controller, all playing into QEMU's audio backend `backend`, which
-    mixes them: its name and options, such as "none" or "wav,path=out.wav"."""
+    mixes them: its name and options, such as "none" or "wav,path=out.wav". With `microphone` each records from the
+    backend as well, which has the host open its input."""
     device = "virtio-sound-device" if architecture == "aarch64" else "virtio-sound-pci"
     command += ["-audiodev", backend.replace(",", ",id=audio0,", 1) if "," in backend else backend + ",id=audio0"]
     for index, controller in enumerate(controllers):
@@ -1425,10 +1428,11 @@ def attach_audio(command: list[str], architecture: str, backend: str, controller
                 "-device",
                 f"intel-hda,id=hda{index}",
                 "-device",
-                f"hda-output,bus=hda{index}.0,audiodev=audio0",
+                f"{'hda-micro' if microphone else 'hda-output'},bus=hda{index}.0,audiodev=audio0",
             ]
         else:
-            command += ["-device", device + ",audiodev=audio0,streams=1"]
+            # The first stream plays and the second records.
+            command += ["-device", device + f",audiodev=audio0,streams={2 if microphone else 1}"]
 
 
 def runs_on_host(command: list[str]) -> bool:
@@ -2041,7 +2045,12 @@ def main() -> int:
     parser.add_argument(
         "--audio-device",
         default="virtio",
-        help="playback controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
+        help="sound controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
+    )
+    parser.add_argument(
+        "--microphone",
+        action="store_true",
+        help="record from the host's microphone through --audio's backend (--audio none always records silence)",
     )
     parser.add_argument("--audio-file", default="audio.wav", help="host WAV output path for --audio wav")
     parser.add_argument(
@@ -2330,11 +2339,14 @@ def main() -> int:
     controllers = audio_controllers(arguments.audio_device, arguments.architecture)
     if "hda" in controllers and not arguments.audio:
         raise SystemExit("--audio-device hda requires --audio.")
+    if arguments.microphone and arguments.audio in (None, "wav"):
+        raise SystemExit("--microphone requires --audio coreaudio or none.")
+    microphone = arguments.microphone or arguments.audio == "none"
     if arguments.audio:
         backend = arguments.audio
         if arguments.audio == "wav":
             backend += ",path=" + os.path.abspath(arguments.audio_file).replace(",", ",,")
-        attach_audio(command, arguments.architecture, backend, controllers)
+        attach_audio(command, arguments.architecture, backend, controllers, microphone)
     if arguments.relative_pointer:
         use_relative_pointer(command)
     if arguments.install:
@@ -2362,7 +2374,7 @@ def main() -> int:
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         if arguments.audio:
-            line = (line + " audiotest=required").strip()
+            line = (line + " audiotest=" + ("recording" if microphone else "required")).strip()
             if len(controllers) > 1:
                 line = (line + f" audiodevices={len(controllers)}").strip()
         # Devices with no hardware, whose drivers are in the test media: a GPU for Linux in a virtual machine

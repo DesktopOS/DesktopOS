@@ -24,8 +24,9 @@ program_sources += {
   # drivers below and for programs; see drivers/i2c.md#hid-devices. hid/functions.cpp serves each
   # function for every HID transport.
   'UsbHid': files('usbhid/usbhid.cpp', 'usbhid/interface.cpp', 'hid/report.cpp', 'hid/functions.cpp'),
-  'Hda': files('hda/hda.cpp'),
-  'VirtioSound': files('virtiosound/virtiosound.cpp'),
+  # audio/input.cpp is the recording half every sound driver serves the same way.
+  'Hda': files('hda/hda.cpp', 'audio/input.cpp'),
+  'VirtioSound': files('virtiosound/virtiosound.cpp', 'audio/input.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   # A TPM 2.0 on either of the TCG's interfaces, whose commands Lock builds; see drivers/tpm.md.
   'Tpm': files('tpm/tpm.cpp', 'tpm/crb.cpp', 'tpm/fifo.cpp', 'firmware/firmware.cpp'),
@@ -145,6 +146,7 @@ if arch == 'x86_64'
       'intelaudio/dsp.cpp',
       'intelaudio/soffiles.cpp',
       'intelaudio/pipelines.cpp',
+      'audio/input.cpp',
       'firmware/firmware.cpp',
     ),
   }
