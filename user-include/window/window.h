@@ -673,7 +673,8 @@ public:
   // the window closes, and nothing is kept for a program not opened as itself, which `kept`, if
   // given, says. False if the compositor refused it, as it does one acceptable() objects to, an id
   // another open window of the program's has, or for the panel, an overlay or a dialog.
-  // forgetRestore() takes it back. See services/restore.md.
+  // forgetRestore() says that this window does not come back, whatever it said before. One a
+  // program says nothing of may, as services/restore.md says.
   base::Async<bool> setRestore(Restore restore, bool *kept = nullptr);
   base::Async<bool> forgetRestore();
 

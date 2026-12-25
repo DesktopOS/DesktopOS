@@ -334,6 +334,11 @@ struct Opening {
   # window opened with it takes the place of (Compositor.createWindow's `restore`); empty for any
   # other opening. See services/restore.md.
   restore @2 :Text;
+
+  # As an application of a single instance starts, the ids of all its windows that are asleep, that
+  # one among them, for an application that opens them together, as a browser does. Empty in later
+  # openings.
+  asleep @3 :List(Text);
 }
 
 struct IntentFile {

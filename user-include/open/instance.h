@@ -38,6 +38,11 @@ struct Opening {
   // services/restore.md.
   std::string restore;
 
+  // In the opening an application of a single instance starts with, the ids of all its windows that
+  // are asleep, that one among them, for an application that opens them together, as a browser
+  // does.
+  std::vector<std::string> asleep;
+
   bool empty() const { return intent.empty() && arguments.empty(); }
   bool operator==(const Opening &) const = default;
 };

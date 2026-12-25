@@ -374,6 +374,10 @@ public:
     }
     return SystemCallError::kUnexpected;
   }
+  std::vector<std::string> windows(const std::string &application) {
+    return loadRestores().ids(application);
+  }
+
   std::optional<window::Restore> window(const std::string &application, const std::string &id) {
     auto restores = loadRestores();
     const auto *found = restores.find(application, id);
@@ -1720,6 +1724,19 @@ public:
       co_return;
     }
     desktop::window::write(*found, context.results().initRestore());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled windows(WindowsContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto kept = keeper_.windows(context.params().getApplication().cStr());
+    auto ids = context.results().initIds(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < ids.size(); ++index) {
+      ids.set(index, kept[index].c_str());
+    }
     context.reply();
     co_return;
   }

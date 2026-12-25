@@ -203,6 +203,10 @@ interface Policy {
   # What was kept for the window `id` names, to open its program with. kAccessDenied without
   # `policy:open`; kNotFound if nothing was.
   window @25 (application :Text, id :Text) -> (restore :Restores.RestoreRecord);
+
+  # The ids of the windows of `application` something is kept for, the one kept longest ago first.
+  # kAccessDenied without `policy:open`.
+  windows @26 (application :Text) -> (ids :List(Text));
 }
 
 # A window as its application and the id its restore record gives it name it.

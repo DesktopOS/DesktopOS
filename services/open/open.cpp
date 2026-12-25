@@ -1052,9 +1052,11 @@ public:
         status = base::errorOf(thrown);
         co_return base::Process();
       }
-      if (auto written =
-              writeOpening(pair.first, {.intent = opening.intent, .restore = opening.restore});
-          written != SystemCallError::kSuccess) {
+      Opening first{.intent = opening.intent, .restore = opening.restore};
+      if (single) {
+        first.asleep = co_await asleep(application);
+      }
+      if (auto written = writeOpening(pair.first, first); written != SystemCallError::kSuccess) {
         transport.stop();
         status = written;
         co_return base::Process();
@@ -1304,6 +1306,27 @@ public:
   const applications::Entry *installedFor(const std::string &application) {
     refresh();
     return catalog_.forProgram(application);
+  }
+
+  // The ids of the windows of `application`, which is not running, that are asleep: those something
+  // is kept for.
+  base::Async<std::vector<std::string>> asleep(std::string application) {
+    std::vector<std::string> ids;
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await policy(status);
+    if (!connection) {
+      base::logWarning("Which windows of %s are asleep could not be read: %ld.",
+                       application.c_str(), static_cast<long>(status));
+      co_return ids;
+    }
+    auto request = connection->policy.windowsRequest();
+    request.setApplication(application.c_str());
+    if (auto answer = co_await request.send(); answer.ok()) {
+      for (auto id : answer.results().getIds()) {
+        ids.emplace_back(id.cStr());
+      }
+    }
+    co_return ids;
   }
 
   // Sets what `opening` comes back to the window it names with: what its application kept for the

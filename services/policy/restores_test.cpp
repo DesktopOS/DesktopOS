@@ -97,6 +97,9 @@ int run() {
   check(!restores.find("Files", "0") && restores.find("Files", "1") &&
             restores.find("Files", "last") && restores.find("Editor", "one"),
         "the record kept longest ago was not dropped alone");
+  check((restores.ids("Editor") == std::vector<std::string>{"one"}) &&
+            (restores.ids("Files").front() == "1") && restores.ids("Viewer").empty(),
+        "an application's ids are not those it keeps");
   return failures ? 1 : 0;
 }
 } // namespace

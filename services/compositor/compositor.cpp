@@ -2162,6 +2162,9 @@ private:
     bool kept = false;
     desktop::window::Restore restore;
 
+    // Its program said that it is not to come back.
+    bool passing = false;
+
     // Set while it has no program, and is shown in its place until one comes back to it. `restore`
     // is then only the id Open.restore takes, one of the compositor's own unless it is `recorded`.
     struct Asleep {
@@ -6761,9 +6764,10 @@ std::optional<desktop::compositor::Sleeper> Screen::sleeperOf(uint32_t window) {
   // a person knows, and one that asked to float is a part of its program's others.
   auto recorded = !entry->restore.id.empty();
   auto program = desktop::applications::programOf(entry->application);
-  if (!entry->kept || (!recorded && (workspaces_.applicationOf(window).empty() ||
-                                     desktop::applications::isLinux(program) ||
-                                     !catalog_.forProgram(entry->application)))) {
+  if (!entry->kept || entry->passing ||
+      (!recorded &&
+       (workspaces_.applicationOf(window).empty() || desktop::applications::isLinux(program) ||
+        !catalog_.forProgram(entry->application)))) {
     return std::nullopt;
   }
   return desktop::compositor::Sleeper{entry->application, entry->service->title(),
@@ -6800,6 +6804,10 @@ desktop::SystemCallError Screen::setRestore(uint32_t window, desktop::window::Re
                                             bool &kept) {
   auto *entry = entryFor(window);
   kept = entry && entry->kept && !restore.id.empty();
+  if (entry && (entry->passing != restore.id.empty())) {
+    entry->passing = restore.id.empty();
+    arranged();
+  }
   if (!entry || !entry->kept || (entry->restore == restore)) {
     return desktop::SystemCallError::kSuccess;
   }

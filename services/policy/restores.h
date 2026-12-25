@@ -53,6 +53,9 @@ public:
   // What `application` keeps as `id`, or null.
   const window::Restore *find(std::string_view application, std::string_view id) const;
 
+  // The ids of what `application` keeps, the one kept longest ago first.
+  std::vector<std::string> ids(std::string_view application) const;
+
   const std::vector<Kept> &all() const { return kept_; }
 
 private:

@@ -164,4 +164,14 @@ const window::Restore *Restores::find(std::string_view application, std::string_
   });
   return (found == kept_.end()) ? nullptr : &found->restore;
 }
+
+std::vector<std::string> Restores::ids(std::string_view application) const {
+  std::vector<std::string> ids;
+  for (const auto &kept : kept_) {
+    if (kept.application == application) {
+      ids.push_back(kept.restore.id);
+    }
+  }
+  return ids;
+}
 } // namespace desktop::policy

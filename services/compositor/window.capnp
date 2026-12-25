@@ -1829,13 +1829,14 @@ interface Window {
   setStatus @37 (status :Statuses.StatusRecord) -> (shown :Statuses.StatusState);
 
   # Says how this window's program comes back to it after the computer restarts, in place of what it
-  # said before; one with no id takes that back. A person closing the window, or the program closing
-  # it, forgets it. A window of the program's asleep under the same id goes, since this one is it.
+  # said before; one with no id says that it does not come back. A person closing the window, or the
+  # program closing it, forgets it. A window of the program's asleep under the same id goes, since
+  # this one is it.
   #
   # `kept` is whether it was kept: a program that was not opened as itself (security.md#identity), as
-  # one run from a shell, is answered and nothing is. kInvalid for a record past window/restore.h's bounds, kExists when
-  # another of the program's open windows has the id, and kNoCall for the panel, an overlay or a
-  # dialog. See services/restore.md.
+  # one run from a shell, is answered and nothing is. kInvalid for a record past window/restore.h's
+  # bounds, kExists when another of the program's open windows has the id, and kNoCall for the panel,
+  # an overlay or a dialog. See services/restore.md.
   setRestore @38 (restore :Restores.RestoreRecord) -> (kept :Bool);
 
   # The restore ids of this window's program's windows that are asleep, so that it can let go of

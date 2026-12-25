@@ -53,8 +53,9 @@ restores it.
    and the window's id.
 4. The Open service asks the Policy service for the record and opens the application with what it holds,
    as itself. A [single instance](open.md#single-instances) that is running is handed the opening
-   instead. For a window of Linux's the Open service asks VmManager, which
-   [resumes the guest](vms/bridge.md#windows-that-come-back).
+   instead. However one is started, its first opening lists all its windows that are asleep
+   (`open::Opening::asleep`), for an application that opens them together. For a window of Linux's
+   the Open service asks VmManager, which [resumes the guest](vms/bridge.md#windows-that-come-back).
 5. The program opens a window with the id its opening carries (`open::Opening::restore`). The compositor
    gives it the sleeping window: the same tab, area and focus. What the Shell drew stays until the
    program's first frame. The window library does this by itself for the first ordinary window of a
@@ -71,10 +72,11 @@ opened its window within thirty seconds, leaves the window saying it could not b
 try again. A window of Linux's that [nothing there can open again](vms/bridge.md#windows-that-come-back)
 says that it was not kept.
 
-A window with no record is saved only where its program is an application in the
-[catalog](open.md) opened as itself, and only when it is tiled as that application's
-([where windows go back to](windows.md#where-windows-go-back-to)); a dialog, a drawer and a window that
-asked to float are not.
+A program says that a window is not to come back with `Window::forgetRestore`, as Chromium does of a
+private window. Its title is not saved then. A window with no record is saved only where its program is
+an application in the [catalog](open.md) opened as itself, and only when it is tiled as that
+application's ([where windows go back to](windows.md#where-windows-go-back-to)); a dialog, a drawer and
+a window that asked to float are not.
 
 Closing a window, awake or asleep, is for good. Reset Arrangement closes the sleeping windows of its
 workspace.
@@ -102,5 +104,6 @@ back empty. It is read as the windows would be restored.
 | Editor | The file, with the caret's line and column | A [draft](../apps/editor/README.md#unsaved-changes) of what is not saved, under the window's id |
 | Settings | The page shown | |
 | Activity | The page shown | |
+| Chromium | An id alone | Chromium's own last session of the profile |
 | Linux's programs | An id alone | The [saved guest](vms/bridge.md#windows-that-come-back), with the programs running in it |
 | Terminal | Its sandbox profile, and a file it was opened with | A [draft](terminal.md#after-a-restart) of its scrollback, directory and running command, under the window's id |

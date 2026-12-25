@@ -39,6 +39,10 @@ void fill(::Opening::Builder built, const Opening &opening) {
     files[index].setColumn(file.column);
   }
   built.setRestore(opening.restore.c_str());
+  auto asleep = built.initAsleep(static_cast<unsigned>(opening.asleep.size()));
+  for (unsigned index = 0; index < asleep.size(); ++index) {
+    asleep.set(index, opening.asleep[index].c_str());
+  }
   auto arguments = built.initArguments(static_cast<unsigned>(opening.arguments.size()));
   for (unsigned index = 0; index < arguments.size(); ++index) {
     arguments.set(index, opening.arguments[index].c_str());
@@ -58,6 +62,9 @@ Opening parse(::Opening::Reader given) {
     opening.arguments.emplace_back(argument.cStr());
   }
   opening.restore = given.getRestore().cStr();
+  for (auto id : given.getAsleep()) {
+    opening.asleep.emplace_back(id.cStr());
+  }
   return opening;
 }
 
