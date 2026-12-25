@@ -104,9 +104,13 @@ public:
     // An array of objects has no names of its own: an entry is named by this member of it, which
     // is written with the entry and has no control. Empty for a map.
     std::string titleKey;
+    // Each key is an application, listed by the name people know it by (x-ui-entry-names). Programs
+    // add these, so there is no control for that.
+    bool applications = false;
     size_t added = 0; // how many entries have been made, so each has its own key
     std::vector<std::unique_ptr<Entry>> entries;
     ui::State<std::string> selected{std::string()}; // the entry shown
+    ui::State<std::string> shown{std::string()};    // the same, as an application is listed
     ui::State<std::string> name{std::string()};     // the name of one to add
     // The entry the setting naming one of them (x-ui-keys-of) named when it was last shown; see
     // follow().
@@ -169,6 +173,11 @@ public:
     std::string value;
   };
   std::function<std::vector<Choice>()> applications;
+
+  // The name people know an application by, as a setting names it, or nothing for one that is not
+  // installed: how a map of them (`x-ui-entry-names: "applications"`) lists its entries. Unset,
+  // they are listed by their keys.
+  std::function<std::string(const std::string &)> applicationName;
 
   // The time zone database's table of zones, which a zone picker lists: tab-separated lines whose
   // third column names a zone. See services/time.md.
@@ -704,7 +713,9 @@ private:
       auto named = field.map->noun;
       named[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(named[0])));
       result.push_back(std::move(named));
-      result.push_back("New " + field.map->noun);
+      if (!field.map->applications) {
+        result.push_back("New " + field.map->noun);
+      }
       for (const auto &entry : field.map->entries) {
         for (const auto &each : entry->fields) {
           self(self, *each);
@@ -1101,6 +1112,8 @@ private:
     if (const auto *noun = node.find("x-ui-entry-noun"); noun && noun->isString()) {
       map->noun = noun->asString();
     }
+    const auto *names = node.find("x-ui-entry-names");
+    map->applications = names && names->isString() && names->asString() == "applications";
     add(key, map->title, "map", node).map = map.get();
     maps_.push_back(std::move(map));
   }
@@ -2039,7 +2052,7 @@ private:
   }
 
   // A map as a heading, then its entries to choose from with Remove beside them, a name to add one
-  // by, and the chosen entry's settings.
+  // by, unless programs do, and the chosen entry's settings.
   void mapControl(Map &map, std::vector<ui::Element> &into) {
     using namespace ui;
     auto heading = label(map.key, map.title, LabelStyle::Heading);
@@ -2052,12 +2065,48 @@ private:
       into.push_back(labelled(map.key + "-entries-row", label(map.key + "-entries-label", named),
                               {label(map.key + "-none", "None")}));
     } else {
-      into.push_back(labelled(
-          map.key + "-entries-row", label(map.key + "-entries-label", named),
-          {comboBox(map.key + "-entries", std::move(names), map.selected.bind()),
-           button(map.key + "-remove", "Remove",
-                  {lifetime.token(), [this, &map] { removeEntry(map, map.selected.get()); }})}));
+      auto entries = map.applications
+                         ? applicationEntries(map, std::move(names))
+                         : comboBox(map.key + "-entries", std::move(names), map.selected.bind());
+      into.push_back(labelled(map.key + "-entries-row", label(map.key + "-entries-label", named),
+                              {std::move(entries), button(map.key + "-remove", "Remove",
+                                                          {lifetime.token(), [this, &map] {
+                                                             removeEntry(map, map.selected.get());
+                                                           }})}));
     }
+    if (!map.applications) {
+      addingControl(map, into);
+    }
+    if (auto *entry = find(map, map.selected.get()); entry && !entry->removed) {
+      for (auto &field : entry->fields) {
+        control(*field, into);
+      }
+    }
+  }
+
+  // A drop-down of a map's applications by the names people know them by, or for one that is not
+  // installed, or whose name another has, as the map's key names it.
+  ui::Element applicationEntries(Map &map, std::vector<std::string> names) {
+    std::vector<std::string> titles;
+    for (const auto &name : names) {
+      auto title = applicationName ? applicationName(name) : std::string();
+      titles.push_back(title.empty() || std::ranges::contains(titles, title) ? name : title);
+      if (name == map.selected.get()) {
+        map.shown.set(titles.back());
+      }
+    }
+    return ui::comboBox(map.key + "-entries", titles, map.shown.bind(),
+                        {lifetime.token(), [&map, names, titles] {
+                           auto at = std::ranges::find(titles, map.shown.get()) - titles.begin();
+                           if (static_cast<size_t>(at) < names.size()) {
+                             map.selected.set(names[static_cast<size_t>(at)]);
+                           }
+                         }});
+  }
+
+  // A name to add an entry by, and Add.
+  void addingControl(Map &map, std::vector<ui::Element> &into) {
+    using namespace ui;
     auto name = ui::field(map.key + "-name", "", map.name.bind(), {.compact = true});
     name.width = fill().atMost(kControl);
     // Enter adds the entry named, as Add does.
@@ -2067,11 +2116,6 @@ private:
                  {std::move(name), button(map.key + "-add", "Add", {lifetime.token(), [this, &map] {
                                                                       addEntry(map, map.name.get());
                                                                     }})}));
-    if (auto *entry = find(map, map.selected.get()); entry && !entry->removed) {
-      for (auto &field : entry->fields) {
-        control(*field, into);
-      }
-    }
   }
 
   // A row of the grid holding check boxes or radio buttons, whose indicators are drawn at their

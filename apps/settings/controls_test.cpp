@@ -2949,6 +2949,10 @@ void richForm() {
       "opens": {"type": "object", "title": "Opens", "default": {}, "x-ui-entry-noun": "type",
                 "additionalProperties": {"type": "string", "minLength": 1, "title": "Application",
                                          "x-ui-control": "application"}},
+      "programs": {"type": "object", "title": "Programs", "default": {"Web": true, "Gone": true},
+                   "x-ui-entry-noun": "application", "x-ui-entry-names": "applications",
+                   "additionalProperties": {"type": "boolean", "title": "Allowed",
+                                            "default": true}},
       "nets": {"type": "array", "title": "Nets", "default": [], "x-ui-entry-title": "name",
                "x-ui-entry-noun": "net",
                "items": {"type": "object", "additionalProperties": false, "required": ["name"],
@@ -2965,6 +2969,9 @@ void richForm() {
   form.fontFamilies = [](bool) { return std::vector<std::string>{"Mono", "Serif"}; };
   form.applications = [] {
     return std::vector<Form::Choice>{{"Text editor", "Editor"}, {"Web", "/User/Apps/Web/Web"}};
+  };
+  form.applicationName = [](const std::string &application) {
+    return application == "Web" ? "Web Browser" : "";
   };
   form.build(*registry);
   form.select("apps.rich");
@@ -3062,6 +3069,15 @@ void richForm() {
   check(form.apply(*registry, error) &&
             registry->get("apps.rich.opens.text/plain")->asString() == "/User/Apps/Web/Web",
         "the chosen application is written by the name a setting uses");
+
+  // A map of applications, by the names people see, which programs add to.
+  auto *programs = form.mapAt("apps.rich.programs");
+  programs->selected.set("Web");
+  declare(tree);
+  auto listed = tree.semantics("apps.rich.programs-entries")->options;
+  check(std::ranges::contains(listed, "Web Browser") && std::ranges::contains(listed, "Gone") &&
+            programs->shown.get() == "Web Browser" && !tree.find("apps.rich.programs-add"),
+        "a map of applications lists them by name, and has no Add");
 
   // An array of objects, as named entries: what the form cannot show of one is kept.
   auto *nets = form.mapAt("apps.rich.nets");

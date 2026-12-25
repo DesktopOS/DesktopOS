@@ -33,8 +33,9 @@ idle. The connection alone does not count.
 
 The worker acts as [the Linux component](../../library/loader.md#linux), so the windows are those of
 one application, Linux, whichever program opened them. Beside `windows` and `power.hold`, it is
-given `open` and `open:entries`, for [applications](#applications) and [links and
-files](#links-and-files), and is otherwise [restricted](../vms.md#the-worker).
+given `windows:interrupt` for [notifications](#notifications), and `open` and `open:entries` for
+[applications](#applications) and [links and files](#links-and-files), and is otherwise
+[restricted](../vms.md#the-worker).
 
 A window is named by its title, and has the name and icon of the [application](#applications) it is
 of, where that has an entry: the one whose desktop file, `StartupWMClass` or program has the name
@@ -138,6 +139,36 @@ are gone ([worker/applications.cpp](worker/applications.cpp)). The entries stay 
 
 An entry a person removes is kept again when Linux next starts.
 
+## Notifications
+
+The bridge is the notification server of Linux's programs (`org.freedesktop.Notifications` on their
+message bus), for `notify-send`, Electron, GTK, Qt and the rest. It shows no list of notifications:
+what a program's are about is the [status](../status.md) of its window, which the bridge sends as
+`STATUS`, and the worker sets.
+
+| Notifications | Status |
+| --- | --- |
+| Any not looked at | New, with the newest one's title and how many others there are |
+| One marked critical, or in the category `call.incoming` | Time-critical, with its title, its text and its first three buttons, until its program withdraws it or a person answers it |
+
+- **Which window.** The one used last of the program that sent it, which the bridge finds by its
+  process, or by the nearest one that started that process, as a script's `notify-send` is of the
+  program that ran the script. Failing those, the window has the name the notification gives as its
+  desktop entry or its application. One from a program with no window is closed at once as expired,
+  since there is nowhere for it to show.
+- **Choosing the status** is a click on its notification: the program hears that its default action
+  was invoked, with the token its window comes forward with. A button of a toast invokes its own.
+  Both close the notification, unless it is `resident`.
+- **Looking at the window** closes its notifications, except one that interrupts, and one sent while
+  the window has the focus closes at once. The program hears that a person dismissed them.
+- **How long one lasts** is not the program's to say, since the status is there until it is seen. One
+  marked `transient`, as a change of song is, goes after the time it gives, or 5 seconds.
+- **Interrupting** can be [turned off](../status.md#who-may-interrupt) for each application that has a
+  [launch entry](#applications), and for the others together, as Linux.
+
+The pictures and sounds of notifications are not used. GTK would send its own through the portal, which
+has no `Notification` here, so the agent has it use the server (`GNOTIFICATION_BACKEND`).
+
 ## Links and files
 
 [worker/exchange.cpp](worker/exchange.cpp) passes links and files between Linux's programs and the
@@ -236,5 +267,6 @@ window text follows GTK's. The fonts themselves are the [desktop's](../vms.md#fo
 - The screen programs are told of is the first display as it was when the bridge connected, until an
   X11 program [covers another](#x11-programs-that-cover-the-display).
 - An X11 program in a tile, a game among them, is enlarged on a scaled display.
+- A sandboxed program that notifies through a portal, as Flatpak's do, is not heard.
 - D-Bus services an environment installs are not started on demand: the message bus is one for all
   environments, and does not see their files.

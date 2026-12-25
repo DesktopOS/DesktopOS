@@ -1433,9 +1433,11 @@ base::Async<SystemCallError> VmManager::review(Guest &guest, const applications:
     approved.emplace_back(use.cStr());
   }
   guest.uses = tool.uses;
-  // Of what a Linux tool may declare (loader::checkLinuxTool), a sheet asks about the network.
+  // Of what a Linux tool may declare (loader::checkLinuxTool), a sheet asks about the network and
+  // interrupting.
   std::erase_if(guest.uses, [&](const std::string &use) {
-    return use.starts_with("network:") && !std::ranges::contains(approved, use);
+    return (use.starts_with("network:") || (use == "windows:interrupt")) &&
+           !std::ranges::contains(approved, use);
   });
   co_return SystemCallError::kSuccess;
 }
@@ -1959,16 +1961,17 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   std::string sandbox;
   switch (guest.kind) {
   case Guest::Kind::kShared:
-    given.insert(given.end(),
-                 {"network:guests", "windows", "power.hold", "audio", "open", "open:entries"});
+    given.insert(given.end(), {"network:guests", "windows", "windows:interrupt", "power.hold",
+                               "audio", "open", "open:entries"});
     break;
   case Guest::Kind::kIsolated:
-    given.insert(given.end(), {"network:guests", "windows", "power.hold", "audio", "open"});
+    given.insert(given.end(),
+                 {"network:guests", "windows", "windows:interrupt", "power.hold", "audio", "open"});
     sandbox = "linux-" + guest.name;
     break;
   case Guest::Kind::kTool:
     given.push_back("network");
-    for (const auto *use : {"windows", "power.hold", "audio", "open"}) {
+    for (const auto *use : {"windows", "windows:interrupt", "power.hold", "audio", "open"}) {
       if (std::ranges::contains(guest.uses, use)) {
         given.push_back(use);
       }

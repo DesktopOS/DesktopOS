@@ -13,6 +13,7 @@
     "loader:linux",
     "windows",
     "windows:activate",
+    "windows:interrupt",
     "power.hold",
     "audio",
     "open",

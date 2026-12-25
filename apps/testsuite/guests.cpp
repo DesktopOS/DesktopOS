@@ -2190,11 +2190,61 @@ std::optional<automation::Window> linuxWindow(const char *title, bool close = fa
   return found;
 }
 
+// Waits for the window of Linux's called `title` to have a status that interrupts, whose line it
+// returns, and presses the status's first button.
+std::string pressLinuxButton(const char *title) {
+  base::Executor executor;
+  std::string line;
+  executor.spawn([](base::Executor &executor, const char *title, std::string &line) -> base::Task {
+    auto opened = co_await base::openService(executor, "windows");
+    if (!opened.ok()) {
+      executor.stop();
+      co_return;
+    }
+    base::rpc::Client transport(executor, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client compositor(transport);
+    transport.start();
+    auto timer = base::Timer::create();
+    for (int tries = 0; line.empty() && (tries < 100); ++tries) {
+      auto listed = co_await compositor.statusesRequest().send();
+      if (!listed.ok()) {
+        break;
+      }
+      for (auto each : listed.results().getStatuses()) {
+        auto status = each.getStatus();
+        if ((each.getTitle() == title) && (status.getState() == ::StatusState::CRITICAL) &&
+            status.getActions().size()) {
+          line = status.getLine().cStr();
+          auto pressed = compositor.showStatusRequest();
+          pressed.setWindow(each.getWindow());
+          pressed.setSerial(each.getSerial());
+          pressed.setAnswer(::StatusAnswer::ACTION);
+          pressed.setAction(status.getActions()[0].getId());
+          (void)co_await pressed.send();
+          break;
+        }
+      }
+      if (line.empty()) {
+        timer.setAfter(std::chrono::milliseconds(100));
+        (void)co_await base::Awaitable(executor, timer.handle());
+      }
+    }
+    transport.stop();
+    executor.stop();
+  }(executor, title, line));
+  executor.run();
+  executor.drain();
+  return line;
+}
+
 // A program in Linux that draws in shared memory, linux/windowtest.c, has a window here, which is
-// one of Linux's, and ends when the window is asked to close, as the window then does. And what
-// Linux opens that nothing here does is told so.
+// one of Linux's, and ends when the window is asked to close, as the window then does. Its critical
+// notification is that window's status, whose button it hears of. And what Linux opens that nothing
+// here does is told so.
 int testLinuxWindow() {
   constexpr char kTitle[] = "Linux window test";
+  constexpr char kNotification[] = "Linux calling";
   std::error_code error;
   std::filesystem::copy_file("/User/Fixtures/windowtest", kShared + "/windowtest",
                              std::filesystem::copy_options::overwrite_existing, error);
@@ -2203,16 +2253,26 @@ int testLinuxWindow() {
     return 1;
   }
   auto started = std::chrono::steady_clock::now();
-  auto failures = expectLinux(
-      {"sh", "-c",
-       "cp " + kShared + "/windowtest /tmp && chmod 755 /tmp/windowtest && (setsid " +
-           "/tmp/windowtest '" + kTitle + "' </dev/null >/tmp/window 2>&1 &) && while [ ! -s " +
-           "/tmp/window ]; do sleep 0.1; done; cut -d ' ' -f 1 /tmp/window"},
-      0, "shown\n", 60);
+  auto failures =
+      expectLinux({"sh", "-c",
+                   "cp " + kShared + "/windowtest /tmp && chmod 755 /tmp/windowtest && (setsid " +
+                       "/tmp/windowtest '" + kTitle + "' '" + kNotification +
+                       "' </dev/null >/tmp/window 2>&1 &) && while [ ! -s " +
+                       "/tmp/window ]; do sleep 0.1; done; cut -d ' ' -f 1 /tmp/window"},
+                  0, "shown\n", 60);
   base::logInfo("Linux: a program's window was shown after %lld ms.",
                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                            std::chrono::steady_clock::now() - started)
                                            .count()));
+  if (auto line = pressLinuxButton(kTitle);
+      line != std::string(kNotification) + ": Is anybody there?") {
+    base::logError("Linux: a program's notification shows as \"%s\".", line.c_str());
+    ++failures;
+  }
+  failures += expectLinux(
+      {"sh", "-c",
+       "while [ $(wc -l </tmp/window) -lt 2 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
+      0, "pressed answer\n", 30);
   auto window = linuxWindow(kTitle, true);
   if (!window || (window->kind != automation::Kind::Window) || !window->shown) {
     base::logError("Linux: a program's window is %s.", !window ? "not listed" : "not on screen");
@@ -2220,7 +2280,7 @@ int testLinuxWindow() {
   }
   failures += expectLinux(
       {"sh", "-c",
-       "while [ $(wc -l </tmp/window) -lt 2 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
+       "while [ $(wc -l </tmp/window) -lt 3 ]; do sleep 0.1; done; tail -n 1 /tmp/window"},
       0, "closed\n", 30);
   for (int tries = 0; linuxWindow(kTitle); ++tries) {
     if (tries == 50) {

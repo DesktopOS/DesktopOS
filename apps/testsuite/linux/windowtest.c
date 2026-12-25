@@ -11,8 +11,12 @@
 // to the window bridge (services/vms/bridge.md). It draws in shared memory. Built for Linux with no
 // C library. testLinuxWindow in ../guests.cpp runs it, and tools/drive/linux.json.
 //
-//   windowtest [TITLE]   prints "shown WIDTHxHEIGHT" once the window's first frame is shown, and
-//                        "closed" and ends when it is asked to close
+//   windowtest [TITLE [NOTIFICATION]]
+//
+// It prints "shown WIDTHxHEIGHT" once the window's first frame is shown, and "closed" and ends when
+// it is asked to close. Given NOTIFICATION, it sends a critical one of that title and a button on
+// the message bus once the window is shown, and prints "pressed" and the button's key once a person
+// has pressed it.
 //
 // The window is a checkerboard with a border that touches its edges. It shows a square for each key
 // pressed, whose color is the key's, and a press of a pointer button opens a popup at the pointer
@@ -123,6 +127,8 @@ static uint32_t frame;
 static uint32_t keys[kMostKeys];
 static size_t keyCount;
 static int32_t pointerX, pointerY;
+static char **environment;
+static const char *notification;
 
 // The request being written.
 static uint32_t words[256];
@@ -353,6 +359,220 @@ static void sayNumber(int number) {
   say(digits + at);
 }
 
+static void sayShown(void) {
+  say("shown ");
+  sayNumber(window.width);
+  say("x");
+  sayNumber(window.height);
+  say("\n");
+}
+
+static const char *variable(char **environment, const char *name) {
+  for (; *environment; ++environment) {
+    const char *each = *environment;
+    size_t at = 0;
+    while (name[at] && each[at] == name[at]) {
+      ++at;
+    }
+    if (!name[at] && each[at] == '=') {
+      return &each[at + 1];
+    }
+  }
+  fail(name, 0);
+}
+
+// Connects to a socket in the directory Linux's sockets are in.
+static int connectTo(const char *name) {
+  struct {
+    uint16_t family;
+    char path[108];
+  } address = {kUnixSocket, {}};
+  const char *parts[] = {variable(environment, "XDG_RUNTIME_DIR"), "/", name};
+  size_t at = 0;
+  for (size_t part = 0; part < 3; ++part) {
+    size_t length = lengthOf(parts[part]);
+    if (at + length >= sizeof(address.path)) {
+      fail("the socket's path is too long", (long)length);
+    }
+    memcpy(&address.path[at], parts[part], length);
+    at += length;
+  }
+  long made = call(kSocket, kUnixSocket, kStream, 0, 0, 0, 0);
+  long status = made < 0 ? made : call(kConnect, made, (long)&address, sizeof(address), 0, 0, 0);
+  if (status < 0) {
+    fail(name, status);
+  }
+  return (int)made;
+}
+
+// The message bus, whose messages are a header, padded to 8 bytes, and a body. Each value in one is
+// aligned to its size.
+
+static uint8_t text[1024];
+static size_t written;
+
+static void align(size_t to) {
+  while (written % to) {
+    text[written++] = 0;
+  }
+}
+
+static void putNumber(uint32_t value) {
+  align(4);
+  memcpy(&text[written], &value, sizeof(value));
+  written += sizeof(value);
+}
+
+static void putText(const char *value) {
+  size_t length = lengthOf(value);
+  putNumber((uint32_t)length);
+  if (written + length >= sizeof(text) / 2) {
+    fail("a message is too long", (long)length);
+  }
+  memcpy(&text[written], value, length + 1);
+  written += length + 1;
+}
+
+static void putType(const char *value) {
+  size_t length = lengthOf(value);
+  text[written++] = (uint8_t)length;
+  memcpy(&text[written], value, length + 1);
+  written += length + 1;
+}
+
+// Begins an array of values aligned to `to`, whose length goes where this returns.
+static size_t beginArray(size_t to) {
+  putNumber(0);
+  size_t array = written - sizeof(uint32_t);
+  align(to);
+  return array;
+}
+
+static void endArray(size_t array, size_t to) {
+  size_t from = (array + sizeof(uint32_t) + to - 1) / to * to;
+  uint32_t size = (uint32_t)(written - from);
+  memcpy(&text[array], &size, sizeof(size));
+}
+
+static void putField(uint8_t field, const char *type, const char *value) {
+  align(8);
+  text[written++] = field;
+  putType(type);
+  if (type[0] == 'g') {
+    putType(value);
+  } else {
+    putText(value);
+  }
+}
+
+static void putHeader(const char *path, const char *interface, const char *name, const char *type) {
+  static uint32_t serial;
+  written = 0;
+  // Little-endian, a method's call, with no flags, of the first version of the protocol.
+  memcpy(text, "l\1\0\1", 4);
+  written = 4;
+  putNumber(0);
+  putNumber(++serial);
+  size_t fields = beginArray(8);
+  putField(1, "o", path);
+  putField(2, "s", interface);
+  putField(3, "s", name);
+  putField(6, "s", interface);
+  if (type[0]) {
+    putField(8, "g", type);
+  }
+  endArray(fields, 8);
+  align(8);
+}
+
+static void sendMessage(int bus, size_t body) {
+  uint32_t size = (uint32_t)(written - body);
+  memcpy(&text[4], &size, sizeof(size));
+  long sent = call(kWrite, bus, (long)text, (long)written, 0, 0, 0);
+  if (sent != (long)written) {
+    fail("sending a message", sent);
+  }
+}
+
+static void receive(int bus, uint8_t *into, size_t length) {
+  while (length) {
+    long taken = call(kRead, bus, (long)into, (long)length, 0, 0, 0);
+    if (taken <= 0) {
+      fail("the message bus ended", taken);
+    }
+    into += taken;
+    length -= (size_t)taken;
+  }
+}
+
+static bool holds(const uint8_t *bytes, size_t length, const char *wanted) {
+  size_t size = lengthOf(wanted) + 1;
+  for (size_t at = 0; at + size <= length; ++at) {
+    if (same((const char *)&bytes[at], wanted)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Sends the notification, and waits for its button to be pressed.
+static void notify(void) {
+  int bus = connectTo("bus");
+  // As the user, whose number, 1000, is written in hexadecimal digits of its decimal ones.
+  static const char greeting[] = "\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n";
+  call(kWrite, bus, (long)greeting, sizeof(greeting) - 1, 0, 0, 0);
+  uint8_t byte = 0;
+  while (byte != '\n') {
+    receive(bus, &byte, 1);
+  }
+  putHeader("/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "");
+  sendMessage(bus, written);
+
+  putHeader("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+            "susssasa{sv}i");
+  size_t body = written;
+  putText("windowtest");
+  putNumber(0);
+  putText("");
+  putText(notification);
+  putText("Is anybody there?");
+  size_t actions = beginArray(4);
+  putText("answer");
+  putText("Answer");
+  endArray(actions, 4);
+  size_t hints = beginArray(8);
+  putText("urgency");
+  putType("y");
+  text[written++] = 2;
+  endArray(hints, 8);
+  putNumber((uint32_t)-1);
+  sendMessage(bus, body);
+
+  static uint8_t received[4096];
+  for (;;) {
+    uint32_t sizes[4];
+    receive(bus, received, sizeof(sizes));
+    memcpy(sizes, received, sizeof(sizes));
+    size_t head = (sizeof(sizes) + sizes[3] + 7) / 8 * 8;
+    if (head + sizes[1] > sizeof(received)) {
+      fail("a message is too long", (long)sizes[1]);
+    }
+    receive(bus, received + sizeof(sizes), head - sizeof(sizes) + sizes[1]);
+    // An error is the third type of message, and a signal the fourth. The key follows the
+    // notification's number and its own length.
+    if (received[1] == 3) {
+      fail("the notification was refused", 0);
+    }
+    if (received[1] == 4 && sizes[1] > 8 && holds(received, head, "ActionInvoked")) {
+      say("pressed ");
+      say((const char *)&received[head + 8]);
+      say("\n");
+      break;
+    }
+  }
+  call(kClose, bus, 0, 0, 0, 0, 0);
+}
+
 // Takes an event: what `object` says, and the arguments it says it with.
 static void take(uint32_t object, uint32_t event, const uint32_t *arguments) {
   if (object == kDisplay && event == kDisplayError) {
@@ -416,57 +636,19 @@ static void take(uint32_t object, uint32_t event, const uint32_t *arguments) {
     draw(&window);
   } else if (object == frame) {
     frame = 0;
-    say("shown ");
-    sayNumber(window.width);
-    say("x");
-    sayNumber(window.height);
-    say("\n");
-  }
-}
-
-static const char *variable(char **environment, const char *name) {
-  for (; *environment; ++environment) {
-    const char *each = *environment;
-    size_t at = 0;
-    while (name[at] && each[at] == name[at]) {
-      ++at;
+    sayShown();
+    if (notification) {
+      notify();
     }
-    if (!name[at] && each[at] == '=') {
-      return &each[at + 1];
-    }
-  }
-  fail(name, 0);
-}
-
-static void connect_(char **environment) {
-  struct {
-    uint16_t family;
-    char path[108];
-  } address = {kUnixSocket, {}};
-  const char *parts[] = {variable(environment, "XDG_RUNTIME_DIR"), "/",
-                         variable(environment, "WAYLAND_DISPLAY")};
-  size_t at = 0;
-  for (size_t part = 0; part < 3; ++part) {
-    size_t length = lengthOf(parts[part]);
-    if (at + length >= sizeof(address.path)) {
-      fail("the socket's path is too long", (long)length);
-    }
-    memcpy(&address.path[at], parts[part], length);
-    at += length;
-  }
-  connection = (int)call(kSocket, kUnixSocket, kStream, 0, 0, 0, 0);
-  long status = connection < 0
-                    ? connection
-                    : call(kConnect, connection, (long)&address, sizeof(address), 0, 0, 0);
-  if (status < 0) {
-    fail("connecting to Wayland", status);
   }
 }
 
 [[noreturn]] void start(long *stack) {
   char **arguments = (char **)&stack[1];
-  connect_(&arguments[stack[0] + 1]);
+  environment = &arguments[stack[0] + 1];
+  connection = connectTo(variable(environment, "WAYLAND_DISPLAY"));
   const char *title = stack[0] > 1 ? arguments[1] : "Linux Window";
+  notification = stack[0] > 2 ? arguments[2] : nullptr;
   begin(kDisplay, kDisplayGetRegistry);
   add(kDisplay + 1);
   end(-1);

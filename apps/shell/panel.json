@@ -36,7 +36,8 @@
         "title": "May interrupt",
         "default": true
       },
-      "x-ui-entry-noun": "application"
+      "x-ui-entry-noun": "application",
+      "x-ui-entry-names": "applications"
     }
   }
 }

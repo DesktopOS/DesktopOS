@@ -112,8 +112,9 @@ keyboard.
 
 A program needs `windows:interrupt`. An installed application is given it on its
 [review sheet](policy.md#the-review-sheet), and a program started from a Terminal has it with
-[full access](../library/loader.md#declared-use). The time-critical status of a program without it is
-shown as Waiting for you, without its buttons.
+[full access](../library/loader.md#declared-use). [Linux's programs](vms/bridge.md#notifications) have
+it from the start, but for a [Linux tool](vms.md#linux-tools), which has a review sheet. The
+time-critical status of a program without it is shown as Waiting for you, without its buttons.
 
 An application is listed in the `system.panel.interrupt` setting, on the Panel page of Settings, once it
 has interrupted, where it can be turned off. That takes effect at once, on a status already showing too.
@@ -132,6 +133,7 @@ status](terminal.md#program-status)).
 | A Terminal | How a long command ended, and what programs in it [report](terminal.md#status) |
 | Files | Working with progress for a copy, move or delete that takes [more than two seconds](../library/ui/files.md#progress-and-errors), then New or Failed |
 | Chromium | Downloads as Working with progress, Waiting for you while one needs keeping, then New or Failed. A site's notifications as New, with the latest one's title and how many others are open |
+| Linux's programs | Their [notifications](vms/bridge.md#notifications), as a site's, on the program's window. Time-critical for one marked critical and for an incoming call |
 | The battery's item | Time-critical once it is [almost empty](power.md#the-battery-on-the-bar) |
 | The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop) |
 

@@ -300,6 +300,18 @@ std::string Catalog::nameOf(std::string_view application) const {
   return {};
 }
 
+std::string Catalog::titleOf(std::string_view application) const {
+  auto separator = application.find(kEntrySeparator);
+  if (separator != std::string_view::npos) {
+    if (const auto *entry = forProgram(application); entry && !entry->kept.empty()) {
+      return entry->name;
+    }
+  }
+  auto program = application.substr(0, separator);
+  auto name = nameOf(program);
+  return name.empty() ? std::string(program.substr(program.rfind('/') + 1)) : name;
+}
+
 const Entry *Catalog::forProgram(std::string_view application) const {
   if (auto separator = application.find(kEntrySeparator); separator != std::string_view::npos) {
     auto program = application.substr(0, separator);

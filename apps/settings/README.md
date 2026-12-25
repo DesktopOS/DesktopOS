@@ -182,7 +182,9 @@ drop-down starts on that entry and moves to the one the setting names next, whet
 here or elsewhere; an entry picked from the drop-down to look at stays shown until then. Add makes
 an entry of the name typed beside it, as Enter there does, with its settings at the entry schema's
 defaults, or a single value to give before it is saved; a name already in the map, or none, is
-refused with the reason in the status bar. Remove takes the chosen entry out, whether a person
+refused with the reason in the status bar. A map whose keys are applications
+(`"x-ui-entry-names": "applications"`) lists them by the names people know, and has no Add, since
+programs add to it. Remove takes the chosen entry out, whether a person
 added it or the schema ships it. Each is saved at once: an added entry as an empty object with any
 settings edited since, and a removed shipped entry as the `null` that removes it (see
 [library/settings.md](../../library/settings.md#persistence-and-precedence)). Restore defaults

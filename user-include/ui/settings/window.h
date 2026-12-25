@@ -47,6 +47,8 @@ public:
     std::vector<Form::Page> pages;
     // The applications an application setting chooses among (Form::applications), if any does.
     std::function<std::vector<Form::Choice>()> applications;
+    // An application's name, if a map of applications has any (Form::applicationName).
+    std::function<std::string(const std::string &)> applicationName;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -57,6 +59,7 @@ public:
         dialog_(executor, host), smoke_(options_.smoke) {
     form.pages = std::move(options_.pages);
     form.applications = std::move(options_.applications);
+    form.applicationName = std::move(options_.applicationName);
     form.fontFamilies = ui::installedFamilies;
     form.save = [this](Form::Saving when) { request(when); };
     // The path chosen is a complete edit, saved as one. The field is found again by its key, since

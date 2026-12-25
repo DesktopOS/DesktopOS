@@ -22,7 +22,7 @@ extern "C" {
 // A message is a header, then its structure, then whatever bytes follow it. Every field is
 // little-endian. Sizes and positions are in logical units unless they say pixels, and a scale is in
 // 120ths.
-#define DESKTOP_BRIDGE_VERSION 2u
+#define DESKTOP_BRIDGE_VERSION 3u
 #define DESKTOP_BRIDGE_PORT 1028u
 
 typedef struct desktop_bridge_header {
@@ -63,6 +63,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_OPEN_LINK = 25,
   DESKTOP_BRIDGE_CHOOSE = 26,
   DESKTOP_BRIDGE_CANCEL_CHOOSE = 27,
+  DESKTOP_BRIDGE_STATUS = 28,
 
   // From the worker.
   DESKTOP_BRIDGE_WELCOME = 64,
@@ -76,6 +77,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_DATA = 72,
   DESKTOP_BRIDGE_APPEARANCE = 73,
   DESKTOP_BRIDGE_CHOSEN = 74,
+  DESKTOP_BRIDGE_ANSWERED = 75,
 };
 
 // HELLO: the first message, sent once the bridge is connected.
@@ -441,6 +443,51 @@ typedef struct desktop_bridge_choose {
 typedef struct desktop_bridge_chosen {
   uint32_t request;
 } desktop_bridge_chosen;
+
+// STATUS: what the notifications of the window's program come to, in place of what the last STATUS
+// said, which the host shows as the window's status (services/status.md). The strings follow, each
+// ended by a zero byte: the title and the text of the one it is about, then for each button of its,
+// a name of lower-case letters, digits and hyphens, and what it says. With
+// DESKTOP_BRIDGE_STATUS_NEW it is the newest, and `others` is how many more there are. A window of
+// the kind DESKTOP_BRIDGE_WINDOW has a status, and no other.
+enum desktop_bridge_status_state {
+  DESKTOP_BRIDGE_STATUS_NONE = 0,
+  DESKTOP_BRIDGE_STATUS_NEW = 1,
+  // It interrupts a person.
+  DESKTOP_BRIDGE_STATUS_CRITICAL = 2,
+};
+
+// What one that interrupts is.
+enum desktop_bridge_status_kind {
+  DESKTOP_BRIDGE_STATUS_OTHER = 0,
+  DESKTOP_BRIDGE_STATUS_CALL = 1,
+  DESKTOP_BRIDGE_STATUS_ALARM = 2,
+};
+
+typedef struct desktop_bridge_status {
+  uint32_t window;
+  uint32_t state;
+  uint32_t kind;
+  uint32_t others;
+} desktop_bridge_status;
+
+// ANSWERED: what a person did about the window's status. The name of the button pressed follows.
+enum desktop_bridge_answer {
+  // They looked at the window, which ended a new one, or were looking already.
+  DESKTOP_BRIDGE_ANSWER_SEEN = 1,
+  // They chose it, which brings the window forward.
+  DESKTOP_BRIDGE_ANSWER_CHOSEN = 2,
+  // They pressed a button of one that interrupts, after which the program may bring one window
+  // forward.
+  DESKTOP_BRIDGE_ANSWER_PRESSED = 3,
+  // They dismissed one that interrupts, which ended it.
+  DESKTOP_BRIDGE_ANSWER_DISMISSED = 4,
+};
+
+typedef struct desktop_bridge_answered {
+  uint32_t window;
+  uint32_t answer;
+} desktop_bridge_answered;
 
 #ifdef __cplusplus
 }

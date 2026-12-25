@@ -844,10 +844,7 @@ private:
           toast.icon = item->state.icon;
         }
       } else {
-        toast.name = catalog_.nameOf(each.application);
-        if (toast.name.empty()) {
-          toast.name = each.application.substr(each.application.rfind('/') + 1);
-        }
+        toast.name = catalog_.titleOf(each.application);
         toast.picture = iconOfProgram(each.application);
       }
       toast.reported = std::move(each);
@@ -1540,16 +1537,13 @@ private:
     auto &item = *free;
     item.reported = false;
     item.state = {};
-    item.label = catalog_.nameOf(application);
+    item.label = catalog_.titleOf(application);
     item.bundle.clear();
     auto leaf = application.substr(application.rfind('/') + 1);
     for (const auto &bundle : catalog_.bundles()) {
       if (item.bundle.empty() && application == bundle + '/' + leaf) {
         item.bundle = bundle;
       }
-    }
-    if (item.label.empty()) {
-      item.label = leaf;
     }
     // A new item may come from a newer bundle, whose pictures may have changed.
     if (!item.bundle.empty()) {

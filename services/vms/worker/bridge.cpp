@@ -714,6 +714,20 @@ private:
       return true;
     }
 
+    case DESKTOP_BRIDGE_STATUS: {
+      desktop_bridge_status message;
+      std::vector<std::string> texts;
+      if (!take(payload, message) || (message.state > DESKTOP_BRIDGE_STATUS_CRITICAL) ||
+          (message.kind > DESKTOP_BRIDGE_STATUS_ALARM) || !readTexts(payload, texts)) {
+        return false;
+      }
+      auto shown = find(message.window);
+      once(shown, [self, shown, status = statusOf(message, texts)] {
+        self->executor_.spawn(setStatus(self, shown, status));
+      });
+      return true;
+    }
+
     default:
       return false;
     }
@@ -1314,6 +1328,18 @@ private:
     case window::Input::kDragEnded:
       sendInput(*shown, DESKTOP_BRIDGE_DRAG_ENDED, event.dragAction);
       break;
+    case window::Input::kStatusSeen:
+      answered(*shown, DESKTOP_BRIDGE_ANSWER_SEEN);
+      break;
+    case window::Input::kStatusChosen:
+      answered(*shown, DESKTOP_BRIDGE_ANSWER_CHOSEN);
+      break;
+    case window::Input::kStatusAction:
+      answered(*shown,
+               event.command.empty() ? DESKTOP_BRIDGE_ANSWER_DISMISSED
+                                     : DESKTOP_BRIDGE_ANSWER_PRESSED,
+               event.command);
+      break;
     default:
       break;
     }
@@ -1370,18 +1396,24 @@ private:
     (void)co_await link->host_->exchange.open(std::move(address));
   }
 
-  // Takes CHOOSE's strings, each ended by a zero byte.
-  static bool readQuestion(std::span<const uint8_t> payload, Exchange::Question &into) {
-    std::vector<std::string> texts;
-    for (auto rest = textOf(payload); !rest.empty();) {
-      auto end = rest.find('\0');
-      if (end == std::string::npos) {
+  // Takes strings, each ended by a zero byte.
+  static bool readTexts(std::span<const uint8_t> payload, std::vector<std::string> &into) {
+    while (!payload.empty()) {
+      auto end = std::ranges::find(payload, uint8_t{0});
+      if (end == payload.end()) {
         return false;
       }
-      texts.push_back(rest.substr(0, end));
-      rest.erase(0, end + 1);
+      auto length = static_cast<size_t>(end - payload.begin());
+      into.push_back(textOf(payload.first(length)));
+      payload = payload.subspan(length + 1);
     }
-    if (texts.size() < 3) {
+    return true;
+  }
+
+  // Takes CHOOSE's strings.
+  static bool readQuestion(std::span<const uint8_t> payload, Exchange::Question &into) {
+    std::vector<std::string> texts;
+    if (!readTexts(payload, texts) || (texts.size() < 3)) {
       return false;
     }
     into.title = caption(texts[0]);
@@ -1422,6 +1454,52 @@ private:
     desktop_bridge_chosen answer = {request};
     link->send(DESKTOP_BRIDGE_CHOSEN, answer,
                path.empty() ? "" : std::string_view(path.c_str(), path.size() + 1));
+  }
+
+  // Statuses.
+
+  // What STATUS says, as the host shows it: the newest notification's title and how many others
+  // there are, and the text too of one that interrupts, which is answered where it shows.
+  static window::Status statusOf(const desktop_bridge_status &message,
+                                 const std::vector<std::string> &texts) {
+    window::Status status;
+    if ((message.state == DESKTOP_BRIDGE_STATUS_NONE) || (texts.size() < 2)) {
+      return status;
+    }
+    if (message.state == DESKTOP_BRIDGE_STATUS_NEW) {
+      auto more =
+          message.others ? ", and " + std::to_string(message.others) + " more" : std::string();
+      status.state = window::StatusState::kNew;
+      status.line = window::statusText(texts[0], window::kMaximumStatusLine - more.size()) + more;
+      return status;
+    }
+    status.state = window::StatusState::kCritical;
+    status.kind = (message.kind == DESKTOP_BRIDGE_STATUS_CALL)    ? window::StatusKind::kCall
+                  : (message.kind == DESKTOP_BRIDGE_STATUS_ALARM) ? window::StatusKind::kAlarm
+                                                                  : window::StatusKind::kOther;
+    status.line = window::statusText(texts[1].empty() ? texts[0] : texts[0] + ": " + texts[1]);
+    for (size_t at = 2; at + 1 < texts.size(); at += 2) {
+      auto title = window::statusText(texts[at + 1], window::kMaximumStatusTitle);
+      if (!title.empty() && (status.actions.size() < window::kMaximumStatusActions)) {
+        status.actions.push_back({texts[at], std::move(title)});
+      }
+    }
+    return status;
+  }
+
+  void answered(const Shown &shown, desktop_bridge_answer answer, std::string_view name = {}) {
+    desktop_bridge_answered message = {shown.id, static_cast<uint32_t>(answer)};
+    send(DESKTOP_BRIDGE_ANSWERED, message, name);
+  }
+
+  static base::Task setStatus(Self link, ShownPointer shown, window::Status status) {
+    auto fresh = status.state == window::StatusState::kNew;
+    auto taken = co_await shown->window.setStatus(std::move(status));
+    if (!taken) {
+      base::logDebug("The compositor refused the status of a window of Linux's.");
+    } else if (fresh && (*taken == window::StatusState::kNone) && !shown->closed) {
+      link->answered(*shown, DESKTOP_BRIDGE_ANSWER_SEEN);
+    }
   }
 
   // The clipboard and drags.

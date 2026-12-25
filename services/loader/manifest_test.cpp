@@ -1387,7 +1387,8 @@ int run() {
     }
 
     for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
-             {R"({"program":"Tool","uses":["windows","audio","open","power.hold","devices:gpu",
+             {R"({"program":"Tool","uses":["windows","windows:interrupt","audio","open",
+                  "power.hold","devices:gpu",
                   "network","network:local","network:internet","network:internet/example.com"],
                   "files":{"/Home/Tool":"write"},"application":{"launch":[{"name":"Tool"}]}})",
               ""},

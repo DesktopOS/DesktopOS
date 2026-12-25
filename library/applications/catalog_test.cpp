@@ -389,6 +389,13 @@ int run() {
   expect(catalog.forProgram(entryIdentity(roots.user + "/Doom/Doom", "web/mail")) == mail &&
              catalog.forProgram(entryIdentity("terminal", "agent")) == agent,
          "A window for a kept entry finds that entry, its program named as the Loader names it.");
+  expect(
+      mail && agent &&
+          (catalog.titleOf(entryIdentity(roots.user + "/Doom/Doom", "web/mail")) == mail->name) &&
+          (catalog.titleOf(entryIdentity("Terminal", "agent")) == agent->name) &&
+          (catalog.titleOf(entryIdentity("Terminal", "gone")) == catalog.nameOf("Terminal")) &&
+          (catalog.titleOf("/Volumes/Stick/Tool/Tool") == "Tool"),
+      "An application is called by its entry's name, else its program's.");
   expect(catalog.forProgram(entryIdentity(roots.user + "/Doom/Doom", "web/gone")) ==
                  catalog.forProgram(roots.user + "/Doom/Doom") &&
              catalog.forProgram(entryIdentity("Terminal", "web/mail")) ==

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <open/instance.h>
 #include <open/intent.h>
 #include <string>
@@ -223,6 +224,8 @@ int run(int argc, char **argv) {
   VpnPage vpn(executor);
   MediaPage media;
   DefaultsPage defaults;
+  // The names of the applications a page lists, each looked up once.
+  std::map<std::string, std::string> names;
   FormWindow application(
       executor, std::move(registry),
       {.name = "Settings",
@@ -230,15 +233,26 @@ int run(int argc, char **argv) {
        .domain = std::move(domain),
        .pages = {about.page(), privacy.page(), encryption.page(), displays.page(), mouse.page(),
                  vpn.page(), media.page(), defaults.page()},
-       .applications = [] {
-         applications::Catalog catalog;
-         catalog.read();
-         std::vector<Form::Choice> choices;
-         for (const auto &handler : catalog.handlers()) {
-           choices.push_back({handler.name, handler.application()});
-         }
-         return choices;
-       }});
+       .applications =
+           [] {
+             applications::Catalog catalog;
+             catalog.read();
+             std::vector<Form::Choice> choices;
+             for (const auto &handler : catalog.handlers()) {
+               choices.push_back({handler.name, handler.application()});
+             }
+             return choices;
+           },
+       .applicationName =
+           [&names](const std::string &application) {
+             auto [name, added] = names.try_emplace(application);
+             if (added) {
+               applications::Catalog catalog;
+               catalog.read();
+               name->second = catalog.titleOf(application);
+             }
+             return name->second;
+           }});
   about.attach(application.host);
   privacy.attach(application.host);
   encryption.attach(application.host);

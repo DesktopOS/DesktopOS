@@ -272,6 +272,11 @@ public:
   // An entry's identity names its program.
   std::string nameOf(std::string_view application) const;
 
+  // What to call an application where it is told from others, as in a list or as it interrupts: for
+  // an entry's identity the entry's name, as the launcher lists it, and otherwise nameOf's or its
+  // program's name.
+  std::string titleOf(std::string_view application) const;
+
   // Whether the application, named as forProgram names it, declares `"instances": "single"`, so
   // that the Open service gives its running instance each later opening
   // (services/open.md#single-instances).
