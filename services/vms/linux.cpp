@@ -579,7 +579,16 @@ int main(int argc, char *argv[]) {
       options.install ? agent::kStartInstall : 0, command, answer.results().getDirectory().cStr(),
       answer.results().getEnvironment().cStr(), answer.results().getAllowed());
   if (answer.handles.commands.valid()) {
-    serveCommands(answer.handles.commands.take(), *options.desktop);
+    // A tool's, which the person let it have as the settings have the profile.
+    if (std::string error; !options.desktop) {
+      options.desktop.emplace();
+      if (!settings::sandbox::read(answer.results().getProfile().cStr(), *options.desktop, error) ||
+          options.desktop->full) {
+        fail("The sandbox profile " + std::string(answer.results().getProfile().cStr()) +
+             " cannot be used.");
+      }
+    }
+    serveCommands(answer.handles.commands.take(), std::move(*options.desktop));
   }
   auto status = carry(answer.handles.session.take(), start, true);
   hangUpCommands();

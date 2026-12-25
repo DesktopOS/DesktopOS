@@ -37,8 +37,8 @@ sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
 
 - **Who it says is asking.** "Open Doom?", by the bundle's name, with its program's path under it,
   never a name its manifest gives itself.
-- **What it asks.** "It asks to:", then each `uses` entry asked about and each folder of `files`,
-  each a check box saying in a person's words what it lets the application do, such as "Connect to
+- **What it asks.** "It asks to:", then each `uses` entry asked about, each folder of `files`, and for
+  a [Linux tool](vms.md#linux-tools) with a `desktop` profile, the host's commands it runs under it, each a check box saying in a person's words what it lets the application do, such as "Connect to
   the internet". Under it the sheet says what else there is to know, such as that what can reach the
   internet can send what it reads; then, attributed to the application ("Doom says: ..."),
   the reason its manifest gives (`application.reasons`, see

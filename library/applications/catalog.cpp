@@ -383,6 +383,7 @@ std::optional<LinuxTool> Catalog::readLinuxTool(std::string_view application) co
                    .path = roots_.user + '/' + name + '/' + name,
                    .image = std::move(manifest.tool.image),
                    .command = std::move(manifest.tool.command),
+                   .desktop = std::move(manifest.tool.desktop),
                    .uses = std::move(manifest.declaration.uses)};
 }
 

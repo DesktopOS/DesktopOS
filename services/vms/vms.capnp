@@ -37,13 +37,16 @@ interface VmManager {
   #
   # With `desktop`, the caller runs the commands of the host's that programs in Linux ask for with
   # `desktop` on the command's behalf, which come on `commands`, a channel that speaks HostCommands,
-  # until the caller closes it. Start names them by `allowed`, which is not 0. See
+  # until the caller closes it. Start names them by `allowed`, which is not 0. The caller does so
+  # for a Linux tool too, whatever `desktop` says, where the manifest asks for it and the person
+  # allowed it, under the sandbox profile the answer's `profile` names. See
   # services/vms.md#desktop-commands-in-linux.
   run @0 (directory :Text, guest :Text, environment :Text, hosts :List(Text), prepared :Bool,
           desktop :Bool)
       -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text,
           environment :Text, prepare :Bool, command :List(Text),
-          commands :UInt32 $Rpc.handle(channel) $Rpc.speaks("HostCommands"), allowed :UInt32);
+          commands :UInt32 $Rpc.handle(channel) $Rpc.speaks("HostCommands"), allowed :UInt32,
+          profile :Text);
 
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/vms.md#what-runs-in-a-guest.

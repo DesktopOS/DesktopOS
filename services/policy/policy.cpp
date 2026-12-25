@@ -1132,7 +1132,7 @@ private:
     }
     loader::LinuxTool tool;
     asked.linux = loader::parseLinuxTool(text, tool, error) && tool.provided;
-    asked.items = itemsOf(declaration);
+    asked.items = asked.linux ? itemsOf(declaration, tool) : itemsOf(declaration);
     return SystemCallError::kSuccess;
   }
 

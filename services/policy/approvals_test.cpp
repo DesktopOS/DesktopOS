@@ -45,6 +45,12 @@ void testItems() {
                                    {Kind::kUse, "wireless", false},
                                    {Kind::kFolder, "/Home/Doom", false}},
         "items are the uses a person is asked about and the folders");
+  auto declared = items;
+  desktop::loader::LinuxTool tool;
+  check(desktop::policy::itemsOf(doom(), tool) == declared, "a Linux tool is asked about the same");
+  tool.desktop = "Inspect";
+  declared.push_back({Kind::kUse, "vms:inspect", false});
+  check(desktop::policy::itemsOf(doom(), tool) == declared, "and about the profile it asks for");
 }
 
 // An application never reviewed has everything to answer and nothing approved; once answered,

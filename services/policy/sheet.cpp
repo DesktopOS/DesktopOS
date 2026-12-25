@@ -8,6 +8,7 @@
  **********************************************************/
 #include "sheet.h"
 
+#include "../loader/manifest.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkRect.h"
@@ -53,6 +54,8 @@ Meaning meaningOfUse(const std::string &entry) {
       {"windows:interrupt",
        {"Interrupt you", "For what cannot wait, such as a call, over the lock screen too."}},
       {kLinuxControllers, {"Use game controllers", {}}},
+      {loader::kInspectUse.data(),
+       {"See your settings and what the computer is doing", "It can ask you to change settings."}},
       {"vms.docker",
        {"Run Docker containers",
         "Containers reach what Linux may reach. You are asked before Linux is given another "

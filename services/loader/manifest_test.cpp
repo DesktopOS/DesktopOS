@@ -1394,6 +1394,13 @@ int run() {
       std::fprintf(stderr, "A linux section was read wrongly: %s.\n", error.c_str());
       ++failures;
     }
+    if (!tool.desktop.empty() ||
+        !loader::parseLinuxTool(R"({"linux":{"image":"a","command":["b"],"desktop":"Inspect"}})",
+                                tool, error) ||
+        (tool.desktop != "Inspect")) {
+      std::fprintf(stderr, "A linux section's profile was read wrongly: %s.\n", error.c_str());
+      ++failures;
+    }
     if (!loader::parseLinuxTool(R"({"program":"Tool"})", tool, error) || tool.provided) {
       std::fprintf(stderr, "An absent linux section was read wrongly: %s.\n", error.c_str());
       ++failures;
@@ -1408,6 +1415,8 @@ int run() {
              {R"({"linux":{"image":"a","command":"b"}})", "array of strings"},
              {R"({"linux":{"image":"a\nb","command":["b"]}})", "control character"},
              {R"({"linux":{"image":"http://a/b","command":["b"]}})", "without encryption"},
+             {R"({"linux":{"image":"a","command":["b"],"desktop":"Diagnose"}})", "is \"Inspect\""},
+             {R"({"linux":{"image":"a","command":["b"],"desktop":true}})", "is \"Inspect\""},
          }) {
       if (loader::parseLinuxTool(text, tool, error) || error.find(expected) == std::string::npos ||
           tool.provided) {
@@ -1426,6 +1435,7 @@ int run() {
              ""},
             {R"({"program":"Tool","uses":["keys:ssh"]})", "keys:ssh"},
             {R"({"program":"Tool","uses":["network:tunnel"]})", "network:tunnel"},
+            {R"({"program":"Tool","uses":["vms:inspect"]})", "vms:inspect"},
             {R"({"program":"Tool","jit":true})", "jit"},
             {R"({"program":"Tool","application":{"opens":{"types":["text/plain"]}}})", "opens"},
             {R"({"program":"Tool","application":{"instances":"single"}})", "single instance"},

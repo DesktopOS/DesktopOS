@@ -194,6 +194,10 @@ struct LinuxTool {
   std::string image;
   std::vector<std::string> command;
 
+  // The sandbox profile the host's commands its programs run have, where the person allows them, or
+  // empty for none.
+  std::string desktop;
+
   // What its manifest declares it uses.
   std::vector<std::string> uses;
 

@@ -51,7 +51,7 @@ bool loadItem(const settings::Value &value, Item &item) {
   if (const auto *use = value.find("uses")) {
     if (!use->isString() || (value.asObject().size() != 1) ||
         ((loader::bundleUse(use->asString()) != loader::BundleUse::kAsked) &&
-         (use->asString() != kLinuxControllers))) {
+         (use->asString() != kLinuxControllers) && (use->asString() != loader::kInspectUse))) {
       return false;
     }
     item = {Item::Kind::kUse, use->asString(), false};
@@ -97,6 +97,14 @@ std::vector<Item> itemsOf(const loader::Declaration &declaration) {
   }
   for (const auto &folder : declaration.files) {
     items.push_back({Item::Kind::kFolder, folder.path, folder.write});
+  }
+  return items;
+}
+
+std::vector<Item> itemsOf(const loader::Declaration &declaration, const loader::LinuxTool &tool) {
+  auto items = itemsOf(declaration);
+  if (!tool.desktop.empty()) {
+    items.push_back({Item::Kind::kUse, std::string(loader::kInspectUse), false});
   }
   return items;
 }

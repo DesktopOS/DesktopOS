@@ -1521,6 +1521,13 @@ bool parseLinuxTool(std::string_view text, LinuxTool &tool, std::string &error) 
                       true, "linux \"command\"", read.command, error)) {
         return false;
       }
+    } else if (member.key() == "desktop") {
+      auto *profile = member.value().if_string();
+      if (!profile || (std::string_view(*profile) != kInspectProfile)) {
+        error = "linux \"desktop\" is \"" + std::string(kInspectProfile) + "\"";
+        return false;
+      }
+      read.desktop = kInspectProfile;
     } else {
       error = "unknown linux key \"" + std::string(member.key()) + "\"";
       return false;

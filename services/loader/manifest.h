@@ -241,8 +241,18 @@ struct LinuxTool {
   // bounds.
   std::vector<std::string> command;
 
+  // The sandbox profile the host's commands that its programs run have, if the person lets it run
+  // any, or empty for none: kInspectProfile, the only one a bundle may ask for. See
+  // services/vms.md#desktop-commands-in-linux.
+  std::string desktop;
+
   bool operator==(const LinuxTool &) const = default;
 };
+
+// The profile a Linux tool's `desktop` names, and the use a person's answer about it is kept as,
+// which no manifest declares.
+inline constexpr std::string_view kInspectProfile = "Inspect";
+inline constexpr std::string_view kInspectUse = "vms:inspect";
 
 // Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
@@ -274,8 +284,8 @@ bool parseTunnel(std::string_view text, Tunnel &tunnel, std::string &error);
 
 // Parses one manifest's `linux` section into `tool`, which is left empty when the manifest has
 // none. False, with `error` set to the reason, if the text is not JSON or the section is invalid:
-// an unknown key, no image or command, an image fetched without encryption, or a command a launch
-// entry could not have as arguments.
+// an unknown key, no image or command, an image fetched without encryption, a command a launch
+// entry could not have as arguments, or another profile than kInspectProfile.
 bool parseLinuxTool(std::string_view text, LinuxTool &tool, std::string &error);
 
 // Whether a manifest with a `linux` section declares only what a Linux guest can be given, and

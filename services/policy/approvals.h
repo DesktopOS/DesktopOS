@@ -16,6 +16,7 @@
 
 namespace desktop::loader {
 struct Declaration;
+struct LinuxTool;
 } // namespace desktop::loader
 
 // What a person answered on each application's review sheet, kept apart from the sheet and from the
@@ -40,6 +41,11 @@ struct Item {
 // The answer about whether a Linux guest may use the computer's game controllers, kept as a use no
 // manifest declares: of HID devices, Linux is given only those. See services/policy.md#linux.
 inline constexpr const char *kLinuxControllers = "devices:hid:controllers";
+
+// What a Linux tool (services/vms.md#linux-tools) asks a person for: what itemsOf says of its
+// declaration, and with the profile `desktop`, to run the host's commands under it, kept as
+// loader::kInspectUse, a use no manifest declares either.
+std::vector<Item> itemsOf(const loader::Declaration &declaration, const loader::LinuxTool &tool);
 
 // What `declaration` asks a person for: its `uses` entries a person is asked about, then its
 // folders, each in the order declared. The rest, `jit` among it, an application has as declared.

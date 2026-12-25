@@ -298,15 +298,17 @@ int run() {
 
   // A Linux tool is read from its manifest, and one declaring what no guest has is not installed.
   makeBundle(roots, "Tool", R"({"program":"Tool","uses":["network:internet/example.com"],
-                                "linux":{"image":"node:22","command":["npx","tool"]}})");
+                                "linux":{"image":"node:22","command":["npx","tool"],
+                                         "desktop":"Inspect"}})");
   makeBundle(roots, "Greedy", R"({"program":"Greedy","uses":["keys:ssh"],
                                   "linux":{"image":"node:22","command":["npx"]}})");
   catalog.read();
   auto tool = catalog.readLinuxTool(roots.user + "/Tool/Tool");
   expect(tool && tool->program == "Tool" && tool->path == roots.user + "/Tool/Tool" &&
              tool->image == "node:22" && tool->command == std::vector<std::string>{"npx", "tool"} &&
+             tool->desktop == "Inspect" &&
              tool->uses == std::vector<std::string>{"network:internet/example.com"},
-         "A Linux tool is read with its image, its command and what it uses.");
+         "A Linux tool is read with its image, its command, its profile and what it uses.");
   expect(catalog.readLinuxTool(roots.user + "/tool/TOOL") == tool,
          "A Linux tool is read by its path in any case, and named as it is spelled.");
   expect(!catalog.readLinuxTool(roots.user + "/Vpn/Vpn") && !catalog.readLinuxTool("terminal") &&

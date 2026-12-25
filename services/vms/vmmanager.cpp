@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #include "vmmanager.h"
+#include "../loader/manifest.h"
 #include "agent.h"
 #include "commands.h"
 #include "controllers.h"
@@ -225,6 +226,8 @@ struct Guest {
   // For a Linux tool's, what it uses, of what its manifest declares: what a person is asked about
   // where they approved it, and the rest.
   std::vector<std::string> uses;
+  // And whether the person lets its programs run the host's commands.
+  bool desktop = false;
 
   Worker *current = nullptr;
 
@@ -1610,6 +1613,8 @@ base::Async<SystemCallError> VmManager::review(Guest &guest, const applications:
   for (auto use : answer.results().getApproval().getUses()) {
     approved.emplace_back(use.cStr());
   }
+  guest.desktop =
+      !tool.desktop.empty() && std::ranges::contains(approved, std::string(loader::kInspectUse));
   guest.uses = tool.uses;
   // Of what a Linux tool may declare (loader::checkLinuxTool), a sheet asks about the network and
   // interrupting.
@@ -1800,7 +1805,11 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &c
   if (guest.current && (guest.current->uses != guest.uses)) {
     (void)co_await end(guest, true);
   }
-  auto acts = params.getDesktop() && co_await actFor(caller.session, guest);
+  auto acts =
+      (tool ? guest.desktop : params.getDesktop()) && co_await actFor(caller.session, guest);
+  if (tool && acts) {
+    context.results().setProfile(tool->desktop.c_str());
+  }
   auto [status, session] = co_await sessionOf(guest, ::SessionKind::COMMAND, 0, false);
   context.handles.session = std::move(session);
   caller.answer(context, status, &guest, acts ? ++named_ : 0);

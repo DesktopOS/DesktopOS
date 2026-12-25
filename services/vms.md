@@ -124,15 +124,15 @@ saved.
 
 A Linux tool is an [installed bundle](../library/loader.md#installed-bundles) whose manifest names
 an image and a command in place of a native program. Its `linux` section, which `parseLinuxTool`
-([manifest.h](loader/manifest.h)) reads, has an `image`, as `--environment` names one, and a
-`command`:
+([manifest.h](loader/manifest.h)) reads, has an `image`, as `--environment` names one, a
+`command`, and perhaps a `desktop`:
 
 ```
 {
   "program": "Notebook",
   "uses": ["network:internet/pypi.org", "network:internet/files.pythonhosted.org"],
   "files": {"/Home/Notebooks": "write"},
-  "linux": {"image": "python:3.14", "command": ["python3"]}
+  "linux": {"image": "python:3.14", "command": ["python3"], "desktop": "Inspect"}
 }
 ```
 
@@ -163,6 +163,11 @@ it by its path:
   manifest with another use, or one with `jit`, `media`, `tunnel` or a single instance, is not
   accepted (`checkLinuxTool`). A guest whose tool does not declare the first six has none of them. It
   draws on the GPU whether or not the tool declares it.
+- **The host's commands.** With `"desktop": "Inspect"`, the only profile a tool may name, the review
+  sheet also asks whether it may see your settings and what the computer is doing. Where the person
+  allows it, its programs run [desktop commands](#desktop-commands-in-linux) under that profile, as if
+  `linux` had been given `--desktop Inspect`. Taken back on the Privacy page, it has none from the next
+  time it is run. The answer is kept as `vms:inspect`, a use no manifest declares.
 - **Its servers** are not reached from the host, since the host's loopback is not a bundle's to
   listen on: the worker's `/tmp` is the one the bundle would have if it were opened with a program
   of its own.

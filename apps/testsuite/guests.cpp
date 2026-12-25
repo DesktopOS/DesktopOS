@@ -779,9 +779,9 @@ public:
 
   bool shared() const { return shared_; }
 
-  // Writes the answers, with kLater allowed where `later` says, and another host for the isolated
-  // guest where `host` does.
-  bool answer(bool later, bool host = false) {
+  // Writes the answers, with kLater allowed where `later` says, another host for the isolated guest
+  // where `host` does, and the host's commands declined the tool unless `inspect` allows them.
+  bool answer(bool later, bool host = false, bool inspect = true) {
     auto folder = [](const std::string &path, bool write) {
       return R"({"folder": ")" + path + R"(", "write": )" + (write ? "true" : "false") + "}";
     };
@@ -800,8 +800,10 @@ public:
               (alone ? folder(kAlone, true) + hosts : "") + R"(], "declined": [)" +
               (alone ? folder(kShared, true) : none) + "]}";
     }
+    const std::string commands = R"({"uses": "vms:inspect"})";
     kept += R"(, ")" + kToolProgram + R"(": {"approved": [)" + folder(kToolFolder, true) +
-            R"(, {"uses": "network:internet/host.test"}], "declined": []})";
+            R"(, {"uses": "network:internet/host.test"})" + (inspect ? ", " + commands : "") +
+            R"(], "declined": [)" + (inspect ? "" : commands) + "]}";
     if (!writeFile(kApprovals, kept + "}}")) {
       base::logError("Linux: %s could not be written (%s).", kApprovals.c_str(), strerror(errno));
       return false;
@@ -1828,16 +1830,19 @@ int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
 }
 
 // Installs the suite's Linux tool, whose command runs in `image`. It says where it runs, what is
-// there, what it was given and what it reaches.
+// there, what it was given, what it reaches and whether it runs one of the host's commands.
 bool installLinuxTool(const std::string &image) {
   auto manifest =
       R"({"program": "SuiteTool", "uses": ["network:internet/host.test"],
           "files": {")" +
       kToolFolder + R"(": "write"},
           "linux": {"image": ")" +
-      image + R"(", "command": ["sh", "-c", "pwd; cat )" + kAlone + R"(/alone.txt; echo \"$@\"; )" +
-      R"(echo \"$@\" > )" + kAlone + R"(/tool.txt; ls /User/Home; test -e ~/mine || echo apart; )" +
-      R"(nslookup -type=a later.test | grep -o REFUSED", "tool"]}})";
+      image + R"(", "desktop": "Inspect",
+                    "command": ["sh", "-c", "pwd; cat )" +
+      kAlone + R"(/alone.txt; echo \"$@\"; )" + R"(echo \"$@\" > )" + kAlone +
+      R"(/tool.txt; ls /User/Home; test -e ~/mine || echo apart; )" +
+      R"(nslookup -type=a later.test | grep -o REFUSED; )" +
+      R"(desktop AccessProbe service stats; echo $?", "tool"]}})";
   auto program = std::string("#!/Desktop/Tools/linux --tool\n");
   (void)mkdir("/User/Apps", 0755);
   return ((mkdir(kTool.c_str(), 0755) == 0) || (errno == EEXIST)) &&
@@ -1897,8 +1902,8 @@ int testLinuxTool(SharedFolders &folders) {
     base::logError("Linux: the suite's tool could not be installed (%s).", strerror(errno));
     return failures + 1;
   }
-  auto said = [](const std::string &given) {
-    return kAlone + "\nfor one\n" + given + "\nLinuxAlone\napart\nREFUSED\n";
+  auto said = [](const std::string &given, const char *desktop = "0") {
+    return kAlone + "\nfor one\n" + given + "\nLinuxAlone\napart\nREFUSED\n" + desktop + "\n";
   };
   output.clear();
   errors.clear();
@@ -1913,6 +1918,16 @@ int testLinuxTool(SharedFolders &folders) {
       runLinux({"--tool", "/User/Apps/SuiteTool/suitetool"}, output, 60, nullptr, &errors, kAlone);
   if ((status != 0) || (output != said(""))) {
     complain("a Linux tool named in another case", status, output, errors);
+  }
+  // Declined the host's commands since, as the Privacy page does.
+  output.clear();
+  errors.clear();
+  if (!folders.answer(true, true, false)) {
+    ++failures;
+  }
+  status = runLinux({"--tool", kToolProgram}, output, 60, nullptr, &errors, kAlone);
+  if ((status != 0) || (output != said("", "127"))) {
+    complain("a Linux tool declined the host's commands", status, output, errors);
   }
   status = openCommand({kToolProgram, "two"}, 60);
   if ((status != 0) || (readFile(kAlone + "/tool.txt") != "two\n")) {
