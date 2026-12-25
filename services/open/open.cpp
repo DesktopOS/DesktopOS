@@ -30,6 +30,7 @@
 #include <cctype>
 #include <chrono>
 #include <climits>
+#include <crashreporter.rpc.h>
 #include <cstdlib>
 #include <dirent.h>
 #include <drawing/icons.h>
@@ -1438,12 +1439,12 @@ private:
   // changed, as `grantor` sees them when it is not zero, for `asker`, with the files beside them it
   // declares it reads with them; then it lets the instance bring a window forward, where
   // `requester` is a program a person is using, and writes the opening itself. kPeerClosed when it
-  // has ended or stopped taking openings, so another is to be started; kBusy when it has left too
-  // many unread.
+  // has ended, crashed or stopped taking openings, so another is to be started; kBusy when it has
+  // left too many unread.
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening,
                                        std::vector<std::pair<std::string, bool>> files,
                                        uint64_t grantor, uint64_t asker, uint64_t requester) {
-    if (running.openings.peerId() == 0) {
+    if ((running.openings.peerId() == 0) || co_await crashed(running.session)) {
       co_return SystemCallError::kPeerClosed;
     }
     // The list changes only under the lock, which the caller holds throughout, so `running` stays.
@@ -1479,6 +1480,24 @@ private:
       (void)co_await remember(running.application, files);
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  // Whether a program crashed. One held for a debugger, which would read nothing it was given, has
+  // ended once this answers.
+  base::Async<bool> crashed(uint64_t session) {
+    auto opened = co_await base::openService(executor_, "crashreporter");
+    if (!opened.ok()) {
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::CrashReporter::kInterfaceId);
+    rpc::CrashReporter::Client reporter(transport);
+    transport.start();
+    auto request = reporter.letGoRequest();
+    request.setSession(session);
+    auto answer = co_await request.send();
+    transport.stop();
+    co_return answer.ok() && answer.results().getCrashed();
   }
 
   // Lets a program it opened, or the running instance given an opening, bring one of its windows

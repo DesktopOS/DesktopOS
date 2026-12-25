@@ -852,6 +852,9 @@ struct WindowStatus {
 enum SleepReason {
   # The computer restarted, or was shut down, while it was open.
   restarted @0;
+
+  # Its program crashed.
+  crashed @1;
 }
 
 # A window asleep, as Compositor.asleep lists it.
@@ -873,6 +876,9 @@ struct SleepingWindow {
 
   # Whether it is on screen, with the session unlocked.
   shown @7 :Bool;
+
+  # For one whose program crashed, the crash, as CrashReporter.recent identifies it.
+  crash @8 :UInt64;
 }
 
 # Owns the display and decides what is on screen. See services/windows.md.
@@ -885,8 +891,9 @@ struct SleepingWindow {
 # what lists the windows and reaches their controls (windows and automate). `windows:activate`, which
 # the Open service, VmManager and the Shell are given, lets a program bring one of its windows
 # forward (allowActivation). `windows:screenshots`, which only the Shell is given, reads what the screen
-# shows (screenshot). Who a caller is comes from its connection (Provider.connect), never from a
-# message.
+# shows (screenshot). `windows:crashes`, which only the crash reporter is given, says that a program
+# crashed (programCrashed). Who a caller is comes from its connection (Provider.connect), never from
+# a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -1272,6 +1279,13 @@ interface Compositor {
   # Closes a sleeping window, as its frame's close button does, forgetting its restore record.
   # kNotFound for a window that is not asleep, and kAccessDenied without `windows:desktop`.
   closeAsleep @51 (window :UInt32) -> ();
+
+  # Says that the program `session` crashed, as the Loader names it (Provider.connect), before its
+  # process ends: each of its windows that would come back after a restart falls asleep where it is,
+  # saying `crash`, and its others close. One that was on screen, that has no restore record, or whose
+  # program came back to it less than a minute ago waits for a person. Nothing happens for a program
+  # with no windows. kAccessDenied without `windows:crashes`. See services/restore.md.
+  programCrashed @52 (session :UInt64, crash :UInt64) -> ();
 }
 
 # What Compositor.showStatus does.

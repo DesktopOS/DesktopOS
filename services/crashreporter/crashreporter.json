@@ -1,6 +1,6 @@
 {
   "program": "CrashReporter",
   "services": ["crashreporter", "bar.crashreporter"],
-  "uses": ["network:local"],
+  "uses": ["network:local", "windows", "windows:crashes"],
   "start": "boot"
 }

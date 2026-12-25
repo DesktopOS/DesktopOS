@@ -35,6 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <vector>
+#include <window.rpc.h>
 
 // Receives each crash the Loader is offered and nothing else handled; see
 // services/crashreporter.md.
@@ -213,8 +214,8 @@ public:
     Named named;
     if (!parse(entry, named)) {
       if (entry == "dismiss-all") {
-        while (!held_.empty()) {
-          release(held_.front().identifier);
+        for (auto next = held(); next != stopped_.end(); next = held()) {
+          release(next->identifier);
         }
         listed_.clear();
         publish();
@@ -222,8 +223,10 @@ public:
       co_return bar::Form{};
     }
     if (named.action == "dismiss") {
-      release(named.identifier);
       dismiss(named.identifier);
+      if (const auto *crash = find(named.identifier)) {
+        (void)co_await letGo(crash->session);
+      }
       co_return bar::Form{};
     }
     const auto *crash = find(named.identifier);
@@ -260,6 +263,26 @@ public:
 
   const std::deque<Crash> &recent() const { return recent_; }
 
+  // See CrashReporter.letGo.
+  base::Async<bool> letGo(uint64_t session) {
+    if (!session) {
+      co_return false;
+    }
+    auto stopped = std::ranges::find(stopped_, session, &Stopped::session);
+    if (stopped == stopped_.end()) {
+      co_return debugger_.valid() && (debugged_ == session);
+    }
+    auto process = stopped->process;
+    if (stopped->held) {
+      release(stopped->identifier);
+      publish();
+    } else {
+      stopped->wanted = true;
+    }
+    (void)co_await base::Awaitable(executor_, process->handle());
+    co_return true;
+  }
+
 private:
   // The order matters: everything that needs the process is read before anything that may wait,
   // and a service, which other programs may be waiting on, or a helper, whose launcher is, is ended
@@ -269,6 +292,10 @@ private:
     capture(process.handle(), *crash);
     if (crash->service || crash->helper) {
       end(*crash, exception);
+    } else {
+      stopped_.push_back({crash->identifier, crash->session, crash->report, std::move(exception),
+                          std::make_shared<base::Process>(std::move(process))});
+      co_await tellCompositor(crash->session, crash->identifier);
     }
 
     name(*crash, symbols_);
@@ -293,18 +320,46 @@ private:
       co_return;
     }
 
-    // An application is held for Debug while the Shell can offer it, and ended otherwise. The
-    // kernel already keeps its other threads suspended, and the exception the raising thread.
-    const auto &kept = recent_.back();
-    if (!kept.service && item_.watched()) {
-      held_.push_back({kept.identifier, kept.report, std::move(exception), std::move(process)});
-      executor_.spawn(releaseLater(kept.identifier));
-    } else if (!kept.service) {
-      end(kept, exception);
+    // An application is held for Debug while the Shell can offer it, unless it is to be opened
+    // again, and ended otherwise. The kernel already keeps its other threads suspended, and the
+    // exception the raising thread.
+    auto stopped = std::ranges::find(stopped_, recent_.back().identifier, &Stopped::identifier);
+    if (stopped != stopped_.end()) {
+      stopped->held = true;
+      if (item_.watched() && !stopped->wanted) {
+        executor_.spawn(releaseLater(stopped->identifier));
+      } else {
+        release(stopped->identifier);
+      }
     }
 
     publish();
     co_return;
+  }
+
+  // Has the compositor keep the windows of a program that crashed, before the program ends and they
+  // close with it; see services/restore.md.
+  base::Async<bool> tellCompositor(uint64_t session, uint64_t identifier) {
+    auto opened = co_await base::openService(executor_, "windows");
+    if (!opened.ok()) {
+      base::logWarning("The compositor could not be told of a crash: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client compositor(transport);
+    transport.start();
+    auto request = compositor.programCrashedRequest();
+    request.setSession(session);
+    request.setCrash(identifier);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      base::logWarning("The compositor could not be told of a crash: %ld.",
+                       static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
   }
 
   // Ends a process that has been held for long enough, unless Debug gave it to a debugger.
@@ -318,14 +373,14 @@ private:
 
   // Ends a crashed process held for Debug, if it still is.
   void release(uint64_t identifier) {
-    auto held = std::ranges::find(held_, identifier, &Held::identifier);
-    if (held == held_.end()) {
+    auto stopped = held(identifier);
+    if (stopped == stopped_.end()) {
       return;
     }
     if (const auto *crash = find(identifier)) {
-      end(*crash, held->exception);
+      end(*crash, stopped->exception);
     }
-    held_.erase(held);
+    stopped_.erase(stopped);
   }
 
   // Gives a held crash to lldb-server, which waits for a debugger on kDebugPort, and answers with
@@ -333,27 +388,27 @@ private:
   // handle (kCrashStartupHandle), so it can read the process but not resume or change it. The
   // process ends when lldb-server lets it go.
   base::Async<bar::Form> debug(uint64_t identifier) {
-    auto held = std::ranges::find(held_, identifier, &Held::identifier);
+    auto stopped = held(identifier);
     const auto *crash = find(identifier);
-    if ((held == held_.end()) || !crash || debugger_.valid()) {
+    if ((stopped == stopped_.end()) || !crash || debugger_.valid()) {
       co_return bar::Form{};
     }
     auto form = debuggingForm(*crash, kDebugPort);
     auto program = crash->program;
     auto processId = crash->report.processId;
-    auto taken = std::move(*held);
-    held_.erase(held);
+    auto taken = std::move(*stopped);
+    stopped_.erase(stopped);
 
     auto pair = base::Channel::create();
     base::CrashHandoff handoff{taken.report, entryOf(*crash)};
-    Handle handles[2] = {taken.exception.handle(), taken.process.handle()};
+    Handle handles[2] = {taken.exception.handle(), taken.process->handle()};
     if (base::channelWrite(pair.first.handle(), &handoff, sizeof(handoff), handles, 2) !=
         SystemCallError::kSuccess) {
       base::logWarning("%s could not be given to a debugger.", program.c_str());
       co_return bar::Form{};
     }
     taken.exception.release();
-    taken.process.release();
+    taken.process->release();
 
     auto status = SystemCallError::kSuccess;
     auto opened = co_await base::openService(executor_, "loader");
@@ -378,6 +433,7 @@ private:
       status = launched.status();
       if (launched.ok()) {
         debugger_ = launched.handles.process.take();
+        debugged_ = taken.session;
         executor_.spawn(watchDebugger());
       }
       transport.stop();
@@ -417,8 +473,7 @@ private:
   void publish() {
     std::erase_if(listed_, [this](const Listed &each) { return !find(each.identifier); });
     for (auto &each : listed_) {
-      each.debuggable = !debugger_.valid() && (std::ranges::find(held_, each.identifier,
-                                                                 &Held::identifier) != held_.end());
+      each.debuggable = !debugger_.valid() && (held(each.identifier) != stopped_.end());
     }
     item_.publish(itemState(listed_));
   }
@@ -477,21 +532,38 @@ private:
     }
   }
 
-  // A crashed application held stopped for Debug.
-  struct Held {
-    uint64_t identifier;
+  // A crashed application that has not been ended: while its crash is recorded, and then while it
+  // is held for Debug.
+  struct Stopped {
+    uint64_t identifier = 0;
+    uint64_t session = 0;
     ExceptionReport report;
     base::Exception exception;
-    base::Process process;
+    // Shared with who waits for it to end.
+    std::shared_ptr<base::Process> process;
+    bool held = false;
+    // It is to be opened again, so it is not to be held.
+    bool wanted = false;
   };
+
+  // The held application whose crash is `identifier`, and the first held of any.
+  std::vector<Stopped>::iterator held(uint64_t identifier) {
+    return std::ranges::find_if(stopped_, [identifier](const Stopped &stopped) {
+      return stopped.held && (stopped.identifier == identifier);
+    });
+  }
+  std::vector<Stopped>::iterator held() {
+    return std::ranges::find(stopped_, true, &Stopped::held);
+  }
 
   base::Executor &executor_;
   SymbolCache symbols_{kKeptSymbolTables};
   std::deque<Crash> recent_;
-  std::vector<Held> held_;
+  std::vector<Stopped> stopped_;
 
-  // lldb-server, while it debugs a crash.
+  // lldb-server, while it debugs a crash, and the crashed program's session.
   base::Process debugger_;
+  uint64_t debugged_ = 0;
 
   // The bar item, and the crashes it shows, oldest first.
   bar::Publisher item_;
@@ -549,6 +621,12 @@ public:
       }
     }
     context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  base::rpc::Handled letGo(LetGoContext context) override {
+    context.results().setCrashed(co_await service_.letGo(context.params().getSession()));
+    context.reply();
     co_return;
   }
 

@@ -42,16 +42,19 @@ that keeps it from waiting on what crashed:
    captured, and the Loader starts it again or restarts the machine as it would for any service
    that ends ([when a service ends](../library/loader.md#when-a-service-ends)). A
    [helper](#helpers)'s launcher waits to see it end, so it is ended then too.
-3. **Name** each frame's object and function, from the objects' files: see
+3. **Keep an application's windows**, which close as it ends: the service tells the compositor of the
+   crash (`Compositor.programCrashed`), which puts them [to sleep](restore.md#after-a-crash).
+4. **Name** each frame's object and function, from the objects' files: see
    [Naming frames](#naming-frames).
-4. **Log** it: see [The log](#the-log).
-5. **Write** its [text report and minidump](#reports).
-6. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
+5. **Log** it: see [The log](#the-log).
+6. **Write** its [text report and minidump](#reports).
+7. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
    memory.
-7. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
+8. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
    service's [bar item](#on-the-desktop), it holds the process stopped for 15 seconds, so Debug can
-   give it to a debugger; Dismiss and Debug end the hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
-   already ended, is not shown on the desktop at all.
+   give it to a debugger; Dismiss, Debug and opening the application again end the hold sooner.
+   Otherwise, as in the test suite, it ends the process at once. A helper, already ended, is not shown
+   on the desktop at all.
 
 ## Helpers
 
@@ -215,10 +218,13 @@ Details… opens a dialog saying what happened, the first 8 frames of the thread
 exception, and where the report is; its only button is Close. Dismissing a crash takes it off the
 item; the reports stay.
 
-The service offers no way to start a crashed program again. All it knows of the program is the
-path of the file that crashed, which anything with write access to that directory could have put
-there, and opening that path would run it without the review an opening through the launcher gets.
-A person opens the application again from the launcher.
+The service starts no crashed program again. All it knows of the program is the path of the file that
+crashed, which anything with write access to that directory could have put there, and opening that
+path would run it without the review an opening through the launcher gets. A person opens the
+application again from its [window](restore.md#after-a-crash), which shows Details… too, or from the
+launcher; both go through the [Open service](open.md). It asks the crash reporter to let go of the
+[single instance](open.md#single-instances) it would give an opening to (`CrashReporter.letGo`), so that
+one held for Debug ends and another starts.
 
 ### Debugging a crash
 
@@ -247,8 +253,8 @@ leaves a position-independent program where it was linked; see
 
 ## Asking about crashes
 
-A program whose manifest declares `crashreporter` can ask what the service has kept since it
-started. `CrashReporter.recent` lists each crash in a line: the program, the process and thread,
+A program whose manifest declares `crashreporter`, which an installed application's cannot, can ask
+what the service has kept since it started. `CrashReporter.recent` lists each crash in a line: the program, the process and thread,
 when, what happened, and where its reports are. `CrashReporter.crash` gives one of them with its
 threads' frames and the objects loaded. A reply is one message, at most 64 KB, so it keeps the
 frames the log gives, 64 of the thread that raised the exception and 16 of each other, and drops

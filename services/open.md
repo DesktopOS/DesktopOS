@@ -130,7 +130,8 @@ bundle that does not as running as many times as it is opened, noting why
   program that asked for the opening is one a person is using.
 - **The roster forgets an instance that has gone.** It is dropped when its openings channel is
   found closed, as when it ends, or closes the channel as it starts to stop, and the next opening
-  starts another. An instance that leaves its openings unread until the channel fills makes later
+  starts another. One that crashed is asked of the [crash reporter](crashreporter.md#on-the-desktop),
+  which ends it if it is held for a debugger, and is forgotten too. An instance that leaves its openings unread until the channel fills makes later
   openings fail with `kBusy`.
 - **An instance outlives the service.** If the Open service starts again, each instance finds its
   channel closed and claims again with `rejoin`, which delivers nothing and fails with `kBusy` if

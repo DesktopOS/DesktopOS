@@ -332,6 +332,7 @@ program_sources += {
     'testsuite/meters.cpp',
     'testsuite/baritems.cpp',
     'testsuite/status.cpp',
+    'testsuite/asleep.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/attention.cpp',
     'testsuite/rpc.cpp',

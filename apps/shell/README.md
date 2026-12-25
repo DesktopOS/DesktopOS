@@ -208,7 +208,9 @@ for a new one, and adds each application that shows one to `system.panel.interru
 
 The shell draws what each window whose program is not running says, and has the Open service start
 the programs of those on screen ([restore.md](../../services/restore.md#waking-a-window)). It follows
-`Compositor.asleep`, and [asleep.cpp](asleep.cpp) does the rest.
+`Compositor.asleep`, and [asleep.cpp](asleep.cpp) does the rest. In a window whose program
+[crashed](../../services/restore.md#after-a-crash), Details… and Open are the crash's entries of the
+crash reporter's bar item: Details… opens its dialog, and Open dismisses it first.
 
 ## Bar items
 

@@ -3,7 +3,8 @@
 A window outlives the program behind it. When the computer restarts or is shut down, its windows come
 back where they were, **asleep**: each is still a tab or a tile with its title and icon, can be moved,
 resized and closed, and has no program running. Its program is started as the window is first shown,
-and takes the window up again. Nothing a person does not look at is started.
+and takes the window up again. Nothing a person does not look at is started. The windows of a program
+that crashes [fall asleep](#after-a-crash) where they are.
 
 What makes a window come back is in three parts, each kept by what knows it:
 
@@ -65,7 +66,8 @@ A window waits for a person to press **Open** in it rather than starting its pro
 
 - its program keeps no record for it, so a game does not start by itself;
 - the computer restarted again within a minute of restoring the windows. Whatever program made it do
-  so is not started into the same again.
+  so is not started into the same again;
+- its program crashed while the window was on screen, or less than a minute after coming back to it.
 
 An application that has been uninstalled leaves a window that says so. A program that ends, or has not
 opened its window within thirty seconds, leaves the window saying it could not be opened, with Open to
@@ -84,6 +86,22 @@ workspace.
 **Reopen windows** in Settings (`system.windows`, `restore`) turns all of it off: the workspaces come
 back empty. It is read as the windows would be restored.
 
+## After a crash
+
+The [crash reporter](crashreporter.md) tells the compositor of a program that crashed before its process
+ends (`Compositor.programCrashed`, which needs `windows:crashes`). Each of the program's windows that
+would come back after a restart falls asleep where it is, a fullscreen one in its frame again, and the
+others close. One that was on screen says that the program quit unexpectedly, with **Open**, and with
+**Details…** for as long as the crash is on [the bar](crashreporter.md#on-the-desktop). Open takes the
+crash off the bar, and ends a program held for a debugger before it opens another. A window that was
+hidden wakes as it is next shown.
+
+What a program kept for the window brings it back as after a restart: a record and a draft are written
+as things change, not as the program ends.
+
+The windows of a program that ends any other way close with it, whether it ends itself, is ended by a
+person, or is ended by the kernel [for want of memory](../kernel/memory/memory.md#reclamation).
+
 ## What a record cannot do
 
 - **Open anything but its own application.** The Shell names an application and an id; what is opened
@@ -93,7 +111,8 @@ back empty. It is read as the windows would be restored.
   was given before. Another is named to it all the same, and it says that it cannot read it.
 - **Be asked for by another program.** `Open.restore` needs `open:restore`, and listing, drawing and
   closing sleeping windows `windows:desktop`; only the Shell has them. Records are written through
-  `policy:windows`, which only the compositor has.
+  `policy:windows`, which only the compositor has, and only the crash reporter has `windows:crashes`,
+  so no program can put another's windows to sleep.
 
 ## What the applications keep
 
@@ -107,3 +126,12 @@ back empty. It is read as the windows would be restored.
 | Chromium | An id alone | Chromium's own last session of the profile |
 | Linux's programs | An id alone | The [saved guest](vms/bridge.md#windows-that-come-back), with the programs running in it |
 | Terminal | Its sandbox profile, and a file it was opened with | A [draft](terminal.md#after-a-restart) of its scrollback, directory and running command, under the window's id |
+
+## Testing
+
+The suite's `crashedWindows` opens a program that crashes with a window that comes back and one that
+does not, and checks that the first is listed asleep with its crash and the second goes; then a program
+that comes back to the window, whose identifier has to stay, and that closing it is for good.
+`linuxRestarted` checks [Linux's windows](vms/bridge.md#windows-that-come-back) across a restart. What
+the arrangement and the records hold is tested on the build machine, as `workspaces` and `policy
+restore records`.

@@ -1425,6 +1425,9 @@ public:
   desktop::ChannelHandle drawAsleep(uint32_t window, desktop::SystemCallError &error);
   bool closeAsleep(uint32_t window);
 
+  // Handles Compositor.programCrashed.
+  void programCrashed(uint64_t session, uint64_t crash);
+
   // Whether windows come back after a restart: system.windows' `restore`, asked when they would.
   void restoreWindows(std::function<bool()> wanted) { restoring_ = std::move(wanted); }
 
@@ -2165,10 +2168,14 @@ private:
     // Its program said that it is not to come back.
     bool passing = false;
 
+    // When its program last came back to it, or zero.
+    uint64_t wokenAt = 0;
+
     // Set while it has no program, and is shown in its place until one comes back to it. `restore`
     // is then only the id Open.restore takes, one of the compositor's own unless it is `recorded`.
     struct Asleep {
       ::SleepReason why = ::SleepReason::RESTARTED;
+      uint64_t crash = 0;
       bool recorded = false;
       bool waits = false;
 
@@ -3071,10 +3078,12 @@ private:
   void answerStatuses();
 
   // Windows without their programs (services/restore.md). settle() makes one asleep for the
-  // arrangement being restored, and gives its identifier; wakeAsleep() gives one the program that
-  // came back to it, whose window `woken` serves; and sleeperOf() is what is saved of a window, or
-  // nothing for one that does not come back.
+  // arrangement being restored, and gives its identifier; fallAsleep() makes a window of a program
+  // that crashed one; wakeAsleep() gives one the program that came back to it, whose window `woken`
+  // serves; and sleeperOf() is what is saved of a window, or nothing for one that does not come
+  // back.
   uint32_t settle(const desktop::compositor::Sleeper &sleeper);
+  void fallAsleep(uint32_t window, const desktop::compositor::Sleeper &sleeper, uint64_t crash);
   void wakeAsleep(Entry &asleep, Entry woken);
   std::optional<desktop::compositor::Sleeper> sleeperOf(uint32_t window);
 
@@ -3086,7 +3095,14 @@ private:
   // draws it.
   void blank(Entry &entry);
 
-  // What served sleeping windows whose programs came back, until each channel has closed.
+  // A sleeping window `identifier`, shown in `scene`; and the exchange of what serves `entry`, a
+  // window that falls asleep or whose program came back, for `next`, which takes its place, focus
+  // and all.
+  Entry asleepEntry(uint32_t identifier, const desktop::compositor::Sleeper &sleeper, Scene &scene);
+  void replace(Entry &entry, Entry next);
+
+  // What served windows that fell asleep or whose programs came back, until its channels have
+  // closed.
   std::vector<Entry> retired_;
   desktop::compositor::RestoreRecords records_{executor_};
   std::function<bool()> restoring_;
@@ -4570,13 +4586,22 @@ void Screen::placeSurface(uint32_t identifier, uint32_t surface, Rectangle area)
 void Screen::reap() {
   uint32_t successor = 0;
   auto motion = Motion::kSnap;
-  // What served a window whose program came back to it goes as a window's does.
+  // What served a window before another program, or none, had it goes as a window's does.
   std::erase_if(retired_, [](const Entry &entry) {
-    if (!entry.server->finished()) {
-      return false;
-    }
-    entry.service->disconnected(&entry.server->transport());
-    return entry.server->idle();
+    auto ended = [](WindowService &service, const desktop::rpc::Window::Server &server) {
+      if (!server.finished()) {
+        return false;
+      }
+      service.disconnected(&server.transport());
+      return server.idle();
+    };
+    return ended(*entry.service, *entry.server) &&
+           std::ranges::all_of(
+               entry.connections,
+               [&](const auto &connection) { return ended(*entry.service, *connection); }) &&
+           std::ranges::all_of(entry.embedded, [&](const auto &embedded) {
+             return ended(*embedded.service, *embedded.server);
+           });
   });
   for (auto entry = windows_.begin(); entry != windows_.end();) {
     // What drew a sleeping window may go, as the Shell starting again does, and another draws it.
@@ -6729,11 +6754,11 @@ void Screen::noticeCurrent() {
   noticeAsleep();
 }
 
-uint32_t Screen::settle(const desktop::compositor::Sleeper &sleeper) {
-  auto identifier = nextWindow_++;
+Screen::Entry Screen::asleepEntry(uint32_t identifier, const desktop::compositor::Sleeper &sleeper,
+                                  Scene &scene) {
   Entry entry{
       std::make_unique<WindowService>(
-          executor_, out().scene, *this, [this] { wake(); }, identifier, sleeper.title,
+          executor_, scene, *this, [this] { wake(); }, identifier, sleeper.title,
           WindowService::Reposition{},
           [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
           WindowService::Dialog{}, WindowService::Resize{}, WindowService::Capture{},
@@ -6745,6 +6770,12 @@ uint32_t Screen::settle(const desktop::compositor::Sleeper &sleeper) {
   entry.asleep->recorded = !sleeper.id.empty();
   entry.asleep->waits = sleeper.waits || sleeper.id.empty();
   entry.icon = iconFor(sleeper.application);
+  return entry;
+}
+
+uint32_t Screen::settle(const desktop::compositor::Sleeper &sleeper) {
+  auto identifier = nextWindow_++;
+  auto entry = asleepEntry(identifier, sleeper, out().scene);
   entry.output = workspaces_.current();
   windows_.push_back(std::move(entry));
   return identifier;
@@ -6756,9 +6787,11 @@ std::optional<desktop::compositor::Sleeper> Screen::sleeperOf(uint32_t window) {
     return std::nullopt;
   }
   if (entry->asleep) {
+    // A crash is forgotten as the computer restarts, so it keeps no window waiting past that.
     return desktop::compositor::Sleeper{entry->application, entry->service->title(),
                                         entry->asleep->recorded ? entry->restore.id : std::string(),
-                                        entry->asleep->waits};
+                                        entry->asleep->waits &&
+                                            (entry->asleep->why != ::SleepReason::CRASHED)};
   }
   // One with no record comes back only as a program to start afresh, so it has to be an application
   // a person knows, and one that asked to float is a part of its program's others.
@@ -6847,37 +6880,106 @@ void Screen::forgetRestore(Entry &entry) {
 }
 
 void Screen::wakeAsleep(Entry &asleep, Entry woken) {
-  auto identifier = asleep.service->identifier();
   if (asleep.asleep->recorded) {
     woken.restore.id = asleep.restore.id;
   }
   // Where it is stays as it was, so the size its program asks for as it opens is kept for later.
   woken.returned = true;
+  woken.wokenAt = monotonicNow();
   woken.icon = iconFor(woken.application);
-  woken.output = asleep.output;
-  woken.placedOn = asleep.placedOn;
-  woken.attention = asleep.attention;
-  woken.content = asleep.content;
-  woken.ownContent = asleep.ownContent;
-  woken.menuAnchor = asleep.menuAnchor;
 
   // What was drawn meanwhile stays on screen until the program draws.
-  auto old = std::exchange(asleep, std::move(woken));
-  if (old.server) {
-    old.service->retire();
-    retired_.push_back(std::move(old));
-  }
-  if (seat_.focus() == identifier) {
-    desktop::compositor::Event event;
-    event.kind = desktop::compositor::Input::kFocused;
-    asleep.service->post(event);
-  }
+  replace(asleep, std::move(woken));
   if (file_) {
     file_->resume();
   }
   arrange();
   noteFocus();
   wake();
+}
+
+void Screen::replace(Entry &entry, Entry next) {
+  next.output = entry.output;
+  next.placedOn = entry.placedOn;
+  next.attention = entry.attention;
+  next.content = entry.content;
+  next.ownContent = entry.ownContent;
+  next.menuAnchor = entry.menuAnchor;
+  auto old = std::exchange(entry, std::move(next));
+  if (old.server) {
+    old.service->retire();
+    retired_.push_back(std::move(old));
+  }
+  if (seat_.focus() == entry.service->identifier()) {
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kFocused;
+    entry.service->post(event);
+  }
+}
+
+void Screen::programCrashed(uint64_t session, uint64_t crash) {
+  // Zero is every program the Loader started by itself.
+  if (!session) {
+    return;
+  }
+  std::vector<uint32_t> drawn;
+  for (const auto &entry : windows_) {
+    if (!entry.asleep && !entry.gone() && (drawerSessionOf(entry) == session)) {
+      drawn.push_back(entry.service->identifier());
+    }
+  }
+  for (auto window : drawn) {
+    if (auto sleeper = sleeperOf(window)) {
+      fallAsleep(window, *sleeper, crash);
+    } else if (auto *entry = entryFor(window)) {
+      entry->server->close();
+    }
+  }
+  if (!drawn.empty()) {
+    arrange();
+    noteFocus();
+    wake();
+  }
+}
+
+void Screen::fallAsleep(uint32_t window, const desktop::compositor::Sleeper &sleeper,
+                        uint64_t crash) {
+  if (seat_.relativeOwner() == window || seat_.keyboardOwner() == window) {
+    command(desktop::compositor::Command::kReleaseCapture);
+  }
+  if (dropTarget_ == window) {
+    dropTarget_ = 0;
+    dropItems_ = nullptr;
+  }
+  cancelDrag(window);
+  statuses_.forget(window);
+
+  auto *entry = entryFor(window);
+  auto &scene = outputAt(entry->placedOn).scene;
+  auto asleep = asleepEntry(window, sleeper, scene);
+  asleep.asleep->why = ::SleepReason::CRASHED;
+  asleep.asleep->crash = crash;
+  // A person saw it go, or its program may crash each time it starts.
+  auto settling = static_cast<uint64_t>(std::chrono::microseconds(kSettling).count());
+  if (visible(window) || (entry->wokenAt && (monotonicNow() - entry->wokenAt < settling))) {
+    asleep.asleep->waits = true;
+  }
+
+  // What it says needs its frame around it.
+  if (auto *workspace = workspaces_.holding(window);
+      workspace && (workspace->fullScreen() == window)) {
+    workspace->fullScreen(0);
+    outputAt(workspace->output).scene.settleEffects();
+  }
+  for (const auto &embedded : entry->embedded) {
+    scene.unembed(embedded.service->identifier());
+    embedded.server->close();
+  }
+  for (const auto &connection : entry->connections) {
+    connection->close();
+  }
+  entry->server->close();
+  replace(*entry, std::move(asleep));
 }
 
 desktop::ChannelHandle Screen::drawAsleep(uint32_t window, desktop::SystemCallError &error) {
@@ -6946,6 +7048,7 @@ void Screen::noticeAsleep() {
     auto window = entry.service->identifier();
     mix(window);
     mix(std::hash<std::string>()(entry.service->title()));
+    mix(entry.asleep->crash);
     mix(static_cast<size_t>(entry.asleep->why) * 4 + (entry.asleep->waits ? 2 : 0) +
         (!locked_ && visible(window) ? 1 : 0));
   }
@@ -6980,6 +7083,7 @@ void Screen::answerAsleep() {
       list[index].setRecorded(entry.asleep->recorded);
       list[index].setWhy(entry.asleep->why);
       list[index].setWaits(entry.asleep->waits);
+      list[index].setCrash(entry.asleep->crash);
       list[index].setShown(!locked_ && visible(window));
     }
     results.setGeneration(asleepGeneration_);
@@ -12108,14 +12212,14 @@ public:
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
                     std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar,
-                    bool media, bool interrupt, bool kept)
+                    bool media, bool interrupt, bool crashes, bool kept)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
         activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
-        bar_(bar), media_(media), interrupt_(interrupt), kept_(kept) {
+        bar_(bar), media_(media), interrupt_(interrupt), crashes_(crashes), kept_(kept) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -12534,6 +12638,20 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled programCrashed(ProgramCrashedContext context) override {
+    if (!crashes_) {
+      desktop::base::logWarning("%s may not say that a program crashed: it was not given "
+                                "windows:crashes.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.reap();
+    screen_.programCrashed(context.params().getSession(), context.params().getCrash());
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled showStatus(ShowStatusContext context) override {
     if (!allowed(context, "answer a window's status")) {
       co_return;
@@ -12908,6 +13026,9 @@ private:
 
   // `windows:interrupt`: statuses that interrupt a person.
   bool interrupt_ = false;
+
+  // `windows:crashes`: saying that a program crashed.
+  bool crashes_ = false;
   bool kept_ = false;
 };
 
@@ -12995,6 +13116,8 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "media"; });
     auto interrupt =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "interrupt"; });
+    auto crashes =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "crashes"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -13004,7 +13127,8 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots, bar, media, interrupt, parameters.getKept());
+        std::move(launchers), clipboard, screenshots, bar, media, interrupt, crashes,
+        parameters.getKept());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

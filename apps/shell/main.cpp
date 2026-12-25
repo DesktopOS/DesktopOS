@@ -1629,6 +1629,9 @@ private:
     if (notice_ == item.service && !now.shown) {
       notice_.reset();
     }
+    if (item.service == kCrashItem) {
+      asleep_.invalidate();
+    }
     invalidate();
     startItemSmoke();
   }
@@ -1805,6 +1808,40 @@ private:
   }
 
   // Shows an item's dialog in place of any surface.
+  // The crash reporter's entries for a crash (services/crashreporter/item.h), which a window whose
+  // program crashed offers too: whether it has details to show, showing them, and dismissing it.
+  static constexpr std::string_view kCrashItem = "bar.crashreporter";
+  static std::string crashEntry(const char *action, uint64_t crash) {
+    return std::string(action) + "-" + std::to_string(crash);
+  }
+
+  bool hasDetails(uint64_t crash) {
+    const auto *item = itemOf(kCrashItem);
+    auto details = crashEntry("details", crash);
+    return item && item->reported &&
+           std::ranges::any_of(item->state.menus, [&](const bar::Menu &menu) {
+             return std::ranges::contains(menu.entries, details, &bar::Entry::identifier);
+           });
+  }
+
+  void showDetails(uint64_t crash) {
+    if (auto *item = itemOf(kCrashItem)) {
+      executor_.spawn(activateItem(*item, crashEntry("details", crash)));
+    }
+  }
+
+  // Answers once the program that crashed has ended.
+  base::Async<bool> dismissCrash(uint64_t crash) {
+    auto *item = itemOf(kCrashItem);
+    auto connection = item ? connectionOf(*item) : nullptr;
+    if (!connection) {
+      co_return false;
+    }
+    auto request = connection->client.activateRequest();
+    request.setEntry(crashEntry("dismiss", crash).c_str());
+    co_return (co_await request.send()).ok();
+  }
+
   void showForm(Item &item, bar::Form form) {
     closeSurface();
     form_.reset(item.service, std::move(form));
@@ -3500,6 +3537,9 @@ private:
            },
        .titleOf = [this](const std::string &application) { return catalog_.titleOf(application); },
        .iconOf = [this](const std::string &application) { return iconOfProgram(application); },
+       .hasDetails = [this](uint64_t crash) { return hasDetails(crash); },
+       .showDetails = [this](uint64_t crash) { showDetails(crash); },
+       .dismiss = [this](uint64_t crash) { return dismissCrash(crash); },
        .idle = [this] { stopIfIdle(); }}};
 
   // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the

@@ -211,6 +211,8 @@ int testAttention();
 int exceptionChild(const char *mode);
 int testExceptions();
 int crashChild();
+int crashWindowChild(std::string_view again);
+int testCrashedWindows();
 int testCrashReporter();
 int guardedUseAfterFreeChild();
 int testGuardedHeap();
@@ -36103,6 +36105,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--crash")) {
     return desktop::crashChild();
   }
+  if ((argc == 2) && !strncmp(argv[1], "--crash-window=", 15)) {
+    return desktop::crashWindowChild(argv[1] + 15);
+  }
   if ((argc == 2) && !strncmp(argv[1], "--executor=", 11)) {
     return executorChild(argv[1] + 11);
   }
@@ -37073,6 +37078,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useStatus", desktop::useStatus)) {
+    return result;
+  }
+  if (auto result = runTest("crashedWindows", desktop::testCrashedWindows)) {
     return result;
   }
 

@@ -101,4 +101,10 @@ interface CrashReporter {
   # One crash `recent` lists, with its threads' frames and the objects loaded. kNotFound for one it
   # does not list.
   crash @2 (identifier :UInt64) -> (crash :Crash);
+
+  # Whether the program `session`, as the Loader names it (Provider.connect), crashed and has not
+  # ended. One held for a debugger is held no longer, and is answered once it has ended; one a
+  # debugger has stays as it is. The Open service asks before it gives a running instance an opening
+  # (services/open.md#single-instances).
+  letGo @3 (session :UInt64) -> (crashed :Bool);
 }

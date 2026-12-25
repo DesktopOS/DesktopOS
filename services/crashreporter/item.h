@@ -38,7 +38,8 @@ struct Listed {
 };
 
 // What an entry's or a form's identifier names: an action and the crash it is for, as
-// "debug-12" names Debug for crash 12. False for an identifier that is not one of these.
+// "debug-12" names Debug for crash 12. The Shell names Details and Dismiss so too, for a window
+// whose program crashed. False for an identifier that is not one of these.
 struct Named {
   std::string action;
   uint64_t identifier = 0;

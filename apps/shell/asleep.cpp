@@ -81,8 +81,9 @@ void Asleep::take(capnp::List<SleepingWindow>::Reader listed, rpc::Compositor::C
   }
   compositor_ = &compositor;
   std::erase_if(windows_, [&](const Held &window) {
+    // One whose program came back to it and has crashed since is another, though it has its number.
     auto stays = std::any_of(listed.begin(), listed.end(), [&](const auto &each) {
-      return each.getWindow() == window->identifier;
+      return (each.getWindow() == window->identifier) && (each.getCrash() == window->crash);
     });
     if (!stays) {
       release(window);
@@ -95,6 +96,7 @@ void Asleep::take(capnp::List<SleepingWindow>::Reader listed, rpc::Compositor::C
     if (found == windows_.end()) {
       found = windows_.insert(windows_.end(), std::make_shared<Window>());
       (*found)->identifier = each.getWindow();
+      (*found)->crash = each.getCrash();
     }
     auto &window = **found;
     window.application = each.getApplication().cStr();
@@ -180,17 +182,23 @@ base::Task Asleep::draw(Held window) {
   }
 }
 
-void Asleep::open(const Held &window) {
+void Asleep::open(const Held &window, bool asked) {
   if (window->phase == Phase::Opening || window->phase == Phase::Lost ||
       !hooks_.installed(window->application)) {
     return;
   }
   window->phase = Phase::Opening;
-  executor_.spawn(opening(window, ++window->attempt));
+  executor_.spawn(opening(window, ++window->attempt, asked));
 }
 
-base::Task Asleep::opening(Held window, unsigned attempt) {
+base::Task Asleep::opening(Held window, unsigned attempt, bool asked) {
   Work held(*this);
+  if (asked && window->crash) {
+    (void)co_await hooks_.dismiss(window->crash);
+    if (window->gone) {
+      co_return;
+    }
+  }
   auto opened = co_await base::openService(executor_, "open");
   if (!opened.ok()) {
     base::logError("The Open service is unavailable (%ld).", static_cast<long>(opened.status()));
@@ -275,6 +283,8 @@ ui::Element Asleep::view(const std::weak_ptr<Window> &held) {
     line = "Could not open " + name + ".";
   } else if (window->phase == Phase::Lost) {
     line = name + " did not keep this window.";
+  } else if (window->crash) {
+    line = name + " quit unexpectedly.";
   }
   std::vector<ui::Element> text{
       ui::label("title", window->title.empty() ? name : window->title, ui::LabelStyle::Heading)};
@@ -290,13 +300,18 @@ ui::Element Asleep::view(const std::weak_ptr<Window> &held) {
       ui::row("said", {std::move(picture), ui::column("text", std::move(text), {.gap = 0})},
               {.gap = 10, .alignTop = true})};
   if (installed && window->phase != Phase::Opening && window->phase != Phase::Lost) {
-    rows.push_back(
-        ui::row("buttons", {ui::spacer("before"),
-                            ui::defaultButton("open", "Open", {window->alive, [this, held] {
-                                                                 if (auto window = held.lock()) {
-                                                                   open(window);
-                                                                 }
-                                                               }})}));
+    std::vector<ui::Element> buttons{ui::spacer("before")};
+    if (window->crash && hooks_.hasDetails(window->crash)) {
+      buttons.push_back(ui::button(
+          "details", "Details…",
+          {window->alive, [this, crash = window->crash] { hooks_.showDetails(crash); }}));
+    }
+    buttons.push_back(ui::defaultButton("open", "Open", {window->alive, [this, held] {
+                                                           if (auto window = held.lock()) {
+                                                             open(window, true);
+                                                           }
+                                                         }}));
+    rows.push_back(ui::row("buttons", std::move(buttons)));
   }
 
   auto content = ui::column("content", std::move(rows), {.gap = 10});
