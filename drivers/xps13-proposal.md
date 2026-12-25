@@ -284,10 +284,8 @@ standing in for the LPS0 device; only the laptop shows residency.
   with 0x86 and 0x87; the Acpi service reports them
   ([acpi.md](../services/acpi/acpi.md#brightness-keys)), and the compositor acts on them
   through the display driver's backlight (G1). Volume, mute and Print Screen are PS/2 codes the
-  keyboard driver maps already. Microphone mute is a Dell WMI event: `_Q84` notifies
-  `AMW0` with 0xD0, whose `_WED` gives code 0x150. Nothing reads WMI events yet; a handler for that
-  event is size S, and a capture mute for it to act on belongs with recording, which the
-  HP does not have either.
+  keyboard driver maps already. Microphone mute is a Dell WMI event, which the Acpi service
+  reports ([acpi.md](../services/acpi/acpi.md#dells-microphone-mute-key)).
 - **Keyboard.** PS2M's `_STA` is 0 and Linux never probed the AUX port. The 8042 driver
   now leaves the port alone until a pointer device binds, as Linux does
   ([drivers/README.md](README.md)), so here only the keyboard's port is used.
@@ -430,13 +428,13 @@ other's firmware, so the Acpi service should own `_RST`.
 
 ## Sound
 
-The HP's parity is playback through the speakers and HDMI/DP; the Audio service records
-nothing yet. Linux plays through the whole SOF stack: Intel's signed DSP firmware
+The HP's parity is playback through the speakers and HDMI/DP, and recording from the
+microphones. Linux plays through the whole SOF stack: Intel's signed DSP firmware
 (`sof-ipc4/wcl/sof-wcl.ri` and a module library), topologies, SoundWire, the CS42L43
 and the two CS35L56 amplifiers with their firmware, tuning files and the calibration
 UEFI variable. The speakers play through the DSP as Linux plays them, with the same
 firmware, library and topology ([intelaudio/README.md](intelaudio/README.md#the-dsp)),
-which the microphones will need as well. Linux's
+and record from the microphones ([the path](intelaudio/README.md#the-microphones-path)). Linux's
 SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can be ported; every Cirrus
 driver is GPL-only and must be reimplemented. HDMI/DP audio needs the display driver as
 well.
@@ -444,8 +442,8 @@ well.
 | Phase | Work | Size |
 |---|---|---|
 | A1 | Works on the laptop 2026-12-06: SOF core: DSP power-up, the code loader over an HDA host stream, the library, the IPC4 mailbox. After powering down with the context saved, the driver boots the DSP from IMR | L |
-| A2 | Works on the laptop 2026-12-06: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' topology is not used yet | L |
-| A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. The driver takes a wake by the codec | L-XL |
+| A2 | Works on the laptop 2026-12-06: topology parsing and the speakers' pipelines, with the link stream decoupled from the host's. The messages for the stream Linux played are checked on the build machine against those it sent. The microphones' pipelines come from their own topology | L |
+| A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. The microphones' is a second stream beside it. The driver takes a wake by the codec | L-XL |
 | A4 | Works on the laptop 2026-12-06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check | M-L |
 | A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them, and the driver wakes them without downloading firmware they kept | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |

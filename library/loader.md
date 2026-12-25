@@ -514,7 +514,7 @@ checks `connectionLost` ([registry.h](../user-include/base/registry.h)) before u
 opens the service again if its far end has closed, which starts it again; an open that fails
 is not retried. The base libraries do this for the Logger (a line it cannot take goes to the
 kernel's debug port), the network service, Stats and Power, and so do the Shell's bar items
-and Power menu, the Compositor's volume keys and the Stats service's network counters. A
+and Power menu, the Compositor's volume and microphone keys and the Stats service's network counters. A
 connection that calls may still be waiting on is shared with those calls, so replacing it does
 not destroy a client a call will resume into (see `Client` in
 [client.h](../user-include/base/rpc/client.h)).

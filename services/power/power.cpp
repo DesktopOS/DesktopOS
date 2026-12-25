@@ -669,6 +669,7 @@ private:
         break;
       case ::Event::BRIGHTNESS_UP:
       case ::Event::BRIGHTNESS_DOWN:
+      case ::Event::MICROPHONE_MUTE:
         // The compositor watches the firmware for these itself.
       case ::Event::WIRELESS_BUTTON:
         // The wireless service watches the firmware for this itself.

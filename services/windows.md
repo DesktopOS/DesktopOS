@@ -2347,6 +2347,21 @@ and `e0 30` (up). The virtio driver maps evdev codes 113, 114 and 115. HID
 keyboards report the consumer page's `0xe2`, `0xea` and `0xe9`, as a volume knob does for each step
 it turns, or the keyboard page's `0x7f`, `0x81` and `0x80`.
 
+### The microphone mute key
+
+The Compositor keeps `microphoneMute` from windows, and each press mutes or unmutes
+[the microphones](microphones.md#level-and-mute), whose bar item then says which. The press goes
+through the same queue as the volume keys', and like theirs, the one that lights an idle-blanked
+screen only wakes it. It arrives two ways:
+
+- From a keyboard. The PS/2 driver maps `e0 01`, which HP's EliteBooks send for it (from Linux's
+  table of keyboards), and the virtio driver evdev code 248.
+- As the ACPI service's `microphoneMute`, where the firmware reports it as an event of its own, as
+  [Dell's](acpi/acpi.md#dells-microphone-mute-key) does. This one counts as input and lights a blank
+  screen.
+
+The keys' lights are left as the firmware has them.
+
 ### Media keys
 
 The Compositor keeps a keyboard's play/pause, next, previous and stop keys from windows and gives

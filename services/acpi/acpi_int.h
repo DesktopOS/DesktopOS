@@ -150,6 +150,11 @@ bool readWirelessButton(uint64_t &presses);
 // startEventDelivery.
 void watchHidEvents(void (*powerPressed)());
 
+// Finds Dell's WMI device and calls `microphoneMute`, on a worker thread, when it reports the
+// microphone mute key. The search is queued to a worker thread, since the XPS 13's _WDG sleeps for
+// half a second, so call after startEventDelivery.
+void watchDellKeys(void (*microphoneMute)());
+
 // Reads _LID on the command thread. False with no lid or an unreadable state; open then means
 // nothing, and callers retain their previous state.
 bool readLid(bool &open);

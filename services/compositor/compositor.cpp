@@ -90,6 +90,8 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <microphones.capnp.h>
+#include <microphones.rpc.h>
 #include <open.rpc.h>
 #include <optional>
 #include <playback.capnp.h>
@@ -722,18 +724,63 @@ private:
   std::unique_ptr<desktop::settings::Watcher> touchpadWatcher_;
 };
 
-// The audio keys the compositor keeps from windows.
-enum class VolumeKey { kDown, kUp, kMute };
+// The sound keys the compositor keeps from windows.
+enum class SoundKey { kVolumeDown, kVolumeUp, kMute, kMicrophoneMute };
 
-// Opens audio on the first key, then sends steps and mute toggles one at a time in keyboard order.
-// The service owns the current value, so a repeat or a concurrent slider change cannot be lost to a
-// stale read.
-class VolumeKeys {
+// A service that sound keys act on, opened at the first of them, and again if it ended since the
+// last, which starts it again (see library/loader.md#when-a-service-ends), rather than failing a
+// key to find out.
+template <typename Interface> class KeyedService {
 public:
-  explicit VolumeKeys(desktop::base::Executor &executor) : executor_(executor) {}
+  KeyedService(desktop::base::Executor &executor, const char *name)
+      : executor_(executor), name_(name) {}
 
-  void press(VolumeKey key) {
-    // Bound input buffered while opening the service or waiting for a reply.
+  desktop::base::Async<desktop::SystemCallError> open() {
+    if (client_ && desktop::base::connectionLost(*transport_)) {
+      close();
+    }
+    if (!client_) {
+      auto opened = co_await desktop::base::openService(executor_, name_);
+      if (!opened.ok()) {
+        co_return opened.status();
+      }
+      transport_ = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.service.take(), Interface::kInterfaceId);
+      client_ = std::make_unique<typename Interface::Client>(*transport_);
+      transport_->start();
+    }
+    co_return desktop::SystemCallError::kSuccess;
+  }
+
+  // Once open succeeded.
+  typename Interface::Client &client() { return *client_; }
+
+  void close() {
+    client_.reset();
+    if (transport_) {
+      transport_->stop();
+      transport_.reset();
+    }
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  const char *name_;
+  std::unique_ptr<desktop::base::rpc::Client> transport_;
+  std::unique_ptr<typename Interface::Client> client_;
+};
+
+// Sends the volume keys' steps and the mute keys' toggles one at a time in keyboard order. The
+// services own the current values, so a repeat or a concurrent slider change cannot be lost to a
+// stale read.
+class SoundKeys {
+public:
+  explicit SoundKeys(desktop::base::Executor &executor)
+      : executor_(executor), audio_(executor, "audio"),
+        microphones_(executor, "microphone.control") {}
+
+  void press(SoundKey key) {
+    // Bound input buffered while opening a service or waiting for a reply.
     if (pending_.size() == 64) {
       return;
     }
@@ -746,57 +793,54 @@ public:
 
 private:
   desktop::base::Task send() {
-    // Opened again if the service ended since the last key, which starts it again (see
-    // library/loader.md#when-a-service-ends), rather than failing this key to find out.
-    if (client_ && desktop::base::connectionLost(*transport_)) {
-      client_.reset();
-      transport_.reset();
-    }
-
-    if (!client_) {
-      auto opened = co_await desktop::base::openService(executor_, "audio");
-      if (!opened.ok()) {
-        desktop::base::logWarning("Opening audio for the volume keys failed with %ld.",
-                                  static_cast<long>(opened.status()));
-        pending_.clear();
-        sending_ = false;
-        co_return;
-      }
-      transport_ = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.service.take(), desktop::rpc::Audio::kInterfaceId);
-      client_ = std::make_unique<desktop::rpc::Audio::Client>(*transport_);
-      transport_->start();
-    }
     while (!pending_.empty()) {
       auto key = pending_.front();
       pending_.pop_front();
-      desktop::SystemCallError status;
-      if (key == VolumeKey::kMute) {
-        status = (co_await client_->toggleMasterMutedRequest().send()).status();
-      } else {
-        auto request = client_->stepMasterVolumeRequest();
-        request.setUp(key == VolumeKey::kUp);
-        status = (co_await request.send()).status();
-      }
+      auto microphone = key == SoundKey::kMicrophoneMute;
+      auto status = microphone ? co_await toggleMicrophone() : co_await change(key);
       if (status != desktop::SystemCallError::kSuccess) {
-        desktop::base::logWarning("Changing the volume failed with %ld.",
+        desktop::base::logWarning("Changing the %s for a key failed with %ld.",
+                                  microphone ? "microphone's mute" : "volume",
                                   static_cast<long>(status));
+        // A later key can open the service again. Do not replay a change whose completion is
+        // uncertain.
         pending_.clear();
-        // A later key can reopen audio. Do not replay a change whose completion is uncertain.
-        client_.reset();
-        transport_->stop();
-        transport_.reset();
-        break;
+        if (microphone) {
+          microphones_.close();
+        } else {
+          audio_.close();
+        }
       }
     }
     sending_ = false;
   }
 
+  desktop::base::Async<desktop::SystemCallError> change(SoundKey key) {
+    auto opened = co_await audio_.open();
+    if (opened != desktop::SystemCallError::kSuccess) {
+      co_return opened;
+    }
+    if (key == SoundKey::kMute) {
+      co_return (co_await audio_.client().toggleMasterMutedRequest().send()).status();
+    }
+    auto request = audio_.client().stepMasterVolumeRequest();
+    request.setUp(key == SoundKey::kVolumeUp);
+    co_return (co_await request.send()).status();
+  }
+
+  desktop::base::Async<desktop::SystemCallError> toggleMicrophone() {
+    auto opened = co_await microphones_.open();
+    if (opened != desktop::SystemCallError::kSuccess) {
+      co_return opened;
+    }
+    co_return (co_await microphones_.client().toggleMutedRequest().send()).status();
+  }
+
   desktop::base::Executor &executor_;
-  std::deque<VolumeKey> pending_;
+  std::deque<SoundKey> pending_;
   bool sending_ = false;
-  std::unique_ptr<desktop::base::rpc::Client> transport_;
-  std::unique_ptr<desktop::rpc::Audio::Client> client_;
+  KeyedService<desktop::rpc::Audio> audio_;
+  KeyedService<desktop::rpc::MicrophoneControl> microphones_;
 };
 
 // The compositor's window management and editing bindings. See services/windows.md for the keys and
@@ -1794,7 +1838,7 @@ public:
   }
 
   // Like brightness, the volume and mute keys are system controls and are kept from windows.
-  void onVolumeKey(std::function<void(VolumeKey)> pressed) { volumeKey_ = std::move(pressed); }
+  void onSoundKey(std::function<void(SoundKey)> pressed) { soundKey_ = std::move(pressed); }
 
   // The seat's Caps Lock, which every keyboard's light shows, and who hears it turn over.
   bool capsLock() const { return keymap_.capsLock(); }
@@ -2987,7 +3031,7 @@ private:
   std::vector<PointersWait> pointersWaits_;
 
   std::function<void(bool)> brightnessKey_;
-  std::function<void(VolumeKey)> volumeKey_;
+  std::function<void(SoundKey)> soundKey_;
   std::function<void(bool)> capsLocked_;
   std::function<void()> brightened_;
 
@@ -5775,16 +5819,17 @@ void Screen::key(uint16_t code, uint8_t action) {
 
   up = code == static_cast<uint16_t>(::Key::VOLUME_UP);
   if (up || (code == static_cast<uint16_t>(::Key::VOLUME_DOWN))) {
-    if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && volumeKey_) {
-      volumeKey_(up ? VolumeKey::kUp : VolumeKey::kDown);
+    if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && soundKey_) {
+      soundKey_(up ? SoundKey::kVolumeUp : SoundKey::kVolumeDown);
     }
     return;
   }
 
-  // Mute toggles, so a held key does not repeat it.
-  if (code == static_cast<uint16_t>(::Key::VOLUME_MUTE)) {
-    if ((action == static_cast<uint8_t>(::KeyAction::PRESS)) && volumeKey_) {
-      volumeKey_(VolumeKey::kMute);
+  // Each mute toggles, so a held key does not repeat it.
+  auto microphone = code == static_cast<uint16_t>(::Key::MICROPHONE_MUTE);
+  if (microphone || (code == static_cast<uint16_t>(::Key::VOLUME_MUTE))) {
+    if ((action == static_cast<uint8_t>(::KeyAction::PRESS)) && soundKey_) {
+      soundKey_(microphone ? SoundKey::kMicrophoneMute : SoundKey::kMute);
     }
     return;
   }
@@ -13887,14 +13932,16 @@ private:
   std::vector<std::unique_ptr<Attached>> attached_;
 };
 
-// Follows firmware brightness keys, the lid, the AC adapter and waking. The lid is read initially
-// and after every event, since watch coalesces notifications and a lid change can be replaced by
-// another event; the AC adapter initially, after a battery change or waking, and after any answer
-// that skipped events. A change during a read is picked up by the next watch. `powered` is told
-// whether the machine runs on its battery: only with an adapter that reports itself offline, so a
-// machine that cannot tell counts as plugged in. A machine without ACPI never starts this.
+// Follows firmware brightness and microphone mute keys, the lid, the AC adapter and waking. The lid
+// is read initially and after every event, since watch coalesces notifications and a lid change can
+// be replaced by another event; the AC adapter initially, after a battery change or waking, and
+// after any answer that skipped events. A change during a read is picked up by the next watch.
+// `powered` is told whether the machine runs on its battery: only with an adapter that reports
+// itself offline, so a machine that cannot tell counts as plugged in. A machine without ACPI never
+// starts this.
 desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &screen,
                                   std::function<void(bool up)> pressed,
+                                  std::function<void()> microphoneMute,
                                   std::function<void(bool onBattery)> powered) {
   uint64_t seen = 0;
   auto adapterChanged = true;
@@ -13925,6 +13972,9 @@ desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &
     if ((event == ::Event::BRIGHTNESS_UP) || (event == ::Event::BRIGHTNESS_DOWN)) {
       screen.touched();
       pressed(event == ::Event::BRIGHTNESS_UP);
+    } else if (event == ::Event::MICROPHONE_MUTE) {
+      screen.touched();
+      microphoneMute();
     } else if (event == ::Event::RESUMED) {
       // Waking counts as input, so the power button that woke the machine lights the screen, and
       // the screen's countdown starts again.
@@ -14577,8 +14627,8 @@ int main(int, char *argv[], char *[]) {
     brightnessItem.announce();
   };
   screen.onBrightnessKey(stepBrightness);
-  VolumeKeys volumeKeys(executor);
-  screen.onVolumeKey([&volumeKeys](VolumeKey key) { volumeKeys.press(key); });
+  SoundKeys soundKeys(executor);
+  screen.onSoundKey([&soundKeys](SoundKey key) { soundKeys.press(key); });
   std::unique_ptr<desktop::base::rpc::Client> firmwareTransport;
   std::unique_ptr<desktop::rpc::Acpi::Client> firmwareClient;
   if (firmwareDevice.valid()) {
@@ -14586,8 +14636,10 @@ int main(int, char *argv[], char *[]) {
         executor, std::move(firmwareDevice), desktop::rpc::Acpi::kInterfaceId);
     firmwareClient = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport);
     firmwareTransport->start();
-    executor.spawn(
-        watchFirmware(*firmwareClient, screen, stepBrightness, [&onBattery, &retime](bool battery) {
+    executor.spawn(watchFirmware(
+        *firmwareClient, screen, stepBrightness,
+        [&soundKeys] { soundKeys.press(SoundKey::kMicrophoneMute); },
+        [&onBattery, &retime](bool battery) {
           if (battery != onBattery) {
             onBattery = battery;
             desktop::base::logInfo("Running on %s.", battery ? "battery" : "mains power");

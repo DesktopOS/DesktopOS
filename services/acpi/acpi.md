@@ -422,6 +422,20 @@ and `0x87` only from the HP WMI methods `SHKF` and `GHKF`; no Embedded Controlle
 query does. Its brightness keys arrive as keyboard codes instead; see
 [Brightness](../windows.md#brightness).
 
+## Dell's microphone mute key
+
+The Dell XPS 13 DX13260's key for muting the microphone sends no keyboard code. The Embedded
+Controller's query `_Q84` notifies the WMI device `AMW0` with `0xD0`, and `_WED` then gives what
+happened. [dellkeys.cpp](dellkeys.cpp) looks through every `PNP0C14` device's `_WDG` for the GUID
+of Dell's event, watches the device that has it for the notification that entry names, and tells
+the firmware so through `WExx` where it has that method, as Linux's WMI core does. The search runs
+on a worker thread once events are delivered, since this laptop's `_WDG` sleeps for half a second.
+
+`_WED` gives 16-bit words, one record after another, each a count of the words after it, a type and
+codes. Code `0x150` in a record of type 0 (one key) or `0x10` (several) is the microphone mute key,
+which is reported through `watch` as `microphoneMute`; the Compositor
+[acts on it](../windows.md#the-microphone-mute-key). Anything else is logged at debug.
+
 ## Processor idle states
 
 [processor.cpp](processor.cpp) finds the processors, both `Processor` objects

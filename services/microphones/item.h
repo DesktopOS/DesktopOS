@@ -14,8 +14,9 @@
 #include <utility>
 #include <vector>
 
-// The bar's microphone, which is there while a program records, naming it, and while the
-// microphones are muted. Tested on the build machine. See services/microphones.md#on-the-bar.
+// The bar's microphone, which is there while a program records, naming it, while the microphones
+// are muted, and for a while after either. Tested on the build machine. See
+// services/microphones.md#on-the-bar.
 namespace desktop::microphones {
 
 struct Listed {
@@ -26,6 +27,8 @@ struct Listed {
 struct Shown {
   // The programs recording, and those that did last, which are named for a while after.
   std::vector<std::string> programs, last;
+  // Whether a key muted or unmuted them a moment ago, which the bar says beside the icon.
+  bool toggled = false;
   double level = 50;
   bool muted = false;
   std::vector<Listed> microphones;
@@ -34,8 +37,7 @@ struct Shown {
 
 inline bar::State stateOf(const Shown &shown) {
   bar::State state;
-  state.shown = !shown.programs.empty() || !shown.last.empty() || shown.muted;
-  // What a key leaves is noticed whether or not the icon stays.
+  state.shown = !shown.programs.empty() || !shown.last.empty() || shown.muted || shown.toggled;
   auto percent = std::to_string(std::lround(shown.level)) + "%";
   state.name = "Microphone";
   state.icon.picture = shown.muted ? bar::Picture::MicrophoneMuted : bar::Picture::Microphone;
@@ -47,7 +49,7 @@ inline bar::State stateOf(const Shown &shown) {
   } else if (!shown.last.empty()) {
     state.tooltip = "Microphone was used by " + bar::programNames(shown.last);
   } else {
-    state.tooltip = "Microphone (muted)";
+    state.tooltip = shown.muted ? "Microphone (muted)" : "Microphone";
   }
   state.popup = bar::Popup::Level;
   state.level = {

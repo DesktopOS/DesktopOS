@@ -233,6 +233,8 @@ struct BufferedEvent {
     return ::Key::BRIGHTNESS_DOWN;
   case 225:
     return ::Key::BRIGHTNESS_UP;
+  case 248:
+    return ::Key::MICROPHONE_MUTE;
   case 55:
     return ::Key::KP_MULTIPLY;
   case 69:

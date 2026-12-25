@@ -252,6 +252,9 @@ constexpr size_t kCodeCount = 0x80;
 // set.
 ::Key translateExtendedCode(uint8_t code) {
   switch (code) {
+  // HP EliteBooks' microphone mute key, a code no standard key uses.
+  case 0x01:
+    return ::Key::MICROPHONE_MUTE;
   // The HP EliteBook 745 G6's brightness keys in its default action-key mode; with Fn they send
   // plain F3 and F4 (0x3d and 0x3e). No standard key uses either code.
   case 0x12:

@@ -25,7 +25,7 @@ publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 [Sound devices](audio.md) describes the `audio-output` and `audio-input` device classes
 and the QEMU virtio sound driver. [HDA sound](hda.md) covers the HP laptop's
 AMD controller and Realtek analog codec, and [IntelAudio](intelaudio/README.md) the XPS 13's
-speakers, on SoundWire behind an Intel controller and its audio DSP.
+speakers and microphones, on SoundWire behind an Intel controller and its audio DSP.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
@@ -1195,7 +1195,8 @@ modifiers including Windows/Super and Menu, F1 to F24, the keypad, Print Screen 
 SysRq), Scroll Lock, Pause (and Break), laptop
 [brightness keys](../services/windows.md#brightness), and standard
 [volume and mute keys](../services/windows.md#volume-keys) and
-[media keys](../services/windows.md#media-keys). Pause sends no break code, so its
+[media keys](../services/windows.md#media-keys), and HP's
+[microphone mute key](../services/windows.md#the-microphone-mute-key). Pause sends no break code, so its
 press is reported with a release at once. Of the lights, only Caps Lock's is lit
 ([Keyboard lights](#keyboard-lights)). The first press of each code with no key is logged
 at info, so a laptop's own keys can be identified from a log. Keyboard hot plug,

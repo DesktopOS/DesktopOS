@@ -10,6 +10,7 @@
     "devices:pointer",
     "devices:touchpad",
     "devices:touchscreen",
+    "microphone.control",
     "open:give",
     "policy:windows"
   ],

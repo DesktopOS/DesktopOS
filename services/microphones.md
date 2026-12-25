@@ -50,6 +50,9 @@ louder. While the microphones are muted every program hears silence, and `next` 
 goes on recording, so unmuting is immediate. Both are the person's and apply to every program. They
 are kept in the `system.microphone` [settings](../library/settings.md) with the chosen microphone.
 
+A keyboard's or laptop's [microphone mute key](windows.md#the-microphone-mute-key) mutes and unmutes
+them, which the bar says as it does for a volume key.
+
 They are changed through `microphone.control`, a name of its own that no installed application may
 open, so that none can unmute a microphone the person muted.
 
@@ -65,7 +68,8 @@ record it.
 ## On the bar
 
 The bar shows a microphone while any program records, for five seconds after, so that one recording
-for a moment is seen, and for as long as the microphones are muted. Its tooltip names the programs.
+for a moment is seen, for as long as the microphones are muted, and for five seconds after the mute
+key was pressed. Its tooltip names the programs.
 Pressing it opens the level, Mute, and the microphones where there is more than one.
 
 While a program records, the service [keeps the machine awake](power.md#holding-the-machine-awake),

@@ -220,4 +220,8 @@ enum Event {
   # sends no notification for it, so callers reread every state they follow: the lid, the
   # batteries and the AC adapter.
   resumed @8;
+
+  # The key that mutes the microphone, where firmware reports it as an event of its own, as Dell's
+  # does. The compositor acts on it.
+  microphoneMute @9;
 }

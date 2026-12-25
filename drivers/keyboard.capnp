@@ -93,6 +93,10 @@ enum Key {
   volumeUp       @75;
   volumeMute     @122;
 
+  # The key that mutes the microphone and puts it back. The compositor keeps it from windows, and
+  # acts on its presses.
+  microphoneMute @128;
+
   # What plays: play or pause, the next and previous track, and stop. The compositor keeps them from
   # windows and gives each press to a program that plays something. See services/windows.md#media-keys.
   mediaPlayPause @123;

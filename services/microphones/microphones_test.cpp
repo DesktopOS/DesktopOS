@@ -158,6 +158,9 @@ void testItem() {
   check(stateOf(shown).shown, "muted microphones are not on the bar");
   shown.muted = false;
   check(!stateOf(shown).shown, "microphones no longer muted are on the bar");
+  shown.toggled = true;
+  check(stateOf(shown).shown, "microphones a key just unmuted are not on the bar");
+  shown.toggled = false;
   shown.last = {"mic"};
   check(stateOf(shown).shown && (stateOf(shown).tooltip == "Microphone was used by mic"),
         "a microphone just used is not named");

@@ -142,10 +142,7 @@ public:
 
   void changeLevel(double level);
   void changeMuted(bool muted);
-  void toggleMuted() {
-    changeMuted(!muted_);
-    publisher_.announce();
-  }
+  void toggleMuted();
   bool chooseInput(const std::string &identity);
 
   base::Executor &executor() { return executor_; }
@@ -193,6 +190,7 @@ private:
   void usesChanged();
   void show();
   base::Task linger(uint64_t use);
+  base::Task forgetToggle(uint64_t toggle);
 
   void openSettings();
   void keep(const char *key, settings::Value value);
@@ -227,6 +225,9 @@ private:
 
   std::vector<std::string> programs_, last_;
   uint64_t useChanges_ = 0;
+  // Whether a key muted or unmuted them within kLinger, and how many times one has.
+  bool toggled_ = false;
+  uint64_t toggles_ = 0;
   bar::Publisher publisher_;
 
   // The hold that keeps the machine awake while a program records, and what it says.
@@ -959,6 +960,24 @@ bool Service::chooseInput(const std::string &identity) {
   return true;
 }
 
+// Shows the icon for a while whatever it leaves, as the bar gives a notice only beside one.
+void Service::toggleMuted() {
+  toggled_ = true;
+  executor_.spawn(forgetToggle(++toggles_));
+  changeMuted(!muted_);
+  publisher_.announce();
+}
+
+base::Task Service::forgetToggle(uint64_t toggle) {
+  auto timer = base::Timer::create();
+  timer.setAfter(kLinger);
+  (void)co_await base::Awaitable(executor_, timer.handle());
+  if (toggle == toggles_) {
+    toggled_ = false;
+    show();
+  }
+}
+
 void Service::usesChanged() {
   auto programs = this->programs();
   if (programs == programs_) {
@@ -999,7 +1018,8 @@ base::Task Service::linger(uint64_t use) {
 }
 
 void Service::show() {
-  publisher_.publish(stateOf({programs_, last_, level_, muted_, microphones(), chosen()}));
+  publisher_.publish(
+      stateOf({programs_, last_, toggled_, level_, muted_, microphones(), chosen()}));
 }
 
 void Service::openSettings() {

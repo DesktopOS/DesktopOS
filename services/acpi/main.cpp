@@ -997,6 +997,7 @@ private:
     desktop::acpi::setProcessorPerformanceStates();
 
     desktop::acpi::startEventDelivery(sci_);
+    desktop::acpi::watchDellKeys(reportMicrophoneMuteKey);
 
     // Only the handler, which evaluates nothing. Finding battery devices requires evaluating _STA,
     // and from here the executor thread may not run the interpreter, so the search happens on the
@@ -1109,6 +1110,13 @@ private:
   static void reportBrightnessKey(bool up) {
     LastEvent.store(up ? ::Event::BRIGHTNESS_UP : ::Event::BRIGHTNESS_DOWN,
                     std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+  }
+
+  // Runs on a worker thread, like reportPowerChange.
+  static void reportMicrophoneMuteKey() {
+    LastEvent.store(::Event::MICROPHONE_MUTE, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }
