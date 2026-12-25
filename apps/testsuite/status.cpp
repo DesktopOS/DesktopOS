@@ -120,6 +120,69 @@ Status said(StatusState state, std::string line) {
   return status;
 }
 
+// What the desktop has to ask a person for a program waits for them at `window`, which says so in
+// place of its own status until they are there or what asks goes.
+base::Async<int> asks(base::Executor &executor, rpc::Compositor::Client &compositor,
+                      window::Window &window, const std::string &title) {
+  int failures = 0;
+  auto fail = [&](const char *what) {
+    base::logError("Window status: %s.", what);
+    ++failures;
+  };
+  const auto own = said(StatusState::kWorking, "Building");
+  const auto asked = said(StatusState::kWaiting, "Change 2 settings?");
+  (void)co_await window.setStatus(own);
+  for (auto stays : {false, true}) {
+    auto opened = co_await base::openService(executor, "windows");
+    if (!opened.ok()) {
+      fail("the compositor could not be opened again");
+      co_return failures;
+    }
+    base::rpc::Client transport(executor, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client asking(transport);
+    transport.start();
+    auto request = asking.attendRequest();
+    request.setApplication("TestSuite");
+    request.setLine(asked.line.c_str());
+    auto waiting = request.send();
+    auto shows = [&](const Status &wanted) -> base::Async<const Listed *> {
+      static Listing seen;
+      for (uint32_t since = 0; auto listing = co_await list(compositor, since);
+           since = listing->generation) {
+        seen = *listing;
+        const auto *listed = seen.titled(title);
+        if (listed && (listed->status == wanted)) {
+          co_return listed;
+        }
+      }
+      co_return nullptr;
+    };
+    const auto *listed = co_await shows(asked);
+    if (!listed) {
+      fail("a window the desktop asks something at did not say so");
+    } else if (stays) {
+      if (co_await show(compositor, listed->window, listed->serial, ::StatusAnswer::SHOW) !=
+          SystemCallError::kSuccess) {
+        fail("what the desktop asks could not be gone to");
+      }
+      auto answer = co_await waiting;
+      if (!answer.ok() || !answer.results().getWindow()) {
+        fail("a person at the window was not told of");
+      }
+    } else {
+      transport.close();
+      (void)co_await waiting;
+    }
+    if (!co_await shows(own)) {
+      fail("a window's own status did not come back");
+    }
+    transport.stop();
+  }
+  (void)co_await window.setStatus(said(StatusState::kNone, ""));
+  co_return failures;
+}
+
 base::Task check(base::Executor &executor, window::Window &first, window::Window &second,
                  int &failures) {
   auto fail = [&](const char *what) {
@@ -293,6 +356,8 @@ base::Task check(base::Executor &executor, window::Window &first, window::Window
         })) {
       fail("a Terminal did not answer its program, and say what it reported");
     }
+    // The Terminal has the focus, so what the desktop asks for the suite's window waits there.
+    failures += co_await asks(executor, compositor, first, title);
     if (base::waitFor(id, true, &ended, &code) || ended != id || code) {
       base::logError("Window status: the program in the Terminal exited with %d.", code);
       ++failures;

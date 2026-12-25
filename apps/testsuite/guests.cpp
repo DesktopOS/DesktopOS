@@ -1659,9 +1659,10 @@ int testLinuxDesktop() {
              "desktop Settings describe system.mouse.naturalScrolling | grep -c 'Type: boolean'; "
              "desktop Settings set system.mouse.naturalScrolling true 2>/dev/null; "
              "test $? = 0 && echo changed; "
+             "desktop Settings propose system.sandbox.profiles={} 2>/dev/null; echo $?; "
              "desktop logview >/dev/null 2>&1; test $? = 0 && echo read; "
              "desktop missing-command 2>/dev/null",
-         127, "1\n0\n13\n2\n1\n");
+         127, "1\n0\n13\n2\n1\n2\n");
   expect("Diagnose", "desktop logview | grep -c . >/dev/null && echo read", 0, "read\n");
 
   // Its words, its input and its output, each more than is carried at once, its folder and its

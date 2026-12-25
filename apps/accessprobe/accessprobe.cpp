@@ -85,7 +85,8 @@
 //                                (`workspace`), to make a panel (`panel`), an overlay
 //                                (`overlay`) or a trusted window (`trusted`), to list the windows
 //                                (`automate`), to let a program that has ended bring a window
-//                                forward (`activate`), to read the clipboard's history
+//                                forward (`activate`), to wait for a person to be at the window
+//                                of no program (`attend`), to read the clipboard's history
 //                                (`history`), to take a screenshot of the screen
 //                                (`screenshot`), to put an item on the bar (`bar`), which it
 //                                serves nothing on, to copy /Desktop/Apps as a file manager's files
@@ -1099,6 +1100,9 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     status = (answered.ok() || (answered.status() == SystemCallError::kNotReady))
                  ? SystemCallError::kSuccess
                  : answered.status();
+  } else if (call == "attend") {
+    auto answered = co_await compositor.attendRequest().send();
+    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
   } else if ((call == "panel") || (call == "overlay") || (call == "trusted") ||
              (call == "clipboard") || (call == "copyfiles")) {
     auto request = compositor.createWindowRequest();

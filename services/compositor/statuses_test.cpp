@@ -115,6 +115,37 @@ void testSerials() {
   check(statuses.all().empty(), "none takes it away");
 }
 
+// What the desktop asks shows in place of what the program says, which shows again once it is
+// answered.
+void testAsking() {
+  Statuses statuses;
+  statuses.set(1, said(StatusState::kWorking, "Reading"), false, false, 10);
+  statuses.ask(1, "Change 2 settings?", 20);
+  check(statuses.asking(1) && statuses.of(1)->state() == StatusState::kWaiting &&
+            statuses.of(1)->asked.line == "Change 2 settings?" && statuses.of(1)->since == 20,
+        "a question shows in place of work");
+  auto serial = statuses.of(1)->serial;
+  auto generation = statuses.generation();
+  statuses.ask(1, "Change 2 settings?", 30);
+  check(statuses.generation() == generation, "asking the same again changes nothing");
+  check(statuses.set(1, said(StatusState::kNew, "Read"), false, false, 40) == StatusState::kNew &&
+            statuses.of(1)->serial == serial && !statuses.look(1),
+        "what the program says meanwhile does not take the question away");
+  statuses.answered(1);
+  check(!statuses.asking(1) && statuses.of(1)->state() == StatusState::kNew &&
+            statuses.of(1)->asked.line == "Read",
+        "answered, what the program said last shows");
+
+  statuses.ask(1, "Change a setting?", 50);
+  statuses.set(1, said(StatusState::kNone), false, false, 60);
+  check(statuses.of(1)->asked.line == "Change a setting?", "a program with nothing to say");
+  statuses.answered(1);
+  check(statuses.all().empty(), "has nothing once it is answered");
+  statuses.ask(2, "Change a setting?", 70);
+  statuses.forget(2);
+  check(!statuses.asking(2) && statuses.all().empty(), "a question ends with its window");
+}
+
 // What a status may hold.
 void testRules() {
   using desktop::window::problemOf;
@@ -149,6 +180,7 @@ int main() {
   testLooking();
   testInterrupting();
   testSerials();
+  testAsking();
   testRules();
   if (failures) {
     fprintf(stderr, "%d failure(s)\n", failures);

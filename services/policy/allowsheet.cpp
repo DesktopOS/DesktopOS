@@ -88,6 +88,9 @@ ui::Element AllowSheet::view() {
   if (!request_.path.empty()) {
     rows.push_back(ui::label("path", request_.path, ui::LabelStyle::Secondary));
   }
+  for (size_t index = 0; index < request_.changes.size(); ++index) {
+    rows.push_back(ui::paragraph("change" + std::to_string(index), request_.changes[index]));
+  }
   if (!request_.lead.empty()) {
     rows.push_back(ui::paragraph("lead", request_.lead));
   }
@@ -103,11 +106,11 @@ ui::Element AllowSheet::view() {
     rows.push_back(ui::paragraph("footnote", request_.footnote, ui::LabelStyle::Secondary));
   }
   // No default button, as on the review sheet: a key meant for another window must not answer it.
-  rows.push_back(
-      ui::row("answer",
-              {ui::spacer("gap"),
-               ui::button("decline", "Don't Allow", {lifetime_.token(), [this] { finish(false); }}),
-               ui::button("allow", "Allow", {lifetime_.token(), [this] { finish(true); }})}));
+  rows.push_back(ui::row(
+      "answer",
+      {ui::spacer("gap"),
+       ui::button("decline", "Don't Allow", {lifetime_.token(), [this] { finish(false); }}),
+       ui::button("allow", request_.allow, {lifetime_.token(), [this] { finish(true); }})}));
   return ui::column("sheet", std::move(rows));
 }
 
@@ -121,6 +124,9 @@ uint32_t AllowSheet::height() const {
     height += text->empty() ? 0 : line * look_.lines(*text) + kGap;
   }
   height += request_.path.empty() ? 0 : line + kGap;
+  for (const auto &change : request_.changes) {
+    height += line * look_.lines(change) + kGap;
+  }
   for (const auto &choice : request_.choices) {
     height += kCheckbox + growth + kGap;
     height += choice.detail.empty() ? 0 : line * look_.lines(choice.detail) + kGap;
@@ -130,6 +136,9 @@ uint32_t AllowSheet::height() const {
 
 base::Async<std::optional<bool>> AllowSheet::run(bool &shown) {
   shown = false;
+  if (done_) {
+    co_return answer_;
+  }
   if (!look_.opened) {
     look_.opened = look_.fonts.open(look_.appearance.current());
   }

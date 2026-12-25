@@ -591,6 +591,9 @@ std::string guideTo(const settings::sandbox::Profile &profile) {
   if (shows(profile, "/User/Settings")) {
     add("read settings", "Settings list, Settings get KEY, Settings describe KEY");
   }
+  if (has(profile, "policy:propose")) {
+    add("ask to change settings", "Settings propose KEY=VALUE ...");
+  }
   if (has(profile, "stats")) {
     add("list programs", "ps, top");
     add("see memory and time used", "free, uptime");

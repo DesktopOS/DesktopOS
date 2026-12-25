@@ -302,6 +302,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 "making a trusted window with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:trusted", "windows", "trusted"}), kAllowed,
                 "making a trusted window with windows:trusted");
+  checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "attend"}), kRefused,
+                "waiting for a person at a window with windows:desktop alone");
+  checks.expect(run(loose, {"launch", "--uses", "windows:trusted", "windows", "attend"}), kAllowed,
+                "waiting for a person at a window with windows:trusted");
   checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "automate"}),
                 kRefused, "listing the windows with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:automate", "windows", "automate"}),

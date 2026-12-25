@@ -1,6 +1,6 @@
 {
   "program": "Settings",
-  "uses": ["windows", "windows:displays", "open", "open:folders", "policy:manage", "lock",
+  "uses": ["windows", "windows:displays", "open", "open:folders", "policy:manage", "policy:propose", "lock",
            "network:providers"],
   "files": "all",
   "application": {

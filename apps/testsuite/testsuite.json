@@ -46,6 +46,7 @@
     "open:give",
     "open:entries",
     "policy:manage",
+    "policy:propose",
     "vfs:policy",
     "vfs:boot",
     "vfs:unlock",

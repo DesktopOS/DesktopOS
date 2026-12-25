@@ -383,6 +383,7 @@ program_sources += {
     'policy/allowsheet.cpp',
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
+    'policy/proposals.cpp',
     'policy/sheet.cpp',
     'policy/stamp.cpp',
     'loader/manifest.cpp',
@@ -933,6 +934,31 @@ key_answers_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy key answers', key_answers_test)
+
+# The settings a program proposes to change, which the Policy service asks a person about, tested the
+# same way with the settings library.
+proposals_test = executable(
+  'proposals-test',
+  files(
+    'policy/proposals_test.cpp',
+    'policy/proposals.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/files.cpp',
+    '../library/settings/settings.cpp',
+    '../library/settings/json.cpp',
+    '../library/settings/registry.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy proposed settings', proposals_test)
 
 # The records the key agent keeps and how it names keys, tested the same way.
 key_store_test = executable(

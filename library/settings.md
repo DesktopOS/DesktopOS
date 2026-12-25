@@ -141,6 +141,16 @@ marked read only, so a domain that files could override is not read without them
 The boot command line's `log=` and `trace=` still override these values for one boot; see
 [commandline.md](commandline.md).
 
+## Proposable settings
+
+`"x-proposable": true` on a domain's root lets a program that may not write settings propose changes to the
+domain's, which a person accepts or declines ([proposed
+settings](../services/policy.md#proposed-settings)). `"x-proposable": false` on a node withholds it and
+everything below it. The display, mouse, touchpad, appearance and volume schemas opt in. Withheld from them are
+the resolution and the color profile, which a person may be unable to see to undo, and the wallpaper's
+image, which names a file. A domain that gives access to anything, or names a program to run, does not
+opt in. A bundle's schema is not read for it.
+
 ## Persistence and precedence
 
 `Store` resolves layers in this order:
@@ -250,6 +260,7 @@ The `Settings` application exposes the same schemas and stores through:
 ```
 Settings get <key>
 Settings set <key> <value>
+Settings propose <key>=<value> ...
 Settings reset <key>
 Settings remove <key>
 Settings describe <key>
@@ -258,7 +269,8 @@ Settings list
 
 A key is fully qualified, so `Settings get system.display.scale` names its domain and its path
 within it, and `Settings list` prints every key every installed schema declares. `set`, `reset`
-and `remove` write the owning domain's user file.
+and `remove` write the owning domain's user file. `propose` [asks the
+person](../services/policy.md#proposed-settings) instead, for a program that may not write it.
 
 The installed domains are the `settings_schemas` map in [meson.build](../meson.build), each
 schema beside what owns it; `Settings list` prints their keys. The layering, the CLI and the

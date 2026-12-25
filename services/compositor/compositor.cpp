@@ -1434,6 +1434,14 @@ public:
   // Answers Compositor.statuses once its generation is not `since`.
   void statuses(desktop::rpc::Compositor::StatusesContext context);
 
+  // Handles Compositor.attend: answers once a person is at the window of the first of `programs`
+  // that has one, or of `application`, which says `line` until then. withdraw() drops what `caller`
+  // left waiting. See services/status.md.
+  void attend(desktop::rpc::Compositor::AttendContext context,
+              const std::vector<uint64_t> &programs, const std::string &application,
+              std::string line);
+  void withdraw(const desktop::base::rpc::Server &caller);
+
   // Handles Compositor.showStatus: what a person chose to do with `window`'s status `serial`.
   desktop::SystemCallError showStatus(uint32_t window, uint64_t serial, ::StatusAnswer answer,
                                       std::string_view action);
@@ -3073,6 +3081,19 @@ private:
     uint32_t since = 0;
   };
   std::vector<StatusesWait> statusesWaits_;
+
+  // What waits for a person to be at a window, whose status says so. attended() answers those for
+  // `window`, which a person is at or, if not `there`, has closed. windowAmong() is the window for
+  // programs, or for an application's with none, or zero: the one a person is at, if it is one.
+  struct Attending {
+    desktop::rpc::Compositor::AttendContext context;
+    uint32_t window = 0;
+    std::string line;
+  };
+  std::vector<Attending> attending_;
+  void attended(uint32_t window, bool there);
+  void showAsked(uint32_t window);
+  uint32_t windowAmong(const std::vector<uint64_t> &programs, const std::string &application);
   void noticeStatuses();
   bool mayInterrupt(const Entry &entry) const;
   void answerStatuses();
@@ -4675,6 +4696,7 @@ void Screen::reap() {
     std::erase_if(overlays_,
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
 
+    attended(identifier, false);
     statuses_.forget(identifier);
 
     // Closed for good, unless the computer is stopping, when what is open is to come back.
@@ -6952,6 +6974,7 @@ void Screen::fallAsleep(uint32_t window, const desktop::compositor::Sleeper &sle
     dropItems_ = nullptr;
   }
   cancelDrag(window);
+  attended(window, false);
   statuses_.forget(window);
 
   auto *entry = entryFor(window);
@@ -7107,8 +7130,93 @@ uint32_t Screen::lookedAt() {
   return rootOf(entry->popupRoot ? entry->popupRoot : seat_.focus());
 }
 
+uint32_t Screen::windowAmong(const std::vector<uint64_t> &programs,
+                             const std::string &application) {
+  auto looked = lookedAt();
+  // Only windows of their own in a workspace, not their dialogs and popups.
+  auto among = [&](auto belongs) {
+    uint32_t found = 0;
+    for (const auto &entry : windows_) {
+      auto window = entry.service->identifier();
+      if (!entry.asleep && !entry.gone() && belongs(entry) && workspaces_.holding(window) &&
+          !isPanel(window) && (rootOf(window) == window) && (found != looked)) {
+        found = window;
+      }
+    }
+    return found;
+  };
+  for (auto program : programs) {
+    if (auto found = program ? among([program](const Entry &entry) {
+          return drawerSessionOf(entry) == program;
+        })
+                             : 0) {
+      return found;
+    }
+  }
+  return application.empty() ? 0 : among([&](const Entry &entry) {
+    return desktop::applications::programOf(entry.application) == application;
+  });
+}
+
+void Screen::attend(desktop::rpc::Compositor::AttendContext context,
+                    const std::vector<uint64_t> &programs, const std::string &application,
+                    std::string line) {
+  auto window = windowAmong(programs, application);
+  if (!window || (window == lookedAt())) {
+    context.results().setWindow(window != 0);
+    context.reply();
+    return;
+  }
+  attending_.push_back({std::move(context), window, std::move(line)});
+  showAsked(window);
+}
+
+void Screen::showAsked(uint32_t window) {
+  auto generation = statuses_.generation();
+  auto last = std::ranges::find(attending_.rbegin(), attending_.rend(), window, &Attending::window);
+  if (last != attending_.rend()) {
+    statuses_.ask(window, last->line, monotonicNow());
+  } else {
+    statuses_.answered(window);
+  }
+  if (statuses_.generation() != generation) {
+    redecorate();
+    followTip();
+    wake();
+  }
+}
+
+void Screen::attended(uint32_t window, bool there) {
+  auto answered = std::erase_if(attending_, [&](Attending &waiting) {
+    if (waiting.window != window) {
+      return false;
+    }
+    waiting.context.results().setWindow(there);
+    waiting.context.reply();
+    return true;
+  });
+  if (answered) {
+    showAsked(window);
+  }
+}
+
+void Screen::withdraw(const desktop::base::rpc::Server &caller) {
+  std::vector<uint32_t> windows;
+  std::erase_if(attending_, [&](const Attending &waiting) {
+    if (waiting.context.replyTarget().server != &caller) {
+      return false;
+    }
+    windows.push_back(waiting.window);
+    return true;
+  });
+  for (auto window : windows) {
+    showAsked(window);
+  }
+}
+
 void Screen::look() {
   auto window = lookedAt();
+  attended(window, true);
   if (!statuses_.look(window)) {
     return;
   }
@@ -7220,9 +7328,12 @@ desktop::SystemCallError Screen::showStatus(uint32_t window, uint64_t serial, ::
   desktop::compositor::Event event;
   switch (answer) {
   case ::StatusAnswer::SHOW:
-    // Told before the window comes forward, which ends a status that was only to be seen.
+    // Told before the window comes forward, which ends a status that was only to be seen. One the
+    // desktop asks is not the program's.
     event.kind = desktop::compositor::Input::kStatusChosen;
-    entry->service->post(event);
+    if (!statuses_.asking(window)) {
+      entry->service->post(event);
+    }
     bringForward(window);
     return desktop::SystemCallError::kSuccess;
   case ::StatusAnswer::ACTION:
@@ -10829,6 +10940,7 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(lockedWaits_, [&caller](const LockedWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  withdraw(caller);
   if (barItemWait_ && barItemWait_->replyTarget().server == &caller) {
     barItemWait_.reset();
   }
@@ -12652,6 +12764,25 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled attend(AttendContext context) override {
+    if (!trusted_) {
+      desktop::base::logWarning("%s may not wait for a person to be at a window: it was not given "
+                                "windows:trusted.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.reap();
+    std::vector<uint64_t> programs;
+    for (auto program : context.params().getPrograms()) {
+      programs.push_back(program);
+    }
+    std::string application = context.params().getApplication().cStr();
+    auto line = desktop::window::statusText(context.params().getLine().cStr());
+    screen_.attend(std::move(context), programs, application, std::move(line));
+    co_return;
+  }
+
   desktop::base::rpc::Handled showStatus(ShowStatusContext context) override {
     if (!allowed(context, "answer a window's status")) {
       co_return;
@@ -12947,6 +13078,17 @@ public:
     screen_.forget(caller.transport());
   }
 
+  // As its caller goes, which withdraws what it asks a person at once.
+  void ended() {
+    if (ending_) {
+      screen_.withdraw(*ending_);
+    }
+  }
+  void follow(desktop::rpc::Compositor::Server &caller) {
+    ending_ = &caller.transport();
+    caller.onEnded([](void *service) { static_cast<CompositorService *>(service)->ended(); }, this);
+  }
+
 private:
   // The position of the workspace an identifier names, or the count when none does.
   size_t position(uint32_t identifier) const { return screen_.workspaces().find(identifier); }
@@ -13030,6 +13172,9 @@ private:
   // `windows:crashes`: saying that a program crashed.
   bool crashes_ = false;
   bool kept_ = false;
+
+  // The server this connection's calls arrive on, once a caller may ask what waits for a person.
+  const desktop::base::rpc::Server *ending_ = nullptr;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -13131,6 +13276,9 @@ public:
         parameters.getKept());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
+    if (trusted) {
+      caller.service->follow(*caller.server);
+    }
     caller.server->start();
     callers_.push_back(std::move(caller));
 

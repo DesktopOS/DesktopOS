@@ -17,8 +17,11 @@ keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service decla
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:vms`, which only the
 [VmManager](vms.md) declares, lets it ask whether Linux may use a folder and the network,
 read what it may ([Linux](#linux)), and ask what a [Linux tool](vms.md#linux-tools) may have; `policy:manage`, which only Settings declares, lets it list and
-take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is
-not attack surface for one.
+take back what is kept, for [the Privacy page](#the-privacy-page); `policy:propose`, which programs
+with [full access](../library/loader.md#declared-use) and the `Inspect` and `Diagnose` [sandbox
+profiles](../library/loader.md#sandbox-profiles) have, lets it ask the person to change settings
+([proposed settings](#proposed-settings)). No bundle can reach it, so it is not attack surface for
+one.
 
 ## The review sheet
 
@@ -263,6 +266,43 @@ asks again. A folder chosen for Linux there, or for a Linux tool
 one already approved to change stays so. A command run in a folder Linux may only read does not ask
 to change it. The suite cannot answer the sheet or choose a folder, so `linux` writes the answers
 and checks what VmManager does with them.
+
+## Proposed settings
+
+`Settings propose <key>=<value> ...` asks the person to change settings, for a program that may not
+write them, such as a [desktop command](vms.md#desktop-commands-in-linux) of a coding agent in Linux. It
+calls `Policy.propose` and waits, and exits with 0 once they are changed, 1 if the person declined, and 2
+if nothing was asked or they could not be written, with the reason. The settings sheet
+([allowsheet.cpp](policy/allowsheet.cpp)) says who is asking and what each setting is and would become,
+with Don't Allow and Change and no default button:
+
+> **claude wants to change 2 settings**
+>
+> Mouse > Pointer speed: 1x to 0.7x
+>
+> Mouse > Natural scrolling: off to on
+
+- **What may be proposed** is what a schema opts in with
+  [`x-proposable`](../library/settings.md#proposable-settings), in one of the system's domains, at most 10
+  at once. Settings that give access or name a program or a file are never opted in. Each has to be a single value, of a setting
+  or of a map's entry that is there already: a new entry's name would be the program's words on the
+  sheet. Text is at most 80 bytes with nothing in it that hides or reorders the rest. One that breaks
+  these rules, or a value the schema refuses, refuses the whole proposal, and nothing is asked. A
+  setting that has the value already is left out, and with none left the answer is that they are changed
+  ([proposals.cpp](policy/proposals.cpp)).
+- **What the sheet says** is the system's: the titles, choices and units are the schemas', and who is
+  asking is the Linux guest the program acts for, as [the Loader](../library/loader.md#linux) says, or its
+  sandbox. The program gives no reason and no name.
+- **When it shows.** The sheet waits until the person is at the window the program runs in, which
+  [says so](status.md#what-the-desktop-asks) meanwhile, "Change 2 settings?", and then for any other sheet. It
+  shows at once for a program that has no window.
+- **Once each.** While one of an asker's proposals waits, another is `kBusy`. The program ending
+  withdraws its proposal, and closes the sheet.
+- **Change** writes them all, each domain's file at once, over what the files then hold. The service writes them; the program's own
+  file view still has `/User/Settings` read only. Nothing is kept: the next proposal asks again.
+
+The settings and the answer are logged. `policy proposed settings` tests which settings may be proposed, and what is
+said and written, on the build machine.
 
 ## Bluetooth pairing
 

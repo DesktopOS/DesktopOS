@@ -372,9 +372,9 @@ struct Allowed {
 class Caller final : public rpc::VmManager::Service {
 public:
   Caller(VmManager &manager, base::Executor &executor, base::Channel channel, Allowed allowed,
-         std::vector<uint64_t> launchers)
-      : manager_(manager), executor_(executor), allowed_(allowed), launchers_(std::move(launchers)),
-        server_(executor, std::move(channel), *this) {
+         uint64_t session, std::vector<uint64_t> launchers)
+      : session(session), manager_(manager), executor_(executor), allowed_(allowed),
+        launchers_(std::move(launchers)), server_(executor, std::move(channel), *this) {
     server_.start();
   }
 
@@ -399,6 +399,9 @@ public:
   // Answers `run` for `guest`: with `desktop`, the program runs the commands of the host's that
   // programs in the guest ask for as `id`, or as nothing if `id` is 0.
   void answer(RunContext &context, SystemCallError status, const Guest *guest, uint32_t id);
+
+  // The program, as the Loader names it.
+  const uint64_t session;
 
   // What runs the commands that programs in `guest` ask for as `id`, or null.
   AllowedCommands *commands(const Guest &guest, uint32_t id) {
@@ -448,7 +451,8 @@ public:
   bool stoppingComputer() const { return stopping_; }
 
   // Serves a caller, which may do what `allowed` says.
-  void connect(base::Channel channel, Allowed allowed, std::vector<uint64_t> launchers);
+  void connect(base::Channel channel, Allowed allowed, uint64_t session,
+               std::vector<uint64_t> launchers);
 
   // Lets `worker` bring a window forward, where a person is using a program that launched one
   // running a command in its guest, and says whether it may.
@@ -531,8 +535,13 @@ private:
     bool prepare = false;
   };
 
+  // Connects loader_ to the Loader, unless it is.
+  base::Async<SystemCallError> reachLoader();
   base::Async<SystemCallError> launch(Worker &worker);
 
+  // Has the Loader know that the program `session`, which runs the host's commands for a guest, and
+  // what it launches act on the guest's behalf. False, having said why, if it could not.
+  base::Async<bool> actFor(uint64_t session, const Guest &guest);
   base::Async<bool> activate(uint64_t worker, std::vector<uint64_t> askers);
   base::Async<SystemCallError> startApplication(base::Channel session,
                                                 std::vector<std::string> arguments);
@@ -958,10 +967,11 @@ base::rpc::Handled Caller::stopping(StoppingContext context) {
   return manager_.stop(std::move(context));
 }
 
-void VmManager::connect(base::Channel channel, Allowed allowed, std::vector<uint64_t> launchers) {
+void VmManager::connect(base::Channel channel, Allowed allowed, uint64_t session,
+                        std::vector<uint64_t> launchers) {
   std::erase_if(callers_, [](const std::unique_ptr<Caller> &caller) { return caller->finished(); });
   callers_.push_back(std::make_unique<Caller>(*this, executor_, std::move(channel), allowed,
-                                              std::move(launchers)));
+                                              session, std::move(launchers)));
 }
 
 base::Async<bool> VmManager::forward(const Worker &worker) {
@@ -1210,9 +1220,7 @@ void VmManager::readRules() {
 }
 
 base::rpc::Handled VmManager::run(Service::RunContext context, Caller &caller) {
-  auto answer = [&](SystemCallError status, const Guest *guest = nullptr) {
-    caller.answer(context, status, guest, (guest && context.params().getDesktop()) ? ++named_ : 0);
-  };
+  auto answer = [&](SystemCallError status) { caller.answer(context, status, nullptr, 0); };
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     answer(SystemCallError::kNotFound);
     co_return;
@@ -1223,9 +1231,10 @@ base::rpc::Handled VmManager::run(Service::RunContext context, Caller &caller) {
   if (co_await share(shared_, directory.share, {}) || directory.linux) {
     context.results().setDirectory(directory.path.c_str());
   }
+  auto acts = context.params().getDesktop() && co_await actFor(caller.session, shared_);
   auto [status, session] = co_await sessionOf(shared_, ::SessionKind::COMMAND, 0, false);
   context.handles.session = std::move(session);
-  answer(status, &shared_);
+  caller.answer(context, status, &shared_, acts ? ++named_ : 0);
   co_return;
 }
 
@@ -1723,9 +1732,7 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &c
   for (auto host : params.getHosts()) {
     hosts.emplace_back(host.cStr());
   }
-  auto answer = [&](SystemCallError status, const Guest *guest = nullptr) {
-    caller.answer(context, status, guest, (guest && params.getDesktop()) ? ++named_ : 0);
-  };
+  auto answer = [&](SystemCallError status) { caller.answer(context, status, nullptr, 0); };
   auto *named = guestNamed(name);
   std::string environment = params.getEnvironment().cStr();
   std::optional<applications::LinuxTool> tool;
@@ -1793,9 +1800,10 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &c
   if (guest.current && (guest.current->uses != guest.uses)) {
     (void)co_await end(guest, true);
   }
+  auto acts = params.getDesktop() && co_await actFor(caller.session, guest);
   auto [status, session] = co_await sessionOf(guest, ::SessionKind::COMMAND, 0, false);
   context.handles.session = std::move(session);
-  answer(status, &guest);
+  caller.answer(context, status, &guest, acts ? ++named_ : 0);
   co_return;
 }
 
@@ -2073,7 +2081,7 @@ base::rpc::Handled VmManager::guests(Service::GuestsContext context) {
   co_return;
 }
 
-base::Async<SystemCallError> VmManager::launch(Worker &worker) {
+base::Async<SystemCallError> VmManager::reachLoader() {
   if (!loader_ || loader_->finished()) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
@@ -2082,6 +2090,29 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
     loader_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(),
                                                   rpc::Loader::kInterfaceId);
     loader_->start();
+  }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<bool> VmManager::actFor(uint64_t session, const Guest &guest) {
+  auto status = co_await reachLoader();
+  if (status == SystemCallError::kSuccess) {
+    rpc::Loader::Client loader(*loader_);
+    auto acting = loader.actForRequest();
+    acting.setSession(session);
+    acting.setLinux(guest.application.c_str());
+    status = (co_await acting.send()).status();
+  }
+  if (status != SystemCallError::kSuccess) {
+    base::logWarning("%s has none of the host's commands: what runs them could not be named (%d).",
+                     guest.name.c_str(), static_cast<int>(status));
+  }
+  co_return status == SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> VmManager::launch(Worker &worker) {
+  if (auto status = co_await reachLoader(); status != SystemCallError::kSuccess) {
+    co_return status;
   }
   base::ChannelPair pair, status;
   try {
@@ -2763,7 +2794,8 @@ public:
       for (auto launcher : context.params().getLaunchers()) {
         launchers.push_back(launcher);
       }
-      manager_.connect(context.paramHandles.client.take(), allowed, std::move(launchers));
+      manager_.connect(context.paramHandles.client.take(), allowed, context.params().getSession(),
+                       std::move(launchers));
     }
     context.reply();
     co_return;

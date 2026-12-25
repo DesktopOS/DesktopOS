@@ -4,6 +4,7 @@
   "description": "Sound output.",
   "type": "object",
   "additionalProperties": false,
+  "x-proposable": true,
   "properties": {
     "volume": {
       "type": "number",

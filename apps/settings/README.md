@@ -118,8 +118,8 @@ The settings data model, schema validator, JSON adapter, domain layout and
 layered store are documented in
 [library/settings.md](../../library/settings.md). The command-line interface uses
 the same domains, with fully-qualified keys: `Settings get system.display.scale`,
-and likewise `Settings set`, `Settings reset`, `Settings remove`, `Settings describe` and
-`Settings list`.
+and likewise `Settings set`, `Settings propose`, `Settings reset`, `Settings remove`,
+`Settings describe` and `Settings list`.
 
 Use Tab/Shift+Tab to move focus, Space to toggle a checkbox or select a radio, and
 arrows to select within a radio group. Each group has one Tab stop. Enter or Space

@@ -136,6 +136,20 @@ status](terminal.md#program-status)).
 | Linux's programs | Their [notifications](vms/bridge.md#notifications), as a site's, on the program's window, or its [tray icon](vms/bridge.md#tray-icons) while it has none. Time-critical for one marked critical and for an incoming call |
 | The battery's item | Time-critical once it is [almost empty](power.md#the-battery-on-the-bar) |
 | The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop) |
+| The desktop | Waiting for you, on the window of a program it has [something to ask](#what-the-desktop-asks) for |
+
+### What the desktop asks
+
+The desktop can have something to ask a person on a program's behalf, as the Policy service does for
+[proposed settings](policy.md#proposed-settings). It is asked once they are at the program's window.
+Until then the window is Waiting for you with the question as its line, in place of what the program
+says, whose own status shows again after.
+
+`Compositor.attend` does this. It takes the sessions of the program and of those that launched it, nearest
+first, and the window is that of the first with one, or else one of the application it names. It
+answers once that window is looked at, at once if it is already or there is no such window, and
+as it closes. The caller's connection ending withdraws it. Only a program given `windows:trusted`, the
+Policy service, may call it. Choosing such a status brings the window forward, and its program is not told.
 
 ## The calls
 

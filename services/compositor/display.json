@@ -4,6 +4,7 @@
   "description": "Scaling, resolution, color, night light and brightness.",
   "type": "object",
   "additionalProperties": false,
+  "x-proposable": true,
   "properties": {
     "scale": {
       "type": "number",
@@ -34,6 +35,7 @@
           "mode": {
             "type": "object",
             "title": "Resolution",
+            "x-proposable": false,
             "description": "Width and height in pixels, and refresh rate in hertz.",
             "additionalProperties": false,
             "required": ["width", "height"],
@@ -46,6 +48,7 @@
           "color": {
             "type": "string",
             "title": "Color",
+            "x-proposable": false,
             "description": "automatic (from the EDID), sRGB, Display P3 or Adobe RGB, or an ICC profile by path or by file name in /User/Color."
           }
         }

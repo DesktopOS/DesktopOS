@@ -23,7 +23,7 @@
           "temporary": true
         },
         "Inspect": {
-          "uses": ["stats", "power.status"],
+          "uses": ["stats", "power.status", "policy:propose"],
           "files": {
             "/Desktop": "read",
             "/dev": "write",
@@ -33,7 +33,7 @@
           "temporary": true
         },
         "Diagnose": {
-          "uses": ["stats", "power.status", "logger:read"],
+          "uses": ["stats", "power.status", "policy:propose", "logger:read"],
           "files": {
             "/Desktop": "read",
             "/dev": "write",

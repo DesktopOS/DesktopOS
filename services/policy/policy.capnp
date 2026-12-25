@@ -207,6 +207,40 @@ interface Policy {
   # The ids of the windows of `application` something is kept for, the one kept longest ago first.
   # kAccessDenied without `policy:open`.
   windows @26 (application :Text) -> (ids :List(Text));
+
+  # Asks the person to change settings the caller may not write, for a coding agent to propose with
+  # `Settings propose`: at most policy::kMostProposed (10), each a single value of a system setting
+  # whose schema lets it be proposed. The settings sheet says who asks, the Linux guest the caller acts
+  # for where it does (Provider.connect's `guest`), and what each setting is and would become. It is
+  # shown once a person is at the window the caller runs in (Compositor.attend). Change writes them all.
+  # `problem` is a sentence for whoever runs the caller where the outcome is `refused` or `failed`.
+  # The caller's connection closing withdraws it. See services/policy.md#proposed-settings.
+  #
+  # kAccessDenied without `policy:propose`; kBusy while the same asker has another one waiting; kNoCall
+  # when no sheet could be shown.
+  propose @27 (changes :List(ProposedSetting)) -> (outcome :ProposalOutcome, problem :Text);
+}
+
+# One setting as Policy.propose asks for it: its key, as `Settings` names it, and its value as
+# `Settings set` takes one.
+struct ProposedSetting {
+  key @0 :Text;
+  value @1 :Text;
+}
+
+# What became of a proposal.
+enum ProposalOutcome {
+  # Every setting has the value proposed, which some may have had already.
+  changed @0;
+
+  # The person chose not to, or closed the sheet.
+  declined @1;
+
+  # One may not be proposed, or cannot have that value. Nothing was asked.
+  refused @2;
+
+  # The person agreed, and they could not all be written.
+  failed @3;
 }
 
 # A window as its application and the id its restore record gives it name it.

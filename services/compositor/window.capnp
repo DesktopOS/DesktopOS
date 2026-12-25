@@ -887,13 +887,13 @@ struct SleepingWindow {
 # desktop does to the whole session: making the panel or an overlay with createWindow, closeAll,
 # setBrightness and changing workspaces. Without it those fail with kAccessDenied.
 # `windows:displays` is what arranges the displays (placeOutput), as Settings does. `windows:trusted`
-# is what makes a trusted window, which only the Policy service is given, and `windows:automate`
-# what lists the windows and reaches their controls (windows and automate). `windows:activate`, which
-# the Open service, VmManager and the Shell are given, lets a program bring one of its windows
-# forward (allowActivation). `windows:screenshots`, which only the Shell is given, reads what the screen
-# shows (screenshot). `windows:crashes`, which only the crash reporter is given, says that a program
-# crashed (programCrashed). Who a caller is comes from its connection (Provider.connect), never from
-# a message.
+# is what makes a trusted window and waits for a person to be at another (attend), which only the
+# Policy service is given, and `windows:automate` what lists the windows and reaches their controls
+# (windows and automate). `windows:activate`, which the Open service, VmManager and the Shell are
+# given, lets a program bring one of its windows forward (allowActivation). `windows:screenshots`,
+# which only the Shell is given, reads what the screen shows (screenshot). `windows:crashes`, which
+# only the crash reporter is given, says that a program crashed (programCrashed). Who a caller is
+# comes from its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -1286,6 +1286,15 @@ interface Compositor {
   # program came back to it less than a minute ago waits for a person. Nothing happens for a program
   # with no windows. kAccessDenied without `windows:crashes`. See services/restore.md.
   programCrashed @52 (session :UInt64, crash :UInt64) -> ();
+
+  # Waits until a person is at the window a program runs in, for what has something to ask them for it:
+  # that of the first of `programs` with one, sessions as the Loader names them, or with none, one of
+  # the application's `application` names. Until then the window's status is `waiting` with `line`, in
+  # place of what its program says. Answered with `window` true once the window has the focus, or a
+  # dialog or popup of its, at once if it does; and with false at once where there is no such window,
+  # or as it closes. The caller's connection closing withdraws it. kAccessDenied without
+  # `windows:trusted`. See services/status.md#what-the-desktop-asks.
+  attend @53 (programs :List(UInt64), application :Text, line :Text) -> (window :Bool);
 }
 
 # What Compositor.showStatus does.

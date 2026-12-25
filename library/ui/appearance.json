@@ -4,6 +4,7 @@
   "description": "Color scheme, fonts and wallpaper.",
   "type": "object",
   "additionalProperties": false,
+  "x-proposable": true,
   "properties": {
     "scheme": {
       "type": "string",
@@ -19,7 +20,7 @@
         "image": {
           "type": "string", "default": "/Desktop/Wallpapers/Hills.jpg", "title": "Image",
           "description": "Empty shows the desktop color alone.",
-          "x-ui-control": "file",
+          "x-ui-control": "file", "x-proposable": false,
           "x-ui-file-types": [{"name": "Pictures", "extensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"]}]
         },
         "placement": {

@@ -4,6 +4,7 @@
   "description": "Mice, pointing sticks and tablets.",
   "type": "object",
   "additionalProperties": false,
+  "x-proposable": true,
   "properties": {
     "speed": {
       "type": "number",

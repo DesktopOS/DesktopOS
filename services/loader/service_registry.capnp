@@ -69,12 +69,17 @@ interface ServiceRegistry {
 # opens. The compositor gives a new window the focus when the program with the focus launched its
 # program (services/windows.md#input).
 #
+# `guest` names the Linux guest the caller acts on behalf of, as Loader.actFor said of it or of a
+# program that launched it, so that a service asking a person about the caller can say whose doing it
+# is: a command a program in Linux runs on the host (services/vms.md#desktop-commands-in-linux) is the
+# guest's. Empty for any other program.
+#
 # The Loader supplies all of these on this private channel; a caller cannot choose another
 # session's identity, another program's name, scopes it did not declare, another sandbox, an
-# identity it has not got or another process to pay. `facet` is what the caller asked
+# identity it has not got, another guest or another process to pay. `facet` is what the caller asked
 # ServiceRegistry.open for, which a service that speaks one protocol on every connection ignores.
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
               service :Text, scopes :List(Text), sandbox :Text, facet :Text, kept :Bool,
-              payer :UInt32 $Rpc.handle(process), launchers :List(UInt64)) -> ();
+              payer :UInt32 $Rpc.handle(process), launchers :List(UInt64), guest :Text) -> ();
 }

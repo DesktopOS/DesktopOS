@@ -15,6 +15,7 @@
 #include "keyanswers.h"
 #include "keysheet.h"
 #include "pairingsheet.h"
+#include "proposals.h"
 #include "recents.h"
 #include "restores.h"
 #include "sheet.h"
@@ -44,11 +45,13 @@
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
+#include <set>
 #include <settings/state.h>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#include <window.rpc.h>
 
 // Keeps what a person approved each application to do and the files they chose for it, and asks
 // them on the trusted path: the policy service of security.md. See services/policy.md.
@@ -60,14 +63,16 @@ namespace {
 // only the key agent holds, the one that lets it show a Bluetooth pairing's passkey, which only the
 // bluetooth service holds, the one that lets it list and take back what is kept, which only
 // Settings holds for its Privacy page, the one that lets it ask which folders Linux sees, which
-// only VmManager holds, and the one that lets it keep what brings programs back to their windows,
-// which only the compositor holds.
+// only VmManager holds, the one that lets it keep what brings programs back to their windows, which
+// only the compositor holds, and the one that lets it ask the person to change settings, which the
+// person's own programs hold.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
 constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
 constexpr const char *kVmsScope = "vms";
 constexpr const char *kWindowsScope = "windows";
+constexpr const char *kProposeScope = "propose";
 
 // What a Linux guest given no hosts is asked about of the network, each a use as a bundle's
 // manifest writes it. See services/policy.md#linux.
@@ -287,6 +292,39 @@ std::optional<Item> itemOf(::Item::Reader item) {
   read.write = item.getWrite();
   return read;
 }
+
+// Settings a program proposes to change: who it is, as Provider.connect gives it, and what it
+// proposes. Kept by the call that asks the person, and ended by its caller going.
+struct ProposalAsk {
+  std::string guest;
+  std::string sandbox;
+  std::string application;
+  std::vector<uint64_t> programs;
+  std::vector<Proposed> proposed;
+
+  // The caller has gone, and what is waited for on its behalf: its window, or the sheet.
+  bool ended = false;
+  std::unique_ptr<base::rpc::Client> compositor;
+  AllowSheet *sheet = nullptr;
+
+  void end() {
+    ended = true;
+    if (compositor) {
+      compositor->close();
+    }
+    if (sheet) {
+      sheet->end();
+    }
+  }
+
+  // Who the sheet says is asking.
+  std::string asker() const {
+    if (!guest.empty()) {
+      return leafOf(guest);
+    }
+    return sandbox.empty() ? "A program" : "A program in " + askerOf(sandbox, application);
+  }
+};
 
 // Keeps the answers and the files given to programs, and shows one sheet at a time, for every
 // caller.
@@ -629,6 +667,48 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
+  // Asks the person to change the settings `asking` proposes, once they are at the window its
+  // program runs in and no other sheet is shown, and changes them. Sets `outcome`, and `problem`
+  // where it is refused or failed; kBusy while its asker has another waiting, kCanceled once its
+  // caller has gone, or kNoCall if no sheet could be shown. See
+  // services/policy.md#proposed-settings.
+  base::Async<SystemCallError> propose(std::shared_ptr<ProposalAsk> asking,
+                                       ::ProposalOutcome &outcome, std::string &problem) {
+    std::vector<Change> changes;
+    if (!readProposed({}, asking->proposed, changes, problem)) {
+      outcome = ::ProposalOutcome::REFUSED;
+      co_return SystemCallError::kSuccess;
+    }
+    if (changes.empty()) {
+      outcome = ::ProposalOutcome::CHANGED;
+      co_return SystemCallError::kSuccess;
+    }
+    // One at a time from each, so that a program cannot leave a person a queue of sheets.
+    auto asker = asking->asker();
+    if (!proposing_.insert(asker).second) {
+      co_return SystemCallError::kBusy;
+    }
+    std::optional<bool> answer;
+    auto status = co_await askToChange(*asking, changes, answer);
+    proposing_.erase(asker);
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    outcome = ::ProposalOutcome::DECLINED;
+    if (answer.value_or(false)) {
+      outcome = makeChanges({}, changes, problem) ? ::ProposalOutcome::CHANGED
+                                                  : ::ProposalOutcome::FAILED;
+    }
+    for (const auto &change : changes) {
+      base::logInfo("%s proposed %s.%s: %s.", asker.c_str(), change.domain.c_str(),
+                    change.path.c_str(),
+                    (outcome == ::ProposalOutcome::CHANGED)    ? "changed"
+                    : (outcome == ::ProposalOutcome::DECLINED) ? "declined"
+                                                               : "failed");
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
   // What a guest asks for: its identity, the folder `path`, empty for none, and with `network` what
   // of the network it may reach: `hosts`, or with none, the internet and the local network.
   struct GuestAsk {
@@ -787,15 +867,65 @@ public:
     }
   }
 
+  // Waits until a person is at the window a proposal's program runs in, and then shows its sheet.
+  base::Async<SystemCallError> askToChange(ProposalAsk &asking, const std::vector<Change> &changes,
+                                           std::optional<bool> &answer) {
+    auto count = changes.size();
+    auto what = (count == 1) ? std::string("a setting") : std::to_string(count) + " settings";
+    // On a connection of its own, whose end withdraws it.
+    if (auto opened = co_await base::openService(executor_, "windows"); opened.ok()) {
+      asking.compositor = std::make_unique<base::rpc::Client>(
+          executor_, opened.handles.service.take(), rpc::Compositor::kInterfaceId);
+      rpc::Compositor::Client compositor(*asking.compositor);
+      asking.compositor->start();
+      if (!asking.ended) {
+        auto waiting = compositor.attendRequest();
+        auto programs = waiting.initPrograms(static_cast<unsigned>(asking.programs.size()));
+        for (unsigned index = 0; index < programs.size(); ++index) {
+          programs.set(index, asking.programs[index]);
+        }
+        waiting.setApplication(asking.guest.c_str());
+        waiting.setLine(("Change " + what + "?").c_str());
+        // Asked even where there is no such window, as every other sheet is.
+        (void)co_await waiting.send();
+      }
+      asking.compositor.reset();
+    }
+    while (busy_ && !asking.ended) {
+      co_await turn_;
+    }
+    if (asking.ended) {
+      co_return SystemCallError::kCanceled;
+    }
+
+    Request request;
+    request.window = "Change settings";
+    request.name = "settings sheet for " + asking.asker();
+    request.title = asking.asker() + " wants to change " + what;
+    for (const auto &change : changes) {
+      request.changes.push_back(change.title + ": " + change.from + " to " + change.to);
+    }
+    request.allow = "Change";
+    auto status = co_await ask(std::move(request), answer, nullptr, &asking.sheet);
+    co_return asking.ended ? SystemCallError::kCanceled : status;
+  }
+
   // Shows `request` once it is this sheet's turn, which the caller waited for, and waits for the
   // person's answer, as AllowSheet::run gives it, and what was left checked; kNoCall if the sheet
-  // could not be shown.
+  // could not be shown. `showing` is the sheet meanwhile, for ending it.
   base::Async<SystemCallError> ask(Request request, std::optional<bool> &answer,
-                                   std::vector<bool> *checked = nullptr) {
+                                   std::vector<bool> *checked = nullptr,
+                                   AllowSheet **showing = nullptr) {
     busy_ = true;
     AllowSheet sheet(executor_, look_, std::move(request));
+    if (showing) {
+      *showing = &sheet;
+    }
     auto shown = false;
     answer = co_await sheet.run(shown);
+    if (showing) {
+      *showing = nullptr;
+    }
     if (checked) {
       *checked = sheet.checked();
     }
@@ -1199,16 +1329,37 @@ private:
   Look look_;
   base::Waiters turn_;
   bool busy_ = false;
+
+  // Who has a proposal waiting.
+  std::set<std::string> proposing_;
+};
+
+// Who a caller is, as Provider.connect gives it.
+struct CallerIdentity {
+  std::string application;
+  std::string sandbox;
+  std::string guest;
+
+  // Its session, and those that launched it, nearest first.
+  std::vector<uint64_t> programs;
 };
 
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
 class Connection final : public rpc::Policy::Service {
 public:
-  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayBluetooth,
-             bool mayManage, bool mayVms, bool mayWindows)
-      : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
-        mayBluetooth_(mayBluetooth), mayManage_(mayManage), mayVms_(mayVms),
-        mayWindows_(mayWindows) {}
+  Connection(Keeper &keeper, CallerIdentity identity, bool mayOpen, bool mayKeys, bool mayBluetooth,
+             bool mayManage, bool mayVms, bool mayWindows, bool mayPropose)
+      : keeper_(keeper), identity_(std::move(identity)), application_(identity_.application),
+        mayOpen_(mayOpen), mayKeys_(mayKeys), mayBluetooth_(mayBluetooth), mayManage_(mayManage),
+        mayVms_(mayVms), mayWindows_(mayWindows), mayPropose_(mayPropose) {}
+
+  // As its caller goes, which nothing more is asked of a person for.
+  void ended() {
+    if (proposal_) {
+      proposal_->end();
+      keeper_.nudge();
+    }
+  }
 
   base::rpc::Handled review(ReviewContext context) override {
     std::string program = context.params().getProgram().cStr();
@@ -1741,6 +1892,39 @@ public:
     co_return;
   }
 
+  base::rpc::Handled propose(ProposeContext context) override {
+    if (!mayPropose_) {
+      base::logWarning("%s proposed settings without policy:propose.", application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (proposal_) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    auto asking = std::make_shared<ProposalAsk>();
+    asking->guest = identity_.guest;
+    asking->sandbox = identity_.sandbox;
+    asking->application = identity_.application;
+    asking->programs = identity_.programs;
+    for (auto change : context.params().getChanges()) {
+      asking->proposed.push_back({change.getKey().cStr(), change.getValue().cStr()});
+    }
+    proposal_ = asking;
+    auto outcome = ::ProposalOutcome::DECLINED;
+    std::string problem;
+    auto status = co_await keeper_.propose(asking, outcome, problem);
+    proposal_.reset();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setOutcome(outcome);
+    context.results().setProblem(problem.c_str());
+    context.reply();
+    co_return;
+  }
+
 private:
   static void fillEntry(::KeptEntry::Builder into, const loader::KeptEntry &entry) {
     into.setId(entry.id.c_str());
@@ -1818,13 +2002,18 @@ private:
   }
 
   Keeper &keeper_;
-  const std::string application_;
+  const CallerIdentity identity_;
+  const std::string &application_;
   const bool mayOpen_;
   const bool mayKeys_;
   const bool mayBluetooth_;
   const bool mayManage_;
   const bool mayVms_;
   const bool mayWindows_;
+  const bool mayPropose_;
+
+  // What it proposed and waits for an answer to.
+  std::shared_ptr<ProposalAsk> proposal_;
 
   // The pairing sheet pairDevice is showing, or waiting to show.
   std::shared_ptr<PairingSheet> pairing_;
@@ -1841,7 +2030,7 @@ public:
     });
 
     auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false, mayVms = false,
-         mayWindows = false;
+         mayWindows = false, mayPropose = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
       mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
@@ -1849,14 +2038,27 @@ public:
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
       mayVms = mayVms || (std::string_view(scope.cStr()) == kVmsScope);
       mayWindows = mayWindows || (std::string_view(scope.cStr()) == kWindowsScope);
+      mayPropose = mayPropose || (std::string_view(scope.cStr()) == kProposeScope);
+    }
+    CallerIdentity identity{context.params().getApplication().cStr(),
+                            context.params().getSandbox().cStr(),
+                            context.params().getGuest().cStr(),
+                            {context.params().getSession()}};
+    for (auto launcher : context.params().getLaunchers()) {
+      identity.programs.push_back(launcher);
     }
 
     Caller caller;
     caller.connection =
-        std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen,
-                                     mayKeys, mayBluetooth, mayManage, mayVms, mayWindows);
+        std::make_unique<Connection>(keeper_, std::move(identity), mayOpen, mayKeys, mayBluetooth,
+                                     mayManage, mayVms, mayWindows, mayPropose);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
+    if (mayPropose) {
+      caller.server->onEnded(
+          [](void *connection) { static_cast<Connection *>(connection)->ended(); },
+          caller.connection.get());
+    }
     caller.server->start();
     callers_.push_back(std::move(caller));
 

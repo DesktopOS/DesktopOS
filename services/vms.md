@@ -199,6 +199,9 @@ is allowed: `desktop` says so and exits with 127.
   Linux.
 - **It ends** with what ran it: ending `desktop`, `linux` or the guest sends it `SIGHUP`. Up to 32 run
   at once for each `linux`.
+- **It asks as the guest.** `desktop Settings propose system.mouse.speed=0.7` has the person asked
+  whether to change the setting, on a sheet that names the guest, once they are at the window `linux`
+  runs in ([proposed settings](policy.md#proposed-settings)).
 
 ### What a command may do
 

@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <window/status.h>
@@ -73,21 +75,25 @@ public:
   // window.
   window::StatusState set(uint32_t window, window::Status status, bool looking, bool interrupts,
                           uint64_t now) {
+    // Behind what a person is asked, which shows in its place.
+    auto &into = asked_.contains(window) ? behind_ : held_;
     if (status.state == window::StatusState::kNone ||
         (looking && window::endsOnceSeen(status.state))) {
-      forget(window);
+      if (into.erase(window)) {
+        changed();
+      }
       return window::StatusState::kNone;
     }
     // Whole hundredths, so work that reports each byte does not wake everything following it.
     if (status.progress) {
       status.progress = std::round(*status.progress * 100) / 100;
     }
-    auto found = held_.find(window);
-    if (found != held_.end() && found->second.asked == status &&
+    auto found = into.find(window);
+    if (found != into.end() && found->second.asked == status &&
         found->second.interrupts == interrupts) {
       return found->second.state();
     }
-    auto &held = held_[window];
+    auto &held = into[window];
     auto goesOn = held.asked.state == window::StatusState::kWorking &&
                   status.state == window::StatusState::kWorking;
     if (!goesOn) {
@@ -99,6 +105,41 @@ public:
     changed();
     return held.state();
   }
+
+  // The desktop has something to ask a person for `window`'s program, `line`, which shows as
+  // waiting for them in place of what the program says, until it is answered.
+  void ask(uint32_t window, std::string line, uint64_t now) {
+    if (asked_.insert(window).second) {
+      if (auto own = held_.extract(window)) {
+        behind_.insert(std::move(own));
+      }
+    }
+    auto &held = held_[window];
+    if (held.serial && held.asked.line == line) {
+      return;
+    }
+    held = {};
+    held.asked.state = window::StatusState::kWaiting;
+    held.asked.line = std::move(line);
+    held.serial = nextSerial_++;
+    held.since = now;
+    changed();
+  }
+
+  // Nothing is left to ask for `window`, which shows what its program says again.
+  void answered(uint32_t window) {
+    if (!asked_.erase(window)) {
+      return;
+    }
+    held_.erase(window);
+    if (auto own = behind_.extract(window)) {
+      held_.insert(std::move(own));
+    }
+    changed();
+  }
+
+  // Whether what `window` shows is something the desktop asks.
+  bool asking(uint32_t window) const { return asked_.contains(window); }
 
   // A person looked at `window`. True if that took its status away.
   bool look(uint32_t window) {
@@ -132,8 +173,9 @@ public:
 
   // Whether `window`'s program may interrupt changed.
   void permit(uint32_t window, bool interrupts) {
-    auto found = held_.find(window);
-    if (found == held_.end() || std::exchange(found->second.interrupts, interrupts) == interrupts) {
+    auto &own = asked_.contains(window) ? behind_ : held_;
+    auto found = own.find(window);
+    if (found == own.end() || std::exchange(found->second.interrupts, interrupts) == interrupts) {
       return;
     }
     if (found->second.asked.state == window::StatusState::kCritical) {
@@ -143,6 +185,8 @@ public:
 
   // The window's status ended, as it does with the window.
   void forget(uint32_t window) {
+    asked_.erase(window);
+    behind_.erase(window);
     if (held_.erase(window)) {
       changed();
     }
@@ -174,7 +218,11 @@ public:
 private:
   void changed() { ++generation_; }
 
+  // What each window shows; the windows for which that is something the desktop asks; and what the
+  // programs of those say meanwhile.
   std::map<uint32_t, Held> held_;
+  std::set<uint32_t> asked_;
+  std::map<uint32_t, Held> behind_;
   uint64_t nextSerial_ = 1;
   uint32_t generation_ = 1;
 };

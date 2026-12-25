@@ -4,6 +4,7 @@
   "description": "Pointer speed, taps and scrolling on touchpads.",
   "type": "object",
   "additionalProperties": false,
+  "x-proposable": true,
   "properties": {
     "speed": {
       "type": "number",

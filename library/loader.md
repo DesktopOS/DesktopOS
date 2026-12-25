@@ -188,7 +188,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   keys, `logger:read` and `logger:levels`, `devices:gpu`, `devices:hid`, `camera`, `sockets:dev` for connecting to
   [applications' sockets](../services/local-sockets.md#application-sockets), `windows:bar` for an
   [item on the bar](bar/README.md#items-of-applications), `windows:interrupt` for
-  [interrupting a person](../services/status.md#who-may-interrupt), `loader:signal` for ending
+  [interrupting a person](../services/status.md#who-may-interrupt), `policy:propose` for [asking a
+  person to change settings](../services/policy.md#proposed-settings), `loader:signal` for ending
   other programs, `lock` for locking
   the session and setting the password, which that asks for on the trusted path, and
   `loader:delegate` and `loader:profile`, which pass on only what was had. It is not the system's:
@@ -263,7 +264,7 @@ The system ships three besides `Full access`:
 | Profile | Gives |
 |---|---|
 | `Agent` | `~/Projects` to change, the internet, and keys and passwords, asked about at their first use |
-| `Inspect` | The settings to read, the computer's programs, memory, disks and devices, and its battery |
+| `Inspect` | The settings to read, and to [propose changes to](../services/policy.md#proposed-settings), the computer's programs, memory, disks and devices, and its battery |
 | `Diagnose` | What `Inspect` gives, and the system log |
 
 A profile never gives more than wherever it is started from has, so a sandboxed program cannot widen
@@ -438,6 +439,13 @@ its own name. VmWorker is started this way, so the
 Linux, which keeps its own launch entries, or of the isolated guest or the bundle. Only a caller
 given `loader:linux`, VmManager, may ask; from any other it fails with `kAccessDenied`. Another name
 is `kInvalid`.
+
+A program that keeps its own name can also act on a guest's behalf. `Loader.actFor`, under the same
+scope, says so of a running program, and of whatever it and those launch from then on, but not of a
+program [opened](#opened-programs) for them. Their services are told the guest's name beside their own
+(`guest` in [Provider.connect](../services/loader/service_registry.capnp)), so that a sheet can say whose
+doing something is. The `linux` that runs the host's
+[commands](../services/vms.md#desktop-commands-in-linux) for a guest is one.
 
 ### Limitations
 

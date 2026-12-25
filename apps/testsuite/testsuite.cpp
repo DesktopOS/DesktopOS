@@ -12487,6 +12487,14 @@ static int useSettingsCommand() {
   expect({"Settings", "get", "nothing.here"}, 1, {});
   expect({"Settings", "describe", "system.display.nonesuch"}, 1, {});
 
+  // What may not be proposed, or cannot have the value, is refused, and what has the value already
+  // is left, both without a person asked.
+  expect({"Settings", "propose", "system.sandbox.profiles.Inspect.jit=true"}, 2, {});
+  expect({"Settings", "propose", "apps.terminal.profile=Agent"}, 2, {});
+  expect({"Settings", "propose", "system.display.scale=2", "system.display.scale"}, 2, {});
+  expect({"Settings", "propose", "system.display.scale=2", "system.mouse.speed=fast"}, 2, {});
+  expect({"Settings", "propose", "system.display.scale=2"}, 0, {});
+
   // A write outside the schema's range must not reach the file.
   // A named setting is reset, not removed; only map entries are.
   expect({"Settings", "remove", "system.display.scale"}, 1, {});

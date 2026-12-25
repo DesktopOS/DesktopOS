@@ -2793,7 +2793,8 @@ A trusted window is the surface on which the system asks a person something only
 as the [review sheet](../security.md#the-review-sheet) asks whether an application may do what it
 declares: the [trusted path](../security.md#policy-and-the-trusted-path). `createWindow` makes one
 with the `trusted` role, which only a program given `windows:trusted` may ask for, and only one is
-open at a time; a second is `kBusy`.
+open at a time; a second is `kBusy`. The same scope lets it wait until a person is at the window it has
+[something to ask](status.md#what-the-desktop-asks) for.
 
 - **Placed by the compositor.** It is undecorated, so its client draws its own border and title,
   and centered on the output at the size `setSize` asks for, shrunk to fit (`trustedArea` in

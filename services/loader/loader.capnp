@@ -257,6 +257,16 @@ interface Loader {
   # kInvalid for events outside kSignalAttention.
   signal @7 (process :UInt64, events :UInt32, end :Bool) -> ();
 
+  # Has the running program `session`, and whatever it launches from then on and those launch, act on
+  # behalf of the Linux guest `linux` names, as `launch` names one: they keep their own names, and
+  # their services are told the guest's beside them (Provider.connect's `guest`). For the `linux` that
+  # runs the host's commands for a guest (services/vms.md#desktop-commands-in-linux). An opened
+  # program acts on nobody's behalf, whoever asked for it.
+  #
+  # kAccessDenied unless the caller was given `loader:linux`; kInvalid for another name; kNotFound for
+  # a session that has ended. See library/loader.md#linux.
+  actFor @9 (session :UInt64, linux :Text) -> ();
+
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #
   # The object stays mapped; nothing is unloaded while the process lives. See library/loader.md for

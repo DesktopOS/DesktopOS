@@ -706,6 +706,10 @@ struct Session {
   // that has ended since still counts.
   std::vector<uint64_t> launchers;
 
+  // The Linux guest it acts on behalf of, as Loader.actFor said of it or of a program that launched
+  // it, or empty for none.
+  std::string guest;
+
   // The authority it was started under, its launcher's, which bounds a profile launch of its; none
   // for full access. See library/loader.md#profile-launches.
   std::optional<loader::Permissions> startedUnder;
@@ -1298,6 +1302,7 @@ public:
   desktop::base::rpc::Handled widen(WidenContext context) override;
   desktop::base::rpc::Handled share(ShareContext context) override;
   desktop::base::rpc::Handled sees(SeesContext context) override;
+  desktop::base::rpc::Handled actFor(ActForContext context) override;
 
 private:
   LoaderService &loader_;
@@ -1709,6 +1714,9 @@ public:
             }
             session->launchers.push_back(above);
           }
+          if (!options.opened) {
+            session->guest = starter->guest;
+          }
         }
       }
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
@@ -1958,6 +1966,7 @@ public:
         request.setApplication(asking->application);
         request.setSandbox(asking->permissions.files.temporary);
         request.setKept(asking->kept);
+        request.setGuest(asking->guest);
         auto launchers = request.initLaunchers(static_cast<unsigned>(asking->launchers.size()));
         for (unsigned at = 0; at < launchers.size(); ++at) {
           launchers.set(at, asking->launchers[at]);
@@ -2649,9 +2658,7 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    // VmManager knows which installed bundles are Linux tools.
-    if (!linux.empty() && !desktop::applications::isLinux(linux) &&
-        !loader::installedProgram(linux)) {
+    if (!linux.empty() && !namesGuest(linux)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -2706,6 +2713,12 @@ public:
     context.results().setSession(session->id);
     context.reply();
     co_return;
+  }
+
+  // Whether `linux` may name a Linux guest. VmManager knows which installed bundles are Linux
+  // tools.
+  static bool namesGuest(const std::string &linux) {
+    return desktop::applications::isLinux(linux) || loader::installedProgram(linux);
   }
 
   // Whether `session` was given `loader:<scope>`.
@@ -2788,6 +2801,30 @@ public:
       listed[index].setPath(given[index].path.c_str());
       listed[index].setWrite(given[index].write && !given[index].hidden);
     }
+    context.reply();
+    co_return;
+  }
+
+  // Has a program act on behalf of a Linux guest. See Loader.actFor.
+  desktop::base::rpc::Handled actFor(uint64_t caller, desktop::rpc::Loader::ActForContext context) {
+    const auto *asking = sessionById(caller);
+    if (!asking || !hasScope(*asking, loader::kLinuxScope)) {
+      desktop::base::logWarning("%s asked to have a program act for Linux without loader:linux.",
+                                asking ? asking->application.c_str() : "A collected session");
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::string linux = context.params().getLinux().cStr();
+    if (!namesGuest(linux)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto *session = sessionById(context.params().getSession());
+    if (!session) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    session->guest = std::move(linux);
     context.reply();
     co_return;
   }
@@ -4572,6 +4609,10 @@ desktop::base::rpc::Handled ConnectionLoader::share(ShareContext context) {
 
 desktop::base::rpc::Handled ConnectionLoader::sees(SeesContext context) {
   return loader_.sees(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::actFor(ActForContext context) {
+  return loader_.actFor(session_, std::move(context));
 }
 
 int run() {
