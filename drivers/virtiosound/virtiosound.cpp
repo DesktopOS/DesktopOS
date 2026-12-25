@@ -139,8 +139,9 @@ struct BoundDevice : audio_input::Recorder {
   bool dead = false, prepared = false, running = false, accepting = false;
 
   // Between suspend and resume: the control lock is held, a submission waits in `resumed`, and
-  // `resumeRunning` says whether playback goes on after waking.
-  bool suspended = false, resumeRunning = false;
+  // `resumeRunning` and `resumeRecording` say whether playback and the recording go on after
+  // waking.
+  bool suspended = false, resumeRunning = false, resumeRecording = false;
   std::optional<base::AsyncMutex::Guard> suspendHeld;
   base::Waiters resumed;
   // Told when the device fails and when a connection ends, which ends a wait for outputs to change:
@@ -625,6 +626,7 @@ base::Async<bool> suspend(BoundDevice &device) {
   device.suspendHeld.emplace(co_await device.controls.lock());
   device.suspended = true;
   device.resumeRunning = device.running;
+  device.resumeRecording = device.capture.recording;
   if (device.dead) {
     co_return true;
   }
@@ -634,8 +636,9 @@ base::Async<bool> suspend(BoundDevice &device) {
     device.running = false;
   }
   // Released too, so the device gives back the buffers it holds before its reset: QEMU gives them
-  // back after it, on the new queues.
+  // back after it, on the new queues. No longer recording, so that none is given to it again.
   if (device.capture.recording) {
+    device.capture.recording = false;
     if (co_await commandStream(device, kStop, device.capture.stream) == SystemCallError::kSuccess)
       (void)co_await commandStream(device, kRelease, device.capture.stream);
   }
@@ -673,7 +676,7 @@ base::Async<bool> resume(BoundDevice &device) {
       status = co_await command(device, kStart);
       device.running = status == SystemCallError::kSuccess;
     }
-    if ((status == SystemCallError::kSuccess) && device.capture.recording) {
+    if ((status == SystemCallError::kSuccess) && device.resumeRecording) {
       status = co_await startInput(device);
     }
     started = status == SystemCallError::kSuccess;
