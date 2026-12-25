@@ -402,8 +402,9 @@ bool Thread::raiseException(ExceptionReport &report) {
 ThreadRef Process::findThread(uint64_t id) {
   Spinlock::Region lock(lock_);
   for (auto &thread : threads_) {
-    if (thread.getId() == id) {
-      return thread.makeShared<Thread>();
+    // See threads() for why it may have no reference left.
+    if ((thread.getId() == id) && thread.tryReference()) {
+      return ThreadRef(&thread, false);
     }
   }
 

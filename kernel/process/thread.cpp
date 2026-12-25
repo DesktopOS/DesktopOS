@@ -538,6 +538,13 @@ Thread::Thread(uint64_t id, Process *process, ThreadFunction address, void *cont
 }
 
 Thread::~Thread() {
+  // The reaper has taken a thread that ran, or was asked to end, off its process's list. One never
+  // started is still there when its last handle closes. If it was the last, the process ends here,
+  // as it does in the reaper: the calling thread is not one of its own, which are all listed.
+  if (process_->removeThread(this)) {
+    process_->teardown();
+  }
+
   // processWaitBlocks removes every wait block on the way through terminateSelf. One left here
   // would still be linked into another object's waiter list.
   assert(awaiting_.empty());

@@ -65,9 +65,6 @@ int reaperThread(void *context) {
     // the scheduler loads its process's page directory to do that. Removing it earlier would let
     // the last thread to arrive here tear down the process while another was still on a run queue
     // in the address space being released.
-    //
-    // The reference held here makes this safe: every thread in the list is live, and this one is
-    // only released after removal.
     process->removeThread(thread.get());
 
     // Normally the last reference. ~Thread frees the kernel stack, an ordinary unmap now that it is

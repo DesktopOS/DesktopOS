@@ -31217,6 +31217,76 @@ static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, l
   return desktop::base::processGetExitCode(process, code);
 }
 
+// Closes the handles of threads never started, which is the end of them: they leave their process's
+// list, also while another thread lists it, and a process whose only thread goes this way ends.
+static int dropUnstartedThreads() {
+  auto create = [](desktop::ProcessHandle process, desktop::ThreadHandle &thread) {
+    // Never started, so neither address is ever used.
+    return desktop::base::threadCreate(process, reinterpret_cast<void *>(0x10000),
+                                       reinterpret_cast<void *>(0x20000), nullptr, &thread);
+  };
+
+  int failures = 0;
+  std::atomic<bool> finished = false;
+  std::thread lister([&] {
+    while (!finished.load()) {
+      desktop::ThreadListEntry entries[8];
+      size_t count = std::size(entries);
+      (void)desktop::base::threadList(static_cast<uint64_t>(getpid()), 0, entries, &count);
+    }
+  });
+
+  uint64_t last = 0;
+  for (int i = 0; i < 2000; ++i) {
+    desktop::ThreadHandle thread;
+    auto error = create(desktop::kCurrentProcess, thread);
+    if (error != desktop::SystemCallError::kSuccess) {
+      debugf("  threadCreate failed on turn %d with %ld.\n", i, static_cast<long>(error));
+      ++failures;
+      break;
+    }
+    last = idOf(thread);
+    desktop::base::handleClose(thread);
+  }
+  finished.store(true);
+  lister.join();
+
+  desktop::ThreadListEntry entry = {};
+  if (listedThread(static_cast<uint64_t>(getpid()), last, entry)) {
+    debugf("  a thread never started was listed after its handle closed.\n");
+    ++failures;
+  }
+
+  constexpr char kName[] = "UnstartedTest";
+  desktop::ProcessHandle child;
+  desktop::AddressSpaceHandle space;
+  if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  processCreate failed.\n");
+    return failures + 1;
+  }
+
+  desktop::ThreadHandle only;
+  auto error = create(child, only);
+  if (error == desktop::SystemCallError::kSuccess) {
+    desktop::base::handleClose(only);
+    long code = -1;
+    error = waitForProcess(child, &code, 5000000);
+    if ((error != desktop::SystemCallError::kSuccess) || code) {
+      debugf("  the child without threads did not end: %ld, code %ld.\n", static_cast<long>(error),
+             code);
+      ++failures;
+    }
+  } else {
+    debugf("  threadCreate in the child failed with %ld.\n", static_cast<long>(error));
+    ++failures;
+  }
+
+  desktop::base::handleClose(child);
+  desktop::base::handleClose(space);
+  return failures;
+}
+
 static int createChildProcess() {
   const char name[] = "Child";
   desktop::ProcessHandle process;
@@ -36636,6 +36706,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("createChildProcess", createChildProcess)) {
+    return result;
+  }
+
+  if (auto result = runTest("dropUnstartedThreads", dropUnstartedThreads)) {
     return result;
   }
 

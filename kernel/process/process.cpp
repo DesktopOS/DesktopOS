@@ -635,17 +635,17 @@ void Process::addThread(Thread *thread) {
   threadCount_.store(threads_.size(), std::memory_order_relaxed);
 }
 
-void Process::removeThread(Thread *thread) {
+bool Process::removeThread(Thread *thread) {
   Spinlock::Region lock(lock_);
 
-  // Checked rather than assumed: erasing an unlinked hook would corrupt the list. Every thread goes
-  // through create and so addThread, so this should never be false, but the check costs one load
-  // and being wrong would panic.
-  if (thread->ThreadProcessHook::is_linked()) {
-    threads_.erase(threads_.iterator_to(*thread));
+  // Not there when ~Thread asks about a thread the reaper has removed, or one addThread refused.
+  if (!thread->ThreadProcessHook::is_linked()) {
+    return false;
   }
 
+  threads_.erase(threads_.iterator_to(*thread));
   threadCount_.store(threads_.size(), std::memory_order_relaxed);
+  return true;
 }
 
 std::vector<ThreadRef> Process::threads() {
@@ -655,9 +655,11 @@ std::vector<ThreadRef> Process::threads() {
   snapshot.reserve(threads_.size());
 
   for (auto &thread : threads_) {
-    // Safe to reference under the lock: a thread leaves the list while it still holds the
-    // references it was started with, so nothing here has a count of zero.
-    snapshot.push_back(thread.makeShared<Thread>());
+    // One without a reference left was never started and is being destroyed. ~Thread takes it off
+    // the list under this lock before anything of it goes.
+    if (thread.tryReference()) {
+      snapshot.push_back(ThreadRef(&thread, false));
+    }
   }
 
   return snapshot;

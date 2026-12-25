@@ -133,7 +133,8 @@ namespace desktop::base {
 
 // Creates a suspended thread in `process`. It will start in ring three at `entryPoint`, with
 // `stackTop` as its stack pointer and `argument` in the first argument register, once threadStart
-// is called. Starting suspended leaves time to prepare what it needs.
+// is called. Starting suspended leaves time to prepare what it needs. A thread never started goes
+// when the last handle to it closes, and a process left with no threads ends.
 //
 // The kernel allocates no stack: the caller has already placed the stack in the address space and
 // knows its address and size.

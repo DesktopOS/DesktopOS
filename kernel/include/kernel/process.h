@@ -313,20 +313,21 @@ private:
   Process(uint64_t id, uint64_t parentId, const std::string &name, AddressSpaceRef addressSpace,
           std::unique_ptr<HandleTable> handles, AttentionRef attention);
 
-  // Adds a thread to this process's list. Threads are added by the constructor and removed as they
-  // terminate, never by ~Thread; since a thread leaves the list while still referenced, every
-  // pointer in it is live and threads() can safely take references. Raw pointers because a thread
-  // holds a reference to its process, and a reference back would be an uncollectable cycle.
+  // Adds a thread to this process's list. Raw pointers because a thread holds a reference to its
+  // process, and a reference back would be an uncollectable cycle. So a thread never started, which
+  // has no reference of its own, can be listed with no references left, on its way through ~Thread:
+  // whoever takes a reference from the list does it with tryReference.
   void addThread(Thread *thread);
 
-  // Removes a thread from the list. Called by the reaper once the thread is no longer running
-  // anywhere; teardown checks under the same lock whether it was the last.
-  void removeThread(Thread *thread);
+  // Removes a thread from the list, and returns whether it was there. Called by the reaper once the
+  // thread is no longer running anywhere, and by ~Thread for one never started; teardown, which
+  // each calls next, checks under the same lock whether it was the last.
+  bool removeThread(Thread *thread);
   std::vector<ThreadRef> threads();
 
   // Releases everything the process holds: every handle, and the address space with all its pages
-  // and reservations. Run by the reaper once no threads remain, so no processor is executing in the
-  // address space.
+  // and reservations. Does nothing while threads remain, so no processor is executing in the
+  // address space, the calling one included.
   void teardown();
 
   // Fills one list entry. Static because the kernel's entry comes from system(), which is not on
