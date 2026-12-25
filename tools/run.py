@@ -2039,7 +2039,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--audio",
-        choices=("coreaudio", "none", "wav"),
+        choices=("coreaudio", "none", "pa", "pipewire", "wav"),
         help="attach sound with this QEMU backend (default: no sound device)",
     )
     parser.add_argument(
@@ -2340,7 +2340,7 @@ def main() -> int:
     if "hda" in controllers and not arguments.audio:
         raise SystemExit("--audio-device hda requires --audio.")
     if arguments.microphone and arguments.audio in (None, "wav"):
-        raise SystemExit("--microphone requires --audio coreaudio or none.")
+        raise SystemExit("--microphone requires --audio coreaudio, pa, pipewire or none.")
     microphone = arguments.microphone or arguments.audio == "none"
     if arguments.audio:
         backend = arguments.audio

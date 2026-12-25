@@ -191,13 +191,14 @@ microphone hears is, and `mic record FILE` saves it
 
 `--audio none` attaches a device with QEMU's silent backend, which also records silence, as
 the `useMicrophones` test does. `--microphone` with `--audio coreaudio` records from the
-Mac's microphone, which macOS asks about. `--audio wav
+Mac's microphone, which macOS asks about, and with `--audio pa` or `--audio pipewire` from the
+Linux machine's default source. `--audio wav
 --audio-file /tmp/playback.wav` writes the host backend output to a WAV file when
 QEMU exits. Some QEMU builds leave the WAV size fields unset on exit even
 though PCM data was captured; inspect the payload separately in that case.
 `--audio-file` defaults to `audio.wav` in the invoking directory.
-QEMU's backend decides its host output format and any resampling. CoreAudio is
-for macOS, and PipeWire and PulseAudio for Linux; the selected QEMU runtime must include the requested backend and
+QEMU's backend decides its host output format and any resampling. `coreaudio` is
+for macOS, and `pipewire` and `pa`, PulseAudio, for Linux; the selected QEMU runtime must include the requested backend and
 sound controller. These flags also pass through the UTM runtime; audio is independent
 of the viewer's SPICE connection.
 
