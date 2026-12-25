@@ -7,12 +7,12 @@
  *   Desktop Automation Library
  **********************************************************/
 #pragma once
-#include <automation/node.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <cstddef>
 #include <cstdint>
+#include <description/node.h>
 #include <desktop/export.h>
 #include <memory>
 #include <optional>
@@ -22,10 +22,14 @@
 
 // The client side of library/automation/automation.capnp and of Compositor.windows and automate
 // in services/compositor/window.capnp: listing the windows, opening a channel to one's controls,
-// and reading, setting and activating them, for a program given `windows:automate`. Plain values
-// mirror the schema's, so callers need not include it. Built as libautomation.so, which carries
-// the schema's code for the toolkit that serves it too. See library/automation/README.md.
+// and reading, setting and activating them, for a program given `windows:automate`. The controls
+// are plain values of <description/node.h>, so callers need not include the schema. Built as
+// libautomation.so, which carries the schema's code for the toolkit that serves it too. See
+// library/automation/README.md.
 namespace desktop::automation {
+
+// How many levels of a tree a read gives at most, which Controls::get takes for all of them.
+inline constexpr uint32_t kEveryLevel = UINT32_MAX;
 
 // What kind of window the compositor lists, in the schema's order.
 enum class Kind : uint8_t { Window, Dialog, Panel, Popup, Menu, Hud, Overlay };
@@ -39,18 +43,8 @@ struct Window {
   bool automatable = false, focused = false, current = false, shown = false;
 };
 
-// The words hey and the README use: "textField", "activate", "on", "dialog", as the schema spells
-// them. actionNamed reads one back.
-Export std::string_view nameOf(Role role);
-Export std::string_view nameOf(Action action);
-Export std::string_view nameOf(Checked checked);
+// The word hey and the README use, as the schema spells it: "dialog".
 Export std::string_view nameOf(Kind kind);
-Export std::optional<Action> actionNamed(std::string_view name);
-
-// The node `path` names under `root`, as the window itself finds one: the node whose path it is,
-// or else the first, in declaration order, whose path ends with it after a slash. An empty path is
-// the root. Null for none.
-Export const Node *find(const Node &root, std::string_view path);
 
 // The window `name` names: its identifier in decimal; or else among those whose application or
 // title is `name`, ignoring case, the current one, the focused one, and then the first that offers
@@ -81,7 +75,7 @@ public:
   // Highlights an area of a window's content in its logical units, as Compositor.highlight does,
   // rounded out to whole units; an empty area takes the highlight away. kNotFound for a window not
   // listed.
-  base::Async<SystemCallError> highlight(uint32_t window, Area area);
+  base::Async<SystemCallError> highlight(uint32_t window, description::Area area);
 
   // Stops it, failing the calls waiting on it. It may be destroyed once finished(), or once its
   // executor has drained.
@@ -109,13 +103,20 @@ public:
   // answer left out is read again by path, until the tree is whole or the controls changed between
   // two reads, which starts it over, at most a few times. `generation` is the window's as of the
   // read.
-  base::Async<SystemCallError> get(std::string_view path, Node &into, uint32_t depth = kEveryLevel,
-                                   uint64_t *generation = nullptr);
+  base::Async<SystemCallError> get(std::string_view path, description::Node &into,
+                                   uint32_t depth = kEveryLevel, uint64_t *generation = nullptr);
+
+  // A table's columns, order and rows from `first` on, at most `count` of them, however many
+  // answers they take. As with get, a change between two starts it over, at most a few times.
+  // kNoCall for a control without rows.
+  base::Async<SystemCallError> rows(std::string_view path, description::Table &into,
+                                    uint64_t first = 0, uint64_t count = UINT64_MAX,
+                                    uint64_t *generation = nullptr);
 
   // Automation.set and execute, with the generation once the window has rebuilt after them.
   base::Async<SystemCallError> set(std::string_view path, std::string_view value,
                                    uint64_t *generation = nullptr);
-  base::Async<SystemCallError> execute(std::string_view path, Action action,
+  base::Async<SystemCallError> execute(std::string_view path, description::Action action,
                                        uint64_t *generation = nullptr);
 
   // The generation once it differs from `since`, and once no work an action started is under way.
@@ -129,7 +130,7 @@ public:
 
 private:
   struct State;
-  base::Async<SystemCallError> fetch(std::string path, Node &into, uint32_t depth,
+  base::Async<SystemCallError> fetch(std::string path, description::Node &into, uint32_t depth,
                                      uint64_t &generation);
   std::unique_ptr<State> state_;
 };

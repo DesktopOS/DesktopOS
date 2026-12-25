@@ -244,7 +244,7 @@ public:
       result.value = reading_;
     }
     if (latched_) {
-      result.checked = *latched_ ? CheckState::On : CheckState::Off;
+      result.checked = checkedOf(*latched_);
     }
     if (glyph_ == Icon::Battery) {
       if (value_ >= 0) {
@@ -389,7 +389,7 @@ public:
   Role role() const override { return Role::Checkbox; }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
-    result.checked = state();
+    result.checked = checkedOf(state());
     result.settable = result.enabled;
     return result;
   }
@@ -456,7 +456,7 @@ public:
   }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
-    result.checked = selected() ? CheckState::On : CheckState::Off;
+    result.checked = checkedOf(selected());
     result.settable = result.enabled;
     return result;
   }
@@ -568,7 +568,7 @@ public:
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     if (mark_ != MenuMark::None) {
-      result.checked = CheckState::On;
+      result.checked = Checked::On;
     }
     return result;
   }

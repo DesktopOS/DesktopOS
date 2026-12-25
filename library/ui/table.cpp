@@ -41,6 +41,17 @@ std::string lowered(std::string_view text) {
   return result;
 }
 
+description::Picture pictureOf(Icon icon) {
+  switch (icon) {
+  case Icon::Folder:
+    return description::Picture::Folder;
+  case Icon::File:
+    return description::Picture::File;
+  default:
+    return description::Picture::None;
+  }
+}
+
 struct TableState : ContextMenuState {
   float offset = 0; // how far the rows are scrolled
   float growth = 0; // the tree's text growth at the last layout, which the rows and header add
@@ -637,7 +648,8 @@ public:
     }
   }
 
-  // Its name is its label, its value the selected row's first cell, and its range the rows.
+  // Its name is its label, its value the selected row's first cell, and its range the rows, which
+  // `rows` gives under the columns and order here.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     auto selected = table_.selected.get();
@@ -650,6 +662,34 @@ public:
     result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, Act::Increment, Act::Decrement};
+    }
+    auto &described = result.table.emplace();
+    for (const auto &column : table_.columns) {
+      described.columns.push_back({.key = column.key,
+                                   .title = column.title,
+                                   .alignEnd = column.alignEnd,
+                                   .numeric = column.numeric});
+    }
+    auto sort = table_.sort.get();
+    described.order = {sort.column, sort.descending};
+    described.count = table_.count;
+    return result;
+  }
+
+  std::vector<description::Row> rows(const Tree &, const Node &, size_t first,
+                                     size_t count) const override {
+    std::vector<description::Row> result;
+    auto selected = table_.selected.get();
+    auto selection = table_.selection.get();
+    for (auto index = first; index < table_.count && result.size() < count; ++index) {
+      auto row = table_.row(index);
+      row.cells.resize(table_.columns.size());
+      result.push_back({.cells = std::move(row.cells),
+                        .identity = std::move(row.identity),
+                        .picture = pictureOf(row.icon),
+                        .depth = row.depth,
+                        .disclosure = row.disclosure,
+                        .selected = selected == index || selection.contains(index)});
     }
     return result;
   }

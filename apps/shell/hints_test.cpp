@@ -21,9 +21,9 @@ void check(bool held, const char *what) {
   }
 }
 
-automation::Node node(std::string path, automation::Role role, automation::Area shown,
-                      std::vector<automation::Action> actions, bool enabled = true) {
-  automation::Node made;
+description::Node node(std::string path, description::Role role, description::Area shown,
+                       std::vector<description::Action> actions, bool enabled = true) {
+  description::Node made;
   made.path = std::move(path);
   made.role = role;
   made.enabled = enabled;
@@ -33,8 +33,8 @@ automation::Node node(std::string path, automation::Role role, automation::Area 
 }
 
 void choosing() {
-  using automation::Action;
-  using automation::Role;
+  using description::Action;
+  using description::Role;
   auto root = node("window", Role::Column, {0, 0, 400, 300}, {});
   root.children = {
       node("window/name", Role::TextField, {8, 40, 200, 22}, {Action::Focus}),

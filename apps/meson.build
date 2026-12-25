@@ -382,6 +382,7 @@ program_libraries += {
     'bar',
     'mediaextension',
     'window',
+    'description',
     'automation',
     'skia',
     'drawing',
@@ -728,7 +729,7 @@ package_manifests += files('keys/git-credential-desktop.json')
 # Shows a window's controls as automation reaches them, and highlights one over the window; see
 # apps/inspector/README.md.
 program_sources += {'Inspector': files('inspector/main.cpp')}
-program_libraries += {'Inspector': ['automation', 'ui', 'window', 'skia', 'drawing', 'settings']}
+program_libraries += {'Inspector': ['description', 'automation', 'ui', 'window', 'skia', 'drawing', 'settings']}
 program_schemas += {'Inspector': ['keyboard', 'pointer', 'service_registry']}
 program_extra_flags += {'Inspector': skia_public_flags}
 app_programs += ['Inspector']
@@ -736,7 +737,7 @@ package_manifests += files('inspector/inspector.json')
 
 # Lists the windows, and reads, sets and activates a window's controls; see apps/hey/README.md.
 program_sources += {'hey': files('hey/hey.cpp')}
-program_libraries += {'hey': ['automation', 'window']}
+program_libraries += {'hey': ['description', 'automation', 'window']}
 program_schemas += {'hey': ['service_registry']}
 tool_programs += ['hey']
 package_manifests += files('hey/hey.json')
@@ -1572,6 +1573,10 @@ tool_programs += ['Previewer']
 # see library/bar/README.md. Registered here since library/ is read after the schemas are generated.
 capnp_schemas += {'baritem': 'library/bar/baritem.capnp'}
 
+# What a control is, which automation's interface and commands' output carry; see
+# library/description/README.md. Registered here for the same reason.
+capnp_schemas += {'description': 'library/description/description.capnp'}
+
 # Windows' controls as programs outside them reach them, which the toolkit serves and
 # libautomation.so carries; see library/automation/README.md. Registered here for the same reason.
 capnp_schemas += {'automation': 'library/automation/automation.capnp'}
@@ -1590,6 +1595,7 @@ program_libraries += {
     'open',
     'locale',
     'bar',
+    'description',
     'automation',
   ],
 }

@@ -11,8 +11,8 @@
 #include <algorithm>
 #include <automation.capnp.h>
 #include <automation.rpc.h>
-#include <automation/automation.h>
 #include <base/rpc/server.h>
+#include <description/wire.h>
 #include <optional>
 #include <string_view>
 #include <ui/control.h>
@@ -21,23 +21,9 @@
 namespace desktop::ui {
 namespace {
 
-// How much of one answer's 64 KB the nodes a read gives may take, by the estimate below, leaving
-// the rest for what the estimate misses.
+// How much of one answer's 64 KB the nodes a read gives may take, by description::costOf's
+// estimate, leaving the rest for what the estimate misses.
 constexpr size_t kBudget = 40 * 1024;
-
-// The first `limit` bytes of `value`, cut back to a character's end.
-std::string_view cut(std::string_view value, size_t limit) {
-  if (value.size() <= limit) {
-    return value;
-  }
-  while (limit > 0 && (static_cast<unsigned char>(value[limit]) & 0xc0) == 0x80) {
-    --limit;
-  }
-  return value.substr(0, limit);
-}
-
-// Text in a message: its bytes, a terminator and padding to a word, and a pointer.
-size_t textCost(std::string_view text) { return (text.size() + 1 + 7) / 8 * 8 + 8; }
 
 // A node's place in an answer: its semantics, and which of its children fit.
 struct Planned {
@@ -58,13 +44,7 @@ struct Planner {
     if (node.element.control) {
       planned.semantics = node.element.control->semantics(tree, node);
     }
-    const auto &s = planned.semantics;
-    // The node's struct, its two areas and its lists' headers, then its text.
-    size_t cost = 256 + textCost(node.id) + textCost(s.name) + textCost(s.description) +
-                  textCost(cut(s.value, automation::kMaximumValue)) + 8 * s.actions.size();
-    for (const auto &option : s.options) {
-      cost += textCost(option);
-    }
+    auto cost = description::costOf(planned.semantics) + description::costOf(node.id);
     if (!first && (exhausted || spent + cost > kBudget)) {
       exhausted = true;
       return std::nullopt;
@@ -83,55 +63,14 @@ struct Planner {
   }
 };
 
-// The enumerations are declared in the same order on both sides.
-template <typename To, typename From> To as(From value) {
-  return static_cast<To>(static_cast<uint16_t>(value));
-}
+description::Area areaOf(const Rect &rect) { return {rect.x, rect.y, rect.width, rect.height}; }
 
-void write(::Automation::Area::Builder into, Rect area) {
-  if (area.width <= 0 || area.height <= 0) {
-    area = {};
-  }
-  into.setX(area.x);
-  into.setY(area.y);
-  into.setWidth(area.width);
-  into.setHeight(area.height);
-}
-
-void write(const Planned &planned, ::Automation::Node::Builder into) {
+void write(const Planned &planned, ::Description::Node::Builder into) {
   const auto &node = *planned.node;
-  const auto &s = planned.semantics;
+  description::write(planned.semantics, into);
   into.setPath(node.id);
-  into.setRole(as<::Automation::Role>(s.role));
-  into.setName(s.name);
-  into.setDescription(s.description);
-  auto value = cut(s.value, automation::kMaximumValue);
-  into.setValue(capnp::Text::Reader(value.data(), value.size()));
-  into.setValueCut(value.size() < s.value.size());
-  auto options = into.initOptions(static_cast<unsigned>(s.options.size()));
-  for (unsigned index = 0; index < options.size(); ++index) {
-    options.set(index, s.options[index]);
-  }
-  into.setMinimum(s.minimum);
-  into.setMaximum(s.maximum);
-  into.setCurrent(s.current);
-  into.setChecked(s.checked
-                      ? static_cast<::Automation::Checked>(static_cast<uint16_t>(*s.checked) + 1)
-                      : ::Automation::Checked::NONE);
-  into.setEnabled(s.enabled);
-  into.setFocusable(s.focusable);
-  into.setFocused(s.focused);
-  into.setPressed(s.pressed);
-  into.setExpanded(s.expanded);
-  into.setSecret(s.secret);
-  into.setIsDefault(s.isDefault);
-  into.setSettable(s.settable);
-  auto actions = into.initActions(static_cast<unsigned>(s.actions.size()));
-  for (unsigned index = 0; index < actions.size(); ++index) {
-    actions.set(index, as<::Automation::Action>(s.actions[index]));
-  }
-  write(into.initBounds(), node.bounds);
-  write(into.initShown(), node.clip);
+  description::write(areaOf(node.bounds), into.initBounds());
+  description::write(areaOf(node.clip), into.initShown());
   into.setChildCount(static_cast<uint32_t>(node.children.size()));
   auto children = into.initChildren(static_cast<unsigned>(planned.children.size()));
   for (unsigned index = 0; index < children.size(); ++index) {
@@ -230,7 +169,8 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
       co_return;
     }
     auto semantics = node->element.control->semantics(host.tree_, *node);
-    auto act = as<Act>(context.params().getAction());
+    // The actions are declared in the same order on both sides.
+    auto act = static_cast<Act>(static_cast<uint16_t>(context.params().getAction()));
     if (!semantics.enabled) {
       context.fail(SystemCallError::kNotReady);
       co_return;
@@ -273,6 +213,46 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
+    context.results().setGeneration(host.generation_);
+    context.reply();
+  }
+
+  base::rpc::Handled rows(RowsContext context) override {
+    Call call(automating.host);
+    auto &host = automating.host;
+    auto path = context.params().getPath();
+    const auto *node = find(context, {path.cStr(), path.size()});
+    if (!node) {
+      co_return;
+    }
+    const auto &control = *node->element.control;
+    auto semantics = control.semantics(host.tree_, *node);
+    if (!semantics.table) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    // Made a few at a time, so a table with many is not asked for more than fit. The first is given
+    // whatever its size, so a caller always gets further.
+    constexpr size_t kTogether = 32;
+    auto &table = *semantics.table;
+    table.first = context.params().getFirst();
+    auto spent = description::costOf(semantics);
+    size_t left = context.params().getCount();
+    bool full = false;
+    while (left > 0 && !full) {
+      auto made = control.rows(host.tree_, *node, table.first + table.rows.size(),
+                               std::min(left, kTogether));
+      left = made.empty() ? 0 : left - made.size();
+      for (auto &row : made) {
+        spent += description::costOf(row);
+        full = spent > kBudget && !table.rows.empty();
+        if (full) {
+          break;
+        }
+        table.rows.push_back(std::move(row));
+      }
+    }
+    description::write(table, context.results().initTable());
     context.results().setGeneration(host.generation_);
     context.reply();
   }

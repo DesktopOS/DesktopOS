@@ -20194,7 +20194,7 @@ static int useApplicationMenu() {
       auto more = tree->semantics("row-4");
       check(separator && separator->role == desktop::ui::Role::Separator,
             "a separated command has a separator before it");
-      check(wrap && wrap->checked == desktop::ui::CheckState::On, "a toggle's row has its state");
+      check(wrap && wrap->checked == desktop::ui::Checked::On, "a toggle's row has its state");
       check(more && more->name == "More" && !tree->semantics("scroll"),
             "a submenu has a row of its own, and every row fits");
       check(!tree->semantics("back"), "the top has no back button");

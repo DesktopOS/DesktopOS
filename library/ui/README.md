@@ -331,8 +331,9 @@ the table has focus in a focused window, and the focus rule around the name of t
 keyboard is on; otherwise it is tinted `inactiveSelectionRow` with its name on `face`. With nothing
 selected, a focused table draws the focus rule around its first row. To an accessibility provider
 a table's value is the name of the row the keyboard is on and its range the rows; `Increment` and
-`Decrement` move the selection and `Activate` opens it. Rows are not nodes of their own, and a
-provider is not told which other rows are selected. Fitting a column to its contents remains
+`Decrement` move the selection and `Activate` opens it. Rows are not nodes of their own:
+`Semantics::table` has the columns and order, and `Control::rows` gives the rows and which are
+selected. Fitting a column to its contents remains
 future work.
 
 A table [drags](#drag-and-drop) its rows out when it declares `Table::drag`: a press on a row
@@ -870,8 +871,9 @@ visual focus indicator are inactive while the window is unfocused.
 ## Accessibility
 
 `Tree::accessible` gives the tree as an accessibility provider would see it: a node for each
-element, in declaration order, with its path, its bounds and the [`Semantics`](../../user-include/ui/controls.h)
-its control reports through `Control::semantics`, and `Tree::semantics` gives one node's. Every
+element, in declaration order, with its path, its bounds and the
+[`Semantics`](../description/README.md#the-vocabulary) its control reports through
+`Control::semantics`, and `Tree::semantics` gives one node's. Every
 node has a role and is enabled, focusable, focused or held as input sees it; its name is its
 text, or the description an icon or slider gives instead of drawing one, and its tooltip is its
 description. A text field's value is its text, in asterisks when it is secret; a combo box's is

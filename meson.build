@@ -951,11 +951,11 @@ foreach path : capnp_import_paths
   capnp_rpc_import_flags += ['--import-path', path]
 endforeach
 
-# The status and restore schemas first, and every other after them: several interfaces carry their
-# records, so whatever includes the header of one includes theirs.
+# The status, restore and description schemas first, and every other after them: several interfaces
+# carry their records, so whatever includes the header of one includes theirs.
 foreach first : [true, false]
   foreach name, schema : capnp_schemas
-    if (name in ['status', 'restore']) != first
+    if (name in ['status', 'restore', 'description']) != first
       continue
     endif
 
@@ -964,7 +964,11 @@ foreach first : [true, false]
         name + '-schema',
         input: files(schema),
         output: [fs.name(schema) + '.h', fs.name(schema) + '.c++'],
-        depends: first ? [] : [capnp_generated['status'], capnp_generated['restore']],
+        depends: first ? [] : [
+          capnp_generated['status'],
+          capnp_generated['restore'],
+          capnp_generated['description'],
+        ],
         depend_files: capnp_version_header,
         command: [
           capnp_tool,
@@ -2210,6 +2214,7 @@ system_libraries = {
   'libpci.so': pci_shared_library[0],
   'libvirtio.so': virtio_shared_library[0],
   'libwindow.so': window_shared_library[0],
+  'libdescription.so': description_shared_library[0],
   'libautomation.so': automation_shared_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so': vulkan_loader_shared_library[0],
@@ -2239,6 +2244,7 @@ test_library_builds = {
   'libpci.so': pci_shared_libraries['test'][0],
   'libvirtio.so': virtio_shared_libraries['test'][0],
   'libwindow.so': window_shared_libraries['test'][0],
+  'libdescription.so': description_shared_libraries['test'][0],
   'libautomation.so': automation_shared_libraries['test'][0],
   'libgpu.so': gpu_shared_libraries['test'][0],
   'liblocale.so': locale_shared_libraries['test'][0],

@@ -13,6 +13,7 @@ foreach build, options : library_builds
     sources: system_call_generated_headers + [
       capnp_generated['automation'][0],
       capnp_rpc_generated['automation'],
+      capnp_generated['description'][0],
       capnp_generated['window'][0],
       capnp_rpc_generated['window'],
     ],
@@ -27,6 +28,7 @@ foreach build, options : library_builds
       automation_library,
       schema_libraries['automation'],
       window_shared_libraries[build][0],
+      description_shared_libraries[build][0],
       base_cpp_shared_libraries[build][0],
       cxx_shared_library[0],
       base_shared_libraries[build][0],
@@ -57,6 +59,7 @@ foreach build, options : library_builds
       '@INPUT3@',
       '@INPUT4@',
       '@INPUT5@',
+      '@INPUT6@',
       '-z',
       'max-page-size=0x1000',
       '--eh-frame-hdr',
@@ -68,4 +71,4 @@ automation_shared_library = automation_shared_libraries['production']
 user_libraries += {'automation': automation_shared_library[0]}
 test_user_libraries += {'automation': automation_shared_libraries['test'][0]}
 user_library_schemas += {'automation': ['automation']}
-user_library_requires += {'automation': ['window']}
+user_library_requires += {'automation': ['window', 'description']}

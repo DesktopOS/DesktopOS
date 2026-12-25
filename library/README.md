@@ -11,6 +11,8 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libbase-cpp.so` | Executor, RPC, Cap'n Proto, file, log, statistics and runtime-loading clients | `libc++.so`, `libbase.so` |
 | `libfilesystem.so` | Filesystem servers, pager and block reader | Base C++ libraries |
 | `libwindow.so` | Window client | Base C++ libraries |
+| `libdescription.so` | [Descriptions](description/README.md) of controls and tables, as plain values and in messages | Base C++ libraries |
+| `libautomation.so` | [Automation](automation/README.md): reaching windows' controls from outside them | `libwindow.so`, `libdescription.so`, base C++ libraries |
 | `libpci.so` | PCI configuration and interrupt helpers | `libc++.so`, `libbase.so` |
 | `libvirtio.so` | Virtio transports and queues | `libpci.so`, `libc++.so`, `libbase.so` |
 | `libsettings.so` | Schema-driven settings values and their JSON persistence | `libc++.so`, `libbase.so` |
@@ -19,7 +21,7 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libopen.so` | [Intents](../services/open.md#intents) and the Open service's interface | Base C++ libraries |
 | `libgpu.so` | [Native GPU client](gpu/README.md) | Base C++ libraries |
 | `libdrawing.so` | [Skia drawing support](drawing/README.md): text, icons, raster and Vulkan surfaces | `libskia.so`, `libc++.so`, `libbase.so` |
-| `libui.so` | [Declarative controls](ui/README.md), window host, launchers and file dialogs | `libwindow.so`, `libopen.so`, `libsettings.so`, `liblocale.so`, `libdrawing.so`, `libskia.so`, base C++ libraries |
+| `libui.so` | [Declarative controls](ui/README.md), window host, launchers and file dialogs | `libwindow.so`, `libdescription.so`, `libautomation.so`, `libopen.so`, `libsettings.so`, `liblocale.so`, `libdrawing.so`, `libskia.so`, base C++ libraries |
 
 The [SMB client](smb.md) is compiled into the few programs that speak SMB rather than shared, and the
 [setup library](setup/README.md) is linked statically into the disk utilities.

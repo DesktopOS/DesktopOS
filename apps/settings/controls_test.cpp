@@ -1386,7 +1386,7 @@ void controls() {
   check(tree.find("apps.example.rotation-90")->element.role() == ui::Role::RadioButton,
         "an enum property produces a radio button per choice");
   check(ui::enabled(tree.find("apps.example.rotation-0")->element) &&
-            tree.semantics("apps.example.rotation-0")->checked == ui::CheckState::On,
+            tree.semantics("apps.example.rotation-0")->checked == ui::Checked::On,
         "the selected enum choice remains enabled");
   check(tree.find("apps.example.rotation-name")->bounds.y ==
                 tree.find("apps.example.rotation-0")->bounds.y &&
@@ -1699,7 +1699,7 @@ void icons() {
     tree.update(latching());
     tree.layout(kExtent, kExtent, 0);
     auto off = tree.semantics("bar/shuffle");
-    check(off && off->checked == ui::CheckState::Off &&
+    check(off && off->checked == ui::Checked::Off &&
               painted(latching().children[0], ui::Colors{}.latched) == 0,
           "a latching icon that is off is checked off and drawn on nothing");
     const auto *node = tree.find("bar/shuffle");
@@ -1707,7 +1707,7 @@ void icons() {
     (void)tree.release(node->bounds.x + 4, node->bounds.y + 4);
     tree.update(latching());
     auto pressed = tree.semantics("bar/shuffle");
-    check(on && pressed && pressed->checked == ui::CheckState::On &&
+    check(on && pressed && pressed->checked == ui::Checked::On &&
               painted(latching().children[0], ui::Colors{}.latched) > 0,
           "pressed, it runs its action, and on it is checked and drawn sunk on the latched color");
   }
@@ -5726,7 +5726,7 @@ int tests(const char *output) {
     auto [width, height] = shell::menuSize(item.state.menus.front(), menu, measure, 0);
     tree.update(std::move(menu));
     tree.layout(width, height);
-    check(tree.semantics("home")->checked == ui::CheckState::On &&
+    check(tree.semantics("home")->checked == ui::Checked::On &&
               !tree.find("future")->element.enabled && tree.find("toggle")->element.enabled,
           "a menu marks its entries and disables those the item disabled");
     auto home = tree.find("home")->bounds;
@@ -6865,7 +6865,7 @@ int tests(const char *output) {
     check(all.id == "root" && all.semantics.role == ui::Role::Column && all.children.size() == 6 &&
               all.children[0].semantics.name == "Heading" && !all.children[0].semantics.focusable,
           "the accessible tree follows the declaration, with each node's role and name");
-    check(tree.semantics("tick")->checked == ui::CheckState::On &&
+    check(tree.semantics("tick")->checked == ui::Checked::On &&
               tree.semantics("level")->current == 5 && tree.semantics("level")->maximum == 10 &&
               tree.semantics("level")->value == "5" && tree.semantics("pick")->value == "One" &&
               tree.semantics("pick")->options.size() == 2,

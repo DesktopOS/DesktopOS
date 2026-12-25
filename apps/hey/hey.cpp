@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <description/description.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,15 +24,17 @@
 namespace {
 
 using namespace desktop;
-using automation::Action;
-using automation::Checked;
-using automation::Node;
+using description::Action;
+using description::Checked;
+using description::Column;
+using description::Node;
 
 int usage(int status) {
   auto *output = status ? stderr : stdout;
   fprintf(output,
           "usage: hey                                   list the windows\n"
           "       hey <window> [get] [<path> [<property>]]\n"
+          "       hey <window> rows <path>\n"
           "       hey <window> set <path> <value>\n"
           "       hey <window> execute <path> [<action>]\n"
           "       hey <window> wait [<path> <property> <value>]\n"
@@ -79,7 +82,7 @@ std::string number(float value) {
   return text;
 }
 
-std::string area(const automation::Area &area) {
+std::string area(const description::Area &area) {
   return number(area.x) + " " + number(area.y) + " " + number(area.width) + " " +
          number(area.height);
 }
@@ -89,7 +92,7 @@ void show(const Node &node, int depth) {
   std::string line(static_cast<size_t>(depth) * 2, ' ');
   line += node.path;
   line += "  ";
-  line += automation::nameOf(node.role);
+  line += description::nameOf(node.role);
   if (!node.name.empty()) {
     line += " \"" + node.name + "\"";
   }
@@ -102,7 +105,7 @@ void show(const Node &node, int depth) {
   }
   std::vector<std::string_view> states;
   if (node.checked != Checked::None) {
-    states.push_back(automation::nameOf(node.checked));
+    states.push_back(description::nameOf(node.checked));
   }
   if (!node.enabled) {
     states.push_back("disabled");
@@ -140,7 +143,7 @@ void show(const Node &node, int depth) {
       first = false;
     }
     for (auto action : node.actions) {
-      line += (first ? "" : " ") + std::string(automation::nameOf(action));
+      line += (first ? "" : " ") + std::string(description::nameOf(action));
       first = false;
     }
     line += "}";
@@ -158,7 +161,7 @@ std::optional<std::string> property(const Node &node, std::string_view name) {
     return node.path;
   }
   if (name == "role") {
-    return std::string(automation::nameOf(node.role));
+    return std::string(description::nameOf(node.role));
   }
   if (name == "name") {
     return node.name;
@@ -186,7 +189,7 @@ std::optional<std::string> property(const Node &node, std::string_view name) {
     return number(node.current);
   }
   if (name == "checked") {
-    return std::string(automation::nameOf(node.checked));
+    return std::string(description::nameOf(node.checked));
   }
   if (name == "enabled") {
     return yes(node.enabled);
@@ -215,7 +218,14 @@ std::optional<std::string> property(const Node &node, std::string_view name) {
   if (name == "actions") {
     std::string joined;
     for (auto action : node.actions) {
-      joined += (joined.empty() ? "" : " ") + std::string(automation::nameOf(action));
+      joined += (joined.empty() ? "" : " ") + std::string(description::nameOf(action));
+    }
+    return joined;
+  }
+  if (name == "columns") {
+    std::string joined;
+    for (const auto &column : node.table ? node.table->columns : std::vector<Column>()) {
+      joined += (joined.empty() ? "" : "\n") + column.title;
     }
     return joined;
   }
@@ -309,7 +319,8 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
     rest.assign(arguments.begin() + 2, arguments.end());
   }
   // "hey Settings apply" reads apply, as "hey Settings get apply" does.
-  if (verb != "get" && verb != "set" && verb != "execute" && verb != "wait" && verb != "settle") {
+  if (verb != "get" && verb != "rows" && verb != "set" && verb != "execute" && verb != "wait" &&
+      verb != "settle") {
     rest.insert(rest.begin(), verb);
     verb = "get";
   }
@@ -337,6 +348,19 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
       show(node, 0);
     }
     result = 0;
+  } else if (verb == "rows") {
+    if (rest.size() != 1) {
+      result = usage(2);
+      co_return;
+    }
+    description::Table table;
+    status = co_await controls.rows(rest[0], table);
+    if (status != SystemCallError::kSuccess) {
+      complain(status, rest[0]);
+      co_return;
+    }
+    printf("%s", description::textOf(table).c_str());
+    result = 0;
   } else if (verb == "set") {
     if (rest.size() != 2) {
       result = usage(2);
@@ -353,7 +377,7 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
       result = usage(2);
       co_return;
     }
-    auto action = rest.size() == 2 ? automation::actionNamed(rest[1]) : Action::Activate;
+    auto action = rest.size() == 2 ? description::actionNamed(rest[1]) : Action::Activate;
     if (!action) {
       fprintf(stderr, "hey: %s is not an action\n", rest[1].c_str());
       result = usage(2);

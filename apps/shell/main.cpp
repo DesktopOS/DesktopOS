@@ -2616,7 +2616,7 @@ private:
     }
     auto identifier = target->identifier;
     auto controls = std::make_shared<automation::Controls>(executor_, std::move(channel));
-    automation::Node tree;
+    description::Node tree;
     auto status = co_await controls->get("", tree);
     auto found =
         status == SystemCallError::kSuccess ? hints::hintsFor(tree) : std::vector<hints::Hint>{};

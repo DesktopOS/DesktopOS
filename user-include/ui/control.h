@@ -7,6 +7,7 @@
 #include <string_view>
 #include <ui/appearance.h>
 #include <ui/controls.h>
+#include <vector>
 
 namespace desktop::ui {
 class Faces;
@@ -293,6 +294,11 @@ public:
   // its tooltip as its description, whether it is enabled, focusable and focused, and that it can
   // be focused and activated when it is focusable.
   virtual Semantics semantics(const Tree &tree, const Node &node) const;
+
+  // The rows from `first` on, at most `count` of them, of a control whose semantics describe a
+  // table (Semantics::table). Unless overridden: none.
+  virtual std::vector<description::Row> rows(const Tree &tree, const Node &node, size_t first,
+                                             size_t count) const;
 
   // An accessibility provider's request (Tree::act), other than Focus, which the tree handles.
   // Whether it did anything. Unless overridden, Activate activates it when it can take focus and

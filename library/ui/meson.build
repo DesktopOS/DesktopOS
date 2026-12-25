@@ -58,6 +58,7 @@ foreach build, options : library_builds
       capnp_rpc_generated['filesystem'],
       capnp_generated['open'][0],
       capnp_rpc_generated['open'],
+      capnp_generated['description'][0],
       capnp_generated['automation'][0],
       capnp_rpc_generated['automation'],
       capnp_generated['loader'][0],
@@ -74,6 +75,7 @@ foreach build, options : library_builds
     input: [
       ui_library,
       window_shared_libraries[build][0],
+      description_shared_libraries[build][0],
       automation_shared_libraries[build][0],
       open_shared_libraries[build][0],
       applications_shared_libraries[build][0],
@@ -117,6 +119,7 @@ foreach build, options : library_builds
       '@INPUT9@',
       '@INPUT10@',
       '@INPUT11@',
+      '@INPUT12@',
       '-z',
       'max-page-size=0x1000',
       '--eh-frame-hdr',
@@ -128,7 +131,9 @@ ui_shared_library = ui_shared_libraries['production']
 user_libraries += {'ui': ui_shared_library[0]}
 test_user_libraries += {'ui': ui_shared_libraries['test'][0]}
 user_library_schemas += {'ui': []}
-user_library_requires += {'ui': ['window', 'automation', 'open', 'settings', 'locale', 'drawing', 'skia']}
+user_library_requires += {
+  'ui': ['window', 'description', 'automation', 'open', 'settings', 'locale', 'drawing', 'skia'],
+}
 
 # A launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
 # runs on the build machine, like the compositor's shortcuts.

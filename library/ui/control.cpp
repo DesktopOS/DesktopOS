@@ -77,6 +77,10 @@ bool Control::act(Tree &tree, Node &node, Act act) const {
 
 bool Control::set(Tree &, Node &, std::string_view) const { return false; }
 
+std::vector<description::Row> Control::rows(const Tree &, const Node &, size_t, size_t) const {
+  return {};
+}
+
 bool Control::context(Tree &, Node &, float, float) const { return false; }
 uint8_t Control::dragOver(Tree &, Node &, float, float, const DragOffer &, bool &) const {
   return window::kDragNone;

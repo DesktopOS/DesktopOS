@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <description/node.h>
 #include <desktop/export.h>
 #include <functional>
 #include <limits>
@@ -169,33 +170,26 @@ struct Action {
   }
 };
 
-enum class Role {
-  Row,
-  Column,
-  Grid,
-  Scroll,
-  List,
-  Table,
-  Label,
-  TextField,
-  Button,
-  Checkbox,
-  RadioButton,
-  Icon,
-  ComboBox,
-  ColorPicker,
-  Slider,
-  SpinBox,
-  Menu,
-  MenuItem,
-  Separator,
-  StatusBar,
-  Tabs,
-  Graph,
-  Meter,
-  Splitter
-};
+// What a control is to a program outside the window, in the words every description uses; see
+// library/ui/README.md#accessibility.
+using Role = description::Role;
+
+// What an accessibility provider can ask of a control (Tree::act).
+using Act = description::Action;
+
+using Checked = description::Checked;
+using Disclosure = description::Disclosure;
+
+// What a control's semantics say: its kind, what it is called and holds, the state it is in, and
+// what can be asked of it.
+using Semantics = description::Control;
+
+// What a check box is bound to, and what it is in a control's semantics.
 enum class CheckState { Off, On, Mixed };
+constexpr Checked checkedOf(bool on) { return on ? Checked::On : Checked::Off; }
+constexpr Checked checkedOf(CheckState state) {
+  return state == CheckState::Mixed ? Checked::Mixed : checkedOf(state == CheckState::On);
+}
 enum class MenuMark { None, Check, Radio };
 // A menu's metrics before the text grows. Its rows grow with it (Tree::textGrowth); the gutter,
 // inset and separators do not.
@@ -515,15 +509,12 @@ struct TableColumn {
   bool numeric = false;
 };
 
-// Whether a row of an outline shows a disclosure triangle, and which way it points: at its first
-// cell while the rows beneath it are hidden, and down at them while they are shown.
-enum class Disclosure : uint8_t { None, Closed, Open };
-
 // A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
 // an outline (Table::outline), `depth` is how many rows it is beneath, which indents its first
-// cell, and `disclosure` its triangle. A dimmed row's picture is drawn half transparent, as a file
-// cut and not yet pasted is. `identity` names what the row is, such as a file's path, so the table
-// can tell a selected row that only moved, because rows came or went above it, from a new
+// cell, and `disclosure` its triangle, which points at the cell while the rows beneath it are
+// hidden and down at them while they are shown. A dimmed row's picture is drawn half transparent,
+// as a file cut and not yet pasted is. `identity` names what the row is, such as a file's path, so
+// the table can tell a selected row that only moved, because rows came or went above it, from a new
 // selection; empty, every change of the selected index is a new selection.
 struct TableRow {
   Icon icon = Icon::None;
@@ -965,42 +956,6 @@ struct Node {
   std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
   std::vector<Node> children;
-};
-
-// What an accessibility provider can ask of a node (Tree::act): to focus it, to activate it as a
-// press, Space or Enter would, to move a slider or a scroll region a step either way, or to open or
-// close a combo box's list or a color picker's panel.
-enum class Act : uint8_t { Focus, Activate, Increment, Decrement, Expand, Collapse };
-
-// What a node is to an accessibility provider: what kind of thing it is, what it is called and
-// holds, the state it is in, and what can be asked of it. See library/ui/README.md#accessibility.
-struct Semantics {
-  Role role = Role::Label;
-  std::string name;        // What it is called: its text, or the name of an icon or slider.
-  std::string description; // More about it: its tooltip.
-
-  // What it holds, as text: a field's value (asterisks when secret), a combo box's choice, a
-  // slider's value, a color picker's color, or a battery's reading.
-  std::string value;
-  std::vector<std::string> options; // A combo box's choices.
-
-  // A slider's or spin box's range and value, or how far a scroll region can scroll and has.
-  float minimum = 0, maximum = 0, current = 0;
-
-  // A check box's state, whether a radio button is the one selected, or whether a menu item has
-  // its mark. Empty for anything else.
-  std::optional<CheckState> checked;
-
-  bool enabled = false;   // It takes input.
-  bool focusable = false; // Tab or a press can focus it.
-  bool focused = false;   // It has keyboard focus, which the window may not.
-  bool pressed = false;   // A press or Space is holding it.
-  bool expanded = false;  // Its list or panel is open.
-  bool secret = false;    // Its value is masked.
-  bool isDefault = false; // Enter presses it when focus is on something Enter does not press.
-  bool settable = false;  // Tree::set gives it a value.
-
-  std::vector<Act> actions; // What Tree::act can do to it.
 };
 
 // A node and its descendants as an accessibility provider sees them (Tree::accessible), in

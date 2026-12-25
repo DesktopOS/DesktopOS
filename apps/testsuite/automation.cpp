@@ -13,6 +13,7 @@
 #include <base/spawn.h>
 #include <base/timer.h>
 #include <chrono>
+#include <description/description.h>
 #include <fcntl.h>
 #include <functional>
 #include <memory>
@@ -130,6 +131,8 @@ struct Model {
       color{"#336699"}, search{""};
   ui::State<bool> agree{false};
   ui::State<float> volume{0.25f};
+  ui::State<std::optional<size_t>> file{std::nullopt};
+  ui::State<ui::TableSort> sort{{"size", true}};
   int applied = 0, searched = 0;
   bool worked = false;
   // What a wait for a change heard, which outlives the check that waits for it.
@@ -137,6 +140,15 @@ struct Model {
   uint64_t after = 0;
   ui::Lifetime lifetime;
 };
+
+// A table with more rows than one answer holds, whose first is a folder.
+constexpr size_t kFiles = 1500;
+ui::TableRow fileRow(size_t index) {
+  auto name = (index == 0 ? "folder " : "file ") + std::to_string(index);
+  return {.icon = index == 0 ? ui::Icon::Folder : ui::Icon::File,
+          .cells = {name, std::to_string(kFiles - index) + " KB"},
+          .identity = "/files/" + name};
+}
 
 // What the checks reach and the executor's coroutines use, which are kept until it has drained.
 struct Reached {
@@ -153,9 +165,9 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
     ~Stop() { executor.stop(); }
   } stop{test.executor};
   auto check = [&](bool held, const char *what) { test.check(held, what); };
-  using automation::Action;
-  using automation::Checked;
-  using automation::Role;
+  using description::Action;
+  using description::Checked;
+  using description::Role;
 
   if (!co_await host.window().open(kTitle) || !host.start()) {
     check(false, "the window did not open");
@@ -198,32 +210,56 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   auto &controls = *reached.controls;
 
   // Reading.
-  automation::Node root;
+  description::Node root;
   uint64_t generation = 0;
   check(co_await controls.get("", root, automation::kEveryLevel, &generation) ==
                 SystemCallError::kSuccess &&
             root.role == Role::Column && root.childCount == root.children.size(),
         "the whole tree is read");
-  const auto *name = automation::find(root, "name");
+  const auto *name = description::find(root, "name");
   check(name && name->role == Role::TextField && name->name == "Name" && name->value == "Start" &&
             name->settable && name->takes(Action::Focus) && !name->bounds.empty() &&
             name->shown == name->bounds,
         "a field reports its value, what it takes and where it is");
-  const auto *volume = automation::find(root, "volume");
+  const auto *volume = description::find(root, "volume");
   check(volume && volume->role == Role::Slider && volume->minimum == 0 && volume->maximum == 1 &&
             volume->current == 0.25f && volume->takes(Action::Increment),
         "a slider reports its range and value");
-  const auto *flavor = automation::find(root, "flavor");
+  const auto *flavor = description::find(root, "flavor");
   check(flavor && flavor->options.size() == 3 && flavor->value == "Vanilla",
         "a combo box reports its choices");
-  const auto *never = automation::find(root, "never");
+  const auto *never = description::find(root, "never");
   check(never && never->role == Role::Button && !never->enabled, "a disabled button reports so");
-  automation::Node one;
+  description::Node one;
   check(co_await controls.get("apply", one, 0) == SystemCallError::kSuccess &&
             one.path == root.path + "/apply" && one.isDefault && one.takes(Action::Activate),
         "a node is found by the end of its path");
   check(co_await controls.get("missing", one, 0) == SystemCallError::kNotFound,
         "a path naming nothing is not found");
+
+  // A table is read with its columns and order, and its rows apart from it, over as many answers as
+  // they take.
+  check(co_await controls.get("files", one, 0) == SystemCallError::kSuccess && one.table &&
+            one.table->columns.size() == 2 && one.table->columns[1].title == "Size" &&
+            one.table->columns[1].numeric && one.table->order == description::Order{"size", true} &&
+            one.table->count == kFiles && one.table->rows.empty(),
+        "a table reports its columns, its order and how many rows it has");
+  description::Table files;
+  check(co_await controls.rows("files", files) == SystemCallError::kSuccess &&
+            files.rows.size() == kFiles && description::sound(files),
+        "every row of a table is read");
+  bool right = files.rows.size() == kFiles;
+  for (size_t index = 0; right && index < kFiles; ++index) {
+    auto expected = fileRow(index);
+    const auto &row = files.rows[index];
+    right = row.cells == expected.cells && row.identity == expected.identity && !row.selected &&
+            row.picture == (index == 0 ? description::Picture::Folder : description::Picture::File);
+  }
+  check(right, "the rows are the table's, in its order");
+  check(co_await controls.rows("files", files, kFiles - 2, 10) == SystemCallError::kSuccess &&
+            files.rows.size() == 2 && files.first == kFiles - 2 && files.count == kFiles,
+        "some of a table's rows are read");
+  check(co_await controls.rows("name", files) == SystemCallError::kNoCall, "a field has no rows");
 
   // Setting, as a person typing or choosing would.
   check(co_await controls.set("name", "Hello") == SystemCallError::kSuccess &&
@@ -260,6 +296,12 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   check(co_await controls.set("color/swatch", "#ff0000") == SystemCallError::kSuccess &&
             model.color.get() == "#FF0000",
         "a color picker takes a color");
+  check(co_await controls.set("files", "file 3") == SystemCallError::kSuccess &&
+            model.file.get() == 3,
+        "a table selects the row it is given");
+  check(co_await controls.rows("files", files, 2, 2) == SystemCallError::kSuccess &&
+            files.rows.size() == 2 && !files.rows[0].selected && files.rows[1].selected,
+        "a selected row says so");
   check(co_await controls.set("apply", "x") == SystemCallError::kNoCall, "a button takes no value");
   check(co_await controls.get("agree", one, 0) == SystemCallError::kSuccess &&
             one.checked == Checked::On,
@@ -312,6 +354,9 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
         "hey activates a button");
   check(co_await test.hey({identifier, "settle"}) == 0 && model.worked, "hey settles");
   check(co_await test.hey({identifier, "execute", "never"}) == 1, "hey reports a refusal");
+  check(co_await test.hey({identifier, "rows", "files"}, &output) == 0 &&
+            output.starts_with("NAME") && output.contains("\nfile 3 "),
+        "hey prints a table's rows");
   check(co_await test.hey({}, &output) == 0 && output.find(kTitle) != std::string::npos,
         "hey lists the windows");
 
@@ -441,7 +486,17 @@ int useAutomation() {
                                 co_return true;
                               });
                             }}),
-         ui::button("never", "Never", {token, [] {}}, false)});
+         ui::button("never", "Never", {token, [] {}}, false),
+         ui::table("files", {.columns = {{.key = "name", .title = "Name"},
+                                         {.key = "size",
+                                          .title = "Size",
+                                          .width = ui::fixed(80),
+                                          .alignEnd = true,
+                                          .numeric = true}},
+                             .count = kFiles,
+                             .row = fileRow,
+                             .selected = model.file.bind(),
+                             .sort = model.sort.bind()})});
   };
   ui::WindowHost::Options options;
   options.name = "automation test";

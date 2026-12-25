@@ -14,72 +14,30 @@
 #include <base/rpc/client.h>
 #include <charconv>
 #include <cmath>
+#include <description/wire.h>
+#include <iterator>
 #include <window.capnp.h>
 #include <window.rpc.h>
 
 namespace desktop::automation {
+
+using description::Action;
+using description::Area;
+using description::Node;
+
 namespace {
+
+// How many times a read that takes more than one answer starts over because the controls changed
+// between two.
+constexpr int kAttempts = 4;
 
 // The enumerations are declared in the same order on both sides.
 template <typename To, typename From> To as(From value) {
   return static_cast<To>(static_cast<uint16_t>(value));
 }
 
-constexpr std::string_view kRoles[] = {
-    "row",       "column",      "grid",   "scroll",   "list",        "table",
-    "label",     "textField",   "button", "checkbox", "radioButton", "icon",
-    "comboBox",  "colorPicker", "slider", "spinBox",  "menu",        "menuItem",
-    "separator", "statusBar",   "tabs",   "graph",    "meter",       "splitter"};
-constexpr std::string_view kActions[] = {"focus",     "activate", "increment",
-                                         "decrement", "expand",   "collapse"};
-constexpr std::string_view kChecked[] = {"none", "off", "on", "mixed"};
 constexpr std::string_view kKinds[] = {"window", "dialog", "panel",  "popup",
                                        "menu",   "hud",    "overlay"};
-
-template <size_t count> std::string_view named(const std::string_view (&names)[count], size_t at) {
-  return at < count ? names[at] : std::string_view("unknown");
-}
-
-Area readArea(::Automation::Area::Reader from) {
-  return {from.getX(), from.getY(), from.getWidth(), from.getHeight()};
-}
-
-void readNode(::Automation::Node::Reader from, Node &into) {
-  into.path = from.getPath().cStr();
-  into.role = as<Role>(from.getRole());
-  into.name = from.getName().cStr();
-  into.description = from.getDescription().cStr();
-  into.value = from.getValue().cStr();
-  into.valueCut = from.getValueCut();
-  into.options.clear();
-  for (auto option : from.getOptions()) {
-    into.options.emplace_back(option.cStr());
-  }
-  into.minimum = from.getMinimum();
-  into.maximum = from.getMaximum();
-  into.current = from.getCurrent();
-  into.checked = as<Checked>(from.getChecked());
-  into.enabled = from.getEnabled();
-  into.focusable = from.getFocusable();
-  into.focused = from.getFocused();
-  into.pressed = from.getPressed();
-  into.expanded = from.getExpanded();
-  into.secret = from.getSecret();
-  into.isDefault = from.getIsDefault();
-  into.settable = from.getSettable();
-  into.actions.clear();
-  for (auto action : from.getActions()) {
-    into.actions.push_back(as<Action>(action));
-  }
-  into.bounds = readArea(from.getBounds());
-  into.shown = readArea(from.getShown());
-  into.childCount = from.getChildCount();
-  auto children = from.getChildren();
-  into.children.resize(children.size());
-  for (unsigned index = 0; index < children.size(); ++index) {
-    readNode(children[index], into.children[index]);
-  }
-}
 
 bool same(char a, char b) {
   auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
@@ -91,42 +49,9 @@ bool sameText(std::string_view a, std::string_view b) {
 
 } // namespace
 
-std::string_view nameOf(Role role) { return named(kRoles, static_cast<size_t>(role)); }
-std::string_view nameOf(Action action) { return named(kActions, static_cast<size_t>(action)); }
-std::string_view nameOf(Checked checked) { return named(kChecked, static_cast<size_t>(checked)); }
-std::string_view nameOf(Kind kind) { return named(kKinds, static_cast<size_t>(kind)); }
-
-std::optional<Action> actionNamed(std::string_view name) {
-  for (size_t index = 0; index < std::size(kActions); ++index) {
-    if (sameText(kActions[index], name)) {
-      return static_cast<Action>(index);
-    }
-  }
-  return std::nullopt;
-}
-
-const Node *find(const Node &root, std::string_view path) {
-  if (path.empty()) {
-    return &root;
-  }
-  const Node *ending = nullptr;
-  auto search = [&](auto &&self, const Node &node) -> const Node * {
-    if (node.path == path) {
-      return &node;
-    }
-    if (!ending && node.path.size() > path.size() && node.path.ends_with(path) &&
-        node.path[node.path.size() - path.size() - 1] == '/') {
-      ending = &node;
-    }
-    for (const auto &child : node.children) {
-      if (const auto *found = self(self, child)) {
-        return found;
-      }
-    }
-    return nullptr;
-  };
-  const auto *exact = search(search, root);
-  return exact ? exact : ending;
+std::string_view nameOf(Kind kind) {
+  auto index = static_cast<size_t>(kind);
+  return index < std::size(kKinds) ? kKinds[index] : std::string_view("unknown");
 }
 
 const Window *findWindow(const std::vector<Window> &windows, std::string_view name) {
@@ -264,14 +189,13 @@ base::Async<SystemCallError> Controls::fetch(std::string path, Node &into, uint3
   if (!answered.ok()) {
     co_return answered.status();
   }
-  readNode(answered.results().getNode(), into);
+  description::read(answered.results().getNode(), into);
   generation = answered.results().getGeneration();
   co_return SystemCallError::kSuccess;
 }
 
 base::Async<SystemCallError> Controls::get(std::string_view path, Node &into, uint32_t depth,
                                            uint64_t *generation) {
-  constexpr int kAttempts = 4;
   std::string asked(path);
   for (int attempt = 0; attempt < kAttempts; ++attempt) {
     uint64_t first = 0;
@@ -325,6 +249,47 @@ base::Async<SystemCallError> Controls::get(std::string_view path, Node &into, ui
   co_return SystemCallError::kBusy;
 }
 
+base::Async<SystemCallError> Controls::rows(std::string_view path, description::Table &into,
+                                            uint64_t first, uint64_t count, uint64_t *generation) {
+  std::string asked(path);
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    std::optional<uint64_t> since;
+    bool changed = false;
+    std::vector<description::Row> read;
+    while (true) {
+      auto request = state_->controls.rowsRequest();
+      request.setPath(asked);
+      request.setFirst(first + read.size());
+      request.setCount(static_cast<uint32_t>(std::min<uint64_t>(count - read.size(), UINT32_MAX)));
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        co_return answered.status();
+      }
+      auto now = answered.results().getGeneration();
+      if (since && *since != now) {
+        changed = true;
+        break;
+      }
+      since = now;
+      description::read(answered.results().getTable(), into);
+      auto given = into.rows.size();
+      std::ranges::move(into.rows, std::back_inserter(read));
+      if (given == 0 || read.size() >= count || first + read.size() >= into.count) {
+        break;
+      }
+    }
+    if (!changed) {
+      into.first = first;
+      into.rows = std::move(read);
+      if (generation) {
+        *generation = *since;
+      }
+      co_return SystemCallError::kSuccess;
+    }
+  }
+  co_return SystemCallError::kBusy;
+}
+
 base::Async<SystemCallError> Controls::set(std::string_view path, std::string_view value,
                                            uint64_t *generation) {
   auto request = state_->controls.setRequest();
@@ -344,7 +309,7 @@ base::Async<SystemCallError> Controls::execute(std::string_view path, Action act
                                                uint64_t *generation) {
   auto request = state_->controls.executeRequest();
   request.setPath(capnp::Text::Reader(path.data(), path.size()));
-  request.setAction(as<::Automation::Action>(action));
+  request.setAction(as<::Description::Action>(action));
   auto answered = co_await request.send();
   if (!answered.ok()) {
     co_return answered.status();

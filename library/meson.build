@@ -54,6 +54,7 @@ subdir('media/extension')
 # the Open service's, so that one comes first.
 subdir('open')
 subdir('window')
+subdir('description')
 subdir('automation')
 subdir('bar')
 # The Vulkan drivers' window-system code presents into windows through libwindow.so.

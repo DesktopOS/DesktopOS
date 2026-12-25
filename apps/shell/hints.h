@@ -8,8 +8,8 @@
  **********************************************************/
 #pragma once
 #include <algorithm>
-#include <automation/node.h>
 #include <cmath>
+#include <description/node.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,17 +28,17 @@ inline constexpr std::string_view kLetters = "asdfghjklqwertyuiopzxcvbnm";
 // view in its window's logical units, and its label.
 struct Hint {
   std::string path;
-  automation::Action action = automation::Action::Activate;
-  automation::Area area;
+  description::Action action = description::Action::Activate;
+  description::Area area;
   std::string label;
 };
 
 // What typing a control's label asks of it: to be activated as a press would, for one a press
 // acts on; to take focus, for one that is typed into or moved with the keys, as a field, a slider
 // or a table is; or nothing, for a container, a label or anything disabled or out of view.
-inline bool target(const automation::Node &node, automation::Action &action) {
-  using automation::Action;
-  using automation::Role;
+inline bool target(const description::Node &node, description::Action &action) {
+  using description::Action;
+  using description::Role;
   if (!node.enabled || node.shown.empty()) {
     return false;
   }
@@ -77,10 +77,10 @@ inline std::vector<std::string> labels(size_t count) {
 // The controls of a window's tree to label, in reading order, top to bottom and then left to right
 // along each line, with their labels. Past the most two letters can label, the rest have none and
 // are left out.
-inline std::vector<Hint> hintsFor(const automation::Node &root) {
+inline std::vector<Hint> hintsFor(const description::Node &root) {
   std::vector<Hint> found;
-  auto visit = [&](auto &&self, const automation::Node &node) -> void {
-    automation::Action action;
+  auto visit = [&](auto &&self, const description::Node &node) -> void {
+    description::Action action;
     if (target(node, action)) {
       found.push_back({node.path, action, node.shown, {}});
     }

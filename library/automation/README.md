@@ -10,7 +10,8 @@ focused window's controls for activation by typing.
 
 Every window the toolkit shows serves its controls this way; nothing an application writes is
 needed. The controls are the [control tree](../ui/README.md#controls) as its
-[accessibility semantics](../ui/README.md#accessibility) describe it, and each is named by its
+[accessibility semantics](../ui/README.md#accessibility) describe it, in the desktop's one
+[vocabulary for controls](../description/README.md), and each is named by its
 [key path](../ui/README.md#state-and-identity).
 
 ## Reaching a window
@@ -83,6 +84,7 @@ whether what it read is still current.
 | Call | Does |
 |---|---|
 | `get(path, depth)` | The node and `depth` levels of those inside it, 0 for the node alone |
+| `rows(path, first, count)` | A table's rows from `first` on, in the order it shows them |
 | `set(path, value)` | Gives the node a value, as typing or choosing it would |
 | `execute(path, action)` | Focuses, activates, steps, expands or collapses the node |
 | `changed(since)` | Answers once the generation differs from `since` |
@@ -93,12 +95,17 @@ tooltip as its description, its value as text, a combo box's options, a range an
 node is, whether it is checked, enabled, focusable, focused, pressed, expanded, secret or the
 default button, whether `set` takes a value, the actions `execute` takes, its bounds in the window's
 logical units and the part of them in view, and its children. A value longer than
-`automation::kMaximumValue` bytes is cut at a character's end and marked cut.
+`description::kMaximumValue` bytes is cut at a character's end and marked cut.
 
 One answer fits in a message, at most 64 KB, so a large tree is given in parts: each node says how
 many children it has, and where an answer left some out, reading that node's path gives them.
 [`automation::Controls::get`](../../user-include/automation/automation.h) does so until the tree
 is whole, starting over if the window changed between reads.
+
+A table's node has its columns, the order it is sorted in and how many rows it has. `rows` gives the
+rows, as many as fit in an answer: each has a cell for each column, whether it is selected, its
+picture, its place in an outline, and its identity, such as the path of a file Files lists.
+`automation::Controls::rows` asks until it has all of them, starting over as `get` does.
 
 `set` takes, by role:
 
@@ -121,7 +128,7 @@ table's selection or scroll region, and `expand` and `collapse` open and close a
 a color picker's panel.
 
 A call fails with `kNotFound` for no node at the path, `kNotReady` for a disabled one, `kNoCall`
-for a value or action the node does not take, and `kInvalid` for a value it does not take. An
+for a value or action the node does not take or the rows of one that is not a table, and `kInvalid` for a value it does not take. An
 answer to `set` or `execute` comes once the window has rebuilt its declaration after the change.
 Work the action handed to the window host to finish later, such as saving, may still be running;
 `settle` waits for it, and never answers while that work waits for a person, as a file dialog does.
@@ -142,13 +149,13 @@ is on the screen, whatever the window's program does. It also needs `windows:aut
 does. The popup showing a control's overlay, such as a combo box's list, offers none: the control
 in the owner's tree reports what the overlay shows. The Open service's file dialog and Policy's
 sheets turn it off. The host answers from its tree
-([automation.cpp](../ui/automation.cpp)): `Control::semantics` for what a node is, `Tree::act` for
-`execute`, and `Tree::set`, which calls `Control::set`, for `set`. After either, it carries out
+([automation.cpp](../ui/automation.cpp)): `Control::semantics` for what a node is, `Control::rows`
+for a table's rows, `Tree::act` for `execute`, and `Tree::set`, which calls `Control::set`, for `set`. After either, it carries out
 what the tree asked for, as it does after input, and rebuilds the declaration. Calls waiting on
 `changed` or `settle` end when the host stops, and its `idle` waits for them.
 
 What the protocol does not reach: the items of a context menu, which are not nodes of the tree;
-the rows of a table, which `set` selects by their first cell; tooltips; and the window's
+tooltips; and the window's
 [commands](../ui/commands.md), which the launcher runs through the compositor. A window drawn
 without the toolkit, such as the Terminal's, offers nothing.
 
@@ -157,8 +164,7 @@ without the toolkit, such as the Terminal's, offers nothing.
 [`<automation/automation.h>`](../../user-include/automation/automation.h), in
 `libautomation.so`, lists the windows (`automation::Desktop`), opens a channel to one and
 highlights its controls, and reads, sets and activates them (`automation::Controls`), with plain
-values for nodes and windows; the nodes' are in
-[`<automation/node.h>`](../../user-include/automation/node.h), which builds on the build machine.
-`automation::find` matches a path in a tree read as the window does, and `automation::findWindow`
+values for nodes and windows; the nodes' are the [description library's](../description/README.md).
+`description::find` matches a path in a tree read as the window does, and `automation::findWindow`
 finds a window by identifier, program or title. The library also carries the schema's code, which
 libui serves it with.

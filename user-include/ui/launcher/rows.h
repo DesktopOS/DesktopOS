@@ -77,7 +77,7 @@ public:
       result.actions = {ui::Act::Activate};
     }
     if (look_.checked) {
-      result.checked = *look_.checked ? ui::CheckState::On : ui::CheckState::Off;
+      result.checked = ui::checkedOf(*look_.checked);
     }
     return result;
   }

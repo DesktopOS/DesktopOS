@@ -8,6 +8,7 @@ Terminal running with full access can use it; a sandboxed shell cannot pass the 
 hey                                     # the windows
 hey Files                               # every control of Files' window
 hey Files get status name               # one property of one control: "12 items"
+hey Files rows files                    # the files listed, as a table
 hey Files set files Documents           # select the row whose first cell is Documents
 hey Files execute files                 # open it, as Enter does; activate is the default
 hey Files execute up                    # press the Up button
@@ -26,7 +27,8 @@ of it after a slash; `hey <window>` prints each control's full path.
 |---|---|
 | `hey` | Lists the windows: number, kind, program, title, and whether each is current, focused, hidden or offers no controls |
 | `hey <window> [get] [<path>]` | Prints the controls from `path` down, one a line: path, role, name, value, range, state and what it takes (`set` and the actions) |
-| `hey <window> get <path> <property>` | Prints one property: `path`, `role`, `name`, `description`, `value`, `options`, `minimum`, `maximum`, `current`, `checked`, `enabled`, `focusable`, `focused`, `pressed`, `expanded`, `secret`, `default`, `settable`, `actions`, `bounds`, `shown` or `children` |
+| `hey <window> get <path> <property>` | Prints one property: `path`, `role`, `name`, `description`, `value`, `options`, `minimum`, `maximum`, `current`, `checked`, `enabled`, `focusable`, `focused`, `pressed`, `expanded`, `secret`, `default`, `settable`, `actions`, `columns`, `bounds`, `shown` or `children` |
+| `hey <window> rows <path>` | Prints a table's rows under its columns' titles, in the order it shows them |
 | `hey <window> set <path> <value>` | Gives a control a value, as [the protocol](../../library/automation/README.md#the-protocol) says each takes |
 | `hey <window> execute <path> [<action>]` | `focus`, `activate` (the default), `increment`, `decrement`, `expand` or `collapse` |
 | `hey <window> wait` | Waits for the controls to change |

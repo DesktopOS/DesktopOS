@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <description/description.h>
 #include <memory>
 #include <optional>
 #include <set>
@@ -38,7 +39,7 @@ std::string number(float value) {
   return text;
 }
 
-std::string area(const automation::Area &area) {
+std::string area(const description::Area &area) {
   return number(area.x) + ", " + number(area.y) + "  " + number(area.width) + " x " +
          number(area.height);
 }
@@ -69,19 +70,19 @@ std::string why(SystemCallError status) {
   }
 }
 
-std::string titleOf(automation::Action action) {
+std::string titleOf(description::Action action) {
   switch (action) {
-  case automation::Action::Focus:
+  case description::Action::Focus:
     return "Focus";
-  case automation::Action::Activate:
+  case description::Action::Activate:
     return "Activate";
-  case automation::Action::Increment:
+  case description::Action::Increment:
     return "Increment";
-  case automation::Action::Decrement:
+  case description::Action::Decrement:
     return "Decrement";
-  case automation::Action::Expand:
+  case description::Action::Expand:
     return "Expand";
-  case automation::Action::Collapse:
+  case description::Action::Collapse:
     return "Collapse";
   }
   return {};
@@ -274,7 +275,7 @@ private:
     uint64_t generation = 0;
     bool first = true;
     while (running_ && inspection == inspection_) {
-      automation::Node tree;
+      description::Node tree;
       status = co_await controls->get("", tree, automation::kEveryLevel, &generation);
       if (!running_ || inspection != inspection_) {
         break;
@@ -302,7 +303,7 @@ private:
     }
   }
 
-  static size_t count(const automation::Node &node) {
+  static size_t count(const description::Node &node) {
     size_t total = 1;
     for (const auto &child : node.children) {
       total += count(child);
@@ -314,7 +315,7 @@ private:
   // selection on the same path, and the highlight on it.
   void rebuild() {
     rows_.clear();
-    auto add = [&](auto &&self, const automation::Node &node, unsigned depth) -> void {
+    auto add = [&](auto &&self, const description::Node &node, unsigned depth) -> void {
       auto closed = closed_.contains(node.path);
       rows_.push_back({node.path, depth,
                        node.children.empty() ? ui::Disclosure::None
@@ -342,8 +343,8 @@ private:
     highlightSelected();
   }
 
-  const automation::Node *selected() const {
-    return selectedPath_.empty() ? nullptr : automation::find(tree_, selectedPath_);
+  const description::Node *selected() const {
+    return selectedPath_.empty() ? nullptr : description::find(tree_, selectedPath_);
   }
 
   void selectControl() {
@@ -358,16 +359,16 @@ private:
   // Shows where the selected control is, over the inspected window, or nothing.
   void highlightSelected() {
     const auto *node = selected();
-    highlight(node ? node->shown : automation::Area{});
+    highlight(node ? node->shown : description::Area{});
   }
-  void highlight(automation::Area area) {
+  void highlight(description::Area area) {
     if (!inspected_ || (highlighted_ && *highlighted_ == area)) {
       return;
     }
     highlighted_ = area;
     executor_.spawn(sendHighlight(inspected_, area));
   }
-  base::Task sendHighlight(uint32_t window, automation::Area area) {
+  base::Task sendHighlight(uint32_t window, description::Area area) {
     Work held(*this);
     if (running_) {
       (void)co_await desktop_.highlight(window, area);
@@ -375,7 +376,7 @@ private:
   }
 
   // Asks the selected control for an action, or gives it the value field's text.
-  void act(std::optional<automation::Action> action) {
+  void act(std::optional<description::Action> action) {
     const auto *node = selected();
     if (!node || !controls_) {
       return;
@@ -383,7 +384,7 @@ private:
     executor_.spawn(acting(controls_, node->path, action, value_.get()));
   }
   base::Task acting(std::shared_ptr<automation::Controls> controls, std::string path,
-                    std::optional<automation::Action> action, std::string value) {
+                    std::optional<description::Action> action, std::string value) {
     Work held(*this);
     auto status =
         action ? co_await controls->execute(path, *action) : co_await controls->set(path, value);
@@ -437,13 +438,13 @@ private:
         return ui::TableRow{};
       }
       const auto &row = rows_[index];
-      const auto *node = automation::find(tree_, row.path);
+      const auto *node = description::find(tree_, row.path);
       if (!node) {
         return ui::TableRow{};
       }
       return ui::TableRow{
           ui::Icon::None,
-          {keyOf(row.path), std::string(automation::nameOf(node->role)), node->name, node->value},
+          {keyOf(row.path), std::string(description::nameOf(node->role)), node->name, node->value},
           row.depth,
           row.disclosure,
           !node->enabled,
@@ -465,7 +466,7 @@ private:
     table.selectionChanged = {lifetime_.token(), [this] { selectControl(); }};
     table.contents = std::to_string(inspected_);
     auto result = ui::table("controls", std::move(table),
-                            {lifetime_.token(), [this] { act(automation::Action::Activate); }});
+                            {lifetime_.token(), [this] { act(description::Action::Activate); }});
     result.label = "Controls";
     result.width = ui::fill(3);
     result.height = ui::fill();
@@ -489,7 +490,7 @@ private:
     }
     line("path", "Path:",
          node->path + "   " + (node->shown.empty() ? "out of view" : "at " + area(node->shown)));
-    auto is = std::string(automation::nameOf(node->role));
+    auto is = std::string(description::nameOf(node->role));
     if (!node->name.empty()) {
       is += " \"" + node->name + "\"";
     }
@@ -502,8 +503,8 @@ private:
         state += (state.empty() ? "" : ", ") + std::string(word);
       }
     };
-    add(node->checked != automation::Checked::None,
-        std::string("checked ") + std::string(automation::nameOf(node->checked)));
+    add(node->checked != description::Checked::None,
+        std::string("checked ") + std::string(description::nameOf(node->checked)));
     add(!node->enabled, "disabled");
     add(node->focused, "focused");
     add(node->pressed, "pressed");
@@ -542,7 +543,7 @@ private:
                                                node && node->settable && node->enabled)};
     if (node) {
       for (auto action : node->actions) {
-        acting.push_back(ui::button(std::string(automation::nameOf(action)), titleOf(action),
+        acting.push_back(ui::button(std::string(description::nameOf(action)), titleOf(action),
                                     {token, [this, action] { act(action); }}, node->enabled));
       }
     }
@@ -596,12 +597,12 @@ private:
   std::shared_ptr<automation::Controls> controls_;
   // Channels to windows no longer inspected, kept until their readers end.
   std::vector<std::shared_ptr<automation::Controls>> retired_;
-  automation::Node tree_;
+  description::Node tree_;
   std::vector<Row> rows_;
   std::set<std::string> closed_;
   ui::State<std::optional<size_t>> controlSelected_{std::nullopt};
   std::string selectedPath_;
-  std::optional<automation::Area> highlighted_;
+  std::optional<description::Area> highlighted_;
   ui::State<std::string> value_{""};
   std::string message_;
 
