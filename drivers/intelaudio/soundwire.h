@@ -93,16 +93,20 @@ public:
   };
   base::Async<bool> write32(uint8_t device, std::span<const Register> registers);
 
-  // One stream from a manager data port to a peripheral's sink port, as Linux's bus places a lone
-  // stream that fits in a column of a frame of 8 columns: one sample interval a frame, the samples
-  // in column 7 from row 1.
+  // A stream between a manager data port and a peripheral's, from the peripheral if it `records`:
+  // one sample interval a frame, the samples in `column` of the frame's 8 from row 1, which must be
+  // one no other stream uses and not 0, where the bus's commands go. As Linux's bus places a lone
+  // stream that fits in a column, that is column 7.
   struct Stream {
     uint8_t managerPort = 0, device = 0, peripheralPort = 0;
     uint8_t channels = 0, wordLength = 0;
+    uint8_t column = 7;
+    bool records = false;
   };
-  // Sets the ports up in the bank not in use and switches to it, then has the peripheral prepare
-  // its port, which it says is done with an alert; enable turns the channels on the same way, and
-  // disable off in both banks, and unprepares the port.
+  // Sets the ports up in the bank not in use, beside those of the streams already prepared, and
+  // switches to it, then has the peripheral prepare its port, which it says is done with an alert;
+  // enable turns the channels on the same way, and disable off in both banks, and unprepares the
+  // port. One of these runs at a time.
   base::Async<bool> prepare(const Stream &stream);
   base::Async<bool> enable(const Stream &stream);
   base::Async<bool> disable(const Stream &stream);
@@ -170,6 +174,14 @@ private:
 
   base::Async<bool> bankSwitch();
   base::Async<bool> programPorts(const Stream &stream, bool enabled);
+  // A stream prepared, and whether its channels are on.
+  struct Prepared {
+    Stream stream;
+    bool enabled = false;
+  };
+  std::vector<Prepared>::iterator find(const Stream &stream);
+  // Programs the bank not in use with every prepared stream as it now stands, and switches to it.
+  base::Async<bool> changeBank();
 
   template <typename T> T read(size_t offset) const {
     return *reinterpret_cast<volatile const T *>(link_ + offset);
@@ -197,8 +209,10 @@ private:
   base::Waiters statusChanged_;
   uint64_t starts_ = 0;
   std::array<Device, kDevices + 1> devices_{};
-  // The bank the bus runs from; the other is the one programmed for a change.
+  // The bank the bus runs from; the other is the one programmed for a change. A bank holds every
+  // port's setup, so each change programs all the prepared streams.
   unsigned bank_ = 0;
+  std::vector<Prepared> streams_;
   uint64_t warnedAt_ = 0;
 };
 } // namespace desktop::intelaudio

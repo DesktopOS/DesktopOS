@@ -1,20 +1,22 @@
-# Intel audio and the XPS 13's speakers
+# Intel audio and the XPS 13's speakers and microphones
 
-[IntelAudio](intelaudio.cpp) plays to the built-in speakers of the Dell XPS 13 DX13260
-([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28` and
+[IntelAudio](intelaudio.cpp) plays to the built-in speakers of the Dell XPS 13 DX13260, and
+records from its microphones ([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28` and
 its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, and two Cirrus Logic
 CS35L56 amplifiers on the codec's SPI controller. It publishes `audio-output` and implements
 [AudioOutput](../audio.capnp) under the [PCM playback contract](../audio.md#shared-pcm-buffers):
 stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its one
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, has
-an identity naming the controller, and takes its volume itself ([Volume](#the-codec)).
+an identity naming the controller, and takes its volume itself ([Volume](#the-codec)). It
+presents `audio-input` as well, whose one [input](../audio.md#recording), `microphones`, is named
+`Microphone` and records the same format.
 
-The laptop has played through all of this on 2026-12-06: the DSP booted from its files, the
+The laptop played through all of this on 2026-12-06: the DSP booted from its files, the
 bus and its clock stop, the codec, the amplifiers' download and hibernation, and playing
 again after idle and after suspend. QEMU has none of these devices, so the tests run on the
 build machine, against the files the driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
-`meson test 'SOF files'` parses the DSP's and checks the messages that build the speakers'
-path (see [the path](#the-speakers-path)).
+`meson test 'SOF files'` parses the DSP's and checks the messages that build
+[the speakers' path](#the-speakers-path) and [the microphones'](#the-microphones-path).
 
 Linux's Cirrus Logic drivers (`cs_dsp`, `cs35l56`, `cs-amp-lib`, `cs42l43` and its SPI
 controller) are GPL-only, so the code here was written from their register layouts and
@@ -40,13 +42,14 @@ Linux plays the speakers through the controller's audio DSP, running Intel's Sou
 Firmware under IPC4 with a topology that routes a host stream through processing modules
 to the SoundWire link, and so does this driver. The [files](../../firmware/README.md#sof)
 are the ones Linux loads on the laptop: the base firmware `sof-wcl.ri`, the library
-`sof-wcl-openmodules.ri` with the processing modules, loaded as library 1, and the speakers'
-topology `sof-sdca-1amp-id2.tplg`. [soffiles.cpp](soffiles.cpp) reads the images'
+`sof-wcl-openmodules.ri` with the processing modules, loaded as library 1, the speakers'
+topology `sof-sdca-1amp-id2.tplg`, and the microphones', `sof-sdca-mic-id4.tplg`. [soffiles.cpp](soffiles.cpp) reads the images'
 extended manifests as `ipc4-loader.c` does: each module by its UUID, numbered by its index
 with the library's number from bit 12, with its type, its instance limit and the cycles a
 period it was measured at for given buffer sizes; and the topology's widgets, their
-formats and controls, its routes and its back-end links. Binding reads all three and
-builds the path; a file missing or refused leaves the device dead.
+formats and controls, its routes and its back-end links. Binding reads them all and builds both
+paths. The microphones' topology missing or refused leaves the laptop without microphones, and
+any other file leaves the device dead.
 
 **Booting.** [dsp.cpp](dsp.cpp) boots the DSP as Linux's `mtl.c`, `hda-loader.c` and
 `ipc4-loader.c` do: the DSP subsystem powered, the ROM's handshake with core 0 (tried three
@@ -111,10 +114,43 @@ pipelines, which frees their modules; then it couples the stream again. Playback
 position (`DPIB`), as SOF reads it, with the wall clock counting the wraps a late
 observation misses and a watchdog for a stream that stops.
 
+### The microphones' path
+
+The microphones' topology runs from the ALH copier for the SoundWire link, `Capture-SmartMic`, to
+the host copier for its PCM:
+
+| Pipeline | Modules |
+|---|---|
+| 41 | ALH copier, IIR equalizer, copier |
+| 40 | beamformer, dynamic range compressor, host copier |
+
+It is built by the same code, and its pipelines' and modules' numbers follow the speakers', so
+that both paths can be on the DSP at once. The ALH copier takes 24 valid bits of 32 from link 2's
+PDI 2, and the host copier gives 16-bit stereo at 48 kHz. The equalizer keeps the topology's
+coefficients, which cut what is below speech. The beamformer's and the compressor's switches are
+off, Linux's defaults, so both pass on what comes to them. That the microphones' samples arrive on
+PDI 2 is *inferred*: Linux numbers its SoundWire link's DAIs in the order it makes them, the
+speakers' is its third, and the microphones' is made before it.
+
+**The stream.** The controller's first input stream records, decoupled from its link as the
+output stream is, with tag 1 among the input tags, and its link side takes tag 1 among the link's
+own. `PCMSyCM` for PDI 2 takes that tag's two channels with its direction bit set, and `LOSIDV`,
+which lists only tags that play, is left alone. Starting goes from the host's end, so that sound
+comes in only once everything after it takes it: the host's pipeline paused and running, the host
+side's DMA, the SoundWire stream, the link side's DMA, and the link's pipeline. Stopping goes the
+other way, then resets, unbinds and deletes the pipelines. The controller's link to memory is kept
+from sleeping (`L1SEN` off) while a recording runs, as SOF keeps it.
+
+The samples are read as [HDA's](../hda.md#inputs) are, through
+[the same accounting](../hda/recording.h). Every step of stopping is taken whether or not those
+before it worked, and a recording that does not start, or that gives nothing for half a second,
+ends by itself and leaves playback alone. A command the DSP or the link does not answer while
+playback starts still ends the device.
+
 ## What firmware describes
 
 The speakers need more than ACPI describes, so the driver keeps a table of the machines
-whose speakers it knows, by the controller's PCI subsystem: `1028:0e53` and `1028:0e54`,
+whose sound it knows, by the controller's PCI subsystem: `1028:0e53` and `1028:0e54`,
 whose amplifier files are filed under `10280e53` and whose codec is the SoundWire device
 `SWD6`. It declines any other machine at binding.
 
@@ -140,7 +176,8 @@ the speaker ID and each amplifier. The output is listed only once all of that ha
 logged and leaves the device dead, with no output listed. Every byte of the amplifiers'
 firmware crosses SoundWire as a command of its own, at most one a frame: bringing them up
 took the laptop 2.7 seconds at startup on 2026-12-06, about one of them for each amplifier.
-The driver logs how long it took.
+The driver logs how long it took. The input is listed with the output, and needs nothing more
+until it records.
 
 ## SoundWire
 
@@ -170,7 +207,8 @@ bus. As Linux's `new_peripheral_assigned` does, each number given goes into the 
 `LSDIID`, which maps a peripheral's wake to the controller's `STATESTS` bit of the same
 number.
 
-**Clock stop.** Three seconds after the amplifiers hibernate with no stream, Linux's
+**Clock stop.** Three seconds after the amplifiers hibernate with nothing recording, or a recording
+stops with the amplifiers hibernating, Linux's
 autosuspend delay for the manager, the bus stops its clock as Linux's runtime suspend does
 for Intel's managers, whose quirk is a bus reset on the way back: peripheral interrupts
 masked, wakes blocked at the manager, each peripheral told to prepare with its wake enabled
@@ -182,12 +220,14 @@ bus reset, after which the codec attaches unnumbered and is numbered again. Wher
 clock does not stop, the link goes down all the same, and the manager is reset as the bus
 comes back.
 
-The speakers' stream runs from the manager's port 3 to the codec's port 6, 24-bit samples
-of both channels in column 7 from row 1, set up in the bank not in use and switched to at
-a stream synchronization point, as Linux's bus places a lone stream that fits in a column.
-The codec's port says it has prepared with an alert, and its prepare status is read
-afterwards in any case, as Linux reads it. Not done: other peripherals on the link, and more
-than one stream.
+**Streams.** The speakers' stream runs from the manager's port 3 to the codec's port 6, 24-bit
+samples of both channels in column 7 from row 1, where Linux's bus places a lone stream that fits
+in a column. The microphones' runs from the codec's port 1 to the manager's port 2, the same way in
+column 6. Each keeps its column whether or not the other runs, so neither starting nor stopping one
+moves the other. A bank holds the setup of every port, so each change writes all the prepared
+streams' ports to the bank not in use, and then switches to it at a stream synchronization point.
+The codec's port says it has prepared with an alert, and its prepare status is read afterwards in
+any case, as Linux reads it. Not done: other peripherals on the link.
 
 ## The codec
 
@@ -197,6 +237,12 @@ then applies Linux's patch for its revision. It then routes SoundWire port 6 to 
 serial port, which sends the amplifiers 16-bit stereo at 48 kHz in two slots, clocked from
 its PLL; its own two amplifiers play what the CS35L56s send back on that port, as Linux
 routes them (*inferred*: the laptop's tweeters).
+
+**Microphones.** The laptop's two digital microphones are the codec's second pair, which decimators 3
+and 4 take, through their high-pass filters, to the two channels of SoundWire port 1. The
+decimators run at +31.5 dB, their highest and what Linux recorded with on the laptop, and only
+while something records. They start muted and rise to their volume. The PLL and the mixer run while
+either the serial port or the microphones need them.
 
 **Interrupts and resets.** As it attaches, the driver enables the codec's interrupt to the
 bus (`GEN_INT_MASK_1`) and its oscillator divider, which it needs before any read, as
@@ -259,20 +305,18 @@ calibration downloaded again.
 
 ## Suspending
 
-Suspending takes the controls, stops playback where it is, as [HDA's](../README.md#suspend-and-resume)
-does, taking the path down, hibernates the amplifiers, powers the DSP down with its context
+Suspending takes the controls, stops recording and playback where they are, as
+[HDA's](../README.md#suspend-and-resume) does, taking their paths down, hibernates the amplifiers, powers the DSP down with its context
 saved, turns the processing pipe off, resets the manager and powers the link down; a link
 whose clock stopped is down already, and only the codec's wake is taken away, as Linux's
 system suspend does. Waking replies at once and, in a task of its own, brings the link and
 the bus up again with a reset of the manager, checks the codec, booting it again only if it
 reset, boots the DSP, from IMR where it can, wakes the amplifiers, booting again any that
 lost their firmware, then configures the stream and builds the path again, and starts it if
-it was playing. Submissions wait until then. A failure leaves the
-device dead.
+it was playing, and then goes on recording if it was. Submissions wait until then. A failure leaves
+the device dead, but that one in the microphones' part only ends the recording.
 
 ## Not done
 
-Microphones, which are on the CS42L43 and which Linux records through
-`sof-sdca-mic-id4.tplg`; the topology's deep-buffer PCM, and volume through the DSP's
-gains; HDMI and DisplayPort audio (A6), through the display's codec; and recovering in
+The speakers' topology's deep-buffer PCM, and volume through the DSP's gains; HDMI and DisplayPort audio (A6), through the display's codec; and recovering in
 place after a failure.

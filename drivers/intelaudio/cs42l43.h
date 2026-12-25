@@ -17,29 +17,38 @@
 
 // The CS42L43 on a SoundWire link: the codec, which plays what the bus sends its data port 6
 // through its own two speaker amplifiers and passes it to the CS35L56 amplifiers on its audio
-// serial port (ASP), and the SPI controller through which those amplifiers are reached. Its own
+// serial port (ASP), and sends the bus what its two digital microphones hear from its data port 1;
+// and the SPI controller through which those amplifiers are reached. Its own
 // interrupts come to the host as alerts on the bus. See drivers/intelaudio/README.md#the-codec.
 namespace desktop::intelaudio {
 class Cs42l43 : public SoundWire::Peripheral {
 public:
   // The data port the speakers' samples come in through, and its two channels.
   static constexpr uint8_t kSpeakerPort = 6, kSpeakerChannels = 3;
+  // The data port the microphones' samples go out through, and its two channels.
+  static constexpr uint8_t kMicrophonePort = 1, kMicrophoneChannels = 3;
 
   // The codec is peripheral `number` on the bus, which it may wake from a clock stop.
   Cs42l43(base::Executor &executor, SoundWire &bus, uint8_t number, uint64_t id);
 
   // Waits for the codec to attach once the bus has started, then, unless it kept its setup since
   // last time, as a check of a register its setup changes tells, brings its MCU to where the host
-  // drives the codec and sets the codec up for the speakers. Fails for a codec whose MCU firmware
-  // is unpatched, which only a firmware download Cirrus Logic does not distribute would fix.
+  // drives the codec and sets the codec up for the speakers and the microphones. Fails for a codec
+  // whose MCU firmware is unpatched, which only a firmware download Cirrus Logic does not
+  // distribute would fix.
   base::Async<bool> start();
 
-  // The speaker path's clocks and serial port, then the codec's own amplifiers, as playback
+  // The codec's clocks and the speakers' serial port, then the codec's own amplifiers, as playback
   // starts; and the same in reverse as it stops.
-  base::Async<bool> startClocks();
+  base::Async<bool> startSerialPort();
   base::Async<bool> startAmplifiers();
   base::Async<bool> stopAmplifiers();
-  base::Async<bool> stopClocks();
+  base::Async<bool> stopSerialPort();
+
+  // The codec's clocks and the microphones, as recording starts, and off as it stops. Recording
+  // and playback start and stop apart, and the clocks run while either needs them.
+  base::Async<bool> startMicrophones();
+  base::Async<bool> stopMicrophones();
 
   // A message to the SPI device on chip select `device`, 0 for the one whose select is the codec's
   // GPIO 1 and 1 for the codec's own: bytes sent, then, if `received` is not empty, bytes read
@@ -53,6 +62,8 @@ public:
   base::Async<bool> alert() override;
 
 private:
+  base::Async<bool> startClocks();
+  base::Async<bool> stopClocks();
   base::Async<bool> attach(uint64_t patience, uint32_t after = 0);
   base::Async<bool> softReset();
   base::Async<bool> bootMcu();
@@ -73,8 +84,10 @@ private:
   Events events_;
   // The PLL's and the amplifiers' interrupts the codec's alerts reported and no wait has taken.
   uint32_t pllRaised_ = 0, ampRaised_ = 0;
-  // Whether the codec is set up for the speakers, which it is not once it was found to have reset,
-  // and whether an interrupt was found raised without an alert.
+  // Whether the serial port and the microphones are on, either of which keeps the clocks running.
+  bool serialPort_ = false, microphones_ = false;
+  // Whether the codec is set up, which it is not once it was found to have reset, and whether an
+  // interrupt was found raised without an alert.
   bool ready_ = false, warnedUnalerted_ = false, saidUp_ = false;
 };
 } // namespace desktop::intelaudio

@@ -98,11 +98,15 @@ constexpr uint32_t kDpHCtrl = 0x26, kDpBlockCtrl3 = 0x27, kBankOffset = 0x10;
 // cascade, and the implementation-defined three.
 constexpr uint8_t kDpTestFail = 1, kDpPortReady = 2, kDpImplementation = 0xe0;
 constexpr uint8_t kDp0BraFailure = 4, kDp0SdcaCascade = 8;
-// One sample interval a frame, the samples from row 1 in column 7, one column wide: a lone stream
-// as Linux's bus allocates it in a frame of 8 columns, for as many bits as a column holds.
+// One sample interval a frame, the samples from row 1 of a stream's column, for as many bits as a
+// column holds.
 constexpr uint16_t kSampleInterval = 400;
-constexpr uint8_t kOffset1 = 1, kOffset2 = 0, kHStart = 7, kHStop = 7;
+constexpr uint8_t kOffset1 = 1, kOffset2 = 0;
 constexpr unsigned kColumnBits = 48;
+// The first and the last column a port uses.
+constexpr uint8_t columns(const SoundWire::Stream &stream) {
+  return static_cast<uint8_t>(stream.column | stream.column << 4);
+}
 } // namespace
 
 SoundWire::SoundWire(base::Executor &executor, volatile uint8_t *link, volatile uint8_t *sync,
@@ -195,6 +199,7 @@ base::Async<bool> SoundWire::start() {
 
   // The bus is reset, so every peripheral attaches again.
   running_ = false;
+  streams_.clear();
   ++starts_;
   for (uint8_t number = 1; number <= kDevices; ++number)
     forget(number);
@@ -337,6 +342,7 @@ void SoundWire::stop() {
     write<uint32_t>(kConfigUpdate, kConfigUpdateBit);
   }
   clockStopped_ = false;
+  streams_.clear();
   for (uint8_t number = 1; number <= kDevices; ++number)
     forget(number);
 }
@@ -803,7 +809,7 @@ base::Async<bool> SoundWire::programPorts(const Stream &stream, bool enabled) {
   write<uint32_t>(at, config);
   write<uint32_t>(at + kDpSampleCtrl, kSampleInterval - 1);
   write<uint32_t>(at + kDpOffsetCtrl, kOffset1 | kOffset2 << 8);
-  write<uint32_t>(at + kDpHctrl, kHStop | kHStart << 4);
+  write<uint32_t>(at + kDpHctrl, columns(stream));
   write<uint32_t>(at + kDpChannels, enabled ? stream.channels : 0);
 
   auto port = dp(stream.peripheralPort);
@@ -817,25 +823,39 @@ base::Async<bool> SoundWire::programPorts(const Stream &stream, bool enabled) {
       {stream.device, true, bank + kDpOffsetCtrl2, kOffset2},
       {stream.device, true, bank + kDpBlockCtrl3, 0},
       {stream.device, true, bank + kDpSampleCtrl2, (kSampleInterval - 1) >> 8},
-      {stream.device, true, bank + kDpHCtrl, kHStop | kHStart << 4},
+      {stream.device, true, bank + kDpHCtrl, columns(stream)},
       {stream.device, true, bank + kDpChannelEnable,
        static_cast<uint8_t>(enabled ? stream.channels : 0)},
   }};
   co_return co_await run(commands);
 }
 
+std::vector<SoundWire::Prepared>::iterator SoundWire::find(const Stream &stream) {
+  return std::ranges::find(streams_, stream.managerPort,
+                           [](const Prepared &each) { return each.stream.managerPort; });
+}
+
+base::Async<bool> SoundWire::changeBank() {
+  // A copy, since stop may forget the streams meanwhile.
+  for (const auto &each : std::vector(streams_))
+    co_await programPorts(each.stream, each.enabled);
+  co_return co_await bankSwitch();
+}
+
 base::Async<bool> SoundWire::prepare(const Stream &stream) {
   intelaudio::require(stream.wordLength * std::popcount(unsigned{stream.channels}) <= kColumnBits,
                       "a SoundWire stream does not fit in one column");
-  // The manager's port sends, and the PDI the controller's stream feeds it through is the port's
-  // own, taking the stream's channels.
+  if (find(stream) == streams_.end())
+    streams_.push_back({stream});
+  // The manager's port sends or receives, and the PDI between it and the controller's stream is the
+  // port's own, with the stream's channels.
   auto control = read<uint32_t>(portCtrl(stream.managerPort));
   write<uint32_t>(portCtrl(stream.managerPort),
-                  control & ~(kPortDirection | kPortTestFailed | kPortBulk));
+                  (control & ~(kPortDirection | kPortTestFailed | kPortBulk)) |
+                      (stream.records ? kPortDirection : 0));
   write<uint32_t>(pdiConfig(stream.managerPort),
                   kPdiSoftReset | uint32_t{stream.channels} << 8 | stream.managerPort);
-  co_await programPorts(stream, false);
-  co_await bankSwitch();
+  co_await changeBank();
   // As sdw_prep_deprep_slave_ports for a port with the full channel prepare state machine: its
   // port ready interrupt on, then the prepare. It says it is ready with an alert, and its status
   // is read afterwards in any case, as Linux polls it.
@@ -856,13 +876,21 @@ base::Async<bool> SoundWire::prepare(const Stream &stream) {
 }
 
 base::Async<bool> SoundWire::enable(const Stream &stream) {
-  co_await programPorts(stream, true);
-  co_return co_await bankSwitch();
+  auto prepared = find(stream);
+  intelaudio::require(prepared != streams_.end(), "a SoundWire stream was not prepared");
+  prepared->enabled = true;
+  co_return co_await changeBank();
 }
 
 base::Async<bool> SoundWire::disable(const Stream &stream) {
-  co_await programPorts(stream, false);
-  co_await bankSwitch();
+  auto prepared = find(stream);
+  if (prepared == streams_.end())
+    co_return true;
+  prepared->enabled = false;
+  co_await changeBank();
+  std::erase_if(streams_, [&](const Prepared &each) {
+    return each.stream.managerPort == stream.managerPort;
+  });
   // The bank left behind still has the channels on; a later bank switch must not find them so.
   co_await programPorts(stream, false);
   co_await write8(stream.device, dp(stream.peripheralPort) + kDpPrepareCtrl, 0);

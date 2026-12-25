@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "../audio/input.h"
+#include "recording.h"
 #include "ring.h"
 
 namespace desktop::hda {
@@ -65,9 +66,6 @@ constexpr size_t kRirbCtl = 0x5c, kRirbStatus = 0x5d, kRirbSize = 0x5e;
 constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
 constexpr uint8_t kDescriptorError = 0x10, kFifoError = 8;
 constexpr uint8_t kOutputTag = 1, kInputTag = 2;
-// How far a recording's link position may be ahead of what is in memory, as Linux takes AMD's
-// controllers to be (AMD_FIFO_SIZE): 32 frames.
-constexpr uint32_t kInputFifoBytes = 32 * audio_input::kFrameBytes;
 // How long the analog codec stays powered with nothing playing.
 constexpr uint64_t kCodecIdleMicroseconds = 10'000'000;
 uint64_t now() {
@@ -224,16 +222,13 @@ struct BoundDevice : audio_input::Recorder {
   };
   std::vector<Microphone> microphones;
   // The recording: the controller's first input stream, or none with an offset of zero, the input
-  // it records and its place in the ring, which `observedClock` and `progressedAt` say of it as
-  // they do of playback. `settled` is set once the link is past what its FIFO holds, `soon` when a
-  // period waits only for that, and `failing` once it is being given up on.
-  struct Recording {
+  // it records, and its ring. `failing` once it is being given up on.
+  struct Capture {
     size_t stream = 0;
     uint8_t pin = 0;
-    bool recording = false, settled = false, soon = false, failing = false;
-    uint32_t periodBytes = 0, observedClock = 0;
-    uint64_t progressedAt = 0;
-    Ring ring;
+    bool recording = false, failing = false;
+    uint32_t periodBytes = 0;
+    Recording ring;
   } capture;
   audio_input::InputDevice input;
   uint64_t messageAddress = 0;
@@ -1214,10 +1209,8 @@ struct BoundDevice : audio_input::Recorder {
     auto converter = found->path.front().node;
     co_await verb(converter, 0x200, kFormat);
     co_await verb(converter, 0x706, kInputTag << 4); // Channels 0 and 1.
-    capture.ring.reset(capture.periodBytes);
-    capture.settled = capture.soon = capture.failing = false;
-    capture.observedClock = read<uint32_t>(kWallClock);
-    capture.progressedAt = now();
+    capture.ring.start(capture.periodBytes, read<uint32_t>(kWallClock), now());
+    capture.failing = false;
     capture.recording = true;
     streamStarted.notify();
     write<uint8_t>(capture.stream, 0x1c | kRun);
@@ -1281,59 +1274,31 @@ struct BoundDevice : audio_input::Recorder {
     }
     input.ended(SystemCallError::kTimedOut);
   }
-  // Hands over the periods recorded since the last look, from where progress is called and as it
-  // counts wraps. A period counts once the link is past it by what its FIFO may still hold.
+  // Hands over the periods recorded since the last look, from where progress is called.
   void collectInput() {
     if (!capture.recording || capture.failing || suspended || dead)
       return;
-    auto fail = [this](const char *what, uint32_t value) {
-      base::logError("%s: recording failed: %s (%#x).", name.c_str(), what, value);
-      capture.failing = true;
-      executor.spawn(abandonInput());
-    };
     auto status = read<uint8_t>(capture.stream + 3);
-    if (status & kDescriptorError)
-      return fail("the HDA stream failed", status);
     if (status & kFifoError)
       base::logDebug("%s: the HDA input stream overran.", name.c_str());
-    auto clock = read<uint32_t>(kWallClock);
-    auto elapsed = static_cast<uint32_t>(clock - capture.observedClock);
-    auto length = capture.periodBytes * Ring::kPeriods;
     auto position = read<uint32_t>(capture.stream + 4);
-    if (position > length)
-      return fail("its link position is outside its ring", position);
-    position %= length;
-    if (!capture.settled && position < kInputFifoBytes)
-      position = 0;
-    else {
-      capture.settled = true;
-      position = (position + length - kInputFifoBytes) % length;
-    }
-    std::array<unsigned, Ring::kPeriods> periods;
-    uint64_t count = 0;
-    capture.ring.advance(position, uint64_t{elapsed} / kTicksPerFrame * 4,
-                         [&](unsigned index, int) { periods[count++ % periods.size()] = index; });
-    capture.observedClock = clock;
-    auto at = now();
     std::atomic_thread_fence(std::memory_order_acquire);
-    // The link may be writing the oldest of a whole ring again, so that one is lost with those
-    // before it.
-    auto lost = count > Ring::kPeriods - 1 ? count - (Ring::kPeriods - 1) : 0;
-    if (lost)
-      base::logWarning("%s: %llu recorded periods were lost.", name.c_str(),
-                       static_cast<unsigned long long>(lost));
-    for (auto each = lost; each < count; ++each) {
-      auto begin = (capture.ring.completed() - (count - each)) * capture.periodBytes;
-      auto age = (capture.ring.total() + kInputFifoBytes - begin) / 4 * 1000000 / 48000;
-      input.deliver(pool + kInputPcmOffset + periods[each % periods.size()] * kPageSize, at - age,
-                    each == lost ? lost * capture.periodBytes / 4 : 0);
+    auto *failure =
+        capture.ring.look(position, read<uint32_t>(kWallClock), now(),
+                          [&](unsigned index, uint64_t time, uint64_t lost) {
+                            if (lost)
+                              base::logWarning("%s: %llu recorded frames were lost.", name.c_str(),
+                                               static_cast<unsigned long long>(lost));
+                            input.deliver(pool + kInputPcmOffset + index * kPageSize, time, lost);
+                          });
+    if (status & kDescriptorError)
+      failure = "the HDA stream failed";
+    if (failure) {
+      base::logError("%s: recording failed: %s (status %#x, position %#x).", name.c_str(), failure,
+                     status, position);
+      capture.failing = true;
+      executor.spawn(abandonInput());
     }
-    if (count)
-      capture.progressedAt = at;
-    capture.soon =
-        capture.ring.total() % capture.periodBytes >= capture.periodBytes - kInputFifoBytes;
-    if (at - capture.progressedAt >= 500000)
-      fail("its link position stopped advancing", position);
   }
   // Called from both the interrupt pump and timer on the single executor. The wall clock counts
   // the wraps a late observation cannot see in the position.
@@ -1434,7 +1399,7 @@ base::Task pump(BoundDevice &device) {
     if (device.capture.stream)
       device.write<uint8_t>(device.capture.stream + 3, kStreamStatus);
     // The wait in watchdog moves with the timer.
-    if (device.capture.recording && device.capture.soon)
+    if (device.capture.recording && device.capture.ring.soon())
       device.timer.setAfter(std::chrono::microseconds(1000));
     // A response arrived: a command's reply, which its verb takes too, or an unsolicited one.
     if (device.read<uint8_t>(kRirbStatus) & 1) {
@@ -1461,7 +1426,7 @@ base::Task watchdog(BoundDevice &device) {
     auto bytes = std::min(device.running ? device.periodBytes : UINT32_MAX,
                           recording ? device.capture.periodBytes : UINT32_MAX);
     auto delay = std::clamp<uint32_t>(bytes * 1000000ull / 4 / 48000 / 2, 1000, 10000);
-    if (recording && device.capture.soon)
+    if (recording && device.capture.ring.soon())
       delay = 1000;
     device.timer.setAfter(std::chrono::microseconds(delay));
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());

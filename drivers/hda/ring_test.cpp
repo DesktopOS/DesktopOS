@@ -1,9 +1,11 @@
+#include "recording.h"
 #include "ring.h"
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
 namespace {
+using desktop::hda::Recording;
 using desktop::hda::Ring;
 static void check(bool condition, const char *message) {
   if (!condition) {
@@ -11,8 +13,58 @@ static void check(bool condition, const char *message) {
     exit(1);
   }
 }
+// A recording's periods of 480 frames, looked at as its stream moves.
+void record() {
+  constexpr uint32_t kFrames = 480, kBytes = kFrames * Recording::kFrameBytes;
+  constexpr uint32_t kLength = kBytes * Ring::kPeriods, kHeld = Recording::kHeld / 4;
+  Recording recording;
+  struct Taken {
+    unsigned index;
+    uint64_t time, lost;
+  };
+  std::vector<Taken> taken;
+  constexpr uint64_t kBegan = 1000000;
+  uint32_t clock = 0xffff0000;
+  recording.start(kBytes, clock, kBegan);
+  // The stream has moved `frames` frames in all.
+  auto look = [&](uint64_t frames) {
+    taken.clear();
+    return recording.look(static_cast<uint32_t>(frames * 4 % kLength),
+                          clock + static_cast<uint32_t>(frames) * Recording::kTicksPerFrame,
+                          kBegan + frames * 1000000 / 48000,
+                          [&](unsigned index, uint64_t time, uint64_t lost) {
+                            taken.push_back({index, time, lost});
+                          });
+  };
+  check(!look(0) && taken.empty() && !recording.soon(), "a recording began with a period");
+  check(!look(kHeld / 2) && taken.empty(), "a position within the FIFO counted as a wrap");
+  check(!look(kFrames) && taken.empty() && recording.soon(),
+        "a period was taken before it was all in memory");
+  check(!look(kFrames + kHeld) && taken.size() == 1 && !taken[0].index && !taken[0].lost &&
+            !recording.soon(),
+        "a whole period was not taken");
+  check(taken[0].time >= kBegan && taken[0].time < kBegan + 100, "a period's time is wrong");
+  check(!look(4 * kFrames + kHeld) && taken.size() == 3 && taken[0].index == 1 &&
+            taken[2].index == 3 && taken[1].time - taken[0].time == 10000,
+        "coalesced periods were not taken in order");
+  check(!look(18 * kFrames + kHeld) && taken.size() == 14 && taken[12].index == 0 && !taken[0].lost,
+        "the ring's wrap lost a period");
+  // Three periods more than the ring has: the newest fifteen are kept.
+  check(!look(37 * kFrames + kHeld) && taken.size() == 15 && taken[0].lost == 4 * kFrames &&
+            !taken[1].lost && taken[14].index == 36 % Ring::kPeriods,
+        "a late look did not count what it lost");
+  check(!look(37 * kFrames + kHeld + 1) && taken.empty(), "a period was taken twice");
+  auto stopped = 37 * kFrames + kHeld + 1;
+  check(recording.look(stopped * 4 % kLength, clock + stopped * Recording::kTicksPerFrame,
+                       kBegan + stopped * 1000000ull / 48000 + Recording::kPatience,
+                       [](unsigned, uint64_t, uint64_t) {}),
+        "a stream that stopped was not noticed");
+  check(recording.look(kLength + 4, clock, kBegan, [](unsigned, uint64_t, uint64_t) {}),
+        "a position outside the ring was accepted");
+}
 } // namespace
 int main() {
+  record();
   Ring ring;
   ring.reset(4096);
   for (int i = 0; i < 8; ++i)
@@ -70,5 +122,5 @@ int main() {
   check(ring.advance(4 * 512, 4095, complete) && consumed.empty(), "a stall counted as a wrap");
   check(ring.advance(9 * 512, 4096 + 1024, complete) && consumed.size() == 5,
         "a position near the clock gained a wrap");
-  puts("HDA cyclic playback accounting passed.");
+  puts("HDA cyclic stream accounting passed.");
 }

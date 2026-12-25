@@ -1,6 +1,7 @@
 // Reads the Sound Open Firmware files installed for the XPS 13 (firmware/sof), and checks what the
 // driver takes from them: the modules the speakers' pipelines are made of, the pipelines, and the
-// messages that build them, against those Linux sent on the laptop.
+// messages that build them, against those Linux sent on the laptop; and the microphones' pipelines
+// and messages, against how Linux lays them out.
 #include "pipelines.h"
 #include "soffiles.h"
 
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,16 @@ void checkWords(const Message &message, std::initializer_list<uint32_t> words, s
   }
 }
 
+void checkOrder(const std::vector<Message> &messages, std::initializer_list<uint32_t> primaries,
+                const char *what) {
+  check(messages.size() == primaries.size(), what);
+  size_t index = 0;
+  for (auto primary : primaries) {
+    check(messages[index].primary == primary && !messages[index].extension, what);
+    ++index;
+  }
+}
+
 const Module *named(const Image &image, const char *name) {
   for (auto &module : image.modules)
     if (module.name == name)
@@ -61,10 +73,73 @@ const Module *moduleOf(const Image &firmware, const Image &library, const Widget
   auto *module = firmware.module(tuple->uuid);
   return module ? module : library.module(tuple->uuid);
 }
+
+// The microphones' path for 16-bit stereo, from link 2's PDI 2 to the host's tag 1, beside the
+// speakers' path, whose numbers it goes on from.
+void checkMicrophones(std::span<const Image> images, const std::vector<uint8_t> &file,
+                      Numbers numbers) {
+  Topology topology;
+  check(!parseTopology(file, topology), "the microphones' topology was refused");
+  Path path;
+  PathParams params{48000, 2, 16, 1, 1, 2, 2, false};
+  if (auto reason =
+          buildPath(topology, images, "alh-copier.Capture-SmartMic.0", params, numbers, path)) {
+    fprintf(stderr, "SOF files: the microphones' path was refused: %s\n", reason);
+    exit(1);
+  }
+  check(numbers.pipelines == 4, "the microphones' pipelines were not numbered after the speakers'");
+  const uint32_t setup[][3] = {
+      {0x11020006, 0x20000000, 28},  {0x40030003, 0x2003f, 252},   // Pipeline 41, the ALH copier,
+      {0x40011002, 0x2000a, 40},     {0x44011002, 0x30000058, 88}, // the high-pass filter
+      {0x40040003, 0x20015, 84},                                   // and the module copier.
+      {0x11030006, 0x20000000, 28},  {0x4000100d, 0x3001e, 120},   // Pipeline 40, the beamformer,
+      {0x4400100d, 0x3c90001c, 28},  {0x4400100d, 0x3c80001c, 28}, // its angle, its switch
+      {0x4400100d, 0x30000314, 788},                               // and its filters,
+      {0x4001100e, 0x3000a, 40},     {0x4401100e, 0x3c80001c, 28}, // the compressor
+      {0x4401100e, 0x3000006c, 108}, {0x40050003, 0x30015, 84},    // and the host copier.
+      {0x45030003, 0x11002, 0},      {0x45011002, 0x40003, 0},     {0x45040003, 0x100d, 0},
+      {0x4500100d, 0x1100e, 0},      {0x4501100e, 0x50003, 0},
+  };
+  check(path.setup.size() == std::size(setup), "the microphones' setup has the wrong messages");
+  for (size_t index = 0; index < std::size(setup); ++index) {
+    auto &message = path.setup[index];
+    if (message.primary != setup[index][0] || message.extension != setup[index][1] ||
+        message.payload.size() != setup[index][2]) {
+      fprintf(stderr, "SOF files: microphones' message %zu is %#x|%#x [%zu], not %#x|%#x [%u]\n",
+              index, message.primary, message.extension, message.payload.size(), setup[index][0],
+              setup[index][1], setup[index][2]);
+      exit(1);
+    }
+  }
+  constexpr uint32_t kMap = 0xffffff10;
+  checkWords(path.setup[1],
+             {8103,  384,  384,    1,   48000,   32, kMap,   1,    0,     0x1802, 48000,
+              32,    kMap, 1,      0,   0x12002, 0,  0x1127, 1536, 43,    0,      1,
+              0x202, 3,    0x1000, 148, 0x0101,  0,  1,      1,    0x202, 3},
+             0, "the microphones' ALH copier");
+  // One input pin and one output pin, each the module's own format.
+  checkWords(path.setup[6], {384,     384, 0,   48000, 32,  kMap,  1,  0,    0x12002, 0x00010001,
+                             0,       0,   0,   0,     384, 48000, 32, kMap, 1,       0,
+                             0x12002, 0,   384, 48000, 32,  kMap,  1,  0,    0x12002},
+             1, "the beamformer");
+  checkWords(path.setup[8], {0x00010000, 0, 0, 0, 0, 0, 0}, 0, "the beamformer's switch");
+  checkWords(path.setup[11], {0x00010000, 0, 0, 0, 0, 0, 0}, 0, "the compressor's switch");
+  checkWords(path.setup[13], {384, 192,  1, 48000, 32,      kMap, 1,     0,   0x12002, 48000,
+                              16,  kMap, 1, 0,     0x11002, 0,    0x100, 768, 1,       0},
+             1, "the microphones' host copier");
+  checkOrder(path.startHost, {0x13030003, 0x13030004}, "the microphones' host end starts wrong");
+  checkOrder(path.startLink, {0x13020003, 0x13020004}, "the microphones' link end starts wrong");
+  checkOrder(path.stopLink, {0x13020003}, "the microphones' link end stops wrong");
+  checkOrder(path.stopHost, {0x13030003}, "the microphones' host end stops wrong");
+  check(path.teardown.size() == 4 && path.teardown[1].primary == 0x46040003 &&
+            path.teardown[1].extension == 0x100d,
+        "the microphones' path is taken down wrong");
+  checkWords(path.teardown[0], {2, 3, 2}, 0, "the microphones' reset");
+}
 } // namespace
 
 int main(int argc, char **argv) {
-  check(argc == 4, "usage: soffiles-test <firmware> <library> <topology>");
+  check(argc == 5, "usage: soffiles-test <firmware> <library> <speakers> <microphones>");
   auto firmwareFile = load(argv[1]), libraryFile = load(argv[2]), topologyFile = load(argv[3]);
 
   Image firmware, library;
@@ -146,9 +221,11 @@ int main(int argc, char **argv) {
   // from the host's tag 1 to link 2's PDI 3 through the link's tag 1, is what Linux sent, with the
   // first pipeline's pages counted afresh (Linux's sum kept an earlier stream's).
   std::vector<Image> images{firmware, library};
-  Playback playback;
-  PlaybackParams params{48000, 2, 32, 1, 1, 2, 3};
-  if (auto reason = buildPlayback(topology, images, "host-copier.2.playback", params, playback)) {
+  Path playback;
+  Numbers numbers;
+  PathParams params{48000, 2, 32, 1, 1, 2, 3, true};
+  if (auto reason =
+          buildPath(topology, images, "host-copier.2.playback", params, numbers, playback)) {
     fprintf(stderr, "SOF files: the speakers' path was refused: %s\n", reason);
     return 1;
   }
@@ -198,14 +275,10 @@ int main(int argc, char **argv) {
              0, "the ALH copier");
   check(wordAt(playback.setup[17].payload, 62) == 0,
         "the ALH copier's DMA configuration ends wrong");
-  const uint32_t start[] = {0x13010003, 0x13010004, 0x13000003, 0x13000004};
-  check(playback.start.size() == std::size(start), "the path starts with the wrong messages");
-  for (size_t index = 0; index < std::size(start); ++index)
-    check(playback.start[index].primary == start[index] && !playback.start[index].extension,
-          "the path's pipelines start in the wrong order");
-  check(playback.stop.size() == 2 && playback.stop[0].primary == 0x13000003 &&
-            playback.stop[1].primary == 0x13010003,
-        "the path's pipelines stop in the wrong order");
+  checkOrder(playback.startLink, {0x13010003, 0x13010004}, "the link's pipeline starts wrong");
+  checkOrder(playback.startHost, {0x13000003, 0x13000004}, "the host's pipeline starts wrong");
+  checkOrder(playback.stopHost, {0x13000003}, "the host's pipeline stops wrong");
+  checkOrder(playback.stopLink, {0x13010003}, "the link's pipeline stops wrong");
   check(playback.teardown.size() == 4, "the path is taken down with the wrong messages");
   check(playback.teardown[0].primary == 0x13000002 && playback.teardown[0].extension == 1,
         "the path's pipelines are not reset together");
@@ -218,15 +291,19 @@ int main(int argc, char **argv) {
   // The driver's own stream, 16-bit, takes the host copier's first format, in the pages and buffer
   // half the samples need.
   params.validDepth = 16;
-  check(!buildPlayback(topology, images, "host-copier.2.playback", params, playback),
+  numbers = {};
+  check(!buildPath(topology, images, "host-copier.2.playback", params, numbers, playback),
         "the speakers' path was refused for 16-bit samples");
   check(playback.setup[0].primary == 0x11000005, "the 16-bit path's first pipeline is misjudged");
   checkWords(playback.setup[1], {192, 384, 1, 48000, 16, kMap, 1, 0, 0x11002}, 1,
              "the 16-bit host copier");
   checkWords(playback.setup[1], {768}, 18, "the 16-bit host copier's buffer");
+  auto taken = numbers;
   params.validDepth = 20;
-  check(buildPlayback(topology, images, "host-copier.2.playback", params, playback),
+  check(buildPath(topology, images, "host-copier.2.playback", params, taken, playback) &&
+            taken.pipelines == numbers.pipelines,
         "a path was built for samples the host copier does not take");
+  checkMicrophones(images, load(argv[4]), numbers);
 
   // A topology cut within a widget is refused.
   Topology cutTopology;

@@ -128,8 +128,9 @@ endif
 # buses are the AMD MP2's (AmdMp2) and Intel's LPSS controllers (LpssI2c), I2cHid is the HID over
 # I2C transport above either, and AmdGpio and IntelGpio the controllers whose pins carry their
 # devices' interrupts; firmware.cpp opens the ACPI service, reads _DSD properties and finds other
-# devices by firmware name. See drivers/i2c.md. IntelAudio, the speakers an Intel audio controller
-# reaches over SoundWire, reads its description the same way (drivers/intelaudio/README.md).
+# devices by firmware name. See drivers/i2c.md. IntelAudio, the speakers and microphones an Intel
+# audio controller reaches over SoundWire, reads their description the same way
+# (drivers/intelaudio/README.md).
 if arch == 'x86_64'
   program_sources += {
     'AmdGpio': files('amdgpio/amdgpio.cpp'),
@@ -653,14 +654,15 @@ display_color_test = executable(
 )
 test('Display color', display_color_test)
 
-# Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
+# Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound, of
+# playback and of recordings.
 hda_ring_test = executable(
   'hda-ring-test',
   files('hda/ring_test.cpp'),
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
-test('HDA playback ring', hda_ring_test)
+test('HDA stream rings', hda_ring_test)
 
 # The Cirrus Logic amplifier files the XPS 13's speakers play through, parsed as the driver does.
 cirrusdsp_test = executable(
@@ -683,7 +685,8 @@ test(
   ),
 )
 
-# The Sound Open Firmware files the XPS 13's speakers play through, parsed as the driver does.
+# The Sound Open Firmware files the XPS 13's speakers play through and its microphones record
+# through, parsed as the driver does.
 soffiles_test = executable(
   'intelaudio-soffiles-test',
   files('intelaudio/soffiles_test.cpp', 'intelaudio/soffiles.cpp', 'intelaudio/pipelines.cpp'),
@@ -697,6 +700,7 @@ test(
     '../firmware/sof/sof-wcl.ri',
     '../firmware/sof/sof-wcl-openmodules.ri',
     '../firmware/sof/sof-sdca-1amp-id2.tplg',
+    '../firmware/sof/sof-sdca-mic-id4.tplg',
   ),
 )
 

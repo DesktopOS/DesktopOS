@@ -40,6 +40,21 @@ constexpr uint32_t kAspTxChannel1 = 0xa068;
 constexpr uint32_t kAspTx1Input = 0xc200, kAspTx2Input = 0xc210, kAmp1Input = 0xc620;
 constexpr uint32_t kAmp2Input = 0xc630, kAmpVolume1 = 0x9008, kAmpVolume2 = 0x900c;
 constexpr uint32_t kAmpVolumeRamp = 0x9010, kBlockEnable2 = 0x10104, kBlockEnable6 = 0x10114;
+// The digital microphones: their clocks' divider and polarity, the high-pass filter and the volume
+// of the two decimators that take the second pair of them, the inputs of data port 1's two
+// channels, and the pair's enables.
+constexpr uint32_t kPdmControl = 0x704c, kDecimatorFilter3 = 0x8044, kDecimatorFilter4 = 0x8048;
+constexpr uint32_t kMicrophonePolarity = 0x804c, kDecimatorVolume34 = 0x8054;
+constexpr uint32_t kPort1Input1 = 0xc280, kPort1Input2 = 0xc290, kDecimator3 = 0x12;
+constexpr uint32_t kDecimator4 = 0x13, kBlockEnable3 = 0x10108, kSecondPair = 3 << 4;
+// Each decimator's volume in half decibels, 0x80 being 0 dB, at bit 6 of its half of the register,
+// between how fast it falls, at bit 3, and how fast it rises, at bit 0; and its mute at bit 15.
+// The volume is 31.5 dB, the highest there is and what Linux recorded with on the XPS 13: a digital
+// microphone is far below full scale at the loudness of speech.
+constexpr uint32_t bothDecimators(uint32_t half) { return half << 16 | half; }
+constexpr uint32_t kMicrophoneVolume = bothDecimators(0xbf << 6 | 2 << 3 | 2);
+constexpr uint32_t kMicrophoneFall = bothDecimators(7 << 3),
+                   kMicrophoneMute = bothDecimators(1 << 15);
 constexpr uint32_t kBlockEnable10 = 0x10124;
 // Interrupt status, in 16 INT registers from 0x1b000, each clearing as it is read, and their
 // masks, 1 masking, 0xa0 after them. A SHADOW register 0x300 after its INT reads the same bits
@@ -119,6 +134,18 @@ constexpr SoundWire::Register kSpeakerPath[] = {
     {kAmpVolumeRamp, 0x22},
     {kGpioCtrl1, kGpioIdle},
     {kGpioFunction, 5},
+};
+
+// The microphones' path, as Linux leaves it on the XPS 13: the second pair of digital microphones
+// through decimators 3 and 4, with their high-pass filters on, to the two channels of data port 1.
+constexpr SoundWire::Register kMicrophonePath[] = {
+    {kPdmControl, 0},
+    {kMicrophonePolarity, 0},
+    {kDecimatorFilter3, 1},
+    {kDecimatorFilter4, 1},
+    {kDecimatorVolume34, kMicrophoneVolume | kMicrophoneMute},
+    {kPort1Input1, kDecimator3},
+    {kPort1Input2, kDecimator4},
 };
 } // namespace
 
@@ -263,6 +290,8 @@ base::Async<bool> Cs42l43::start() {
   co_await bootMcu();
   co_await bus_.write32(number_, kRevisionPatch);
   co_await bus_.write32(number_, kSpeakerPath);
+  co_await bus_.write32(number_, kMicrophonePath);
+  serialPort_ = microphones_ = false;
   // The SPI controller's FIFO thresholds, no watchdog, and stalling the clock rather than failing
   // while the FIFO waits.
   const SoundWire::Register spiSetup[] = {
@@ -290,8 +319,10 @@ base::Async<bool> Cs42l43::start() {
 }
 
 // The PLL takes the SoundWire clock, 9.6 MHz divided by 4, and the codec then runs from it rather
-// than its oscillator.
+// than its oscillator; and the mixer core, through which every path goes.
 base::Async<bool> Cs42l43::startClocks() {
+  if (serialPort_ || microphones_)
+    co_return true;
   co_await takeInterrupts();
   pllRaised_ &= ~kPllReady;
   const SoundWire::Register pll[] = {
@@ -307,14 +338,34 @@ base::Async<bool> Cs42l43::startClocks() {
   co_await write(kOscillatorDivider, 0);
   co_await write(kMclkSource, 1);
   co_await delay(executor_, 5);
-  // The mixer core, then the ASP's frame and bit clocks and its channels.
+  co_return co_await write(kBlockEnable6, 1);
+}
+
+// The clocks, then the ASP's frame and bit clocks and its channels.
+base::Async<bool> Cs42l43::startSerialPort() {
+  co_await startClocks();
+  serialPort_ = true;
+  const SoundWire::Register path[] = {{kAspCtrl, 3}, {kAspRxEnable, 3}, {kAspTxEnable, 3}};
+  co_return co_await bus_.write32(number_, path);
+}
+
+// As Linux's cs42l43_mic_ev turns the microphones on: muted until they run, and then up to their
+// volume at the decimators' own pace.
+base::Async<bool> Cs42l43::startMicrophones() {
+  co_await startClocks();
+  microphones_ = true;
   const SoundWire::Register path[] = {
-      {kBlockEnable6, 1},
-      {kAspCtrl, 3},
-      {kAspRxEnable, 3},
-      {kAspTxEnable, 3},
+      {kDecimatorVolume34, (kMicrophoneVolume & ~kMicrophoneFall) | kMicrophoneMute},
+      {kBlockEnable3, kSecondPair},
+      {kDecimatorVolume34, kMicrophoneVolume},
   };
   co_return co_await bus_.write32(number_, path);
+}
+
+base::Async<bool> Cs42l43::stopMicrophones() {
+  co_await write(kBlockEnable3, 0);
+  microphones_ = false;
+  co_return co_await stopClocks();
 }
 
 base::Async<bool> Cs42l43::startAmplifiers() {
@@ -331,10 +382,17 @@ base::Async<bool> Cs42l43::stopAmplifiers() {
   co_return co_await waitInterrupt(ampRaised_, kAmpsShutDown, 100000);
 }
 
+base::Async<bool> Cs42l43::stopSerialPort() {
+  const SoundWire::Register path[] = {{kAspRxEnable, 0}, {kAspTxEnable, 0}, {kAspCtrl, 0}};
+  co_await bus_.write32(number_, path);
+  serialPort_ = false;
+  co_return co_await stopClocks();
+}
+
 base::Async<bool> Cs42l43::stopClocks() {
-  const SoundWire::Register path[] = {
-      {kAspRxEnable, 0}, {kAspTxEnable, 0}, {kAspCtrl, 0}, {kBlockEnable6, 0}, {kMclkSource, 0},
-  };
+  if (serialPort_ || microphones_)
+    co_return true;
+  const SoundWire::Register path[] = {{kBlockEnable6, 0}, {kMclkSource, 0}};
   co_await bus_.write32(number_, path);
   co_await delay(executor_, 5);
   const SoundWire::Register pll[] = {

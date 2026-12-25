@@ -160,11 +160,12 @@ the one it is reading; `position` counts every frame recorded, so a gap in it is
 lost. `stop` ends the session, and closing the connection does too.
 
 Recording and playback run side by side and stop separately: a recording that fails, or gives
-nothing for half a second on HDA or two seconds on virtio, ends with `kTimedOut` and leaves
+nothing for half a second, or two seconds on virtio, ends with `kTimedOut` and leaves
 playback alone. A suspend holds a recording where it is, and it goes on after waking.
 
 VirtioSound lists one input, `Microphone`, and gives the device eight buffers of a period each
-in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones.
+in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones, and IntelAudio
+[the XPS 13's](intelaudio/README.md#the-microphones-path) as one input, `Microphone`.
 
 The [microphone service](../services/microphones.md) is the client of every one of them, and
 shares their sound between programs.

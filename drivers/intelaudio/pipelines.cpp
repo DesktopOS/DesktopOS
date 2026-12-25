@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Sound Open Firmware pipelines for a playback path
+ *   Sound Open Firmware pipelines for a path through the DSP
  *   Desktop Drivers
  **********************************************************/
 #include "pipelines.h"
@@ -29,7 +29,7 @@ constexpr uint32_t kDaiType = 154;
 constexpr uint32_t kPriority = 201, kSchedulerCore = 203, kLowPowerMode = 207;
 constexpr uint32_t kRampType = 260, kRampDuration = 261, kGainValue = 262;
 constexpr uint32_t kCore = 404, kUuid = 405, kIsPages = 409;
-constexpr uint32_t kStackBytes = 420, kHeapBytes = 421;
+constexpr uint32_t kInputPins = 411, kOutputPins = 412, kStackBytes = 420, kHeapBytes = 421;
 constexpr uint32_t kNodeType = 1980, kDeepBufferMs = 1981;
 
 // Module parameters: a gain's volume, and the generic switch, enum and bytes controls.
@@ -40,6 +40,7 @@ constexpr uint32_t kAllChannels = 0xffffffff, kUnityGain = 0x7fffffff;
 // initialized with the base configuration alone (0) or with its extension (1).
 constexpr uint32_t kLowLatency = 1u << 5, kDataProcessing = 1u << 6;
 constexpr uint32_t initConfig(uint32_t type) { return (type >> 8) & 0xf; }
+constexpr uint32_t kExtended = 1;
 // The copier's gateways: none, for a copier between modules, and the HDA DMA configuration an ALH
 // gateway is given.
 constexpr uint32_t kNoGateway = 0xffffffff, kDmaConfig = 0x1000;
@@ -108,6 +109,14 @@ const AudioFormat *chooseOutput(const std::vector<AudioFormat> &formats, const A
   return &formats[0];
 }
 
+// The first format of exactly these samples.
+const AudioFormat *findFormat(const std::vector<AudioFormat> &formats, const Shape &shape) {
+  for (auto &each : formats)
+    if (shapeOf(each) == shape)
+      return &each;
+  return nullptr;
+}
+
 // The highest cycles a period the manifest measured the module at with these buffer sizes, or 0
 // where it has none, as sof_ipc4_update_cpc_from_manifest picks it.
 uint32_t cyclesOf(const Module &module, uint32_t ibs, uint32_t obs) {
@@ -172,9 +181,9 @@ std::vector<uint8_t> channelValues(uint32_t index, uint32_t channels, uint32_t v
 }
 
 // The messages that set a widget's controls once its module is initialized, last control first, as
-// Linux's list of them is in reverse: volumes at 0 dB, the processing switches on, enums at their
-// first item, and the bytes the topology gives.
-const char *setControls(const Instance &each, std::vector<Message> &messages) {
+// Linux's list of them is in reverse: volumes at 0 dB, the processing switches as `processing` has
+// them, enums at their first item, and the bytes the topology gives.
+const char *setControls(const Instance &each, bool processing, std::vector<Message> &messages) {
   auto &controls = each.widget->controls;
   for (size_t at = controls.size(); at-- > 0;) {
     auto &control = controls[at];
@@ -184,8 +193,8 @@ const char *setControls(const Instance &each, std::vector<Message> &messages) {
     switch (control.kind) {
     case Control::kMixer:
       if (control.maximum == 1) {
-        messages.push_back(
-            configuration(each, kSwitchParameter, channelValues(index, control.channels, 1)));
+        messages.push_back(configuration(
+            each, kSwitchParameter, channelValues(index, control.channels, processing ? 1 : 0)));
       } else {
         Writer writer;
         writer.word(kAllChannels);
@@ -224,19 +233,22 @@ const char *setControls(const Instance &each, std::vector<Message> &messages) {
 }
 } // namespace
 
-const char *buildPlayback(const Topology &topology, std::span<const Image> images,
-                          std::string_view host, const PlaybackParams &params, Playback &playback) {
-  playback = {};
-  // The path, from the host copier along the routes to the DAI copier, each widget with one sink.
-  std::vector<const Widget *> path;
-  auto *widget = topology.widget(host);
-  if (!widget || widget->type != kHostInput)
-    return "the topology has no such host copier";
+const char *buildPath(const Topology &topology, std::span<const Image> images,
+                      std::string_view from, const PathParams &params, Numbers &numbers,
+                      Path &path) {
+  path = {};
+  // The widgets, from the copier sound enters at along the routes to the one it leaves at, each
+  // with one sink.
+  std::vector<const Widget *> widgets;
+  auto *widget = topology.widget(from);
+  if (!widget || (widget->type != kHostInput && widget->type != kDaiOutput))
+    return "the topology has no such copier";
+  const bool plays = widget->type == kHostInput;
   while (true) {
-    path.push_back(widget);
-    if (widget->type == kDaiInput)
+    widgets.push_back(widget);
+    if (widget->type == (plays ? kDaiInput : kHostOutput))
       break;
-    if (path.size() > topology.widgets.size())
+    if (widgets.size() > topology.widgets.size())
       return "the path loops";
     const Route *next = nullptr;
     for (auto &route : topology.routes) {
@@ -247,18 +259,20 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
       next = &route;
     }
     if (!next)
-      return "the path ends before a DAI copier";
+      return "the path ends before the other end's copier";
     widget = topology.widget(next->sink);
     if (!widget)
       return "a route leads to a widget the topology does not have";
   }
 
-  // Each widget's module, its instance, its pipeline and its formats. Pipelines and each module's
-  // instances are numbered from 0 in the order the path meets them, as for the only path built.
+  // Each widget's module, its instance, its pipeline and its formats, pipelines and each module's
+  // instances numbered in the order the path meets them.
+  auto taken = numbers;
   std::vector<Pipeline> pipelines;
   std::vector<Instance> instances;
-  Shape incoming{params.rate, params.channels, params.validDepth, 1};
-  for (auto *each : path) {
+  const Shape host{params.rate, params.channels, params.validDepth, 1};
+  Shape incoming = host;
+  for (auto *each : widgets) {
     Instance instance{each};
     auto *uuid = each->find(kUuid);
     if (!uuid)
@@ -269,16 +283,18 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
     auto type = instance.module->type;
     if ((type & kDataProcessing) || !(type & kLowLatency))
       return "a widget's module does not run in the low-latency domain";
-    if (initConfig(type) != 0)
-      return "a widget's module needs an extended base configuration";
-    for (auto &earlier : instances)
-      instance.instance += earlier.module == instance.module;
+    // The extension lists the formats of a module's pins, which this builds for one of each.
+    if (initConfig(type) > kExtended ||
+        (initConfig(type) == kExtended &&
+         (each->word(kInputPins) != 1 || each->word(kOutputPins) != 1)))
+      return "a widget's module needs a configuration this does not build";
+    instance.instance = taken.instances[instance.module->id]++;
     if (instance.module->instances && instance.instance >= instance.module->instances)
       return "a module has no instance left";
     auto pipeline = std::find_if(pipelines.begin(), pipelines.end(),
                                  [&](const Pipeline &known) { return known.id == each->pipeline; });
     if (pipeline == pipelines.end()) {
-      Pipeline created{nullptr, each->pipeline, static_cast<uint32_t>(pipelines.size())};
+      Pipeline created{nullptr, each->pipeline, taken.pipelines++};
       for (auto &candidate : topology.widgets)
         if (candidate.type == kScheduler && candidate.pipeline == each->pipeline)
           created.scheduler = &candidate;
@@ -291,9 +307,10 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
     instance.input = chooseInput(each->inputs, incoming);
     if (!instance.input)
       return "a widget takes no format the samples coming to it match";
-    instance.output = chooseOutput(each->outputs, *instance.input);
+    instance.output = each->type == kHostOutput ? findFormat(each->outputs, host)
+                                                : chooseOutput(each->outputs, *instance.input);
     if (!instance.output)
-      return "a widget has no output format";
+      return "a widget gives no format the path can use";
     incoming = shapeOf(*instance.output);
     // As sof_ipc4_update_resource_usage: the pages its task and queues take, its heap added to
     // the pipeline's and its stack the pipeline's if larger.
@@ -323,7 +340,7 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
            {kPipelinePayloadHeader, 0u, 0u, kMemoryObject, 0u, pipeline.stack, pipeline.heap})
         writer.word(word);
       create.payload = std::move(writer.bytes);
-      playback.setup.push_back(std::move(create));
+      path.setup.push_back(std::move(create));
       pipeline.created = true;
     }
 
@@ -339,11 +356,14 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
     writer.format(*each.input);
     switch (widget->type) {
     case kHostInput:
+    case kHostOutput:
     case kBufferWidget:
-    case kDaiInput: {
+    case kDaiInput:
+    case kDaiOutput: {
       // A copier: its output format, no features, and its gateway: the host's DMA by its tag, the
-      // ALH stream, or none; the buffer the gateway fills, four milliseconds of it; and the
-      // gateway's configuration.
+      // ALH stream, or none; the gateway's buffer, four milliseconds of the samples on its side of
+      // a copier that plays and of what a copier that records gives; and the gateway's
+      // configuration.
       writer.format(*each.output);
       writer.word(0);
       if (widget->type == kBufferWidget) {
@@ -354,10 +374,11 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
         break;
       }
       auto nodeType = widget->word(kNodeType);
-      if (widget->type == kHostInput) {
+      auto buffered = plays ? ibs : obs;
+      if (widget->type == kHostInput || widget->type == kHostOutput) {
         auto milliseconds = std::max<uint32_t>(4, widget->word(kDeepBufferMs));
         writer.word(nodeType << 8 | (params.hostTag - 1u));
-        writer.word(milliseconds * ibs);
+        writer.word(milliseconds * buffered);
         writer.word(1);
         writer.word(0);
         break;
@@ -368,12 +389,12 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
       // As intel_ace2x.c numbers the PDI's ALH stream, and hda-dai.c the device it maps to.
       auto alh = params.link * 16 + params.pdi + 3 + (params.pdi >= 2 ? 2 : 0);
       auto device = params.link << 8 | params.pdi;
-      auto channels = each.output->formatConfig & 0xff;
+      auto channels = (plays ? each.output : each.input)->formatConfig & 0xff;
       if (!channels || channels > 8)
         return "the ALH copier's channels are out of range";
       auto mask = (1u << channels) - 1;
       writer.word((nodeType & 0xff) << 8 | (alh & 0xff));
-      writer.word(4 * ibs);
+      writer.word(4 * buffered);
       // The ALH blob, four words, and the DMA configuration, 39: 43 words.
       writer.word(43);
       writer.word(0);
@@ -407,17 +428,31 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
       break;
     case kMixerWidget:
     case kEffect:
+      if (initConfig(each.module->type) == kExtended) {
+        // One input pin and one output pin, twelve reserved bytes, and each pin's index, buffer
+        // size and format.
+        writer.half(1);
+        writer.half(1);
+        for (int reserved = 0; reserved < 3; ++reserved)
+          writer.word(0);
+        writer.word(0);
+        writer.word(ibs);
+        writer.format(*each.input);
+        writer.word(0);
+        writer.word(obs);
+        writer.format(*each.output);
+      }
       break;
     default:
-      return "the path has a widget of a type that is not played through";
+      return "the path has a widget of a type sound does not go through";
     }
     Message init;
     init.primary = moduleMessage(kInitInstance, each.module->id, each.instance);
     init.extension = static_cast<uint32_t>(writer.bytes.size() / 4) | pipeline.instance << 16 |
                      (widget->word(kCore) & 0xf) << 24;
     init.payload = std::move(writer.bytes);
-    playback.setup.push_back(std::move(init));
-    if (auto refused = setControls(each, playback.setup))
+    path.setup.push_back(std::move(init));
+    if (auto refused = setControls(each, params.processing, path.setup))
       return refused;
   }
 
@@ -427,34 +462,38 @@ const char *buildPlayback(const Topology &topology, std::span<const Image> image
     Message bind;
     bind.primary = moduleMessage(kBind, source.module->id, source.instance);
     bind.extension = sink.module->id | sink.instance << 16;
-    playback.setup.push_back(std::move(bind));
+    path.setup.push_back(std::move(bind));
   }
 
+  auto link = plays ? pipelines.size() - 1 : 0;
   for (size_t at = pipelines.size(); at-- > 0;)
     for (auto state : {kPaused, kRunning})
-      playback.start.push_back({globalMessage(kSetPipelineState, pipelines[at].instance, state)});
-  for (auto &pipeline : pipelines)
-    playback.stop.push_back({globalMessage(kSetPipelineState, pipeline.instance, kPaused)});
+      (at == link ? path.startLink : path.startHost)
+          .push_back({globalMessage(kSetPipelineState, pipelines[at].instance, state)});
+  for (size_t at = 0; at < pipelines.size(); ++at)
+    (at == link ? path.stopLink : path.stopHost)
+        .push_back({globalMessage(kSetPipelineState, pipelines[at].instance, kPaused)});
 
   if (pipelines.size() == 1) {
-    playback.teardown.push_back({globalMessage(kSetPipelineState, pipelines[0].instance, kReset)});
+    path.teardown.push_back({globalMessage(kSetPipelineState, pipelines[0].instance, kReset)});
   } else {
     Writer writer;
     writer.word(static_cast<uint32_t>(pipelines.size()));
     for (size_t at = pipelines.size(); at-- > 0;)
       writer.word(pipelines[at].instance);
-    playback.teardown.push_back(
+    path.teardown.push_back(
         {globalMessage(kSetPipelineState, 0, kReset), kMultiplePipelines, writer.bytes});
   }
   for (size_t at = 1; at < instances.size(); ++at) {
     auto &source = instances[at - 1], &sink = instances[at];
     if (source.pipeline == sink.pipeline)
       continue;
-    playback.teardown.push_back({moduleMessage(kUnbind, source.module->id, source.instance),
-                                 sink.module->id | sink.instance << 16});
+    path.teardown.push_back({moduleMessage(kUnbind, source.module->id, source.instance),
+                             sink.module->id | sink.instance << 16});
   }
   for (auto &pipeline : pipelines)
-    playback.teardown.push_back({globalMessage(kDeletePipeline, pipeline.instance, 0)});
+    path.teardown.push_back({globalMessage(kDeletePipeline, pipeline.instance, 0)});
+  numbers = std::move(taken);
   return nullptr;
 }
 
