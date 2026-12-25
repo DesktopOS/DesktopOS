@@ -94,7 +94,7 @@ public:
 
   void SendCommand(pw::span<const std::byte> command) override;
   void SendAclData(pw::span<const std::byte> data) override;
-  void SendScoData(pw::span<const std::byte>) override {}
+  void SendScoData(pw::span<const std::byte> data) override;
   void SendIsoData(pw::span<const std::byte>) override {}
 
   void ConfigureSco(ScoCodingFormat, ScoEncoding, ScoSampleRate,
@@ -124,6 +124,9 @@ private:
   void resetIndexes();
   void giveBuffers();
   void giveBuffer();
+
+  // Queues one of Sapphire's packets for `writePackets`.
+  void send(uint32_t type, pw::span<const std::byte> packet);
 
   // Sends a packet of `type`, waits for the controller to take it and, for a command that resets
   // the controller, for its alive interrupt after. False if either did not come.

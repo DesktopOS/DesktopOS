@@ -31,8 +31,11 @@ namespace desktop::audio_input {
 // Stereo signed 16-bit samples.
 constexpr uint32_t kFrameBytes = 4;
 
+using Kind = ::AudioInput::InputKind;
+
 struct Input {
   std::string identifier, name, identity;
+  Kind kind = Kind::WIRED;
   bool operator==(const Input &) const = default;
 };
 
@@ -73,6 +76,10 @@ public:
   void ended(SystemCallError status);
   // The device is gone: every call fails from now on.
   void shutdown();
+  // The device goes for good, and every connection closes. Kept until finished, since calls may
+  // still be in flight.
+  void close();
+  bool finished() const;
 
 private:
   class Connection;

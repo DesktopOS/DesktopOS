@@ -5,8 +5,9 @@ They run on Bumble as a controller of RootCanal of their own, as the mouse does 
 guest finds them by inquiry, pairs with them by secure simple pairing and reaches them over a
 simulated radio. No real headphones' data is behind them: a class of device and an extended inquiry
 response that say headphones, an SDP record for an A2DP sink, and endpoints that take AAC and SBC and
-report their delay. They have buttons and keep a volume, through AVRCP. They pair as Just Works,
-having neither a display nor keys.
+report their delay. They have buttons and keep a volume, through AVRCP, and a microphone, through the
+Hands-Free Profile, which hears a 400 Hz tone. They pair as Just Works, having neither a display nor
+keys.
 
 The suite steers them over TCP, one command a line, each answered by one line starting "ok" or
 "error":
@@ -21,14 +22,22 @@ The suite steers them over TCP, one command a line, each answered by one line st
                            them, the packets that went missing, and the frames that were not as they
                            should be: 48 kHz joint stereo at bitpool 51, or AAC-LC in 48 kHz stereo
     listen                 counts from zero
-    lead on|off            sets the stream up themselves, as SBC, when they next connect to the host, as
-                           some headphones do, rather than leaving it to the host
+    lead on|off            sets the stream up themselves, as SBC, when they next connect to the host, and
+                           connects to its hands-free gateway, as some headphones do, rather than
+                           leaving both to the host
     refuse on|off          refuses to be configured for AAC, though they offer it
     remote                 the volume they keep, from 0 to 127, and whether the host last said that
                            something is playing or paused
     press BUTTON           presses play, pause, next, previous, volume-up or volume-down
     volume N               changes their volume, as their own control does
     close                  ends the stream and keeps the connection
+    voice                  the codec of the voice link, or none; whether the hands-free service is
+                           connected and a call is on, as 0 or 1; the volume they keep for calls, from
+                           0 to 15; then, of the last voice link, the milliseconds of sound that came,
+                           those with sound in them, how often sound broke off, how often the link
+                           brought nothing for STALL, the frames missing, and the bytes that were in none
+    narrow on|off          offers CVSD alone when the hands-free service is next connected, not mSBC
+    hang-up                ends the voice link
 
     tools/bluetooth/headphones.py --controller tcp-client:127.0.0.1:PORT --control PORT
 
@@ -40,12 +49,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import math
 import struct
 import sys
 
-from bumble import a2dp, avc, avdtp, avrcp, codecs, hci, keys
+from bumble import a2dp, avc, avdtp, avrcp, codecs, hci, hfp, keys, rfcomm
 from bumble.core import AdvertisingData, PhysicalTransport
-from bumble.device import Connection, Device, DeviceConfiguration
+from bumble.device import Connection, Device, DeviceConfiguration, ScoLink
 from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.rtp import MediaPacket
 from bumble.transport import open_transport
@@ -55,9 +65,15 @@ NAME = "Test Headphones"
 # Rendering and audio services, the audio/video major class, headphones.
 CLASS_OF_DEVICE = 0x240418
 AUDIO_SINK = 0x110B
+HANDS_FREE = 0x111E
 SINK_RECORD = 0x00010001
 TARGET_RECORD = 0x00010002
 CONTROLLER_RECORD = 0x00010003
+HANDS_FREE_RECORD = 0x00010004
+
+# The serial channel their hands-free service is on, and the volume they are switched on with for calls, of 15.
+HANDS_FREE_CHANNEL = 5
+CALL_VOLUME = 9
 
 # The volume they are switched on with, of 127.
 VOLUME = 50
@@ -83,6 +99,17 @@ SBC_SAMPLES = 128
 
 # The samples an AAC frame carries.
 AAC_SAMPLES = 1024
+
+# What the microphone hears, 7.5 ms at a time: a 400 Hz tone 8000 high, whose three turns make every packet the same. In
+# mSBC, which libsbc made, the packet's second byte numbers it; in CVSD the host is given samples at 8 kHz.
+PACKET_SECONDS = 0.0075
+STALL = 0.02
+MSBC_FRAME = bytes.fromhex(
+    "ad0000d0c0001000f78d29e09155709d995cd2c69fc79a5bfde34a7824555c27665734b1a7f1e696ff78d29e09155709d995cd2c69fc79a5bc"
+)
+MSBC_NUMBERS = bytes([0x08, 0x38, 0xC8, 0xF8])
+MSBC_PACKET = 60
+CVSD_PACKET = struct.pack("<60h", *(round(8000 * math.sin(2 * math.pi * 400 * at / 8000)) for at in range(60)))
 
 
 class Sound:
@@ -165,6 +192,72 @@ class Sound:
         return False
 
 
+class Call:
+    """A voice link: it sends what the microphone hears, and counts what comes."""
+
+    def __init__(self, link: ScoLink, codec: hfp.AudioCodec) -> None:
+        self.link = link
+        self.msbc = codec == hfp.AudioCodec.MSBC
+        self.milliseconds = 0.0
+        self.sounding = 0.0
+        self.breaks = 0
+        self.stalls = 0
+        self.last = asyncio.get_running_loop().time()
+        self.missing = 0
+        self.stray = 0
+        self.quiet = True
+        self.next: int | None = None
+        self.bytes = b""
+        self.over = False
+        link.sink = self.arrived
+        link.on(link.EVENT_DISCONNECTION, lambda reason: self.ended())
+        self.task = asyncio.create_task(self.speak())
+
+    def ended(self) -> None:
+        self.over = True
+
+    async def speak(self) -> None:
+        loop = asyncio.get_running_loop()
+        due = loop.time()
+        sent = 0
+        while not self.over:
+            packet = CVSD_PACKET
+            if self.msbc:
+                packet = bytes([1, MSBC_NUMBERS[sent % 4]]) + MSBC_FRAME + b"\0"
+            self.link.device.host.send_sco_sdu(self.link.handle, packet)
+            sent += 1
+            due += PACKET_SECONDS
+            await asyncio.sleep(due - loop.time())
+
+    def heard(self, milliseconds: float, quiet: bool) -> None:
+        self.milliseconds += milliseconds
+        self.sounding += 0 if quiet else milliseconds
+        self.breaks += quiet and not self.quiet
+        self.quiet = quiet
+
+    def arrived(self, packet: hci.HCI_SynchronousDataPacket) -> None:
+        now = asyncio.get_running_loop().time()
+        self.stalls += now - self.last > STALL
+        self.last = now
+        if not self.msbc:
+            self.heard(len(packet.data) / 16, not any(packet.data))
+            return
+        self.bytes += packet.data
+        while len(self.bytes) >= MSBC_PACKET:
+            start, number, sync = self.bytes[:3]
+            if start != 1 or number not in MSBC_NUMBERS or sync != 0xAD:
+                self.stray += 1
+                self.bytes = self.bytes[1:]
+                continue
+            number = MSBC_NUMBERS.index(number)
+            if self.next is not None:
+                self.missing += (number - self.next) % 4
+            self.next = (number + 1) % 4
+            # The scale factors, after the sync word, two bytes and a check, are all zero for silence.
+            self.heard(7.5, not any(self.bytes[6:10]))
+            self.bytes = self.bytes[MSBC_PACKET:]
+
+
 class Remote(avrcp.Delegate):
     """The volume the headphones keep, and what they were told of what plays."""
 
@@ -183,12 +276,16 @@ class Headphones:
             SINK_RECORD: a2dp.make_audio_sink_service_sdp_records(SINK_RECORD),
             TARGET_RECORD: avrcp.TargetServiceSdpRecord(TARGET_RECORD).to_service_attributes(),
             CONTROLLER_RECORD: avrcp.ControllerServiceSdpRecord(CONTROLLER_RECORD).to_service_attributes(),
+            HANDS_FREE_RECORD: hfp.make_hf_sdp_records(HANDS_FREE_RECORD, HANDS_FREE_CHANNEL, self.abilities(False)),
         }
         device.inquiry_response = bytes(
             AdvertisingData(
                 [
                     (AdvertisingData.COMPLETE_LOCAL_NAME, NAME.encode()),
-                    (AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, struct.pack("<H", AUDIO_SINK)),
+                    (
+                        AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS,
+                        struct.pack("<HH", AUDIO_SINK, HANDS_FREE),
+                    ),
                 ]
             )
         )
@@ -209,6 +306,56 @@ class Headphones:
         self.buttons = avrcp.Protocol(self.remote)
         self.buttons.on("start", lambda: asyncio.create_task(self.watch()))
         self.buttons.listen(device)
+        self.narrow = False
+        self.gateway: hfp.HfProtocol | None = None
+        self.led: asyncio.Task[None] | None = None
+        self.calling = False
+        self.call_volume = CALL_VOLUME
+        self.call: Call | None = None
+        self.serial = rfcomm.Server(device)
+        self.serial.listen(lambda channel: asyncio.create_task(self.answer(channel)), HANDS_FREE_CHANNEL)
+        device.on("sco_request", lambda connection, kind: asyncio.create_task(self.accept(connection)))
+        device.on("sco_connection", self.talk)
+
+    @staticmethod
+    def abilities(narrow: bool) -> hfp.HfConfiguration:
+        """What the hands-free service does."""
+        return hfp.HfConfiguration(
+            supported_hf_features=[hfp.HfFeature.REMOTE_VOLUME_CONTROL, hfp.HfFeature.CODEC_NEGOTIATION],
+            supported_hf_indicators=[],
+            supported_audio_codecs=[hfp.AudioCodec.CVSD] + ([] if narrow else [hfp.AudioCodec.MSBC]),
+        )
+
+    async def answer(self, channel: rfcomm.DLC) -> None:
+        """Speaks the hands-free protocol over a serial channel to the host's gateway."""
+        protocol = hfp.HfProtocol(channel, self.abilities(self.narrow))
+
+        def indicated(state: hfp.AgIndicatorState) -> None:
+            if state.indicator == hfp.AgIndicator.CALL:
+                self.calling = bool(state.current_status)
+
+        def turned(volume: int) -> None:
+            self.call_volume = volume
+
+        protocol.on(protocol.EVENT_AG_INDICATOR, indicated)
+        protocol.on(protocol.EVENT_SPEAKER_VOLUME, turned)
+        await protocol.initiate_slc()
+        await protocol.execute_command(f"AT+VGS={self.call_volume}")
+        self.gateway = protocol
+        await protocol.run()
+
+    async def accept(self, connection: Connection) -> None:
+        """Takes the voice link the host asks for, in the codec last agreed."""
+        wide = self.gateway is not None and self.gateway.active_codec == hfp.AudioCodec.MSBC
+        parameters = hfp.DefaultCodecParameters.ESCO_MSBC_T2 if wide else hfp.DefaultCodecParameters.ESCO_CVSD_S4
+        await self.device.send_command(
+            hci.HCI_Enhanced_Accept_Synchronous_Connection_Request_Command(
+                bd_addr=connection.peer_address, **hfp.ESCO_PARAMETERS[parameters].asdict()
+            )
+        )
+
+    def talk(self, link: ScoLink) -> None:
+        self.call = Call(link, self.gateway.active_codec if self.gateway else hfp.AudioCodec.CVSD)
 
     def offer(self, protocol: avdtp.Protocol) -> None:
         """The endpoints, for a signaling channel that opened: SBC's first, so the host has to look for AAC's."""
@@ -269,6 +416,10 @@ class Headphones:
     def disconnected(self) -> None:
         self.connection = None
         self.sinks = {}
+        self.gateway = None
+        self.calling = False
+        if self.call:
+            self.call.ended()
 
     async def watch(self) -> None:
         self.remote.playing = "unknown"
@@ -297,6 +448,11 @@ class Headphones:
         await connection.authenticate()
         await connection.encrypt()
         if self.lead:
+            record = await hfp.find_ag_sdp_record(connection)
+            if not record:
+                raise RuntimeError("the host has no hands-free gateway")
+            session = await rfcomm.Client(connection).start()
+            self.led = asyncio.create_task(self.answer(await session.open_dlc(record[0])))
             await self.set_up(connection)
 
     async def set_up(self, connection: Connection) -> None:
@@ -386,6 +542,21 @@ class Headphones:
             return "ok"
         if words == ["close"]:
             await self.sinks[self.streaming()[1]].stream.close()
+            return "ok"
+        if words == ["voice"]:
+            call = self.call
+            codec = "none" if not call or call.over else "msbc" if call.msbc else "cvsd"
+            text = f"ok {codec} ready={int(self.gateway is not None)} calling={int(self.calling)}"
+            text += f" volume={self.call_volume}"
+            if call:
+                text += f" ms={int(call.milliseconds)} sounding={int(call.sounding)} breaks={call.breaks}"
+                text += f" stalls={call.stalls} missing={call.missing} stray={call.stray}"
+            return text
+        if words in (["narrow", "on"], ["narrow", "off"]):
+            self.narrow = words[1] == "on"
+            return "ok"
+        if words == ["hang-up"]:
+            await self.call.link.disconnect()
             return "ok"
         return "error unknown command"
 

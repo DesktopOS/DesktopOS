@@ -165,7 +165,10 @@ playback alone. A suspend holds a recording where it is, and it goes on after wa
 
 VirtioSound lists one input, `Microphone`, and gives the device eight buffers of a period each
 in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones, and IntelAudio
-[the XPS 13's](intelaudio/README.md#the-microphones-path) as one input, `Microphone`.
+[the XPS 13's](intelaudio/README.md#the-microphones-path) as one input, `Microphone`. The Bluetooth
+driver lists [a headset's](bluetooth.md#a-headsets-microphone) under the headset's name while it is
+connected, and says it is Bluetooth's, since recording from it changes how the headset sounds. Its
+recording ends when the computer sleeps, as its connection does.
 
 The [microphone service](../services/microphones.md) is the client of every one of them, and
 shares their sound between programs.

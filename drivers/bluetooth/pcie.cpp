@@ -990,35 +990,31 @@ void PcieController::Close(pw::Callback<void(pw::Status)> callback) {
   callback(pw::OkStatus());
 }
 
-void PcieController::SendCommand(pw::span<const std::byte> command) {
-  if (!running_ || faulted_ || command.empty() || (command.size() > kBufferSize - kTypeLength)) {
+void PcieController::SendCommand(pw::span<const std::byte> command) { send(kTypeCommand, command); }
+
+void PcieController::SendAclData(pw::span<const std::byte> data) { send(kTypeAcl, data); }
+
+void PcieController::SendScoData(pw::span<const std::byte> data) { send(kTypeSco, data); }
+
+void PcieController::send(uint32_t type, pw::span<const std::byte> packet) {
+  if (!running_ || faulted_ || packet.empty() || (packet.size() > kBufferSize - kTypeLength)) {
     return;
   }
-  const auto *bytes = reinterpret_cast<const uint8_t *>(command.data());
-  outgoing_.push_back({kTypeCommand, std::vector<uint8_t>(bytes, bytes + command.size())});
+  const auto *bytes = reinterpret_cast<const uint8_t *>(packet.data());
+  outgoing_.push_back({type, std::vector<uint8_t>(bytes, bytes + packet.size())});
   queued_.notify();
 }
 
-void PcieController::SendAclData(pw::span<const std::byte> data) {
-  if (!running_ || faulted_ || data.empty() || (data.size() > kBufferSize - kTypeLength)) {
-    return;
-  }
-  const auto *bytes = reinterpret_cast<const uint8_t *>(data.data());
-  outgoing_.push_back({kTypeAcl, std::vector<uint8_t>(bytes, bytes + data.size())});
-  queued_.notify();
-}
-
+// Voice needs nothing set up here: its packets go the way the others do.
 void PcieController::ConfigureSco(ScoCodingFormat, ScoEncoding, ScoSampleRate,
                                   pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
+  callback(pw::OkStatus());
 }
 
-void PcieController::ResetSco(pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
-}
+void PcieController::ResetSco(pw::Callback<void(pw::Status)> callback) { callback(pw::OkStatus()); }
 
 void PcieController::GetFeatures(pw::Callback<void(FeaturesBits)> callback) {
-  callback(FeaturesBits{0});
+  callback(FeaturesBits::kHciSco);
 }
 
 void PcieController::EncodeVendorCommand(

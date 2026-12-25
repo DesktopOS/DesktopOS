@@ -10,6 +10,8 @@
 
 #include "avdtp.h"
 #include "encoder.h"
+#include "events.h"
+#include "headset.h"
 #include "pw_bluetooth_sapphire/internal/host/l2cap/channel.h"
 #include "remote.h"
 
@@ -42,22 +44,33 @@ template <typename T> class Answer;
 //
 // A session plays by this side's clock, a period at a time, encoded and sent as the period falls
 // due. While the stream cannot take it, as when the headphones are switched off, a session
-// goes on to nobody, until its owner follows the output list elsewhere.
-class AudioPeer {
+// goes on to nobody, until its owner follows the output list elsewhere. While its microphone
+// records, the stream is suspended, and a session plays over the voice link (headset.h), by that
+// link's clock.
+class AudioPeer final : private HeadsetPeer::Owner {
 public:
-  // Asks for a new AVDTP channel to the peer, and answers with a dead one if it does not open.
+  // Asks for a new channel to the peer, and answers with a dead one if it does not open.
   using Opener = std::function<void(bt::l2cap::ChannelCallback)>;
 
-  // `name` names it in the log and across restarts. `openControl` asks for its control channel, and
-  // `pressed` hears its buttons.
-  AudioPeer(base::Executor &executor, std::string name, Opener open, Opener openControl,
+  // How to reach the peer: its AVDTP channels, its remote control's, its hands-free service's, and
+  // its voice link.
+  struct Openers {
+    Opener stream, control, headset;
+    HeadsetPeer::LinkOpener voice;
+  };
+
+  // `name` names it in the log and across restarts, and `pressed` hears its buttons.
+  AudioPeer(base::Executor &executor, std::string name, Openers openers,
             std::function<void(avrcp::Button)> pressed);
   ~AudioPeer();
   AudioPeer(const AudioPeer &) = delete;
   AudioPeer &operator=(const AudioPeer &) = delete;
 
   // What a person calls it.
-  void setLabel(std::string label) { label_ = std::move(label); }
+  void setLabel(std::string label) {
+    label_ = std::move(label);
+    headset_.setLabel(label_);
+  }
 
   // Its link is up and encrypted. One that connected by itself, which `ours` false says, is given
   // the time to set the stream up itself before this side does.
@@ -72,6 +85,9 @@ public:
 
   // Its buttons and volume, whose control channel the peer may open too.
   RemotePeer &remote() { return remote_; }
+
+  // Its microphone, whose channel the peer may open too.
+  HeadsetPeer &headset() { return headset_; }
 
   // Closes a channel nothing here uses.
   static void drop(const bt::l2cap::Channel::WeakPtr &channel);
@@ -131,9 +147,18 @@ private:
   void reconsider();
   // Gives the peer a while to say what volume it keeps before its output is listed.
   base::Task askVolume(uint64_t link);
-  // Waits until `done`, for at most `most`, and answers whether it is.
-  template <typename Done> base::Async<bool> until(std::chrono::nanoseconds most, Done done);
-  base::Task wakeAfter(std::chrono::nanoseconds delay);
+
+  // The voice link.
+  base::Async<bool> quiet() override;
+  void voiceEnded() override;
+  void voiceWants() override { submitted_.notify(); }
+  void voiceVolumeChanged() override;
+
+  // The volume the peer keeps, from 0 to avrcp::kLoudest: its stream's, or its voice link's while
+  // that is up.
+  std::optional<uint8_t> volume() const { return voiceVolume_ ? voiceVolume_ : remote_.volume(); }
+  void setVolume(uint8_t volume);
+  void volumeChanged();
 
   // Playing.
   base::Async<bool> begin();
@@ -168,8 +193,8 @@ private:
   // The channel being opened, which Sapphire need not answer for once the link goes away.
   std::shared_ptr<Answer<Channel>> opening_;
 
-  // Hears the stream and the link change, and each wait of `until` expire.
-  base::Waiters events_;
+  // Hears the stream and the link change.
+  Events events_;
 
   Channel signaling_;
   uint64_t signalingUse_ = 0;
@@ -183,6 +208,13 @@ private:
   std::unique_ptr<Encoder> encoder_;
 
   RemotePeer remote_;
+  HeadsetPeer headset_;
+  // The stream is kept from playing for the voice link, commands to start it that were not answered
+  // yet, and the volume while the link is up, for a peer that keeps one for its stream and lets the
+  // link's be set.
+  bool held_ = false;
+  unsigned starting_ = 0;
+  std::optional<uint8_t> voiceVolume_;
   // Whether the peer was asked for its volume on this link, and has had its while to answer.
   bool volumeAsked_ = false;
   bool volumeKnown_ = false;

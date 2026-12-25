@@ -70,6 +70,14 @@ base::Task expire(base::Executor &executor,
   answer->offer(std::nullopt);
 }
 
+// A volume of the stream's as one of the voice link's, which has fewer, and back.
+uint8_t voiceVolumeOf(uint8_t volume) {
+  return static_cast<uint8_t>((volume * hfp::kLoudest + avrcp::kLoudest / 2) / avrcp::kLoudest);
+}
+uint8_t streamVolumeOf(uint8_t volume) {
+  return static_cast<uint8_t>((volume * avrcp::kLoudest + hfp::kLoudest / 2) / hfp::kLoudest);
+}
+
 base::MonotonicClock::duration timeOf(uint64_t frames) {
   return std::chrono::nanoseconds(frames * 1'000'000'000 / avdtp::kRate);
 }
@@ -245,10 +253,10 @@ public:
       context.fail(error);
     } else if (std::isnan(decibels)) {
       context.fail(SystemCallError::kInvalid);
-    } else if (!peer_.remote_.volume()) {
+    } else if (!peer_.volume()) {
       context.fail(SystemCallError::kNotFound);
     } else {
-      peer_.remote_.setVolume(avrcp::volumeOf(decibels));
+      peer_.setVolume(avrcp::volumeOf(decibels));
       context.reply();
     }
     co_return;
@@ -269,10 +277,10 @@ public:
     }
     if (gone_ || peer_.ended_) {
       context.fail(SystemCallError::kCanceled);
-    } else if (!peer_.volumeListed_ || !peer_.remote_.volume()) {
+    } else if (!peer_.volumeListed_ || !peer_.volume()) {
       context.fail(SystemCallError::kNotFound);
     } else {
-      context.results().setDecibels(avrcp::decibelsOf(*peer_.remote_.volume()));
+      context.results().setDecibels(avrcp::decibelsOf(*peer_.volume()));
       context.results().setGeneration(peer_.volumeGeneration_);
       context.reply();
     }
@@ -347,17 +355,19 @@ struct AudioPeer::Caller {
   std::unique_ptr<rpc::AudioOutput::Server> server;
 };
 
-AudioPeer::AudioPeer(base::Executor &executor, std::string name, Opener open, Opener openControl,
+AudioPeer::AudioPeer(base::Executor &executor, std::string name, Openers openers,
                      std::function<void(avrcp::Button)> pressed)
-    : executor_(executor), name_(std::move(name)), open_(std::move(open)), events_(executor),
-      remote_(std::move(openControl), std::move(pressed),
-              [this] {
-                if (!++volumeGeneration_) {
-                  ++volumeGeneration_;
-                }
-                volumeChanged_.notify();
-                events_.notify();
-              }),
+    : executor_(executor), name_(std::move(name)), open_(std::move(openers.stream)),
+      events_(executor), remote_(std::move(openers.control), std::move(pressed),
+                                 [this] {
+                                   // One set on the peer in a call is the call's too.
+                                   if (voiceVolume_ && remote_.volume()) {
+                                     setVolume(*remote_.volume());
+                                   }
+                                   volumeChanged();
+                                   events_.notify();
+                                 }),
+      headset_(executor, name_, *this, std::move(openers.headset), std::move(openers.voice)),
       volumeChanged_(executor), outputsChanged_(executor), submitted_(executor),
       completed_(executor) {}
 
@@ -370,6 +380,7 @@ void AudioPeer::attach(bool ours) {
   attached_ = true;
   tries_ = 0;
   remote_.attach();
+  headset_.attach();
   for (auto &channel : std::exchange(early_, {})) {
     accept(std::move(channel));
   }
@@ -394,6 +405,7 @@ void AudioPeer::detach() {
   }
   source_.reset();
   dropMedia();
+  headset_.detach();
   remote_.detach();
   volumeAsked_ = volumeKnown_ = false;
   reconsider();
@@ -433,6 +445,7 @@ void AudioPeer::connect(base::Channel client) {
 void AudioPeer::end() {
   ended_ = true;
   detach();
+  headset_.end();
   release();
   for (auto &caller : callers_) {
     caller->server->close();
@@ -442,7 +455,8 @@ void AudioPeer::end() {
 }
 
 bool AudioPeer::finished() const {
-  return ended_ && !working_ && std::ranges::all_of(callers_, [](const auto &caller) {
+  return ended_ && !working_ && events_.idle() && headset_.finished() &&
+         std::ranges::all_of(callers_, [](const auto &caller) {
            return caller->server->finished() && caller->server->idle();
          });
 }
@@ -586,27 +600,6 @@ base::Async<AudioPeer::Channel> AudioPeer::openChannel() {
   co_return channel;
 }
 
-template <typename Done>
-base::Async<bool> AudioPeer::until(std::chrono::nanoseconds most, Done done) {
-  auto deadline = base::deadlineAfter(most);
-  executor_.spawn(wakeAfter(most));
-  while (!done()) {
-    if (base::MonotonicClock::now() >= deadline) {
-      co_return false;
-    }
-    co_await events_;
-  }
-  co_return true;
-}
-
-base::Task AudioPeer::wakeAfter(std::chrono::nanoseconds delay) {
-  Working working(*this);
-  auto timer = base::Timer::create();
-  timer.setAfter(delay);
-  (void)co_await base::Awaitable(executor_, timer.handle());
-  events_.notify();
-}
-
 // Sets the stream up on the link numbered `link`, unless the peer does.
 base::Task AudioPeer::establish(uint64_t link, bool wait) {
   if (establishing_) {
@@ -616,11 +609,11 @@ base::Task AudioPeer::establish(uint64_t link, bool wait) {
   establishing_ = true;
   auto over = [this, link] { return (link != link_) || ready(); };
   if (wait) {
-    (void)co_await until(kPeerLeads, over);
+    (void)co_await events_.until(kPeerLeads, over);
   }
   while (!over() && (tries_ < kTries)) {
     if (tries_++) {
-      (void)co_await until(kRetryWait, over);
+      (void)co_await events_.until(kRetryWait, over);
     }
     if (!over() && !(co_await setUp(link)) && !over()) {
       (void)co_await tearDown();
@@ -632,8 +625,12 @@ base::Task AudioPeer::establish(uint64_t link, bool wait) {
     if (attached_ && !ready()) {
       executor_.spawn(establish(link_, true));
     }
-  } else if (!ready()) {
-    base::logWarning("%s is connected, but no stream to it could be set up.", name_.c_str());
+  } else {
+    if (!ready()) {
+      base::logWarning("%s is connected, but no stream to it could be set up.", name_.c_str());
+    }
+    // After the stream, since some headsets take one service at a time.
+    headset_.connect();
   }
 }
 
@@ -641,7 +638,8 @@ base::Async<bool> AudioPeer::setUp(uint64_t link) {
   // Whether the peer began to set the stream up meanwhile, which is then left to it.
   auto theirs = [this] { return source_.state() != avdtp::Source::State::kIdle; };
   auto yield = [this, link]() -> base::Async<bool> {
-    co_return co_await until(kReplyWait, [this, link] { return (link != link_) || ready(); });
+    co_return co_await events_.until(kReplyWait,
+                                     [this, link] { return (link != link_) || ready(); });
   };
   if (!signaling_.is_alive()) {
     auto channel = co_await openChannel();
@@ -825,7 +823,8 @@ void AudioPeer::reconsider() {
 base::Task AudioPeer::askVolume(uint64_t link) {
   Working working(*this);
   remote_.open();
-  (void)co_await until(kVolumeWait, [this, link] { return (link != link_) || remote_.settled(); });
+  (void)co_await events_.until(kVolumeWait,
+                               [this, link] { return (link != link_) || remote_.settled(); });
   if (link == link_) {
     volumeKnown_ = true;
     reconsider();
@@ -834,14 +833,17 @@ base::Task AudioPeer::askVolume(uint64_t link) {
 
 // Starts the stream, answering whether it plays.
 base::Async<bool> AudioPeer::begin() {
-  if (!ready()) {
+  if (!ready() || held_) {
     co_return false;
   }
   if (source_.streaming()) {
     co_return true;
   }
   auto link = link_;
+  ++starting_;
   auto started = co_await command(Signal::kStart, {endpoint(source_.peer())});
+  --starting_;
+  events_.notify();
   if (link != link_ || !ready()) {
     co_return false;
   }
@@ -862,7 +864,58 @@ base::Task AudioPeer::restart() {
   }
 }
 
-// Plays what the session submits, each period as it falls due by this side's clock.
+// Suspends the stream, for a voice link to take its place.
+base::Async<bool> AudioPeer::quiet() {
+  held_ = true;
+  (void)co_await events_.until(kReplyWait, [this] { return !starting_; });
+  if (source_.streaming()) {
+    source_.suspended();
+    // A headset may suspend it by itself, and then refuses to again.
+    (void)co_await command(Signal::kSuspend, {endpoint(source_.peer())});
+  }
+  if (headset_.volume() && remote_.volume()) {
+    voiceVolume_ = remote_.volume();
+    headset_.setVolume(voiceVolumeOf(*voiceVolume_));
+  }
+  co_return true;
+}
+
+void AudioPeer::voiceEnded() {
+  held_ = false;
+  if (auto volume = std::exchange(voiceVolume_, std::nullopt)) {
+    remote_.setVolume(*volume);
+  }
+  submitted_.notify();
+  if (running_) {
+    executor_.spawn(restart());
+  }
+}
+
+void AudioPeer::setVolume(uint8_t volume) {
+  if (voiceVolume_) {
+    voiceVolume_ = volume;
+    headset_.setVolume(voiceVolumeOf(volume));
+  } else {
+    remote_.setVolume(volume);
+  }
+}
+
+void AudioPeer::voiceVolumeChanged() {
+  if (voiceVolume_ && headset_.volume()) {
+    voiceVolume_ = streamVolumeOf(*headset_.volume());
+    volumeChanged();
+  }
+}
+
+void AudioPeer::volumeChanged() {
+  if (!++volumeGeneration_) {
+    ++volumeGeneration_;
+  }
+  volumeChanged_.notify();
+}
+
+// Plays what the session submits, each period as it falls due by this side's clock, or while the
+// voice link is up, as that has room for it.
 base::Task AudioPeer::pace(uint64_t run) {
   Working working(*this);
   if (encoder_) {
@@ -872,7 +925,15 @@ base::Task AudioPeer::pace(uint64_t run) {
   auto origin = base::MonotonicClock::now();
   auto retry = origin + kRestartWait;
   uint64_t position = 0;
+  auto talking = false;
   while (run == run_) {
+    if (std::exchange(talking, headset_.talking()) != talking) {
+      origin = base::MonotonicClock::now() - timeOf(position);
+    }
+    if (talking && !headset_.wants()) {
+      co_await submitted_;
+      continue;
+    }
     auto due = origin + timeOf(position);
     if (queue_.empty()) {
       co_await submitted_;
@@ -883,7 +944,7 @@ base::Task AudioPeer::pace(uint64_t run) {
       continue;
     }
     auto now = base::MonotonicClock::now();
-    if (now < due) {
+    if ((now < due) && !talking) {
       timer.set(due, std::chrono::milliseconds(1));
       if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
         break;
@@ -893,7 +954,7 @@ base::Task AudioPeer::pace(uint64_t run) {
     if (now - due > kLate) {
       origin += now - due;
     }
-    if (!source_.streaming() && ready() && (now >= retry)) {
+    if (!source_.streaming() && ready() && !held_ && (now >= retry)) {
       retry = now + kRestartWait;
       executor_.spawn(restart());
     }
@@ -908,10 +969,14 @@ base::Task AudioPeer::pace(uint64_t run) {
 }
 
 void AudioPeer::encode(const uint8_t *samples, uint32_t frames) {
+  if (headset_.talking()) {
+    headset_.play({reinterpret_cast<const int16_t *>(samples), size_t{2} * frames});
+    return;
+  }
   if (!ready()) {
     return;
   }
-  if (!source_.streaming()) {
+  if (!source_.streaming() || held_) {
     encoder_->reset();
     return;
   }
@@ -937,6 +1002,9 @@ uint32_t AudioPeer::latency() const {
 // how full the next one is. The first leaves with the period that fills it, each of which is
 // encoded whole as it falls due.
 uint32_t AudioPeer::delay(uint32_t period) const {
+  if (headset_.talking()) {
+    return headset_.delay();
+  }
   auto told = source_.delay();
   auto device = told ? *told * (avdtp::kRate / 1000) / 10 : kAssumedDelayFrames;
   return encoder_ ? (encoder_->packetFrames() - 1) / period * period + encoder_->delay() + device
@@ -948,7 +1016,7 @@ void AudioPeer::release() {
     return;
   }
   // What was taken counts as played, so the end of it leaves too.
-  if (running_ && ready() && source_.streaming()) {
+  if (running_ && ready() && source_.streaming() && !held_) {
     encoder_->finish([this](avdtp::Bytes packet) { sendMedia(packet); });
   }
   owner_ = nullptr;

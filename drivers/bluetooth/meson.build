@@ -5,6 +5,8 @@ capnp_schemas += {'bluetooth': 'drivers/bluetooth.capnp'}
 
 program_sources += {
   'Bluetooth': files(
+    '../../services/audio/mixer.cpp',
+    '../audio/input.cpp',
     '../firmware/firmware.cpp',
     '../hid/functions.cpp',
     '../hid/report.cpp',
@@ -13,11 +15,14 @@ program_sources += {
     'dispatcher.cpp',
     'encoder.cpp',
     'h4.cpp',
+    'headset.cpp',
     'hogp.cpp',
     'intel.cpp',
     'pcie.cpp',
     'remote.cpp',
     'usb.cpp',
+    'usbvoice.cpp',
+    'voice.cpp',
   ) + sapphire_patched_headers,
 }
 # Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
@@ -103,3 +108,20 @@ bluetooth_remote_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('bluetooth remote control', bluetooth_remote_test)
+
+# A headset's microphone: the serial channel and the hands-free protocol its calls are set up with,
+# and the sound of one in each codec.
+bluetooth_headset_test = executable(
+  'bluetooth-headset-test',
+  files(
+    '../../external/libsbc/src/bits.c',
+    '../../external/libsbc/src/sbc.c',
+    '../../services/audio/mixer.cpp',
+    'headset_test.cpp',
+    'voice.cpp',
+  ),
+  native: true,
+  c_args: libsbc_include,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags + libsbc_include,
+)
+test('bluetooth headset', bluetooth_headset_test)

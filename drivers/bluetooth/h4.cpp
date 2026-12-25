@@ -60,17 +60,16 @@ void H4Controller::Close(pw::Callback<void(pw::Status)> callback) {
   callback(pw::OkStatus());
 }
 
+// Voice needs nothing set up here: its packets go the way the others do.
 void H4Controller::ConfigureSco(ScoCodingFormat, ScoEncoding, ScoSampleRate,
                                 pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
+  callback(pw::OkStatus());
 }
 
-void H4Controller::ResetSco(pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
-}
+void H4Controller::ResetSco(pw::Callback<void(pw::Status)> callback) { callback(pw::OkStatus()); }
 
 void H4Controller::GetFeatures(pw::Callback<void(FeaturesBits)> callback) {
-  callback(FeaturesBits{0});
+  callback(FeaturesBits::kHciSco);
 }
 
 void H4Controller::EncodeVendorCommand(

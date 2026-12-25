@@ -1,0 +1,78 @@
+Sapphire carries SCO data only for a controller that takes Write_Synchronous_Flow_Control_Enable, a
+command controllers need not have, and counts the completions that turns on. The driver paces what it
+sends by what it receives, so it needs none. This leaves flow control off and opens the SCO channel
+whenever the controller has SCO buffers, told of so many that it never waits for one.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter.cc
++++ b/pw_bluetooth_sapphire/host/gap/adapter.cc
+@@ -22,6 +22,7 @@
+ #include <pw_bytes/endian.h>
+ 
+ #include <cinttypes>
++#include <limits>
+ 
+ #include "pw_bluetooth_sapphire/internal/host/common/log.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/metrics.h"
+@@ -1639,48 +1640,21 @@
+     return;
+   }
+ 
+-  // The controller may not support SCO flow control (as implied by not
+-  // supporting HCI_Write_Synchronous_Flow_Control_Enable), in which case we
+-  // don't support HCI SCO on this controller yet.
+-  // TODO(fxbug.dev/42171056): Support controllers that don't support
+-  // SCO flow control.
+-  bool sco_flow_control_supported =
+-      state_.SupportedCommands().write_synchronous_flow_control_enable().Read();
+-  if (state_.sco_buffer_info.IsAvailable() && sco_flow_control_supported) {
+-    // Enable SCO flow control.
+-    auto sync_flow_control = hci::CommandPacket::New<
+-        pw::bluetooth::emboss::WriteSynchronousFlowControlEnableCommandWriter>(
+-        hci_spec::kWriteSynchronousFlowControlEnable);
+-    auto flow_control_params = sync_flow_control.view_t();
+-    flow_control_params.synchronous_flow_control_enable().Write(
+-        pw::bluetooth::emboss::GenericEnableParam::ENABLE);
+-    init_seq_runner_->QueueCommand(
+-        std::move(sync_flow_control), [this](const hci::EventPacket& event) {
+-          if (HCI_IS_ERROR(event,
+-                           ERROR,
+-                           "gap",
+-                           "Write synchronous flow control enable failed, "
+-                           "proceeding without HCI "
+-                           "SCO support")) {
+-            return;
+-          }
+-
+-          if (!hci_->InitializeScoDataChannel(state_.sco_buffer_info)) {
+-            bt_log(WARN,
+-                   "gap",
+-                   "Failed to initialize ScoDataChannel, proceeding without "
+-                   "HCI SCO support");
+-            return;
+-          }
+-          bt_log(DEBUG, "gap", "ScoDataChannel initialized successfully");
+-        });
++  // SCO flow control is left off, as it is unless the controller is told
++  // otherwise: no completions are reported for SCO packets, and sending is paced
++  // by what is received. So the channel is told of more buffers than are ever
++  // counted against.
++  if (state_.sco_buffer_info.IsAvailable()) {
++    if (!hci_->InitializeScoDataChannel(
++            hci::DataBufferInfo(state_.sco_buffer_info.max_data_length(),
++                                std::numeric_limits<size_t>::max()))) {
++      bt_log(WARN,
++             "gap",
++             "Failed to initialize ScoDataChannel, proceeding without "
++             "HCI SCO support");
++    }
+   } else {
+-    bt_log(INFO,
+-           "gap",
+-           "HCI SCO not supported (SCO buffer available: %d, SCO flow control "
+-           "supported: %d)",
+-           state_.sco_buffer_info.IsAvailable(),
+-           sco_flow_control_supported);
++    bt_log(INFO, "gap", "HCI SCO not supported (no SCO buffer)");
+   }
+ 
+   bool supports_iso_peripheral = state_.low_energy_state.IsFeatureSupported(

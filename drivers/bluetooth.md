@@ -338,6 +338,11 @@ otherwise keep objects built against the header it shadows.
   `command-channel-header.patch`, keep a Classic connection apart from inquiries and name requests
   ([Audio devices](#audio-devices)). `inquiry-cancel-tests.patch` and
   `command-channel-tests.patch` test them.
+- `voice-unpaced.patch` opens the channel for voice on every controller with room for it, without the
+  flow control Sapphire asks of one, since the driver sends as fast as it receives.
+  `voice-transparent.patch` tells the transport that voice the driver encodes itself is mSBC, by
+  which USB chooses how much of the bus to take. `voice-unpaced-tests.patch` and
+  `voice-transparent-tests.patch` test them.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -370,13 +375,16 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB, PC
     over a [serial port](serial.capnp): QEMU's, and later a UART-attached controller's.
   - [usb.cpp](bluetooth/usb.cpp) is the HCI USB transport, the laptop's: it takes an interface of
     class `e0:01:01` with an interrupt IN and a bulk IN and OUT endpoint, and declines the
-    controller's SCO interface, which shares the class. Commands go out as class requests on the
+    controller's voice interface, which shares the class. Commands go out as class requests on the
     control endpoint, events arrive on the interrupt endpoint a packet at a time, and ACL data
     goes out on bulk OUT and arrives on bulk IN, read with a [patient](usb.capnp) transfer, which
     waits for data with no deadline and holds up no other endpoint
     ([Device removal and USB](README.md#device-removal-and-usb)).
     [reassembler.h](bluetooth/reassembler.h) joins events and ACL packets across the transfers
-    that carry them.
+    that carry them. Voice crosses the interface after it ([usbvoice.cpp](bluetooth/usbvoice.cpp)),
+    on [streams](README.md#streams) both ways, in an alternate setting chosen for the codec and
+    held only while there is voice. A packet that loses a part on the bus is given on as one with no
+    data, and the next is found by the voice link's handle.
   - [pcie.cpp](bluetooth/pcie.cpp) is Intel's PCIe transport, for the controllers integrated in
     its chipsets: rings in host memory, doorbells and one MSI-X vector
     ([The PCIe transport](#the-pcie-transport)).
@@ -605,7 +613,7 @@ source. Sapphire stops at L2CAP and SDP; the rest is [a2dp.cpp](bluetooth/a2dp.c
 stream, [avdtp.h](bluetooth/avdtp.h), which holds AVDTP's messages and this side's endpoints, and
 [encoder.cpp](bluetooth/encoder.cpp), which makes the stream's packets. The last two hold no channel,
 so the build machine tests them. Its [buttons and volume](#buttons-and-volume) are a channel of their
-own.
+own, and so is [its microphone](#a-headsets-microphone).
 
 - **Finding one.** `scan` runs an inquiry beside its LE scan, and gives each Classic peer's class of
   device. A peer whose major class is audio/video is an audio device. The inquiry is canceled when
@@ -687,6 +695,45 @@ driver opens it once the stream is set up.
   that.
 
 A message the device split over several packets is ignored; none of these is long enough to be.
+
+### A headset's microphone
+
+A headset's microphone is reached through the Hands-Free Profile 1.8, in which this computer is the
+phone: the headset plays and hears a call over a voice link of its own, SCO, beside the ACL link that
+carries everything else. An audio device with one is an [`audio-input` device](audio.md#recording) as
+well as an `audio-output` one, over the one device.
+[headset.cpp](bluetooth/headset.cpp) runs it, over [rfcomm.h](bluetooth/rfcomm.h), the serial channel
+its commands cross; [hfp.h](bluetooth/hfp.h), which answers them; and
+[voice.cpp](bluetooth/voice.cpp), which makes the voice link's sound. None of those three holds a
+channel, so the build machine tests them.
+
+- **Music is untouched until something records.** The hands-free service is connected once the stream
+  is set up, by either side, and then idles. The stream keeps its codec and its volume. The device
+  lists its input while the service is connected.
+- **Recording is a call.** When a recording starts, the stream is suspended, the headset is told of a
+  call, and the voice link opens. When it ends, the link closes, the call is over and the stream
+  starts again if something plays. Headsets carry one or the other, and some are silent outside a
+  call.
+- **What plays meanwhile** goes over the voice link, mixed to one channel. So sound is a telephone's
+  for as long as a program records from the headset, and only then.
+- **The codec** is mSBC at 16 kHz where the headset and the controller both have it, and otherwise
+  CVSD at 8 kHz, which every headset has. The headset is offered mSBC first. The driver encodes mSBC
+  itself, with libsbc, and the controller passes it through; CVSD is the controller's own, which is
+  given samples. The microphone is heard at 16 kHz either way.
+- **The link** is asked for with the profile's sets of parameters, the most robust first, until the
+  controller and the headset agree to one.
+- **Pacing.** The link has the radio's clock. The driver answers each packet that arrives with one as
+  long, after two of silence sent ahead, and takes what plays as that leaves room. Lost packets are
+  concealed by the codec, or are silence in CVSD, so the recording keeps its time.
+- **Volume.** A headset keeps a volume for calls apart from its music's, in 16 steps. For a headset
+  that also keeps a volume for music, the driver sets the call's to match, and follows it when it is
+  changed on the headset.
+- **Ending.** The recording ends with `kTimedOut` when the headset closes the link or two seconds pass
+  with no sound, and with `kCanceled` when it disconnects, as it does when the computer sleeps.
+- **The headset's buttons** for calls are accepted and do nothing. There is no dialing.
+
+A controller that carries no voice, or a transport that does not, leaves headsets without a
+microphone, and the driver says so as the controller comes up.
 
 ### Passkeys from a phone
 
@@ -861,7 +908,8 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   reads [game controllers](i2c.md#programs), such as Chromium's Gamepad API with
   `tools/drive.py start --bluetooth`, and Linux in the suite.
   [tools/bluetooth/headphones.py](../tools/bluetooth/headphones.py) is Classic headphones, with no
-  real ones' data behind them: a class of device, an A2DP sink's SDP record, and Just Works pairing.
+  real ones' data behind them: a class of device, an A2DP sink's SDP record, Just Works pairing, and
+  a hands-free service whose microphone hears a 400 Hz tone.
   [tools/bluetooth/phone.py](../tools/bluetooth/phone.py) is a phone as far as
   [passkeys from a phone](#passkeys-from-a-phone) need one: it never connects, and broadcasts the
   service data it is told to.
@@ -875,6 +923,10 @@ Bumble mouse and keyboard scripts (HOGP) ── TCP ─────────�
   finds its controller by name, with no configuration. The alternative was a second UART: QEMU's
   `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver and a 16550 driver,
   and the port's name would still have to come from somewhere.
+- **`--bluetooth usb`** plays the controller to the guest as a USB adapter instead, for a change to
+  the USB transport or to Xhci's streams. [tools/usb/bluetooth.py](../tools/usb/bluetooth.py) is the
+  adapter, through QEMU's `usb-redir`, and carries what crosses its endpoints to and from RootCanal.
+  It cuts voice into packets as each alternate setting has them, and loses one in 700.
 - **run.py starts them in test mode** with a network, as it starts the echo and DNS servers, on
   ports it chooses, logging to `rootcanal.log` and a log named for each peripheral beside
   `run.log`. They are pinned by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt)
@@ -938,7 +990,11 @@ the bluetooth service and the driver beneath it:
   next and play buttons reach the suite's player. Switched off while they play, they pause the
   suite's player, sound moves elsewhere and the speakers' volume is what it was; switched on, they
   set the stream up themselves, as SBC, and sound comes back; and once nothing plays the stream is
-  suspended. Switched off, the service lists them disconnected; switched on, they connect by
+  suspended. Between those, a second is recorded from their microphone through the
+  [microphone service](../services/microphones.md) as sound plays: the tone they hear is in it, what
+  plays reaches them unbroken over the voice link in mSBC, and arrives as AAC again after, whole.
+  Once they have connected by themselves and offer CVSD alone, that is recorded over, again after
+  they end the call. Switched off, the service lists them disconnected; switched on, they connect by
   themselves, encrypted, and do so again after Bluetooth is turned off and on, with the bond the
   service kept. `bt disconnect` disconnects them while they are on, and `bt connect` connects to
   them and sets the stream up, as SBC since they then refuse AAC. On x86_64 the computer sleeps and
@@ -955,17 +1011,16 @@ because the compositor reads pointers in test runs too. Turning Bluetooth off an
 a restart: the service hands the bonds back from the key agent by the path it takes at boot. A
 guest restart itself is not tested.
 
-What QEMU can't check, the laptops do: the USB and PCIe transports, the Intel firmware, a real radio
+What QEMU can't check, the laptops do: the PCIe transport, the Intel firmware, a real radio
 and the real mouse and keyboards, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
-What the laptop needs runs on it, none of it under QEMU, which offers no USB Bluetooth controller:
-the [USB transport](#one-driver-every-controller) and the Intel loader, Xhci's patient bulk IN
-transfers, which the transport's ACL reads were the first to use, and the firmware, in
+What the laptop needs runs on it: the [USB transport](#one-driver-every-controller), which QEMU runs
+too with `--bluetooth usb`, and, on the laptop alone, the Intel loader and the firmware, in
 [firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux loads
 ([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport` test on
-the build machine checks packet reassembly, the connection counting that decides whether the
+the build machine checks packet reassembly, voice that loses parts, the connection counting that decides whether the
 controller may be suspended, reading Read Version's TLV form and the file names it gives, and the
 Secure Send fragments and DDC records the installed firmware becomes. Its plan of the XPS 13's
 firmware that Linux loaded, an older build than the one installed, matched the 233 and 3,470
@@ -1042,8 +1097,8 @@ long-term key to the controller. Keep the trace within this work.
   through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
   identity address itself.
 - **Audio.**
-  - Headsets' voice (HFP) needs SCO, which needs isochronous transfers both ways, where Xhci has
-    them only from a device ([streams](README.md#streams)).
+  - Headsets that have a microphone and no A2DP, which pairing refuses.
+  - LC3-SWB, the hands-free profile's codec at 32 kHz.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
 - **Power:** sniff mode and subrating for Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.

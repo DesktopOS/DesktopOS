@@ -1,0 +1,60 @@
+Sapphire tells the transport how SCO data is coded, so USB can choose an alternate setting, but
+takes transparent data for CVSD. Transparent is how the host sends mSBC it encodes itself, which
+needs the setting mSBC does. Samples a controller encodes itself need the setting CVSD does, which
+Sapphire gives them with a warning; this drops the warning.
+
+--- a/pw_bluetooth_sapphire/host/transport/sco_data_channel.cc
++++ b/pw_bluetooth_sapphire/host/transport/sco_data_channel.cc
+@@ -386,12 +386,35 @@
+       params = active_connection_->parameters();
+   auto view = params.view();
+ 
++  auto conn = connections_.find(active_connection_->handle());
++  PW_CHECK(conn != connections_.end());
++
++  auto callback = [self = weak_self_.GetWeakPtr(),
++                   handle = conn->first](pw::Status status) {
++    if (self.is_alive()) {
++      self->OnHciConfigured(handle, status);
++    }
++  };
++
++  // Transparent data is mSBC the host encodes, whose coded sizes say nothing of
++  // the samples in it.
++  if (view.output_coding_format().coding_format().Read() ==
++      pw::bluetooth::emboss::CodingFormat::TRANSPARENT) {
++    hci_->ConfigureSco(ScoCodingFormat::kMsbc,
++                       ScoEncoding::k16Bits,
++                       ScoSampleRate::k16Khz,
++                       std::move(callback));
++    return;
++  }
++
+   ScoCodingFormat coding_format;
+   if (view.output_coding_format().coding_format().Read() ==
+       pw::bluetooth::emboss::CodingFormat::MSBC) {
+     coding_format = ScoCodingFormat::kMsbc;
+   } else if (view.output_coding_format().coding_format().Read() ==
+-             pw::bluetooth::emboss::CodingFormat::CVSD) {
++                 pw::bluetooth::emboss::CodingFormat::CVSD ||
++             view.output_coding_format().coding_format().Read() ==
++                 pw::bluetooth::emboss::CodingFormat::LINEAR_PCM) {
+     coding_format = ScoCodingFormat::kCvsd;
+   } else {
+     bt_log(WARN,
+@@ -438,15 +461,6 @@
+     encoding = ScoEncoding::k16Bits;
+   }
+ 
+-  auto conn = connections_.find(active_connection_->handle());
+-  PW_CHECK(conn != connections_.end());
+-
+-  auto callback = [self = weak_self_.GetWeakPtr(),
+-                   handle = conn->first](pw::Status status) {
+-    if (self.is_alive()) {
+-      self->OnHciConfigured(handle, status);
+-    }
+-  };
+   hci_->ConfigureSco(coding_format, encoding, sample_rate, std::move(callback));
+ }
+ 

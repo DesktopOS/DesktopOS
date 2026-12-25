@@ -4,7 +4,7 @@
   "uses": ["devices:firmware"],
   "devices": ["virtio-console:bluetooth-h4", "usb-class:e0:01:01", "pci:8086:4d76"],
   "class": "bluetooth",
-  "presents": ["hid", "audio-output"],
+  "presents": ["hid", "audio-output", "audio-input"],
   "bus": true,
   "dma": 0,
   "priority": "high"

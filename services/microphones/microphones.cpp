@@ -93,6 +93,7 @@ struct Shared {
 struct Device {
   struct Input {
     std::string identifier, name, identity;
+    bool bluetooth = false;
   };
   // The driver's name for it, and its inputs, in the order it prefers them.
   std::string name;
@@ -582,22 +583,24 @@ std::vector<Listed> Service::microphones() const {
   return listed;
 }
 
-// The one the person chose while it is there, and otherwise the first of a device that records.
+// The one the person chose while it is there, and otherwise the first of a device that records. One
+// over Bluetooth comes last, since headphones play no better than a telephone while it is in use.
 std::string Service::chosen() const {
-  const Device::Input *first = nullptr;
-  bool working = false;
+  const Device::Input *best = nullptr;
+  std::pair<bool, bool> most;
   for (const auto &device : devices_) {
     for (const auto &input : device->inputs) {
       if ((input.identity == preferred_) && !device->failed) {
         return input.identity;
       }
-      if (!first || (!working && !device->failed)) {
-        first = &input;
-        working = !device->failed;
+      std::pair suits{!device->failed, !input.bluetooth};
+      if (!best || (suits > most)) {
+        best = &input;
+        most = suits;
       }
     }
   }
-  return first ? first->identity : std::string();
+  return best ? best->identity : std::string();
 }
 
 std::optional<Target> Service::targetOf(const std::string &identity) const {
@@ -889,8 +892,9 @@ base::Task Service::followInputs(std::shared_ptr<Device> device) {
     since = answered.results().getGeneration();
     device->inputs.clear();
     for (auto input : answered.results().getInputs()) {
-      device->inputs.push_back(
-          {input.getIdentifier().cStr(), input.getName().cStr(), input.getIdentity().cStr()});
+      device->inputs.push_back({input.getIdentifier().cStr(), input.getName().cStr(),
+                                input.getIdentity().cStr(),
+                                input.getKind() == ::AudioInput::InputKind::BLUETOOTH});
       base::logInfo("%s has \"%s\" (%s).", device->name.c_str(), input.getName().cStr(),
                     input.getIdentity().cStr());
     }

@@ -12,6 +12,7 @@
 #include "links.h"
 #include "pw_bluetooth/controller.h"
 #include "reassembler.h"
+#include "usbvoice.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -39,8 +40,8 @@ namespace desktop::bluetooth {
 // Before Sapphire, it is the Intel loader's link (intel.h): it sends commands on the control
 // endpoint or, as an Intel bootloader takes Secure Send, on the bulk endpoint, and takes events,
 // which a bootloader also sends on the bulk endpoint. Events arriving while no transport is lent
-// it are kept for the loader; ACL data is dropped. SCO, which needs isochronous transfers both
-// ways, is not supported.
+// it are kept for the loader; ACL data is dropped. Voice crosses the controller's second interface
+// (usbvoice.h).
 //
 // It lets Xhci suspend the controller once the bus has been quiet for a while (usb.capnp's
 // allowSuspend), by default only while the controller has no connection, which it counts from the
@@ -103,7 +104,7 @@ public:
 
   void SendCommand(pw::span<const std::byte> command) override;
   void SendAclData(pw::span<const std::byte> data) override;
-  void SendScoData(pw::span<const std::byte>) override {}
+  void SendScoData(pw::span<const std::byte> data) override;
   void SendIsoData(pw::span<const std::byte>) override {}
 
   void ConfigureSco(ScoCodingFormat, ScoEncoding, ScoSampleRate,
@@ -167,6 +168,7 @@ private:
   Reassembler bulkEvents_ = Reassembler::events();
   Reassembler aclIn_ = Reassembler::acl();
   bool bulkCarriesEvents_ = false;
+  UsbVoice voice_;
 
   // Events for the loader, and the packets waiting to go out, each sent by its own task in order.
   std::deque<std::vector<uint8_t>> kept_;

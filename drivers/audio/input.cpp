@@ -74,6 +74,7 @@ public:
       list[index].setIdentifier(input.identifier.c_str());
       list[index].setName(input.name.c_str());
       list[index].setIdentity(input.identity.c_str());
+      list[index].setKind(input.kind);
     }
     context.results().setGeneration(device_.generation_);
     context.reply();
@@ -146,6 +147,7 @@ public:
   }
 
   bool isClosed() const { return closed_; }
+  void end() { server_.close(); }
   // The session this has is over, which ends a wait for its next period.
   void leave() { ++sessions_; }
 
@@ -281,5 +283,17 @@ void InputDevice::ended(SystemCallError status) {
 void InputDevice::shutdown() {
   dead_ = true;
   changed_.notify();
+}
+
+void InputDevice::close() {
+  shutdown();
+  for (const auto &connection : connections_) {
+    connection->end();
+  }
+}
+
+bool InputDevice::finished() const {
+  return std::ranges::all_of(connections_,
+                             [](const auto &connection) { return connection->finished(); });
 }
 } // namespace desktop::audio_input

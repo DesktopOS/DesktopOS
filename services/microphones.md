@@ -35,6 +35,11 @@ connected, and otherwise the first listed, which is a headset's while one is plu
 changes, the recording moves with it, and the program only waits a little longer for its next
 period. A program that names one stays with it for as long as it is there.
 
+A [Bluetooth headset's](../drivers/bluetooth.md#a-headsets-microphone) microphone is in use only if
+the person chose it or there is no other. While one records, the headset plays everything with a
+telephone's sound, so a program that records should not bring that about by itself. The choice lasts
+across disconnections.
+
 A device records from one of its microphones at a time. So two programs that want different
 microphones of one device share one of them: one that a program named goes before one in use by
 default, and the one recording already before another. Microphones of different devices record at

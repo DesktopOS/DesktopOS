@@ -1,0 +1,42 @@
+Sapphire's SCO channel test for voice-transparent.patch.
+
+--- a/pw_bluetooth_sapphire/host/transport/sco_data_channel_test.cc
++++ b/pw_bluetooth_sapphire/host/transport/sco_data_channel_test.cc
+@@ -925,6 +925,37 @@
+   EXPECT_EQ(reset_count, 0);
+ }
+ 
++TEST_F(ScoDataChannelTest, TransparentCodingFormatConfiguredAsMsbc) {
++  int config_count = 0;
++  test_device()->set_configure_sco_cb(
++      [&](ScoCodingFormat format,
++          ScoEncoding encoding,
++          ScoSampleRate rate,
++          fit::callback<void(pw::Status)> callback) {
++        config_count++;
++        EXPECT_EQ(format, ScoCodingFormat::kMsbc);
++        EXPECT_EQ(encoding, ScoEncoding::k16Bits);
++        EXPECT_EQ(rate, ScoSampleRate::k16Khz);
++        callback(PW_STATUS_OK);
++      });
++  test_device()->set_reset_sco_cb(
++      [](fit::callback<void(pw::Status)> cb) { cb(PW_STATUS_OK); });
++
++  bt::StaticPacket<pw::bluetooth::emboss::SynchronousConnectionParametersWriter>
++      params = cvsd_connection_params();
++  auto view = params.view();
++  view.output_coding_format().coding_format().Write(
++      pw::bluetooth::emboss::CodingFormat::TRANSPARENT);
++  view.input_coding_format().coding_format().Write(
++      pw::bluetooth::emboss::CodingFormat::TRANSPARENT);
++  view.output_bandwidth().Write(8000);
++  view.input_bandwidth().Write(8000);
++  FakeScoConnection connection_0(
++      sco_data_channel(), kConnectionHandle0, params);
++  sco_data_channel()->RegisterConnection(connection_0.GetWeakPtr());
++  EXPECT_EQ(config_count, 1);
++}
++
+ TEST_F(ScoDataChannelTest, GetLastPacketTime) {
+   test_device()->set_configure_sco_cb(
+       [](auto, auto, auto, fit::callback<void(pw::Status)> cb) {

@@ -1,0 +1,24 @@
+Sapphire's adapter test for voice-unpaced.patch: a controller without SCO flow control has a SCO
+channel.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter_test.cc
++++ b/pw_bluetooth_sapphire/host/gap/adapter_test.cc
+@@ -2036,8 +2036,7 @@
+   EXPECT_TRUE(transport()->sco_data_channel());
+ }
+ 
+-TEST_F(AdapterTest,
+-       ScoDataChannelNotInitializedBecauseFlowControlNotSupported) {
++TEST_F(AdapterTest, ScoDataChannelInitializedWithoutFlowControl) {
+   // Return valid buffer information and enable LE support.
+   FakeController::Settings settings;
+   settings.AddBREDRSupportedCommands();
+@@ -2057,7 +2056,7 @@
+   auto init_cb = [&](bool cb_success) { success = cb_success; };
+   InitializeAdapter(std::move(init_cb));
+   EXPECT_TRUE(success);
+-  EXPECT_FALSE(transport()->sco_data_channel());
++  EXPECT_TRUE(transport()->sco_data_channel());
+ }
+ 
+ TEST_F(AdapterTest, ScoDataChannelNotInitializedBecauseBufferInfoNotAvailable) {

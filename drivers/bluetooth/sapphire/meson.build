@@ -195,10 +195,15 @@ sapphire_layer_sources = {
 # do it, applied in order into the build directory rather than to the submodule (see
 # external/meson.build). Each patch says why at its top.
 sapphire_patches = {
-  'gap/adapter.cc': files('patches/host-buffer-size.patch', 'patches/accept-list-adapter.patch'),
+  'gap/adapter.cc': files(
+    'patches/host-buffer-size.patch',
+    'patches/accept-list-adapter.patch',
+    'patches/voice-unpaced.patch',
+  ),
   'gap/adapter_test.cc': files(
     'patches/accept-list-adapter-tests.patch',
     'patches/auto-connect-retry-adapter-tests.patch',
+    'patches/voice-unpaced-tests.patch',
   ),
   'gap/bredr_connection_manager.cc': files('patches/connection-complete.patch'),
   'gap/bredr_connection_manager_test.cc': files('patches/connection-complete-tests.patch'),
@@ -219,6 +224,8 @@ sapphire_patches = {
     'patches/connect-before-names.patch',
   ),
   'transport/command_channel_test.cc': files('patches/command-channel-tests.patch'),
+  'transport/sco_data_channel.cc': files('patches/voice-transparent.patch'),
+  'transport/sco_data_channel_test.cc': files('patches/voice-transparent-tests.patch'),
 }
 patch_program = find_program('patch')
 

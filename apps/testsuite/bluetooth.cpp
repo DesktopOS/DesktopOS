@@ -6,6 +6,7 @@
  *   Bluetooth tests
  *   Desktop Test Suite
  **********************************************************/
+#include "../microphone/recording.h"
 #include "peripheral.h"
 #include <algorithm>
 #include <array>
@@ -912,6 +913,128 @@ Told toldTo(Peripheral &headphones) {
   return told;
 }
 
+// What the headphones say of their hands-free service: the codec of the voice link, or none;
+// whether the service is connected and a call is on; the volume they keep for calls; and of the
+// last link, the milliseconds of sound that came and of those with sound in them, how often sound
+// broke off and how often the link stalled, the frames missing, and the bytes that were in none.
+struct Called {
+  std::string codec;
+  unsigned ready = 0, calling = 0, volume = 0, came = 0, sounding = 0, breaks = 0, stalls = 0,
+           missing = 0, stray = 0;
+};
+Called calledBy(Peripheral &headphones) {
+  Called called;
+  char codec[16] = {};
+  auto said = headphones.ask("voice");
+  if (sscanf(said.c_str(),
+             "ok %15s ready=%u calling=%u volume=%u ms=%u sounding=%u breaks=%u stalls=%u "
+             "missing=%u stray=%u",
+             codec, &called.ready, &called.calling, &called.volume, &called.came, &called.sounding,
+             &called.breaks, &called.stalls, &called.missing, &called.stray) >= 4) {
+    called.codec = codec;
+  }
+  return called;
+}
+
+// How loud a 400 Hz tone is in samples at 16 kHz.
+double toneIn(const std::vector<int16_t> &samples) {
+  double along = 0, across = 0;
+  for (size_t at = 0; at < samples.size(); ++at) {
+    auto turn = 2 * M_PI * 400 * static_cast<double>(at) / 16000;
+    along += samples[at] * std::cos(turn);
+    across += samples[at] * std::sin(turn);
+  }
+  return 2 * std::hypot(along, across) / static_cast<double>(std::max<size_t>(samples.size(), 1));
+}
+
+// Records a second from the connected headphones' microphone through the microphone service, over
+// a voice link in `codec`, and has the tone they hear. `during` runs while it still records, and
+// what it answers is passed on; the headphones are back out of the call after.
+base::Async<bool> recordFromHeadphones(base::Executor &executor, Peripheral &headphones,
+                                       const char *codec,
+                                       const std::function<void(const char *)> &fail,
+                                       std::function<base::Async<bool>()> during) {
+  auto rests = [&]() -> base::Async<bool> {
+    auto called = calledBy(headphones);
+    co_return called.ready && !called.calling && (called.codec == "none");
+  };
+  if (!(co_await until(executor, kReconnectAttempts, rests))) {
+    base::logError("The headphones say: %s", headphones.ask("voice").c_str());
+    fail("the headphones' hands-free service was not connected, with no call on");
+    co_return false;
+  }
+
+  microphone::Recording recording(executor);
+  if (auto status = co_await recording.open(); status != SystemCallError::kSuccess) {
+    base::logError("The microphone service gave %ld.", static_cast<long>(status));
+    fail("the microphone service did not open");
+    co_return false;
+  }
+  std::string identity;
+  if (!(co_await until(executor, 50, [&]() -> base::Async<bool> {
+        uint32_t generation = 0;
+        std::vector<microphone::Microphone> listed;
+        std::string chosen;
+        (void)co_await recording.list(generation, listed, chosen);
+        for (const auto &each : listed) {
+          if (each.identity.starts_with("bluetooth:") && (each.name == kHeadphonesName)) {
+            identity = each.identity;
+          }
+        }
+        // It is used by default only where there is no other.
+        co_return !identity.empty() && ((listed.size() == 1) == (chosen == identity));
+      }))) {
+    fail("the headphones' microphone is not listed, or was put before another");
+    co_return false;
+  }
+
+  microphone::Format format{16000, 1, 320};
+  if (auto status = co_await recording.start(identity, format);
+      status != SystemCallError::kSuccess) {
+    base::logError("Recording gave %ld. The headphones say: %s", static_cast<long>(status),
+                   headphones.ask("voice").c_str());
+    fail("the headphones' microphone did not record");
+    co_return false;
+  }
+  // A fifth of a second in which it begins, then a second.
+  std::vector<int16_t> heard;
+  for (unsigned period = 0; period < 60; ++period) {
+    microphone::Sound sound;
+    if (auto status = co_await recording.next(sound); status != SystemCallError::kSuccess) {
+      base::logError("A period gave %ld.", static_cast<long>(status));
+      break;
+    }
+    if (period >= 10) {
+      heard.insert(heard.end(), sound.samples.begin(), sound.samples.end());
+    }
+  }
+  auto called = calledBy(headphones);
+  auto good = true;
+  if (auto loud = toneIn(heard); (heard.size() != 16000) || (loud < 7000) || (loud > 9000)) {
+    base::logError("Of %zu samples the tone is %.0f loud. The headphones say: %s", heard.size(),
+                   loud, headphones.ask("voice").c_str());
+    fail("what the headphones hear was not recorded");
+    good = false;
+  } else if ((called.codec != codec) || !called.calling || (heardBy(headphones).state != "open")) {
+    base::logError("The headphones say: %s, %s", headphones.ask("voice").c_str(),
+                   headphones.ask("stream").c_str());
+    fail("the headphones were not in a call, their music suspended, while they recorded");
+    good = false;
+  } else {
+    printf("  Recorded what the headphones hear, over %s.\n", codec);
+  }
+  if (during) {
+    good = (co_await during()) && good;
+  }
+  (void)co_await recording.stop();
+  if (!(co_await until(executor, 50, rests))) {
+    base::logError("The headphones say: %s", headphones.ask("voice").c_str());
+    fail("the headphones' call did not end with the recording");
+    good = false;
+  }
+  co_return good;
+}
+
 // How many times the volume on the bar was announced, or nothing if it cannot be read.
 base::Async<std::optional<uint32_t>> volumeAnnounced(base::Executor &executor) {
   auto opened = co_await base::openService(executor, "bar.volume");
@@ -1077,6 +1200,48 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     co_return true;
   };
   auto good = co_await heard("aac", "what played did not reach the headphones whole");
+
+  // Recorded from while it plays: that goes over the voice link meanwhile, in the call's volume,
+  // and over the stream again after.
+  {
+    (void)headphones.ask("listen");
+    auto taken = std::make_shared<int>(-1);
+    executor.spawn([](auto play, std::shared_ptr<int> taken) -> base::Task {
+      *taken = co_await play(kBuffers * 3);
+    }(play, taken));
+    auto sounds = [&]() -> base::Async<bool> {
+      auto counted = heardBy(headphones);
+      co_return (counted.sounding >= 12'800) && (counted.codec == "aac") && !counted.wrong;
+    };
+    if (!(co_await until(executor, kReadyAttempts, sounds))) {
+      fail("nothing played before a recording");
+      good = false;
+    }
+    good = (co_await recordFromHeadphones(
+               executor, headphones, "msbc", fail,
+               [&]() -> base::Async<bool> {
+                 auto said = headphones.ask("voice");
+                 base::logInfo("In a call, the headphones say: %s", said.c_str());
+                 auto called = calledBy(headphones);
+                 if ((called.sounding < 600) || (called.breaks > called.stalls) || called.missing ||
+                     called.stray || (called.volume != 15)) {
+                   fail("what played during a recording was not heard whole");
+                   co_return false;
+                 }
+                 co_return true;
+               })) &&
+           good;
+    (void)headphones.ask("listen");
+    if (!(co_await until(executor, kReadyAttempts, sounds)) ||
+        !(co_await until(executor, kReadyAttempts,
+                         [&]() -> base::Async<bool> { co_return *taken >= 0; })) ||
+        !*taken) {
+      base::logError("The headphones say: %s", headphones.ask("stream").c_str());
+      fail("what played did not go on after a recording");
+      good = false;
+    }
+    good = (co_await heard("aac", "what played after a recording did not arrive whole")) && good;
+  }
   if (auto told = toldTo(headphones); told.volume != 127) {
     base::logError("The headphones' volume is %u.", told.volume);
     fail("the headphones were not given the master volume");
@@ -1170,8 +1335,8 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     good = false;
   }
 
-  if ((headphones.ask("lead on") != "ok") || (headphones.ask("wake") != "ok") ||
-      !(co_await through(true))) {
+  if ((headphones.ask("lead on") != "ok") || (headphones.ask("narrow on") != "ok") ||
+      (headphones.ask("wake") != "ok") || !(co_await through(true))) {
     base::logError("The headphones say: %s", headphones.ask("stream").c_str());
     fail("sound did not move back to the headphones");
     good = false;
@@ -1179,8 +1344,14 @@ base::Async<bool> playToHeadphones(base::Executor &executor, Peripheral &headpho
     good =
         co_await heard("sbc", "what played over the stream the headphones set up did not arrive") &&
         good;
+    // Without mSBC, over a hands-free service they connected; and again once they end a call.
+    good = (co_await recordFromHeadphones(
+               executor, headphones, "cvsd", fail,
+               [&]() -> base::Async<bool> { co_return headphones.ask("hang-up") == "ok"; })) &&
+           (co_await recordFromHeadphones(executor, headphones, "cvsd", fail, {})) && good;
   }
   (void)headphones.ask("lead off");
+  (void)headphones.ask("narrow off");
   // The driver suspends it five seconds after the session ends, half of what this waits.
   if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
         co_return heardBy(headphones).state == "open";
@@ -1342,6 +1513,13 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
 #ifdef __x86_64__
   // Asleep, the computer lets them go, and waking does not take them back. The harness, which its
   // USB disk tells apart, wakes it; a display that cannot be suspended refuses.
+  //
+  // Waking resets a USB controller, which its driver then brings up again, so a connection is asked
+  // for until it is taken.
+  auto ready = [&]() -> base::Async<bool> {
+    co_return (co_await listed(bluetooth, name, kHeadphonesName)).up &&
+        (bt({"connect", addressText(address)}).first == 0);
+  };
   struct stat harness = {};
   long refused = 0;
   if (!stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
@@ -1350,6 +1528,8 @@ base::Async<bool> pairHeadphones(base::Executor &executor, rpc::Bluetooth::Clien
       if (!(co_await until(executor, kReadyAttempts, gone))) {
         base::logError("The headphones say: %s", headphones.ask("state").c_str());
         fail("the headphones stayed connected to a computer that slept");
+      } else if (!(co_await until(executor, kReconnectAttempts, ready))) {
+        fail("the controller did not come up after a sleep");
       } else if (co_await join("aac", "the headphones could not be connected to after a sleep")) {
         printf("  Asleep, the computer let the headphones go, and connected to them once awake.\n");
       }

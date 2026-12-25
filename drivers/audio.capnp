@@ -106,5 +106,14 @@ interface AudioInput {
     name @1 :Text;
     # Names it across restarts, so a choice of it can be remembered.
     identity @2 :Text;
+    kind @3 :InputKind;
+  }
+
+  enum InputKind {
+    # The device's own, or one plugged into it.
+    wired @0;
+    # A Bluetooth headset's, listed while it is connected. While it records, the headset plays what it
+    # is given as in a call.
+    bluetooth @1;
   }
 }

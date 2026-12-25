@@ -90,6 +90,14 @@ constexpr uint32_t kLaptopClass = 0x20010c;
 constexpr size_t kMostButtons = 16;
 constexpr bt::sdp::AttributeId kRemoteFeatures = 0x0311;
 
+// What a hands-free gateway's SDP record calls itself besides one (Bluetooth SIG Assigned Numbers).
+constexpr bt::UUID kGenericAudio(uint16_t{0x1203});
+
+// The attributes of a hands-free gateway's SDP record that say whether it belongs to a phone's
+// network, which this one does not, and what it does: mSBC.
+constexpr bt::sdp::AttributeId kGatewayNetwork = 0x0301, kGatewayFeatures = 0x0311;
+constexpr uint16_t kGatewayWide = 1 << 5;
+
 // How long a paired sink has to answer when this side connects to it. Sapphire goes on paging it
 // for half a minute, and a sink that answers then is taken as one that connected by itself.
 constexpr auto kConnectWait = std::chrono::seconds(10);
@@ -112,10 +120,14 @@ constexpr const char *kDsbrVendor = "e65d8884-d4af-4b20-8d03-772ecc3da531";
 // the last time, when it is left off, as Linux allows one recovery in five seconds.
 constexpr auto kRecoveryWindow = std::chrono::seconds(5);
 
-// The channels an audio device takes, of its stream's signaling and its media, and of its buttons
-// and volume: this side receives little on any, and sends what the peer's own limit allows.
+// The channels an audio device takes, of its stream's signaling and its media, of its buttons and
+// volume, and of its hands-free service: this side receives little on any, and sends what the
+// peer's own limit allows.
 const bt::l2cap::ChannelParameters kStreamChannel{
     bt::l2cap::RetransmissionAndFlowControlMode::kBasic, std::nullopt, std::nullopt};
+
+// The classes an audio device is published in.
+constexpr const char *kOutputClass = "audio-output", *kInputClass = "audio-input";
 
 using Leases = pw::bluetooth_sapphire::NullLeaseProvider;
 
@@ -1006,31 +1018,48 @@ avrcp::Playback playbackOf(const Controller &controller) {
   return controller.playing ? avrcp::Playback::kPlaying : avrcp::Playback::kPaused;
 }
 
+// Asks for a voice link to a Classic peer, which is tried for while what this returns is held.
+std::shared_ptr<void> openVoiceLink(Controller &controller, bt::PeerId id,
+                                    const HeadsetPeer::Parameters &parameters,
+                                    std::function<void(HeadsetPeer::Link)> opened) {
+  if (controller.initialized) {
+    auto request = controller.adapter->bredr()->OpenScoConnection(
+        id, parameters, [opened](bt::sco::ScoConnectionManager::OpenConnectionResult result) {
+          opened(result.is_ok() ? result.value() : HeadsetPeer::Link());
+        });
+    if (request) {
+      return std::make_shared<bt::gap::Adapter::BrEdr::ScoRequestHandle>(std::move(*request));
+    }
+  }
+  opened({});
+  return nullptr;
+}
+
 // Makes the sink a Classic peer is served as, or gives the one it has.
 Sink &sinkFor(Controller &controller, bt::PeerId id, const std::string &name) {
   auto &sink = controller.sinks[id.value()];
   if (!sink.audio) {
     sink.name = name;
+    auto opener = [&controller, id](bt::l2cap::Psm service) {
+      return [&controller, id, service](bt::l2cap::ChannelCallback opened) {
+        if (!controller.initialized) {
+          opened({});
+          return;
+        }
+        controller.adapter->bredr()->OpenL2capChannel(id, service, bt::gap::kNoSecurityRequirements,
+                                                      kStreamChannel, std::move(opened));
+      };
+    };
     sink.audio = std::make_shared<AudioPeer>(
         controller.executor, name,
-        [&controller, id](bt::l2cap::ChannelCallback opened) {
-          if (!controller.initialized) {
-            opened({});
-            return;
-          }
-          controller.adapter->bredr()->OpenL2capChannel(id, bt::l2cap::kAVDTP,
-                                                        bt::gap::kNoSecurityRequirements,
-                                                        kStreamChannel, std::move(opened));
-        },
-        [&controller, id](bt::l2cap::ChannelCallback opened) {
-          if (!controller.initialized) {
-            opened({});
-            return;
-          }
-          controller.adapter->bredr()->OpenL2capChannel(id, bt::l2cap::kAVCTP,
-                                                        bt::gap::kNoSecurityRequirements,
-                                                        kStreamChannel, std::move(opened));
-        },
+        AudioPeer::Openers{.stream = opener(bt::l2cap::kAVDTP),
+                           .control = opener(bt::l2cap::kAVCTP),
+                           .headset = opener(bt::l2cap::kRFCOMM),
+                           .voice =
+                               [&controller, id](const auto &parameters, auto opened) {
+                                 return openVoiceLink(controller, id, parameters,
+                                                      std::move(opened));
+                               }},
         [&controller](avrcp::Button button) {
           if (controller.buttons.size() == kMostButtons) {
             controller.buttons.pop_front();
@@ -1060,7 +1089,9 @@ base::Task publishSink(Controller &controller, bt::PeerId id) {
   request.setParent(controller.node);
   request.setName(name.c_str());
   request.setMessageRequester(0xffffffffu);
-  request.initPresents(1).set(0, "audio-output");
+  auto presents = request.initPresents(2);
+  presents.set(0, kOutputClass);
+  presents.set(1, kInputClass);
   ++controller.publishing;
   auto response = co_await request.send();
   if (response.ok()) {
@@ -1143,6 +1174,41 @@ bt::sdp::ServiceRecord remoteRecord(bool target) {
   record.SetAttribute(kRemoteFeatures,
                       DataElement(static_cast<uint16_t>(target ? 0x0001 : 0x0003)));
   return record;
+}
+
+// The record a headset finds this side's hands-free gateway by.
+bt::sdp::ServiceRecord gatewayRecord() {
+  using bt::sdp::DataElement;
+  using bt::sdp::ServiceRecord;
+  bt::sdp::ServiceRecord record;
+  record.SetServiceClassUUIDs({bt::sdp::profile::kHandsfreeAudioGateway, kGenericAudio});
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kL2CAP,
+                               DataElement());
+  record.AddProtocolDescriptor(ServiceRecord::kPrimaryProtocolList, bt::sdp::protocol::kRFCOMM,
+                               DataElement(HeadsetPeer::kServer));
+  record.AddProfile(bt::sdp::profile::kHandsfree, 1, 8);
+  record.SetAttribute(kGatewayNetwork, DataElement(uint8_t{0}));
+  record.SetAttribute(kGatewayFeatures, DataElement(kGatewayWide));
+  return record;
+}
+
+// The serial channel a service is on, from its record's list of protocols: each is its identifier
+// and what it needs, which for RFCOMM is the channel.
+std::optional<uint8_t>
+serialChannel(const std::map<bt::sdp::AttributeId, bt::sdp::DataElement> &record) {
+  auto protocols = record.find(bt::sdp::kProtocolDescriptorList);
+  if (protocols == record.end()) {
+    return std::nullopt;
+  }
+  const bt::sdp::DataElement *protocol = nullptr;
+  for (size_t index = 0; (protocol = protocols->second.At(index)); ++index) {
+    const auto *name = protocol->At(0);
+    const auto *channel = protocol->At(1);
+    if (name && channel && (name->Get<bt::UUID>() == bt::sdp::protocol::kRFCOMM)) {
+      return channel->Get<uint8_t>();
+    }
+  }
+  return std::nullopt;
 }
 
 // Notes the service data a peer `serviceData`'s scan heard advertises for the UUIDs asked for.
@@ -1447,6 +1513,23 @@ base::Async<bool> bringUp(Controller &controller) {
           classic->AddServiceSearch(
               bt::sdp::profile::kAudioSink, {bt::sdp::kServiceClassIdList},
               [bound](bt::PeerId, const auto &) { bound->services.notify(); });
+          // Without a way to carry voice, a headset's microphone is not looked for.
+          auto voice = bound->hci->sco_data_channel() != nullptr;
+          if (voice) {
+            classic->AddServiceSearch(
+                bt::sdp::profile::kHandsfree,
+                {bt::sdp::kServiceClassIdList, bt::sdp::kProtocolDescriptorList},
+                [bound](bt::PeerId id, const auto &record) {
+                  auto sink = bound->sinks.find(id.value());
+                  if (auto channel = serialChannel(record);
+                      channel && (sink != bound->sinks.end())) {
+                    sink->second.audio->headset().found(*channel);
+                  }
+                });
+          } else {
+            base::logWarning("%s carries no voice; headsets' microphones will not work.",
+                             bound->name.c_str());
+          }
           std::vector<bt::sdp::ServiceRecord> records;
           records.push_back(sourceRecord());
           if (!classic->RegisterService(std::move(records), kStreamChannel,
@@ -1471,6 +1554,19 @@ base::Async<bool> bringUp(Controller &controller) {
             base::logWarning(
                 "%s cannot offer its remote control; headphones' buttons may not work.",
                 bound->name.c_str());
+          }
+          records.clear();
+          records.push_back(gatewayRecord());
+          if (voice &&
+              !classic->RegisterService(std::move(records), kStreamChannel,
+                                        [bound](bt::l2cap::Channel::WeakPtr channel, const auto &) {
+                                          if (auto *audio = openedBy(*bound, channel)) {
+                                            audio->headset().take(std::move(channel));
+                                          }
+                                        })) {
+            base::logWarning("%s cannot offer its hands-free service; headsets that connect by "
+                             "themselves may not find it.",
+                             bound->name.c_str());
           }
         }
         const auto &state = bound->adapter->state();
@@ -2303,7 +2399,7 @@ public:
       : controller_(controller), service_(controller) {}
 
   // The controller is opened as `bluetooth`, a peer's function by its `hid` name, and a sink by its
-  // `audio-output` name.
+  // `audio-output` name or, for its microphone, its `audio-input` one.
   base::rpc::Handled connect(ConnectContext context) override {
     auto child = context.params().getChild();
     if (child) {
@@ -2317,7 +2413,11 @@ public:
       for (;;) {
         for (auto &[id, sink] : controller_.sinks) {
           if (sink.audio->device == child) {
-            sink.audio->connect(context.paramHandles.client.take());
+            if (context.params().getClass() == kInputClass) {
+              sink.audio->headset().open(context.paramHandles.client.take());
+            } else {
+              sink.audio->connect(context.paramHandles.client.take());
+            }
             context.reply();
             co_return;
           }

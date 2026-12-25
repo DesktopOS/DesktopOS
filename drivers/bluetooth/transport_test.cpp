@@ -6,16 +6,16 @@
  *   Bluetooth transport tests
  *   Desktop Drivers
  **********************************************************/
-// What the USB transport and the Intel loader do that the build machine can check, since no
-// emulator offers a USB or PCIe Bluetooth controller: reassembling packets from the pieces USB
-// carries them in, counting the connections that decide whether the controller may be suspended,
-// the Secure Send fragments an Intel firmware file becomes, reading Read Version's TLV form and the
-// file names it gives. Given the paths of installed .sfi and .ddc files, also plans those. See
-// drivers/bluetooth.md.
+// What the USB transport and the Intel loader do that the build machine can check: reassembling
+// packets from the pieces USB carries them in, voice from pieces that may be lost, counting the
+// connections that decide whether the controller may be suspended, the Secure Send fragments an
+// Intel firmware file becomes, reading Read Version's TLV form and the file names it gives. Given
+// the paths of installed .sfi and .ddc files, also plans those. See drivers/bluetooth.md.
 #include "intel_firmware.h"
 #include "links.h"
 #include "reassembler.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -87,6 +87,57 @@ void testReassembly() {
   aclIn.clear();
   got = feed(aclIn, {small});
   check(got == Packets{small}, "a cleared reassembler drops a partial packet");
+}
+
+void testVoice() {
+  constexpr uint16_t kHandle = 0x0101;
+  auto packet = [](uint8_t status, uint8_t fill) {
+    std::vector<uint8_t> bytes(27, fill);
+    bytes[0] = 0x01;
+    bytes[1] = static_cast<uint8_t>(0x01 | (status << 4));
+    bytes[2] = 24;
+    return bytes;
+  };
+  VoiceReassembler voice;
+  voice.follow(kHandle);
+  Packets got;
+  auto deliver = [&](const uint8_t *bytes, size_t length) {
+    got.emplace_back(bytes, bytes + length);
+  };
+  // A packet in three pieces, of which `lose` are lost.
+  auto send = [&](const std::vector<uint8_t> &bytes, std::vector<size_t> lose) {
+    for (size_t piece = 0; piece < 3; ++piece) {
+      if (std::ranges::find(lose, piece) != lose.end()) {
+        voice.lost(deliver);
+      } else {
+        voice.take(bytes.data() + 9 * piece, 9, deliver);
+      }
+    }
+  };
+  voice.lost(deliver);
+  check(got.empty(), "voice lost before any came is not made up");
+  send(packet(0, 1), {});
+  voice.take(nullptr, 0, deliver);
+  send(packet(1, 2), {});
+  check(got == Packets({packet(0, 1), packet(1, 2)}), "voice packets in three pieces each");
+
+  for (const auto &lose : std::vector<std::vector<size_t>>{{0}, {1}, {2}, {0, 1}, {0, 1, 2}}) {
+    got.clear();
+    send(packet(0, 3), lose);
+    send(packet(0, 4), {});
+    check(got == Packets({packet(2, 0), packet(0, 4)}),
+          "a voice packet that lost a piece is one with no data, and the next is whole");
+  }
+
+  // Two in one piece, and one of another link's.
+  got.clear();
+  auto two = packet(0, 5), second = packet(0, 6);
+  two.insert(two.end(), second.begin(), second.end());
+  voice.take(two.data(), two.size(), deliver);
+  auto other = packet(0, 7);
+  other[0] = 0x02;
+  voice.take(other.data(), other.size(), deliver);
+  check(got == Packets({packet(0, 5), second}), "voice packets joined, and another link's");
 }
 
 void command(std::vector<uint8_t> &file, uint16_t opcode, std::vector<uint8_t> parameters) {
@@ -339,6 +390,13 @@ void testLinks() {
   check(take({0x05, 0x04, 0x00, 0x02, 0x00, 0x13}), "the Classic one ends");
   check(links.empty(), "none left");
 
+  // A voice link, which is kept apart.
+  check(take({0x03, 0x0b, 0x00, 0x03, 0x00, 1, 2, 3, 4, 5, 6, 0x01, 0x00}), "a connection again");
+  check(!take({0x2c, 0x11, 0x0d, 0x01, 0x01}) && !links.voice(), "a voice link that failed");
+  check(!take({0x2c, 0x11, 0x00, 0x01, 0x01}) && (links.voice() == 0x0101) && (links.size() == 1),
+        "a voice link does not count");
+  check(!take({0x05, 0x04, 0x00, 0x01, 0x01, 0x13}) && !links.voice(), "nor when it ends");
+
   check(take({0x3e, 0x13, 0x29, 0x00, 0x40, 0x00}), "the second enhanced event counts");
   links.clear();
   check(links.empty(), "a reset ends them all");
@@ -347,6 +405,7 @@ void testLinks() {
 
 int main(int argc, char *argv[]) {
   testReassembly();
+  testVoice();
   testLinks();
   testPlan();
   testPlanBoth();

@@ -56,6 +56,13 @@ bool lost(SystemCallError status) {
 
 UsbController::UsbController(base::Executor &executor, std::string name, base::Channel transport)
     : executor_(executor), name_(std::move(name)), channel_(std::move(transport)),
+      voice_(
+          executor, name_,
+          [this](const uint8_t *packet, size_t length) {
+            if (running_ && sco_) {
+              sco_(pw::span<const std::byte>(reinterpret_cast<const std::byte *>(packet), length));
+            }
+          }),
       arrived_(executor), queued_(executor) {}
 
 // The tasks hold `alive_`, so one finishing after this sees it gone and stops.
@@ -116,6 +123,9 @@ base::Async<bool> UsbController::open() {
   } catch (...) {
     co_return false;
   }
+
+  // Voice has the interface after this one (Core 5.3, Vol 4, Part B, 2.1).
+  (void)co_await voice_.find(*usb_, static_cast<uint8_t>(interface.getInterfaceNumber() + 1));
 
   updateSuspend();
   executor_.spawn(readEvents());
@@ -443,6 +453,7 @@ void UsbController::Close(pw::Callback<void(pw::Status)> callback) {
   aclIn_.clear();
   commands_.clear();
   outgoing_.clear();
+  voice_.set({}, nullptr);
   callback(pw::OkStatus());
 }
 
@@ -464,17 +475,38 @@ void UsbController::SendAclData(pw::span<const std::byte> data) {
   queued_.notify();
 }
 
-void UsbController::ConfigureSco(ScoCodingFormat, ScoEncoding, ScoSampleRate,
+void UsbController::SendScoData(pw::span<const std::byte> data) {
+  if (running_ && !failed_) {
+    voice_.send({reinterpret_cast<const uint8_t *>(data.data()), data.size()});
+  }
+}
+
+// Every eight bytes a link carries need a ninth for the header of the packets they are in. A link
+// mSBC crosses brings its packets of 60 bytes whole in a setting with room for one and its header,
+// which the USB transport asks for and not every controller has.
+void UsbController::ConfigureSco(ScoCodingFormat format, ScoEncoding encoding, ScoSampleRate rate,
                                  pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
+  UsbVoice::Wanted wanted;
+  wanted.handle = links_.voice().value_or(0);
+  if (format == ScoCodingFormat::kMsbc) {
+    wanted.bytes = 9;
+    wanted.whole = 63;
+  } else {
+    wanted.bytes = static_cast<uint16_t>(
+        (rate == ScoSampleRate::k16Khz ? 16 : 8) * (encoding == ScoEncoding::k16Bits ? 2 : 1) + 1);
+  }
+  auto shared = std::make_shared<pw::Callback<void(pw::Status)>>(std::move(callback));
+  voice_.set(wanted,
+             [shared](bool good) { (*shared)(good ? pw::OkStatus() : pw::Status::Unavailable()); });
 }
 
 void UsbController::ResetSco(pw::Callback<void(pw::Status)> callback) {
-  callback(pw::Status::Unimplemented());
+  auto shared = std::make_shared<pw::Callback<void(pw::Status)>>(std::move(callback));
+  voice_.set({}, [shared](bool) { (*shared)(pw::OkStatus()); });
 }
 
 void UsbController::GetFeatures(pw::Callback<void(FeaturesBits)> callback) {
-  callback(FeaturesBits{0});
+  callback(voice_.available() ? FeaturesBits::kHciSco : FeaturesBits{0});
 }
 
 void UsbController::EncodeVendorCommand(
