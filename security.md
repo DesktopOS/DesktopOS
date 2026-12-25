@@ -414,6 +414,9 @@ their own phases.
 - **Confining an agent is one step:** Terminal's New Window With Profile, or
   `sandbox <profile> -- <command>`, which a program can also use to confine itself. **Today**
   `Terminal --profile <name>` and `sandbox` are built and the menu item is not.
+- **An agent in Linux** has the host's commands under a profile that `linux --desktop` names, and
+  none without. **Built**: such a command reaches nothing its virtual machine was not given
+  ([desktop commands in Linux](services/vms.md#desktop-commands-in-linux)).
 - **A profile cannot widen itself.** Profiles are edited in Settings and saved through the
   [policy service](#policy-and-the-trusted-path). **Today** a profile never gives more than
   wherever it is started from has, and the settings are read-only in every file view, but any

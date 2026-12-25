@@ -442,8 +442,8 @@ void profiles(Checks &checks, const std::string &root) {
   auto madeSystem = !mkdir("/User/Settings/System", 0700);
   if (FILE *file = fopen(kSettings, "w")) {
     fprintf(file,
-            "{\"profiles\": {\"Suite\": {\"files\": {\"/Desktop\": \"read\", \"%s\": "
-            "\"write\"}, \"temporary\": true}}}",
+            "{\"profiles\": {\"Suite\": {\"uses\": [\"devices\", \"audio\"], \"jit\": true, "
+            "\"files\": {\"/Desktop\": \"read\", \"%s\": \"write\"}, \"temporary\": true}}}",
             inside.c_str());
     fclose(file);
   }
@@ -462,6 +462,8 @@ void profiles(Checks &checks, const std::string &root) {
          "a path the profile does not grant");
   expect({"Suite", "--", kProbe, "service", "stats"}, kRefused,
          "a service the profile does not keep");
+  expect({"Suite", "--", kProbe, "service", "devices"}, kAllowed,
+         "a service the profile keeps, beside one the program does not declare");
   expect({"Suite", "--", kProbe, "write", "/tmp/sandboxed"}, kAllowed, "the profile's /tmp");
   checks.expect(access("/tmp/sandboxed", F_OK) != 0, "/tmp",
                 "a file written in a profile's /tmp appeared in the shared one");

@@ -17,8 +17,9 @@
 #include <vector>
 
 // Sandbox profiles: named authorities a terminal runs its shell under and `sandbox` runs a command
-// under, kept in the system.sandbox settings domain. Reading one gives the restriction a launch
-// carries. Header-only, for Terminal and `sandbox`. See library/loader.md#sandbox-profiles.
+// under, and `linux --desktop` what a program in Linux runs on the host, kept in the system.sandbox
+// settings domain. Reading one gives the restriction a launch carries. Header-only, for the three.
+// See library/loader.md#sandbox-profiles.
 namespace desktop::settings::sandbox {
 
 inline constexpr std::string_view kDomain = "system.sandbox";
@@ -129,5 +130,6 @@ template <typename Restriction> void describe(const Profile &profile, Restrictio
     files[index].setWrite(profile.files[index].second);
   }
   restriction.setTemporary(profile.temporary.c_str());
+  restriction.setBounds(true);
 }
 } // namespace desktop::settings::sandbox

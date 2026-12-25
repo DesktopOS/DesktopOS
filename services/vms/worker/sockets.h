@@ -117,6 +117,11 @@ public:
   // made, which takes it. Without it the bridge is refused.
   std::function<void(ChannelHandle channel)> bridged;
 
+  // Called under the machine's lock with the far end of a channel to a connection the agent made
+  // for a command of the host's, which takes it and counts as a session. Without it such a command
+  // is refused.
+  std::function<void(ChannelHandle channel)> commanded;
+
   // The name of the user commands run as, which the agent is told after the time. Set before start.
   std::string user;
 

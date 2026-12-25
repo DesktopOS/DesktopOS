@@ -19,7 +19,7 @@
 // DesktopOS-Ports (linux/agent).
 namespace desktop::vms::agent {
 
-inline constexpr uint32_t kVersion = 18;
+inline constexpr uint32_t kVersion = 19;
 
 // The guest's and the host's vsock addresses.
 inline constexpr uint64_t kGuestCid = 3;
@@ -28,8 +28,9 @@ inline constexpr uint64_t kHostCid = 2;
 // The host port the agent connects to when it is ready, the guest port it takes commands on, the
 // host port it connects to for each connection Linux makes elsewhere, the guest port the worker
 // connects to for each connection to a server in Linux, the guest port the agent serves the user's
-// files to the host on, the guest port the worker connects to for each connection to Docker, and
-// the one it connects to for each game controller.
+// files to the host on, the guest port the worker connects to for each connection to Docker, the
+// one it connects to for each game controller, and the host port the agent connects to for each
+// command of the host's a program in Linux runs.
 inline constexpr uint32_t kControlPort = 1024;
 inline constexpr uint32_t kCommandPort = 1024;
 inline constexpr uint32_t kRelayPort = 1025;
@@ -37,6 +38,7 @@ inline constexpr uint32_t kForwardPort = 1025;
 inline constexpr uint32_t kFilesPort = 1026;
 inline constexpr uint32_t kDockerPort = 1027;
 inline constexpr uint32_t kControllerPort = 1028;
+inline constexpr uint32_t kDesktopPort = 1026;
 
 // The most bytes a message carries after its header, so that a whole message fits in one channel
 // message.
@@ -101,6 +103,8 @@ enum class Type : uint32_t {
   kGetReport = 56,
   kSetReport = 57,
   kReport = 58,
+  kDesktop = 59,
+  kDesktopAnswer = 60,
 };
 
 // Network's flags: what the guest may reach through the worker.
@@ -130,6 +134,12 @@ inline constexpr uint32_t kSaveTerminals = 1u << 0;
 // them.
 inline constexpr char kDefaultEnvironment[] = "debian:13";
 inline constexpr char kSystemEnvironment[] = "system";
+
+// DesktopAnswer's statuses: the command goes on with Start, nothing allows one, and there are too
+// many.
+inline constexpr uint32_t kDesktopReady = 0;
+inline constexpr uint32_t kDesktopRefused = 1;
+inline constexpr uint32_t kDesktopBusy = 2;
 
 // Exit's kinds.
 inline constexpr uint32_t kExitCode = 0;

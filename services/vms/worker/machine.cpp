@@ -132,6 +132,7 @@ bool Machine::start(SavedGuest *saved) {
   sockets_->network = configuration_.network;
   sockets_->zone = std::move(configuration_.zone);
   sockets_->bridged = bridged;
+  sockets_->commanded = commanded;
   sockets_->wanted = [this] {
     if (paused()) {
       resume();

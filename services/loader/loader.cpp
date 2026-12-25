@@ -2468,6 +2468,7 @@ public:
       }
       asked.files.temporary = restriction.getTemporary().cStr();
       asked.memory = restriction.getMemory();
+      asked.bounds = restriction.getBounds();
 
       std::string error;
       if (!asked.files.temporary.empty() &&

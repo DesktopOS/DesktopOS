@@ -51,6 +51,7 @@
 #include <spawn.h>
 #include <string>
 #include <string_view>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -136,6 +137,9 @@
 //                                Stream it was given, where <id> is that channel's object; the
 //                                child checks its own is another channel to the same stream, a
 //                                clone rather than a duplicate, and reads from it
+//   AccessProbe copy             writes its standard input to its standard output until its end
+//   AccessProbe terminal         prints the rows and columns of the terminal that is its input and
+//                                its output: kMissing if either is none
 //   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] [--temporary <name>]
 //                      [--memory <bytes>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
@@ -441,6 +445,32 @@ int probeGiven(int descriptor, const char *kind, const char *position) {
 
   auto wrote = write(descriptor, kDescriptorMessage, sizeof(kDescriptorMessage));
   return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
+}
+
+int probeCopy() {
+  char buffer[16 << 10];
+  for (;;) {
+    auto count = read(STDIN_FILENO, buffer, sizeof(buffer));
+    if (count <= 0) {
+      return count ? kFailed : kAllowed;
+    }
+    for (ssize_t written = 0; written < count;) {
+      auto more = write(STDOUT_FILENO, buffer + written, static_cast<size_t>(count - written));
+      if (more < 0) {
+        return kFailed;
+      }
+      written += more;
+    }
+  }
+}
+
+int probeTerminal() {
+  winsize size = {};
+  if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO) || ioctl(STDOUT_FILENO, TIOCGWINSZ, &size)) {
+    return kMissing;
+  }
+  printf("%d %d\n", size.ws_row, size.ws_col);
+  return kAllowed;
 }
 
 // The object id of the Stream channel this process was given as its standard input, or zero.
@@ -1847,6 +1877,12 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (((argc == 2) || (argc == 3)) && !strcmp(argv[1], "stream")) {
     return probeStream(argv[0], (argc == 3) ? argv[2] : nullptr);
+  }
+  if ((argc == 2) && !strcmp(argv[1], "copy")) {
+    return probeCopy();
+  }
+  if ((argc == 2) && !strcmp(argv[1], "terminal")) {
+    return probeTerminal();
   }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
     int next = 2;

@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <net/if.h>
@@ -238,8 +239,8 @@ int runLinux(std::vector<std::string> arguments, std::string &output, int second
 // Where Linux is saved when it goes unused (vmmanager.h's kGuestState).
 constexpr char kGuestState[] = "/User/State/Linux/Guest.state";
 
-// The worker the guest runs in, as the process list has it, if one runs.
-std::optional<ProcessListEntry> guestWorker() {
+// The process of this name, as the process list has it, if one runs.
+std::optional<ProcessListEntry> processNamed(std::string_view name) {
   ProcessListEntry entries[kMaxProcessListBatch];
   uint64_t after = 0;
   for (;;) {
@@ -248,7 +249,7 @@ std::optional<ProcessListEntry> guestWorker() {
       return std::nullopt;
     }
     for (size_t i = 0; i < count; ++i) {
-      if (std::string_view(entries[i].name, entries[i].nameLength) == "VmWorker") {
+      if (std::string_view(entries[i].name, entries[i].nameLength) == name) {
         return entries[i];
       }
     }
@@ -258,6 +259,9 @@ std::optional<ProcessListEntry> guestWorker() {
     after = entries[count - 1].id + 1;
   }
 }
+
+// The worker the guest runs in, if one runs.
+std::optional<ProcessListEntry> guestWorker() { return processNamed("VmWorker"); }
 
 // The pages of the guest's memory its worker holds, or -1 when no worker runs.
 int64_t guestPages() {
@@ -590,9 +594,10 @@ bool linuxRuns(const char *name) {
          (std::find(seen->processes.begin(), seen->processes.end(), name) != seen->processes.end());
 }
 
-// `linux` with nothing to read ends when it is told to, as one in a pipeline does with no terminal,
-// and Linux hangs up on its command.
-int testLinuxTerminated() {
+// Starts `linux` with nothing to read, as one in a pipeline has no terminal, and tells it to end
+// once `runs` says that what it started runs, `what`, which is to end with it.
+int expectTerminated(std::vector<std::string> arguments, const char *what,
+                     const std::function<bool()> &runs) {
   int input[2];
   if (pipe(input)) {
     return 1;
@@ -601,20 +606,26 @@ int testLinuxTerminated() {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO);
-  char program[] = "linux", option[] = "--environment", system[] = "system", command[] = "sleep",
-       seconds[] = "100";
-  char *arguments[] = {program, option, system, command, seconds, nullptr};
+  arguments.insert(arguments.begin(), "linux");
+  std::vector<char *> pointers;
+  for (auto &argument : arguments) {
+    pointers.push_back(argument.data());
+  }
+  pointers.push_back(nullptr);
   char *environment[] = {nullptr};
   pid_t pid = 0;
-  auto error = posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, arguments, environment);
+  auto error =
+      posix_spawn(&pid, "/Desktop/Tools/linux", &actions, nullptr, pointers.data(), environment);
   posix_spawn_file_actions_destroy(&actions);
   close(input[0]);
   if (error) {
     base::logError("Linux: linux could not be started.");
     return 1;
   }
-  for (int tries = 0; (tries < 20) && !linuxRuns("sleep"); ++tries) {
+  auto started = false;
+  for (int tries = 0; !started && (tries < 50); ++tries) {
     usleep(100'000);
+    started = runs();
   }
 
   (void)kill(pid, SIGTERM);
@@ -627,19 +638,28 @@ int testLinuxTerminated() {
     }
   }
   if (!ended) {
-    base::logError("Linux: linux sleep 100 did not end within 5 s of SIGTERM.");
+    base::logError("Linux: linux did not end within 5 s of SIGTERM as it ran %s.", what);
     (void)kill(pid, SIGKILL);
     (void)waitpid(pid, &status, 0);
     return 1;
   }
-  for (int tries = 0; (tries < 50) && linuxRuns("sleep"); ++tries) {
+  if (!started) {
+    base::logError("Linux: %s did not start within 5 s.", what);
+    return 1;
+  }
+  for (int tries = 0; (tries < 50) && runs(); ++tries) {
     usleep(100'000);
   }
-  if (linuxRuns("sleep")) {
-    base::logError("Linux: sleep still ran in Linux 5 s after linux ended.");
+  if (runs()) {
+    base::logError("Linux: %s still ran 5 s after linux ended.", what);
     return 1;
   }
   return 0;
+}
+
+int testLinuxTerminated() {
+  return expectTerminated({"--environment", "system", "sleep", "100"}, "sleep in Linux",
+                          [] { return linuxRuns("sleep"); });
 }
 
 // Commands run as the computer's user, at home on the disk, and what Linux frees on the disk comes
@@ -1553,6 +1573,147 @@ int testLinuxEnvironments(std::string &image) {
   return failures;
 }
 
+// The sandbox profile the suite's commands from Linux run under, which gives more than any guest
+// was given, and its settings for as long as this lives.
+constexpr char kDesktopProfile[] = "Suite Linux";
+
+class DesktopProfile {
+public:
+  DesktopProfile()
+      : madeSettings_(!mkdir("/User/Settings", 0700)),
+        madeSystem_(!mkdir("/User/Settings/System", 0700)) {
+    written_ = writeFile(kPath, std::string("{\"profiles\": {\"") + kDesktopProfile +
+                                    "\": {\"uses\": [\"stats\", \"network:local\", "
+                                    "\"network:internet\"], \"files\": {\"/Desktop\": \"read\", "
+                                    "\"/User/Home\": \"write\"}}}}");
+  }
+
+  ~DesktopProfile() {
+    (void)unlink(kPath);
+    if (madeSystem_) {
+      (void)rmdir("/User/Settings/System");
+    }
+    if (madeSettings_) {
+      (void)rmdir("/User/Settings");
+    }
+  }
+
+  bool written() const { return written_; }
+
+private:
+  static constexpr char kPath[] = "/User/Settings/System/Sandbox.json";
+
+  bool madeSettings_;
+  bool madeSystem_;
+  bool written_ = false;
+};
+
+// The host's commands, which programs in Linux run with `desktop` where `linux` was given a profile
+// for them: as they are written, in the folder they are run in where it is shared, with their
+// input, output, terminal and exit status, with what of the profile their guest was given too, and
+// only while what ran them runs. AccessProbe exits with 13 for what is refused and 2 for what is
+// missing.
+int testLinuxDesktop() {
+  DesktopProfile profile;
+  if (!profile.written()) {
+    base::logError("Linux: the profile for its commands could not be written: %s.",
+                   strerror(errno));
+    return 1;
+  }
+  int failures = 0;
+  auto expect = [&](const std::string &allowed, const std::string &script, int expected,
+                    const std::string &printed, const char *complaint = "",
+                    const winsize *terminal = nullptr) {
+    std::vector<std::string> arguments = {"--environment", "system", "sh", "-c", script};
+    if (!allowed.empty()) {
+      arguments.insert(arguments.begin(), {"--desktop", allowed});
+    }
+    std::string output, errors;
+    auto status =
+        runLinux(arguments, output, 60, terminal, terminal ? nullptr : &errors, kShared + "/sub");
+    if ((status != expected) || (output != printed) ||
+        (errors.find(complaint) == std::string::npos)) {
+      base::logError("Linux: linux --desktop \"%s\" sh -c '%s' exited with %d and printed \"%s\" "
+                     "and \"%s\", expecting %d, \"%s\" and \"%s\".",
+                     allowed.c_str(), script.c_str(), status, output.c_str(), errors.c_str(),
+                     expected, printed.c_str(), complaint);
+      ++failures;
+    }
+  };
+
+  // Nothing without a profile, or with one that is none.
+  expect("", "desktop AccessProbe service stats", 127, "", "nothing is allowed");
+  expect("Nonexistent", "true", 1, "", "Nonexistent");
+  expect("Full access", "true", 1, "", "limits nothing");
+
+  // The profiles that come with the system: one to see how the computer is, and one that reads the
+  // log too. Neither changes a setting.
+  expect("Inspect",
+         "desktop | grep -c 'Allowed under Inspect'; "
+         "desktop AccessProbe service stats; echo $?; "
+         "desktop AccessProbe service volumes; echo $?; "
+         "desktop AccessProbe reach 10.0.2.2 80 && echo reached; "
+         "desktop AccessProbe lists " +
+             kShared +
+             " sub; echo $?; "
+             "desktop Settings describe system.mouse.naturalScrolling | grep -c 'Type: boolean'; "
+             "desktop Settings set system.mouse.naturalScrolling true 2>/dev/null; "
+             "test $? = 0 && echo changed; "
+             "desktop logview >/dev/null 2>&1; test $? = 0 && echo read; "
+             "desktop missing-command 2>/dev/null",
+         127, "1\n0\n13\n2\n1\n");
+  expect("Diagnose", "desktop logview | grep -c . >/dev/null && echo read", 0, "read\n");
+
+  // Its words, its input and its output, each more than is carried at once, its folder and its
+  // status. What sudo starts, without the variable that names the command, has what the last that
+  // allowed something did.
+  expect(kDesktopProfile,
+         "desktop AccessProbe write '$HOME  is \"it\"'; ls; rm '$HOME  is \"it\"'; "
+         "seq 200000 | desktop AccessProbe copy | md5sum | cut -d ' ' -f 1 >/tmp/copied; "
+         "seq 200000 | md5sum | cut -d ' ' -f 1 | cmp - /tmp/copied && echo same; rm /tmp/copied; "
+         "env -u DESKTOP_COMMAND desktop AccessProbe service stats; echo $?; "
+         "DESKTOP_COMMAND=0 desktop AccessProbe service stats 2>/dev/null; echo $?; "
+         "desktop AccessProbe service devices",
+         13, "$HOME  is \"it\"\nsame\n0\n127\n");
+  // On a terminal, one of the same size.
+  winsize size = {};
+  size.ws_row = 34;
+  size.ws_col = 102;
+  expect(kDesktopProfile, "desktop AccessProbe terminal", 0, "34 102\r\n", "", &size);
+
+  // The folders shared with this guest, as they are shared with it, and the network it reaches.
+  auto write = [](const std::string &path) {
+    return "desktop AccessProbe write " + path + "; echo $?; ";
+  };
+  auto folders = write(kShared + "/written") + write(kReadOnly + "/written") +
+                 write("/User/Home/written") + "rm " + kShared + "/written; ";
+  auto written = std::string("0\n13\n13\n");
+  auto network = std::string("true");
+  if (auto http = base::commandLineOption("nethttp"); http && !http->empty()) {
+    network = "desktop AccessProbe reach 10.0.2.2 " + *http +
+              "; echo $?; desktop AccessProbe reach 192.0.2.1 80; echo $?";
+    written += "0\n13\n";
+  }
+  expect(kDesktopProfile, folders + network, 0, written);
+
+  // A command ends with what ran it, and with `linux`.
+  auto runs = [] { return processNamed("AccessProbe").has_value(); };
+  expect(kDesktopProfile,
+         "desktop AccessProbe answer /tmp/answering & sleep 1; kill $!; wait $! 2>/dev/null; true",
+         0, "");
+  for (int tries = 0; (tries < 50) && runs(); ++tries) {
+    usleep(100'000);
+  }
+  if (runs()) {
+    base::logError("Linux: a host's command still ran 5 s after its desktop ended.");
+    ++failures;
+  }
+  failures += expectTerminated({"--desktop", kDesktopProfile, "--environment", "system", "desktop",
+                                "AccessProbe", "answer", "/tmp/answered"},
+                               "a host's command", runs);
+  return failures;
+}
+
 // An isolated guest has its own files, the folder allowed it and not those Linux has, and of the
 // network the host it was given. Given another host while nothing runs in it, it starts again with
 // what it had in memory. Others are made from one installing of `image`, which is empty where the
@@ -1593,6 +1754,23 @@ int testLinuxIsolated(SharedFolders &folders, const std::string &image) {
     ++failures;
   }
   expect({"sh", "-c", "test -e ~/mine || echo apart"}, 0, "apart\n", "");
+  // The host's commands see its folders and reach its hosts, and not the others Linux has.
+  {
+    DesktopProfile profile;
+    std::string script = "desktop AccessProbe write " + kAlone +
+                         "/written; echo $?; rm written; desktop AccessProbe lists " + kShared +
+                         " sub; echo $?";
+    std::string printed = "0\n2\n";
+    if (auto http = base::commandLineOption("nethttp"); http && !http->empty()) {
+      script += "; desktop AccessProbe reach 10.0.2.2 " + *http +
+                "; echo $?; desktop AccessProbe lookup later.test; echo $?; "
+                "desktop AccessProbe lookup host.test; test $? = 13 || echo asked";
+      printed += "13\n13\nasked\n";
+    }
+    expect({"--isolated", alone, "--desktop", kDesktopProfile, "--environment", "system", "sh",
+            "-c", script},
+           0, printed, "", kAlone);
+  }
   // What is installed in its home is run by name.
   expect({"--isolated", alone, "sh", "-c",
           "mkdir -p ~/.local/bin && printf '#!/bin/sh\necho own\n' > ~/.local/bin/ours && "
@@ -2190,6 +2368,28 @@ std::optional<automation::Window> linuxWindow(const char *title, bool close = fa
   return found;
 }
 
+// Closes the windows of Linux's an earlier boot from the same volume left, which are asleep
+// (services/restore.md), so that those listed are this one's.
+void closeLeftWindows() {
+  auto opened = base::openService("windows");
+  if (!opened.ok()) {
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Compositor::kInterfaceId);
+  rpc::Compositor::Client compositor(transport);
+  auto listed = compositor.asleepRequest().send().wait();
+  if (!listed.ok()) {
+    return;
+  }
+  for (auto window : listed.results().getWindows()) {
+    if (window.getApplication() == applications::kLinux) {
+      auto closing = compositor.closeAsleepRequest();
+      closing.setWindow(window.getWindow());
+      (void)closing.send().wait();
+    }
+  }
+}
+
 // Closes the window of Linux's called `title`. Every window is asked to close as when the computer
 // stops, which Linux's programs hear of only where windows are not to come back.
 int closeLinuxWindow(const char *title) {
@@ -2643,6 +2843,7 @@ int testLinux() {
     base::logError("Linux: its disk could not be removed: %s.", strerror(errno));
     return 1;
   }
+  closeLeftWindows();
   // Shared before the first starts the guest, where the computer can run one.
   SharedFolders folders;
   if (!folders.shared()) {
@@ -2684,6 +2885,7 @@ int testLinux() {
   failures += testLinuxServers();
   std::string image;
   failures += testLinuxEnvironments(image);
+  failures += testLinuxDesktop();
   failures += testLinuxIsolated(folders, image);
   failures += testLinuxTool(folders);
   failures += testLinuxGpu();

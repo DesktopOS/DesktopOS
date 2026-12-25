@@ -526,6 +526,7 @@ capnp_schemas += {'vms': 'services/vms/vms.capnp'}
 program_sources += {
   'VmManager': files(
     'vms/vmmanager.cpp',
+    'vms/commands.cpp',
     'vms/controllers.cpp',
     'vms/volume.cpp',
     'vms/docker.cpp',
@@ -550,10 +551,10 @@ program_schemas += {
 program_libraries += {'VmManager': ['applications', 'filesystem', 'settings']}
 service_programs += ['VmManager']
 package_manifests += files('vms/vmmanager.json')
-program_sources += {'linux': files('vms/linux.cpp')}
+program_sources += {'linux': files('vms/linux.cpp', 'vms/programs.cpp')}
 program_schemas += {'linux': ['vms', 'service_registry', 'logger']}
+program_libraries += {'linux': ['settings']}
 tool_programs += ['linux']
-package_manifests += files('vms/linux.json')
 worker_sources = files(
   'vms/worker/aperture.cpp',
   'vms/worker/applications.cpp',
@@ -646,6 +647,18 @@ isolated_guests_test = executable(
   ] + first_party_warning_flags,
 )
 test('isolated guests', isolated_guests_test)
+
+guest_authority_test = executable(
+  'guest-authority-test',
+  files('vms/authority_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('commands for Linux', guest_authority_test)
 
 meters_item_test = executable(
   'meters-item-test',

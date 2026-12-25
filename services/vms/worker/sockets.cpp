@@ -362,6 +362,20 @@ void Sockets::receive(const Header &header, const uint8_t *payload, size_t size)
       wake();
       return;
     }
+    // A command of the host's a program in Linux runs, whose bytes are the service's to read.
+    if ((header.destinationPort == agent::kDesktopPort) && commanded && ready_) {
+      ChannelHandle ends[2];
+      if (base::channelCreate(&ends[0], &ends[1]) != SystemCallError::kSuccess) {
+        refuse(header);
+        return;
+      }
+      auto &connection = admit(header);
+      connection.channel = ends[0];
+      sessions_ += 1;
+      commanded(ends[1]);
+      wake();
+      return;
+    }
     if (header.destinationPort != agent::kControlPort) {
       refuse(header);
       return;

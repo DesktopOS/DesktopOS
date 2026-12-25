@@ -7,6 +7,7 @@
  *   Desktop VM Manager
  **********************************************************/
 #include "agent.h"
+#include "programs.h"
 #include <applications/identity.h>
 #include <atomic>
 #include <base/registry.h>
@@ -22,6 +23,7 @@
 #include <limits.h>
 #include <mutex>
 #include <network/hosts.h>
+#include <optional>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,7 +41,7 @@
 // changes. Otherwise standard input, output and error are carried as streams. See
 // services/vms.md#running-a-command.
 //
-//   linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install]
+//   linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--desktop PROFILE] [--install]
 //         [command [argument ...]]
 //   linux [--install] --tool PROGRAM [argument ...]
 //   linux --list
@@ -67,6 +69,7 @@ void restore() {
 
 void ended(int signal) {
   restore();
+  hangUpCommands();
   _exit(128 + signal);
 }
 
@@ -159,6 +162,7 @@ bool writeAll(int descriptor, const char *data, size_t size) {
 
 [[noreturn]] void fail(const std::string &message) {
   restore();
+  hangUpCommands();
   fprintf(stderr, "linux: %s\n", message.c_str());
   exit(1);
 }
@@ -171,6 +175,9 @@ struct Options {
   std::string tool;
   std::vector<std::string> hosts;
   bool install = false;
+  // The sandbox profile the host's commands that programs in Linux run are run under, if they may
+  // run any.
+  std::optional<settings::sandbox::Profile> desktop;
   std::vector<std::string> command;
 
   // The guest of its own the command runs in, as the service and as a person names it.
@@ -260,9 +267,11 @@ int carry(base::Channel channel, const std::string &start, bool input) {
   }
 }
 
-// The Start message for `arguments` in `environment`, in `directory`.
+// The Start message for `arguments` in `environment`, in `directory`, whose programs run the
+// host's commands as `allowed`, or 0 for none.
 std::string startMessage(uint32_t flags, const std::vector<std::string> &arguments,
-                         const std::string &directory, const std::string &environment) {
+                         const std::string &directory, const std::string &environment,
+                         uint32_t allowed = 0) {
   uint16_t rows = 0, columns = 0;
   if (terminal) {
     size(rows, columns);
@@ -285,6 +294,7 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
                    .text(directory)
                    .text(environment)
                    .text(window ? window : "")
+                   .u32(allowed)
                    .finish();
   if (start.empty()) {
     fail("The command is too long.");
@@ -334,6 +344,7 @@ auto ask(rpc::VmManager::Client &manager, const Options &options, bool prepared)
     hosts.set(index, options.hosts[index].c_str());
   }
   request.setPrepared(prepared);
+  request.setDesktop(options.desktop.has_value());
   auto answer = request.send().wait();
   if (!answer.ok()) {
     fail("Linux is not available.");
@@ -410,8 +421,8 @@ int remove(rpc::VmManager::Client &manager, const std::string &name) {
 }
 
 void help() {
-  printf("usage: linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install]\n");
-  printf("             [COMMAND [ARGUMENT ...]]\n");
+  printf("usage: linux [--isolated NAME [--host HOST] ...] [--environment NAME]\n");
+  printf("             [--desktop PROFILE] [--install] [COMMAND [ARGUMENT ...]]\n");
   printf("       linux [--install] --tool PROGRAM [ARGUMENT ...]\n");
   printf("       linux --list\n");
   printf("       linux --remove NAME\n");
@@ -424,6 +435,8 @@ void help() {
          "files and only what you allow NAME\n");
   printf("  --host HOST         let the isolated guest reach HOST, such as example.com or "
          "*.example.com, rather than the network\n");
+  printf("  --desktop PROFILE   let programs in Linux run DesktopOS commands with `desktop`, under "
+         "sandbox profile PROFILE, such as Inspect\n");
   printf("  --tool PROGRAM      run the installed Linux tool PROGRAM\n");
   printf("  --list              list the isolated guests and those of Linux tools\n");
   printf("  --remove NAME       delete an isolated guest and its files\n");
@@ -486,6 +499,17 @@ int main(int argc, char *argv[]) {
                      "address.");
       }
       options.hosts.push_back(value);
+    } else if (takes(option, "--desktop")) {
+      settings::sandbox::Profile profile;
+      std::string error;
+      if (!settings::sandbox::read(value, profile, error)) {
+        error[0] = static_cast<char>(toupper(static_cast<unsigned char>(error[0])));
+        fail(error + ".");
+      }
+      if (profile.full) {
+        fail(profile.name + " limits nothing. Name another profile, such as Inspect.");
+      }
+      options.desktop = std::move(profile);
     } else if (takes(option, "--remove")) {
       removing = value;
     } else if (option.starts_with("-")) {
@@ -500,6 +524,9 @@ int main(int argc, char *argv[]) {
   }
   if (!options.tool.empty() && (!options.isolated.empty() || !options.environment.empty())) {
     fail("A Linux tool has its own guest and image.");
+  }
+  if (!options.tool.empty() && options.desktop) {
+    fail("A Linux tool's manifest says which profile its commands have.");
   }
   constexpr size_t kMostHosts = 12;
   if (options.hosts.size() > kMostHosts) {
@@ -548,8 +575,13 @@ int main(int argc, char *argv[]) {
     command.emplace_back(argument.cStr());
   }
   command.insert(command.end(), options.command.begin(), options.command.end());
-  auto start = startMessage(options.install ? agent::kStartInstall : 0, command,
-                            answer.results().getDirectory().cStr(),
-                            answer.results().getEnvironment().cStr());
-  _exit(carry(answer.handles.session.take(), start, true));
+  auto start = startMessage(
+      options.install ? agent::kStartInstall : 0, command, answer.results().getDirectory().cStr(),
+      answer.results().getEnvironment().cStr(), answer.results().getAllowed());
+  if (answer.handles.commands.valid()) {
+    serveCommands(answer.handles.commands.take(), *options.desktop);
+  }
+  auto status = carry(answer.handles.session.take(), start, true);
+  hangUpCommands();
+  _exit(status);
 }

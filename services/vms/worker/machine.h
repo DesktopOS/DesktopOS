@@ -155,6 +155,10 @@ public:
   std::function<void(ChannelHandle channel)> bridged;
   void windows(bool open);
 
+  // Called under the guest's lock with a channel to a connection for a command of the host's
+  // (virtio::Sockets::commanded).
+  std::function<void(ChannelHandle channel)> commanded;
+
   // Calls `found` with a channel to the GPU buffer Linux knows as `number`, or an invalid one
   // (virtio::Gpu::share), under the guest's lock.
   void shareBuffer(uint32_t number, std::function<void(base::Channel)> found);

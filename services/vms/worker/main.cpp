@@ -281,6 +281,11 @@ public:
         bridge_.connect(std::move(*channel));
       });
     };
+    machine_->commanded = [this](ChannelHandle channel) {
+      executor_.post([this, channel = std::make_shared<base::Channel>(channel)] {
+        executor_.spawn(command(std::move(*channel)));
+      });
+    };
     if (!machine_->start(resuming ? &saved : nullptr)) {
       // What could not be resumed is not tried again.
       if (image) {
@@ -737,6 +742,13 @@ private:
       co_await answer->given;
     }
     co_return std::move(answer->channel);
+  }
+
+  // Gives the service a command of the host's that a program in Linux runs.
+  base::Task command(base::Channel channel) {
+    auto request = host_.desktopRequest();
+    request.handles.session = std::move(channel);
+    (void)co_await request.send();
   }
 
   // Keeps pause_, save_, how Linux's programs look and its time zone as VmHost.rules gives them.

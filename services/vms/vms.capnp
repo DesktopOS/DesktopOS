@@ -34,9 +34,16 @@ interface VmManager {
   # tool's, which the caller's arguments follow. `status` is also kInvalid for another path,
   # kCanceled when the person chose not to open it, and kExists when the manifest named another
   # image as the guest was made.
-  run @0 (directory :Text, guest :Text, environment :Text, hosts :List(Text), prepared :Bool)
+  #
+  # With `desktop`, the caller runs the commands of the host's that programs in Linux ask for with
+  # `desktop` on the command's behalf, which come on `commands`, a channel that speaks HostCommands,
+  # until the caller closes it. Start names them by `allowed`, which is not 0. See
+  # services/vms.md#desktop-commands-in-linux.
+  run @0 (directory :Text, guest :Text, environment :Text, hosts :List(Text), prepared :Bool,
+          desktop :Bool)
       -> (status :Int64, session :UInt32 $Rpc.handle(channel), directory :Text,
-          environment :Text, prepare :Bool, command :List(Text));
+          environment :Text, prepare :Bool, command :List(Text),
+          commands :UInt32 $Rpc.handle(channel) $Rpc.speaks("HostCommands"), allowed :UInt32);
 
   # Each guest running, and what it holds. With `processes`, what runs in each too, which wakes a
   # guest that is not paused: services/vms.md#what-runs-in-a-guest.
@@ -84,6 +91,18 @@ interface VmManager {
   # a Linux tool's, by its program, whose answers are kept for the bundle. `status` is kNotFound if
   # there is none of that name and kBusy while a command runs in it.
   remove @7 (guest :Text) -> (status :Int64);
+}
+
+# The commands of the host's that programs in a guest ask for with `desktop`, for the program that
+# allowed them. See services/vms.md#desktop-commands-in-linux.
+interface HostCommands {
+  # The next, answered when there is one. On `session`, a stream of bytes, the program in Linux sends
+  # Start, then the command's input, and is sent its output and how it exited, as the agent is by a
+  # caller of `run` (services/vms/agent.md). The rest is what the guest has now, which bounds what
+  # the command may do: its name, the folders shared with it, and whether it reaches the local
+  # network and the internet, or only `hosts` of the internet.
+  next @0 () -> (session :UInt32 $Rpc.handle(channel), guest :Text, folders :List(SharedFolder),
+                 local :Bool, internet :Bool, hosts :List(Text));
 }
 
 # Virtual machines for programs that are monitors themselves, such as QEMU, which have no right to
@@ -225,6 +244,11 @@ interface VmHost {
   # whether Linux may use the computer's game controllers, where there is one and they have not
   # answered (services/vms.md#game-controllers).
   showing @6 (open :Bool) -> ();
+
+  # A program in Linux asks for a command of the host's. On `session`, a stream of bytes from the
+  # agent, it first sends Desktop, which the service answers with DesktopAnswer; the rest is the
+  # program's that runs the command (HostCommands). See services/vms/agent.md#connections.
+  desktop @7 (session :UInt32 $Rpc.handle(channel)) -> ();
 }
 
 # What a session's far end is, which the worker connects to the agent's port for it.

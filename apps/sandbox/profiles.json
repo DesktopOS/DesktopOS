@@ -21,6 +21,26 @@
             "/User/Home/Projects": "write"
           },
           "temporary": true
+        },
+        "Inspect": {
+          "uses": ["stats", "power.status"],
+          "files": {
+            "/Desktop": "read",
+            "/dev": "write",
+            "/etc": "read",
+            "/User/Settings": "read"
+          },
+          "temporary": true
+        },
+        "Diagnose": {
+          "uses": ["stats", "power.status", "logger:read"],
+          "files": {
+            "/Desktop": "read",
+            "/dev": "write",
+            "/etc": "read",
+            "/User/Settings": "read"
+          },
+          "temporary": true
         }
       },
       "additionalProperties": {

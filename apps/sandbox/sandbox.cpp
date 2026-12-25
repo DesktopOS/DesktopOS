@@ -75,6 +75,7 @@ int main(int argc, char *argv[], char *envp[]) {
   restriction.files = files.data();
   restriction.fileCount = files.size();
   restriction.temporary = profile.temporary.empty() ? nullptr : profile.temporary.c_str();
+  restriction.bounds = true;
 
   size_t environmentCount = 0;
   while (envp && envp[environmentCount]) {

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "vmmanager.h"
 #include "agent.h"
+#include "commands.h"
 #include "controllers.h"
 #include "docker.h"
 #include "guests.h"
@@ -284,6 +285,7 @@ public:
   base::rpc::Handled forward(ForwardContext context) override;
   base::rpc::Handled image(ImageContext context) override;
   base::rpc::Handled showing(ShowingContext context) override;
+  base::rpc::Handled desktop(DesktopContext context) override;
 
   // Answers the worker's wait for the rules to change.
   void changed(const Rules &rules);
@@ -330,6 +332,9 @@ public:
   bool windows = false;
   bool offering = false;
 
+  // How many commands of the host's Linux has asked for that nothing has been given yet.
+  size_t commanding = 0;
+
   // The guest has been made; until then callers wait.
   bool started = false;
 
@@ -368,7 +373,7 @@ class Caller final : public rpc::VmManager::Service {
 public:
   Caller(VmManager &manager, base::Executor &executor, base::Channel channel, Allowed allowed,
          std::vector<uint64_t> launchers)
-      : manager_(manager), allowed_(allowed), launchers_(std::move(launchers)),
+      : manager_(manager), executor_(executor), allowed_(allowed), launchers_(std::move(launchers)),
         server_(executor, std::move(channel), *this) {
     server_.start();
   }
@@ -385,14 +390,29 @@ public:
 
   // Whether the program has gone, or runs a command in `guest`; and the sessions of those that
   // launched it, as Provider.connect gives them.
-  bool finished() { return server_.finished() && server_.idle(); }
+  bool finished() {
+    return server_.finished() && server_.idle() && (!commands_ || commands_->finished());
+  }
   bool running(const Guest &guest) { return (ran_ == &guest) && !server_.finished(); }
   const std::vector<uint64_t> &launchers() const { return launchers_; }
 
+  // Answers `run` for `guest`: with `desktop`, the program runs the commands of the host's that
+  // programs in the guest ask for as `id`, or as nothing if `id` is 0.
+  void answer(RunContext &context, SystemCallError status, const Guest *guest, uint32_t id);
+
+  // What runs the commands that programs in `guest` ask for as `id`, or null.
+  AllowedCommands *commands(const Guest &guest, uint32_t id) {
+    return (running(guest) && commands_ && commands_->open() && (commands_->id == id))
+               ? commands_.get()
+               : nullptr;
+  }
+
 private:
   VmManager &manager_;
+  base::Executor &executor_;
   Allowed allowed_;
   const Guest *ran_ = nullptr;
+  std::unique_ptr<AllowedCommands> commands_;
   std::vector<uint64_t> launchers_;
   rpc::VmManager::Server server_;
 };
@@ -409,9 +429,9 @@ public:
   const Rules &rules();
 
   // What a caller asks. `run` and `runIsolated`, which is `run` for an isolated guest or a Linux
-  // tool, set `ran` to the guest the command is given to.
-  base::rpc::Handled run(Service::RunContext context, const Guest *&ran);
-  base::rpc::Handled runIsolated(Service::RunContext context, const Guest *&ran);
+  // tool, tell `caller` the guest the command is given to.
+  base::rpc::Handled run(Service::RunContext context, Caller &caller);
+  base::rpc::Handled runIsolated(Service::RunContext context, Caller &caller);
   base::rpc::Handled guests(Service::GuestsContext context);
   base::rpc::Handled open(Service::OpenContext context);
   base::rpc::Handled restore(Service::RestoreContext context);
@@ -433,6 +453,11 @@ public:
   // Lets `worker` bring a window forward, where a person is using a program that launched one
   // running a command in its guest, and says whether it may.
   base::Async<bool> forward(const Worker &worker);
+
+  // Passes on a command of the host's that a program in the worker's guest asks for on `session`.
+  void command(Worker &worker, base::Channel session) {
+    executor_.spawn(passCommand(&worker, std::move(session)));
+  }
 
   // Gives the worker's guest the computer's game controllers it does not have, where the person
   // lets its programs use them, who is asked while it has a window open.
@@ -507,6 +532,7 @@ private:
   };
 
   base::Async<SystemCallError> launch(Worker &worker);
+
   base::Async<bool> activate(uint64_t worker, std::vector<uint64_t> askers);
   base::Async<SystemCallError> startApplication(base::Channel session,
                                                 std::vector<std::string> arguments);
@@ -521,6 +547,7 @@ private:
   base::Async<bool> allowed(const Guest &guest, std::string folder, bool network,
                             std::vector<std::string> hosts);
   base::Async<bool> shareBound(std::string path);
+  base::Task passCommand(Worker *worker, base::Channel session);
   base::Task offerControllers(Worker *worker);
   base::Async<bool> mayControl(const Guest &guest);
 
@@ -585,6 +612,9 @@ private:
   };
   std::map<std::string, std::unique_ptr<Guest>, ByName> tools_;
   std::map<std::string, std::unique_ptr<Guest>> bases_;
+
+  // What the last program to run the host's commands for programs in Linux was named by.
+  uint32_t named_ = 0;
 
   // Notified as each launch ends, which a folder shared meanwhile waits for; and as a worker has
   // its guest or no longer gives sessions.
@@ -857,8 +887,27 @@ base::rpc::Handled Worker::image(ImageContext context) {
 }
 
 base::rpc::Handled Caller::run(RunContext context) {
-  return context.params().getGuest().size() ? manager_.runIsolated(std::move(context), ran_)
-                                            : manager_.run(std::move(context), ran_);
+  return context.params().getGuest().size() ? manager_.runIsolated(std::move(context), *this)
+                                            : manager_.run(std::move(context), *this);
+}
+
+void Caller::answer(RunContext &context, SystemCallError status, const Guest *guest, uint32_t id) {
+  if (guest) {
+    ran_ = guest;
+  }
+  if (id && (status == SystemCallError::kSuccess)) {
+    try {
+      auto pair = base::Channel::create();
+      commands_ = std::make_unique<AllowedCommands>(executor_, std::move(pair.first), id);
+      context.handles.commands = std::move(pair.second);
+      context.results().setAllowed(id);
+    } catch (const std::exception &) {
+      status = SystemCallError::kNoMemory;
+      context.handles.session = base::Channel();
+    }
+  }
+  context.results().setStatus(static_cast<int64_t>(status));
+  context.reply();
 }
 
 base::rpc::Handled Caller::prepare(PrepareContext context) {
@@ -1160,17 +1209,15 @@ void VmManager::readRules() {
   }
 }
 
-base::rpc::Handled VmManager::run(Service::RunContext context, const Guest *&ran) {
-  auto answer = [&](SystemCallError status) {
-    context.results().setStatus(static_cast<int64_t>(status));
-    context.reply();
+base::rpc::Handled VmManager::run(Service::RunContext context, Caller &caller) {
+  auto answer = [&](SystemCallError status, const Guest *guest = nullptr) {
+    caller.answer(context, status, guest, (guest && context.params().getDesktop()) ? ++named_ : 0);
   };
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     answer(SystemCallError::kNotFound);
     co_return;
   }
   (void)co_await holdWhileStopping();
-  ran = &shared_;
   context.results().setEnvironment(context.params().getEnvironment());
   auto directory = co_await find(context.params().getDirectory().cStr());
   if (co_await share(shared_, directory.share, {}) || directory.linux) {
@@ -1178,7 +1225,7 @@ base::rpc::Handled VmManager::run(Service::RunContext context, const Guest *&ran
   }
   auto [status, session] = co_await sessionOf(shared_, ::SessionKind::COMMAND, 0, false);
   context.handles.session = std::move(session);
-  answer(status);
+  answer(status, &shared_);
   co_return;
 }
 
@@ -1196,6 +1243,7 @@ base::Async<SystemCallError> VmManager::startApplication(base::Channel session,
                    .text({})
                    .text({})
                    .text({})
+                   .u32(0)
                    .finish();
   auto status = base::channelWrite(session.handle(), start.data(), start.size(), nullptr, 0);
   if (start.empty() || (status != SystemCallError::kSuccess)) {
@@ -1668,16 +1716,15 @@ base::Async<bool> VmManager::end(Guest &guest, bool keep) {
   co_return true;
 }
 
-base::rpc::Handled VmManager::runIsolated(Service::RunContext context, const Guest *&ran) {
+base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &caller) {
   auto params = context.params();
   std::string name = params.getGuest().cStr();
   std::vector<std::string> hosts;
   for (auto host : params.getHosts()) {
     hosts.emplace_back(host.cStr());
   }
-  auto answer = [&](SystemCallError status) {
-    context.results().setStatus(static_cast<int64_t>(status));
-    context.reply();
+  auto answer = [&](SystemCallError status, const Guest *guest = nullptr) {
+    caller.answer(context, status, guest, (guest && params.getDesktop()) ? ++named_ : 0);
   };
   auto *named = guestNamed(name);
   std::string environment = params.getEnvironment().cStr();
@@ -1746,10 +1793,9 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, const Gue
   if (guest.current && (guest.current->uses != guest.uses)) {
     (void)co_await end(guest, true);
   }
-  ran = &guest;
   auto [status, session] = co_await sessionOf(guest, ::SessionKind::COMMAND, 0, false);
   context.handles.session = std::move(session);
-  answer(status);
+  answer(status, &guest);
   co_return;
 }
 
@@ -2348,6 +2394,83 @@ base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, boo
     co_return false;
   }
   co_return true;
+}
+
+base::rpc::Handled Worker::desktop(DesktopContext context) {
+  // Those not yet given to what runs them, so that a guest cannot fill the service.
+  constexpr size_t kMostCommanding = 64;
+  if (commanding < kMostCommanding) {
+    manager_.command(*this, context.paramHandles.session.take());
+  }
+  context.reply();
+  co_return;
+}
+
+base::Task VmManager::passCommand(Worker *worker, base::Channel session) {
+  // The worker's guest is kept for good, but the worker may end while anything is waited for.
+  auto &guest = worker->owner;
+  ++worker->commanding;
+  auto passed = [&] {
+    if (held(worker)) {
+      --worker->commanding;
+    }
+  };
+
+  // Desktop, which is all the agent sends until it is answered.
+  uint8_t bytes[12];
+  size_t have = 0;
+  while (have < sizeof(bytes)) {
+    ChannelReceiveArguments received = {};
+    received.bytes = bytes + have;
+    received.size = sizeof(bytes) - have;
+    received.mode = ChannelReadMode::kPartial;
+    auto status = base::channelReceive(session.handle(), &received);
+    if (status == SystemCallError::kNotReady) {
+      (void)co_await base::Awaitable(executor_, session.handle());
+      continue;
+    }
+    if ((status != SystemCallError::kSuccess) || !received.size) {
+      passed();
+      co_return;
+    }
+    have += received.size;
+  }
+  passed();
+  agent::Reader reader(bytes, sizeof(bytes));
+  auto type = reader.u32();
+  auto size = reader.u32();
+  auto id = reader.u32();
+  if (!held(worker) || worker->ending || (type != static_cast<uint32_t>(agent::Type::kDesktop)) ||
+      (size != sizeof(id))) {
+    co_return;
+  }
+
+  // Only a program running a command in this very guest is asked.
+  AllowedCommands *allowed = nullptr;
+  for (auto &caller : callers_) {
+    if (auto *found = id ? caller->commands(guest, id) : nullptr) {
+      allowed = found;
+    }
+  }
+  auto answer = [&](uint32_t status) {
+    auto message = agent::Writer(agent::Type::kDesktopAnswer).u32(status).finish();
+    return base::channelWrite(session.handle(), message.data(), message.size(), nullptr, 0) ==
+           SystemCallError::kSuccess;
+  };
+  if (!allowed) {
+    (void)answer(agent::kDesktopRefused);
+    co_return;
+  }
+  Reach reach = {guest.name, worker->folders, worker->local, worker->internet, worker->hosts};
+  // The shared guest's own files.
+  if (!worker->home.empty()) {
+    reach.folders.emplace_back(worker->home, true);
+  }
+  if (!allowed->room()) {
+    (void)answer(agent::kDesktopBusy);
+  } else if (answer(agent::kDesktopReady)) {
+    allowed->give(std::move(session), std::move(reach));
+  }
 }
 
 base::Task VmManager::offerControllers(Worker *worker) {

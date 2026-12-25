@@ -16,7 +16,8 @@ Where the kernel runs no guests, `VmManager.run` is `kNoCall`.
 ## Running a command
 
 ```
-linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--install] [command [argument ...]]
+linux [--isolated NAME [--host HOST] ...] [--environment NAME] [--desktop PROFILE] [--install]
+      [command [argument ...]]
 linux [--install] --tool PROGRAM [argument ...]
 linux --list
 linux --remove NAME
@@ -27,7 +28,8 @@ the command does: with its exit code, or 128 plus the number of the signal that 
 an [environment](#environments): Debian 13 unless `--environment` names an image, or `system`.
 `--install` installs the environment without asking, and without a command only that. `--` ends the
 options. `--isolated`, `--host`, `--list` and `--remove` are for
-[isolated guests](#isolated-guests), and `--tool` for [Linux tools](#linux-tools).
+[isolated guests](#isolated-guests), `--tool` for [Linux tools](#linux-tools), and `--desktop` for
+[the host's commands](#desktop-commands-in-linux).
 
 - **On a terminal**, when its input and output both are one, the command gets a terminal of the same
   size in Linux, with `TERM` and `COLORTERM` passed on, and a change of size follows it. The host's
@@ -63,6 +65,9 @@ left. For example, this runs a command that sees the project it is run in and re
 cd ~/Project
 linux --isolated claude --host api.anthropic.com --host platform.claude.com claude
 ```
+
+With `--desktop Inspect` as well, the agent can [see the host's settings and what it is
+doing](#desktop-commands-in-linux).
 
 - **A name** is up to 32 lower-case letters, digits, dots, hyphens and underscores, and starts with
   a letter or digit.
@@ -165,6 +170,74 @@ it by its path:
   downloaded, and tools and isolated guests with one image share it. A tool keeps the image its
   guest was made with: once its manifest names another, running it is an error until its guest is
   deleted. An image named by `http://` is refused.
+
+## Desktop commands in Linux
+
+A program in Linux runs a command on the host with `desktop`, where the `linux` command it runs
+under was given a [sandbox profile](../library/loader.md#sandbox-profiles) for such commands:
+
+```
+linux --isolated claude --host api.anthropic.com --desktop Inspect claude
+```
+
+There, `desktop ps` lists the host's programs and `desktop Settings get system.mouse.speed` prints
+the pointer's speed. `desktop` alone, or with `--help`, says what the profile allows
+(`guideTo` in [programs.cpp](vms/programs.cpp)), for an agent to read. Without `--desktop` nothing
+is allowed: `desktop` says so and exits with 127.
+
+- **Which commands** is not listed anywhere: any program of the host's can be asked for, by its name
+  or its path, and has only what the profile gives. `Inspect` and `Diagnose` come with the
+  system for this. A profile with full access is refused.
+- **Its words** are passed as they are written, with no shell on the host.
+- **Its input, output and errors** are pipes, or a terminal of the same size where `desktop`'s input
+  and output both are one. It exits with the command's status, 128 plus the number of the signal
+  that ended it, or 127 where the command cannot be found or started.
+- **Its folder** is the one `desktop` runs in where the command may see that path on the host, as in a
+  [shared folder](#shared-folders), and `/` elsewhere.
+- **Its variables** are `linux`'s own `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `SHELL`, `TZ` and
+  `TMPDIR`, as others may hold what is not Linux's to have, such as keys, and `TERM` and `COLORTERM` from
+  Linux.
+- **It ends** with what ran it: ending `desktop`, `linux` or the guest sends it `SIGHUP`. Up to 32 run
+  at once for each `linux`.
+
+### What a command may do
+
+A command has what all three of these allow, and what its own manifest declares of that:
+
+1. **What `linux` has**, which is what the Terminal it was typed in has: `linux` itself starts the
+   command, and an ordinary launch is [bounded](../library/loader.md#bounded-launches) by it.
+2. **The profile.**
+3. **What the guest was given** when the command starts, which `bounded` in
+   [authority.h](vms/authority.h) narrows the profile to, so that a command reaches nothing for a guest
+   that the guest could not:
+   - The network it may reach: the internet, its [hosts](network.md#hosts) alone, the local network
+     or none.
+   - The folders shared with it, to read or to change as they are shared, beside the system's:
+     `/Desktop`, `/dev`, `/etc`, and `Apps`, `Fonts` and `Settings` in `/User`.
+   - Not `vms`, which runs other guests; `loader:delegate` or `loader:profile`, which pass on what
+     `linux` has; `open` without the internet, nor `smb` without it and the local network.
+   - A private `/tmp`, shared by the commands of one guest under one profile, so they reach no server on
+     the host's loopback ([reach](network.md#reach)).
+
+What a command prints is the guest's to send wherever the guest reaches: `Diagnose` gives the
+system log to every host the guest was given. Every program in the guest may use what one `linux`
+command allowed, since one user runs them all and nothing in Linux keeps them from each other. In the
+shared guest that is each program of the person's there, so an agent is better given an isolated one.
+
+### How a command reaches the host
+
+`desktop` is the [agent](vms/agent.md), which every environment has at `/usr/local/bin/desktop`, unless
+its image has one there. It connects to the guest's agent, which connects to the worker, which gives
+the connection to VmManager (`VmHost.desktop`). VmManager starts nothing itself, having no
+authority the command should: it passes the connection to the `linux` that allowed the command
+(`HostCommands`, [commands.cpp](vms/commands.cpp)), and that `linux` runs the program and carries its
+bytes.
+
+The agent numbers each command it starts, in `DESKTOP_COMMAND` in its environment, and tells
+VmManager which `linux` that is. A program started without the variable, as `sudo` starts one, is
+taken for the last command that allowed any. An application started from the launcher is allowed
+nothing. The variable only finds the right one of a guest's own `linux` commands: VmManager gives a
+connection to none that runs in another guest.
 
 ## Docker
 
@@ -1167,7 +1240,17 @@ image. The sheets and the question before a download need a person, so they were
 x86_64 on 2026-12-19 with `tools/drive.py`: Claude Code, installed in an isolated guest given five
 hosts, saw the one folder it was allowed and was refused every other host it asked for, and a Linux
 tool was opened from the launcher and from zsh, and was asked about again once its bundle's files
-had been replaced. Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that
+had been replaced.
+
+`linux` runs [the host's commands](#desktop-commands-in-linux) from `system`: that there are none
+without a profile, that `Inspect` lists settings and programs and neither changes a setting nor
+reads the log, which `Diagnose` does, that words, a megabyte of input and output, the terminal's
+size, the folder and the exit status go through, that a profile giving more than the shared guest
+and an isolated one have gives each its own folders and network, and that a command ends with
+`desktop` and with `linux`. The host test `commands for Linux`
+([authority_test.cpp](vms/authority_test.cpp)) checks how a profile is narrowed.
+
+Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that
 it unplugged some of what it grew by and that a command resumes it with the time of day, then leaves
 one waiting for a line on a terminal. Before its Docker checks, with `saveAfter` set to 15 seconds,
 `linux` waits for the guest to be saved, checks that a command resumes it with what it wrote to
@@ -1348,6 +1431,8 @@ games has been run, nor any game on a GPU that draws.
 - **A command in the background takes some of what is typed** in the Terminal it was started from, as
   any background program that reads its input does: there are no process groups to stop it. Give one
   with a window no input, as in `linux code < /dev/null &`.
+- **Only [a command of the host's](#desktop-commands-in-linux) itself is sent `SIGHUP`**, not what it
+  started, which may go on after it.
 - **A command does not outlive the computer stopping**: its program is saved with the guest, but
   its connection to `linux` is gone as the guest resumes.
 - **A guest that takes over a minute to save as the computer stops is not kept**: it starts again

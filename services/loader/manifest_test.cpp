@@ -518,6 +518,30 @@ int run() {
     repeated.optional = {"stats"};
     expectRefused(repeated, nullptr, "repeated");
 
+    // One that only bounds the program leaves out what the program does not declare, `jit` too, but
+    // is checked as any other is.
+    loader::Permissions bounding = {{"logger", "vfs", "stats", "windows"}, true, true};
+    bounding.bounds = true;
+    if (!loader::narrow(declared, &bounding, nullptr, result, narrowError) || !result.restricted ||
+        result.bounds || (result.jit != declared.jit) || !loader::allows(result, "stats", scopes) ||
+        !loader::allows(result, "vfs", scopes) || loader::allows(result, "loader", scopes) ||
+        loader::allows(result, "windows", scopes) || loader::allows(result, "devices", scopes)) {
+      std::fprintf(stderr, "A bounding request was not narrowed to what was declared.\n");
+      ++failures;
+    }
+    loader::Permissions host = {{"network", "network:internet/example.com"}, true};
+    host.bounds = true;
+    const loader::Permissions internet = {{"network:internet"}};
+    if (!loader::narrow(internet, &host, nullptr, result, narrowError) ||
+        !loader::allows(result, "network", scopes) ||
+        (scopes != std::vector<std::string>{"internet/example.com"})) {
+      std::fprintf(stderr, "A bounding request did not narrow a scope.\n");
+      ++failures;
+    }
+    loader::Permissions repeating = {{"stats", "stats"}, true};
+    repeating.bounds = true;
+    expectRefused(repeating, nullptr, "repeated");
+
     // A restricted launcher bounds what it starts, with or without a request of its own.
     const loader::Permissions ceiling = {
         {"logger", "loader", "stats", "devices", "windows"}, true, false};
@@ -863,6 +887,13 @@ int run() {
       std::fprintf(stderr, "A restriction's view wider than its launcher's was accepted.\n");
       ++failures;
     }
+    asked.bounds = true;
+    if (!loader::narrow(loader::fullAccess(), &asked, &ceiling, result, narrowError) ||
+        !view::within(result.files, launcher) || !view::within(result.files, asked.files)) {
+      std::fprintf(stderr, "A bounding view was not narrowed to its launcher's.\n");
+      ++failures;
+    }
+    asked.bounds = false;
 
     // A private /tmp is made inside the launcher's, and seen, writable, at /tmp.
     asked.files = FileView{};

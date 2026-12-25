@@ -255,6 +255,16 @@ profile.
 - **`sandbox <profile> [--] <command> [arguments...]`** runs a command under a profile and exits with
   its status. It is an ordinary launch, so the profile only narrows what `sandbox` has, and a
   program can use it to confine itself. With no arguments it lists the profiles.
+- **`linux --desktop <profile>`** runs the commands that programs in Linux ask for under it, narrowed
+  to what [their virtual machine](../services/vms.md#desktop-commands-in-linux) was given.
+
+The system ships three besides `Full access`:
+
+| Profile | Gives |
+|---|---|
+| `Agent` | `~/Projects` to change, the internet, and keys and passwords, asked about at their first use |
+| `Inspect` | The settings to read, the computer's programs, memory, disks and devices, and its battery |
+| `Diagnose` | What `Inspect` gives, and the system log |
 
 A profile never gives more than wherever it is started from has, so a sandboxed program cannot widen
 itself by editing the profiles; and since the settings are among the paths no file view may write,
@@ -379,6 +389,12 @@ less of on its [review sheet](../services/policy.md#the-review-sheet) cannot tel
 left with, so a browser names the network scopes its network process would use this way. One that
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
 grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.
+
+One with `bounds` is a bound rather than what the program is to have: the program has what of its
+`uses`, `jit` and view the declaration and the launcher both allow, a scope or folder narrowed to the
+part of it all three hold, and the launch does not fail for the rest. A [sandbox
+profile](#sandbox-profiles) is applied this way, since one profile is for programs that each declare
+something else.
 
 A restriction may also set a ceiling on the program's memory, `memory`, in bytes, which the
 Loader makes the process's page limit before it starts

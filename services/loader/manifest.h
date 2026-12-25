@@ -477,6 +477,11 @@ struct Permissions {
   // kept, or lowered, for everything started under one. See library/loader.md#restricted-launch.
   uint64_t memory = 0;
 
+  // In a restricted launch's request only: the program has what of the request the declaration and
+  // the launcher both allow, rather than the launch failing for what they do not. See
+  // library/loader.md#restricted-launch.
+  bool bounds = false;
+
   bool operator==(const Permissions &) const = default;
 };
 
@@ -515,7 +520,8 @@ bool checkRestriction(const Permissions &requested, std::string &error);
 // which must pass checkRestriction and be within both the declaration and the ceiling, with those
 // of its `optional` entries that are within both. False, with
 // `error` saying which entry was not, otherwise: a restricted launch that cannot have what it asked
-// for fails rather than running with something else. A request whose files are the full view
+// for fails rather than running with something else, unless the request only `bounds` the program,
+// which then has what all of them allow. A request whose files are the full view
 // asks for none, and keeps the view of the declaration and ceiling. A request's
 // `files.temporary` names a private /tmp to make inside the one the bound sees.
 // Its memory ceiling is the lower of the request's and the bound's.

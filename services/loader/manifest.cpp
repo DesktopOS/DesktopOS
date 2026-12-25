@@ -816,6 +816,34 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
   if (!checkRestriction(*requested, error)) {
     return false;
   }
+
+  // A request's `temporary` names a private /tmp to make inside the launcher's; see
+  // services/files.md#private-tmp.
+  auto files = requested->files;
+  auto temporary = std::move(files.temporary);
+  files.temporary.clear();
+  if (!files.full && !filesystem::view::checkGrants(files.grants, error)) {
+    return false;
+  }
+  if (!temporary.empty() && !filesystem::view::checkTemporary(temporary)) {
+    error = "\"" + temporary + "\" cannot name a private /tmp";
+    return false;
+  }
+
+  if (requested->bounds) {
+    auto limit = *requested;
+    limit.restricted = true;
+    limit.bounds = false;
+    limit.files = std::move(files);
+    limit.uses.insert(limit.uses.end(), limit.optional.begin(), limit.optional.end());
+    limit.optional.clear();
+    result = intersect(bound, limit);
+    if (!temporary.empty()) {
+      result.files = filesystem::view::withTemporary(std::move(result.files), temporary);
+    }
+    return true;
+  }
+
   for (const auto &entry : requested->uses) {
     if (!covers(bound, entry)) {
       error = "use \"" + entry + "\" is more than " +
@@ -830,22 +858,8 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
     return false;
   }
 
-  // A request's `temporary` names a private /tmp to make inside the launcher's; see
-  // services/files.md#private-tmp.
-  auto files = requested->files;
-  auto temporary = std::move(files.temporary);
-  files.temporary.clear();
-  if (!files.full) {
-    if (!filesystem::view::checkGrants(files.grants, error)) {
-      return false;
-    }
-    if (!filesystem::view::within(files, bound.files)) {
-      error = "its files are more than its launcher sees";
-      return false;
-    }
-  }
-  if (!temporary.empty() && !filesystem::view::checkTemporary(temporary)) {
-    error = "\"" + temporary + "\" cannot name a private /tmp";
+  if (!files.full && !filesystem::view::within(files, bound.files)) {
+    error = "its files are more than its launcher sees";
     return false;
   }
 

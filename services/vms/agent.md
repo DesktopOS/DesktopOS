@@ -55,6 +55,13 @@ The guest's address is 3 and the host's 2.
 - **Game controllers.** For each [game controller](../vms.md#game-controllers) Linux is given, the
   worker connects to the guest's port 1028 and sends Controller. The agent makes a device of it,
   which is there until the connection ends ([below](#controllers)).
+- **The host's commands.** For each command a program in Linux runs with
+  [`desktop`](../vms.md#desktop-commands-in-linux), the agent connects to the host's port 1026 and sends
+  Desktop, which VmManager answers with DesktopAnswer. Where that is 0, the connection is then a
+  command's the other way around: `desktop` sends Start, Input, InputEnd and Resize, and the `linux`
+  that runs the command answers with Output and Exit. No arguments in Start ask for the guide
+  `desktop --help` prints. The host reads only a terminal's variables, `TERM` and `COLORTERM`, of
+  Start's, and ignores its image, Terminal and `allowed`. Either end closing the connection ends the command.
 
 ## Messages
 
@@ -65,9 +72,9 @@ a list of texts is a 32-bit count and the texts.
 
 | Type | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | agent | `u32` version, 18, `u32` the ID in Linux of the thread that makes Changes |
+| 1 | Hello | agent | `u32` version, 19, `u32` the ID in Linux of the thread that makes Changes |
 | 2 | Time | worker | `i64` the time, in nanoseconds since 1970 UTC |
-| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image, text the Terminal's ID |
+| 3 | Start | caller | `u32` flags, `u16` rows, `u16` columns, texts arguments, texts environment, text directory, text image, text the Terminal's ID, `u32` allowed |
 | 4 | Input | caller | the bytes |
 | 5 | InputEnd | caller | none |
 | 6 | Resize | caller | `u16` rows, `u16` columns |
@@ -123,6 +130,8 @@ a list of texts is a 32-bit count and the texts.
 | 56 | GetReport | agent | `u32` ID, `u32` the feature report's ID |
 | 57 | SetReport | agent | `u32` ID, or 0 for no answer, `u32` kind (1 output, 2 feature), `u32` the report's ID, its body |
 | 58 | Report | worker | `u32` ID, `u32` the `errno` value it failed with or 0, the body of the report GetReport asked for |
+| 59 | Desktop | agent | `u32` allowed, or 0 for none |
+| 60 | DesktopAnswer | host | `u32` 0 the command may be sent, 1 nothing allows one, 2 too many run |
 
 - **Prepare** has the agent mount the disk and the shared folders, those not mounted, and let
   commands start. A command waits until then.
@@ -141,7 +150,12 @@ a list of texts is a 32-bit count and the texts.
   shell, `SHELL` named with a leading `-`; otherwise the first is a path, or a name looked up in
   `PATH`, both in the environment. The environment variables are added to the agent's. A directory
   that begins with `~` is in the user's home, and one that is not there, or is not absolute, is the
-  user's home. Flag 4 starts an [application](#applications) instead.
+  user's home. Flag 4 starts an [application](#applications) instead. `allowed` is what
+  `VmManager.run` named the caller by where it runs [the host's
+  commands](../vms.md#desktop-commands-in-linux), or 0. The agent gives the command a number of its own
+  in `DESKTOP_COMMAND`, which stays as it is when a command that [kept its
+  terminal](#commands-that-keep-their-terminals) is started again by another caller, and sends that
+  caller's `allowed` in Desktop.
 - **An environment that is not installed** is installed without asking with flag 2, and after asking
   on the terminal with flag 1, in Output on stream 2 and the Input that answers. Without either, the
   agent says it is not installed. Input sent while it installs is kept for the command, but for

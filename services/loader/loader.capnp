@@ -298,6 +298,11 @@ struct Restriction {
   # program launches in turn. A program reaching it is ended at its next page fault. See
   # library/loader.md#restricted-launch.
   memory @6 :UInt64;
+
+  # Whether all of this only bounds the program, as a sandbox profile does: it then has what of
+  # `uses`, `optional`, `jit` and `files` its manifest and its launcher both allow, rather than the
+  # launch failing for what they do not. See library/loader.md#restricted-launch.
+  bounds @7 :Bool;
 }
 
 # What a person approved of an application's declaration, which narrows it when it is opened. See

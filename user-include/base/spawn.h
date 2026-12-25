@@ -59,6 +59,10 @@ struct SpawnRestriction {
   // The most memory, in bytes, the child may own, or zero for none of its own. This process's own
   // ceiling still bounds it. A child reaching it is ended.
   uint64_t memory = 0;
+
+  // Whether the rest only bounds the child, as a sandbox profile does: it has what of it its
+  // manifest and this process both allow, rather than the launch failing for what they do not.
+  bool bounds = false;
 };
 
 // Arguments for starting a program, and the result.
