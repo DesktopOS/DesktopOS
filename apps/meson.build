@@ -340,6 +340,7 @@ program_sources += {
     'testsuite/messages.cpp',
     'testsuite/window.cpp',
     'testsuite/strings.cpp',
+    'testsuite/mappedcopies.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',
     'testsuite/gpusharing.cpp',

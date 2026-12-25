@@ -162,6 +162,18 @@ SystemCall SystemCallError exceptionResolve(ExceptionHandle exception,
 // may be null for zeros). Returns kSuccess if a handler resumes it; otherwise the process ends with
 // `exitCode` and this does not return.
 SystemCall SystemCallError exceptionRaise(uint32_t code, const uint64_t *data, long exitCode);
+
+// Names a routine of the calling process that recovers from a page its pager fails, so that a copy
+// can report what it could not read. When a load or store in [start, end) needs such a page, no
+// exception is raised, and no stage is asked: the thread goes on at `recovery` with the
+// SystemCallError the pager gave in rax or x0, the address in rdx or x1, and every other register
+// as the instruction found it. A fault of any other kind there is an exception as elsewhere.
+//
+// For the base library, which names its own copy (copyMapped in base/mapped.h) before the program
+// runs. A process has one such routine for its life: kAlready once it has. kInvalid if the range is
+// empty or it or `recovery` is outside user memory, or `recovery` is inside the range.
+SystemCall SystemCallError exceptionSetRecovery(const void *start, const void *end,
+                                                const void *recovery);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

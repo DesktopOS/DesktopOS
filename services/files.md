@@ -36,10 +36,12 @@ pinned: every page is produced at creation, and none is compressed, discarded, m
 or reclaimed (see [Devices](../drivers/README.md#devices)).
 
 On a pager miss, the kernel groups a run of missing pages into a request and marks
-them pending. Other faults in that run share the request. The port packet uses
-request-owned storage rather than requiring queue allocation. Supply, failure and
-detach wake waiters, which retry against current mapping state. A refused write
-carries its error back to the waiter without making the page permanently failed.
+them pending. Other faults in that run share the request, which also says which page
+was needed first. The port packet uses request-owned storage rather than requiring queue
+allocation. Supply, failure and detach wake waiters, which retry against current mapping
+state. A failure or a refused write answers each page of a request apart, carries its error
+back to whoever waits for that page, and leaves nothing on the page: the next access asks the
+pager again.
 
 The mapping can install translations for already-present pages ahead of the fault.
 Pager supply moves frames from the staging pageset after revoking its old mappings;
@@ -91,10 +93,8 @@ directory ([vms.md](vms.md#linux-files-on-the-host)).
   `Format::store`, up to the file's last byte rather than the end of its page. The volume's
   `Reader` has no device: its staging buffers are memory of the process's own, and a block
   transfer fails.
-- **A failure may pass.** A page `fetch` could not produce is failed, which wakes those
-  waiting for it with the error, and then discarded, which the kernel takes as
-  forgetting the failure (`pagerDiscardPages`), so the next access asks again. A disk's
-  failure stays, since its next read would fail too.
+- **A run it cannot fetch fails whole.** What failed is the server rather than a block of the
+  file, so the pages around it are not tried alone, as a [disk's are](#reads-that-fail).
 - **Others change it** (`Format::changedElsewhere`). A directory's listing serves for a
   second (`kListingLifetime` in [volume.cpp](../library/filesystem/volume.cpp)), as Linux's
   SMB client caches attributes by default, or for 30 seconds while the format holds it
@@ -123,10 +123,45 @@ directory ([vms.md](vms.md#linux-files-on-the-host)).
   the handle it waits on. A later watch starts it again, as it does if the format stopped
   giving signs.
 
-Reading a page that failed through a mapping, as `read()` does, ends the reading program,
-as a failed disk read does; a server that does not answer therefore ends what reads from
-it, until a read that copies through the kernel, as `pagesetWrite` does for writes, lets
-`read()` report `EIO` instead.
+### Reads that fail
+
+A file system cannot always supply a page: a disk cannot read a block, a block's contents do not
+match its pointer's check, a disk is pulled out, or a share's server does not answer. `read()`,
+`pread()` and what is built on them then return what POSIX has them return: the bytes before the
+first page that could not be had, or `EIO` if there are none, with the file's position after what
+was returned. They still copy from the file's mapping, with
+[a copy that recovers](../kernel/exceptions.md#recovering-from-a-failed-page). A program that maps
+a file itself is ended by a load from such a page, as `SIGBUS` ends one on Linux and macOS, or
+handles the signal.
+
+One bad block costs a reader that block. The kernel asks for a run of pages at a time, and a disk
+or a check fails the read of them all, so the volume then reads them alone
+(`Volume::State::salvage` in [volume.cpp](../library/filesystem/volume.cpp)), from the page the
+reader needs up to the first that fails. It fails that page, supplies those before it, and gives up
+the rest of the request (`pagerReleasePages`), so the pages after it are asked for when something
+reads them. Stopping at the first failure bounds the wait for a disk that has stopped answering and
+takes seconds to fail each read.
+
+No failure is remembered. Each access to the page asks for it again, so a read succeeds once a
+server answers or a disk manages the block, and a program that keeps trying keeps the device trying.
+A write to a page that cannot be read fails with `EIO` too, even one that covers it whole, since a
+page is read before it is written; a damaged file is replaced by writing a new one.
+
+The copy costs a read nothing that can be told from `memcpy` past the smallest sizes. The time one
+call takes, of a file whose pages are all in memory, on x86_64 under KVM on a Core i9-9980XE,
+2026-12-25 (`tools/run.py test x86_64 --headless --tests measureCachedReads --command-line
+measure=cachedreads`):
+
+| Bytes | `pread` | `copyMapped` | `memcpy` from the mapping |
+|---:|---:|---:|---:|
+| 16 | 99 ns | 8 ns | 4 ns |
+| 256 | 103 ns | 18 ns | 17 ns |
+| 4 KB | 330 ns | 213 ns | 205 ns |
+| 64 KB | 3.6 µs | 3.4 µs | 3.4 µs |
+| 1 MB | 89 µs | 89 µs | 88 µs |
+
+`useFormatting` spoils one block in the middle of a file and checks what reads and writes return
+around it, and `useUsbHotplug` reads a file of a disk that was pulled out.
 
 ### Reading ahead
 

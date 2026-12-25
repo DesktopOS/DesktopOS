@@ -184,7 +184,9 @@ rewritten where this system has no POSIX equivalent underneath
   Stored past the cache it moves once, but a program that then reads the copy fetches it from memory.
   Half is where a copy's source and destination no longer fit in the cache together. The size of the
   cache is asked of the processor, at the first copy of 256 KB or more. `memmove` and `memset` store
-  through the cache at every size, and smaller copies are llvm-libc's.
+  through the cache at every size, and smaller copies are llvm-libc's. `read()` copies with a
+  [routine of its own](../kernel/exceptions.md#recovering-from-a-failed-page), which goes past the
+  cache from the same size.
 
   `memspeed copies` compares the ways to make a large copy, between the same buffers each time and
   between ones no longer cached, with and without reading each copy. In GB/s, one run on each laptop

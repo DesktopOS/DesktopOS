@@ -280,6 +280,20 @@ public:
   // The stage's channel, or one with no channel if there is none or its reader has closed it.
   ExceptionStageRecord exceptionStage(desktop::ExceptionStage stage);
 
+  // Names the routine whose accesses to pages a pager fails are recovered: those from [start, end)
+  // go on at `recovery`. False if the process has named one, which it keeps. See
+  // exceptionSetRecovery.
+  bool setFaultRecovery(uintptr_t start, uintptr_t end, uintptr_t recovery);
+
+  // Where a thread whose access at `pc` needed a page its pager failed goes on, or zero if the
+  // failure is an exception.
+  uintptr_t faultRecovery(uintptr_t pc) const {
+    return (recovers_.load(std::memory_order_acquire) && (pc >= recoveryStart_) &&
+            (pc < recoveryEnd_))
+               ? recovery_
+               : 0;
+  }
+
 private:
   friend class Thread;
 
@@ -367,6 +381,13 @@ private:
   // threads.
   static constexpr size_t kExceptionStages = 3;
   ExceptionStageRecord exceptionStages_[kExceptionStages];
+
+  // See setFaultRecovery. Written once, before recovers_ says they may be read, so a fault reads
+  // them with no lock.
+  std::atomic<bool> recovers_ = false;
+  uintptr_t recoveryStart_ = 0;
+  uintptr_t recoveryEnd_ = 0;
+  uintptr_t recovery_ = 0;
 };
 
 // A thread's links on a run queue and on the reaper's list (the process thread list hook is

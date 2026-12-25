@@ -292,6 +292,17 @@ void pageFaultHandler(TrapFrame *frame) {
       exception.pagerError = static_cast<int32_t>(refusal);
     }
 
+    // A copy that reports what it could not read goes on where it said to; see
+    // exceptionSetRecovery.
+    if (exception.pagerError && (exception.access != ExceptionAccess::kFetch)) {
+      if (auto recovery = currentProcess()->faultRecovery(frame->elr)) {
+        frame->elr = recovery;
+        frame->x[0] = static_cast<uint64_t>(refusal);
+        frame->x[1] = address;
+        return;
+      }
+    }
+
     if (currentThread()->raiseException(exception)) {
       return;
     }

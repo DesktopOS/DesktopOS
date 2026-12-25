@@ -161,8 +161,8 @@ length or time are. Requests wait while it tries, for up to 20 seconds, waiting 
 tries; a server that answers and refuses the login or the share is not asked again. After that,
 requests fail at once for 10 seconds before the next one tries again, so a server that has gone
 holds up a program, or `sync()` and shutting down, for a bounded time. What writeback could not
-write is kept and written later, and a read that fails ends the program reading, as in
-[formats without a device](files.md#formats-without-a-device).
+write is kept and written later, and a read fails with `EIO`, though one through a program's own
+mapping of the file ends the program ([reads that fail](files.md#reads-that-fail)).
 
 A connection lost within 10 seconds of being made is made again only after a pause: half a second
 the first time, twice as long each time in a row, and at most 16 seconds. A server that accepts
@@ -182,8 +182,6 @@ the [saved shares](#saved-shares) are connected again after SmbFs ends or the ma
 
 ## Limitations
 
-- A program reading a page the server did not supply ends; see
-  [formats without a device](files.md#formats-without-a-device).
 - No durable handles: a file is opened again by path after a lost connection, so one renamed or
   replaced elsewhere meanwhile is opened as what has its name now, and a removed file something
   still has is reopened by its hidden name, or not at all if a rename replaced it.

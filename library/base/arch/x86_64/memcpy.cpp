@@ -10,6 +10,10 @@
 #include <cpuid.h>
 #include <immintrin.h>
 
+// Whether a copy of `size` bytes is stored past the cache. Shared with the base library's other
+// copy (mapped.cpp).
+extern "C" [[gnu::visibility("hidden")]] bool __desktop_copiesPastCache(size_t size);
+
 // llvm-libc's memcpy, with two ways of its own to make a large copy, both a cache line at a time.
 // See library/README.md#the-c-library, which has the measurements; apps/memspeed makes them.
 namespace {
@@ -96,7 +100,7 @@ void copyLines(unsigned char *into, const unsigned char *from, size_t size) {
 [[gnu::noinline]] void *copyLarge(void *into, const void *from, size_t size) {
   auto *to = static_cast<unsigned char *>(into);
   const auto *source = static_cast<const unsigned char *>(from);
-  if (size >= kLeastStreamed && size >= streamedFrom()) {
+  if (__desktop_copiesPastCache(size)) {
     copyLines<true>(to, source, size);
   } else {
     copyLines<false>(to, source, size);
@@ -104,6 +108,10 @@ void copyLines(unsigned char *into, const unsigned char *from, size_t size) {
   return into;
 }
 } // namespace
+
+bool __desktop_copiesPastCache(size_t size) {
+  return (size >= kLeastStreamed) && (size >= streamedFrom());
+}
 
 extern "C" [[gnu::visibility("default")]] void *memcpy(void *__restrict into,
                                                        const void *__restrict from, size_t size) {

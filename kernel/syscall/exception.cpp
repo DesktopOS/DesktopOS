@@ -271,6 +271,19 @@ SystemCallError exceptionRaise(uint32_t code, const uint64_t *data, long exitCod
   terminateCurrentThread();
 }
 
+SystemCallError exceptionSetRecovery(const void *start, const void *end, const void *recovery) {
+  auto from = reinterpret_cast<uintptr_t>(start);
+  auto to = reinterpret_cast<uintptr_t>(end);
+  auto at = reinterpret_cast<uintptr_t>(recovery);
+  if ((from >= to) || !isUserRange(start, to - from) || !isUserRange(recovery, 1) ||
+      ((at >= from) && (at < to))) {
+    return SystemCallError::kInvalid;
+  }
+
+  return currentProcess()->setFaultRecovery(from, to, at) ? SystemCallError::kSuccess
+                                                          : SystemCallError::kAlready;
+}
+
 SystemCallError threadSuspend(ThreadHandle value, SuspendHandle *suspension) {
   auto &caller = *currentProcess();
   if (!isWritable(caller.addressSpace(), suspension)) {

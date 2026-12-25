@@ -461,6 +461,19 @@ bool Process::setExceptionStage(ExceptionStage stage, ExceptionStageRecord recor
   return true;
 }
 
+bool Process::setFaultRecovery(uintptr_t start, uintptr_t end, uintptr_t recovery) {
+  Spinlock::Region lock(lock_);
+  if (recovers_.load(std::memory_order_relaxed)) {
+    return false;
+  }
+
+  recoveryStart_ = start;
+  recoveryEnd_ = end;
+  recovery_ = recovery;
+  recovers_.store(true, std::memory_order_release);
+  return true;
+}
+
 Process::ExceptionStageRecord Process::exceptionStage(ExceptionStage stage) {
   ExceptionStageRecord record;
 

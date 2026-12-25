@@ -4,23 +4,15 @@ Status: proposal. Shares are mounted under `/Volumes`, read and written there un
 connected again after a lost connection ([smb.md](smb.md)), over the
 [SMB client](../library/smb.md), with logins the [key agent](keys.md#ntlm) keeps; Files connects
 and disconnects them ([apps/files](../apps/files/README.md#shares)), and saved ones are connected
-again at startup. This describes what remains: reads that report failure, and durable handles.
+again at startup. This describes what remains: durable handles.
 
-## Reads that fail
+## Durable handles
 
-A share is connected again after a lost connection ([smb.md](smb.md#lost-connections)), but a read
-the server never answers still ends the program reading, since `read()` copies from the file's
-mapping ([files.md](files.md#formats-without-a-device)). A kernel copy for reads, as `pagesetWrite`
-is for writes, would let `read()` report `EIO`, for every file system; whether it costs reads of
-local files anything measurable is the question to answer first.
+Durable handles would keep files open across a [lost connection](smb.md#lost-connections), so a
+file renamed or replaced elsewhere meanwhile is not opened again as another.
 
-Durable handles would keep files open across a lost connection, so a file renamed or replaced
-elsewhere meanwhile is not opened again as another.
+## Later
 
-## Phases
-
-1. **Reads that report `EIO`**, once measured, and durable handles.
-
-Later, each its own proposal when needed: finding `.local` names and `_smb._tcp` servers
+Each its own proposal when needed: finding `.local` names and `_smb._tcp` servers
 (the network service has no mDNS), WS-Discovery, forwarding byte-range locks to the server,
 server-side copy, multichannel and DFS.

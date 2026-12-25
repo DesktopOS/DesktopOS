@@ -20,6 +20,7 @@
 #include <base/interrupt.h>
 #include <base/ioport.h>
 #include <base/log.h>
+#include <base/mapped.h>
 #include <base/memory.h>
 #include <base/object.h>
 #include <base/pager.h>
@@ -206,6 +207,7 @@ int testLinuxRestarted();
 int fuzzGuests(const std::string &seed, const std::string &guests);
 int testHandleInfo();
 int testMemoryFunctions();
+int testMappedCopies();
 int testSignals();
 int attentionChild(const char *scenario);
 int testAttention();
@@ -10610,7 +10612,16 @@ static int useSmbMount() {
   check((saved.size() == 1) && savedUrl && savedUrl->isString() && (savedUrl->asString() == url),
         "connecting with --save did not save the share");
 
+  // A file still open once the share has gone says so, rather than ending what reads it.
+  auto left = open((target + "/big.bin").c_str(), O_RDONLY);
   run({"smb", "disconnect", target}, 0);
+  char unread = 0;
+  errno = 0;
+  check((left >= 0) && (pread(left, &unread, 1, 0) == -1) && (errno == EIO),
+        "reading a file of a share that has gone did not fail with EIO");
+  if (left >= 0) {
+    close(left);
+  }
   struct stat gone{};
   if (!stat(target.c_str(), &gone)) {
     desktop::base::logError("%s is still there after smb disconnect.", target.c_str());
@@ -15236,6 +15247,83 @@ static int measureWrites() {
     }
     failures += unlink(path.c_str()) != 0;
   }
+  return failures;
+}
+
+// Times reads of a file on the user volume whose pages are all in memory, in reads of 16 bytes to
+// 1 MB, each three ways: pread(), copyMapped (base/mapped.h), which it copies with, and memcpy from
+// a mapping of the file, which cannot report a page that fails. Logs the median of what one took.
+// See services/files.md, Reads that fail.
+static int measureCachedReads() {
+  constexpr size_t kLength = 32 * 1024 * 1024;
+  constexpr size_t kMostReads = 100000;
+  constexpr int kRepeats = 9;
+  const std::string path = "/Home/measure-cached-reads";
+  int failures = 0;
+
+  std::vector<unsigned char> buffer(1024 * 1024, 0x5a);
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+  for (size_t done = 0; (descriptor >= 0) && (done < kLength); done += buffer.size()) {
+    failures +=
+        write(descriptor, buffer.data(), buffer.size()) != static_cast<ssize_t>(buffer.size());
+  }
+  auto *mapping = static_cast<unsigned char *>(
+      (descriptor < 0) ? MAP_FAILED : mmap(nullptr, kLength, PROT_READ, MAP_SHARED, descriptor, 0));
+  if (failures || (mapping == MAP_FAILED)) {
+    desktop::base::logError("Measuring cached reads: the file could not be made: errno %d.", errno);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    unlink(path.c_str());
+    return failures + 1;
+  }
+
+  void *(*volatile copy)(void *, const void *, size_t) = memcpy;
+  const std::function<bool(size_t, size_t)> ways[] = {
+      [&](size_t offset, size_t size) {
+        return pread(descriptor, buffer.data(), size, static_cast<off_t>(offset)) ==
+               static_cast<ssize_t>(size);
+      },
+      [&](size_t offset, size_t size) {
+        size_t copied = 0;
+        return desktop::base::copyMapped(buffer.data(), mapping + offset, size, &copied) ==
+               desktop::SystemCallError::kSuccess;
+      },
+      [&](size_t offset, size_t size) {
+        copy(buffer.data(), mapping + offset, size);
+        return true;
+      },
+  };
+
+  for (size_t size : {size_t(16), size_t(256), size_t(4096), size_t(65536), size_t(1024 * 1024)}) {
+    // The same reads each way, one way after another in every repeat, after one that is not
+    // counted and touches every page.
+    auto reads = std::min(kMostReads, 4 * kLength / size);
+    uint64_t took[std::size(ways)][kRepeats] = {};
+    for (int repeat = -1; repeat < kRepeats; ++repeat) {
+      for (size_t way = 0; way < std::size(ways); ++way) {
+        auto start = nowMicroseconds();
+        for (size_t index = 0; index < reads; ++index) {
+          failures += !ways[way]((index * size) % kLength, size);
+        }
+        if (repeat >= 0) {
+          took[way][repeat] = (nowMicroseconds() - start) * 1000 / reads;
+        }
+      }
+    }
+    for (auto &way : took) {
+      std::sort(std::begin(way), std::end(way));
+    }
+    desktop::base::logInfo(
+        "Measuring cached reads: %zu bytes: pread %llu ns, copyMapped %llu ns, memcpy %llu ns.",
+        size, static_cast<unsigned long long>(took[0][kRepeats / 2]),
+        static_cast<unsigned long long>(took[1][kRepeats / 2]),
+        static_cast<unsigned long long>(took[2][kRepeats / 2]));
+  }
+
+  munmap(mapping, kLength);
+  close(descriptor);
+  failures += unlink(path.c_str()) != 0;
   return failures;
 }
 
@@ -32321,6 +32409,13 @@ static int usbStaleMappingChild() {
     return 5;
   }
 
+  // A read says so; a load from the mapping ends the program.
+  char byte = 0;
+  errno = 0;
+  if ((pread(descriptor, &byte, 1, 0) != -1) || (errno != EIO)) {
+    desktop::base::logError("Reading a file of a removed USB disk said errno %d.", errno);
+    return 7;
+  }
   auto stale = mapping[0];
   desktop::base::logError("A removed USB mapping remained readable as %u.", stale);
   return 6;
@@ -32977,17 +33072,17 @@ static desktop::base::Async<bool> volumeBlock(desktop::rpc::Block::Client &block
 }
 
 // Spoils, through the claim on its partition, a block of a desktopfs volume: with `file` empty, the
-// block of its root directory, and its copy too with `copy`, and otherwise the one data block of
-// the file of that name in it,
-// reading the way there as services/desktopfs/desktopfs.h lays it out: the superblock's mirror
-// distance at byte 112, the newest of the four checkpoints at the start, each with its generation
-// at 0 and the object table's header at 128, a header's depth at byte 1 and its root pointer at
-// 72, a pointer's block in the low 48 bits of its first eight bytes with its flags above, and a
-// directory record's object at 0, its length at 8, its name's at 12 and its name at 16. Only for a
-// volume in the clear whose table and root directory are a block each, and whose root directory is
-// mirrored. False, having said why, if it is not one.
+// block of its root directory, and its copy too with `copy`, and otherwise data block `page` of the
+// file of that name in it, reading the way there as services/desktopfs/desktopfs.h lays it out: the
+// superblock's mirror distance at byte 112, the newest of the four checkpoints at the start, each
+// with its generation at 0 and the object table's header at 128, a header's depth at byte 1 and its
+// root pointer at 72, a pointer of 32 bytes with its block in the low 48 bits of its first eight
+// and its flags above, and a directory record's object at 0, its length at 8, its name's at 12 and
+// its name at 16. Only for a volume in the clear whose table and root directory are a block each,
+// and whose root directory is mirrored, and for a file of one block or of one block of pointers.
+// False, having said why, if it is not one.
 static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transport,
-                                             std::string file, bool copy = false) {
+                                             std::string file, bool copy, uint32_t page) {
   desktop::rpc::Block::Client block(transport);
   auto info = co_await block.infoRequest().send();
   auto blockSize = info.ok() ? info.results().getBlockSize() : 0;
@@ -33059,15 +33154,25 @@ static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transpo
       }
       at += length;
     }
+    constexpr uint32_t kPointerSize = 32;
     spoiled = 0;
-    if (number && (number < kBlock / 128) && !headers[number * 128 + 1]) {
+    if (number && (number < kBlock / 128)) {
+      auto depth = headers[number * 128 + 1];
       memcpy(&spoiled, headers.data() + number * 128 + 72, sizeof(spoiled));
+      spoiled &= kBlockMask;
+      if (spoiled && (depth == 1) && (page < kBlock / kPointerSize)) {
+        if (!co_await volumeBlock(block, per, spoiled, buffer, false)) {
+          co_return false;
+        }
+        spoiled = read64(page * kPointerSize) & kBlockMask;
+      } else if (depth || page) {
+        spoiled = 0;
+      }
     }
-    spoiled &= kBlockMask;
     if (!spoiled) {
-      desktop::base::logError("Formatting: %s is not a file of one block in the table's first "
+      desktop::base::logError("Formatting: block %u of %s was not found from the table's first "
                               "block.",
-                              file.c_str());
+                              page, file.c_str());
       co_return false;
     }
   }
@@ -33090,7 +33195,7 @@ static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transpo
                            static_cast<unsigned long long>(spoiled),
                            static_cast<unsigned long long>(spoiled ^ mirror));
   } else {
-    desktop::base::logInfo("Formatting: spoiled %s's data block %llu.", file.c_str(),
+    desktop::base::logInfo("Formatting: spoiled block %u of %s, block %llu.", page, file.c_str(),
                            static_cast<unsigned long long>(spoiled));
   }
   co_return (co_await block.flushRequest().send()).ok();
@@ -33100,12 +33205,13 @@ static desktop::base::Async<bool> spoilBlock(desktop::base::rpc::Client &transpo
 // writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
 // what is read afterward comes from the volume as it was left on the device. With `damageKeys`, the
 // start's copy of the key area is overwritten meanwhile, and with `spoil`, a block, as spoilBlock
-// takes it: "/" for the root directory's, "//" for that and its copy, and a name for that file's
-// data.
+// takes it: "/" for the root directory's, "//" for that and its copy, and a name for block `page`
+// of that file's data.
 static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
                                           desktop::rpc::VolumeRegistry::Client &volumes,
                                           desktop::rpc::Vfs::Client &vfs, std::string source,
-                                          bool &ok, bool damageKeys, std::string spoil) {
+                                          bool &ok, bool damageKeys, std::string spoil,
+                                          uint32_t page) {
   auto request = volumes.claimRequest();
   request.setName(source.c_str());
   auto claimed = co_await request.send();
@@ -33119,7 +33225,7 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
     }
     if (ok && !spoil.empty()) {
       ok = co_await spoilBlock(transport, spoil.starts_with("/") ? std::string() : spoil,
-                               spoil == "//");
+                               spoil == "//", page);
     }
     transport.stop();
   }
@@ -33146,7 +33252,7 @@ static std::string sourceOf(const char *target) {
 // block, as withdrawVolume takes it. Without `again`, for a volume left so that it will not mount,
 // it is not waited for.
 static bool withdrawMount(const char *target, bool damageKeys = false, std::string spoil = {},
-                          bool again = true) {
+                          bool again = true, uint32_t page = 0) {
   auto source = sourceOf(target);
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -33168,7 +33274,8 @@ static bool withdrawMount(const char *target, bool damageKeys = false, std::stri
     desktop::rpc::Vfs::Client vfs(vfsTransport);
     volumesTransport.start();
     vfsTransport.start();
-    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn, damageKeys, spoil));
+    executor.spawn(
+        withdrawVolume(executor, volumes, vfs, source, withdrawn, damageKeys, spoil, page));
     executor.run();
     volumesTransport.close();
     vfsTransport.close();
@@ -33846,6 +33953,85 @@ static int keepsReplicas(const char *target) {
   return failures;
 }
 
+// One damaged block in the middle of a longer file costs a reader that block and nothing else
+// (services/files.md#reads-that-fail): a read up to it is short, one at it fails with EIO as often
+// as it is tried, without moving the position, and everything after it reads.
+static int readsAroundDamage(const char *target) {
+  constexpr char kName[] = "Damaged.bin";
+  constexpr size_t kPage = 4096;
+  constexpr size_t kPages = 48;
+  constexpr size_t kDamaged = 20;
+  auto path = std::string(target) + "/" + kName;
+  std::string contents(kPages * kPage - 100, '\0');
+  for (size_t index = 0; index < contents.size(); ++index) {
+    contents[index] = static_cast<char>((index * 7 + index / kPage + 1) % 251);
+  }
+  auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  auto ok = (descriptor >= 0) && (write(descriptor, contents.data(), contents.size()) ==
+                                  static_cast<ssize_t>(contents.size()));
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  sync();
+  if (!ok || !withdrawMount(target, false, kName, true, kDamaged)) {
+    desktop::base::logError("Formatting: %s could not be written and spoiled.", path.c_str());
+    return 1;
+  }
+
+  int failures = 0;
+  auto expect = [&](bool right, const char *what) {
+    if (!right) {
+      desktop::base::logError("Formatting: %s: %s (errno %d).", path.c_str(), what, errno);
+      ++failures;
+    }
+  };
+  std::string into(contents.size(), '\0');
+  auto matches = [&](size_t offset, ssize_t count) {
+    return !contents.compare(offset, static_cast<size_t>(count), into, 0,
+                             static_cast<size_t>(count));
+  };
+  constexpr auto kBefore = static_cast<ssize_t>(kDamaged * kPage);
+  constexpr auto kAfter = kBefore + static_cast<ssize_t>(kPage);
+  auto left = static_cast<ssize_t>(contents.size()) - kAfter;
+
+  descriptor = open(path.c_str(), O_RDONLY);
+  auto count = read(descriptor, into.data(), into.size());
+  expect((count == kBefore) && matches(0, count), "a read did not stop at the damage");
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    errno = 0;
+    expect((read(descriptor, into.data(), into.size()) == -1) && (errno == EIO),
+           "a read at the damage did not fail with EIO");
+    expect(lseek(descriptor, 0, SEEK_CUR) == kBefore, "a read that failed moved the position");
+  }
+  count = pread(descriptor, into.data(), into.size(), kAfter);
+  expect((count == left) && matches(kAfter, count), "what follows the damage did not read");
+  count = pread(descriptor, into.data(), 200, kBefore - 100);
+  expect((count == 100) && matches(kBefore - 100, count),
+         "a small read across the damage's start was not short");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  // A page is read before it is written, whatever is written to it.
+  descriptor = open(path.c_str(), O_WRONLY);
+  errno = 0;
+  expect((pwrite(descriptor, contents.data(), kPage, kBefore) == -1) && (errno == EIO),
+         "a write to the damage did not fail with EIO");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  long code = 0;
+  auto scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
+  logOutput("fsck", scrubbed);
+  char range[64];
+  snprintf(range, sizeof(range), "/%s: bytes %zd to %zd", kName, kBefore, kAfter);
+  expect((code == 1) && (scrubbed.find(range) != std::string::npos),
+         "fsck did not report the damage");
+  unlink(path.c_str());
+  return failures;
+}
+
 // A volume's metadata has a copy (services/storage.md#mirrored-metadata): with the block of the
 // root directory spoiled on the device, the directory reads from its copy, so a file committed in
 // it is listed and reads back as written. fsck's scrub (services/storage.md#scrubbing) then writes
@@ -33898,10 +34084,21 @@ static int readsFromCopies(const char *target, const std::string &partition) {
     ++failures;
   }
 
-  // A file's data has one copy, so it is reported, by its path, and not repaired, until the file
-  // goes. Not read: a page that fails ends a program reading it through its mapping.
+  // A file's data has one copy, so reading it fails, and it is reported, by its path, and not
+  // repaired, until the file goes.
   if (!withdrawMount(target, false, kName)) {
     return failures + 1;
+  }
+  descriptor = open(path.c_str(), O_RDONLY);
+  char byte = 0;
+  errno = 0;
+  if ((descriptor < 0) || (read(descriptor, &byte, 1) != -1) || (errno != EIO)) {
+    desktop::base::logError("Formatting: reading %s, which is damaged, said errno %d.",
+                            path.c_str(), errno);
+    ++failures;
+  }
+  if (descriptor >= 0) {
+    close(descriptor);
   }
   scrubbed = runToybox({"/Desktop/Tools/fsck", target}, code, failures);
   logOutput("fsck", scrubbed);
@@ -34455,6 +34652,7 @@ static int useFormatting() {
   failures += keepsWhatOrphansHeld(kMount);
   failures += keepsSnapshots(kMount);
   failures += keepsReplicas(kMount);
+  failures += readsAroundDamage(kMount);
   failures += readsFromCopies(kMount, *partition);
   failures += marksUserVolumes(kMount);
   failures += labelsVolume(kMount, "Étiquette", "Étiquette", "/Volumes/Étiquette");
@@ -36245,6 +36443,11 @@ int main(int argc, char *argv[], char *[]) {
       return result;
     }
   }
+  if (measuring("cachedreads")) {
+    if (auto result = runTest("measureCachedReads", measureCachedReads)) {
+      return result;
+    }
+  }
   if (measuring("fsync")) {
     if (auto result = runTest("measureFsync", measureFsync)) {
       return result;
@@ -36404,6 +36607,9 @@ int main(int argc, char *argv[], char *[]) {
 
   // The C library's memory and string functions, which everything after relies on.
   if (auto result = runTest("useMemoryFunctions", desktop::testMemoryFunctions)) {
+    return result;
+  }
+  if (auto result = runTest("useMappedCopies", desktop::testMappedCopies)) {
     return result;
   }
 

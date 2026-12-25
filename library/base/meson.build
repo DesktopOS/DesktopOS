@@ -237,12 +237,13 @@ foreach build, options : library_builds
       'files.cpp',
       'spawn.cpp',
       'log.cpp',
+      'mapped.cpp',
       'memory.cpp',
       'process.cpp',
       'signal.cpp',
       'attention.cpp',
       'trace.cpp',
-    ) + [system_call_stubs],
+    ) + [system_call_stubs, base_arch_dir / 'copy.S'],
     # stubs.cpp is generated, so it is naturally ordered after its generator, but these three sources
     # include the generated headers without being generated from them. Without this edge Ninja could
     # compile them first, against stale headers from a previous configuration.

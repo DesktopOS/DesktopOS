@@ -172,9 +172,8 @@ The host writer mirrors as the running system does, taking each pair from its cu
 that does not match from its copy. `readsFromCopies`, in the suite's `useFormatting`, commits a
 file on `Format.disk`'s volume, withdraws the volume and spoils the root directory's block on the
 device, and checks that the directory still lists the file from its copy and that the file reads
-back as written. A spoiled block of a file's data fails the fill that reads it, which ends a
-program reading through a mapping, as `read()` does ([files.md](files.md)), so the suite checks
-that on the build machine instead.
+back as written. A spoiled block of a file's data has no copy, and reading it fails
+([reads that fail](files.md#reads-that-fail)).
 
 What it costs was measured with `tools/run.py test aarch64 --headless --fresh --command-line
 measure=fsync,manyfiles --tests measureFsync,measureManyFiles` on 2026-11-24, under

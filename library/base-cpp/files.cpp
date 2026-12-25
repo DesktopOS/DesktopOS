@@ -26,6 +26,7 @@
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/log.h>
+#include <base/mapped.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/readiness.h>
@@ -2206,14 +2207,24 @@ size_t within(const FileDescription &file, size_t count, uint64_t offset) {
 }
 
 // Reading a file is just this: the pages are mapped, and touching one not yet present faults to the
-// file system, holding up only this description. The file's lock must be held. Returns how many
-// bytes were copied, as within() counts them.
-size_t load(const FileDescription &file, void *buffer, size_t count, uint64_t offset) {
-  auto moved = within(file, count, offset);
-  if (moved) {
-    memcpy(buffer, file.at + offset, moved);
+// file system, holding up only this description. The file's lock must be held.
+//
+// Sets `moved` to how many bytes were copied: as many as within() counts, or, when the file system
+// cannot supply them all, those before the first page it cannot, as a read on Linux returns.
+// Returns an errno, and only if none were: EIO, or EFAULT for a buffer that is itself a mapped file
+// whose page could not be had.
+int load(const FileDescription &file, void *buffer, size_t count, uint64_t offset, size_t &moved) {
+  moved = 0;
+  auto wanted = within(file, count, offset);
+  if (!wanted) {
+    return 0;
   }
-  return moved;
+
+  auto status = base::copyMapped(buffer, file.at + offset, wanted, &moved);
+  if (moved || (status == SystemCallError::kSuccess)) {
+    return 0;
+  }
+  return (status == SystemCallError::kFault) ? EFAULT : EIO;
 }
 
 int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
@@ -2343,8 +2354,18 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
     }
   }
 
-  *transferred = static_cast<long>(load(file, buffer, moved, at));
-  return 0;
+  // What could not be read is given back, unless the position has moved on since, so that the next
+  // read tries the page that failed and reports it.
+  size_t copied = 0;
+  auto error = load(file, buffer, moved, at, copied);
+  if (copied < moved) {
+    auto taken = at + moved;
+    (void)file.position->compare_exchange_strong(taken, at + copied);
+  }
+  if (!error) {
+    *transferred = static_cast<long>(copied);
+  }
+  return error;
 }
 
 int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
@@ -2569,8 +2590,12 @@ int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, lo
   if (file.state || (endOf(from, count) > file.size)) {
     refresh(file, endOf(from, count));
   }
-  *transferred = static_cast<long>(load(file, buffer, count, from));
-  return 0;
+  size_t copied = 0;
+  auto error = load(file, buffer, count, from, copied);
+  if (!error) {
+    *transferred = static_cast<long>(copied);
+  }
+  return error;
 }
 
 int Files::writeAt(int descriptor, const void *buffer, size_t count, int64_t offset,

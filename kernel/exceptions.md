@@ -36,7 +36,8 @@ event) end the process without asking anyone. A supervisor sees
 those as the process's exit. The kernel's own, the page limit and the
 out-of-memory killer, end it as `SIGKILL` would (`signalledExitCode` in
 [process.h](../common-include/base/system/process.h)). SError on aarch64
-remains fatal to the machine.
+remains fatal to the machine. A page its pager failed raises none in the one
+routine that [recovers from it](#recovering-from-a-failed-page).
 
 A fault in the kernel itself panics, with one exception: on x86_64,
 `readMsrSafe` ([arch/msr.h](arch/x86_64/include/arch/msr.h)) reads a
@@ -85,6 +86,36 @@ and holding no locks, on the exception object. A thread asked to terminate
 while it waits stops waiting and ends at its trap return; resolving its
 exception afterward returns `kAlready`. A thread already being terminated when
 it faults is not offered to anyone.
+
+## Recovering from a failed page
+
+A file is read by copying from its mapping, so a page the file system cannot
+supply is found out by a load instruction, which has no way to return an error.
+A process therefore has one routine that recovers from such a page, named with
+`exceptionSetRecovery`: when a load or store in it needs a page the pager fails,
+the kernel resumes the thread at the routine's recovery address with the pager's
+error and the address in the two registers a function returns a pair in, and
+offers no stage an exception. Only a page a pager failed recovers. A bad pointer
+passed to the routine raises an exception as anywhere else, as does an
+instruction fetch.
+
+The base library names its own copy before the program runs, and `copyMapped`
+([base/mapped.h](../user-include/base/mapped.h)) is how anything uses it: it
+returns how many bytes were copied and why the rest were not. The copy is
+assembly ([x86_64](../library/base/arch/x86_64/copy.S),
+[aarch64](../library/base/arch/aarch64/copy.S)), since the recovery finds every
+register and the stack as the instruction that faulted had them. After a failure
+`copyMapped` copies again a page at a time up to the page that failed, which is
+how it knows what was copied. `read()` and `pread()` copy with it
+([reads that fail](../services/files.md#reads-that-fail)).
+
+This is how the Linux kernel recovers its own copies to and from user memory,
+through a table of the instructions that may fault, done here for a routine in
+ring three. A copy that succeeds makes no system call and checks nothing. The
+alternatives cost every read something, or cannot be shared: a system call to
+make the copy costs an entry to the kernel, and a `SIGBUS` handler, which is how
+programs recover on Linux and macOS, starts the dispatcher thread and takes the
+one handler the program may want.
 
 ## Channels and rights
 
@@ -222,8 +253,7 @@ with `WIFSIGNALED`.
 
 A handled fault costs the exception, a switch to the dispatcher, its state calls
 and a switch back, then `threadContinue`. That suits a WebAssembly trap or an
-occasional fault, not a collector taking a fault per write; no measurement has
-been made.
+occasional fault, not a collector taking a fault per write.
 
 ## The Loader as supervisor
 
@@ -274,8 +304,9 @@ through [lldb-server](../ports/lldb/README.md), which sets a breakpoint in code
 the child has not run, so it writes another process's code, through a
 copy-on-write span the Loader made, from a page its pager had not yet supplied.
 
-Not covered: a pager's failed page reaching a handler as `SIGBUS`, the crash
-handler deadline, and `Loader.setCrashHandler`.
+`useMappedCopies` in [mappedcopies.cpp](../apps/testsuite/mappedcopies.cpp)
+checks `copyMapped`'s copies of every small size and alignment, and has a pager
+of its own fail pages under copies that reach them from either side.
 
 ## Limitations
 
