@@ -563,6 +563,7 @@ worker_sources = files(
   'vms/worker/saving.cpp',
   'vms/worker/sockets.cpp',
   'vms/worker/sound.cpp',
+  'vms/worker/tray.cpp',
   'vms/worker/virtio.cpp',
   'vms/worker/watcher.cpp',
   'vms/worker/window.cpp',
@@ -595,10 +596,11 @@ program_schemas += {
     'window',
     'service_registry',
     'vfs',
+    'baritem',
     'logger',
   ],
 }
-program_libraries += {'VmWorker': ['window', 'applications']}
+program_libraries += {'VmWorker': ['window', 'applications', 'bar']}
 program_generated_headers += {'VmWorker': icon_headers}
 tool_programs += ['VmWorker']
 

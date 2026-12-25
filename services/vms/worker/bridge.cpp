@@ -172,9 +172,26 @@ public:
       : executor_(executor), host_(std::move(host)), channel_(std::move(channel)),
         appearance_(std::move(appearance)), layouts_(std::move(layouts)) {}
 
-  void start() { executor_.spawn(read(shared_from_this())); }
+  void start() {
+    host_->tray.listen(
+        {[held = weak_from_this()](uint32_t item, Tray::Use use, int32_t row) {
+           if (auto link = held.lock()) {
+             link->used(item, use, row);
+           }
+         },
+         [held = weak_from_this()](uint32_t item, Tray::Answer answer, const std::string &name) {
+           if (auto link = held.lock()) {
+             link->answered(0, item,
+                            (answer == Tray::Answer::kSeen)      ? DESKTOP_BRIDGE_ANSWER_SEEN
+                            : (answer == Tray::Answer::kPressed) ? DESKTOP_BRIDGE_ANSWER_PRESSED
+                                                                 : DESKTOP_BRIDGE_ANSWER_DISMISSED,
+                            name);
+           }
+         }});
+    executor_.spawn(read(shared_from_this()));
+  }
 
-  // Closes the connection and every window.
+  // Closes the connection and every window, and takes the tray icons off the bar.
   void end() {
     if (ended_) {
       return;
@@ -189,6 +206,7 @@ public:
     for (auto &[id, shown] : std::exchange(windows_, {})) {
       shut(*shown);
     }
+    host_->tray.clear();
     holding_ = false;
     hold_ = base::Event();
     if (std::exchange(framed_, 0)) {
@@ -718,13 +736,47 @@ private:
       desktop_bridge_status message;
       std::vector<std::string> texts;
       if (!take(payload, message) || (message.state > DESKTOP_BRIDGE_STATUS_CRITICAL) ||
-          (message.kind > DESKTOP_BRIDGE_STATUS_ALARM) || !readTexts(payload, texts)) {
+          (message.kind > DESKTOP_BRIDGE_STATUS_ALARM) || (message.window && message.item) ||
+          !readTexts(payload, texts)) {
         return false;
+      }
+      if (message.item) {
+        host_->tray.setStatus(message.item, statusOf(message, texts));
+        return true;
       }
       auto shown = find(message.window);
       once(shown, [self, shown, status = statusOf(message, texts)] {
         self->executor_.spawn(setStatus(self, shown, status));
       });
+      return true;
+    }
+
+    case DESKTOP_BRIDGE_TRAY: {
+      desktop_bridge_tray message;
+      Tray::Look look;
+      if (!take(payload, message) || !readLook(message, payload, look)) {
+        return false;
+      }
+      host_->tray.show(message.item, std::move(look));
+      return true;
+    }
+
+    case DESKTOP_BRIDGE_TRAY_MENU: {
+      desktop_bridge_tray_item message;
+      std::vector<Tray::Row> rows;
+      if (!take(payload, message) || !readRows(payload, rows)) {
+        return false;
+      }
+      host_->tray.setMenus(message.item, std::move(rows));
+      return true;
+    }
+
+    case DESKTOP_BRIDGE_TRAY_GONE: {
+      desktop_bridge_tray_item message;
+      if (!take(payload, message)) {
+        return false;
+      }
+      host_->tray.remove(message.item);
       return true;
     }
 
@@ -1487,9 +1539,15 @@ private:
     return status;
   }
 
-  void answered(const Shown &shown, desktop_bridge_answer answer, std::string_view name = {}) {
-    desktop_bridge_answered message = {shown.id, static_cast<uint32_t>(answer)};
+  // What a person did about the status of a window, or with none, of a tray icon.
+  void answered(uint32_t window, uint32_t item, desktop_bridge_answer answer,
+                std::string_view name = {}) {
+    desktop_bridge_answered message = {window, item, static_cast<uint32_t>(answer)};
     send(DESKTOP_BRIDGE_ANSWERED, message, name);
+  }
+
+  void answered(const Shown &shown, desktop_bridge_answer answer, std::string_view name = {}) {
+    answered(shown.id, 0, answer, name);
   }
 
   static base::Task setStatus(Self link, ShownPointer shown, window::Status status) {
@@ -1500,6 +1558,59 @@ private:
     } else if (fresh && (*taken == window::StatusState::kNone) && !shown->closed) {
       link->answered(*shown, DESKTOP_BRIDGE_ANSWER_SEEN);
     }
+  }
+
+  // Tray icons.
+
+  // Takes TRAY's picture and strings.
+  static bool readLook(const desktop_bridge_tray &message, std::span<const uint8_t> payload,
+                       Tray::Look &into) {
+    static_assert(DESKTOP_BRIDGE_MOST_TRAY_SIDE == bar::kMaximumPicture);
+    auto picture = size_t{message.side} * message.side * sizeof(uint32_t);
+    std::vector<std::string> texts;
+    if ((message.side > DESKTOP_BRIDGE_MOST_TRAY_SIDE) || (picture > payload.size()) ||
+        !readTexts(payload.subspan(picture), texts) || (texts.size() < 2)) {
+      return false;
+    }
+    into.shown = message.flags & DESKTOP_BRIDGE_TRAY_SHOWN;
+    into.opens = message.flags & DESKTOP_BRIDGE_TRAY_HAS_MENU;
+    into.side = message.side;
+    into.pixels.assign(payload.begin(), payload.begin() + static_cast<ptrdiff_t>(picture));
+    into.title = caption(texts[0]);
+    into.tooltip = window::statusText(texts[1]);
+    into.names.assign(texts.begin() + 2, texts.end());
+    return true;
+  }
+
+  // Takes TRAY_MENU's rows, each with its label after it.
+  static bool readRows(std::span<const uint8_t> payload, std::vector<Tray::Row> &into) {
+    while (!payload.empty()) {
+      desktop_bridge_tray_row row;
+      if (!take(payload, row) || (row.length > payload.size()) ||
+          (into.size() >= Tray::kMostRows)) {
+        return false;
+      }
+      auto label = window::statusText(textOf(payload.first(row.length)), Tray::kMostLabel);
+      payload = payload.subspan(row.length);
+      auto enabled = !(row.flags & DESKTOP_BRIDGE_ROW_DISABLED);
+      auto mark = !(row.flags & DESKTOP_BRIDGE_ROW_ON)     ? bar::Mark::None
+                  : (row.flags & DESKTOP_BRIDGE_ROW_RADIO) ? bar::Mark::Radio
+                                                           : bar::Mark::Check;
+      into.push_back({row.menu, row.row,
+                      (row.flags & DESKTOP_BRIDGE_ROW_SEPARATOR) ? bar::Entry::separator({})
+                      : (row.flags & DESKTOP_BRIDGE_ROW_MENU)
+                          ? bar::Entry::opening({}, std::move(label), {}, enabled)
+                          : bar::Entry::action({}, std::move(label), enabled, mark)});
+    }
+    return true;
+  }
+
+  void used(uint32_t item, Tray::Use use, int32_t row) {
+    auto what = (use == Tray::Use::kPressed)  ? DESKTOP_BRIDGE_TRAY_PRESSED
+                : (use == Tray::Use::kOpened) ? DESKTOP_BRIDGE_TRAY_OPENED
+                                              : DESKTOP_BRIDGE_TRAY_CHOSEN;
+    desktop_bridge_tray_used message = {item, static_cast<uint32_t>(what), row};
+    send(DESKTOP_BRIDGE_TRAY_USED, message);
   }
 
   // The clipboard and drags.

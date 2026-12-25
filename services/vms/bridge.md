@@ -26,16 +26,16 @@ The bridge connects again whenever its connection ends, as it does when a [saved
 guest](../vms.md#saved-guests) resumes in another worker, and opens every window again. Popups are
 not opened again.
 
-A guest with a window open is in use: it is not [paused or saved](../vms.md#idle-guests) for being
-idle. The connection alone does not count.
+A guest with a window open or a [tray icon](#tray-icons) on the bar is in use: it is not [paused or
+saved](../vms.md#idle-guests) for being idle. The connection alone does not count.
 
 ## Identity
 
 The worker acts as [the Linux component](../../library/loader.md#linux), so the windows are those of
 one application, Linux, whichever program opened them. Beside `windows` and `power.hold`, it is
-given `windows:interrupt` for [notifications](#notifications), and `open` and `open:entries` for
-[applications](#applications) and [links and files](#links-and-files), and is otherwise
-[restricted](../vms.md#the-worker).
+given `windows:interrupt` for [notifications](#notifications), `windows:bar` for [tray
+icons](#tray-icons), and `open` and `open:entries` for [applications](#applications) and [links and
+files](#links-and-files), and is otherwise [restricted](../vms.md#the-worker).
 
 A window is named by its title, and has the name and icon of the [application](#applications) it is
 of, where that has an entry: the one whose desktop file, `StartupWMClass` or program has the name
@@ -143,8 +143,8 @@ An entry a person removes is kept again when Linux next starts.
 
 The bridge is the notification server of Linux's programs (`org.freedesktop.Notifications` on their
 message bus), for `notify-send`, Electron, GTK, Qt and the rest. It shows no list of notifications:
-what a program's are about is the [status](../status.md) of its window, which the bridge sends as
-`STATUS`, and the worker sets.
+what a program's are about is the [status](../status.md) of its window, or of its [tray
+icon](#tray-icons) while it has none, which the bridge sends as `STATUS`, and the worker sets.
 
 | Notifications | Status |
 | --- | --- |
@@ -154,13 +154,15 @@ what a program's are about is the [status](../status.md) of its window, which th
 - **Which window.** The one used last of the program that sent it, which the bridge finds by its
   process, or by the nearest one that started that process, as a script's `notify-send` is of the
   program that ran the script. Failing those, the window has the name the notification gives as its
-  desktop entry or its application. One from a program with no window is closed at once as expired,
-  since there is nowhere for it to show.
+  desktop entry or its application. A program's tray icon is found the same way, and what it shows
+  moves to the first window the program opens. One from a program with neither is closed at once as
+  expired, since there is nowhere for it to show.
 - **Choosing the status** is a click on its notification: the program hears that its default action
   was invoked, with the token its window comes forward with. A button of a toast invokes its own.
   Both close the notification, unless it is `resident`.
-- **Looking at the window** closes its notifications, except one that interrupts, and one sent while
-  the window has the focus closes at once. The program hears that a person dismissed them.
+- **Looking at the window**, or opening the icon's menu, closes its notifications, except one that
+  interrupts, and one sent while the window has the focus closes at once. The program hears that a
+  person dismissed them.
 - **How long one lasts** is not the program's to say, since the status is there until it is seen. One
   marked `transient`, as a change of song is, goes after the time it gives, or 5 seconds.
 - **Interrupting** can be [turned off](../status.md#who-may-interrupt) for each application that has a
@@ -168,6 +170,28 @@ what a program's are about is the [status](../status.md) of its window, which th
 
 The pictures and sounds of notifications are not used. GTK would send its own through the portal, which
 has no `Notification` here, so the agent has it use the server (`GNOTIFICATION_BACKEND`).
+
+## Tray icons
+
+The bridge is also where Linux's programs put their tray icons, the
+[StatusNotifierWatcher](https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem) of their
+message bus. Each is an [application's item](../../library/bar/README.md#items-of-applications) on
+the bar, which the worker publishes ([worker/tray.cpp](worker/tray.cpp)) from what the bridge sends
+as `TRAY` and `TRAY_MENU`, so a program that closes its window and goes on in its tray icon is still
+there, and Linux with it.
+
+- **Whose it is.** The item is of the application with a [launch entry](#applications) that the
+  program's window, its icon's name, its program or the script it runs is known by, and is otherwise
+  Linux's. Its menu is headed with that application's name, and Hide from the Bar hides the icons of
+  that application.
+- **Its picture** is the one the program draws, or the application's icon where the program only
+  names one.
+- **Pressing it** opens its menu, which the program serves as `com.canonical.dbusmenu`, with its
+  submenus, check marks and choices. One without a menu is activated. After either, the program may
+  bring a window forward.
+- **Its status** is that of the program's [notifications](#notifications) while it has no window. An
+  icon that asks for attention is New then too, until its menu is opened.
+- **One that is passive** is not on the bar.
 
 ## Links and files
 
@@ -267,6 +291,8 @@ window text follows GTK's. The fonts themselves are the [desktop's](../vms.md#fo
 - The screen programs are told of is the first display as it was when the bridge connected, until an
   X11 program [covers another](#x11-programs-that-cover-the-display).
 - An X11 program in a tile, a game among them, is enlarged on a scaled display.
+- A tray icon given by name does not show the picture of that name, and one put in X11's system tray
+  is not shown.
 - A sandboxed program that notifies through a portal, as Flatpak's do, is not heard.
 - D-Bus services an environment installs are not started on demand: the message bus is one for all
   environments, and does not see their files.

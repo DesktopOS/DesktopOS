@@ -23,6 +23,10 @@ namespace desktop::bar {
 // The prefix of the service names items are served under.
 inline constexpr const char *kServicePrefix = "bar.";
 
+// The most pixels a side of a picture an application gives its item, which is enough for the bar on
+// a display of any scale and leaves room in a message for its menus.
+inline constexpr uint32_t kMaximumPicture = 48;
+
 enum class Picture : uint8_t {
   None,
   Battery,
@@ -55,6 +59,11 @@ struct Icon {
   // BarItem.Icon.
   bool graphed = false;
   std::vector<float> history;
+
+  // An application's own picture, `side` pixels square and at most kMaximumPicture; see
+  // BarItem.Icon.
+  uint32_t side = 0;
+  std::vector<uint8_t> pixels;
 
   bool operator==(const Icon &) const = default;
 };

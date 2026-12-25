@@ -2721,7 +2721,8 @@ pointer being withheld by `input routing`.
 The compositor carries installed applications' [bar items](../library/bar/README.md#items-of-applications)
 to the desktop, since a bundle provides no service the Shell could open. `Compositor.addBarItem`
 takes the end of a channel the caller serves BarItem on and needs `windows:bar`, which a bundle may
-declare. The compositor holds each until the desktop takes it with `Compositor.nextBarItem`, which
+declare. An item can be for a [launch entry](open.md#kept-entries) the application keeps, whose name
+and icon it then has. The compositor holds each until the desktop takes it with `Compositor.nextBarItem`, which
 needs `windows:desktop` and answers with the item, the application as the Loader names it and the
 session of the program that put it there, so the Shell knows whose it is from the compositor rather
 than from the item, and can let that program [come forward](#activation) when a person chooses one

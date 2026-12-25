@@ -150,8 +150,8 @@ public:
   void linkOpened(uint32_t request, bool opened);
 
   // Called under the guest's lock with a channel to a connection the window bridge made
-  // (virtio::Sockets::bridged), and whether programs in Linux have windows open, which count as a
-  // session.
+  // (virtio::Sockets::bridged), and whether programs in Linux have windows open or icons on the
+  // bar, which count as a session.
   std::function<void(ChannelHandle channel)> bridged;
   void windows(bool open);
 

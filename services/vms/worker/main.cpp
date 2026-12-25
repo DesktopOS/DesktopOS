@@ -139,10 +139,20 @@ public:
   Worker(base::Executor &executor, base::rpc::Client &transport)
       : executor_(executor), host_(transport), changed_(executor),
         bridge_(executor,
-                {[this](size_t windows) { showing(windows); }, [this] { return forward(); },
-                 [this](uint32_t number) { return buffer(number); },
+                {[this](size_t windows) {
+                   windows_ = windows;
+                   showing();
+                 },
+                 [this] { return forward(); }, [this](uint32_t number) { return buffer(number); },
                  [this](std::string name) { return applications_.entryFor(std::move(name)); },
-                 exchange_}),
+                 exchange_, tray_}),
+        tray_(executor, {[this](size_t icons) {
+                           icons_ = icons;
+                           showing();
+                         },
+                         [this](std::vector<std::string> names) {
+                           return applications_.entryAmong(std::move(names));
+                         }}),
         controllers_(executor,
                      [this](ChannelHandle channel) {
                        machine_->sockets().add(channel, virtio::Session::kController);
@@ -655,15 +665,15 @@ private:
     machine_->linkOpened(request, co_await exchange_.open(std::move(link)));
   }
 
-  // A guest with a window open is in use, and runs.
-  void showing(size_t windows) {
-    auto open = windows > 0;
-    machine_->windows(open);
+  // A guest with a window open, or a tray icon on the bar, is in use, and runs.
+  void showing() {
+    auto open = windows_ > 0;
+    machine_->windows(open || icons_);
     if (open != shows_) {
       shows_ = open;
       executor_.spawn(tellShowing(open));
     }
-    if (windows && machine_->paused() && !asleep_) {
+    if ((open || icons_) && machine_->paused() && !asleep_) {
       resume();
     }
   }
@@ -892,6 +902,11 @@ private:
   // The windows of Linux's programs, and whether one is open, as VmManager was told; and the game
   // controllers Linux has.
   Bridge bridge_;
+  Tray tray_;
+  // How many windows of Linux's are open and tray icons on the bar, and whether the service was
+  // told that one of the windows is.
+  size_t windows_ = 0;
+  size_t icons_ = 0;
   bool shows_ = false;
   Controllers controllers_;
   Applications applications_;

@@ -1979,31 +1979,53 @@ private:
     invalidate();
   }
 
-  // The picture of an icon set an item names, or null for the generic one: for a service's item,
-  // only a set's file in /Desktop/Icons, named without a directory, and for an application's, only
-  // its bundle's own set.
+  // An item's picture, or null for the generic one: for a service's item, one of a set's file in
+  // /Desktop/Icons, named without a directory, and for an application's, the one it drew, one of
+  // its bundle's own set, or the application's icon.
   std::shared_ptr<const drawing::Icon> itemPicture(const Item &item) {
     const auto &icon = item.state.icon;
-    std::string path;
     if (!item.application.empty()) {
-      if (item.bundle.empty()) {
-        return nullptr;
+      auto picture = icon.side ? drawnPicture(item) : nullptr;
+      if (!picture && !item.bundle.empty() && !icon.name.empty()) {
+        picture = setPicture(item.bundle + '/' + applications::kBundleIcons, icon.name);
       }
-      path = item.bundle + '/' + applications::kBundleIcons;
-    } else if (icon.set.empty() || icon.set.find('/') != std::string::npos ||
-               icon.set.starts_with(".")) {
-      return nullptr;
-    } else {
-      path = "/Desktop/Icons/" + icon.set;
+      return picture ? picture : iconOfProgram(item.application);
     }
-    auto key = path + '/' + icon.name;
+    if (icon.set.empty() || icon.set.find('/') != std::string::npos || icon.set.starts_with(".")) {
+      return nullptr;
+    }
+    return setPicture("/Desktop/Icons/" + icon.set, icon.name);
+  }
+
+  // The picture an application's item drew, made again when it draws another.
+  std::shared_ptr<const drawing::Icon> drawnPicture(const Item &item) {
+    const auto &icon = item.state.icon;
+    auto &drawn = drawnPictures_[item.service];
+    if (drawn.pixels != icon.pixels) {
+      drawn.pixels = icon.pixels;
+      drawn.picture = nullptr;
+      const drawing::Picture picture = {icon.side, icon.side, icon.pixels};
+      auto bytes = drawing::Icons::pictured("item", SkSize::Make(16, 16), {&picture, 1});
+      if (auto set = bytes.empty() ? nullptr : drawing::Icons::copy(bytes)) {
+        if (auto found = set->find("item")) {
+          drawn.picture = std::make_shared<const drawing::Icon>(std::move(*found));
+        }
+      }
+    }
+    return drawn.picture;
+  }
+
+  // The picture `name` of the icon set at `path`, or null.
+  std::shared_ptr<const drawing::Icon> setPicture(const std::string &path,
+                                                  const std::string &name) {
+    auto key = path + '/' + name;
     auto found = itemPictures_.find(key);
     if (found == itemPictures_.end()) {
       std::shared_ptr<const drawing::Icon> picture;
       struct stat about{};
       if (::stat(path.c_str(), &about) == 0) {
         if (auto set = drawing::Icons::openPath(path)) {
-          if (auto each = set->find(icon.name)) {
+          if (auto each = set->find(name)) {
             picture = std::make_shared<const drawing::Icon>(std::move(*each));
           }
         }
@@ -3414,6 +3436,11 @@ private:
   std::vector<std::string> order_;
   std::vector<std::string> hidden_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> itemPictures_;
+  struct DrawnPicture {
+    std::vector<uint8_t> pixels;
+    std::shared_ptr<const drawing::Icon> picture;
+  };
+  std::map<std::string, DrawnPicture> drawnPictures_;
 
   // What the bar and its surfaces draw, declared before them so it outlives them.
   ui::AppearanceSettings appearance_;

@@ -1961,17 +1961,18 @@ base::Async<SystemCallError> VmManager::launch(Worker &worker) {
   std::string sandbox;
   switch (guest.kind) {
   case Guest::Kind::kShared:
-    given.insert(given.end(), {"network:guests", "windows", "windows:interrupt", "power.hold",
-                               "audio", "open", "open:entries"});
+    given.insert(given.end(), {"network:guests", "windows", "windows:interrupt", "windows:bar",
+                               "power.hold", "audio", "open", "open:entries"});
     break;
   case Guest::Kind::kIsolated:
-    given.insert(given.end(),
-                 {"network:guests", "windows", "windows:interrupt", "power.hold", "audio", "open"});
+    given.insert(given.end(), {"network:guests", "windows", "windows:interrupt", "windows:bar",
+                               "power.hold", "audio", "open"});
     sandbox = "linux-" + guest.name;
     break;
   case Guest::Kind::kTool:
     given.push_back("network");
-    for (const auto *use : {"windows", "windows:interrupt", "power.hold", "audio", "open"}) {
+    for (const auto *use :
+         {"windows", "windows:interrupt", "windows:bar", "power.hold", "audio", "open"}) {
       if (std::ranges::contains(guest.uses, use)) {
         given.push_back(use);
       }

@@ -117,16 +117,22 @@ as Windows, macOS and Linux ask nothing before a program shows an icon in the tr
 access has it too. The program passes its own end to a `Publisher`'s `connect`, as a service does
 each connection, and keeps it open for as long as the item should be on the bar. The item leaves the
 bar if the desktop's end closes, as when the Shell restarts, which `connect`'s `ended` reports, so
-the program puts it there again with a new channel.
+the program puts it there again with a new channel. To take it off the bar earlier, the program
+calls the publisher's `disconnect`.
+
+An application that keeps [launch entries](../../services/open.md#kept-entries) of its own names in
+`addBarItem` the one an item is for, as [Linux's programs'](../../services/vms/bridge.md#tray-icons)
+are. The item then has the entry's name and icon, and is hidden by itself.
 
 The Shell takes each item with `Compositor.nextBarItem`, which names the application that put it
 there, and follows it as it does a service's, until the channel closes and the item leaves the
 bar. The Shell shows it so that it cannot pass for the system's
 ([items.h](../../apps/shell/items.h)):
 
-- Its picture is the one `icon.name` names in its bundle's own icon set
-  ([bundle icons](../sdk.md#bundle-icons)), or the generic application picture; never one of the
-  bar's own pictures, a value or a meter.
+- Its picture is the one it draws and sends as `icon.pixels`, at most `bar::kMaximumPicture` pixels a
+  side, or the one `icon.name` names in its bundle's own icon set
+  ([bundle icons](../sdk.md#bundle-icons)), or with neither, the application's icon; never one of
+  the bar's own pictures, a value or a meter.
 - Each of its menus starts with the application's name, as the application catalog gives it
   ([application entries](../../apps/shell/launcher.md#application-entries)), and
   the first ends with **Hide from the Bar**, which adds the application to `system.panel.hidden`
@@ -141,7 +147,7 @@ bar. The Shell shows it so that it cannot pass for the system's
   focus.
 
 The suite's `useApplicationItems` checks that the compositor hands the suite's item over as the
-suite's and that it reads as published, its copy and link entries included, and that its statuses end
+suite's and that it reads as published, its picture and its copy and link entries included, and that its statuses end
 as they are seen and dismissed, and `useDeclaredUse`
 that a program without the scope is refused.
 

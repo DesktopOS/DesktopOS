@@ -1164,9 +1164,10 @@ interface Compositor {
 
   # Puts an item of the caller's on the desktop's bar, which it serves as BarItem on the other end
   # of `item` (library/bar/README.md), until that channel closes. The desktop takes it with
-  # nextBarItem. kOutOfBounds while 16 items wait for the desktop to take them, and kAccessDenied
-  # without `windows:bar`. See library/bar/README.md#items-of-applications.
-  addBarItem @39 (item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem")) -> ();
+  # nextBarItem. `entry` is the id of a launch entry the application keeps that the item is for, as
+  # createWindow's is, or empty. kOutOfBounds while 16 items wait for the desktop to take them, and
+  # kAccessDenied without `windows:bar`. See library/bar/README.md#items-of-applications.
+  addBarItem @39 (item :UInt32 $Rpc.handle(channel) $Rpc.speaks("BarItem"), entry :Text) -> ();
 
   # The next item an application put on the bar, waiting until there is one: the application as the
   # Loader names it (services/windows.md), the channel to follow it on, and the session of the program

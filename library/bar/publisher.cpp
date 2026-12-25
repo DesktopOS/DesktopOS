@@ -200,6 +200,20 @@ void Publisher::connect(base::Channel client, std::function<void()> ended) {
   connections_.push_back(std::move(connection));
 }
 
+void Publisher::disconnect() {
+  for (auto &connection : connections_) {
+    connection->ended = true;
+    connection->closed = {};
+    connection->server->close();
+  }
+  changes_.notify();
+}
+
+bool Publisher::idle() {
+  reap();
+  return connections_.empty();
+}
+
 void Publisher::publish(State state) {
   state.announced = state_.announced;
   if (state.status == settled_) {

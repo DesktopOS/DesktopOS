@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "exchange.h"
+#include "tray.h"
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -45,6 +46,9 @@ public:
 
     // What Linux's programs and the host's hand each other.
     Exchange &exchange;
+
+    // Linux's programs' tray icons on the host's bar.
+    Tray &tray;
   };
 
   Bridge(base::Executor &executor, Host host);

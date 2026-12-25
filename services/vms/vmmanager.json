@@ -14,6 +14,7 @@
     "windows",
     "windows:activate",
     "windows:interrupt",
+    "windows:bar",
     "power.hold",
     "audio",
     "open",

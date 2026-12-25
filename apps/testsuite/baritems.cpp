@@ -46,6 +46,8 @@ bar::State published() {
   state.name = "Suite";
   state.tooltip = "The suite's item";
   state.icon.name = "suite";
+  state.icon.side = bar::kMaximumPicture;
+  state.icon.pixels.assign(size_t{bar::kMaximumPicture} * bar::kMaximumPicture * 4, 0x80);
   state.popup = bar::Popup::Menus;
   state.menus = {{"main",
                   {bar::Entry::action("refresh", "Refresh"),
@@ -95,6 +97,8 @@ base::Task check(base::Executor &executor, bar::Publisher &publisher, Recorder &
   publisher.connect(std::move(pair.first));
   auto add = compositor.addBarItemRequest();
   add.handles.item = std::move(pair.second);
+  // The suite keeps no such entry, so the item is for the suite.
+  add.setEntry("none");
   auto added = co_await add.send();
   if (!added.ok()) {
     base::logError("Application items: putting an item on the bar failed with %ld.",
@@ -139,8 +143,8 @@ base::Task check(base::Executor &executor, bar::Publisher &publisher, Recorder &
   request.setSince(0);
   auto answered = co_await request.send();
   if (!answered.ok() || !(bar::read(answered.results().getState()) == publisher.state())) {
-    fail("the item handed over did not read as it was published, its copy and link entries "
-         "included");
+    fail("the item handed over did not read as it was published, its picture and its copy and "
+         "link entries included");
   }
 
   if ((co_await activate(item, "refresh")) != SystemCallError::kSuccess ||

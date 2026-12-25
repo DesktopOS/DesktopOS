@@ -5753,6 +5753,8 @@ int tests(const char *output) {
     state.icon.set = "Controls.icons";
     state.icon.name = "connected";
     state.icon.graphed = true;
+    state.icon.side = 1;
+    state.icon.pixels = {0, 0, 0xff, 0xff};
     state.popup = bar::Popup::Menus;
     state.notice = {0.5f, "Connected"};
     state.status = {window::StatusState::kCritical, "Sign in", std::nullopt};
@@ -5767,8 +5769,9 @@ int tests(const char *output) {
     const auto &main = shown.menus.front().entries;
     const auto &devices = shown.menus.back().entries;
     check(shown.icon.picture == bar::Picture::None && shown.icon.set.empty() &&
-              !shown.icon.graphed && shown.icon.name == "connected",
-          "an application's item keeps only the name of its own picture");
+              !shown.icon.graphed && shown.icon.name == "connected" && shown.icon.side == 1 &&
+              shown.icon.pixels == state.icon.pixels,
+          "an application's item keeps only its own picture, or the name of one");
     check(shown.notice == bar::Notice{} && shown.announced == 0,
           "an application's item shows no notice");
     check(main.size() == 6 && main.front().label == "tailscale" && !main.front().enabled &&

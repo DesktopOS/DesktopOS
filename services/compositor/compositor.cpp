@@ -12222,7 +12222,8 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (!screen_.offerBarItem(application_, session_, interrupt_,
+    auto application = screen_.applicationFor(application_, context.params().getEntry().cStr());
+    if (!screen_.offerBarItem(std::move(application), session_, interrupt_,
                               context.paramHandles.item.take())) {
       context.fail(desktop::SystemCallError::kOutOfBounds);
       co_return;

@@ -119,12 +119,15 @@ inline constexpr std::string_view kHideEntry = "#shell:hide";
 
 // What the bar shows of what an application's item reported, so that it cannot pass for the
 // system's (library/bar/README.md#items-of-applications): a picture of its bundle's icon set, which
-// `icon.name` names, never one of the bar's own pictures or a meter; each of its menus headed by
+// `icon.name` names, or one it drew, never one of the bar's own pictures or a meter; each of its
+// menus headed by
 // `name`, with the first ending with Hide from the Bar; and no notice. Its status shows beside the
 // application's name wherever it is shown, so it is kept.
 inline bar::State forApplication(bar::State state, const std::string &name) {
   bar::Icon icon;
   icon.name = std::move(state.icon.name);
+  icon.side = state.icon.side;
+  icon.pixels = std::move(state.icon.pixels);
   state.icon = std::move(icon);
   state.notice = {};
   state.announced = 0;

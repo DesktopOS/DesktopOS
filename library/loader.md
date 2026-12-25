@@ -782,7 +782,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | Entry | Installed and opened |
 |---|---|
 | `windows`, `audio` | Given: its own windows and its sound |
-| `windows:bar` | Given: an [item on the bar](bar/README.md#items-of-applications), which shows the application's name and picture and can be hidden |
+| `windows:bar` | Given: an [item on the bar](bar/README.md#items-of-applications), which shows the application's name and can be hidden |
 | `network` | Given: this machine, with the other end in its own sandbox, and the network's configuration ([reach](../services/network.md#reach)) |
 | `stats` | Given: what the computer is doing, its programs, memory, devices and free space |
 | `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |

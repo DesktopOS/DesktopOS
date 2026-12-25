@@ -1531,8 +1531,8 @@ bool checkLinuxTool(const Declaration &declaration, const Application &applicati
   // What its windows, sound and drawing take, the links and files its programs have the host open,
   // and the network.
   static constexpr std::string_view kGuestUses[] = {
-      "windows",     kInterruptUse,      "audio",        "open", "power.hold", "network",
-      "devices:gpu", "network:internet", "network:local"};
+      "windows", kInterruptUse, "windows:bar",      "audio",        "open", "power.hold",
+      "network", "devices:gpu", "network:internet", "network:local"};
   for (const auto &entry : declaration.uses) {
     if (!std::ranges::contains(kGuestUses, entry) && !entry.starts_with(network::kHostUse)) {
       error = "a Linux tool cannot use \"" + entry + "\"";

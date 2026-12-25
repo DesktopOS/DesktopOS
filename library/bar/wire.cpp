@@ -29,6 +29,8 @@ void write(const Icon &icon, ::BarItem::Icon::Builder into) {
   for (unsigned index = 0; index < history.size(); ++index) {
     history.set(index, icon.history[index]);
   }
+  into.setSide(icon.side);
+  into.setPixels(kj::arrayPtr(icon.pixels.data(), icon.pixels.size()));
 }
 
 Icon read(::BarItem::Icon::Reader from) {
@@ -37,6 +39,12 @@ Icon read(::BarItem::Icon::Reader from) {
   icon.graphed = from.getGraphed();
   for (auto value : from.getHistory()) {
     icon.history.push_back(value);
+  }
+  auto pixels = from.getPixels();
+  if (auto side = from.getSide(); side && (side <= kMaximumPicture) &&
+                                  (pixels.size() == size_t{side} * side * sizeof(uint32_t))) {
+    icon.side = side;
+    icon.pixels.assign(pixels.begin(), pixels.end());
   }
   return icon;
 }

@@ -151,11 +151,11 @@ it by its path:
   person allows that when asked. A folder declared under `/Home` is seen there and in `/User/Home`,
   where it is; a link further along its path is not followed. Where what it uses has changed, its
   guest is saved and resumed with the change, or goes on as it is while something in it is in use.
-- **What it may declare** is `windows`, `windows:interrupt`, `audio`, `open`, `power.hold`,
-  `devices:gpu`, `network` and the internet, its hosts and the local network; a manifest with
-  another use, or one with `jit`, `media`, `tunnel` or a single instance, is not accepted
-  (`checkLinuxTool`). A guest whose tool does not declare the first five has none of them. It draws
-  on the GPU whether or not the tool declares it.
+- **What it may declare** is `windows`, `windows:interrupt`, `windows:bar`, `audio`, `open`,
+  `power.hold`, `devices:gpu`, `network` and the internet, its hosts and the local network; a
+  manifest with another use, or one with `jit`, `media`, `tunnel` or a single instance, is not
+  accepted (`checkLinuxTool`). A guest whose tool does not declare the first six has none of them. It
+  draws on the GPU whether or not the tool declares it.
 - **Its servers** are not reached from the host, since the host's loopback is not a bundle's to
   listen on: the worker's `/tmp` is the one the bundle would have if it were opened with a program
   of its own.
@@ -304,8 +304,8 @@ ends, and logs a restart as an error.
 ### Idle guests
 
 Every 10 s, the worker looks at how much processor time it has used, which includes the guest's.
-A guest that has run no command or [container](#docker), had no [window](vms/bridge.md) open and no
-connection to [its servers](#servers-in-linux) or Docker, and been sent nothing on a [files
+A guest that has run no command or [container](#docker), had no [window](vms/bridge.md) open, no
+[tray icon](vms/bridge.md#tray-icons) on the bar and no connection to [its servers](#servers-in-linux) or Docker, and been sent nothing on a [files
 session](#linux-files-on-the-host) for a while, and has used less than 2% of a processor and not
 [the GPU](#the-gpu) since the last look, and is not playing [sound](#sound), is paused, and after
 longer [saved](#saved-guests)

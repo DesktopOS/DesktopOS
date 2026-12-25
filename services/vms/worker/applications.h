@@ -46,6 +46,9 @@ public:
   // for the agent to tell of them, as it does when Linux starts or resumes.
   base::Async<std::string> entryFor(std::string name);
 
+  // The id of the entry of the first of `names` that has one, or nothing. Waits as entryFor does.
+  base::Async<std::string> entryAmong(std::vector<std::string> names);
+
 private:
   struct Picture {
     uint32_t side;
@@ -64,6 +67,10 @@ private:
     std::vector<Picture> icon;
     bool operator==(const Application &) const = default;
   };
+
+  // Waits, once, for the agent to tell of them.
+  base::Async<bool> beTold();
+  const Application *find(std::string_view name) const;
 
   base::Task keep();
   base::Async<bool> keepAll(std::vector<Application> applications);

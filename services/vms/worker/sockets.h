@@ -68,13 +68,13 @@ public:
   std::vector<uint32_t> ports() const { return {ports_.begin(), ports_.end()}; }
 
   // How many sessions and connections to Linux's servers are open, counting running containers as
-  // one and open windows as one, and since when there have been none and nothing was sent on a
-  // files session, in the monotonic clock's nanoseconds. A files session is not counted: what is
-  // sent on it counts as using the guest when it is sent. Nor is a game controller's.
+  // one and open windows and tray icons as one, and since when there have been none and nothing was
+  // sent on a files session, in the monotonic clock's nanoseconds. A files session is not counted:
+  // what is sent on it counts as using the guest when it is sent. Nor is a game controller's.
   uint32_t sessions() const { return sessions_.load(); }
 
   // Whether a container runs, as the agent's Containers says, and whether a program in Linux has a
-  // window open, which each count as a session. Under the machine's lock.
+  // window open or an icon on the bar, which each count as a session. Under the machine's lock.
   void containers(bool running) { use(containers_, running); }
   void windows(bool open) { use(windows_, open); }
   uint64_t idleSince() const { return idleSince_.load(); }

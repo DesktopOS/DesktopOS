@@ -22,7 +22,7 @@ extern "C" {
 // A message is a header, then its structure, then whatever bytes follow it. Every field is
 // little-endian. Sizes and positions are in logical units unless they say pixels, and a scale is in
 // 120ths.
-#define DESKTOP_BRIDGE_VERSION 3u
+#define DESKTOP_BRIDGE_VERSION 4u
 #define DESKTOP_BRIDGE_PORT 1028u
 
 typedef struct desktop_bridge_header {
@@ -64,6 +64,9 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_CHOOSE = 26,
   DESKTOP_BRIDGE_CANCEL_CHOOSE = 27,
   DESKTOP_BRIDGE_STATUS = 28,
+  DESKTOP_BRIDGE_TRAY = 29,
+  DESKTOP_BRIDGE_TRAY_MENU = 30,
+  DESKTOP_BRIDGE_TRAY_GONE = 31,
 
   // From the worker.
   DESKTOP_BRIDGE_WELCOME = 64,
@@ -78,6 +81,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_APPEARANCE = 73,
   DESKTOP_BRIDGE_CHOSEN = 74,
   DESKTOP_BRIDGE_ANSWERED = 75,
+  DESKTOP_BRIDGE_TRAY_USED = 76,
 };
 
 // HELLO: the first message, sent once the bridge is connected.
@@ -444,8 +448,9 @@ typedef struct desktop_bridge_chosen {
   uint32_t request;
 } desktop_bridge_chosen;
 
-// STATUS: what the notifications of the window's program come to, in place of what the last STATUS
-// said, which the host shows as the window's status (services/status.md). The strings follow, each
+// STATUS: what a program's notifications come to, in place of what the last STATUS said, which the
+// host shows as the status (services/status.md) of the program's window, or of its tray icon while
+// it has no window: `window` or `item` says which, and the other is 0. The strings follow, each
 // ended by a zero byte: the title and the text of the one it is about, then for each button of its,
 // a name of lower-case letters, digits and hyphens, and what it says. With
 // DESKTOP_BRIDGE_STATUS_NEW it is the newest, and `others` is how many more there are. A window of
@@ -466,14 +471,17 @@ enum desktop_bridge_status_kind {
 
 typedef struct desktop_bridge_status {
   uint32_t window;
+  uint32_t item;
   uint32_t state;
   uint32_t kind;
   uint32_t others;
 } desktop_bridge_status;
 
-// ANSWERED: what a person did about the window's status. The name of the button pressed follows.
+// ANSWERED: what a person did about the status of the window or the tray icon. The name of the
+// button pressed follows.
 enum desktop_bridge_answer {
-  // They looked at the window, which ended a new one, or were looking already.
+  // They looked at the window, or opened the icon's menu, which ended a new one, or they were
+  // looking already.
   DESKTOP_BRIDGE_ANSWER_SEEN = 1,
   // They chose it, which brings the window forward.
   DESKTOP_BRIDGE_ANSWER_CHOSEN = 2,
@@ -486,8 +494,71 @@ enum desktop_bridge_answer {
 
 typedef struct desktop_bridge_answered {
   uint32_t window;
+  uint32_t item;
   uint32_t answer;
 } desktop_bridge_answered;
+
+// TRAY: a program's tray icon, under a number of the bridge's, new or as it now is, which the host
+// has on its bar as an item (library/bar/README.md). Its picture follows, `side` pixels square and
+// at most DESKTOP_BRIDGE_MOST_TRAY_SIDE, each pixel 0xAARRGGBB and premultiplied; with a `side` of
+// 0 it is the application's icon. Then strings, each ended by a zero byte: its title, its tooltip,
+// and the names its application may have, the likeliest first.
+#define DESKTOP_BRIDGE_MOST_TRAY_SIDE 48u
+
+enum desktop_bridge_tray_flag {
+  // The program would have it seen.
+  DESKTOP_BRIDGE_TRAY_SHOWN = 1,
+  // It opens the menu of the last TRAY_MENU, and is otherwise itself pressed.
+  DESKTOP_BRIDGE_TRAY_HAS_MENU = 2,
+};
+
+typedef struct desktop_bridge_tray {
+  uint32_t item;
+  uint32_t flags;
+  uint32_t side;
+} desktop_bridge_tray;
+
+// TRAY_MENU: all the rows of a tray icon's menus, in place of those it had, each a
+// desktop_bridge_tray_row and then its label. TRAY_GONE: the program has taken the icon away.
+typedef struct desktop_bridge_tray_item {
+  uint32_t item;
+} desktop_bridge_tray_item;
+
+enum desktop_bridge_row_flag {
+  DESKTOP_BRIDGE_ROW_SEPARATOR = 1,
+  // It opens the menu whose rows have its number as their `menu`.
+  DESKTOP_BRIDGE_ROW_MENU = 2,
+  // It is one of a few choices, rather than a switch, where it is on.
+  DESKTOP_BRIDGE_ROW_RADIO = 4,
+  DESKTOP_BRIDGE_ROW_DISABLED = 8,
+  DESKTOP_BRIDGE_ROW_ON = 16,
+};
+
+typedef struct desktop_bridge_tray_row {
+  // The row that opens the menu this one is in, or 0 for the icon's own.
+  int32_t menu;
+  int32_t row;
+  uint32_t flags;
+  // The bytes of its label, which follow.
+  uint32_t length;
+} desktop_bridge_tray_row;
+
+// TRAY_USED: a person used a tray icon, after which its program may bring one window forward, but
+// for opening a menu.
+enum desktop_bridge_tray_use {
+  // They pressed one without a menu.
+  DESKTOP_BRIDGE_TRAY_PRESSED = 1,
+  // They opened the menu of the row `row`, or with 0, the icon's own.
+  DESKTOP_BRIDGE_TRAY_OPENED = 2,
+  // They chose the row `row`.
+  DESKTOP_BRIDGE_TRAY_CHOSEN = 3,
+};
+
+typedef struct desktop_bridge_tray_used {
+  uint32_t item;
+  uint32_t use;
+  int32_t row;
+} desktop_bridge_tray_used;
 
 #ifdef __cplusplus
 }

@@ -69,6 +69,11 @@ public:
   // (README.md#items-of-applications).
   void connect(base::Channel client, std::function<void()> ended = {});
 
+  // Closes every connection, which takes an application's item off the bar, without calling their
+  // `ended`. The publisher may be destroyed once idle(), when the calls under way have ended.
+  void disconnect();
+  bool idle();
+
   // What the item shows from now on. Callers following it are answered if it changed. Its
   // `announced` is the publisher's own; see announce. A status that a person has seen or dismissed
   // is not shown again until another, or none, has been published.

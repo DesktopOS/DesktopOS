@@ -78,8 +78,27 @@ void Applications::all() {
 }
 
 base::Async<std::string> Applications::entryFor(std::string name) {
-  if (name.empty() || keepsNone_) {
+  if (name.empty() || !co_await beTold()) {
     co_return name;
+  }
+  const auto *found = find(name);
+  co_return found ? found->id : name;
+}
+
+base::Async<std::string> Applications::entryAmong(std::vector<std::string> names) {
+  if (co_await beTold()) {
+    for (const auto &name : names) {
+      if (const auto *found = find(name); found && !name.empty()) {
+        co_return found->id;
+      }
+    }
+  }
+  co_return std::string();
+}
+
+base::Async<bool> Applications::beTold() {
+  if (keepsNone_) {
+    co_return false;
   }
   if (!ready_ && !waiting_) {
     waiting_ = true;
@@ -88,7 +107,11 @@ base::Async<std::string> Applications::entryFor(std::string name) {
   while (!ready_) {
     co_await told_;
   }
-  // The likeliest name of any before a likely one of another.
+  co_return true;
+}
+
+// The likeliest name of any before a likely one of another.
+const Applications::Application *Applications::find(std::string_view name) const {
   size_t longest = 0;
   for (const auto &application : known_) {
     longest = std::max(longest, application.windows.size());
@@ -96,11 +119,11 @@ base::Async<std::string> Applications::entryFor(std::string name) {
   for (size_t index = 0; index < longest; ++index) {
     for (const auto &application : known_) {
       if ((index < application.windows.size()) && sameName(application.windows[index], name)) {
-        co_return application.id;
+        return &application;
       }
     }
   }
-  co_return name;
+  return nullptr;
 }
 
 base::Task Applications::endWait() {

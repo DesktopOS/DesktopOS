@@ -62,6 +62,13 @@ interface BarItem {
     # the icon keeps its width as they arrive.
     graphed @5 :Bool;
     history @6 :List(Float32);
+
+    # An application's own picture, drawn in place of `picture` and one of a set, for a program that
+    # draws its icon as it runs: `side` pixels square, at most bar::kMaximumPicture, each as
+    # argb8888 has it and premultiplied. One of any other size is no picture. Ignored for a
+    # service's item.
+    side @7 :UInt32;
+    pixels @8 :Data;
   }
 
   # A row of a menu.

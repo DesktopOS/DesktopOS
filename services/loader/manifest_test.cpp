@@ -1386,20 +1386,21 @@ int run() {
       }
     }
 
-    for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
-             {R"({"program":"Tool","uses":["windows","windows:interrupt","audio","open",
+    for (
+        auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
+            {R"({"program":"Tool","uses":["windows","windows:interrupt","windows:bar","audio","open",
                   "power.hold","devices:gpu",
                   "network","network:local","network:internet","network:internet/example.com"],
                   "files":{"/Home/Tool":"write"},"application":{"launch":[{"name":"Tool"}]}})",
-              ""},
-             {R"({"program":"Tool","uses":["keys:ssh"]})", "keys:ssh"},
-             {R"({"program":"Tool","uses":["network:tunnel"]})", "network:tunnel"},
-             {R"({"program":"Tool","jit":true})", "jit"},
-             {R"({"program":"Tool","application":{"opens":{"types":["text/plain"]}}})", "opens"},
-             {R"({"program":"Tool","application":{"instances":"single"}})", "single instance"},
-             {R"({"program":"Tool","media":{"decodes":["ac3"]}})", "media"},
-             {R"({"program":"Tool","tunnel":{}})", "tunnel"},
-         }) {
+             ""},
+            {R"({"program":"Tool","uses":["keys:ssh"]})", "keys:ssh"},
+            {R"({"program":"Tool","uses":["network:tunnel"]})", "network:tunnel"},
+            {R"({"program":"Tool","jit":true})", "jit"},
+            {R"({"program":"Tool","application":{"opens":{"types":["text/plain"]}}})", "opens"},
+            {R"({"program":"Tool","application":{"instances":"single"}})", "single instance"},
+            {R"({"program":"Tool","media":{"decodes":["ac3"]}})", "media"},
+            {R"({"program":"Tool","tunnel":{}})", "tunnel"},
+        }) {
       loader::Declaration declaration;
       loader::Application application;
       loader::Media media;
