@@ -116,6 +116,8 @@ struct Port {
   uint32_t id = 0;
   Device *device = nullptr;
   bool added = false;
+  // The device was reset by a suspend, and has yet to add the port again.
+  bool returning = false;
   bool console = false;
   bool published = false;
   bool hostOpen = false;
@@ -129,6 +131,9 @@ struct Port {
   size_t dropped = 0;
 
   std::unique_ptr<rpc::SerialPort::Server> server;
+
+  // Whether there is a port, if perhaps one that has yet to come back from a suspend.
+  bool here() const;
 };
 } // namespace
 
@@ -176,6 +181,8 @@ struct Device {
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<base::Channel> held;
 };
+
+bool Port::here() const { return device->online && (added || returning); }
 
 uint8_t *mapRegisters(Device &device, ::Device::Reader description) {
   auto extent =
@@ -287,6 +294,8 @@ void control(base::Executor &executor, Device &device, const uint8_t *message, u
   switch (event) {
   case kDeviceAdd:
     port.added = true;
+    port.returning = false;
+    port.writable.notify();
     executor.spawn(sendControl(device, id, kPortReady, 1));
     // A port a client already has open, as after a suspend reset the device, is opened again.
     if (port.guestOpen) {
@@ -440,7 +449,7 @@ public:
   base::rpc::Handled read(ReadContext context) override {
     open();
     while (port_.received.empty()) {
-      if (!port_.device->online || !port_.added) {
+      if (!port_.here()) {
         context.fail(SystemCallError::kCanceled);
         co_return;
       }
@@ -466,10 +475,10 @@ public:
     size_t at = 0;
     while (at < data.size()) {
       int which = -1;
-      while (device.online && port_.added && ((which = ring.free()) < 0)) {
+      while (port_.here() && (!port_.added || device.suspended || ((which = ring.free()) < 0))) {
         co_await port_.writable;
       }
-      if (!device.online || !port_.added || !ring.count) {
+      if (!port_.here() || !ring.count) {
         context.fail(SystemCallError::kCanceled);
         co_return;
       }
@@ -557,7 +566,9 @@ public:
     co_return;
   }
 
+  // What the device has received is taken before the reset loses it.
   base::rpc::Handled suspend(SuspendContext context) override {
+    drain(executor_, device_);
     device_.suspended = true;
     device_.transport->reset();
     context.reply();
@@ -565,15 +576,20 @@ public:
   }
 
   // The device is reset, so its queues are laid out again and it adds its ports afresh. Reads and
-  // writes that were waiting carry on once a port is added again.
+  // writes that were waiting carry on once a port is added again, and a write whose bytes the
+  // device had been given is over, since it takes them as they are given.
   base::rpc::Handled resume(ResumeContext context) override {
     for (auto &port : device_.ports) {
+      port->returning = port->returning || port->added;
       port->added = false;
     }
     device_.online = false;
     device_.controlWritable.notify();
     auto configured = configure(executor_, device_);
     device_.suspended = false;
+    for (auto &port : device_.ports) {
+      port->writable.notify();
+    }
     if (!configured) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
