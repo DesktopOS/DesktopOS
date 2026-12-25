@@ -304,7 +304,8 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
                                          record.image ? Pageset::kImageFaultWindow : 0);
 
     if (backing.kind == PagesetFault::Kind::kWait) {
-      return {FaultAnswer::Kind::kWait, std::move(backing.request), SystemCallError::kNotReady};
+      return {FaultAnswer::Kind::kWait, std::move(backing.request), SystemCallError::kNotReady,
+              nullptr, record.base + page};
     }
     if (backing.kind == PagesetFault::Kind::kFailed) {
       return {FaultAnswer::Kind::kRejected, nullptr, backing.error};

@@ -98,7 +98,7 @@ private:
       kResolved,
       kRejected,
 
-      // `request` has to be answered first.
+      // `request` has to be answered first, for the page at `offset` of its pageset.
       kWait,
 
       // The block at `offset` of `pageset` is to be produced first, with no lock held.

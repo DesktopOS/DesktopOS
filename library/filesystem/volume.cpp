@@ -479,7 +479,9 @@ struct Volume::State {
   void fileChannelEnded(size_t index);
 
   base::Task serve();
-  base::Task fill(size_t index, uint64_t offset, uint64_t length);
+
+  // Answers a read request for a run of a file's pages, which the page at `fault` was needed for.
+  base::Task fill(size_t index, uint64_t offset, uint64_t length, uint64_t fault);
 
   // Reading ahead (Format::readAhead). aheadWindow is how far ahead a file's readers are read,
   // none while it is being written; fillAhead answers a fault from what was read ahead of the
@@ -509,6 +511,11 @@ struct Volume::State {
   // Answers a write request: has the format allocate space, then tells the kernel the write may
   // proceed. A full volume is detected here, before the write happens.
   base::Task permit(size_t index, uint64_t offset, uint64_t length);
+
+  // Gives the kernel the pages of a run that could not be read whole, a page at a time from `fault`
+  // up to `end`, until one cannot be read alone either. Returns where that one is, or `end`.
+  // `scratch` is the buffer the whole was read into.
+  base::Async<uint64_t> salvage(File &file, uint64_t fault, uint64_t end, const Held &scratch);
 
   // Reads `length` bytes of a file at `offset`, a page boundary, into `into`, zeroed first, with
   // what lies past the file's end left zero: from the format for a compressed file or a format that
@@ -2827,13 +2834,13 @@ base::Task Volume::State::serve() {
       if (packet.pager.command == PagerCommand::kWrite) {
         executor.spawn(permit(key, packet.pager.offset, packet.pager.length));
       } else {
-        executor.spawn(fill(key, packet.pager.offset, packet.pager.length));
+        executor.spawn(fill(key, packet.pager.offset, packet.pager.length, packet.pager.fault));
       }
     }
   }
 }
 
-base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
+base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length, uint64_t fault) {
   // The cost of a page fault on a mapped file, from pager request to pages supplied. Block and
   // pager trace categories show the work underneath.
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fill");
@@ -2861,26 +2868,51 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   auto ok = read && supplyPages(file, offset, scratch.pages(), 0, length);
   if (ok && active) {
     noted(file, offset, length);
+    co_return;
   }
 
-  if (!ok || !active) {
-    // Fail permanently and wake every waiting faulter. A page that could not be read will not read
-    // next time (the volume failed), and reporting it is better than leaving a program blocked on a
-    // request that will never be answered.
-    desktop::base::logError("%s %llu bytes at %llu of a file failed.",
-                            read ? "Supplying" : "Reading", static_cast<unsigned long long>(length),
-                            static_cast<unsigned long long>(offset));
-    base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
-                         active ? SystemCallError::kUnexpected : SystemCallError::kCanceled);
+  // One block the device cannot read, or whose contents do not match its check, fails the whole
+  // read, so the pages around it are read alone: only what cannot be read fails, and the reader is
+  // given the rest of the file. Only from the page the request is for up to the first that fails,
+  // since a device that has stopped answering can take seconds to fail each read; the rest of the
+  // run is given up, for whoever needs it to ask for again.
+  //
+  // Not for a format that moves its bytes itself: what fails there is the server rather than a
+  // block of it, and each further read would wait for it again.
+  auto end = offset + length;
+  auto failed = offset;
+  auto failing = length;
+  if (scratch && active && !format->movesBytes() && (length > kPageSize)) {
+    failed = co_await salvage(file, fault, end, scratch);
+    failing = kPageSize;
+  }
 
-    // Except where the failure may pass: those waiting now are told, and the next access asks
-    // again. See Format::movesBytes.
-    if (active && format->movesBytes()) {
-      (void)base::pagerDiscardPages(pager.handle(), file.pages.handle(), offset, length);
+  if (!active) {
+    base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
+                         SystemCallError::kCanceled);
+    co_return;
+  }
+
+  // Told to those waiting now; the next access asks again (pagerFailPages).
+  if (failed < end) {
+    desktop::base::logError(
+        "%s %llu bytes at %llu of a file failed.", read ? "Supplying" : "Reading",
+        static_cast<unsigned long long>(failing), static_cast<unsigned long long>(failed));
+    base::pagerFailPages(pager.handle(), file.pages.handle(), failed, failing,
+                         SystemCallError::kUnexpected);
+  }
+  base::pagerReleasePages(pager.handle(), file.pages.handle(), offset, length);
+}
+
+base::Async<uint64_t> Volume::State::salvage(File &file, uint64_t fault, uint64_t end,
+                                             const Held &scratch) {
+  for (auto at = fault; at < end; at += kPageSize) {
+    if (!active || !co_await readBytes(file, at, kPageSize, scratch.data(), &scratch) ||
+        !supplyPages(file, at, scratch.pages(), 0, kPageSize)) {
+      co_return at;
     }
   }
-
-  co_return;
+  co_return end;
 }
 
 base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t length,

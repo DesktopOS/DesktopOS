@@ -138,8 +138,9 @@ class PagerRequest : public Object, public QueueHook, public PagerOutstandingHoo
 public:
   ObjectType type() const override { return ObjectType::kNone; }
 
+  // `fault` is the offset of the page whose fault makes the request, inside the run.
   static PagerRequestRef create(PortRef port, uintptr_t key, PagerCommand command, size_t offset,
-                                size_t length);
+                                size_t length, size_t fault);
 
   // Queues the packet once unless the page was resolved before the fault path reached this point.
   void announce();
@@ -157,12 +158,28 @@ public:
   // Whether this asks for a page to be supplied or for permission to write to a present page.
   PagerCommand command() const { return command_; }
 
-  // Why this request was refused, or kSuccess.
+  // Why the page at `at` was refused, or kSuccess if it was not: a page the pager failed, or one it
+  // would not let be written.
   //
-  // Kept on the request rather than the slot because a refused write is not a permanent property of
-  // the page (a full volume may have space later). A later fault makes a fresh request.
-  SystemCallError error() const { return error_.load(std::memory_order_acquire); }
-  void refuse(SystemCallError error) { error_.store(error, std::memory_order_release); }
+  // Kept on the request rather than the slot because neither is a permanent property of the page: a
+  // full volume may have space later, and a server that did not answer may answer the next request.
+  // A later fault makes a fresh request. Kept per page because the others of the run may have been
+  // answered.
+  SystemCallError error(size_t at) const {
+    return (refused_.load(std::memory_order_acquire) & bitOf(at))
+               ? error_.load(std::memory_order_relaxed)
+               : SystemCallError::kSuccess;
+  }
+
+  // Records that the page at `at` was refused, before finish() wakes those who ask. A request keeps
+  // one error, the last.
+  void refuse(size_t at, SystemCallError error) {
+    error_.store(error, std::memory_order_relaxed);
+    refused_.fetch_or(bitOf(at), std::memory_order_release);
+  }
+
+  // The most pages a request may cover, so that refused_ has a bit for each.
+  static constexpr size_t kMostPages = 64;
 
   // Shrinks the request before it is announced.
   //
@@ -176,16 +193,24 @@ public:
   void startAt(size_t offset);
 
 private:
-  PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset, size_t length);
+  PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset, size_t length,
+               size_t fault);
+
+  // The bit of refused_ for the page at `at`, which the request covers.
+  uint64_t bitOf(size_t at) const { return uint64_t{1} << ((at - offset_) / kPageSize); }
 
   PortRef port_;
   const uintptr_t key_;
   const PagerCommand command_;
   size_t offset_;
   size_t length_;
+  const size_t fault_;
   Spinlock queueLock_{"page request queue"};
   bool queued_ = false;
   std::atomic<bool> finished_ = false;
+
+  // The pages refused, a bit each from the request's first, and why.
+  std::atomic<uint64_t> refused_ = 0;
   std::atomic<SystemCallError> error_ = SystemCallError::kSuccess;
 };
 
@@ -230,6 +255,8 @@ public:
   // (services/files.md#reading- ahead), and this is the most the file system library fills from one
   // buffer.
   static constexpr size_t kImageFaultWindow = 64;
+  static_assert((kFaultRun <= PagerRequest::kMostPages) &&
+                (kImageFaultWindow <= PagerRequest::kMostPages));
 
   // Pages per collect call, limited by the one-bit-per-page result. Callers with more to write call
   // again.
@@ -520,8 +547,7 @@ public:
 
   // Moves a page-aligned range from `from` into this pageset's pages that are awaiting an answer,
   // and wakes their waiters. Supplying more than was requested is allowed, which is how readahead
-  // works. Pages the pager has already answered, present or failed, are skipped, and their source
-  // pages left where they are.
+  // works. Pages already present are skipped, and their source pages left where they are.
   //
   // Frames are moved, not copied. The source keeps its size and claims but loses the pages, so its
   // mappings must be torn down (using the reverse map) and will fault in fresh zero pages. Copying
@@ -531,8 +557,13 @@ public:
   // fixed pages are not the kernel's to move.
   void supply(size_t offset, Pageset &from, size_t fromOffset, size_t size);
 
-  // Permanently fails an unanswered range and wakes its waiters.
+  // Answers the requests for a range's missing pages with `error`, which their waiters wake with.
+  // The pages stay missing, so the next access asks again. Pages nothing asked for, and present
+  // ones, are left alone.
   void fail(size_t offset, size_t size, SystemCallError error);
+
+  // Gives up the requests for a range's missing pages unanswered: their waiters wake and ask again.
+  void releaseRequested(size_t offset, size_t size);
 
   // Grants write permission for a range once the pager has allocated space for it, and wakes
   // waiting writers.
@@ -664,8 +695,7 @@ private:
   enum class Ownership : uint8_t { kNothing, kPages, kBlock };
 
   // Slot encoding. Pages are page-aligned, so every non-page state sets bit zero, and the tag in
-  // the low bits says which state. A failed slot stores its error above the tag, so a permanent
-  // failure also fits in eight bytes.
+  // the low bits says which state.
   //
   // Because only non-page states set bit zero, a present page can use the low bits for the flags
   // below, and a non-page state can stand for a whole span in the slot table (see SlotTable).
@@ -673,7 +703,6 @@ private:
   static constexpr physaddr_t kUnallocated = 0x1;
   static constexpr physaddr_t kAllocated = 0x3;
   static constexpr physaddr_t kPending = 0x5;
-  static constexpr physaddr_t kFailed = 0x7;
 
   // A compressed page, and one being compressed.
   //
@@ -684,9 +713,6 @@ private:
   static constexpr physaddr_t kCompressed = 0x9;
   static constexpr physaddr_t kCompressing = 0xb;
   static constexpr unsigned kHandleShift = 4;
-  static constexpr unsigned kErrorShift = 4;
-  static constexpr physaddr_t kErrorLimit = 0x100;
-  static_assert(kPageSize > (kFailed | ((kErrorLimit - 1) << kErrorShift)));
 
   // Flags on a present page of a pager-backed pageset.
   //
@@ -723,8 +749,6 @@ private:
   static physaddr_t frameOf(physaddr_t slot) { return slot & ~(kPageSize - 1); }
   static physaddr_t flagsOf(physaddr_t slot) { return slot & (kPageSize - 1); }
   static physaddr_t tagOf(physaddr_t slot) { return slot & kTagMask; }
-  static physaddr_t failedSlot(SystemCallError error);
-  static SystemCallError errorOf(physaddr_t slot);
 
   // `initial` is what every slot holds at first: kUnallocated for kernel-filled memory, whose pages
   // are claimed by allocate(), and kAllocated for a pager's, whose every page exists.
@@ -740,7 +764,7 @@ private:
 
   // Finishes each request, refusing it with `error` first unless that is kSuccess, and drops the
   // list's reference. Called with no lock held, since finishing wakes threads.
-  static void finish(FinishedRequests &finished, SystemCallError error = SystemCallError::kSuccess);
+  static void finish(FinishedRequests &finished);
 
   // Rounds a requested size up to whole pages. Throws InvalidParameterException for zero or if the
   // rounding overflows, which would otherwise create a tiny pageset for a huge request.
@@ -822,19 +846,24 @@ private:
   // them without holding it.
   void views(std::vector<PagesetRef> &into);
 
+  // fail() with an error, and releaseRequested() with kSuccess.
+  void answerMissing(size_t offset, size_t size, SystemCallError error);
+
   // The outstanding request awaiting a byte offset, or null: the newest covering it, which is the
   // one that claimed the page last. Called with pagesLock_ held.
   PagerRequest *requestFor(size_t at, PagerCommand command) const;
 
   // Writes an awaited slot, and moves each request covering it to `finished` if that answers it
-  // fully. Called with pagesLock_ held; the caller finishes the requests after releasing it, since
-  // finishing wakes threads and must not happen under the fault path's innermost lock.
+  // fully, with `error` recorded on each for the page unless it is kSuccess. Called with pagesLock_
+  // held; the caller finishes the requests after releasing it, since finishing wakes threads and
+  // must not happen under the fault path's innermost lock.
   //
   // More than one request can cover a page. One answered for the page and still waiting for others
   // stays outstanding, and when the page loses what the answer gave it (a grant revoked or
   // collected, a page reclaimed) the next fault claims it again in a request of its own. Each must
   // finish once none of its own pages waits, so every one covering the page is checked.
-  void settle(size_t index, physaddr_t slot, PagerCommand command, FinishedRequests &finished);
+  void settle(size_t index, physaddr_t slot, PagerCommand command, FinishedRequests &finished,
+              SystemCallError error = SystemCallError::kSuccess);
 
   // Whether any page a request covers is still waiting on it. Called with pagesLock_ held.
   bool stillPending(const PagerRequest &request) const;
@@ -863,10 +892,6 @@ private:
   // Whether a slot is still awaiting an answer to the given kind of request. Called with pagesLock_
   // held.
   static bool awaiting(physaddr_t slot, PagerCommand command);
-
-  // Whether a pager has already answered for a slot's page, so supplying or failing it again is
-  // refused: it is present, or it failed.
-  static bool answered(physaddr_t slot) { return present(slot) || (tagOf(slot) == kFailed); }
 
   // Not const because files can grow. Only increases, under pagesLock_.
   size_t size_;

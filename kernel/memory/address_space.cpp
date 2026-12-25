@@ -612,10 +612,11 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
       return {false, SystemCallError::kCanceled};
     }
 
-    // The only result carried across the wait. A pager refusing to allocate space for a page's data
-    // has answered this request, and nothing records it on the page, since a full volume may have
-    // space later. Retrying would find the page unchanged and ask again forever.
-    if (auto refused = answer.request->error(); refused != SystemCallError::kSuccess) {
+    // The only result carried across the wait. A pager that failed to read the page, or refused to
+    // allocate space for its data, has answered this request, and nothing records it on the page,
+    // since the next read may succeed and a full volume may have space later. Retrying would find
+    // the page unchanged and ask again forever.
+    if (auto refused = answer.request->error(answer.offset); refused != SystemCallError::kSuccess) {
       return {false, refused};
     }
     // Supply, failure, detach, unmap and protection changes all wake through the same request.

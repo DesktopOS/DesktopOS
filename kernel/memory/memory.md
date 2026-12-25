@@ -363,7 +363,7 @@ maps it.
 ## Pageset slot tables
 
 Every pageset but a fixed one keeps one eight-byte slot per page, saying whether the
-page is unclaimed, claimed and empty, present (its frame and flags), pending, failed or
+page is unclaimed, claimed and empty, present (its frame and flags), pending or
 compressed. The slots are a sparse table built like a page table
 ([slot_table.h](../include/kernel/slot_table.h)): nodes of 512 entries, each a page
 from the allocator, reached through the direct map. An entry above the leaves holds
@@ -373,22 +373,21 @@ tall as its size needs, up to six levels; a one-page pageset's table is just its
 So what a pageset costs follows what it holds rather than its size, and a pageset has
 no size limit of its own:
 
-- A new pageset has no nodes. Claiming a range (`pagesetAlloc`), failing one
-  (`pagerFailPages`) or growing (`pagesetResize`) changes whole spans in single
-  entries, and needs at most a path of nodes to each end of the range, or a node per
-  level gained.
+- A new pageset has no nodes. Claiming a range (`pagesetAlloc`) or growing
+  (`pagesetResize`) changes whole spans in single entries, and needs at most a path of
+  nodes to each end of the range, or a node per level gained.
 - A present page needs a leaf, which covers 2 MB, so pages near each other share one;
   pages a leaf or more apart cost a leaf each, plus the nodes above. A pageset that is a
   guest's memory is filled a leaf at a time where it can be, with 2 MB of contiguous pages
   ([large pages](../guests.md#large-pages)).
 - A node whose entries all return to claimed and empty is freed, and its parent may
   follow, so a pager's table shrinks back as reclaim empties its cache. A leaf holding
-  failed or unclaimed slots stays until those change or the pageset goes.
+  unclaimed slots stays until those change or the pageset goes.
 - Sweeps, discards, grants and detaching skip spans in one step, so they cost what the
   table holds.
 
 Nodes are taken under `pagesLock_`, as a produced page is, and only when a slot needs
-an entry of its own: claiming, producing, requesting, supplying or failing a page.
+an entry of its own: claiming, producing, requesting or supplying a page.
 Each such call throws `OutOfMemoryException` with no slot changed if it cannot get
 one. Nodes are counted as `KernelUse::kTables`, and charged as kernel bytes to the
 pageset's payer (moving with its pages, [below](#kernel-memory-charges)); a pager's

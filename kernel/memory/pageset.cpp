@@ -342,21 +342,6 @@ size_t Pageset::roundSize(size_t size) {
   return rounded;
 }
 
-physaddr_t Pageset::failedSlot(SystemCallError error) {
-  auto value = static_cast<physaddr_t>(error);
-  if (value >= kErrorLimit) {
-    // pagerFailPages accepts no error this large. Report it as kUnexpected rather than silently
-    // truncating it into a different error.
-    value = static_cast<physaddr_t>(SystemCallError::kUnexpected);
-  }
-
-  return kFailed | (value << kErrorShift);
-}
-
-SystemCallError Pageset::errorOf(physaddr_t slot) {
-  return static_cast<SystemCallError>((slot >> kErrorShift) & (kErrorLimit - 1));
-}
-
 PagesetRef Pageset::createAnonymous(size_t size) {
   auto created = (new Pageset(Source::kZero, Ownership::kPages, roundSize(size), true, 0,
                               kUnallocated, nullptr, 0, nullptr))
@@ -538,7 +523,7 @@ PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintpt
 
   // Every offset exists from the start; the pager decides which pages are present, so allocate()
   // has nothing to do.
-  auto completion = PagerRequest::create(std::move(port), key, PagerCommand::kComplete, 0, 0);
+  auto completion = PagerRequest::create(std::move(port), key, PagerCommand::kComplete, 0, 0, 0);
 
   auto created = (new Pageset(Source::kPager, Ownership::kPages, rounded, true, 0, kAllocated,
                               pager, key, std::move(completion)))
@@ -831,14 +816,10 @@ bool Pageset::awaiting(physaddr_t slot, PagerCommand command) {
   return false;
 }
 
-void Pageset::finish(FinishedRequests &finished, SystemCallError error) {
+void Pageset::finish(FinishedRequests &finished) {
   while (!finished.empty()) {
     auto &request = finished.front();
     finished.pop_front();
-    if (error != SystemCallError::kSuccess) {
-      request.refuse(error);
-    }
-
     request.finish();
     intrusive_ptr_release(&request);
   }
@@ -1021,7 +1002,8 @@ SystemCallError Pageset::write(size_t offset, const void *source, size_t length)
     if (!answer.request->wait()) {
       return SystemCallError::kCanceled;
     }
-    if (auto refused = answer.request->error(); refused != SystemCallError::kSuccess) {
+    if (auto refused = answer.request->error(index * kPageSize);
+        refused != SystemCallError::kSuccess) {
       return refused;
     }
   }
@@ -1089,8 +1071,8 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager, size_t w
   // (services/files.md#reading-ahead).
   traceCounter(TraceCategory::kPager, "pagerRun", run);
 
-  auto candidate =
-      PagerRequest::create(std::move(port), key_, command, first * kPageSize, run * kPageSize);
+  auto candidate = PagerRequest::create(std::move(port), key_, command, first * kPageSize,
+                                        run * kPageSize, index * kPageSize);
 
   Spinlock::Region lock(pagesLock_);
   if (detached_) {
@@ -1316,9 +1298,6 @@ PagesetFault Pageset::produce(size_t index, bool write) {
     auto *request = requestFor(index * kPageSize, PagerCommand::kRead);
     return {PagesetFault::Kind::kWait, 0, PagerRequestRef(request)};
   }
-
-  case kFailed:
-    return {PagesetFault::Kind::kFailed, 0, nullptr, errorOf(slot)};
 
   default:
     break;
@@ -1993,9 +1972,9 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   auto [first, count] = pageRange(offset, size);
   from.pageRange(fromOffset, size);
 
-  // Pages already answered, present or failed, are skipped and their source pages left alone. A
-  // fault, File.allocate or another supply got there first, which a prefetch or read-ahead running
-  // alongside faults expects. Refusing the whole range instead had the pager supply it again a page
+  // Pages already present are skipped and their source pages left alone. A fault, File.allocate or
+  // another supply got there first, which a prefetch or read-ahead running alongside faults
+  // expects. Refusing the whole range instead had the pager supply it again a page
   // at a time, each present page refused in turn.
   std::vector<bool> wanted(count, false);
   {
@@ -2005,7 +1984,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
     }
 
     slots_.visit(first, count, [&](size_t index, size_t pages, physaddr_t slot) {
-      if (!answered(slot)) {
+      if (!present(slot)) {
         for (size_t i = 0; i < pages; ++i) {
           wanted[index - first + i] = true;
         }
@@ -2068,9 +2047,9 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
       i += run;
     }
 
-    // A page answered since it was looked at keeps that answer, and its frame is freed below.
+    // A page that arrived since it was looked at stays, and the frame for it is freed below.
     for (size_t i = 0; i < count; ++i) {
-      if (arrived[i] && !answered(slots_.get(first + i))) {
+      if (arrived[i] && !present(slots_.get(first + i))) {
         // Counted only where laps can lower the count again.
         auto again = recordsAccesses() && takeDropped(*this, first + i);
         auto uses = again ? kKeptUses << kUsesShift : 0;
@@ -2099,7 +2078,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   finish(finished);
 }
 
-void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
+void Pageset::answerMissing(size_t offset, size_t size, SystemCallError error) {
   if (!pager_) {
     throw InvalidOperationException();
   }
@@ -2114,26 +2093,25 @@ void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
       throw InvalidOperationException();
     }
 
-    auto unanswered = [](size_t, size_t, physaddr_t slot) { return !answered(slot); };
-    if (!slots_.visit(first, count, unanswered)) {
-      throw AlreadyExistsException();
-    }
-
-    // Pages never requested fail a span at a time, so failing a long range costs at most the nodes
-    // at its ends. Neither state is one writeSlot counts. This is the step that can run out of
-    // memory, and it changes nothing if it does.
-    slots_.fill(first, count, kAllocated, failedSlot(error));
-
-    // Requested pages are stored, and failing them answers their requests.
+    // Requested pages are stored, so a long range costs what the table holds of it.
     for (auto index = slots_.nextStored(first, end); index < end;
          index = slots_.nextStored(index + 1, end)) {
       if (tagOf(slots_.get(index)) == kPending) {
-        settle(index, failedSlot(error), PagerCommand::kRead, finished);
+        settle(index, kAllocated, PagerCommand::kRead, finished, error);
       }
     }
   }
 
   finish(finished);
+}
+
+void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
+  assert(error != SystemCallError::kSuccess);
+  answerMissing(offset, size, error);
+}
+
+void Pageset::releaseRequested(size_t offset, size_t size) {
+  answerMissing(offset, size, SystemCallError::kSuccess);
 }
 
 void Pageset::allowWrites(size_t offset, size_t size) {
@@ -2191,11 +2169,11 @@ void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
 
       // Restore the slot exactly. The refusal is recorded on the request, not the page, since the
       // volume may have space later.
-      settle(index, slot & ~kWriting, PagerCommand::kWrite, finished);
+      settle(index, slot & ~kWriting, PagerCommand::kWrite, finished, error);
     }
   }
 
-  finish(finished, error);
+  finish(finished);
 }
 
 void Pageset::revokeWrites(size_t offset, size_t size) {
@@ -2338,28 +2316,6 @@ void Pageset::discard(size_t offset, size_t size) {
   auto [first, count] = pageRange(offset, size);
   auto end = first + count;
 
-  // Failed pages, each with an entry or a span sharing one, become pages the next access asks the
-  // pager for again (see pagerDiscardPages). A failure fails a range with one error, so this is
-  // usually one fill per range failed, and only its two ends can need nodes. Neither state holds a
-  // frame or is counted, so nothing is unmapped or uncharged.
-  if (pager_) {
-    Spinlock::Region lock(pagesLock_);
-    for (;;) {
-      physaddr_t failed = 0;
-      slots_.visit(first, count, [&failed](size_t, size_t, physaddr_t slot) {
-        if (tagOf(slot) != kFailed) {
-          return true;
-        }
-        failed = slot;
-        return false;
-      });
-      if (!failed) {
-        break;
-      }
-      slots_.fill(first, count, failed, kAllocated);
-    }
-  }
-
   // One page at a time, in the same order as reclaim: empty the slot before unmapping, so a fault
   // in between gets a new page (from the pager, or zeroed), which the revoke will not match. Only
   // stored slots can hold a page, so a sparse range costs what it holds.
@@ -2440,7 +2396,7 @@ void Pageset::resize(size_t size) {
 }
 
 void Pageset::settle(size_t index, physaddr_t slot, PagerCommand command,
-                     FinishedRequests &finished) {
+                     FinishedRequests &finished, SystemCallError error) {
   auto waited = awaiting(slots_.get(index), command);
   writeSlot(index, slot);
   if (!waited) {
@@ -2452,7 +2408,14 @@ void Pageset::settle(size_t index, physaddr_t slot, PagerCommand command,
   auto at = index * kPageSize;
   for (auto request = outstanding_.begin(); request != outstanding_.end();) {
     auto &each = *request++;
-    if ((each.command() == command) && each.covers(at) && !stillPending(each)) {
+    if ((each.command() != command) || !each.covers(at)) {
+      continue;
+    }
+
+    if (error != SystemCallError::kSuccess) {
+      each.refuse(at, error);
+    }
+    if (!stillPending(each)) {
       outstanding_.erase(outstanding_.iterator_to(each));
       finished.push_back(each);
     }
@@ -2566,7 +2529,6 @@ bool Pageset::detach(bool complete) {
   // when the kernel is out of memory.
   for (size_t index = 0;; ++index) {
     FinishedRequests finished;
-    auto error = SystemCallError::kSuccess;
     {
       Spinlock::Region lock(pagesLock_);
       auto end = size_ / kPageSize;
@@ -2577,16 +2539,15 @@ bool Pageset::detach(bool complete) {
 
       auto slot = slots_.get(index);
       if (tagOf(slot) == kPending) {
-        settle(index, failedSlot(SystemCallError::kCanceled), PagerCommand::kRead, finished);
+        settle(index, kAllocated, PagerCommand::kRead, finished, SystemCallError::kCanceled);
       } else if (present(slot) && (slot & kWriting)) {
         // The page stays readable. Only the outstanding write request is cancelled, along with its
         // waiter.
-        settle(index, slot & ~kWriting, PagerCommand::kWrite, finished);
-        error = SystemCallError::kCanceled;
+        settle(index, slot & ~kWriting, PagerCommand::kWrite, finished, SystemCallError::kCanceled);
       }
     }
 
-    finish(finished, error);
+    finish(finished);
   }
 
   if (complete && pager_->active()) {

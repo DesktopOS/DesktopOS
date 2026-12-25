@@ -91,15 +91,21 @@ void pagerSelfTest() {
              (waitingStill.request == first.request),
          "Supplying part of a run stopped the rest of it waiting on the request");
 
+  // A failure answers the request for its page alone, and is not kept on the page, which the pager
+  // is asked for again.
   target->fail(2 * kPagerPageSize, kPagerPageSize, SystemCallError::kUnexpected);
-  auto failed = target->fault(2 * kPagerPageSize, false);
-  expect((failed.kind == PagesetFault::Kind::kFailed) &&
-             (failed.error == SystemCallError::kUnexpected),
-         "A pager did not retain a permanent page failure");
+  expect((first.request->error(2 * kPagerPageSize) == SystemCallError::kUnexpected) &&
+             (first.request->error(0) == SystemCallError::kSuccess) &&
+             (first.request->error(3 * kPagerPageSize) == SystemCallError::kSuccess) &&
+             !finished(first.request),
+         "A failed page did not answer the request for that page alone");
+  auto failed = target->fault(2 * kPagerPageSize, false, false);
+  expect((failed.kind == PagesetFault::Kind::kWait) && !failed.request,
+         "A failed page did not go back to being one the pager is asked for");
 
-  // Supplying over pages already answered, as a prefetch does over pages faults had first,
-  // installs only the missing page: the present and failed ones keep their answers, and their
-  // source pages stay where they were.
+  // Supplying over pages already there, as a prefetch does over pages faults had first, installs
+  // only the missing ones: the present ones keep their frames, and their source pages stay where
+  // they were.
   auto overlap = Pageset::createAnonymous(4 * kPagerPageSize);
   overlap->allocate(0, 4 * kPagerPageSize);
   auto overlapFirst = overlap->fault(0, false);
@@ -109,43 +115,59 @@ void pagerSelfTest() {
   target->supply(0, *overlap, 0, 4 * kPagerPageSize);
 
   auto overlapKept = target->fault(0, false);
-  auto stillFailed = target->fault(2 * kPagerPageSize, false);
   auto overlapFilled = target->fault(3 * kPagerPageSize, false);
   auto untaken = overlap->fault(0, false);
   expect((overlapKept.kind == PagesetFault::Kind::kReady) &&
              (overlapKept.physical == supplied.physical) &&
-             (stillFailed.kind == PagesetFault::Kind::kFailed) &&
+             (target->fault(2 * kPagerPageSize, false).kind == PagesetFault::Kind::kReady) &&
              (overlapFilled.kind == PagesetFault::Kind::kReady) &&
              (*static_cast<uint8_t *>(physicalAddressToVirtual(overlapFilled.physical)) == 0x3e) &&
              finished(first.request) && (untaken.physical == overlapFirst.physical),
-         "Supplying over answered pages did not install only the missing one");
+         "Supplying over present pages did not install only the missing ones");
 
   // Claiming pages of a paged pageset always succeeds: every offset exists from creation, so
   // pagesetAlloc has nothing to do.
   target->allocate(0, 4 * kPagerPageSize);
 
-  // Every error pagerFailPages accepts must survive being encoded in an eight-byte slot, which is
-  // all a permanently failed page keeps.
+  // Each failure reaches whoever waits on the request, and the next access makes another.
   constexpr SystemCallError kErrors[] = {SystemCallError::kNotFound, SystemCallError::kNoMemory,
                                          SystemCallError::kTimedOut, SystemCallError::kCanceled};
-  constexpr size_t kErrorCount = sizeof(kErrors) / sizeof(kErrors[0]);
-
-  auto errors = Pageset::createPaged(pager->state(), kKey + 2, kErrorCount * kPagerPageSize);
-  for (size_t index = 0; index < kErrorCount; ++index) {
-    errors->fail(index * kPagerPageSize, kPagerPageSize, kErrors[index]);
-
-    auto answer = errors->fault(index * kPagerPageSize, false);
-    expect((answer.kind == PagesetFault::Kind::kFailed) && (answer.error == kErrors[index]),
-           "A permanently failed page did not remember what failed it");
+  auto errors = Pageset::createPaged(pager->state(), kKey + 2, 4 * kPagerPageSize);
+  PagerRequestRef before;
+  for (auto error : kErrors) {
+    auto waiting = errors->fault(0, false, true);
+    expect((waiting.kind == PagesetFault::Kind::kWait) && waiting.request &&
+               (waiting.request != before),
+           "A page that failed was not asked for again");
+    errors->fail(0, 4 * kPagerPageSize, error);
+    expect(finished(waiting.request) && (waiting.request->error(0) == error) &&
+               (waiting.request->error(3 * kPagerPageSize) == error),
+           "A failure did not reach the request it answered");
+    before = waiting.request;
   }
 
-  // Discarding forgets each failure, whatever error it kept, so a pager whose failures pass is
-  // asked again (pagerDiscardPages).
-  errors->discard(0, kErrorCount * kPagerPageSize);
-  for (size_t index = 0; index < kErrorCount; ++index) {
-    expect(errors->fault(index * kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait,
-           "Discarding a failed page left it failed");
-  }
+  // A pager that answers part of a run and gives up the rest, as a file system does past a block it
+  // cannot read: the request finishes with no error for the pages given up, which are asked for
+  // again.
+  auto partly = errors->fault(0, false, true);
+  errors->fail(0, kPagerPageSize, SystemCallError::kUnexpected);
+  errors->releaseRequested(0, 4 * kPagerPageSize);
+  auto asksAgain = errors->fault(kPagerPageSize, false, true);
+  expect(partly.request && finished(partly.request) &&
+             (partly.request->error(0) == SystemCallError::kUnexpected) &&
+             (partly.request->error(kPagerPageSize) == SystemCallError::kSuccess) &&
+             (asksAgain.kind == PagesetFault::Kind::kWait) && asksAgain.request &&
+             (asksAgain.request != partly.request),
+         "Giving up part of a run did not leave its pages to be asked for again");
+  errors->releaseRequested(0, 4 * kPagerPageSize);
+
+  // A window around a fault, as an image mapping asks for, names the page that faulted.
+  auto around = errors->fault(2 * kPagerPageSize, false, true, 4);
+  expect(around.request && (around.request->packet().pager.offset == 0) &&
+             (around.request->packet().pager.length == 4 * kPagerPageSize) &&
+             (around.request->packet().pager.fault == 2 * kPagerPageSize),
+         "A request for the window around a fault did not name the page that faulted");
+  errors->releaseRequested(0, 4 * kPagerPageSize);
 
   expect(target->detach(true), "A pager-backed pageset could not be detached");
   port->take(&delivery, 1);
@@ -165,9 +187,9 @@ void pagerSelfTest() {
 
   reclaimable->supply(0, *filling, 0, 2 * kPagerPageSize);
 
-  auto before = freePages();
+  auto freeBefore = freePages();
   expect(reclaimable->reclaimSome(1) == 1, "A supplied page could not be given back");
-  expect(freePages() == before + 1, "Giving a page back did not free it");
+  expect(freePages() == freeBefore + 1, "Giving a page back did not free it");
 
   // Faulting the reclaimed page produces a request, not a page: the pager can supply it again.
   auto refetched = reclaimable->fault(0, false, true);
@@ -254,7 +276,7 @@ void pagerSelfTest() {
 
   // A refusal applies to that one request, not to the page.
   written->refuseWrites(0, kPagerPageSize, SystemCallError::kNoMemory);
-  expect(asking.request->error() == SystemCallError::kNoMemory,
+  expect(asking.request->error(0) == SystemCallError::kNoMemory,
          "A refused write did not carry its reason on the request");
 
   auto askingAgain = written->fault(0, true, true);
@@ -381,25 +403,10 @@ void pagerSelfTest() {
   expect((huge->reclaimSome(1) == 1) && !huge->tablePages(),
          "Reclaiming the only page of a large paged pageset left its slot table behind");
 
-  // Failing everything before the last page changes a span per entry rather than a slot per page,
-  // so it costs at most the nodes at the range's ends.
+  // Failing a range nothing has asked for changes nothing, and costs no table.
   huge->fail(0, far, SystemCallError::kNotFound);
-  auto failedFirst = huge->fault(0, false);
-  auto failedLast = huge->fault(far - kPagerPageSize, false);
-  expect((failedFirst.kind == PagesetFault::Kind::kFailed) &&
-             (failedFirst.error == SystemCallError::kNotFound) &&
-             (failedLast.kind == PagesetFault::Kind::kFailed) &&
-             (huge->fault(far, false, false).kind == PagesetFault::Kind::kWait) &&
-             (huge->tablePages() <= 2 * SlotTable::kMaxHeight),
-         "Failing most of a large paged pageset failed the wrong pages or built a slot table");
-
-  // Discarding pages inside a failed span forgets their failure alone.
-  huge->discard(kPagerPageSize, 2 * kPagerPageSize);
-  expect((huge->fault(kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait) &&
-             (huge->fault(2 * kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait) &&
-             (huge->fault(0, false).kind == PagesetFault::Kind::kFailed) &&
-             (huge->fault(3 * kPagerPageSize, false).kind == PagesetFault::Kind::kFailed),
-         "Discarding part of a failed span forgot the wrong pages");
+  expect((huge->fault(0, false, false).kind == PagesetFault::Kind::kWait) && !huge->tablePages(),
+         "Failing pages nothing asked for changed them or built a slot table");
 
   auto second = Pageset::createPaged(pager->state(), kKey + 1, kPagerPageSize);
   auto waiting = second->fault(0, false, true);
@@ -408,7 +415,8 @@ void pagerSelfTest() {
   pager.reset();
   auto canceled = second->fault(0, false, true);
   expect((canceled.kind == PagesetFault::Kind::kFailed) &&
-             (canceled.error == SystemCallError::kCanceled),
+             (canceled.error == SystemCallError::kCanceled) && waiting.request &&
+             (waiting.request->error(0) == SystemCallError::kCanceled),
          "Closing the pager did not cancel its outstanding pages");
 }
 } // namespace desktop::kernel

@@ -65,6 +65,10 @@ public:
     check(pagerFailPages(handle_, target.handle(), offset, size, error));
   }
 
+  void release(PagesetRef target, size_t offset, size_t size) const {
+    check(pagerReleasePages(handle_, target.handle(), offset, size));
+  }
+
   void detach(PagesetRef target) const { check(pagerDetachPageset(handle_, target.handle())); }
 };
 } // namespace desktop::base

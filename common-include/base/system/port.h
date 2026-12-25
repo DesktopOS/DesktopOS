@@ -18,7 +18,7 @@
 namespace desktop {
 
 enum class PagerCommand : uint16_t {
-  // A missing page whose contents the pager must supply or fail.
+  // A run of missing pages, each of which the pager must supply, fail or release.
   kRead = 1,
 
   // The final packet for a pageset explicitly detached from a live pager.
@@ -82,7 +82,9 @@ struct PortPacket {
       uint32_t reserved0;
       uint64_t offset;
       uint64_t length;
-      uint64_t reserved1;
+
+      // The offset of the page whose fault asked for the run, which is inside it.
+      uint64_t fault;
     } pager;
 
     unsigned char user[32];

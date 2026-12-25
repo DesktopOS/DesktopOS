@@ -19,17 +19,17 @@ void intrusive_ptr_add_ref(PagerRequest *request) { request->reference(); }
 void intrusive_ptr_release(PagerRequest *request) { request->close(); }
 
 PagerRequest::PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset,
-                           size_t length)
+                           size_t length, size_t fault)
     : Object(Wait::kSignalled, kSignalReady), port_(std::move(port)), key_(key), command_(command),
-      offset_(offset), length_(length) {}
+      offset_(offset), length_(length), fault_(fault) {}
 
 PagerRequestRef PagerRequest::create(PortRef port, uintptr_t key, PagerCommand command,
-                                     size_t offset, size_t length) {
+                                     size_t offset, size_t length, size_t fault) {
   if (!port) {
     throw InvalidOperationException();
   }
 
-  return (new PagerRequest(std::move(port), key, command, offset, length))
+  return (new PagerRequest(std::move(port), key, command, offset, length, fault))
       ->makeShared<PagerRequest>();
 }
 
@@ -83,6 +83,7 @@ PortPacket PagerRequest::packet() const {
   packet.pager.command = command_;
   packet.pager.offset = offset_;
   packet.pager.length = length_;
+  packet.pager.fault = fault_;
   return packet;
 }
 

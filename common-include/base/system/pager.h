@@ -37,8 +37,8 @@ SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, 
 // wakes every faulter waiting on it, and supplying more than was requested is allowed for
 // readahead.
 //
-// Target pages already present or failed are skipped, so a read-ahead overlapping pages a fault had
-// meanwhile installs the rest. A skipped page's source page usually keeps its contents, but one
+// Target pages already present are skipped, so a read-ahead overlapping pages a fault had meanwhile
+// installs the rest. A skipped page's source page usually keeps its contents, but one
 // answered while the call ran is emptied anyway.
 //
 // The source handle must carry kRead and kWrite, since emptying the range changes what every holder
@@ -48,10 +48,25 @@ SystemCall SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle tar
                                             size_t targetOffset, PagesetHandle source,
                                             size_t sourceOffset, size_t size);
 
-// Permanently fails missing pages in a pager-backed pageset and wakes their faulters. `error` must
-// name a non-success SystemCallError and is retained for diagnostics and later accesses.
+// Answers the requests outstanding for a page-aligned range with `error`, which must not be
+// success: each access waiting for a missing page there fails with it, as
+// ExceptionReport::pagerError says for one through a mapping. Pages already present are left as
+// they are.
+//
+// Nothing is recorded on the pages: the failure answers the requests made so far, and the next
+// access asks again, since a server that did not answer may, and a disk may read on another try.
 SystemCall SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset,
                                           size_t size, SystemCallError error);
+
+// Gives up the requests outstanding for a page-aligned range without answering them. Accesses
+// waiting there make requests of their own, and pages nothing waits for are asked for when next
+// used.
+//
+// For a pager that could not supply a run it was asked for and found out only what some of its
+// pages hold. It must have answered the page the request names as `fault`, or the access that
+// waits for it asks for the same run again without end.
+SystemCall SystemCallError pagerReleasePages(PagerHandle pager, PagesetHandle target, size_t offset,
+                                             size_t size);
 
 // Grants write permission for a page-aligned range once the pager has allocated space for it.
 // Writers waiting on the range wake, and the pages become writable in mappings that fault on them
@@ -95,9 +110,7 @@ SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle so
 //
 // Used when a file is truncated: the pager tracks the length but the kernel holds the pages, so a
 // file truncated and grown again would otherwise read back its old contents. Dirty pages are
-// discarded too, since they belong to a part of the file that no longer exists. Pages
-// pagerFailPages failed are forgotten as well, so a pager whose failures pass, as a server's that
-// did not answer may, has them asked for again.
+// discarded too, since they belong to a part of the file that no longer exists.
 SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size);
 

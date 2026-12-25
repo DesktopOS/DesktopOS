@@ -170,34 +170,6 @@ static bool isFailure(SystemCallError value) {
   return false;
 }
 
-SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset, size_t size,
-                               SystemCallError error) {
-  auto pagerSlot = slotOf(pager);
-  if (!pagerSlot || !slotOf(target)) {
-    return SystemCallError::kBadFile;
-  }
-  if (!size || !isFailure(error)) {
-    return SystemCallError::kInvalid;
-  }
-
-  auto &caller = *currentProcess();
-  PagerRights rights;
-  auto owner = caller.handles().lookup<Pager>(pagerSlot, rights);
-  if (!owner) {
-    return SystemCallError::kBadFile;
-  }
-  if (!hasRights(rights, PagerRights::kManagePageset)) {
-    return SystemCallError::kAccessDenied;
-  }
-
-  auto destination = managedPageset(caller, *owner, target);
-  if (!destination) {
-    return SystemCallError::kBadFile;
-  }
-  destination->fail(offset, size, error);
-  return SystemCallError::kSuccess;
-}
-
 // Resolves and checks the pager and pageset handles, as every call below needs.
 static SystemCallError managing(PagerHandle pager, PagesetHandle target, PagesetRef &into) {
   auto pagerSlot = slotOf(pager);
@@ -220,6 +192,36 @@ static SystemCallError managing(PagerHandle pager, PagesetHandle target, Pageset
     return SystemCallError::kBadFile;
   }
 
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset, size_t size,
+                               SystemCallError error) {
+  if (!size || !isFailure(error)) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRef destination;
+  if (auto failure = managing(pager, target, destination); failure != SystemCallError::kSuccess) {
+    return failure;
+  }
+
+  destination->fail(offset, size, error);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagerReleasePages(PagerHandle pager, PagesetHandle target, size_t offset,
+                                  size_t size) {
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRef destination;
+  if (auto error = managing(pager, target, destination); error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  destination->releaseRequested(offset, size);
   return SystemCallError::kSuccess;
 }
 
