@@ -104,3 +104,12 @@ locks_test = executable(
   ] + first_party_warning_flags,
 )
 test('byte-range locks', locks_test)
+
+# What a volume holds unwritten and how it holds writers back, which needs nothing of the system.
+unwritten_test = executable(
+  'unwritten-test',
+  files('unwritten_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('unwritten files', unwritten_test)

@@ -406,7 +406,8 @@ collects only the runs the library remembers.
 When setting a block aside finds the volume full, the library writes the file back and tries once
 more, which places the file's pages, and the commit that setting aside then makes frees the blocks
 they replaced. A page granted and never written keeps what was set aside for it until the file is
-shortened past it or let go of.
+shortened past it or let go of, even once its grant is
+[taken back](files.md#holding-writers-back), so granting it again takes nothing more.
 
 `tools/run.py test aarch64 --headless --fresh --command-line measure=writes,fsync --tests
 measureWrites,measureFsync`, on 2026-11-24 under Hypervisor.framework on an Apple M4 Mac mini, timed
@@ -646,14 +647,15 @@ Writing a new file costs, per `write()`, one round trip, a system call and a mes
 that is not answered. `File.allocate` grows the file, takes its blocks and supplies
 the pages past the old end as zeroes, already granted, so the kernel's copy into them
 (`pagesetWrite`; see [files.md](files.md#writes-and-durability)) does not ask the
-filesystem. The write then reports the range stored in a page it shares with the file
-system and sends the one-way `File.reported`, after which the file system shows the
-new length to the file's other descriptions, which are not shown it before the bytes
-are there (see [files.md](files.md#libc-descriptors-and-concurrency)). A write within
+filesystem. A write of more than 1 MB makes a round trip for each 1 MB. The write then
+reports the range stored in a page it shares with the file system and sends the one-way
+`File.reported`, after which the file system shows the new length to the file's other
+descriptions, which are not shown it before the bytes are there (see [files.md](files.md#libc-descriptors-and-concurrency)). A write within
 the length reports nothing. Growing a file writes nothing back unless the old end was
 inside a page, whose grant the format must then extend. The data reaches the device
-when the file is written back: on the writeback timer, `fsync`, or the last
-writable descriptor's `close`. Writeback collects up to 256 KB of a file's dirty
+when the file is written back: on the writeback timer, `fsync`, the last
+writable descriptor's `close`, or when the volume holds
+[too much unwritten](files.md#holding-writers-back). Writeback collects up to 256 KB of a file's dirty
 pages at a time, and the reader sends that to the block device all at once, in
 requests as large as the device moves in one (`maximumTransfer` in
 [block.capnp](../drivers/block.capnp): 128 KB on NVMe, 64 KB on VirtioBlock), since a

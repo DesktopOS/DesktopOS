@@ -285,6 +285,7 @@ program_sources += {
     'testsuite/links.cpp',
     'testsuite/permissions.cpp',
     'testsuite/libc.cpp',
+    'testsuite/heldwriters.cpp',
     'testsuite/removed.cpp',
     'testsuite/moves.cpp',
     'testsuite/sharedfiles.cpp',

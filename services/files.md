@@ -1024,9 +1024,12 @@ the mapping becomes writable. Grants and dirty state are tracked per page. A
 refused store faults, so `write()` does not rely on it: it calls `File.allocate`,
 which grows the file, allocates the range, supplies the whole pages past the old end
 as zeroes and grants its cached pages, and maps a refusal to ENOSPC before copying
-anything. `posix_fallocate` makes the same call without the copy, so later writes to
-the range cannot fail for space; it never shortens a file. See
-[storage.md](storage.md#transactions-and-free-space).
+anything. A write of more than 1 MB is allocated whole, so it still fails before
+anything is copied, but its pages are supplied and granted 1 MB at a time, and `write()`
+asks for each part once it has copied the one before (`rest` and `more` in
+[filesystem.capnp](filesystem.capnp)). `posix_fallocate` makes the same call without the
+copy, so later writes to the range cannot fail for space; it grants nothing, and never
+shortens a file. See [storage.md](storage.md#transactions-and-free-space).
 
 `write()` then has the kernel copy the bytes in with `pagesetWrite`, rather than storing
 through its mapping. The call resolves each page as a store's faults would, asking the
@@ -1038,21 +1041,29 @@ ending the process. On that refusal, `kOutOfBounds`, `write()` allocates the who
 again, which grows the file back over it, and copies it again whole, so the write lands
 as if made just after the file was shortened, as on Linux, where a write and a truncation
 take turns. It gives up with `EIO` after eight tries. A copy into a page that collection
-has just cleaned asks for a new grant, since the kernel copies only into a page it holds
-dirty under the pageset's lock, the lock collection cleans it under. A store through a
-`MAP_SHARED` mapping past the file's end still faults, as POSIX has it.
+has just taken asks for a new grant, since the kernel copies only into a page it holds
+granted and dirty under the pageset's lock, the lock collection takes the grant back
+under. A store through a `MAP_SHARED` mapping past the file's end still faults, as POSIX
+has it.
 
 `pagerCollectPages` copies dirty pages into the pager's staging pageset and returns
-a bitmask of collected pages. For dirty pages, collection clears dirty/backing state,
-write-protects mappings and copies contents. A write after protection faults and
-dirties the page again. The pager can then issue block writes without mapping its
-own paged file.
-The filesystem retains grants for clean pages in a collected run: those pages can
-still be written without another pager request, even after their dirty neighbors
-have been flushed. A collection that fails part way, as when no page can be had for a
-copy, still returns the bitmask of what it copied, and leaves the rest dirty, so no page
-becomes clean without reaching the filesystem. Writeback collects only the runs the
-filesystem has recorded, so
+a bitmask of collected pages. For each dirty page, collection takes back its grant,
+write-protects its mappings, copies its contents and then marks it clean. A write after
+protection faults and dirties the page again. The pager can then issue block writes
+without mapping its own paged file.
+
+A collected page is clean, so reclamation may drop it before its bytes reach the volume,
+and the volume would then give what the page held before. So the filesystem lays what it
+has collected and not finished writing over whatever it reads for a file's pages, and
+reads again if a page it is reading is collected meanwhile. The same goes for a run whose
+write failed.
+
+The filesystem retains grants for clean pages in a collected run, unless it is
+[holding writers back](#holding-writers-back): those pages can still be written without
+another pager request, even after their dirty neighbors have been flushed. A collection
+that fails part way, as when no page can be had for a copy, still returns the bitmask of
+what it copied, and leaves the rest dirty, so no page becomes clean without reaching the
+filesystem. Writeback collects only the runs the filesystem has recorded, so
 when a length change drops a run, `pagerRevokeWrites` first withdraws the grants of
 its clean pages. Their next write asks again, as a collected page's does; dirty
 pages keep their grants until the writeback that follows collects them.
@@ -1062,10 +1073,12 @@ again, so a store to one asks the format for a block first; see
 [storage.md](storage.md#transactions-and-free-space). A failed `File.flush` reports the error;
 the next flush or timer pass can retry it. Writeback, write grants and size changes
 on one file are serialized so a size change cannot free blocks under an outstanding
-writeback.
+writeback. A pass over a file lets the others in after every 1 MB. It writes what the
+file held when it started, so it ends however fast a program goes on writing.
 
 The kernel does not initiate writeback. Dirty pages are skipped during reclamation;
-the filesystem flushes on explicit requests and its timer. The timer starts with a
+the filesystem flushes on explicit requests, on its timer, and when it holds
+[too much](#holding-writers-back). The timer starts with a
 volume's first change, a write or a name made, removed or renamed, so a name change
 alone reaches the device within about five seconds, the timer's interval. Device
 flushes provide the ordering required by a format's commit protocol.
@@ -1100,6 +1113,51 @@ back, without `durable`, and reports a writeback error from `close()` after
 releasing the descriptor. It commits nothing: the writeback timer does, within its
 interval, as Linux leaves a closed file to its own writeback. An explicit `fsync()`
 reports the same failure while leaving the descriptor open for a later retry.
+
+### Holding writers back
+
+A program can write to memory far faster than a disk or a server takes what it writes,
+and a dirty page cannot be reclaimed. So a volume holds only so much unwritten, and a
+program that would add more waits. [unwritten.h](../library/filesystem/unwritten.h) holds
+the limits and the arithmetic, and `Volume::State::enter` in
+[volume.cpp](../library/filesystem/volume.cpp) applies them.
+
+| Held unwritten | What happens |
+|---|---|
+| All volumes: a fifth of the memory available or dirty, at most 1 GB | A volume holding more than its share waits |
+| One volume: half of that | Its writers wait |
+| One volume: half of its limit | It writes back at once rather than at the timer, and its writers slow down |
+| One volume: its share, a quarter of its limit, at most 32 MB | Below this it never waits for other volumes |
+
+At critical [memory pressure](../kernel/memory/memory.md#volatile-memory-and-pressure) a
+volume's limit is the least it ever is, 4 MB.
+
+- **What counts.** A volume counts the pages it has granted, since a granted page can become
+  dirty without asking. That is at least what is dirty. What all volumes hold is the kernel's
+  own count of dirty pages (`SystemMemoryInfo.dirtyPages`), since each file system is a
+  process of its own.
+- **Where a writer waits.** `write()` waits in `File.allocate`, and a store through `mmap` in
+  the fault that asks for its page. Both wait before taking the file's write lock, which
+  writeback needs to clean the pages they wait for.
+- **Slowing down.** Past half the limit each write waits a little, longer the nearer the volume
+  is to its limit, as in ZFS. The wait follows the speed the volume was measured writing at, so a
+  steady writer settles at that speed about halfway between the two. A wait too short for a timer
+  is added to the next. A file with less than 1 MB unwritten is not slowed, only stopped at the
+  limit, so saving something small does not wait behind a large copy.
+- **Writing back.** The files holding the most go first, until the volume is a fifth under where
+  that started. Clean pages lose their grants too, since they count, and a store to one asks
+  again. The format still has what it set aside for them.
+- **The share.** A slow volume holding all there may be does not stop a fast one. It also keeps
+  volumes that lead to each other from waiting in a circle: Linux's files are written back through
+  Linux, whose own disk is a file on the user volume.
+- **When nothing can be written.** A volume at its limit whose writeback fails refuses the write:
+  EIO from `write()`, and a fault for a store through `mmap`. Each new write tries the writeback
+  again.
+
+`/tmp` holds its files in memory and has no writeback; its [size limit](#temporary-files) bounds
+it instead.
+
+### Lengths and mappings
 
 `File.setSize` controls byte length independently of page-sized write grants.
 `pagesetResize` grows backing capacity but does not enlarge existing mappings.

@@ -15849,6 +15849,16 @@ static int keepsRemovedFiles() {
   return failures;
 }
 
+namespace desktop::heldwriters_test {
+int holdsWritersBack(const std::string &path);
+}
+
+// Programs writing faster than the build's data volume takes it, and long writes. See
+// heldwriters.cpp.
+static int holdsWritersBack() {
+  return desktop::heldwriters_test::holdsWritersBack(onTestData("/held"));
+}
+
 namespace desktop::moves_test {
 int movesBetweenDirectories(const std::string &root);
 }
@@ -29842,8 +29852,7 @@ static int overwritesOnAFullVolume() {
   debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
   // The build's data volume is 64 MB. One that took the rest of a disk at its first boot is
-  // gigabytes, which would take most of a run to fill, and more than the machine's memory to hold
-  // while writeback catches up, since nothing holds back a writer while it does.
+  // gigabytes, which would take most of a run to fill.
   constexpr uint64_t kLargest = uint64_t{256} * 1024 * 1024;
   if (auto free = freeBytes(onTestData("")); free > kLargest) {
     debugf("  %llu bytes are free, more than this fills, so nothing is checked.\n",
@@ -37600,6 +37609,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("holdsWritersBack", holdsWritersBack)) {
     return result;
   }
 

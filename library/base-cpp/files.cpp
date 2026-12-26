@@ -1374,21 +1374,33 @@ int changeFile(base::rpc::Client *transport, bool flushing, bool durable, uint64
   return 0;
 }
 
-// Prepares a range of a file for a store into its pages: grows the file to reach it and has the
-// volume allocate it, so a full volume fails here rather than when the pages are written. `store`
-// says the caller stores into it next; `held` then says the file system keeps the growth from every
-// description until the caller reports it stored, by storing `generation` in the page `reports`
-// gives the first time, or with storedFile. Returns an errno.
-int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length, bool append,
-                 bool store, uint64_t &size, bool *held = nullptr, uint64_t *generation = nullptr,
-                 base::Pageset *reports = nullptr) {
+// A range of a file the file system prepared: where it starts, the file's length, and for a store,
+// what File.allocate in services/filesystem.capnp says of each of the rest.
+struct Prepared {
+  uint64_t offset = 0;
+  uint64_t size = 0;
+  bool held = false;
+  uint64_t generation = 0;
+  base::Pageset reports;
+  uint64_t rest = 0;
+  uint64_t past = 0;
+};
+
+// Prepares `length` bytes of a file from `into.offset`: grows the file to reach them and has the
+// volume allocate them, so a full volume fails here rather than when the pages are written. `store`
+// says the caller stores into them next; `held` then says the file system keeps the growth from
+// every description until the caller reports it stored, by storing `generation` in the page
+// `reports` gives the first time, or with storedFile; and all but the last `rest` bytes may be
+// stored now, which prepareMore then asks for. Returns an errno.
+int allocateFile(base::rpc::Client *transport, uint64_t length, bool append, bool store,
+                 Prepared &into) {
   if (!transport) {
     return EBADF;
   }
 
   rpc::File::Client file(*transport);
   auto request = file.allocateRequest();
-  request.setOffset(offset);
+  request.setOffset(into.offset);
   request.setLength(length);
   request.setAppend(append);
   request.setStore(store);
@@ -1400,23 +1412,45 @@ int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length
       return EROFS;
     case SystemCallError::kInvalid:
       return EFBIG;
+    case SystemCallError::kUnexpected:
+      return EIO;
     default:
       return ENOSPC;
     }
   }
 
-  offset = allocated.results().getOffset();
-  size = allocated.results().getSize();
-  if (held) {
-    *held = allocated.results().getHeld();
-  }
-  if (generation) {
-    *generation = allocated.results().getGeneration();
-  }
-  if (reports) {
-    *reports = allocated.handles.reports.take();
-  }
+  auto results = allocated.results();
+  into.offset = results.getOffset();
+  into.size = results.getSize();
+  into.held = results.getHeld();
+  into.generation = results.getGeneration();
+  into.reports = allocated.handles.reports.take();
+  into.rest = results.getRest();
+  into.past = results.getPast();
   return 0;
+}
+
+// Asks for the last `rest` bytes of a range ending at `end`, those before them stored. kOutOfBounds
+// if the file was shortened to before the end meanwhile.
+SystemCallError prepareMore(base::rpc::Client *transport, uint64_t end, Prepared &range) {
+  rpc::File::Client file(*transport);
+  auto request = file.allocateRequest();
+  request.setOffset(end - range.rest);
+  request.setLength(range.rest);
+  request.setStore(true);
+  request.setMore(true);
+  request.setPast(range.past);
+
+  auto allocated = request.send().wait();
+  if (allocated.ok()) {
+    // Never as much again, which a file system that prepared nothing would have this ask forever.
+    auto rest = allocated.results().getRest();
+    if (rest >= range.rest) {
+      return SystemCallError::kUnexpected;
+    }
+    range.rest = rest;
+  }
+  return allocated.status();
 }
 
 // Confirms that a range allocateFile held is stored, so other descriptions are shown it. A failure
@@ -2497,43 +2531,53 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   // the process, where pagesetWrite reports it. The whole range is then allocated again, which
   // grows the file back over it, and copied again, so the write lands as if made just after the
   // file was shortened, as on Linux, where a write and a truncation take turns.
+  //
+  // A long write is copied in the parts the file system lets it have, waiting for each while the
+  // volume has too much still to write.
   constexpr unsigned kAttempts = 8;
   for (unsigned attempt = 1;; ++attempt) {
-    uint64_t size = 0;
-    bool held = false;
-    uint64_t generation = 0;
-    base::Pageset reports;
-    if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held,
-                                  &generation, &reports)) {
+    Prepared range{.offset = offset};
+    if (auto error = allocateFile(file.transport.get(), count, append, true, range)) {
       return error;
     }
-    if (reports.valid() && !file.reported) {
-      mapReports(file, std::move(reports));
+    offset = range.offset;
+    if (range.reports.valid() && !file.reported) {
+      mapReports(file, std::move(range.reports));
     }
 
     // A held range is confirmed even when the copy cannot be made, since nothing else would show
     // it.
-    auto failed = remap(file, size);
+    auto failed = remap(file, range.size);
     auto shortened = false;
-    if (!failed) {
-      size_t copied = count;
-      auto status = base::pagesetWrite(file.pages.handle(), file.window + offset, buffer, &copied);
+    for (size_t done = 0; !failed;) {
+      auto part = count - static_cast<size_t>(range.rest) - done;
+      size_t copied = part;
+      auto status = base::pagesetWrite(file.pages.handle(), file.window + offset + done,
+                                       static_cast<const uint8_t *>(buffer) + done, &copied);
       file.dirty = file.dirty || copied;
+      done += part;
+      if ((status == SystemCallError::kSuccess) && range.rest) {
+        status = prepareMore(file.transport.get(), offset + count, range);
+        if (status == SystemCallError::kSuccess) {
+          continue;
+        }
+      }
       shortened = status == SystemCallError::kOutOfBounds;
       failed = (status == SystemCallError::kSuccess || shortened) ? 0
                : (status == SystemCallError::kNoMemory)           ? ENOSPC
                : (status == SystemCallError::kAccessDenied)       ? EROFS
                : (status == SystemCallError::kFault)              ? EFAULT
                                                                   : EIO;
+      break;
     }
 
     // Growth is shown to other descriptions only now, so none reads the range before it is stored.
     // Reported in the page, it is shown once the file system looks, which File.reported asks it
     // to do without this waiting, and which it does before answering a description that asks
     // sooner, as the published length's pending count tells one to.
-    if (held) {
-      if (file.reported && generation) {
-        file.reported->store(generation, std::memory_order_release);
+    if (range.held) {
+      if (file.reported && range.generation) {
+        file.reported->store(range.generation, std::memory_order_release);
         rpc::File::Client client(*file.transport);
         (void)client.reportedRequest().send();
       } else {
@@ -3750,11 +3794,11 @@ int Files::allocate(int descriptor, uint64_t offset, uint64_t length) {
   }
 
   std::lock_guard held(file.lock);
-  uint64_t size = 0;
-  if (auto error = allocateFile(file.transport.get(), offset, length, false, false, size)) {
+  Prepared range{.offset = offset};
+  if (auto error = allocateFile(file.transport.get(), length, false, false, range)) {
     return error;
   }
-  return remap(file, size);
+  return remap(file, range.size);
 }
 
 int Files::sync(int descriptor) {

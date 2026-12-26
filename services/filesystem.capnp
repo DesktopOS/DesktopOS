@@ -503,11 +503,11 @@ interface File {
   setSize @3 (size :UInt64) -> (size :UInt64);
 
   # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to
-  # reach them, allocates their space, supplies the whole pages past the old end as zeroes, and
-  # grants writes to their cached pages. Returns where the range starts and the length, which may
-  # be more than its end but never less. kAccessDenied means read-only; kNoMemory means no space,
-  # and leaves the length as it was. This is how write() reports a full volume before storing; a
-  # store the pager refuses faults instead.
+  # reach them, allocates their space, and with `store` supplies the whole pages past the old end as
+  # zeroes and grants writes to their cached pages. Returns where the range starts and the length,
+  # which may be more than its end but never less. kAccessDenied means read-only; kNoMemory means no
+  # space, and leaves the length as it was. This is how write() reports a full volume before
+  # storing; a store the pager refuses faults instead.
   #
   # With `append`, `offset` is ignored and the range starts at the file's length as the file system
   # takes the request, which is O_APPEND: appends from any number of descriptions at once are given
@@ -531,9 +531,18 @@ interface File {
   #
   # Without `store`, as posix_fallocate, the zeroes are what the range holds, so the length is shown
   # and the directory's watchers are told now. See services/files.md#watching-directories.
-  allocate @4 (offset :UInt64, length :UInt64, append :Bool, store :Bool)
+  #
+  # A long store is made in parts, so that what is stored and not yet on the volume stays bounded:
+  # `rest` is how many bytes at the range's end the caller may not store yet, though they are
+  # allocated and the file reaches them. Having stored what comes before, it asks for them with
+  # `more`, `store` and the `past` this answered, which is where the file ended before, and is
+  # answered `rest` again. It reports the range stored once, whole. `more` answers kOutOfBounds if
+  # the file was shortened meanwhile. A store waits here while the volume holds too much, and
+  # kUnexpected means what it holds cannot be written. See services/files.md#holding-writers-back.
+  allocate @4 (offset :UInt64, length :UInt64, append :Bool, store :Bool, more :Bool,
+               past :UInt64)
       -> (size :UInt64, offset :UInt64, held :Bool, generation :UInt64,
-          reports :UInt32 $Rpc.handle(pageset));
+          reports :UInt32 $Rpc.handle(pageset), rest :UInt64, past :UInt64);
 
   # Confirms that a range `allocate` held for this channel is stored, for a caller without the page
   # `allocate` reports in. The length is shown as far as every range held before it on the file is
