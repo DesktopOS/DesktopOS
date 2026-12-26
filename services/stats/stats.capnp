@@ -189,7 +189,7 @@ struct MemoryInfo {
   # unclaimed, and it may drop immediately without anything being wrong.
   freePages @1 :UInt64;
 
-  # The file cache's size, which the machine can reclaim without asking anyone.
+  # The file cache's size, which the machine can reclaim without asking anyone but for dirtyPages.
   cachedPages @2 :UInt64;
 
   # Memory the kernel holds for itself, which memory pressure cannot recover: the sum of the heap,
@@ -245,6 +245,10 @@ struct MemoryInfo {
   # 10 s of its being dropped: ones the sweep took while they were in use.
   drops @21 :UInt64;
   quickRefetches @22 :UInt64;
+
+  # Of cachedPages, those written since their file system last wrote them back, which stay until it
+  # does.
+  dirtyPages @23 :UInt64;
 }
 
 enum PressureLevel {

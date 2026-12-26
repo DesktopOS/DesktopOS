@@ -105,12 +105,12 @@ uint64_t dropCount();
 uint64_t quickRefetchCount();
 
 // Current memory pressure level, computed by the sweep and by any fault that had to reclaim, from
-// free memory plus the file cache.
+// free memory plus the clean part of the file cache.
 MemoryPressure memoryPressure();
 
 // Makes the machine behave as if it had `pages` fewer free pages, and returns the previous value.
 //
-// Everything that measures memory pressure reads free pages (plus the cache, for the pressure
+// Everything that measures memory pressure reads free pages (plus the clean cache, for the pressure
 // level), and this is subtracted from that. The sweep then compresses and reclaims and the level
 // changes as with a real shortage, but every page is still available and allocations only fail when
 // memory is really gone.
@@ -443,10 +443,15 @@ uint64_t totalPageCount();
 // Pages reserved at boot, which never return to the allocator. Part of totalPageCount.
 uint64_t reservedPageCount();
 
-// Pages held by the file cache, which is what a sweep can reclaim from.
-//
-// An upper bound: dirty pages stay until the pager collects them and are not counted separately.
+// Pages held by the file cache; of those, the dirty ones, which stay until the pager collects them;
+// and the rest, which is what a sweep can reclaim from.
 uint64_t cachedPageCount();
+uint64_t dirtyPageCount();
+uint64_t cleanCachedPageCount();
+
+// Pages the machine has or can have back at once, which the pressure level is judged by: free
+// pages, the clean cache, and lazily freed pages, less any shortage being simulated.
+uint64_t availablePageCount();
 
 // Pages programs have lazily freed (vmarLazyFree) that the kernel has not yet taken: memory it can
 // have back at any moment, so the pressure level counts it as available, like the cache. See

@@ -194,18 +194,14 @@ const char *pressureName(MemoryPressure level) {
   }
 }
 
-// Pages the machine has or can have back at once: free pages, the cache, and lazily freed pages.
-uint64_t availablePages() { return freePageCount() + cachedPageCount() + lazyPageCount(); }
-
 // Computes the pressure level given the current one.
 //
-// Uses free memory plus the cache and lazily freed pages, since both can be taken back and a
-// machine whose memory is all cache is not short. This is an upper bound (dirty pages are counted
-// but cannot be reclaimed until collected), which is why the thresholds are set early. Rising is
-// immediate; falling must clear the current level's leave threshold, but a level that clears both
-// thresholds at once falls all the way. Memory comes back in large chunks, and stepping down one
-// level at a time would report pressure a quarter second after it ended and notify every watcher
-// twice.
+// Uses free memory plus the clean cache and lazily freed pages, since both can be taken back and a
+// machine whose memory is all cache is not short. Dirty pages cannot be until their pager collects
+// them, and are not counted. Rising is immediate; falling must clear the current level's leave
+// threshold, but a level that clears both thresholds at once falls all the way. Memory comes back
+// in large chunks, and stepping down one level at a time would report pressure a quarter second
+// after it ended and notify every watcher twice.
 MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t total) {
   if (available < total / kCriticalEnter) {
     return MemoryPressure::kCritical;
@@ -230,7 +226,7 @@ MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t tot
 // below where the level would leave normal.
 bool memoryShort() {
   return (shortOf(freePageCount()) < WakeBelow.load(std::memory_order_relaxed)) ||
-         (shortOf(availablePages()) < totalPageCount() / kWarningEnter);
+         (availablePageCount() < totalPageCount() / kWarningEnter);
 }
 
 // Waits until fewer than `below` pages are free or the level would change, or for `timeout`
@@ -270,7 +266,7 @@ void evaluatePressure() {
     return;
   }
 
-  auto available = shortOf(availablePages());
+  auto available = availablePageCount();
   auto current = Level.load(std::memory_order_relaxed);
   auto next = levelFor(current, available, total);
   if (next == current) {
@@ -321,7 +317,7 @@ size_t sweep() {
       wanted -= took;
     };
 
-    auto cached = cachedPageCount();
+    auto cached = cleanCachedPageCount();
     dropFiles((cached > cacheFloor()) ? static_cast<size_t>(cached - cacheFloor()) : 0);
 
     size_t fromPagesets = 0;
@@ -416,6 +412,10 @@ int reclaimThread(void *) {
   }
 }
 } // namespace
+
+uint64_t availablePageCount() {
+  return shortOf(freePageCount() + cleanCachedPageCount() + lazyPageCount());
+}
 
 void wakeReclaimIfShort() {
   std::atomic_thread_fence(std::memory_order_seq_cst);

@@ -56,15 +56,20 @@ struct SystemMemoryInfo {
   // database describing memory, and the boot archive. Constant once the kernel has started.
   uint64_t reservedPages;
 
-  // Pages held by the file cache, which the system can reclaim. An upper bound: dirty pages stay
-  // until the pager collects them and are not counted separately.
+  // Pages held by the file cache, which the system can reclaim except for the dirty ones: written
+  // since their pager last collected them, and kept until it does.
   uint64_t cachedPages;
+  uint64_t dirtyPages;
 
   // Pages programs have lazily freed (vmarLazyFree) that the system has not yet taken: free in all
   // but name, since the system takes them before anything else when it needs memory. Like the
   // cache, the pressure level counts them as available. See "Lazily freed memory" in
   // kernel/memory/memory.md.
   uint64_t lazyPages;
+
+  // Pages free or that can be at once: freePages, the clean ones of cachedPages, and lazyPages.
+  // What `pressure` is judged by, and lower than they come to while a shortage is simulated.
+  uint64_t availablePages;
 
   // Logical pages held compressed (anonymous memory that could not be dropped because nothing could
   // refetch it), and the physical pages holding them. Their ratio shows whether compression is
@@ -93,8 +98,8 @@ struct SystemMemoryInfo {
   uint64_t drops;
   uint64_t quickRefetches;
 
-  // Memory pressure level, measured from free memory plus the cache and lazily freed pages. See the
-  // enumeration for what programs should do at each level.
+  // Memory pressure level, measured from free memory plus the clean cache and lazily freed pages.
+  // See the enumeration for what programs should do at each level.
   MemoryPressure pressure;
 
   // Page faults since boot that had to reclaim from the file cache before they could be satisfied.

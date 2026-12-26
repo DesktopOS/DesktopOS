@@ -15,8 +15,8 @@ fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tr
 to recover the shortfall:
 
 1. Free [lazily freed pages](#lazily-freed-memory), which nothing needs.
-2. Drop pages of the [file cache](#the-file-cache) while it holds more than a floor, which is
-   the low-water mark again. Beyond the floor it is mostly files read or written once.
+2. Drop pages of the [file cache](#the-file-cache) while it holds more clean pages than a floor,
+   which is the low-water mark again. Beyond the floor it is mostly files read or written once.
 3. Compress private anonymous pages and eligible anonymous pagesets, which leave
    out those a [running guest](compression.md#guests) maps, in the order of their
    [bands](#process-bands). Compression is skipped when free pages are below a quarter of
@@ -516,6 +516,7 @@ crossed.
 | Kernel pages | Pages the kernel holds for itself, per `KernelUse`: heap, stacks, kernel page tables and pageset slot tables, device tables |
 | Reserved pages | Pages taken at boot and never freed: the kernel image, page database and boot archive |
 | Cached pages | Resident pager-backed pages, including dirty pages |
+| Dirty pages | Cached pages written since their pager last collected them, which only collecting them makes reclaimable |
 | Store pages | Physical pages allocated to compressed storage |
 
 Mapping and release operations report actual changes, including page-table pages.
@@ -530,8 +531,7 @@ respective mutation points. Pool commits name their `KernelUse`
 pages the kernel takes from the allocator directly, for its page tables, pageset slot
 tables and device tables, are counted with `countKernelPages` where they are taken. The kernel heap
 also reports the bytes allocated from it (`heapBytesInUse`, from its per-class
-allocation and free counts), so its slack shows. Cache size is an upper bound on
-reclaimable cache: dirty pages cannot yet be dropped. Physical allocator magazines
+allocation and free counts), so its slack shows. Physical allocator magazines
 are reported separately by the allocator statistics interface.
 
 ## Volatile memory and pressure
@@ -552,10 +552,13 @@ pageset, such as a guest's memory, reads only those pages. A page can be added o
 the call returns. `objectInfo` says how many pages of an anonymous pageset are in memory and how many
 are compressed, at no cost for its size.
 
-Pressure uses free, cached and [lazily freed](#lazily-freed-memory) pages relative to
-total memory. It therefore also includes dirty cache pages that are not immediately
-reclaimable. Warning and critical levels have separate entry and exit thresholds to
-avoid rapid toggling. The sweep and fault-time reclamation reevaluate the level.
+Pressure uses free pages, clean cached pages and
+[lazily freed](#lazily-freed-memory) pages relative to total memory. Dirty pages are left
+out, since they cannot be taken back until their file system has written them; how many
+there may be is [bounded there](../../services/files.md#holding-writers-back). Programs
+read the sum as `SystemMemoryInfo.availablePages`. Warning and critical levels have
+separate entry and exit thresholds to avoid rapid toggling. The sweep and fault-time
+reclamation reevaluate the level.
 
 `systemPressureObject` returns an object whose signals are the level: exactly one
 of `kSignalPressureNormal`, `kSignalPressureWarning` and `kSignalPressureCritical`.

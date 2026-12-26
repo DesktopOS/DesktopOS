@@ -382,8 +382,7 @@ ComputerMemory computerMemory() {
   if (base::systemMemoryInfo(&info) != SystemCallError::kSuccess) {
     return {};
   }
-  return {info.totalPages * info.pageSize,
-          (info.freePages + info.cachedPages + info.lazyPages) * info.pageSize};
+  return {info.totalPages * info.pageSize, info.availablePages * info.pageSize};
 }
 
 // Whether the computer has the memory for Linux to grow by enough to see.

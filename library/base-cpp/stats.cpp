@@ -83,6 +83,7 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.totalPages = memory.getTotalPages();
   into.freePages = memory.getFreePages();
   into.cachedPages = memory.getCachedPages();
+  into.dirtyPages = memory.getDirtyPages();
   into.kernelPages = memory.getKernelPages();
   into.pageSize = memory.getPageSize();
   into.faultReclaims = memory.getFaultReclaims();

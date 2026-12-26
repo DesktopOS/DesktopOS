@@ -68,6 +68,9 @@ struct MemorySummary {
   uint64_t freeBytes = 0;
   uint64_t cachedBytes = 0;
 
+  // The part of the cache written and not yet on its volume, which cannot be reclaimed until it is.
+  uint64_t dirtyBytes = 0;
+
   // What programs have lazily freed and the system has not yet taken: free in all but name, since
   // the system takes it before anything else.
   uint64_t lazyBytes = 0;

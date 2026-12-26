@@ -39,12 +39,15 @@ namespace {
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 boost::intrusive::list<Pageset, boost::intrusive::base_hook<ReclaimHook>> Reclaimable;
 
-// Pages held by pagesets on that list: the size of the file cache.
-//
-// An upper bound on what a sweep can recover: dirty pages stay until the pager collects them and
-// are not counted separately. Tracking them would mean following the dirty bit everywhere it
-// changes, for a figure that is only slightly high while writes are outstanding.
+// Pages held by pagesets on that list: the size of the file cache. Of those, the dirty ones, which
+// a sweep cannot recover until the pager collects them.
 std::atomic<uint64_t> CachedPages;
+std::atomic<uint64_t> DirtyPages;
+
+// How many pages are dirtied between looks at whether memory is short, since looking costs more
+// than all else that dirtying one does.
+constexpr uint64_t kDirtyLook = 64;
+
 size_t ReclaimableCount = 0;
 Spinlock ReclaimLock{"pageset reclaim list"};
 
@@ -111,6 +114,14 @@ void reclaimableRemove(Pageset &pageset) {
 }
 
 uint64_t cachedPageCount() { return CachedPages.load(std::memory_order_relaxed); }
+
+uint64_t dirtyPageCount() { return DirtyPages.load(std::memory_order_relaxed); }
+
+uint64_t cleanCachedPageCount() {
+  // Read separately, so a page collected between the two can make more dirty pages than cached.
+  auto cached = cachedPageCount();
+  return cached - std::min(cached, dirtyPageCount());
+}
 
 size_t reclaimableCopy(std::vector<PagesetRef> &into) {
   for (;;) {
@@ -294,10 +305,12 @@ Pageset::~Pageset() {
     // Only stored slots can hold anything to free: a span sharing one entry holds a non-page state.
     // Clearing frees the table's nodes too, whose charge countTable takes back.
     uint64_t held = 0;
-    slots_.clear([&held](physaddr_t slot) {
+    uint64_t dirty = 0;
+    slots_.clear([&](physaddr_t slot) {
       if (present(slot)) {
         freePage(frameOf(slot));
         ++held;
+        dirty += (tracksWrites() && (slot & kDirty)) ? 1 : 0;
         return;
       }
 
@@ -322,6 +335,7 @@ Pageset::~Pageset() {
     if (reclaimable()) {
       CachedPages.fetch_sub(held, std::memory_order_relaxed);
     }
+    DirtyPages.fetch_sub(dirty, std::memory_order_relaxed);
     break;
   }
 
@@ -972,12 +986,13 @@ SystemCallError Pageset::write(size_t offset, const void *source, size_t length)
       }
 
       // Copied under the lock, once the page fault() produced is seen to be still there and still
-      // writable: reclaim and discard take a page out of its slot under it, and collect() marks a
-      // page clean under it before copying it out, so a page collected since must be granted again.
+      // writable: reclaim and discard take a page out of its slot under it, and collect() takes a
+      // page's grant back under it before copying it out, so a page collected since must be granted
+      // again.
       Spinlock::Region lock(pagesLock_);
       auto slot = slots_.get(index);
       if (present(slot) && (frameOf(slot) == answer.physical) &&
-          (!tracksWrites() || (slot & kDirty))) {
+          (!tracksWrites() || writable(slot))) {
         memcpy(at, source, length);
         changes_.fetch_add(1, std::memory_order_relaxed);
         return SystemCallError::kSuccess;
@@ -1244,7 +1259,7 @@ PagesetFault Pageset::produce(size_t index, bool write) {
   if (present(slot)) {
     // A present page satisfies any read. A write to a page the pager has not approved is the second
     // kind of miss: the page stays mapped for readers and only the writer waits.
-    if (write && tracksWrites() && !(slot & kDirty)) {
+    if (write && tracksWrites() && !writable(slot)) {
       if (slot & kWriting) {
         auto *request = requestFor(index * kPageSize, PagerCommand::kWrite);
         return {PagesetFault::Kind::kWait, 0, PagerRequestRef(request)};
@@ -1267,7 +1282,7 @@ PagesetFault Pageset::produce(size_t index, bool write) {
     }
 
     return {PagesetFault::Kind::kReady, frameOf(slot), nullptr, SystemCallError::kSuccess,
-            !tracksWrites() || ((slot & kDirty) != 0)};
+            !tracksWrites() || writable(slot)};
   }
 
   switch (tagOf(slot)) {
@@ -1785,8 +1800,8 @@ bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index, bool *wrapp
   return false;
 }
 
-// All slot writes go through here, so the file cache size and the charge are counted in one place.
-// Called with pagesLock_ held.
+// All slot writes go through here, so the file cache size, the dirty pages and the charge are
+// counted in one place. Called with pagesLock_ held.
 //
 // The cache counts reclaimable pages that are present. The charge counts frames, including one
 // being compressed (it still holds its frame), and compressed blocks. A slot leaving the compressed
@@ -1804,6 +1819,17 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
         CachedPages.fetch_add(1, std::memory_order_relaxed);
         cached_.fetch_add(1, std::memory_order_relaxed);
       }
+    }
+  }
+
+  auto dirtied = false;
+  if (tracksWrites()) {
+    auto dirty = [](physaddr_t slot) { return present(slot) && (slot & kDirty); };
+    dirtied = dirty(value) && !dirty(previous);
+    if (dirtied) {
+      dirtied = !((DirtyPages.fetch_add(1, std::memory_order_relaxed) + 1) % kDirtyLook);
+    } else if (dirty(previous) && !dirty(value)) {
+      DirtyPages.fetch_sub(1, std::memory_order_relaxed);
     }
   }
 
@@ -1834,6 +1860,12 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
   }
 
   slots_.set(index, value);
+
+  // Pages dirtied leave the memory counted as available without the free count changing, so no
+  // allocation tells the sweep.
+  if (dirtied) {
+    wakeReclaimIfShort();
+  }
 }
 
 void Pageset::countCharge(int64_t pages, int64_t compressed, int64_t bytes) {
@@ -2234,8 +2266,6 @@ void Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t si
       }
     }
 
-    // Before the page is marked clean, since a page that is clean and was not copied is lost: the
-    // pager is never told of it again, and reclaim may drop it.
     auto copy = target(i);
 
     {
@@ -2245,12 +2275,12 @@ void Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t si
         continue;
       }
 
-      // Mark clean, write-protect, then copy; this order means no waiting is needed. A write before
-      // the protection is caught by the copy; a write after it faults, asks the pager again and
-      // re-dirties the page. kBacked is cleared with kDirty so that granted-and-uncollected equals
-      // possibly-dirty.
+      // Take the grant back, write-protect, copy, then mark clean; this order means no waiting is
+      // needed. A write before the protection is caught by the copy; a write after it faults and
+      // asks the pager again. The page stays dirty until it is copied, since reclaim may drop a
+      // clean one and its frame may then hold something else.
       frame = frameOf(slot);
-      writeSlot(first + i, frame | (slot & kUsesMask));
+      writeSlot(first + i, slot & ~kBacked);
     }
 
     writeProtect((first + i) * kPageSize, frame);
@@ -2270,15 +2300,24 @@ void Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t si
       try {
         copy = target(i);
       } catch (...) {
-        // Dirty again, as it was.
+        // Granted again, as it was, and still dirty.
         {
           Spinlock::Region lock(pagesLock_);
           auto slot = slots_.get(first + i);
           if (present(slot) && (frameOf(slot) == frame)) {
-            writeSlot(first + i, slot | kBacked | kDirty);
+            writeSlot(first + i, slot | kBacked);
           }
         }
         throw;
+      }
+    }
+
+    // Unless the pager has granted it again meanwhile, when it may have been written since.
+    {
+      Spinlock::Region lock(pagesLock_);
+      auto slot = slots_.get(first + i);
+      if (present(slot) && (frameOf(slot) == frame) && !(slot & kBacked)) {
+        writeSlot(first + i, slot & ~kDirty);
       }
     }
     dirty |= uint64_t{1} << i;

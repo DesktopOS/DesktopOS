@@ -232,8 +232,12 @@ void pagerSelfTest() {
              (delivery.packet.pager.length == kWritten * kPagerPageSize),
          "A pager write packet did not describe its run");
 
+  // Counted as each page's flag changes. No file system runs yet, so nothing else counts.
+  auto dirtyBefore = dirtyPageCount();
   written->allowWrites(0, kWritten * kPagerPageSize);
+  expect(dirtyPageCount() == dirtyBefore, "Pages granted a write counted as dirty before one");
   auto allowed = written->fault(0, true, true);
+  expect(dirtyPageCount() == dirtyBefore + 1, "A page written was not counted as dirty");
   expect((allowed.kind == PagesetFault::Kind::kReady) && allowed.writable &&
              (allowed.physical == reading.physical),
          "Allowing writes did not make the page it was asked about writable");
@@ -260,6 +264,7 @@ void pagerSelfTest() {
   uint64_t dirty = 0;
   written->collect(0, *collected, 0, kWritten * kPagerPageSize, dirty);
   expect(dirty == 1, "Collecting did not report exactly the page that was written");
+  expect(dirtyPageCount() == dirtyBefore, "A page collected was still counted as dirty");
 
   auto copy = collected->fault(0, false);
   expect((copy.kind == PagesetFault::Kind::kReady) &&
@@ -325,6 +330,23 @@ void pagerSelfTest() {
   small->allocate(kPagerPageSize, kPagerPageSize);
   halfway->collect(0, *small, 0, 2 * kPagerPageSize, dirty);
   expect(dirty == 2, "A page that was not copied was taken for clean");
+
+  // Dirty pages let go of, one at a time and with their pageset, are no longer counted.
+  auto dropped = Pageset::createPaged(pager->state(), kKey + 9, 3 * kPagerPageSize);
+  auto droppedContents = Pageset::createAnonymous(3 * kPagerPageSize);
+  droppedContents->allocate(0, 3 * kPagerPageSize);
+  dropped->supply(0, *droppedContents, 0, 3 * kPagerPageSize);
+  dropped->allowWrites(0, 3 * kPagerPageSize);
+  dirtyBefore = dirtyPageCount();
+  for (size_t page = 0; page < 3; ++page) {
+    dropped->fault(page * kPagerPageSize, true, true);
+  }
+  auto counted = dirtyPageCount() - dirtyBefore;
+  dropped->discard(0, kPagerPageSize);
+  auto left = dirtyPageCount() - dirtyBefore;
+  dropped = PagesetRef();
+  expect((counted == 3) && (left == 2) && (dirtyPageCount() == dirtyBefore),
+         "Dirty pages dropped were still counted");
 
   // Overlapping requests. One answered for part of its run stays outstanding for the rest, and a
   // page it was answered for can lose its grant again (revoked here, as a volume does when a file

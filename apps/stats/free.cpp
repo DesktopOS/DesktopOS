@@ -44,6 +44,12 @@ int main(int, char *[], char *[]) {
   printf("%-10s %10s\n", "  devices:", formatBytes(summary.deviceBytes).c_str());
   printf("%-10s %10s\n", "reserved:", formatBytes(summary.reservedBytes).c_str());
 
+  // The part of the cache the machine cannot take back until it is written. Printed only when there
+  // is any.
+  if (summary.dirtyBytes) {
+    printf("%-10s %10s\n", "dirty:", formatBytes(summary.dirtyBytes).c_str());
+  }
+
   // Compressed memory and its cost, meaningful only together. Printed only when nonzero, so a
   // machine that has never been short shows nothing about compression.
   if (summary.compressedBytes) {

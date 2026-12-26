@@ -720,9 +720,9 @@ private:
   // `kBacked`: the pager has granted a kWrite for it, so writes need no further round trip.
   // `kWriting`: a kWrite is outstanding.
   //
-  // Collecting a page clears kBacked along with kDirty. That costs one request per run per flush
-  // for pages still being written, but keeps granted-and-uncollected equal to possibly-dirty. See
-  // services/files.md.
+  // Collecting a page clears kBacked, copies it, and then clears kDirty. That costs one request per
+  // run per flush for pages still being written, but keeps granted-and-uncollected equal to
+  // possibly-dirty. See services/files.md.
   static constexpr physaddr_t kDirty = 0x2;
   static constexpr physaddr_t kBacked = 0x4;
   static constexpr physaddr_t kWriting = 0x8;
@@ -746,6 +746,13 @@ private:
   // pulls it, since pushing would mean allocating a request exactly when memory is short, and its
   // flush makes the page droppable again. See services/files.md.
   static bool droppable(physaddr_t slot) { return present(slot) && !(slot & (kDirty | kWriting)); }
+
+  // Whether a store may go into the page without asking its pager. One dirty and not granted is
+  // being collected, and a store to it asks.
+  static bool writable(physaddr_t slot) {
+    return (slot & (kBacked | kDirty)) == (kBacked | kDirty);
+  }
+
   static physaddr_t frameOf(physaddr_t slot) { return slot & ~(kPageSize - 1); }
   static physaddr_t flagsOf(physaddr_t slot) { return slot & (kPageSize - 1); }
   static physaddr_t tagOf(physaddr_t slot) { return slot & kTagMask; }

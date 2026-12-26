@@ -47,6 +47,9 @@ struct Memory {
   uint64_t freePages = 0;
   uint64_t cachedPages = 0;
 
+  // Of the cache, what is written and not yet on its volume; see services/stats/stats.capnp.
+  uint64_t dirtyPages = 0;
+
   // What the kernel holds for itself, and its parts; see services/stats/stats.capnp.
   uint64_t kernelPages = 0;
   uint64_t kernelHeapPages = 0;

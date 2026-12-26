@@ -130,6 +130,8 @@ constexpr Named kNames[] = {
     {"memory.free", [](const Snapshot &from) { return decimal(summarise(from.memory).freeBytes); }},
     {"memory.cached",
      [](const Snapshot &from) { return decimal(summarise(from.memory).cachedBytes); }},
+    {"memory.dirty",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).dirtyBytes); }},
     {"memory.lazy", [](const Snapshot &from) { return decimal(summarise(from.memory).lazyBytes); }},
     {"memory.kernel",
      [](const Snapshot &from) { return decimal(summarise(from.memory).kernelBytes); }},
@@ -725,6 +727,7 @@ MemorySummary summarise(const Memory &memory) {
   summary.totalBytes = memory.totalPages * memory.pageSize;
   summary.freeBytes = memory.freePages * memory.pageSize;
   summary.cachedBytes = memory.cachedPages * memory.pageSize;
+  summary.dirtyBytes = memory.dirtyPages * memory.pageSize;
   summary.lazyBytes = memory.lazyPages * memory.pageSize;
   summary.kernelBytes = memory.kernelPages * memory.pageSize;
   summary.heapBytes = memory.kernelHeapPages * memory.pageSize;

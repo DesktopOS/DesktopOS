@@ -133,8 +133,11 @@ Unix does:
 ## Memory and allocators
 
 Free memory is the allocator's current count, not a guarantee for future allocations.
-The system overcommits. Cache pages are reported separately, but dirty cache is not
-immediately reclaimable. See [memory.md](../kernel/memory/memory.md).
+The system overcommits. Cache pages are reported separately. The dirty ones among them,
+written and not yet on their volume, cannot be reclaimed until they are: `sysctl` gives
+them as `memory.dirty`, and `free` on a line of their own while there are any. See
+[memory.md](../kernel/memory/memory.md) and
+[files.md](files.md#holding-writers-back), which bounds them.
 
 Lazily freed memory is what programs have given back with `vmarLazyFree`, as the C
 library's heap does with every range it frees, and the kernel has not yet taken; it

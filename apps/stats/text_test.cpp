@@ -43,6 +43,7 @@ Snapshot sample() {
       .totalPages = 1000,
       .freePages = 400,
       .cachedPages = 100,
+      .dirtyPages = 25,
       .kernelPages = 50,
       .kernelHeapPages = 30,
       .kernelHeapBytesInUse = 100000,
@@ -289,6 +290,7 @@ void checkSummary() {
   check("total", std::to_string(summary.totalBytes), std::to_string(1000ull * 4096));
   check("free", std::to_string(summary.freeBytes), std::to_string(400ull * 4096));
   check("cached", std::to_string(summary.cachedBytes), std::to_string(100ull * 4096));
+  check("dirty", std::to_string(summary.dirtyBytes), std::to_string(25ull * 4096));
   check("lazy", std::to_string(summary.lazyBytes), std::to_string(30ull * 4096));
 
   // Neither the cache nor lazily freed memory is counted as used, since the machine can reclaim

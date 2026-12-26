@@ -468,7 +468,7 @@ int64_t Machine::margin(uint64_t left) {
       (base::objectInfo(memory_.pages(), &held) != SystemCallError::kSuccess)) {
     return 0;
   }
-  auto available = host.freePages + host.cachedPages + host.lazyPages;
+  auto available = host.availablePages;
   // What Linux may touch without asking again, each page of which the host then has to find.
   auto let =
       (memory_.bytes() + std::max(hotplug_->requested(), hotplug_->plugged())) / host.pageSize;

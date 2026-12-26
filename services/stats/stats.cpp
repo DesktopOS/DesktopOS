@@ -150,6 +150,7 @@ public:
     answer.setTotalPages(info.totalPages);
     answer.setFreePages(info.freePages);
     answer.setCachedPages(info.cachedPages);
+    answer.setDirtyPages(info.dirtyPages);
     answer.setKernelPages(info.kernelPages);
     answer.setPageSize(info.pageSize);
     answer.setPressure(pressureOf(info.pressure));
