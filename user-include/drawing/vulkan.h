@@ -255,6 +255,11 @@ public:
   bool tenBits() const { return tenBits_; }
   const sk_sp<SkColorSpace> &space() const { return space_; }
 
+  // Draws its images in `space`, sRGB if null, from the next acquire() on, as when the display is
+  // to show the same numbers as other colors. What they hold is as it was drawn, and their surfaces
+  // are new ones. False, changing nothing, while one is acquired or where Graphite could not.
+  bool setSpace(sk_sp<SkColorSpace> space);
+
   // How many images the swapchain has.
   uint32_t imageCount() const;
 

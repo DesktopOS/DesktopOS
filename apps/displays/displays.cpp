@@ -38,6 +38,9 @@ void printMode(::OutputMode::Reader mode) {
   if (auto minimum = mode.getMinimumRefreshMillihertz()) {
     printf(", variable down to %u.%03u Hz", minimum / 1000, minimum % 1000);
   }
+  if (mode.getHdr()) {
+    printf(", HDR");
+  }
 }
 
 // What an EDID says of color: its primaries and white, its gamma, whether it shows sRGB by

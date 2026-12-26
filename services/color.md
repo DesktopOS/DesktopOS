@@ -4,12 +4,13 @@ Each display is characterized
 ([Characterizing a display](#characterizing-a-display)); on the laptop and the XPS 13 the display
 engine converts what the compositor composes to it ([The display engine](#the-display-engine))
 and warms it for the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
-composition converts to the display; and a window may say what its pixels are
+composition converts to the display; a display that takes HDR10 can be lit in it
+([HDR displays](#hdr-displays)); and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
 in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)).
-[HDR](#hdr) is tone mapped to what an ordinary display shows. [Limitations](#limitations) lists what
-it does not do.
+[HDR](#hdr) is tone mapped to what the display shows. [Limitations](#limitations) lists what it does
+not do.
 
 This covers color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -144,8 +145,8 @@ which such tools are built on, is GPL, which the system does not take.
 DCN 1.0 gives each pipe, between its surface and the blending of its planes, a degamma stage, a 3x4
 gamut remap matrix, a regamma stage and an output matrix ([Linux's DPP
 code](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/dpp/dcn10/dcn10_dpp_cm.c);
-its capabilities in `dcn10_resource.c`). The output matrix converts to YCbCr for the [4:2:2
-fallback](../drivers/amdgpu/README.md#displayport-displays). The second conversion maps onto the
+its capabilities in `dcn10_resource.c`). The output matrix converts to YCbCr where the link carries
+[4:2:2](../drivers/amdgpu/README.md#displayport-displays). The second conversion maps onto the
 rest, which the driver programs for `Output.setColor` ([Color in the AMD
 README](../drivers/amdgpu/README.md#color)):
 
@@ -160,8 +161,8 @@ README](../drivers/amdgpu/README.md#color)):
   is the regamma's ROM sRGB curve (mode 1). A profile's response and curves take its table: a
   piecewise linear one of 194 points in two RAMs, so a new table is written into the one not in use
   and switched to at the next update.
-- **The output pipe** already dithers to 8 bits a component (spatial dithering, as Linux sets it),
-  so the extra precision these stages carry reaches the screen as dither rather than banding.
+- **The output pipe** dithers to the bits the link carries (spatial dithering, as Linux sets it), so
+  the extra precision these stages carry reaches the screen as dither rather than banding.
 
 The driver programs them under the timing generator's update lock, which it already takes to
 change a surface's layout and which Linux takes for a plane's color too, so the stages change
@@ -177,11 +178,14 @@ assumes a 30-bit line buffer.
 
 For the link:
 
-- **Bit depth.** The AMD display engine sends 8 bits a component, dithered. The laptop's panel takes
-  no more, and the Lenovo's 4K at 60 Hz in 10 does not fit HDMI 2.0. The XPS 13's panel is sent 10.
-- **Range.** RGB is sent at full range and the AVI InfoFrame leaves the quantization at its default.
-  A television may read a CTA video mode's default as limited range and crush the blacks.
-- **Colorimetry.** SDR RGB needs no signaling, and nothing else is sent.
+- **Bit depth.** The AMD display engine sends 8 bits a component, dithered, out of HDR. The laptop's
+  panel takes no more, and the Lenovo's 4K at 60 Hz in 10 does not fit HDMI 2.0. In HDR it sends 10
+  where the link carries them. The XPS 13's panel is sent 10.
+- **Range.** RGB is sent at full range and, out of HDR, the AVI InfoFrame leaves the quantization at
+  its default. A television may read a CTA video mode's default as limited range and crush the
+  blacks.
+- **Colorimetry.** SDR RGB needs no signaling. [In HDR](../drivers/amdgpu/README.md#hdr) the link says
+  BT.2020 and PQ.
 
 The XPS 13's display 30 has the same three stages in each pipe, after its planes are blended, so
 they convert the cursor too: a pre-CSC LUT of 129 points shared by the three channels, the pipe CSC,
@@ -205,7 +209,9 @@ lighting.
 
 A curve may also be a table, per channel, which the AMD driver takes for the regamma alone and
 turns into its RAM's form, and the Intel driver samples into its LUTs, for the degamma only where
-its channels agree. `GpuResource.present` in
+its channels agree. Two more are for [HDR displays](#hdr-displays) and the AMD driver's alone: a
+degamma that carries sRGB's curve on past white, and a regamma of PQ. `Display.configure` takes a
+transform with a mode, which is shown from the mode's first frame. `GpuResource.present` in
 [gpu.capnp](../drivers/gpu.capnp) takes A2R10G10B10 where the display composes wide, and VirtioGpu
 refuses any format but its two. `OutputInfo` does not list the formats an output scans out: the
 displays that have an engine are AMD's and Intel's, which both take ten bits.
@@ -219,6 +225,63 @@ shows by eye whether the panel's light follows `setBrightness`'s levels, and how
 hides a change of the other, which are separate calls and need not reach the same frame. Its keys set
 the factor, the ramp, which of the two goes first and a correction to the picture. It takes the
 backlight's floor to be the XPS 13's.
+
+### HDR displays
+
+A display that takes HDR10 can be lit in it, which gives HDR windows the brightness the display has
+past an ordinary window's white and leaves everything else looking as it does. It is off until a
+person turns it on for that display (`system.display.displays.<identity>.hdr`, the HDR checkbox on
+Settings' Display page), since a monitor in its HDR mode often ignores its own brightness and color
+controls, and a television changes picture mode.
+
+A mode offers HDR (`OutputMode.hdr`) where the display says it takes PQ and BT.2020 RGB, the link
+carries it, and the driver sends it, which the AMD driver does ([HDR in the AMD
+README](../drivers/amdgpu/README.md#hdr)) for the displays on its connectors. The display is told what
+to expect once, in metadata that does not follow what is shown: its own primaries and its own peak,
+so it has nothing left to tone map. The compositor and the driver take both from the EDID by the
+same rule (`display::color::hdrOf`): the primaries where they are wide and otherwise Display P3's,
+since a television's EDID may give BT.709's whatever it shows, and the peak, or 1000 cd/m² where it
+gives none.
+
+**Ordinary white** is shown at 203 cd/m², BT.2408's reference white, or the
+`system.display.displays.<identity>.hdrWhite` a person chose, from 80 to 480 cd/m², which Settings
+calls the SDR brightness. The peak over the white is the output's *headroom*, about 5 at 203 of
+1000.
+
+**Composition** stays in sRGB's encoding, at four bytes a pixel. The output composes in the
+primaries it is sent, on sRGB's curve carried on past one to the headroom, all divided by one number
+so that the brightest is one (`description::hdrSpaceOf`). Ordinary colors are then what they are on
+another output divided by that number, so antialiased text, shadows and translucent surfaces blend to
+the same colors as elsewhere. At a headroom of 5 ordinary white is at about half of the range, so an
+ordinary window has some 500 of the ten bits' levels, twice an eight-bit output's. PQ's own curve
+would divide its levels better but blend differently, and half floats would double what is composed
+and read.
+
+**The display engine** takes the rest: the degamma decodes that curve, the matrix converts the
+primaries to BT.2020's with the night light's gains before it, and the regamma encodes PQ, one being
+the peak. The hardware cursor is drawn in the composition space and converted with the rest.
+
+**HDR windows** are tone mapped to the headroom rather than to white, by the same curve as [HDR
+elsewhere](#hdr), so what is within the display's range is shown as it was mastered, and only what is
+brighter than the display is rolled off. Screenshots are in ordinary range whatever the output's: `Scene::paintStill` draws
+through the tone map an SDR output uses, in the preferred space, which is the output's primaries with
+sRGB's curve.
+
+**Going in and out of HDR** lights the output again. A frame composed for one is far too bright or
+dark in the other, so none may be shown there: `Screen::light` stops drawing the output, clears its
+framebuffer to black, which is the same in both, gives `configure` the transform with the mode, and
+draws again once it answers. A display that will not light in HDR is lit without it, and is tried
+again when it is plugged in again or the displays' settings change. Changing the white while HDR is
+on needs none of that: the engine is given another transform and the swapchain's images are drawn in
+another space (`VulkanDisplay::setSpace`).
+
+A color chosen for the display ([Characterizing a display](#characterizing-a-display)) is not used in
+HDR, where the display converts from BT.2020 to its own colors itself. A buffer is not shown as it is
+on an output in HDR, since no window draws in its composition space.
+`Compositor.outputs` reports whether a display offers HDR at its mode, whether it is on, the white and
+the peak, and `displays` which modes offer it. `hdrpattern`
+([hdrpattern.cpp](../apps/displays/hdrpattern.cpp)) shows grays of known light, every light up to a
+peak, and the primaries of three spaces, in a window described as HDR.
 
 ### Night light
 
@@ -234,7 +297,7 @@ The compositor, which already owns each output's brightness, takes a black body'
 the temperature (Kim et al.'s fit to the Planckian locus) and finds what each of the display's
 linear red, green and blue must be multiplied by to reach it, relative to 6500 K so that changes
 nothing, the largest one: the light is made warmer by taking away, never by adding. Those gains
-multiply the rows of the matrix the display engine is given, so the night light costs nothing a
+go into the matrix the display engine is given, so the night light costs nothing a
 frame, covers any buffer shown as it is, and needs no redraw. A change eases over four seconds in
 ten even steps of mireds. Between changes one timer waits for the next sunrise, sunset or hour, at
 most half an hour. That timer counts no time the machine sleeps, so the firmware's `resumed` event
@@ -335,20 +398,22 @@ The suite's window test checks that.
 
 ### HDR
 
-A window whose pixels are PQ's or HLG's is shown within the range of an ordinary display: its
-reference white is the display's white, as an ordinary window's is, and what is brighter is rolled
-off to fit. The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
+A window whose pixels are PQ's or HLG's is shown within the range of its display: its reference white
+is the display's white, as an ordinary window's is, and what is brighter is rolled off to fit. On an
+output lit in HDR the display's range goes past its white, to the output's
+[headroom](#hdr-displays). The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
 white and what most content is mastered to.
 
 Skia converts both curves, and HLG with the system gamma BT.2100 gives a display of the
 description's peak, into linear light whose one is the reference white. The scene draws the
 window's image through a color filter, [`drawing::toneMap`](../user-include/drawing/tone.h), which
-brings what is past one back within it before Skia converts it to the composition space. The curve
-is the EETF of ITU-R BT.2390: dark and middle tones keep their light, and above a knee a spline
-carries the peak to white. For a peak of 1000 cd/m² the knee is near 90, and the reference white is
-shown at 79% of the display's light, which is what leaves room for highlights. The curve is worked
-out from the largest of a color's linear BT.2020 components and scales the three alike, so a color
-keeps its hue. A peak no brighter than the reference white is only converted.
+brings what is past the display's brightest back within it before Skia converts it to the composition
+space. The curve is the EETF of ITU-R BT.2390: dark and middle tones keep their light, and above a
+knee a spline carries the peak to the brightest. On an ordinary display, for a peak of 1000 cd/m² the
+knee is near 90, and the reference white is shown at 79% of the display's light, which is what leaves
+room for highlights. The curve is worked out from the largest of a color's linear BT.2020 components
+and scales the three alike, so a color keeps its hue. A peak no brighter than the display's is only
+converted.
 
 Viewer describes a film's surface so, with the curve, primaries and peak its container or stream
 gives ([media](../library/media/README.md#what-a-pictures-colors-are)), and converts the film's
@@ -489,10 +554,12 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 
 - `system.display.displays.<identity>.color`: automatic, sRGB, Display P3, Adobe RGB, or a
   profile's path.
+- `system.display.displays.<identity>.hdr` and `hdrWhite`: whether the display is lit in
+  [HDR](#hdr-displays) where it offers it, and the light of ordinary white in it.
 - `system.display.nightLight`, `nightFrom`, `nightTo` and `nightTemperature`: the night light.
 - Settings' Display page has a color choice for each display, Automatic, the standard spaces and
-  the profiles in `/User/Color` and `/Desktop/Color`, with what the compositor took it to show, and
-  the night light's schedule and warmth.
+  the profiles in `/User/Color` and `/Desktop/Color`, with what the compositor took it to show; HDR
+  and the SDR brightness for a display that offers it; and the night light's schedule and warmth.
 - The `displays` command prints what each display's EDID says of color, and what the display is
   taken to show with no color chosen for it, where that came from and its coverage.
 
@@ -502,7 +569,9 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
   bytes of the panel's and the Lenovo's; the characterization rules; the matrices against skcms;
   the night light's matrix, which must be the identity at 6500 K; DCN's encodings of the matrix and
   of a regamma table; `vcgt` parsing; and Scene tests drawing described windows onto a CPU canvas of
-  each composition space.
+  each composition space. For HDR displays: which EDIDs take HDR; PQ and the composition space's
+  curve, there and as the display engine's tables hold them; the InfoFrames and packets; and that
+  ordinary and HDR windows come to the light they should in the composition space.
 - **Under QEMU:** `setColor`'s checks and `configure`'s description; a characterization chosen for
   a virtio output, exercising the CPU path's conversions. Every virtio output being sRGB keeps the
   golden images as they are.
@@ -515,13 +584,14 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 
 ## Limitations
 
-- **HDR displays.** HDR is [tone mapped](#hdr) to an ordinary display's range on every display, and
-  no driver signals BT.2020 or HDR metadata. Chromium tone maps HDR video to SDR itself. The XPS
-  13's panel takes PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is
-  not read.
+- **HDR displays.** Only the AMD driver lights a display in HDR, and only one on a connector. Chromium
+  tone maps HDR video to SDR itself, so what is shown in HDR is a film in Viewer and a program that
+  describes its window so, through the window library or a Vulkan swapchain. A window in linear light
+  brighter than white, as Vulkan's extended sRGB is, cannot be described. The XPS 13's panel takes
+  PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is not read.
 - **Half-float window buffers,** which linear spaces and wide translucent windows would need
   ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
-- **Links in 10 bits** from the AMD display engine, and saying a link's range explicitly
+- **Links in 10 bits** from the AMD display engine, and saying a link's range explicitly, out of HDR
   ([The display engine](#the-display-engine)).
 
 ## Choices

@@ -597,6 +597,14 @@ program_schemas += {'headroom': ['device', 'display', 'service_registry', 'termi
 tool_programs += ['headroom']
 package_manifests += files('displays/headroom.json')
 
+# A window of known light in HDR; see services/color.md, HDR displays.
+program_sources += {'hdrpattern': files('displays/hdrpattern.cpp')}
+program_schemas += {'hdrpattern': ['service_registry', 'terminal', 'logger']}
+program_libraries += {'hdrpattern': ['window', 'skia', 'drawing']}
+program_extra_flags += {'hdrpattern': skia_public_flags}
+tool_programs += ['hdrpattern']
+package_manifests += files('displays/hdrpattern.json')
+
 # The compositor's composition passes on an output; see services/windows.md, Measuring composition.
 program_sources += {'passes': files('displays/passes.cpp')}
 program_schemas += {'passes': ['window', 'keyboard', 'pointer', 'service_registry', 'logger']}

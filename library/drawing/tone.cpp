@@ -10,6 +10,7 @@
 #include "include/core/SkData.h"
 #include "include/core/SkString.h"
 #include "include/effects/SkRuntimeEffect.h"
+#include <algorithm>
 #include <cmath>
 #include <drawing/tone.h>
 
@@ -23,13 +24,13 @@ float encodePq(float light) {
 }
 
 // BT.2390's EETF, in PQ codes as shares of the peak's: the code itself up to the knee, and from
-// there a Hermite spline that reaches the white at the peak. Black is not raised, since what the
-// display's black is is not known. The filter works in linear BT.2020, one being the reference
-// white, which the display's white shows.
+// there a Hermite spline that reaches the display's brightest at the peak. Black is not raised,
+// since what the display's black is is not known. The filter works in linear BT.2020, one being the
+// reference white, which the display's white shows.
 constexpr char kEffect[] = R"(
 uniform float white;
 uniform float peakCode;
-uniform float whiteCode;
+uniform float brightestCode;
 uniform float knee;
 
 float encode(float light) {
@@ -53,14 +54,15 @@ half4 main(half4 color) {
   float t2 = t * t;
   float t3 = t2 * t;
   float mapped = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) +
-                 (3.0 * t2 - 2.0 * t3) * whiteCode;
+                 (3.0 * t2 - 2.0 * t3) * brightestCode;
   return half4(half3(light * (decode(mapped * peakCode) / (white * most))), color.a);
 }
 )";
 } // namespace
 
-sk_sp<SkColorFilter> toneMap(float peak) {
-  if (!(peak > 1)) {
+sk_sp<SkColorFilter> toneMap(float peak, float headroom) {
+  headroom = std::max(headroom, 1.0f);
+  if (!(peak > headroom)) {
     return nullptr;
   }
   // The host test checks that it compiles.
@@ -69,12 +71,12 @@ sk_sp<SkColorFilter> toneMap(float peak) {
     return nullptr;
   }
   struct Uniforms {
-    float white, peakCode, whiteCode, knee;
+    float white, peakCode, brightestCode, knee;
   } uniforms{};
   uniforms.white = kReferenceWhite / 10000;
   uniforms.peakCode = encodePq(uniforms.white * peak);
-  uniforms.whiteCode = encodePq(uniforms.white) / uniforms.peakCode;
-  uniforms.knee = 1.5f * uniforms.whiteCode - 0.5f;
+  uniforms.brightestCode = encodePq(uniforms.white * headroom) / uniforms.peakCode;
+  uniforms.knee = 1.5f * uniforms.brightestCode - 0.5f;
   auto filter = effect->makeColorFilter(SkData::MakeWithCopy(&uniforms, sizeof(uniforms)));
   return filter ? filter->makeWithWorkingColorSpace(
                       SkColorSpace::MakeRGB(SkNamedTransferFn::kLinear, SkNamedGamut::kRec2020))

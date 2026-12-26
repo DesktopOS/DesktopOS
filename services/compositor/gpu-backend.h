@@ -202,6 +202,10 @@ public:
   const sk_sp<SkColorSpace> &space() const;
   bool tenBits() const;
 
+  // Composes in `space` (sRGB if null) from the next pass on, which redraws all of its image.
+  // False, leaving it as it was, where it cannot. Not between begin() and finish().
+  bool setSpace(sk_sp<SkColorSpace> space);
+
   ~GpuBackend();
   GpuBackend(const GpuBackend &) = delete;
   GpuBackend &operator=(const GpuBackend &) = delete;

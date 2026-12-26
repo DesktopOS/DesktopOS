@@ -643,6 +643,27 @@ void brightWindows() {
     check("the brightest is white, and the reference white below it",
           brightest >= 253 && white > 210 && white < 240);
   }
+
+  // On an output as bright as the window, only a still of it is drawn through a tone map.
+  Picture screen(20, 30, kNothing);
+  Picture film(20, 30, kWhite);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {0, 0, 20, 30}, {0, 0, 20, 30});
+  auto buffer = bright(film, true);
+  buffer.stillToneMap = std::exchange(buffer.toneMap, nullptr);
+  scene.show(1, buffer);
+  (void)scene.composite();
+  check("its white is the screen's", (screen.at(5, 5) & 0xff) >= 253);
+  uint32_t pixel = 0;
+  auto info = SkImageInfo::Make(1, 1, kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                                SkColorSpace::MakeSRGB());
+  auto still = SkSurfaces::WrapPixels(info, &pixel, sizeof(pixel));
+  scene.paintStill(*still->getCanvas(), {0, 0, 1, 1}, {{}, false});
+  check("and darker in a still", (pixel & 0xff) > 210 && (pixel & 0xff) < 240);
+  scene.damageWindow(1, {0, 0, 20, 30});
+  (void)scene.composite();
+  check("which leaves what is composed after it as it was", (screen.at(5, 5) & 0xff) >= 253);
 }
 
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not

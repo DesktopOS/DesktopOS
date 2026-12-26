@@ -12,7 +12,9 @@
 #include <base/process.h>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <display/color.h>
 #include <drawing/vulkan.h>
 #include <gpu/native.h>
 #include <mutex>
@@ -21,6 +23,7 @@
 #include <vector>
 
 #include "include/core/SkCanvas.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkRRect.h"
@@ -38,6 +41,9 @@
 // say how the GPU's time divides among them, with the graphics and memory clocks the AMD GPU driver
 // reports while each runs; and draws the whole frame and a clear into a surface Graphite allocates
 // itself rather than the linear scanout image, to compare.
+//
+// Between the two it draws white in a space whose one is brighter than white, as an output lit in
+// HDR composes in, on every swapchain image, then in sRGB again, and checks what each came to.
 //
 // Exits 0 when every frame was presented, 2 when there is no display to present to, and 1 on any
 // failure. See ports/mesa/README.md, Presenting.
@@ -378,6 +384,53 @@ std::vector<long long> drawOffscreen(desktop::drawing::VulkanContext &context, S
   return times;
 }
 
+// Draws white on each of the display's images in sRGB's curve carried on to four times white, and
+// then in sRGB, and checks the values it comes to.
+bool changeSpaces(desktop::drawing::VulkanContext &context,
+                  desktop::drawing::VulkanDisplay &display) {
+  constexpr double kHeadroom = 4;
+  auto scale = desktop::display::color::headroomScale(kHeadroom);
+  auto curve = SkNamedTransferFn::kSRGB;
+  curve.a *= static_cast<float>(scale);
+  curve.c *= static_cast<float>(scale);
+  curve.d /= static_cast<float>(scale);
+  std::vector<uint32_t> pixels(static_cast<size_t>(display.size().area()));
+  for (auto headroom : {true, false}) {
+    auto space = headroom ? SkColorSpace::MakeRGB(curve, SkNamedGamut::kSRGB) : nullptr;
+    if (!display.setSpace(space)) {
+      fprintf(stderr, "graphitepresent: the display did not take another color space\n");
+      return false;
+    }
+    auto expected = headroom ? static_cast<int>(std::lround(255 / scale)) : 255;
+    for (uint32_t image = 0; image < display.imageCount(); ++image) {
+      auto *surface = display.acquire();
+      if (!surface) {
+        fprintf(stderr, "graphitepresent: no image could be acquired in another color space\n");
+        return false;
+      }
+      if (display.setSpace(nullptr)) {
+        fprintf(stderr, "graphitepresent: the color space changed under an acquired image\n");
+        return false;
+      }
+      surface->getCanvas()->clear(SK_ColorWHITE);
+      SkPixmap into(SkImageInfo::Make(display.size(), kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                                      display.space()),
+                    pixels.data(), static_cast<size_t>(display.size().width()) * 4);
+      auto read = context.readPixels(display.recorder(), *surface, into);
+      if (!display.present() || !read) {
+        fprintf(stderr, "graphitepresent: a frame in another color space failed\n");
+        return false;
+      }
+      auto white = static_cast<int>(pixels[pixels.size() / 2] & 0xff);
+      if (std::abs(white - expected) > 1) {
+        fprintf(stderr, "graphitepresent: white came to %d rather than %d\n", white, expected);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 // A sampler's clocks since start(), as "min / median / max" of each.
 void reportClocks(ClockSampler *sampler) {
   if (!sampler) {
@@ -423,7 +476,7 @@ int main(int, char *[], char *[]) {
   }
 
   Run whole;
-  if (!present(*display, *contents, kWhole, kFrames, whole)) {
+  if (!present(*display, *contents, kWhole, kFrames, whole) || !changeSpaces(*context, *display)) {
     return 1;
   }
 

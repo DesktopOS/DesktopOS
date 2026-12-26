@@ -177,4 +177,22 @@ inline sk_sp<SkColorSpace> displaySpaceOf(const display::color::Characterization
   }
   return SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, skcmsOf(*matrix));
 }
+
+// The color space an output lit in HDR composes in: `primaries`, on sRGB's curve carried on to
+// `headroom` times ordinary white, which is then its one (display::color::headroomScale). Skia
+// takes a linear light of one as ordinary white, so the curve decodes one to the headroom. Null for
+// primaries that are no display's.
+inline sk_sp<SkColorSpace> hdrSpaceOf(const display::color::Primaries &primaries, double headroom) {
+  using namespace display::color;
+  auto matrix = toXyzD50(primaries);
+  if (!matrix) {
+    return nullptr;
+  }
+  auto scale = static_cast<float>(headroomScale(headroom));
+  auto curve = SkNamedTransferFn::kSRGB;
+  curve.a *= scale;
+  curve.c *= scale;
+  curve.d /= scale;
+  return SkColorSpace::MakeRGB(curve, skcmsOf(*matrix));
+}
 } // namespace desktop::compositor::description

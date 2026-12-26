@@ -64,15 +64,24 @@ private:
     // A color for the display with an identity: "automatic", a standard space or a profile's name.
     std::optional<std::string> colored;
     std::string color;
+    // HDR on or off for the display with an identity.
+    std::optional<std::string> ranged;
+    bool hdr = false;
   };
 
   std::vector<ui::Element> view();
+  // The HDR controls of `display`, whose elements' keys start with `key`; none where no mode of its
+  // offers HDR.
+  std::vector<ui::Element> hdrView(const ShownDisplay &display, const std::string &key);
   void perform(Request request);
   base::Async<bool> run(Request request);
   // Writes `value` as `key` of `display`'s entry in system.display.displays, saving it to the
   // user's settings file. False with `why` if it could not.
   bool writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
                     std::string &why);
+  // Saves the light of ordinary white in HDR for the display with `identity` as its slider shows
+  // it.
+  void writeWhite(const std::string &identity);
   // Saves the slider's brightness as system.display.brightness, if it moved.
   void writeBrightness();
   // Saves the night light's settings as its controls show them, and reads them back from the saved
@@ -93,6 +102,9 @@ private:
   // Each display's color as its drop-down shows it, and the profiles found to offer.
   std::map<std::string, ui::State<std::string>> chosenColor_;
   std::vector<std::string> profiles_;
+  // Each display's HDR as its checkbox and slider show it, by identity.
+  std::map<std::string, ui::State<bool>> hdr_;
+  std::map<std::string, ui::State<float>> white_;
   // The built-in display's brightness as its slider shows it, and as last saved.
   ui::State<float> brightness_{100};
   // The night light as its controls show it: when, from and until, and how warm.

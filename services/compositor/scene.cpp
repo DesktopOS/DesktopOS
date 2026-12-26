@@ -826,7 +826,7 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
     canvas.clipRect(SkRect::Make(clip));
     SkPaint paint;
     paint.setBlendMode(mode);
-    paint.setColorFilter(buffer.toneMap);
+    paint.setColorFilter(paintingStill_ ? buffer.stillToneMap : buffer.toneMap);
     canvas.drawImageRect(buffer.image, drawing::rectangle(target), sampling, &paint);
   };
   if (!buffer.translucent || !buffer.opaqueAround) {
@@ -867,7 +867,7 @@ void Scene::drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle
     canvas.clipRect(drawing::rectangle(piece));
     SkPaint paint;
     paint.setBlendMode(buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
-    paint.setColorFilter(buffer.toneMap);
+    paint.setColorFilter(paintingStill_ ? buffer.stillToneMap : buffer.toneMap);
     canvas.drawImageRect(buffer.image, drawing::rectangle(target),
                          SkSamplingOptions(smoothResampling_ && resampled ? SkFilterMode::kLinear
                                                                           : SkFilterMode::kNearest),
@@ -1088,7 +1088,9 @@ bool Scene::shows(const Still &still, const Window &window) {
 }
 
 void Scene::paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still) {
+  paintingStill_ = true;
   drawWindows(canvas, area, std::nullopt, !still.only, &still);
+  paintingStill_ = false;
 
   // The alpha an opaque buffer's pixels hold means nothing, and on the CPU it is copied with them.
   // A picture keeps its alpha, as the screen does not, so it is set wherever something opaque is;

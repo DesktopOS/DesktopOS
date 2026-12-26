@@ -136,17 +136,19 @@ inline uint32_t displayScale(const DisplayFacts &facts) {
 // it, and does not tell it from another of the same size and refresh rate. Its minimum refresh rate
 // is the variable refresh the mode offers, or that an output is lit with, zero for fixed refresh;
 // it tells modes apart, so an output lit at fixed refresh is not at the mode that offers variable
-// refresh, and is lit again with it.
+// refresh, and is lit again with it. HDR likewise is what the mode offers, or what an output is lit
+// in.
 struct DisplayMode {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t refreshMillihertz = 0;
   bool subsampled = false;
   uint32_t minimumRefreshMillihertz = 0;
+  bool hdr = false;
   bool operator==(const DisplayMode &other) const {
     return (width == other.width) && (height == other.height) &&
            (refreshMillihertz == other.refreshMillihertz) &&
-           (minimumRefreshMillihertz == other.minimumRefreshMillihertz);
+           (minimumRefreshMillihertz == other.minimumRefreshMillihertz) && (hdr == other.hdr);
   }
 };
 
@@ -183,5 +185,25 @@ inline std::optional<size_t> modeFor(std::span<const DisplayMode> offered,
     }
   }
   return best ? best : std::optional<size_t>(0);
+}
+
+// What a person chose of a display's HDR in system.display.displays: whether it is used, and the
+// light of ordinary white in it, in cd/m², where they chose one.
+struct ChosenHdr {
+  bool on = false;
+  std::optional<double> white;
+};
+
+// The mode a display is lit at, as an output is asked for it: modeFor's, with the variable refresh
+// it offers, and in HDR where it offers that and `hdr` asks for it.
+inline std::optional<DisplayMode> lightingFor(std::span<const DisplayMode> offered,
+                                              const std::optional<ChosenMode> &chosen, bool hdr) {
+  auto index = modeFor(offered, chosen);
+  if (!index) {
+    return std::nullopt;
+  }
+  auto mode = offered[*index];
+  mode.hdr = mode.hdr && hdr;
+  return mode;
 }
 } // namespace desktop::compositor

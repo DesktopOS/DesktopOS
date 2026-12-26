@@ -222,14 +222,18 @@ with how many logical units an inch of the display holds at it where its size is
 ([windows.md](../../services/windows.md#coordinates-and-scaling)), and a Color drop-down:
 Automatic, which is what its EDID says, sRGB, Display P3, Adobe RGB, and the ICC profiles found in
 `/User/Color` and `/Desktop/Color`, which writes its `color` there; below it, what the compositor
-took the display to show and how much of sRGB and Display P3 that covers (`DisplayColor`). The
+took the display to show and how much of sRGB and Display P3 that covers (`DisplayColor`). A display
+with a mode that offers HDR has an HDR check box, which is off at a mode that does not, and while it
+is lit in HDR an SDR brightness slider in place of the Color drop-down, in cd/m²; they write its
+`hdr` and `hdrWhite` there ([HDR displays](../../services/color.md#hdr-displays)). One that will not
+light in HDR has its `hdr` turned off again. The
 built-in display also has a Brightness slider, which writes `system.display.brightness` as it
 moves. Last, the Night light section: when (off, sunset to sunrise, or between two times chosen by
 the half hour) and a Warmth slider with its color temperature beside it, which write
 `system.display`'s `nightLight`, `nightFrom`, `nightTo` and `nightTemperature` at each change. See
 [color management](../../services/color.md). The page reads the displays each time it is
 chosen and after each change, waiting up to a second for the compositor to take a scale or color
-and five for it to light the display at a mode; a display plugged in while it is shown appears the
+and five for it to light the display at a mode or in HDR; a display plugged in while it is shown appears the
 next time. It acts at once, as the Privacy page does, and Settings declares
 `windows:displays` for it.
 

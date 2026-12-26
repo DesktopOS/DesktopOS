@@ -587,7 +587,8 @@ composes in, which `configure` reports as `color` (the window library's
 `Configuration::colorPrimaries`). The compositor draws a described window's
 buffers converted into that space, clipping colors outside it, and never shows one as it is. An
 output composes in sRGB, or in its display's own primaries when the display is wide or its display
-engine cannot convert to it. A program calls it through `Window::setColor`, or for a Vulkan
+engine cannot convert to it. A window described as HDR is tone mapped to what its output shows
+([HDR](color.md#hdr)). A program calls it through `Window::setColor`, or for a Vulkan
 swapchain's window, which sets it from the swapchain's color space, `desktop_window_surface_set_color`
 ([surface.h](../user-include/window/surface.h)). See [color management](color.md#windows),
 which also describes the displays' side.
@@ -2721,7 +2722,8 @@ pixel is opaque but around a window. There is no picture of a locked session, of
 `kNotReady`.
 
 The pixels are in the space the output [prefers](#window-colors), which the answer describes, so a
-wide display's colors are kept and [night light](color.md#night-light) is not in them. They are drawn
+wide display's colors are kept and [night light](color.md#night-light) is not in them, and in ordinary
+range on an output lit in [HDR](color.md#hdr-displays) too. They are drawn
 for the picture rather than read back from the display, by `Scene::paintStill`: on the CPU into the
 answer's memory, or on the GPU into an image then copied there. The memory, which is charged to the
 caller, is made [beside composition](#work-beside-composition), and the picture is of the screen as it

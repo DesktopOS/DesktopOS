@@ -53,9 +53,10 @@ struct Buffer {
   bool translucent = false;
   bool opaqueAround = false;
 
-  // What the image is drawn through, for one brighter than the output's white; see
-  // drawing::toneMap. Null for the rest.
+  // What the image is drawn through, for one brighter than the output gets, and in a still, for one
+  // brighter than its white; see drawing::toneMap. Null for the rest.
   sk_sp<SkColorFilter> toneMap;
+  sk_sp<SkColorFilter> stillToneMap;
 
   // What lets the display show the buffer as it is, when it can; see WindowMemory::scanout.
   std::shared_ptr<Scanout> scanout;
@@ -277,7 +278,8 @@ public:
 
   // Paints `area` of the output as `still` says, in output pixels: the live windows where they are
   // placed, without closing images, a workspace slide, a hint, a highlight, a tip, a selection or
-  // the cursor. Leaves what `still` does not cover as it was. Does not consume damage.
+  // the cursor. Leaves what `still` does not cover as it was. HDR windows are drawn as an output of
+  // ordinary range shows them, whatever this output's. Does not consume damage.
   void paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still);
 
   // The part of the output the frames of those of `windows` that are drawn lie within.
@@ -571,6 +573,8 @@ private:
   bool cursorShown_ = false;
   bool cursorOnDisplay_ = false;
 
+  // While paintStill draws, which draws in ordinary range whatever the output's.
+  bool paintingStill_ = false;
   bool smoothResampling_ = false;
   bool effects_ = false;
   sk_sp<SkMaskFilter> contactShadow_;

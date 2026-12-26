@@ -672,24 +672,25 @@ public:
 
   // What the window's output composes in, null for sRGB; what configure prefers, null for sRGB,
   // which is its display's own space unwarmed where it composes in another, and how configure names
-  // it. See services/color.md, Composition.
+  // it; and how many times brighter than ordinary white the output gets, one unless it is lit in
+  // HDR. See services/color.md, Composition and HDR displays.
   struct Composition {
     sk_sp<SkColorSpace> space;
     sk_sp<SkColorSpace> preferred;
     std::optional<desktop::display::color::Named> named = desktop::display::color::Named::kSrgb;
     desktop::display::color::Primaries primaries = desktop::display::color::kSrgb;
+    float headroom = 1;
     // The fastest and slowest the output refreshes, in thousandths of a hertz, as configure reports
     // them.
     uint32_t refreshMillihertz = 0;
     uint32_t slowestRefreshMillihertz = 0;
   };
 
-  // What a window's pixels are: their color space, null for sRGB; how many times its white the
-  // brightest gets; and what brings that back to white, null where it is no brighter.
+  // What a window's pixels are: their color space, null for sRGB, and how many times its white the
+  // brightest gets.
   struct Colors {
     sk_sp<SkColorSpace> space;
     float brightest = 1;
-    sk_sp<SkColorFilter> toneMap;
   };
 
   // What an output composing as `composition` says prefers, by name or chromaticities, with sRGB's
@@ -733,17 +734,19 @@ public:
                             (composition.named != composition_.named) ||
                             (composition.primaries != composition_.primaries);
     auto spaceChanged = !sameSpace(composition.space, composition_.space);
+    auto brightnessChanged = composition.headroom != composition_.headroom;
     auto refreshChanged =
         (composition.refreshMillihertz != composition_.refreshMillihertz) ||
         (composition.slowestRefreshMillihertz != composition_.slowestRefreshMillihertz);
-    if (!preferredChanged && !spaceChanged && !refreshChanged) {
+    if (!preferredChanged && !spaceChanged && !brightnessChanged && !refreshChanged) {
       return;
     }
     composition_ = std::move(composition);
     if (colorPreferred_ && preferredChanged) {
       colors_ = {composition_.preferred};
     }
-    if (const auto *buffer = find(showing_); buffer && (preferredChanged || spaceChanged)) {
+    if (const auto *buffer = find(showing_);
+        buffer && (preferredChanged || spaceChanged || brightnessChanged)) {
       scene_->show(identifier_, sceneBuffer(buffer->memory));
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
       wake_();
@@ -772,7 +775,9 @@ public:
     auto drawn = buffers_.drawn(memory, *scene_);
     auto image = std::move(drawn.image);
     auto space = colors_.space;
-    auto toneMap = colors_.toneMap;
+    const auto &maps = toneMaps();
+    auto toneMap = maps.output;
+    auto stillToneMap = maps.still;
     // A film composed on the CPU, whose pixels drawn() has just made of its samples, is converted
     // in them by table, since Skia would take longer over each frame than it is shown for.
     if (space && image && memory.samples && memory.converted && !image->isTextureBacked()) {
@@ -783,6 +788,9 @@ public:
         cube_->apply(memory.converted->data(), memory.converted->size());
         space = composition_.space;
         toneMap = nullptr;
+        // Converted, the pixels get no brighter than the output does.
+        stillToneMap =
+            desktop::drawing::toneMap(std::min(colors_.brightest, composition_.headroom));
       }
     }
     if (space && image) {
@@ -799,8 +807,27 @@ public:
     Buffer buffer{std::move(image), showingScale_, std::move(drawn.keep), memory.translucent};
     buffer.opaqueAround = memory.translucent && opaqueAround_;
     buffer.toneMap = std::move(toneMap);
+    buffer.stillToneMap = std::move(stillToneMap);
     buffer.scanout = sameSpace(colors_.space, composition_.space) ? memory.scanout : nullptr;
     return buffer;
+  }
+
+  // What brings the window's brightest down to what its output gets, and to ordinary white for a
+  // still, each null where it is no brighter; kept, since the same ones serve every frame.
+  struct ToneMaps {
+    float brightest = 1;
+    float headroom = 1;
+    sk_sp<SkColorFilter> output;
+    sk_sp<SkColorFilter> still;
+  };
+  const ToneMaps &toneMaps() const {
+    if ((toneMaps_.brightest != colors_.brightest) ||
+        (toneMaps_.headroom != composition_.headroom)) {
+      toneMaps_ = {colors_.brightest, composition_.headroom,
+                   desktop::drawing::toneMap(colors_.brightest, composition_.headroom),
+                   desktop::drawing::toneMap(colors_.brightest)};
+    }
+    return toneMaps_;
   }
 
   // Shows the displayed buffer again with the image `buffers` now chooses, as when the Screen moves
@@ -2697,8 +2724,7 @@ private:
     if (!space) {
       return std::nullopt;
     }
-    auto brightest = desktop::compositor::description::brightestOf(description);
-    return Colors{std::move(*space), brightest, desktop::drawing::toneMap(brightest)};
+    return Colors{std::move(*space), desktop::compositor::description::brightestOf(description)};
   }
 
   desktop::base::Executor &executor_;
@@ -2790,6 +2816,7 @@ private:
   // Whether the window draws in the preferred space, and its output's composition.
   bool colorPreferred_ = false;
   Composition composition_;
+  mutable ToneMaps toneMaps_;
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;

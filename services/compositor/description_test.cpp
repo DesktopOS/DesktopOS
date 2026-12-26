@@ -171,6 +171,28 @@ int main() {
     check("a reference white that is none is refused", !colorSpaceOf(wrong, nullptr));
   }
 
+  // An output lit in HDR, its white at 203 cd/m² and its brightest at 1000: an ordinary window's
+  // values are divided by one number, which keeps what they blend to, and the brightest is one.
+  auto headroom = 1000.0 / 203;
+  auto hdr = hdrSpaceOf(kDisplayP3, headroom);
+  check("an output in HDR has a composition space", hdr != nullptr);
+  auto scaled = [&](int code) {
+    return static_cast<int>(std::lround(code / headroomScale(headroom)));
+  };
+  for (auto code : {uint8_t{255}, uint8_t{128}, uint8_t{40}, uint8_t{4}}) {
+    auto expected = scaled(code);
+    check("an ordinary window's gray is its own divided by the scale",
+          within(drawn(code, code, code, nullptr, hdr), {expected, expected, expected}, 1));
+  }
+  check("so is a color in the display's own primaries",
+        within(drawn(234, 51, 35, *p3Space, hdr), {scaled(234), scaled(51), scaled(35)}, 1));
+  check("PQ's 203 cd/m² is as bright as an ordinary window's white",
+        within(drawn(148, 148, 148, *pqSpace, hdr), {scaled(255), scaled(255), scaled(255)}, 2));
+  check("and its 1000 cd/m² the brightest there is",
+        within(drawn(192, 192, 192, *pqSpace, hdr), {255, 255, 255}, 2));
+  check("no headroom leaves the display's own space",
+        similar(hdrSpaceOf(kDisplayP3, 1).get(), p3Space->get()));
+
   // The table the CPU converts a film with gives what drawing it does.
   auto compare = [&](const char *what, sk_sp<SkColorSpace> from, sk_sp<SkColorFilter> filter,
                      sk_sp<SkColorSpace> to) {

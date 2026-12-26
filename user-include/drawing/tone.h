@@ -39,14 +39,13 @@ inline skcms_TransferFunction hlgCurve(float peak = kUsualPeak, float white = kR
   return curve;
 }
 
-// What a paint drawing an HDR picture filters its colors with to show it on a display of ordinary
+// What a paint drawing an HDR picture filters its colors with to show it on a display of less
 // range: the picture, in a color space of PQ's or HLG's curve, reaches `peak` times its reference
-// white, and the display no more than the white itself. The curve is ITU-R BT.2390's: dark and
-// middle tones keep their light, and lighter ones are rolled off so that the peak becomes white.
-// It is worked out from the largest of a color's BT.2020 components and scales all three alike,
-// so a color keeps its hue.
+// white, and the display `headroom` times it, one for a display of ordinary range. The curve is
+// ITU-R BT.2390's: dark and middle tones keep their light, and lighter ones are rolled off so that
+// the peak becomes the brightest the display gets. It is worked out from the largest of a color's
+// BT.2020 components and scales all three alike, so a color keeps its hue.
 //
-// Null for a peak no brighter than the reference white, which needs nothing. See services/color.md,
-// HDR.
-Export sk_sp<SkColorFilter> toneMap(float peak);
+// Null for a peak no brighter than the display's, which needs nothing. See services/color.md, HDR.
+Export sk_sp<SkColorFilter> toneMap(float peak, float headroom = 1);
 } // namespace desktop::drawing

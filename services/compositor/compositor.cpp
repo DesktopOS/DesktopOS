@@ -100,6 +100,7 @@
 #include <pointer.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <set>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
@@ -216,6 +217,18 @@ public:
   std::string displayColor(const std::string &identity) const {
     const auto *color = displayValue(identity, "color");
     return color && color->isString() ? std::string(color->asString()) : std::string();
+  }
+
+  // What a person chose of that display's HDR, which is off unless they turned it on.
+  desktop::compositor::ChosenHdr displayHdr(const std::string &identity) const {
+    const auto *on = displayValue(identity, "hdr");
+    const auto *white = displayValue(identity, "hdrWhite");
+    desktop::compositor::ChosenHdr chosen;
+    chosen.on = on && on->isBoolean() && on->asBoolean();
+    if (white && white->isNumber() && std::isfinite(white->asNumber())) {
+      chosen.white = white->asNumber();
+    }
+    return chosen;
   }
 
   // The night light's schedule and warmth (nightLight, nightFrom, nightTo, nightTemperature). A
@@ -1704,18 +1717,20 @@ public:
   // out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Where a display's own scale, mode and color come from, system.display.displays, by its
-  // identity. See displayScale, modeFor and colorFor.
+  // Where a display's own scale, mode, color and HDR come from, system.display.displays, by its
+  // identity. See displayScale, lightingFor, colorFor and hdrFor.
   void chooseDisplays(
       std::function<std::optional<uint32_t>(const std::string &)> scale,
       std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode,
-      std::function<std::string(const std::string &)> color) {
+      std::function<std::string(const std::string &)> color,
+      std::function<desktop::compositor::ChosenHdr(const std::string &)> hdr) {
     chosenScale_ = std::move(scale);
     chosenMode_ = std::move(mode);
     chosenColor_ = std::move(color);
+    chosenHdr_ = std::move(hdr);
   }
-  // Once they change: each output's scale and color decided again, and each lit output lit again
-  // at the mode chosen for its display if it is not at it.
+  // Once they change: each output's scale, color and HDR range decided again, and each lit output
+  // lit again at the mode chosen for its display, in HDR or not, if it is not at it.
   void redisplay();
 
   // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
@@ -2151,8 +2166,8 @@ private:
   desktop::base::Task returnToGpu(Output &output);
 
   // Whether an output composing on the CPU composes on the GPU when next attached: the outputs
-  // compose there, its display is not dark, and it is neither waiting to try again after leaving
-  // the GPU nor given up on it.
+  // compose there, its display is neither dark nor being lit another way (light), and it is
+  // neither waiting to try again after leaving the GPU nor given up on it.
   bool joinsGpu(const Output &output) const;
 
   // A lit output whose display was dark when it was last attached composes on the GPU now, where
@@ -2557,30 +2572,62 @@ private:
   // The scale an output's display is drawn at (displayScale), and a change of it applied: the
   // output's caption face, scene and windows done again at the new scale.
   uint32_t scaleFor(const Output &output) const;
-  // What the output's display is taken to show, and setting it, which logs a change and has the
-  // display engine convert to it (sendColor).
-  desktop::display::color::Characterization colorFor(const Output &output) const;
+  // A display, as deciding how an output shows it needs it: its identity, what its EDID says of its
+  // colors, and whether it is a window on a host.
+  struct DisplayFacts {
+    std::string identity;
+    std::optional<desktop::display::EdidColor> edidColor;
+    bool emulated = false;
+  };
+  static DisplayFacts factsOf(const Output &output);
+  // What a display is taken to show, out of HDR, and setting an output's, which logs a change and
+  // has the display engine convert to it (sendColor).
+  desktop::display::color::Characterization colorFor(const DisplayFacts &display) const;
   void applyColor(Output &output, const desktop::display::color::Characterization &color);
-  // Gives the output's display engine the conversion from sRGB, which the output composes in, to
-  // its display, warmed by the night light, unless it was given it already or converts nothing.
-  // See services/color.md, The display engine.
+
+  // An output lit in HDR: what its display is sent and told to expect, and the range it shows. See
+  // services/color.md, HDR displays.
+  struct Hdr {
+    desktop::display::color::HdrDisplay display;
+    desktop::display::color::HdrRange range;
+    bool operator==(const Hdr &) const = default;
+  };
+  // How a display that takes HDR is shown in it.
+  Hdr hdrFor(const DisplayFacts &display) const;
+  // What the output's colors are taken to be: its display's own, or in HDR the ones it is sent.
+  static desktop::display::color::Characterization shownAs(const Output &output);
+
+  // What a display engine converts for: what the display shows, how it is lit in HDR if it is, and
+  // the night light's temperature.
+  struct Conversion {
+    desktop::display::color::Characterization color;
+    std::optional<Hdr> hdr;
+    double kelvin = desktop::display::color::kNeutralKelvin;
+    bool operator==(const Conversion &) const = default;
+  };
+  // Gives the output's display engine the conversion from what the output composes in to its
+  // display, warmed by the night light, unless it was given it already, converts nothing or is
+  // being given it with a new mode (light). See services/color.md, The display engine.
   void sendColor(Output &output);
-  // The space the output's CPU surface composes in: sRGB where its display engine converts to the
-  // display, and otherwise the display's own, warmed by the night light, so composing converts to
-  // it. And recolor, which sends the engine's conversion or composes in a new space, redrawn whole.
+  // The space the output's CPU surface composes in: sRGB, or the display's own where it is wide,
+  // where its display engine converts to the display; the display's own, warmed by the night light,
+  // so composing converts to it, where none does; and in HDR, hdrSpaceOf. And recolor, which sends
+  // the engine's conversion or composes in a new space, redrawn whole.
   sk_sp<SkColorSpace> compositionSpaceOf(const Output &output) const;
   void recolor(Output &output);
   // What the output's windows are told of its composition (WindowService::compose), and telling
   // them.
   desktop::compositor::WindowService::Composition compositionOf(const Output &output) const;
   void composeWindows(Output &output);
-  desktop::base::Task convertColor(uint32_t identifier,
-                                   desktop::display::color::Characterization color, double kelvin,
-                                   bool announce);
+  desktop::base::Task convertColor(uint32_t identifier, Conversion conversion, bool announce);
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
   std::function<std::string(const std::string &)> chosenColor_;
+  std::function<desktop::compositor::ChosenHdr(const std::string &)> chosenHdr_;
+  // The displays, by identity, that could not be lit in HDR, which are lit without it until they
+  // are plugged in again or the displays' settings change.
+  std::set<std::string> hdrRefused_;
   // Display profiles read, by the name chosen, or why each could not be; forgotten when the
   // displays' settings change, so a profile replaced under the same name is read again then.
   mutable std::map<std::string,
@@ -2592,10 +2639,18 @@ private:
   desktop::rpc::Display::Client *engine_ = nullptr;
   // Each output's scale decided again.
   void rescaleOutputs();
-  // The offered mode an output's display is to be lit at.
-  std::optional<desktop::compositor::DisplayMode> wantedMode(const Output &output) const;
+  // The mode of `modes` the display with `identity` is to be lit at.
+  std::optional<desktop::compositor::DisplayMode>
+  wantedMode(const std::string &identity,
+             const std::vector<desktop::compositor::DisplayMode> &modes) const;
   // Lights each lit output whose display was chosen another mode at that mode.
   desktop::base::Task relight();
+  // Lights output `identifier`, showing `display`, at `mode`, and without HDR where it cannot be
+  // lit in it. Going between HDR and not, the engine's conversion goes with the mode, and nothing
+  // is drawn from before the engine is asked until it answers, so no frame composed for one is
+  // shown in the other. False if the engine would not light it.
+  desktop::base::Async<bool> light(uint32_t identifier, DisplayFacts display,
+                                   desktop::compositor::DisplayMode mode);
 
   // A point of the shared pixel space in logical units of an output's workspace area, whose origin
   // is below its panel.
@@ -3011,6 +3066,10 @@ private:
     uint32_t widthMillimeters;
     uint32_t heightMillimeters;
     std::vector<uint32_t> scales;
+    // Whether its display offers HDR at its mode and is lit in it, and the range it shows in it.
+    bool hdrOffered;
+    bool hdrOn;
+    desktop::display::color::HdrRange hdrRange;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -3401,14 +3460,16 @@ private:
     // The name its EDID gives the display, such as "DELL U2515H", or empty.
     std::string name;
     // What its EDID says of its colors, where it gave an EDID, whether it is a window on a host,
-    // and what it is taken to show (colorFor). Whether its display engine converts what it shows
-    // (Output.setColor), and the characterization and night light temperature the conversion it
-    // was last given is for.
+    // and what it is taken to show (colorFor). How it is lit in HDR, if it is, and whether it is
+    // being lit in HDR or out of it, while nothing is drawn (light). Whether its display engine
+    // converts what it shows (Output.setColor), and what the conversion it was last given is for.
     std::optional<desktop::display::EdidColor> edidColor;
     bool emulated = false;
     desktop::display::color::Characterization color;
+    std::optional<Hdr> hdr;
+    bool relighting = false;
     bool colorTransform = false;
-    std::optional<std::pair<desktop::display::color::Characterization, double>> colorSent;
+    std::optional<Conversion> colorSent;
     // The space the CPU surface composes in (compositionSpaceOf).
     sk_sp<SkColorSpace> composing;
     // The picture's size its EDID gives, zero where none is known (sizeOf), which gives its scale
@@ -6672,6 +6733,7 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
         modes[at].setHeight(use.modes[at].height);
         modes[at].setRefreshMillihertz(use.modes[at].refreshMillihertz);
         modes[at].setSubsampled(use.modes[at].subsampled);
+        modes[at].setHdr(use.modes[at].hdr);
       }
       reportColor(list[index].initColor(), use.color);
       list[index].setWidthMillimeters(use.widthMillimeters);
@@ -6680,6 +6742,11 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       for (unsigned at = 0; at < scales.size(); ++at) {
         scales.set(at, use.scales[at]);
       }
+      auto hdr = list[index].initHdr();
+      hdr.setOffered(use.hdrOffered);
+      hdr.setOn(use.hdrOn);
+      hdr.setWhite(static_cast<float>(use.hdrRange.white));
+      hdr.setPeak(static_cast<float>(use.hdrRange.peak));
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -6745,13 +6812,20 @@ void Screen::noticeOutputs() {
     }
     auto used = workspaces_.shownOn(key) != nullptr && (inUse(key) || key == primaryKey());
     const auto &size = output.scene.output();
+    auto offered = output.mode;
+    offered.hdr = true;
+    auto hdrOffered = used && std::ranges::count(output.modes, offered) != 0;
+    auto range = output.hdr   ? output.hdr->range
+                 : hdrOffered ? hdrFor(factsOf(output)).range
+                              : desktop::display::color::HdrRange{0, 0};
     uses.push_back({output.identifier, output.connector, output.identity, output.name,
                     output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
                     used ? size.width : 0, used ? size.height : 0,
-                    used ? output.mode.refreshMillihertz : 0, output.modes, output.color,
+                    used ? output.mode.refreshMillihertz : 0, output.modes, shownAs(output),
                     output.widthMillimeters, output.heightMillimeters,
                     used ? desktop::compositor::offeredScales(size.width, size.height)
-                         : std::vector<uint32_t>{}});
+                         : std::vector<uint32_t>{},
+                    hdrOffered, output.hdr && !output.relighting, range});
   }
   if (uses == outputUses_) {
     return;
@@ -9809,10 +9883,14 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
     std::string why;
     if (openGpu(output, width, height, why)) {
       auto wide = desktop::display::color::wide(output.color);
-      desktop::base::logInfo(
-          "Output %u (%s) composes on the GPU%s%s.", output.identifier, output.connector.c_str(),
-          wide ? ", in its display's own primaries" : "",
-          wide ? (output.gpu->tenBits() ? " in ten bits" : " in eight bits") : "");
+      desktop::base::logInfo("Output %u (%s) composes on the GPU%s%s.", output.identifier,
+                             output.connector.c_str(),
+                             output.hdr ? ", for HDR"
+                             : wide     ? ", in its display's own primaries"
+                                        : "",
+                             !output.hdr && !wide    ? ""
+                             : output.gpu->tenBits() ? " in ten bits"
+                                                     : " in eight bits");
       auto key = keyOf(output);
       for (auto &entry : windows_) {
         if (entry.placedOn == key) {
@@ -10080,9 +10158,13 @@ Screen::profileNamed(const std::string &name) const {
   return profiles_.emplace(name, std::move(read)).first->second;
 }
 
-desktop::display::color::Characterization Screen::colorFor(const Output &output) const {
+Screen::DisplayFacts Screen::factsOf(const Output &output) {
+  return {output.identity, output.edidColor, output.emulated};
+}
+
+desktop::display::color::Characterization Screen::colorFor(const DisplayFacts &display) const {
   auto chosen =
-      chosenColor_ && !output.identity.empty() ? chosenColor_(output.identity) : std::string();
+      chosenColor_ && !display.identity.empty() ? chosenColor_(display.identity) : std::string();
   auto named = desktop::display::color::namedFrom(chosen);
   if (!named && !chosen.empty() && (chosen != "automatic")) {
     if (const auto *profile =
@@ -10090,8 +10172,31 @@ desktop::display::color::Characterization Screen::colorFor(const Output &output)
       return *profile;
     }
   }
-  return desktop::display::color::characterize(output.edidColor ? &*output.edidColor : nullptr,
-                                               output.emulated, named);
+  return desktop::display::color::characterize(display.edidColor ? &*display.edidColor : nullptr,
+                                               display.emulated, named);
+}
+
+Screen::Hdr Screen::hdrFor(const DisplayFacts &display) const {
+  using namespace desktop::display::color;
+  auto takes = display.edidColor ? hdrOf(*display.edidColor) : std::nullopt;
+  auto chosen = chosenHdr_ && !display.identity.empty() ? chosenHdr_(display.identity)
+                                                        : desktop::compositor::ChosenHdr{};
+  Hdr hdr;
+  hdr.display = takes.value_or(HdrDisplay{});
+  hdr.range = rangeOf(hdr.display, chosen.white.value_or(kOrdinaryWhite));
+  return hdr;
+}
+
+desktop::display::color::Characterization Screen::shownAs(const Output &output) {
+  using namespace desktop::display::color;
+  if (!output.hdr) {
+    return output.color;
+  }
+  Characterization shown;
+  shown.source = Source::kEdid;
+  shown.primaries = output.hdr->display.primaries;
+  shown.named = shown.primaries == kDisplayP3 ? std::optional(Named::kDisplayP3) : std::nullopt;
+  return shown;
 }
 
 void Screen::applyColor(Output &output, const desktop::display::color::Characterization &color) {
@@ -10106,6 +10211,12 @@ void Screen::applyColor(Output &output, const desktop::display::color::Character
 sk_sp<SkColorSpace> Screen::compositionSpaceOf(const Output &output) const {
   using namespace desktop::display::color;
   using desktop::compositor::description::displaySpaceOf;
+  if (output.hdr) {
+    if (auto space = desktop::compositor::description::hdrSpaceOf(output.hdr->display.primaries,
+                                                                  output.hdr->range.headroom())) {
+      return space;
+    }
+  }
   if (output.colorTransform) {
     if (wide(output.color)) {
       if (auto space = displaySpaceOf(output.color, {1, 1, 1})) {
@@ -10122,19 +10233,22 @@ sk_sp<SkColorSpace> Screen::compositionSpaceOf(const Output &output) const {
   return SkColorSpace::MakeSRGB();
 }
 
-// The preferred space is what the output composes in, unwarmed: the display's own where the output
-// composes in it, and otherwise sRGB.
+// The preferred space is what the output composes in, unwarmed and in ordinary range: the display's
+// own where the output composes in it, and otherwise sRGB.
 desktop::compositor::WindowService::Composition Screen::compositionOf(const Output &output) const {
   using namespace desktop::display::color;
   desktop::compositor::WindowService::Composition composition;
   composition.space = output.composing;
-  if (output.colorTransform ? wide(output.color) : !(output.color.primaries == kSrgb)) {
-    composition.preferred =
-        desktop::compositor::description::displaySpaceOf(output.color, {1, 1, 1});
+  auto color = shownAs(output);
+  if (output.colorTransform ? wide(color) : !(color.primaries == kSrgb)) {
+    composition.preferred = desktop::compositor::description::displaySpaceOf(color, {1, 1, 1});
   }
   if (composition.preferred) {
-    composition.named = output.color.named;
-    composition.primaries = output.color.primaries;
+    composition.named = color.named;
+    composition.primaries = color.primaries;
+  }
+  if (output.hdr) {
+    composition.headroom = static_cast<float>(output.hdr->range.headroom());
   }
   // A mode reports its slowest rate only where it is lit with variable refresh.
   composition.refreshMillihertz = output.mode.refreshMillihertz;
@@ -10164,8 +10278,10 @@ void Screen::recolor(Output &output) {
     return;
   }
   const auto &area = output.scene.output();
-  // A swapchain composes in one space, so another is opened for the new one, as for a new size.
-  if (onGpu(output)) {
+  // A swapchain is opened for a space and the depth it needs, so another is opened for a new one,
+  // as for a new size, except where HDR goes on at another range, as while its white is being
+  // chosen.
+  if (onGpu(output) && !(output.hdr && output.gpu->setSpace(space))) {
     stopGpu(output, "it composes in another color space now", Leaving::kReopening);
     resize(output, area.width, area.height, output.stride);
     composeWindows(output);
@@ -10187,31 +10303,38 @@ void Screen::recolor(Output &output) {
 }
 
 void Screen::sendColor(Output &output) {
-  auto wanted = std::pair(output.color, nightKelvin_);
-  if (!output.colorTransform || !output.display || (output.colorSent == wanted)) {
+  Conversion wanted{output.color, output.hdr, nightKelvin_};
+  if (!output.colorTransform || !output.display || output.relighting ||
+      (output.colorSent == wanted)) {
     return;
   }
   output.colorSent = wanted;
   // Only where an easing ends, so it is not logged for every step.
   auto announce =
       (nightKelvin_ == desktop::display::color::kNeutralKelvin) || (nightKelvin_ == night_.kelvin);
-  executor_.spawn(convertColor(output.identifier, output.color, nightKelvin_, announce));
+  executor_.spawn(convertColor(output.identifier, std::move(wanted), announce));
 }
 
-// sRGB is decoded to linear light, converted to the display's primaries keeping white white, warmed
-// by the night light's gains, and encoded with sRGB's curve again, which is how the display is
-// taken to respond (see Characterizing a display). A display taken as sRGB, with the night light
-// off, is given no conversion at all.
-desktop::base::Task Screen::convertColor(uint32_t identifier,
-                                         desktop::display::color::Characterization color,
-                                         double kelvin, bool announce) {
-  using desktop::display::color::kSrgb;
-  auto *output = outputFor(identifier);
-  if (!output || !output->display) {
-    co_return;
+namespace {
+void setMatrix(::ColorTransform::Builder transform, const desktop::display::color::Matrix &matrix) {
+  auto numbers = transform.initMatrix(12);
+  for (unsigned row = 0; row < 3; ++row) {
+    for (unsigned column = 0; column < 3; ++column) {
+      numbers.set(row * 4 + column, static_cast<float>(matrix.rows[row][column]));
+    }
+    numbers.set(row * 4 + 3, 0);
   }
-  auto request = output->display->setColorRequest();
-  auto transform = request.initTransform();
+}
+
+// Fills `transform` for an output that is not lit in HDR, and returns its matrix, or nothing where
+// it converts nothing. sRGB is decoded to linear light, converted to the display's primaries
+// keeping white white, warmed by the night light's gains, and encoded with sRGB's curve again,
+// which is how the display is taken to respond (see Characterizing a display). A display taken as
+// sRGB, with the night light off, is given no conversion at all.
+std::optional<desktop::display::color::Matrix>
+fillConversion(::ColorTransform::Builder transform,
+               const desktop::display::color::Characterization &color, double kelvin) {
+  using desktop::display::color::kSrgb;
   // A wide output composes in the display's own primaries, so only the night light's gains are left
   // for the matrix; a standard one composes in sRGB.
   auto wide = desktop::display::color::wide(color);
@@ -10226,42 +10349,81 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
       }
     }
   }
-  auto converts = ((color.primaries != kSrgb) || warm || color.curve || wide) && matrix;
-  if (converts) {
-    transform.initDegamma().setSrgb();
-    if (color.curve) {
-      auto table = transform.initRegamma().initTable(static_cast<unsigned>(color.curve->size()));
-      for (unsigned index = 0; index < table.size(); ++index) {
-        table.set(index, (*color.curve)[index]);
-      }
-    } else {
-      transform.initRegamma().setSrgb();
+  if (!matrix || !((color.primaries != kSrgb) || warm || color.curve || wide)) {
+    return std::nullopt;
+  }
+  transform.initDegamma().setSrgb();
+  if (color.curve) {
+    auto table = transform.initRegamma().initTable(static_cast<unsigned>(color.curve->size()));
+    for (unsigned index = 0; index < table.size(); ++index) {
+      table.set(index, (*color.curve)[index]);
     }
-    auto numbers = transform.initMatrix(12);
-    for (unsigned row = 0; row < 3; ++row) {
-      for (unsigned column = 0; column < 3; ++column) {
-        numbers.set(row * 4 + column, static_cast<float>(matrix->rows[row][column]));
+  } else {
+    transform.initRegamma().setSrgb();
+  }
+  setMatrix(transform, *matrix);
+  return matrix;
+}
+
+// The same for an output lit in HDR, which composes in `display`'s primaries on sRGB's curve
+// carried on to the range's headroom: decoded to linear light, warmed, converted to BT.2020's
+// primaries, which HDR10 is in, and encoded as the luminances the display is to show.
+std::optional<desktop::display::color::Matrix>
+fillConversion(::ColorTransform::Builder transform,
+               const desktop::display::color::HdrDisplay &display,
+               const desktop::display::color::HdrRange &range, double kelvin) {
+  using namespace desktop::display::color;
+  auto matrix = conversion(display.primaries, kBt2020);
+  if (!matrix) {
+    return std::nullopt;
+  }
+  if (kelvin != kNeutralKelvin) {
+    auto gains = nightGains(display.primaries, kelvin);
+    for (auto &row : matrix->rows) {
+      for (size_t column = 0; column < 3; ++column) {
+        row[column] *= gains[column];
       }
-      numbers.set(row * 4 + 3, 0);
     }
   }
+  transform.initDegamma().setExtendedSrgb(static_cast<float>(range.headroom()));
+  transform.initRegamma().setPq(static_cast<float>(range.peak));
+  setMatrix(transform, *matrix);
+  return matrix;
+}
+} // namespace
+
+desktop::base::Task Screen::convertColor(uint32_t identifier, Conversion conversion,
+                                         bool announce) {
+  auto *output = outputFor(identifier);
+  if (!output || !output->display) {
+    co_return;
+  }
+  const auto &[color, hdr, kelvin] = conversion;
+  auto request = output->display->setColorRequest();
+  auto transform = request.initTransform();
+  auto matrix = hdr ? fillConversion(transform, hdr->display, hdr->range, kelvin)
+                    : fillConversion(transform, color, kelvin);
   auto answer = co_await request.send();
   if (!answer.ok()) {
     desktop::base::logWarning("Output %u's display engine did not take its conversion (%ld).",
                               identifier, static_cast<long>(answer.status()));
-    if (auto *still = outputFor(identifier);
-        still && (still->colorSent == std::pair(color, kelvin))) {
+    if (auto *still = outputFor(identifier); still && (still->colorSent == conversion)) {
       still->colorSent.reset();
     }
     co_return;
   }
-  if (converts && announce) {
+  if (matrix && announce) {
+    auto warm = kelvin != desktop::display::color::kNeutralKelvin;
     const auto &rows = matrix->rows;
-    desktop::base::logInfo("Output %u's display engine converts %s to its display%s: "
+    desktop::base::logInfo("Output %u's display engine converts %s%s: "
                            "%.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f.",
-                           identifier, wide ? "its own primaries" : "sRGB", warm ? ", warmed" : "",
-                           rows[0][0], rows[0][1], rows[0][2], rows[1][0], rows[1][1], rows[1][2],
-                           rows[2][0], rows[2][1], rows[2][2]);
+                           identifier,
+                           hdr ? "to HDR10"
+                           : desktop::display::color::wide(color)
+                               ? "its own primaries to its display"
+                               : "sRGB to its display",
+                           warm ? ", warmed" : "", rows[0][0], rows[0][1], rows[0][2], rows[1][0],
+                           rows[1][1], rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
   }
 }
 
@@ -10280,24 +10442,32 @@ void Screen::applyScale(Output &output, uint32_t scale) {
 }
 
 desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, uint32_t identifier,
-                                       const desktop::compositor::DisplayMode &mode);
+                                       const desktop::compositor::DisplayMode &mode,
+                                       std::function<void(::ColorTransform::Builder)> convert = {});
 
 void Screen::redisplay() {
   profiles_.clear();
+  hdrRefused_.clear();
   rescaleOutputs();
   for (auto &output : outputs_) {
     output->refused.reset();
-    applyColor(*output, colorFor(*output));
+    auto display = factsOf(*output);
+    if (output->hdr && !output->relighting) {
+      output->hdr = hdrFor(display);
+    }
+    applyColor(*output, colorFor(display));
   }
   noticeOutputs();
   executor_.spawn(relight());
 }
 
-std::optional<desktop::compositor::DisplayMode> Screen::wantedMode(const Output &output) const {
-  auto chosen =
-      chosenMode_ && !output.identity.empty() ? chosenMode_(output.identity) : std::nullopt;
-  auto index = desktop::compositor::modeFor(output.modes, chosen);
-  return index ? std::optional(output.modes[*index]) : std::nullopt;
+std::optional<desktop::compositor::DisplayMode>
+Screen::wantedMode(const std::string &identity,
+                   const std::vector<desktop::compositor::DisplayMode> &modes) const {
+  auto chosen = chosenMode_ && !identity.empty() ? chosenMode_(identity) : std::nullopt;
+  auto hdr =
+      chosenHdr_ && !identity.empty() && chosenHdr_(identity).on && !hdrRefused_.contains(identity);
+  return desktop::compositor::lightingFor(modes, chosen, hdr);
 }
 
 desktop::base::Task Screen::relight() {
@@ -10305,19 +10475,97 @@ desktop::base::Task Screen::relight() {
     co_return;
   }
   // By identifier, since lighting one waits and the outputs can change meanwhile.
-  std::vector<std::pair<uint32_t, desktop::compositor::DisplayMode>> changing;
+  struct Change {
+    uint32_t identifier;
+    DisplayFacts display;
+    desktop::compositor::DisplayMode mode;
+  };
+  std::vector<Change> changing;
   for (const auto &output : outputs_) {
-    auto wanted = wantedMode(*output);
+    auto wanted = wantedMode(output->identity, output->modes);
     if (output->mode.width && wanted && (*wanted != output->mode)) {
-      changing.emplace_back(output->identifier, *wanted);
+      changing.push_back({output->identifier, factsOf(*output), *wanted});
     }
   }
-  for (const auto &[identifier, mode] : changing) {
-    if (!co_await lightOutput(*engine_, identifier, mode)) {
+  for (const auto &[identifier, display, mode] : changing) {
+    if (!co_await light(identifier, display, mode)) {
       if (auto *output = outputFor(identifier)) {
         output->refused = mode;
       }
     }
+  }
+}
+
+desktop::base::Async<bool> Screen::light(uint32_t identifier, DisplayFacts display,
+                                         desktop::compositor::DisplayMode mode) {
+  auto *output = outputFor(identifier);
+  if (output && output->relighting) {
+    // What is lighting it already is followed by another listing, which decides again.
+    co_return true;
+  }
+  auto was = output ? output->hdr : std::nullopt;
+  auto color = colorFor(display);
+  for (auto refused = false;; refused = true) {
+    auto hdr = mode.hdr ? std::optional(hdrFor(display)) : std::nullopt;
+    if (!hdr && !was && !refused) {
+      co_return co_await lightOutput(*engine_, identifier, mode);
+    }
+
+    // The output composes for how it is about to be lit from here on, and draws nothing until it
+    // is. What its framebuffer holds is shown as it lights, so that is black, which is the same in
+    // both.
+    Conversion conversion{color, hdr, nightKelvin_};
+    if (output) {
+      output->relighting = true;
+      if (onGpu(*output)) {
+        stopGpu(*output, hdr ? "it is being lit in HDR" : "it is being lit without HDR",
+                Leaving::kReopening);
+      }
+      output->hdr = hdr;
+      output->colorSent = conversion;
+      applyColor(*output, color);
+      if (output->pixels) {
+        memset(output->pixels, 0, output->extent);
+      }
+    }
+    auto lit = co_await lightOutput(
+        *engine_, identifier, mode, [&conversion](::ColorTransform::Builder transform) {
+          if (const auto &to = conversion.hdr) {
+            (void)fillConversion(transform, to->display, to->range, conversion.kelvin);
+          } else {
+            (void)fillConversion(transform, conversion.color, conversion.kelvin);
+          }
+        });
+    if (hdr && lit) {
+      desktop::base::logInfo("Output %u is lit in HDR: ordinary white at %.0f cd/m², up to %.0f.",
+                             identifier, hdr->range.white, hdr->range.peak);
+    }
+    if (hdr && !lit) {
+      desktop::base::logWarning("Output %u could not be lit in HDR; lighting it without.",
+                                identifier);
+      hdrRefused_.insert(display.identity);
+      mode.hdr = false;
+      continue;
+    }
+
+    output = outputFor(identifier);
+    if (output) {
+      output->relighting = false;
+      if (!lit) {
+        // Left as it was, or put out, and then it is lit again when it is next listed.
+        output->hdr = was;
+        output->colorSent.reset();
+      }
+      recolor(*output);
+      if (output->active && output->surface) {
+        const auto &area = output->scene.output();
+        resize(*output, area.width, area.height, output->stride);
+        composeWindows(*output);
+        cursorChanged(true);
+      }
+      noticeOutputs();
+    }
+    co_return lit;
   }
 }
 
@@ -10410,7 +10658,7 @@ bool Screen::openGpu(Output &output, uint32_t width, uint32_t height, std::strin
   auto backend =
       std::shared_ptr<desktop::compositor::GpuBackend>(desktop::compositor::GpuBackend::open(
           gpuDevice_, output.identifier, output.connector, width, height, why, output.composing,
-          desktop::display::color::wide(output.color)));
+          output.hdr || desktop::display::color::wide(output.color)));
   if (!backend) {
     return false;
   }
@@ -10687,9 +10935,10 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
       continue;
     }
 
-    // Not while the output is dark, which a present fails on, or not composed onto.
+    // Not while the output is dark or being lit another way, which a present fails on, or not
+    // composed onto.
     auto now = monotonicNow();
-    if (output.dark || !output.active || !output.surface) {
+    if (output.dark || !output.active || !output.surface || output.relighting) {
       output.recovery.postpone(now);
       continue;
     }
@@ -10729,7 +10978,7 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
 
 bool Screen::joinsGpu(const Output &output) const {
   return gpuWanted_ && !onGpu(output) && !output.returning && !output.recovery.abandoned() &&
-         !output.dark;
+         !output.dark && !output.relighting;
 }
 
 bool Screen::rejoinGpu(Output &output) {
@@ -10752,8 +11001,9 @@ void Screen::wake() {
 
 void Screen::wake(Output &output) {
   // Set here rather than inside the pass, since a Task is queued and does not start before this
-  // returns; otherwise two calls before it started would run two passes.
-  if (output.presenting || output.display == nullptr) {
+  // returns; otherwise two calls before it started would run two passes. An output being lit in HDR
+  // or out of it draws nothing until it is, and is woken then (light).
+  if (output.presenting || output.display == nullptr || output.relighting) {
     return;
   }
 
@@ -10797,7 +11047,7 @@ desktop::base::Task Screen::paceTo(Output &output, uint64_t start) {
   }
 
   // Not wake(), which at or after `start` would place the pass a refresh later.
-  if (!output.presenting && output.display != nullptr) {
+  if (!output.presenting && output.display != nullptr && !output.relighting) {
     output.presenting = true;
     executor_.spawn(present(output));
   }
@@ -11054,7 +11304,8 @@ desktop::base::Task Screen::present(Output &output) {
   noteStaleCommits();
 
   // Repeat for anything committed while a flush was in flight, until a pass finds nothing marked.
-  for (auto again = true; again;) {
+  // Not at all where lighting the output another way began after this was woken (light).
+  for (auto again = !output.relighting; again;) {
     again = false;
 
     // Composited and collected before anything is awaited: these commits' damage is in the
@@ -11244,7 +11495,7 @@ desktop::base::Task Screen::present(Output &output) {
     }
     answer(output, pass.sequence, idle_.blank() ? 0 : flushed);
 
-    again = drew;
+    again = drew && !output.relighting;
   }
 
   reap();
@@ -14050,9 +14301,12 @@ desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
     }
   }
 }
-// Lights `identifier` at `mode`. False, with the reason logged, if the display refuses.
+
+// Lights `identifier` at `mode`, converting with the transform `convert` fills, if given one.
+// False, with the reason logged, if the display refuses.
 desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, uint32_t identifier,
-                                       const desktop::compositor::DisplayMode &mode) {
+                                       const desktop::compositor::DisplayMode &mode,
+                                       std::function<void(::ColorTransform::Builder)> convert) {
   auto request = engine.configureRequest();
   auto setting = request.initOutputs(1)[0];
   setting.setIdentifier(identifier);
@@ -14062,6 +14316,10 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
   wanted.setHeight(mode.height);
   wanted.setRefreshMillihertz(mode.refreshMillihertz);
   wanted.setMinimumRefreshMillihertz(mode.minimumRefreshMillihertz);
+  wanted.setHdr(mode.hdr);
+  if (convert) {
+    convert(setting.initTransform());
+  }
   auto configured = co_await request.send();
   if (configured.status() == desktop::SystemCallError::kNoCall) {
     // A driver that cannot light this output, or not at this mode, as the AMD driver cannot light
@@ -14092,15 +14350,15 @@ std::vector<desktop::compositor::DisplayMode> modesOf(::OutputInfo::Reader descr
   std::vector<desktop::compositor::DisplayMode> modes;
   for (auto mode : described.getModes()) {
     modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(),
-                     mode.getSubsampled(), mode.getMinimumRefreshMillihertz()});
+                     mode.getSubsampled(), mode.getMinimumRefreshMillihertz(), mode.getHdr()});
   }
   return modes;
 }
 
 // Chooses the first output to compose onto and opens it: the first lit, or else the first with a
 // display connected, which is lit at the mode `chosenFor` names for its display, or else its
-// preferred mode, or else the first. The others are followOutputs'; see the start of
-// services/windows.md.
+// preferred mode, or else the first, without HDR, which it is lit in once the outputs are followed.
+// The others are followOutputs'; see the start of services/windows.md.
 desktop::base::Task openOutput(
     desktop::base::Executor &executor, desktop::rpc::Display::Client &engine,
     std::function<std::optional<desktop::compositor::ChosenMode>(::OutputInfo::Reader)> chosenFor,
@@ -14132,8 +14390,8 @@ desktop::base::Task openOutput(
     connector = outputs[index].getConnector().cStr();
     if (!lit && connected) {
       auto offered = modesOf(outputs[index]);
-      auto mode = desktop::compositor::modeFor(offered, chosenFor(outputs[index]));
-      (void)co_await lightOutput(engine, chosen, offered[mode.value()]);
+      auto mode = desktop::compositor::lightingFor(offered, chosenFor(outputs[index]), false);
+      (void)co_await lightOutput(engine, chosen, mode.value());
     }
     auto opening = engine.outputRequest();
     opening.setIdentifier(chosen);
@@ -14210,36 +14468,47 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
     auto listing = listed.results().getOutputs();
     for (auto described : listing) {
       auto identifier = described.getIdentifier();
-      if (!described.getConnected() || !described.getModes().size()) {
+      if (!described.getConnected()) {
+        // Plugged in again, its display may be lit in HDR after all.
+        if (auto *known = outputFor(identifier)) {
+          hdrRefused_.erase(known->identity);
+        }
+        continue;
+      }
+      if (!described.getModes().size()) {
         continue;
       }
       auto offered = modesOf(described);
+      DisplayFacts display{identityOf(described), edidColorOf(described), described.getEmulated()};
       if (!described.getLit()) {
-        auto chosen = chosenMode_ ? chosenMode_(identityOf(described)) : std::nullopt;
-        (void)co_await lightOutput(engine, identifier,
-                                   offered[desktop::compositor::modeFor(offered, chosen).value()]);
+        (void)co_await light(identifier, display, wantedMode(display.identity, offered).value());
         continue;
       }
       auto lit = described.getMode();
-      desktop::compositor::DisplayMode mode{lit.getWidth(), lit.getHeight(),
-                                            lit.getRefreshMillihertz(), lit.getSubsampled(),
-                                            lit.getMinimumRefreshMillihertz()};
+      desktop::compositor::DisplayMode mode{lit.getWidth(),
+                                            lit.getHeight(),
+                                            lit.getRefreshMillihertz(),
+                                            lit.getSubsampled(),
+                                            lit.getMinimumRefreshMillihertz(),
+                                            lit.getHdr()};
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
         known->name = nameOf(described);
         std::tie(known->widthMillimeters, known->heightMillimeters) = sizeOf(described);
-        known->edidColor = edidColorOf(described);
-        known->emulated = described.getEmulated();
+        known->edidColor = display.edidColor;
+        known->emulated = display.emulated;
         known->colorTransform = described.getColorTransform();
         known->modes = std::move(offered);
         known->mode = mode;
         known->pacing.setRefresh(mode.refreshMillihertz, mode.minimumRefreshMillihertz != 0);
+        if (!known->relighting) {
+          known->hdr = mode.hdr ? std::optional(hdrFor(display)) : std::nullopt;
+        }
         composeWindows(*known);
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
-        if (auto identity = identityOf(described);
-            identity != known->identity || builtIn != known->builtIn) {
-          known->identity = std::move(identity);
+        if (display.identity != known->identity || builtIn != known->builtIn) {
+          known->identity = display.identity;
           followLid();
           arrange();
           wake();
@@ -14248,13 +14517,13 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
           }
         }
         applyScale(*known, scaleFor(*known));
-        applyColor(*known, colorFor(*known));
+        applyColor(*known, colorFor(display));
         noticeOutputs();
         // Lit at another mode than the one chosen for its display, as the first output is when
         // its display was lit before the compositor started; tried once until the choice changes.
-        if (auto wanted = wantedMode(*known);
+        if (auto wanted = wantedMode(known->identity, known->modes);
             wanted && (*wanted != mode) && (known->refused != wanted)) {
-          if (!co_await lightOutput(engine, identifier, *wanted)) {
+          if (!co_await light(identifier, display, *wanted)) {
             if (auto *still = outputFor(identifier)) {
               still->refused = wanted;
             }
@@ -14265,19 +14534,20 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       outputs_.push_back(std::make_unique<Output>());
       auto &output = *outputs_.back();
       output.identifier = identifier;
-      output.identity = identityOf(described);
+      output.identity = display.identity;
       output.connector = described.getConnector().cStr();
       output.name = nameOf(described);
       output.builtIn = described.getBuiltIn();
       std::tie(output.widthMillimeters, output.heightMillimeters) = sizeOf(described);
-      output.edidColor = edidColorOf(described);
-      output.emulated = described.getEmulated();
+      output.edidColor = display.edidColor;
+      output.emulated = display.emulated;
       output.colorTransform = described.getColorTransform();
       output.modes = std::move(offered);
       output.mode = mode;
       output.pacing.setRefresh(mode.refreshMillihertz, mode.minimumRefreshMillihertz != 0);
       output.scale = scaleFor(output);
-      output.color = colorFor(output);
+      output.color = colorFor(display);
+      output.hdr = mode.hdr ? std::optional(hdrFor(display)) : std::nullopt;
       desktop::base::logInfo("Output %u (%s) shows %s.", identifier,
                              described.getConnector().cStr(),
                              desktop::display::color::describe(output.color).c_str());
@@ -14561,6 +14831,9 @@ int main(int, char *argv[], char *[]) {
       },
       [&displaySettings](const std::string &identity) {
         return displaySettings.displayColor(identity);
+      },
+      [&displaySettings](const std::string &identity) {
+        return displaySettings.displayHdr(identity);
       });
   displaySettings.follow(
       executor, files,

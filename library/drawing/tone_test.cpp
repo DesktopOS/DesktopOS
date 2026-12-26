@@ -103,6 +103,31 @@ int main() {
     last = now;
   }
 
+  // On a display that shows 1000 cd/m², with the reference white where an ordinary window's is.
+  auto headroom = 1000 / desktop::drawing::kReferenceWhite;
+  check("a display as bright as the peak needs no filter", !toneMap(headroom, headroom));
+  auto brighter = [&](double light) {
+    auto code = pq(light);
+    float texel[4] = {code, code, code, 1};
+    auto space = bt2020(SkNamedTransferFn::kPQ);
+    SkPixmap from(SkImageInfo::Make(1, 1, kRGBA_F32_SkColorType, kOpaque_SkAlphaType, space), texel,
+                  sizeof(texel));
+    float into[4] = {};
+    auto surface =
+        SkSurfaces::WrapPixels(SkImageInfo::Make(1, 1, kRGBA_F32_SkColorType, kOpaque_SkAlphaType,
+                                                 bt2020(SkNamedTransferFn::kLinear)),
+                               into, sizeof(into));
+    SkPaint paint;
+    paint.setBlendMode(SkBlendMode::kSrc);
+    paint.setColorFilter(toneMap(4000 / desktop::drawing::kReferenceWhite, headroom));
+    surface->getCanvas()->drawImage(SkImages::RasterFromPixmapCopy(from), 0, 0, SkSamplingOptions(),
+                                    &paint);
+    return into[1] * desktop::drawing::kReferenceWhite;
+  };
+  check("it shows the reference white as it is", std::abs(brighter(203) - 203) < 4);
+  check("and a peak of 4000 cd/m² at its own brightest", std::abs(brighter(4000) - 1000) < 20);
+  check("with what is between them below it", brighter(1000) > 500 && brighter(1000) < 900);
+
   // HLG's 0.75 is the reference white on the 1000 cd/m² display it is graded for, and its 1 the
   // peak.
   auto hlg = bt2020(SkNamedTransferFn::kHLG);

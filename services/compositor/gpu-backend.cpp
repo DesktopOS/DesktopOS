@@ -154,6 +154,15 @@ const sk_sp<SkColorSpace> &GpuBackend::space() const { return display_->space();
 
 bool GpuBackend::tenBits() const { return display_->tenBits(); }
 
+bool GpuBackend::setSpace(sk_sp<SkColorSpace> space) {
+  if (!display_ || !display_->setSpace(std::move(space))) {
+    return false;
+  }
+  // What the images hold was drawn in the last space.
+  ages_.clear();
+  return true;
+}
+
 std::unique_ptr<GpuBackend> GpuBackend::open(std::shared_ptr<GpuDevice> device, uint32_t output,
                                              const std::string &connector, uint32_t width,
                                              uint32_t height, std::string &why,
@@ -541,10 +550,17 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
     return nullptr;
   }
   auto &recorder = display_->recorder();
-  // In the space the screen composes in, so described windows are converted once, as on it.
+  // In the space the screen composes in, so described windows are converted once, as on it, and in
+  // its depth, so nothing bands as the slide starts.
   auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
                                 kBGRA_8888_SkColorType, kOpaque_SkAlphaType, display_->space());
-  auto surface = SkSurfaces::RenderTarget(&recorder, info);
+  auto surface =
+      display_->tenBits()
+          ? SkSurfaces::RenderTarget(&recorder, info.makeColorType(kBGRA_1010102_SkColorType))
+          : nullptr;
+  if (!surface) {
+    surface = SkSurfaces::RenderTarget(&recorder, info);
+  }
   if (!surface) {
     return nullptr;
   }

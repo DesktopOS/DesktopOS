@@ -1069,6 +1069,9 @@ struct VulkanSwapchain {
     // Signaled by the frame's rendering and waited on by its present. One per image rather than
     // per frame: a present holds it until the image is acquired again.
     VkSemaphore rendered = VK_NULL_HANDLE;
+    // The image as Graphite knows it, whose copies share the layout it is in, and the surface that
+    // draws on it.
+    skgpu::graphite::BackendTexture texture;
     sk_sp<SkSurface> surface;
   };
 
@@ -1388,12 +1391,12 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
     }
 
     // Undefined until the first frame drawn on it; Graphite tracks the layout from then on.
-    auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
+    entry.texture = skgpu::graphite::BackendTextures::MakeVulkan(
         size, textureInfo, VK_IMAGE_LAYOUT_UNDEFINED, device.queueFamily, image, {});
     // Tagged with the space the screen composes in, so images in other spaces are converted to it
     // and images in none are taken as sRGB.
-    entry.surface =
-        SkSurfaces::WrapBackendTexture(result->recorder_.get(), texture, result->space_, nullptr);
+    entry.surface = SkSurfaces::WrapBackendTexture(result->recorder_.get(), entry.texture,
+                                                   result->space_, nullptr);
     if (!entry.surface) {
       why = "Graphite could not draw on the display's images";
       return nullptr;
@@ -1415,6 +1418,28 @@ VulkanDisplay::~VulkanDisplay() {
   }
   swapchain_.reset();
   recorder_.reset();
+}
+
+bool VulkanDisplay::setSpace(sk_sp<SkColorSpace> space) {
+  if (swapchain_->current >= 0) {
+    return false;
+  }
+  if (!space) {
+    space = SkColorSpace::MakeSRGB();
+  }
+  std::vector<sk_sp<SkSurface>> surfaces;
+  for (auto &image : swapchain_->images) {
+    surfaces.push_back(
+        SkSurfaces::WrapBackendTexture(recorder_.get(), image.texture, space, nullptr));
+    if (!surfaces.back()) {
+      return false;
+    }
+  }
+  for (size_t index = 0; index < surfaces.size(); ++index) {
+    swapchain_->images[index].surface = std::move(surfaces[index]);
+  }
+  space_ = std::move(space);
+  return true;
 }
 
 uint32_t VulkanDisplay::imageCount() const {

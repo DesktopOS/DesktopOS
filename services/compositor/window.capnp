@@ -704,6 +704,20 @@ struct OutputUse {
   widthMillimeters @16 :UInt32;
   heightMillimeters @17 :UInt32;
   scales @18 :List(UInt32);
+
+  # Its HDR, which system.display.displays turns on and sets the white of. See services/color.md,
+  # HDR displays.
+  hdr @19 :OutputHdr;
+}
+
+# An output's HDR: whether its display offers it at its mode, and whether it is lit in it; then what
+# it shows ordinary white at and the brightest it is sent, in cd/m², as they would be where it is not
+# lit in it. Both zero where it does not offer it.
+struct OutputHdr {
+  offered @0 :Bool;
+  on @1 :Bool;
+  white @2 :Float32;
+  peak @3 :Float32;
 }
 
 # What a display is taken to show: where that came from, the standard space it is or its own
@@ -805,13 +819,14 @@ struct Luminances {
 }
 
 # A mode a display offers: its size in pixels and its refresh rate, and whether its color is sent
-# subsampled, with less detail than its brightness, since the link would not carry it whole (see
-# OutputMode in drivers/display.capnp).
+# subsampled, with less detail than its brightness, since the link would not carry it whole, and
+# whether it offers HDR (see OutputMode in drivers/display.capnp).
 struct DisplayMode {
   width @0 :UInt32;
   height @1 :UInt32;
   refreshMillihertz @2 :UInt32;
   subsampled @3 :Bool;
+  hdr @4 :Bool;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See
@@ -1394,7 +1409,8 @@ interface Window {
   # client that sizes it to what it shows to stop at, as a file's preview does.
   #
   # `color` is the description the window's output prefers, the space it composes in, which a
-  # window drawing in it is shown in without conversion (see setColor).
+  # window drawing in it is shown in without conversion (see setColor). An output lit in HDR prefers
+  # the primaries it composes in, and gives what is drawn in them its place in its range.
   #
   # `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
   # output refreshes, in thousandths of a hertz: equal where it refreshes at a fixed rate, and

@@ -92,6 +92,25 @@ int main() {
         modeFor(dell, ChosenMode{1280, 1024, 60000}) == 0);
   check("a display with no modes has none", !modeFor({}, ChosenMode{1920, 1080, {}}));
 
+  // A television that takes HDR at 1080p but not at 4K, as over a link too slow for it.
+  const DisplayMode television[] = {{.width = 3840, .height = 2160, .refreshMillihertz = 60000},
+                                    {.width = 1920,
+                                     .height = 1080,
+                                     .refreshMillihertz = 60000,
+                                     .minimumRefreshMillihertz = 40000,
+                                     .hdr = true}};
+  ChosenMode smaller{1920, 1080, 60000};
+  check("a mode is lit in HDR where it offers it and it is asked for",
+        lightingFor(television, smaller, true) == television[1]);
+  check("and without where it is not, as it is otherwise",
+        lightingFor(television, smaller, false) == DisplayMode{.width = 1920,
+                                                               .height = 1080,
+                                                               .refreshMillihertz = 60000,
+                                                               .minimumRefreshMillihertz = 40000});
+  check("asking for HDR does not choose another mode",
+        lightingFor(television, std::nullopt, true) == television[0]);
+  check("a display with no modes is lit at none", !lightingFor({}, smaller, true));
+
   if (failures) {
     printf("%d failed\n", failures);
     return 1;

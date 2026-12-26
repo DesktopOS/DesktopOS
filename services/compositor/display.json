@@ -49,7 +49,22 @@
             "type": "string",
             "title": "Color",
             "x-proposable": false,
-            "description": "automatic (from the EDID), sRGB, Display P3 or Adobe RGB, or an ICC profile by path or by file name in /User/Color."
+            "description": "automatic (from the EDID), sRGB, Display P3 or Adobe RGB, or an ICC profile by path or by file name in /User/Color. Not used in HDR."
+          },
+          "hdr": {
+            "type": "boolean",
+            "title": "HDR",
+            "x-proposable": false,
+            "description": "Applies only to a display that takes HDR10. Off by default."
+          },
+          "hdrWhite": {
+            "type": "number",
+            "title": "SDR brightness",
+            "x-proposable": false,
+            "description": "Brightness of ordinary white in HDR. 203 by default.",
+            "minimum": 80,
+            "maximum": 480,
+            "x-ui-unit": "cd/m²"
           }
         }
       },

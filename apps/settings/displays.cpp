@@ -35,13 +35,17 @@ namespace {
 // display's drop-downs at least, so they line up while their text fits, as it does at the default
 // font.
 constexpr float kWidest = 640;
-constexpr float kCaptionWidth = 80;
+constexpr float kCaptionWidth = 96;
 
 // How long a scale or mode given waits for the compositor to follow the setting, in steps of a
 // tenth of a second, before the page shows the displays as they are. A mode lights the display
 // again, which takes longer.
 constexpr int kScaleWaits = 10;
 constexpr int kModeWaits = 50;
+
+// The least and most light ordinary white has in HDR, in cd/m² (system.display.displays' hdrWhite).
+constexpr float kDimmestWhite = 80;
+constexpr float kBrightestWhite = 480;
 
 std::string describe(SystemCallError status) {
   return "error " + std::to_string(static_cast<long>(status)) + ".";
@@ -162,9 +166,13 @@ readDisplays(rpc::Compositor::Client &client) {
       display.scales.push_back(scale);
     }
     for (auto mode : output.getModes()) {
-      display.modes.push_back(
-          {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
+      display.modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(),
+                               mode.getSubsampled(), mode.getHdr()});
     }
+    display.hdrOffered = output.getHdr().getOffered();
+    display.hdrOn = output.getHdr().getOn();
+    display.hdrWhite = output.getHdr().getWhite();
+    display.hdrPeak = output.getHdr().getPeak();
     displays.push_back(std::move(display));
   }
   std::ranges::stable_partition(displays, &ShownDisplay::inUse);
@@ -348,6 +356,12 @@ std::vector<ui::Element> DisplaysPage::view() {
       parts.push_back(row(key + "-scaling", {std::move(caption), std::move(scaling)}));
     }
     if (display.inUse) {
+      for (auto &part : hdrView(display, key)) {
+        parts.push_back(std::move(part));
+      }
+    }
+    // In HDR a display is sent colors in a standard of its own, whatever it is taken to show.
+    if (display.inUse && !display.hdrOn) {
       auto shown = display.colorChosen.empty() || (display.colorChosen == "automatic")
                        ? std::string(kAutomatic)
                        : display.colorChosen;
@@ -388,6 +402,52 @@ std::vector<ui::Element> DisplaysPage::view() {
     section.width = fill().atMost(kWidest);
   }
   return sections;
+}
+
+std::vector<ui::Element> DisplaysPage::hdrView(const ShownDisplay &display,
+                                               const std::string &key) {
+  using namespace ui;
+  std::vector<Element> parts;
+  if (!std::ranges::any_of(display.modes, &ShownMode::hdr)) {
+    return parts;
+  }
+  auto &on = hdr_.try_emplace(display.identity, display.hdrOn).first->second;
+  auto switched = [token = lifetime_.token(), this, identity = display.identity] {
+    auto alive = token.lock();
+    auto found = hdr_.find(identity);
+    if (alive && *alive && found != hdr_.end()) {
+      perform({.ranged = identity, .hdr = found->second.get()});
+    }
+  };
+  auto box = checkbox(key + "-hdr", "HDR", on.bind(), {lifetime_.token(), switched});
+  if (!display.hdrOffered) {
+    box.enabled = false;
+    box.tooltip = "Not available at this resolution.";
+  }
+  parts.push_back(std::move(box));
+  if (!display.hdrOn) {
+    return parts;
+  }
+
+  auto &white = white_.try_emplace(display.identity, display.hdrWhite).first->second;
+  auto changed = [token = lifetime_.token(), this, identity = display.identity] {
+    auto alive = token.lock();
+    if (alive && *alive) {
+      writeWhite(identity);
+    }
+  };
+  auto caption = label(key + "-white-label", "SDR brightness");
+  caption.width = content().atLeast(kCaptionWidth);
+  auto brightest = std::clamp(display.hdrPeak, kDimmestWhite + 1, kBrightestWhite);
+  auto sliding = slider(key + "-white", "SDR brightness", white.bind(), kDimmestWhite, brightest, 1,
+                        20, {lifetime_.token(), changed});
+  sliding.tooltip = "Brightness of everything that is not HDR.";
+  auto readout = label(key + "-white-value",
+                       std::to_string(static_cast<int>(std::lround(white.get()))) + " cd/m²");
+  readout.width = content().atLeast(64);
+  parts.push_back(
+      row(key + "-whitening", {std::move(caption), std::move(sliding), std::move(readout)}));
+  return parts;
 }
 
 ui::Element DisplaysPage::nightView() {
@@ -507,6 +567,25 @@ void DisplaysPage::writeBrightness() {
   written_ = percent;
 }
 
+// As the brightness is, at each change.
+void DisplaysPage::writeWhite(const std::string &identity) {
+  auto display = std::ranges::find(displays_, identity, &ShownDisplay::identity);
+  auto white = white_.find(identity);
+  if (display == displays_.end() || white == white_.end()) {
+    return;
+  }
+  auto light = std::round(white->second.get());
+  if (light == std::round(display->hdrWhite)) {
+    return;
+  }
+  std::string why;
+  if (!writeDisplay(*display, "hdrWhite", Value(static_cast<int64_t>(light)), why)) {
+    status_ = "Could not save the brightness: " + why;
+    return;
+  }
+  display->hdrWhite = light;
+}
+
 bool DisplaysPage::writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
                                 std::string &why) {
   Diagnostic error;
@@ -601,6 +680,22 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
   }
 
+  if (request.ranged) {
+    auto found = std::ranges::find(displays_, *request.ranged, &ShownDisplay::identity);
+    std::string why;
+    if (found == displays_.end()) {
+      status_ = "That display is no longer connected.";
+    } else if (!writeDisplay(*found, "hdr", Value(request.hdr), why)) {
+      status_ = "Could not save the HDR setting: " + why;
+    } else {
+      status_ = "Turned " + found->title() + "'s HDR " + (request.hdr ? "on." : "off.");
+      waits = kModeWaits;
+      followed = [identity = *request.ranged, on = request.hdr](const ShownDisplay &each) {
+        return each.identity == identity && each.hdrOn == on;
+      };
+    }
+  }
+
   readNight();
 
   // The brightness as saved, which the compositor's bar or keys may have changed.
@@ -633,7 +728,18 @@ base::Async<bool> DisplaysPage::run(Request request) {
       }
     }
     profiles_ = findProfiles();
-    if (!followed || std::ranges::any_of(displays_, followed) || wait >= waits) {
+    if (!followed || std::ranges::any_of(displays_, followed)) {
+      break;
+    }
+    if (wait >= waits) {
+      // The compositor does not try again until the setting changes, so it says what is so.
+      auto refused = request.ranged && request.hdr
+                         ? std::ranges::find(displays_, *request.ranged, &ShownDisplay::identity)
+                         : displays_.end();
+      if (std::string why; refused != displays_.end()) {
+        (void)writeDisplay(*refused, "hdr", Value(false), why);
+        status_ = "Could not turn on " + refused->title() + "'s HDR.";
+      }
       break;
     }
     timer.setAfter(std::chrono::milliseconds(100));
@@ -645,6 +751,12 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
     if (auto found = chosenMode_.find(display.identity); found != chosenMode_.end()) {
       found->second.set(modeName(shownMode(display)));
+    }
+    if (auto found = hdr_.find(display.identity); found != hdr_.end()) {
+      found->second.set(display.hdrOn);
+    }
+    if (auto found = white_.find(display.identity); found != white_.end()) {
+      found->second.set(display.hdrWhite);
     }
   }
   transport.stop();

@@ -29,6 +29,8 @@ struct ShownMode {
   uint32_t refreshMillihertz = 0;
   // Its color is sent with less detail than its brightness (DisplayMode in window.capnp).
   bool subsampled = false;
+  // It offers HDR.
+  bool hdr = false;
   bool operator==(const ShownMode &) const = default;
 };
 
@@ -57,6 +59,12 @@ struct ShownDisplay {
   uint16_t srgbCoverage = 0;
   uint16_t displayP3Coverage = 0;
   std::string colorChosen;
+  // Its HDR, as Compositor.outputs reports it (OutputHdr): whether its mode offers it and it is lit
+  // in it, and the light of ordinary white in it and the brightest it shows, in cd/m².
+  bool hdrOffered = false;
+  bool hdrOn = false;
+  float hdrWhite = 0;
+  float hdrPeak = 0;
   // The picture's size its EDID gives, zero where it gives none, and the scales offered it at its
   // mode, in 120ths, as Compositor.outputs reports them.
   uint32_t widthMillimeters = 0;

@@ -43,7 +43,8 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
   own takes one from its size, or from its pixels where its size is not known
   ([Coordinates and scaling](windows.md#coordinates-and-scaling)).
   What each display is taken to show is what its EDID says, or a standard space chosen for it in
-  the same setting ([color.md](color.md#characterizing-a-display)). The
+  the same setting ([color.md](color.md#characterizing-a-display)), which also turns on
+  [HDR](color.md#hdr-displays) for a display that takes it. The
   brightness, `system.display.brightness`, is the built-in display's.
 
 ## The display protocol
@@ -51,8 +52,8 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
 [display.capnp](../drivers/display.capnp) is the contract. `Display` is a display engine, one per
 `display/N`: `outputs` describes each output (its connector, whether a display is connected, its
 EDID, the modes it offers, the mode it is lit at, and whether it is a window on a host), `configure` lights, changes and puts out
-outputs all or none, and turns variable refresh on where a mode offers it (`OutputMode`'s minimum
-refresh rate), `output` gives a channel speaking `Output`, which carries the per-screen calls,
+outputs all or none, and turns on variable refresh (`OutputMode`'s minimum refresh rate) and HDR
+where a mode offers them, `output` gives a channel speaking `Output`, which carries the per-screen calls,
 and `accelerator` gives the GPU. `Output.setColor` has an engine that can convert what an output
 shows to its display's colors ([color.md](color.md#the-display-engine)). A display taken away puts its output out, and lighting it again is
 the caller's. [display/edid.h](../user-include/display/edid.h) reads EDIDs, and its `identity()`
@@ -67,7 +68,8 @@ pageset cannot be revoked.
 - **VirtioGpu** serves every scanout its device has, with QEMU's EDIDs.
 - **AmdGpu** serves the panel as output 0 and an output for each connector besides it, which it
   lights on a pipe of its own ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)),
-  with each display's modes from its EDID.
+  with each display's modes from its EDID, in [HDR](../drivers/amdgpu/README.md#hdr) where the
+  display takes it.
 
 `GpuResource.present` names the output it shows a blob on. libgpu's `desktop_gpu_display_outputs`
 lists the lit outputs of the display a GPU was reached through, and the Mesa display WSI
