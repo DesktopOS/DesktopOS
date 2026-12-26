@@ -463,7 +463,7 @@ slot and that the other system's file is still there, that the loader in
 `\EFI\DesktopOS\` counted the boot and that `sysinstall --confirm`, opened through
 the Open service with no Terminal as the Shell opens it, clears its counter alone,
 that `sysinstall --set-command-line` changes `\EFI\DesktopOS\CommandLine.txt`, which
-`--list` then shows, refuses a line of two or of more than 511 bytes and puts it
+`--list` then shows, refuses one of two lines or of more than 4,095 bytes and puts it
 back, and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is

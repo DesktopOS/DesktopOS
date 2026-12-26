@@ -79,6 +79,7 @@
 #include <condition_variable>
 #include <description/terminal.h>
 #include <desktop/boot_archive.h>
+#include <desktop/command_line.h>
 #include <desktop/device_table.h>
 #include <desktop/types.h>
 #include <device.capnp.h>
@@ -35336,8 +35337,8 @@ static int confirmInstalledBoot() {
 }
 
 // sysinstall --set-command-line writes the command line beside the loader that started this boot,
-// \EFI\DesktopOS here, which --list then shows, and refuses one of two lines or of more than the
-// loader passes on. The line is put back as it was. See
+// \EFI\DesktopOS here, which --list then shows, takes one as long as the loader passes on, and
+// refuses a longer one or one of two lines. The line is put back as it was. See
 // library/commandline.md#on-an-installed-system.
 static int setInstalledCommandLine() {
   constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
@@ -35364,9 +35365,17 @@ static int setInstalledCommandLine() {
     desktop::base::logError("sysinstall --list did not show the command line it set.");
     ++failures;
   }
-  for (const auto &refused : {std::string("two\nlines"), std::string(512, 'x')}) {
+
+  const std::string longest(desktop::kCommandLineCapacity - 1, 'x');
+  runToybox({kProgram, "--set-command-line", longest}, code, failures);
+  if ((code != 0) || (lineIn() != longest)) {
+    desktop::base::logError("sysinstall --set-command-line did not take a line of %zu bytes.",
+                            longest.size());
+    ++failures;
+  }
+  for (const auto &refused : {std::string("two\nlines"), longest + 'x'}) {
     runToybox({kProgram, "--set-command-line", refused}, code, failures);
-    if ((code == 0) || (lineIn() != changed)) {
+    if ((code == 0) || (lineIn() != longest)) {
       desktop::base::logError("sysinstall --set-command-line took a line of %zu bytes it should "
                               "have refused.",
                               refused.size());

@@ -22,8 +22,8 @@ char **__environ;
 
 namespace desktop::kernel::boot {
 
-// The EFI loader's BootInfo, copied rather than read in place. It is only a couple of kilobytes,
-// and copying lets the page holding it be freed with the rest of the loader's memory.
+// The EFI loader's BootInfo, copied rather than read in place. It is only a few pages, and copying
+// lets them be freed with the rest of the loader's memory.
 static BootInfo Boot;
 
 static void clearRandomSeed(volatile uint8_t *seed) {

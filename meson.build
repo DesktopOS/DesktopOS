@@ -2981,6 +2981,7 @@ if machine == 'pc'
       'artwork/boot/logo.qoi',
       'kernel/machine/pc/efi/efi.h',
       'kernel/machine/pc/efi/splash.h',
+      'common-include/desktop/command_line.h',
       'common-include/desktop/framebuffer.h',
       'kernel/machine/pc/include/machine/boot_info.h',
     ),

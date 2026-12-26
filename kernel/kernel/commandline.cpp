@@ -6,6 +6,7 @@
  *   Boot command line
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <desktop/command_line.h>
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
 #include <string.h>
@@ -14,13 +15,9 @@
 namespace desktop::kernel {
 namespace {
 
-// Enough for a typed command line: a few words selecting a log level or trace category. More than
-// this calls for a configuration file.
-constexpr size_t kCapacity = 512;
-
 // In .bss rather than the heap, since it is filled during machine startup: on the PC before the
 // memory map is read, and on a devicetree board before the blob becomes unreachable.
-char Line[kCapacity];
+char Line[kCommandLineCapacity];
 } // namespace
 
 const char *commandLine() { return Line; }
@@ -75,7 +72,7 @@ void setCommandLine(const char *text, size_t bound) {
   }
 
   size_t length = 0;
-  while ((length < bound) && (length < kCapacity - 1) && text[length]) {
+  while ((length < bound) && (length < kCommandLineCapacity - 1) && text[length]) {
     ++length;
   }
 

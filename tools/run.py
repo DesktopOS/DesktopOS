@@ -489,10 +489,9 @@ def prepare(
     return output
 
 
-# The most of a command line a machine keeps, in bytes: the kernel's buffer (kernel/kernel/commandline.cpp) and the PC
-# loader's (kBootInfoCommandLine, kernel/machine/pc/include/machine/boot_info.h) hold 512 with the terminator, and both
-# drop the rest without saying so.
-COMMAND_LINE_CAPACITY = 511
+# The most of a command line a machine keeps, in bytes: kCommandLineCapacity (common-include/desktop/command_line.h)
+# without the terminator. The kernel and the PC's loader both drop the rest without saying so.
+COMMAND_LINE_CAPACITY = 4095
 
 
 def check_command_line(line: str) -> None:
@@ -1004,8 +1003,8 @@ def start_ssh_server() -> str:
         print("No sshd on this machine; the suite's SSH checks will be skipped.", file=sys.stderr)
         return ""
 
-    # Under /tmp rather than the per-user temporary directory, whose long path the PC's 512-byte command line would
-    # have to carry.
+    # Under /tmp rather than the per-user temporary directory, whose path can be long, since the boot command line
+    # carries it.
     directory = tempfile.mkdtemp(prefix="dsshd-", dir="/tmp")
     atexit.register(shutil.rmtree, directory, ignore_errors=True)
     files = os.path.join(directory, "files")

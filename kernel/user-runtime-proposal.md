@@ -208,7 +208,7 @@ objectInfo still answers for arbitrary thread handles, including transferred
 ones, so returning IDs at creation only saves the creator a second call.
 
 An optional boot-information extent can publish the command-line string and
-length. systemCommandLine is unprivileged and the kernel retains a fixed 512-byte
+length. systemCommandLine is unprivileged and the kernel retains a fixed 4 KB
 buffer; see [its contract](../library/commandline.md#kernel-interface). Preserve
 the size query and termination behavior in a library copy helper. This is
 a complete syscall-removal candidate, but a cold startup read has lower priority

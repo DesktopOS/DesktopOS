@@ -143,11 +143,13 @@ with `--command-line` ([installing to a disk](../kernel/boot.md#installing-to-a-
 ## Kernel interface
 
 [commandline.cpp](../kernel/kernel/commandline.cpp) copies the firmware string into
-a fixed 512-byte buffer before its source memory becomes unavailable. Longer
-strings are truncated, as they are by the PC's EFI loader, which reads the file into a
-buffer of the same size. `tools/run.py` and `tools/drive.py` refuse a line longer than
-511 bytes rather than boot with its last options lost. The kernel stores the text
-without parsing the options.
+a fixed 4 KB buffer (`kCommandLineCapacity` in
+[command_line.h](../common-include/desktop/command_line.h)) before its source memory
+becomes unavailable. Longer strings are truncated, as they are by the PC's EFI loader,
+which passes the line on in a buffer of the same size. `tools/run.py`,
+`tools/drive.py` and `sysinstall` refuse a line longer than 4,095 bytes rather than
+boot with its last options lost. The kernel reads the few options it acts on before
+any program runs, and stores the whole line for programs.
 
 `systemCommandLine(buffer, length)` is unprivileged. `length` is the buffer's
 capacity on entry; the whole NUL-terminated line is copied when it fits, and

@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstring>
 #include <desktop/boot_archive.h>
+#include <desktop/command_line.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -29,9 +30,8 @@ namespace fs = std::filesystem;
 constexpr const char *kSealPath = "/Desktop/System/System.seal";
 constexpr const char *kCommandLineFile = "CommandLine.txt";
 
-// The longest command line the loader passes on whole: it reads the file into 512 bytes, the last
-// a NUL. See library/commandline.md#kernel-interface.
-constexpr size_t kCommandLineLimit = 511;
+// The longest command line the loader passes on whole. See library/commandline.md#kernel-interface.
+constexpr size_t kCommandLineLimit = kCommandLineCapacity - 1;
 
 // The boot counter an install leaves beside the build, which the loader lowers on every boot and
 // confirmBoot() removes once the desktop is up; and the directory beside it that keeps the build it

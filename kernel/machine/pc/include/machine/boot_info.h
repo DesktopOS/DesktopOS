@@ -7,13 +7,14 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/command_line.h>
 #include <desktop/framebuffer.h>
 #include <stdint.h>
 
 // The structure the EFI loader in kernel/machine/pc/efi/ passes to the kernel, and their only
 // channel. Compiled by two toolchains (as part of the loader for x86_64-unknown-windows-msvc, and
 // for the kernel's freestanding ELF target), so it may only use fixed-width integers and the shared
-// framebuffer layout.
+// framebuffer layout and command line limit.
 //
 // See kernel/boot.md for what the loader guarantees about each field.
 namespace desktop::kernel::boot {
@@ -23,11 +24,11 @@ constexpr uint32_t kBootInfoMagic = 0x504f5444;
 
 // Incremented when a field's meaning changes. Appending fields is not a version change: `size` says
 // how much the loader filled in, so a kernel built against a longer definition can tell. Resizing
-// either array is a change, since everything after it moves.
+// an array is a change, since everything after it moves.
 //
 // A mismatch panics the kernel. The boot disk holds the loader and kernel as two files, and
 // updating one without the other is an easy mistake.
-constexpr uint32_t kBootInfoVersion = 3;
+constexpr uint32_t kBootInfoVersion = 4;
 
 // Maximum ranges, matching kernel/include/kernel/boot.h, bounding both arrays below. Spelled out
 // rather than included for the reason above.
@@ -37,9 +38,6 @@ constexpr uint32_t kBootInfoVersion = 3;
 // conventional memory with reserved, ACPI and runtime regions. The cost is this structure's size,
 // which the loader allocates and the kernel copies once.
 constexpr uint32_t kBootInfoMaxRanges = 192;
-
-// The command line, bounded by what kernel/kernel/commandline.cpp will store.
-constexpr uint32_t kBootInfoCommandLine = 512;
 
 // The most disk images the loader places in memory. Two are expected, the system and data volumes;
 // see kernel/boot.md.
@@ -135,7 +133,7 @@ struct BootInfo {
   BootRange reserved[kBootInfoMaxRanges];
 
   // NUL-terminated; empty if the boot medium has no command line.
-  char commandLine[kBootInfoCommandLine];
+  char commandLine[kCommandLineCapacity];
 
   // Optional tail, available only when size covers it. The loader credits a complete seed only
   // after EFI_RNG_PROTOCOL succeeds. The kernel erases both copies after transferring it.
