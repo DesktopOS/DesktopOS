@@ -83,7 +83,7 @@ whether what it read is still current.
 
 | Call | Does |
 |---|---|
-| `get(path, depth)` | The node and `depth` levels of those inside it, 0 for the node alone |
+| `get(path, depth, first)` | The node and `depth` levels of those inside it, 0 for the node alone, its own children from the one numbered `first` on |
 | `rows(path, first, count)` | A table's rows from `first` on, in the order it shows them |
 | `set(path, value)` | Gives the node a value, as typing or choosing it would |
 | `execute(path, action)` | Focuses, activates, steps, expands or collapses the node |
@@ -98,7 +98,8 @@ logical units and the part of them in view, and its children. A value longer tha
 `description::kMaximumValue` bytes is cut at a character's end and marked cut.
 
 One answer fits in a message, at most 64 KB, so a large tree is given in parts: each node says how
-many children it has, and where an answer left some out, reading that node's path gives them.
+many children it has, and where an answer left some out, reading that node's path from the first one
+missing gives more of them, always at least one.
 [`automation::Controls::get`](../../user-include/automation/automation.h) does so until the tree
 is whole, starting over if the window changed between reads.
 

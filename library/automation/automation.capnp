@@ -20,9 +20,12 @@ using import "/description.capnp".Description;
 # does not do, such as setting a button or incrementing a field, with kNoCall.
 interface Automation {
   # The node at `path`, or the window's root for an empty path, with `depth` levels of the nodes
-  # inside it: 0 for the node alone. Nodes past what fits in one answer are left out, as
-  # Node.childCount says, and a table comes without its rows, which `rows` gives.
-  get @0 (path :Text, depth :UInt32) -> (node :Description.Node, generation :UInt64);
+  # inside it: 0 for the node alone. Its own children are given from the one numbered `first` on.
+  # Nodes past what fits in one answer are left out, as Node.childCount says, but at least one child
+  # is given while there is one, so asking again from the first one missing always gets further. A
+  # table comes without its rows, which `rows` gives.
+  get @0 (path :Text, depth :UInt32, first :UInt32)
+      -> (node :Description.Node, generation :UInt64);
 
   # Gives a node a value, as a person could by typing or choosing it: a field's text, a combo box's
   # choice from its options, a number for a slider or spin box, "on" or "off" for a check box, "on"

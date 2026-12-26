@@ -13,7 +13,6 @@
 #include <automation.rpc.h>
 #include <base/rpc/server.h>
 #include <description/wire.h>
-#include <optional>
 #include <string_view>
 #include <ui/control.h>
 #include <utility>
@@ -33,33 +32,58 @@ struct Planned {
 };
 
 // Plans the nodes an answer gives, in declaration order, until the budget runs out; from then on
-// nothing more is given, so each node's children in the answer are the first of its own.
+// nothing more is given, so each node's children in the answer are the first of its own, or for the
+// node asked for, those from the child asked for on. That node and the first of those are given
+// whatever their size, so a caller always gets further.
 struct Planner {
   const Tree &tree;
   size_t spent = 0;
   bool exhausted = false;
 
-  std::optional<Planned> plan(const Node &node, uint32_t depth, bool first) {
+  Planned plan(const Node &node, uint32_t depth, size_t first) {
+    auto planned = describe(node);
+    spent += costOf(planned);
+    if (depth > 0) {
+      for (auto index = first; index < node.children.size(); ++index) {
+        if (!add(planned, node.children[index], depth - 1, index == first)) {
+          break;
+        }
+      }
+    }
+    return planned;
+  }
+
+private:
+  Planned describe(const Node &node) const {
     Planned planned{&node, {}, {}};
     if (node.element.control) {
       planned.semantics = node.element.control->semantics(tree, node);
     }
-    auto cost = description::costOf(planned.semantics) + description::costOf(node.id);
-    if (!first && (exhausted || spent + cost > kBudget)) {
+    return planned;
+  }
+  static size_t costOf(const Planned &planned) {
+    return description::costOf(planned.semantics) + description::costOf(planned.node->id);
+  }
+
+  // Plans a child and what is inside it. False if there is no room for it, which there always is
+  // when it is `needed`.
+  bool add(Planned &parent, const Node &node, uint32_t depth, bool needed) {
+    auto planned = describe(node);
+    auto cost = costOf(planned);
+    if (!needed && (exhausted || spent + cost > kBudget)) {
       exhausted = true;
-      return std::nullopt;
+      return false;
     }
     spent += cost;
     if (depth > 0) {
       for (const auto &child : node.children) {
-        auto made = plan(child, depth - 1, false);
-        if (!made) {
+        if (!add(planned, child, depth - 1, false)) {
           break;
         }
-        planned.children.push_back(std::move(*made));
       }
     }
-    return planned;
+    parent.children.push_back(std::move(planned));
+    return true;
   }
 };
 
@@ -125,8 +149,8 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
       co_return;
     }
     Planner planner{host.tree_};
-    auto planned = planner.plan(*node, context.params().getDepth(), true);
-    write(*planned, context.results().initNode());
+    auto planned = planner.plan(*node, context.params().getDepth(), context.params().getFirst());
+    write(planned, context.results().initNode());
     context.results().setGeneration(host.generation_);
     context.reply();
   }

@@ -99,10 +99,9 @@ public:
   Controls(const Controls &) = delete;
   Controls &operator=(const Controls &) = delete;
 
-  // The node at `path`, the root for an empty one, and `depth` levels of those inside it. What one
-  // answer left out is read again by path, until the tree is whole or the controls changed between
-  // two reads, which starts it over, at most a few times. `generation` is the window's as of the
-  // read.
+  // The node at `path`, the root for an empty one, and `depth` levels of those inside it, over as
+  // many answers as they take. A change to the controls between two starts it over, at most a few
+  // times. `generation` is the window's as of the read.
   base::Async<SystemCallError> get(std::string_view path, description::Node &into,
                                    uint32_t depth = kEveryLevel, uint64_t *generation = nullptr);
 
@@ -131,7 +130,9 @@ public:
 private:
   struct State;
   base::Async<SystemCallError> fetch(std::string path, description::Node &into, uint32_t depth,
-                                     uint64_t &generation);
+                                     size_t first, uint64_t &generation);
+  base::Async<SystemCallError> complete(description::Node &node, uint32_t depth,
+                                        uint64_t generation);
   std::unique_ptr<State> state_;
 };
 } // namespace desktop::automation

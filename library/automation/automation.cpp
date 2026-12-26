@@ -181,10 +181,11 @@ Controls::Controls(base::Executor &executor, base::Channel channel)
 Controls::~Controls() = default;
 
 base::Async<SystemCallError> Controls::fetch(std::string path, Node &into, uint32_t depth,
-                                             uint64_t &generation) {
+                                             size_t first, uint64_t &generation) {
   auto request = state_->controls.getRequest();
   request.setPath(path);
   request.setDepth(depth);
+  request.setFirst(static_cast<uint32_t>(first));
   auto answered = co_await request.send();
   if (!answered.ok()) {
     co_return answered.status();
@@ -194,56 +195,48 @@ base::Async<SystemCallError> Controls::fetch(std::string path, Node &into, uint3
   co_return SystemCallError::kSuccess;
 }
 
+// Reads the children answers left out of a node, from the first one missing, and then those left
+// out of each of its children. kBusy if the controls changed meanwhile.
+base::Async<SystemCallError> Controls::complete(Node &node, uint32_t depth, uint64_t generation) {
+  if (depth == 0) {
+    co_return SystemCallError::kSuccess;
+  }
+  while (node.children.size() < node.childCount) {
+    uint64_t now = 0;
+    Node more;
+    auto status = co_await fetch(node.path, more, depth, node.children.size(), now);
+    if (status == SystemCallError::kNotFound ||
+        (status == SystemCallError::kSuccess && (now != generation || more.children.empty()))) {
+      co_return SystemCallError::kBusy;
+    }
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    std::ranges::move(more.children, std::back_inserter(node.children));
+  }
+  for (auto &child : node.children) {
+    auto status = co_await complete(child, depth == kEveryLevel ? depth : depth - 1, generation);
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+  }
+  co_return SystemCallError::kSuccess;
+}
+
 base::Async<SystemCallError> Controls::get(std::string_view path, Node &into, uint32_t depth,
                                            uint64_t *generation) {
   std::string asked(path);
   for (int attempt = 0; attempt < kAttempts; ++attempt) {
     uint64_t first = 0;
-    auto status = co_await fetch(asked, into, depth, first);
-    if (status != SystemCallError::kSuccess) {
+    auto status = co_await fetch(asked, into, depth, 0, first);
+    if (status == SystemCallError::kSuccess) {
+      status = co_await complete(into, depth, first);
+    }
+    if (status == SystemCallError::kSuccess && generation) {
+      *generation = first;
+    }
+    if (status != SystemCallError::kBusy) {
       co_return status;
-    }
-    // Each node an answer gave fewer children than it has is read again, to the depth left at it.
-    struct Short {
-      Node *node;
-      uint32_t depth;
-    };
-    std::vector<Short> pending;
-    auto collect = [&](auto &&self, Node &node, uint32_t left) -> void {
-      if (left == 0) {
-        return;
-      }
-      if (node.children.size() < node.childCount) {
-        pending.push_back({&node, left});
-        return;
-      }
-      for (auto &child : node.children) {
-        self(self, child, left == kEveryLevel ? left : left - 1);
-      }
-    };
-    collect(collect, into, depth);
-    bool changed = false;
-    while (!pending.empty() && !changed) {
-      auto next = pending.back();
-      pending.pop_back();
-      uint64_t again = 0;
-      Node whole;
-      status = co_await fetch(next.node->path, whole, next.depth, again);
-      if (status != SystemCallError::kSuccess && status != SystemCallError::kNotFound) {
-        co_return status;
-      }
-      if (status == SystemCallError::kNotFound || again != first) {
-        changed = true;
-        break;
-      }
-      *next.node = std::move(whole);
-      collect(collect, *next.node, next.depth);
-    }
-    if (!changed) {
-      if (generation) {
-        *generation = first;
-      }
-      co_return SystemCallError::kSuccess;
     }
   }
   co_return SystemCallError::kBusy;

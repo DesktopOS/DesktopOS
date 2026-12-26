@@ -133,6 +133,8 @@ struct Model {
   ui::State<float> volume{0.25f};
   ui::State<std::optional<size_t>> file{std::nullopt};
   ui::State<ui::TableSort> sort{{"size", true}};
+  // Whether the window also shows more controls in one column than an answer holds.
+  bool crowded = false;
   int applied = 0, searched = 0;
   bool worked = false;
   // What a wait for a change heard, which outlives the check that waits for it.
@@ -148,6 +150,16 @@ ui::TableRow fileRow(size_t index) {
   return {.icon = index == 0 ? ui::Icon::Folder : ui::Icon::File,
           .cells = {name, std::to_string(kFiles - index) + " KB"},
           .identity = "/files/" + name};
+}
+
+// Enough labels that reading them takes several answers.
+constexpr size_t kCrowd = 1000;
+ui::Element crowd() {
+  std::vector<ui::Element> labels;
+  for (size_t index = 0; index < kCrowd; ++index) {
+    labels.push_back(ui::label("label-" + std::to_string(index), std::to_string(index)));
+  }
+  return ui::scroll("crowd", std::move(labels));
 }
 
 // What the checks reach and the executor's coroutines use, which are kept until it has drained.
@@ -236,6 +248,24 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
         "a node is found by the end of its path");
   check(co_await controls.get("missing", one, 0) == SystemCallError::kNotFound,
         "a path naming nothing is not found");
+
+  // One node's children, more than an answer holds, are read whole and in order.
+  model.crowded = true;
+  host.invalidate();
+  description::Node crowded;
+  check(co_await test.until([&] { return host.tree().find("crowd") != nullptr; }) &&
+            co_await controls.get("crowd", crowded) == SystemCallError::kSuccess &&
+            crowded.children.size() == kCrowd && crowded.childCount == kCrowd,
+        "a node with more children than an answer holds is read whole");
+  bool inOrder = crowded.children.size() == kCrowd;
+  for (size_t index = 0; inOrder && index < kCrowd; ++index) {
+    inOrder = crowded.children[index].name == std::to_string(index);
+  }
+  check(inOrder, "its children are in order");
+  model.crowded = false;
+  host.invalidate();
+  check(co_await test.until([&] { return host.tree().find("crowd") == nullptr; }),
+        "the window shows them no longer");
 
   // A table is read with its columns and order, and its rows apart from it, over as many answers as
   // they take.
@@ -465,7 +495,7 @@ int useAutomation() {
   ui::WindowHost *shown = nullptr;
   auto view = [&] {
     auto token = model.lifetime.token();
-    return ui::column(
+    auto root = ui::column(
         "root",
         {ui::field("name", "Name", model.name.bind()), searchField(model),
          ui::checkbox("agree", "Agree", model.agree.bind()),
@@ -497,6 +527,10 @@ int useAutomation() {
                              .row = fileRow,
                              .selected = model.file.bind(),
                              .sort = model.sort.bind()})});
+    if (model.crowded) {
+      root.children.push_back(crowd());
+    }
+    return root;
   };
   ui::WindowHost::Options options;
   options.name = "automation test";
