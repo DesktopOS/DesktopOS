@@ -872,8 +872,9 @@ def overlay_mimalloc_alloc(source: str) -> str:
         signature
         + """
   if mi_unlikely(page == NULL) {
-    if (is_new) { return mi_malloc_generic_new(theap, size, (zero ? 1 : 0), ppage); }
-    return _mi_malloc_generic(theap, size, (zero ? 1 : 0), ppage);
+    const mi_singleton_align_t singleton_align = mi_singleton_align_none(zero, is_new);
+    if (is_new) { return mi_malloc_generic_new(theap, size, singleton_align, ppage); }
+    return _mi_malloc_generic(theap, size, singleton_align, ppage);
   }"""
     )
     if source.count(signature) != 1:

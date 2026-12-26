@@ -28,6 +28,7 @@ void _mi_prim_mem_init(mi_os_mem_config_t *config) {
   config->has_virtual_reserve = false;
   config->has_reset = true;
   config->has_aligned_alloc = false;
+  config->has_remap = false;
   config->has_transparent_huge_pages = false;
   mi_option_disable(mi_option_allow_large_os_pages);
 
@@ -102,9 +103,11 @@ int _mi_prim_commit(void *address, size_t size, bool *is_zero) {
 // it in upstream's Unix primitives, so it needs no recommitting. Purges reset instead (below), so
 // this frees only what mimalloc decommits itself, such as the start of an over-allocation it
 // aligned, and what it resets eagerly, such as the tail of a large block shrunk in place.
-int _mi_prim_decommit(void *address, size_t size, bool *needs_recommit) {
+int _mi_prim_decommit(void *address, size_t size, bool *needs_recommit, bool *is_zero) {
   *needs_recommit = false;
-  return (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
+  int error = (int)__desktop_mimalloc_decommit((uintptr_t)address, size);
+  *is_zero = !error;
+  return error;
 }
 
 // A purge: the range is lazily freed, as MADV_FREE does in upstream's Unix primitives. Its pages
@@ -134,6 +137,15 @@ int _mi_prim_protect(void *address, size_t size, mi_protect_t protect) {
   (void)address;
   (void)size;
   (void)protect;
+  return ENOSYS;
+}
+
+// Moving pages from one address to another, which realloc grows large blocks by where a system has
+// it. The kernel has no such call, so mimalloc copies (has_remap above).
+int _mi_prim_remap_move(void *source, void *destination, size_t size) {
+  (void)source;
+  (void)destination;
+  (void)size;
   return ENOSYS;
 }
 

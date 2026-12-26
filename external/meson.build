@@ -1463,6 +1463,7 @@ mimalloc_sources = [
   'mimalloc/src/profile/pprof-write.c',
   'mimalloc/src/profile/sample-guarded.c',
   'mimalloc/src/profile/sample-profile.c',
+  'mimalloc/src/profile/usdt.c',
   'mimalloc/src/util/libc.c',
   'mimalloc/src/util/memid.c',
   'mimalloc/src/util/options.c',
