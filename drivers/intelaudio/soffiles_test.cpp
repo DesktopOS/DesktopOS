@@ -1,7 +1,7 @@
 // Reads the Sound Open Firmware files installed for the XPS 13 (firmware/sof), and checks what the
 // driver takes from them: the modules the speakers' pipelines are made of, the pipelines, and the
-// messages that build them, against those Linux sent on the laptop; and the microphones' pipelines
-// and messages, against how Linux lays them out.
+// messages that build them, against those Linux sent on the laptop; and the microphones' and the
+// monitors' pipelines and messages, against how Linux lays them out.
 #include "pipelines.h"
 #include "soffiles.h"
 
@@ -136,10 +136,50 @@ void checkMicrophones(std::span<const Image> images, const std::vector<uint8_t> 
         "the microphones' path is taken down wrong");
   checkWords(path.teardown[0], {2, 3, 2}, 0, "the microphones' reset");
 }
+
+// A monitor's path for 16-bit stereo, from the host's tag 2 to the HD Audio link's, with numbers
+// the speakers' path does not have: two copiers, the first giving 32 bits.
+void checkMonitors(std::span<const Image> images, const std::vector<uint8_t> &file,
+                   Numbers numbers) {
+  Topology topology;
+  check(!parseTopology(file, topology), "the monitors' topology was refused");
+  Path path;
+  PathParams params{48000, 2, 16, 2, 2, 0, 0, false};
+  if (auto reason = buildPath(topology, images, "host-copier.5.playback", params, numbers, path)) {
+    fprintf(stderr, "SOF files: the monitors' path was refused: %s\n", reason);
+    exit(1);
+  }
+  const uint32_t setup[][3] = {
+      {0x11020001, 0x20000000, 28}, {0x40030003, 0x20015, 84}, {0x11030002, 0x20000000, 28},
+      {0x40040003, 0x30015, 84},    {0x45030003, 0x40003, 0},
+  };
+  check(path.setup.size() == std::size(setup), "the monitors' setup has the wrong messages");
+  for (size_t index = 0; index < std::size(setup); ++index) {
+    auto &message = path.setup[index];
+    if (message.primary != setup[index][0] || message.extension != setup[index][1] ||
+        message.payload.size() != setup[index][2]) {
+      fprintf(stderr, "SOF files: monitors' message %zu is %#x|%#x [%zu], not %#x|%#x [%u]\n",
+              index, message.primary, message.extension, message.payload.size(), setup[index][0],
+              setup[index][1], setup[index][2]);
+      exit(1);
+    }
+  }
+  constexpr uint32_t kMap = 0xffffff10;
+  checkWords(path.setup[1], {192, 384,  1, 48000, 16,      kMap, 1,     0,   0x11002, 48000,
+                             32,  kMap, 1, 0,     0x12002, 0,    0x001, 768, 1,       0},
+             1, "the monitors' host copier");
+  checkWords(path.setup[3], {384, 384,  1, 48000, 32,      kMap, 1,     0,    0x12002, 48000,
+                             32,  kMap, 1, 0,     0x12002, 0,    0x801, 1536, 1,       0},
+             1, "the monitors' link copier");
+  checkOrder(path.startLink, {0x13030003, 0x13030004}, "the monitors' link end starts wrong");
+  checkOrder(path.startHost, {0x13020003, 0x13020004}, "the monitors' host end starts wrong");
+  checkOrder(path.stopHost, {0x13020003}, "the monitors' host end stops wrong");
+  checkOrder(path.stopLink, {0x13030003}, "the monitors' link end stops wrong");
+}
 } // namespace
 
 int main(int argc, char **argv) {
-  check(argc == 5, "usage: soffiles-test <firmware> <library> <speakers> <microphones>");
+  check(argc == 6, "usage: soffiles-test <firmware> <library> <speakers> <microphones> <monitors>");
   auto firmwareFile = load(argv[1]), libraryFile = load(argv[2]), topologyFile = load(argv[3]);
 
   Image firmware, library;
@@ -304,6 +344,7 @@ int main(int argc, char **argv) {
             taken.pipelines == numbers.pipelines,
         "a path was built for samples the host copier does not take");
   checkMicrophones(images, load(argv[4]), numbers);
+  checkMonitors(images, load(argv[5]), numbers);
 
   // A topology cut within a widget is refused.
   Topology cutTopology;

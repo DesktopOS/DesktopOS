@@ -515,6 +515,11 @@ public:
       context.reply();
       co_return;
     }
+    if (std::string_view(context.params().getClass().cStr()) == "display-audio") {
+      display_->serveSound(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
     std::erase_if(callers_, [this](const DisplayCaller &known) {
       if (!known.server->finished()) {
         return false;
@@ -559,6 +564,9 @@ public:
     context.reply();
     co_return;
   }
+
+  // Whether it presents "display-audio".
+  bool carriesSound() const { return display_->carriesSound(); }
 
   void start(base::Channel provider) {
     server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(provider), *this);
@@ -659,9 +667,12 @@ public:
     auto pair = base::Channel::create();
     device_->start(std::move(pair.first));
     context.handles.provider = std::move(pair.second);
-    auto presents = context.results().initPresents(2);
+    auto presents = context.results().initPresents(device_->carriesSound() ? 3 : 2);
     presents.set(0, "gpu");
     presents.set(1, "sensors");
+    if (device_->carriesSound()) {
+      presents.set(2, "display-audio");
+    }
     context.reply();
     co_return;
   }

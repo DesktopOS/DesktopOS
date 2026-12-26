@@ -140,7 +140,7 @@ ring loses periods, which the recording's `position` accounts for.
 eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
 ring. Each period holds exactly the requested number of stereo S16 frames.
 The producer pool is not device memory. Only the driver's private 256 KB
-allocation is DMA-addressable; it contains CORB commands, RIRB responses,
+allocation is DMA-addressable; it contains the [command rings](hda/commands.h) (CORB and RIRB),
 the buffer descriptor lists, and PCM storage. The driver uses a read-only mapping
 of the producer pool and copies each submitted period into private PCM storage.
 RPC messages contain handles and metadata, never samples.

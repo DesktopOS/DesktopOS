@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "../audio/input.h"
+#include "commands.h"
 #include "recording.h"
 #include "ring.h"
 
@@ -50,7 +51,8 @@ namespace {
 constexpr size_t kPageSize = 4096, kSlots = 8;
 constexpr uint32_t kMaxFrames = 1024, kMinFrames = 128;
 constexpr size_t kPayloadSize = kSlots * kPageSize;
-constexpr size_t kBdlOffset = 2 * kPageSize, kPcmOffset = 3 * kPageSize;
+// The codec's command rings, the playback descriptor list's page, and its samples.
+constexpr size_t kBdlOffset = CommandRings::kBytes, kPcmOffset = kBdlOffset + kPageSize;
 // The recording's descriptor list, in the rest of the playback one's page, and its samples.
 constexpr size_t kInputBdlOffset = kBdlOffset + kPageSize / 2;
 constexpr size_t kInputPcmOffset = kPcmOffset + Ring::kPeriods * kPageSize;
@@ -59,10 +61,6 @@ constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
 // The 24 MHz wall clock's ticks in one frame of that format.
 constexpr uint32_t kTicksPerFrame = 500;
 constexpr size_t kGctl = 0x08, kState = 0x0e, kIntctl = 0x20, kWallClock = 0x30;
-constexpr size_t kCorbBase = 0x40, kCorbWp = 0x48, kCorbRp = 0x4a;
-constexpr size_t kCorbCtl = 0x4c, kCorbStatus = 0x4d, kCorbSize = 0x4e;
-constexpr size_t kRirbBase = 0x50, kRirbWp = 0x58, kRirbCount = 0x5a;
-constexpr size_t kRirbCtl = 0x5c, kRirbStatus = 0x5d, kRirbSize = 0x5e;
 constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
 constexpr uint8_t kDescriptorError = 0x10, kFifoError = 8;
 constexpr uint8_t kOutputTag = 1, kInputTag = 2;
@@ -110,7 +108,7 @@ struct BoundDevice : audio_input::Recorder {
   uint8_t *pool = nullptr;
   const uint8_t *samples = nullptr;
   uint64_t address = 0, nextLease = 0;
-  uint16_t corbEntries = 0, rirbEntries = 0, corbWrite = 0, rirbRead = 0;
+  std::optional<CommandRings> commands;
   unsigned streamIndex = 0;
   size_t stream = 0;
   uint8_t codec = 0, afg = 0;
@@ -153,9 +151,7 @@ struct BoundDevice : audio_input::Recorder {
   };
   std::vector<Port> ports;
   size_t port = 0;
-  // A solicited response read from the response ring, and the unsolicited ones read and not yet
-  // handled, whose arrival tells pinsChanged.
-  std::optional<uint32_t> reply;
+  // The unsolicited responses read and not yet handled, whose arrival tells pinsChanged.
   std::deque<uint32_t> unsolicited;
   base::Waiters pinsChanged;
   // Whether the codec has sent an unsolicited response since binding; until it has, its pins are
@@ -291,8 +287,10 @@ struct BoundDevice : audio_input::Recorder {
         write<uint8_t>(stream, 0);
       if (capture.stream)
         write<uint8_t>(capture.stream, 0);
-      write<uint8_t>(kCorbCtl, 0);
-      write<uint8_t>(kRirbCtl, 0);
+      if (commands) {
+        commands->stop();
+        commands->abandon();
+      }
     }
     if (configuration) {
       auto *command = reinterpret_cast<volatile uint16_t *>(configuration + 4);
@@ -315,60 +313,22 @@ struct BoundDevice : audio_input::Recorder {
     idleChanged.notify();
     input.shutdown();
   }
-  // Reads every response the controller has written since the last read: the codec's reply to the
-  // command waiting, or an unsolicited response, kept for watchPins.
-  void takeResponses() {
-    require(!(read<uint8_t>(kCorbStatus) & 1) && !(read<uint8_t>(kRirbStatus) & 4),
-            "HDA command ring reported a DMA error or overrun");
-    auto end = static_cast<uint16_t>(read<uint16_t>(kRirbWp) & 0xff);
-    require(end < rirbEntries, "HDA response pointer is out of range");
-    std::atomic_thread_fence(std::memory_order_acquire);
-    while (rirbRead != end) {
-      rirbRead = static_cast<uint16_t>((rirbRead + 1) % rirbEntries);
-      auto *entry = reinterpret_cast<volatile uint32_t *>(pool + kPageSize) + rirbRead * 2;
-      auto result = entry[0], extended = entry[1];
-      if ((extended & 0xf) != codec) {
-        continue;
-      }
-      if (extended & 0x10) {
-        if (!heard)
-          base::logInfo("%s: the codec sends unsolicited responses (%#x)%s.", name.c_str(), result,
-                        hdmi ? "; its pins are no longer polled" : "");
-        heard = true;
-        unsolicited.push_back(result);
-        pinsChanged.notify();
-      } else {
-        reply = result;
-      }
-    }
+  // An unsolicited response from the codec in use, kept for watchPins.
+  void hear(uint8_t from, uint32_t response) {
+    if (from != codec)
+      return;
+    if (!heard)
+      base::logInfo("%s: the codec sends unsolicited responses (%#x)%s.", name.c_str(), response,
+                    hdmi ? "; its pins are no longer polled" : "");
+    heard = true;
+    unsolicited.push_back(response);
+    pinsChanged.notify();
   }
   // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controllers too;
-  // immediate commands are optional in HDA and are not used. Replies are polled; unsolicited
-  // responses interrupt, on a controller whose codec has pins told to send them.
+  // immediate commands are optional in HDA and are not used.
   base::Async<uint32_t> verb(uint8_t node, uint16_t operation, uint16_t value = 0) {
     require(!dead, "HDA device is unavailable");
-    uint32_t command =
-        uint32_t(codec) << 28 | uint32_t(node) << 20 | uint32_t(operation) << 8 | value;
-    reply.reset();
-    corbWrite = static_cast<uint16_t>((corbWrite + 1) % corbEntries);
-    reinterpret_cast<uint32_t *>(pool)[corbWrite] = command;
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    write<uint16_t>(kCorbWp, corbWrite);
-    auto deadline = now() + 100000;
-    do {
-      require(!dead, "HDA device disappeared during a codec command");
-      takeResponses();
-      if (reply) {
-        // Clear the response threshold before issuing another command.
-        write<uint8_t>(kRirbStatus, 1);
-        co_return *std::exchange(reply, std::nullopt);
-      }
-      require(co_await pause(100), "HDA command timer failed");
-    } while (now() < deadline);
-    base::logError("%s: codec %u node %#x verb %#x payload %#x timed out (CORB %u/%u, RIRB %u).",
-                   name.c_str(), codec, node, operation, value, corbWrite, read<uint16_t>(kCorbRp),
-                   read<uint16_t>(kRirbWp));
-    throw std::runtime_error("HDA codec command timed out");
+    co_return co_await commands->send(codec, node, operation, value);
   }
   base::Async<uint32_t> parameter(uint8_t node, uint8_t id) {
     co_return co_await verb(node, 0xf00, id);
@@ -1000,8 +960,8 @@ struct BoundDevice : audio_input::Recorder {
   }
   base::Async<bool> initialize() {
     write<uint32_t>(kIntctl, 0);
-    write<uint8_t>(kCorbCtl, 0);
-    write<uint8_t>(kRirbCtl, 0);
+    if (commands)
+      commands->stop();
     write<uint32_t>(kGctl, 0);
     require(co_await wait<uint32_t>(kGctl, 1, 0), "HDA controller did not enter reset");
     require(co_await pause(1000), "HDA reset timer failed");
@@ -1028,34 +988,11 @@ struct BoundDevice : audio_input::Recorder {
     // Leave the optional position-buffer engine disabled; use the link position register.
     writeAddress(0x70, 0);
     memset(pool, 0, kDmaSize);
-    auto setSize = [&](size_t offset) -> uint16_t {
-      auto capability = read<uint8_t>(offset);
-      uint8_t selected = capability & 0x40 ? 2 : capability & 0x20 ? 1 : 0;
-      require(capability & (0x10 << selected), "HDA command ring size is unsupported");
-      write<uint8_t>(offset, selected);
-      return selected == 2 ? 256 : selected == 1 ? 16 : 2;
-    };
-    corbEntries = setSize(kCorbSize);
-    rirbEntries = setSize(kRirbSize);
-    writeAddress(kCorbBase, address);
-    writeAddress(kRirbBase, address + kPageSize);
-    // Both rings start again from entry zero, and so must the driver's places in them: on a
-    // resume they still hold where the last commands left them, and reading the zeroed response
-    // ring from there takes each empty entry for a reply of zero from codec 0.
-    corbWrite = 0;
-    rirbRead = 0;
-    write<uint16_t>(kCorbWp, 0);
-    write<uint16_t>(kCorbRp, 0x8000);
-    // Reset the read pointer, then clear the reset bit before publishing commands.
-    require(co_await pause(1000), "HDA CORB reset timer failed");
-    write<uint16_t>(kCorbRp, 0);
-    require(co_await wait<uint16_t>(kCorbRp, 0x80ff, 0), "HDA CORB pointer did not reset");
-    write<uint16_t>(kRirbWp, 0x8000);
-    write<uint16_t>(kRirbCount, 1);
-    write<uint8_t>(kCorbStatus, 1);
-    write<uint8_t>(kRirbStatus, 5);
-    write<uint8_t>(kRirbCtl, 3);
-    write<uint8_t>(kCorbCtl, 2);
+    if (!commands) {
+      commands.emplace(executor, name, mmio, pool, address);
+      commands->unsolicited = [this](uint8_t from, uint32_t response) { hear(from, response); };
+    }
+    co_await commands->start();
     co_await discover();
     // Unsolicited responses, an HDMI codec's saying a display came or went and a headphone jack's
     // that it changed, interrupt as the controller's own.
@@ -1116,8 +1053,7 @@ struct BoundDevice : audio_input::Recorder {
     }
 
     write<uint32_t>(kIntctl, 0);
-    write<uint8_t>(kCorbCtl, 0);
-    write<uint8_t>(kRirbCtl, 0);
+    commands->stop();
     co_return true;
   }
 
@@ -1402,15 +1338,12 @@ base::Task pump(BoundDevice &device) {
     if (device.capture.recording && device.capture.ring.soon())
       device.timer.setAfter(std::chrono::microseconds(1000));
     // A response arrived: a command's reply, which its verb takes too, or an unsolicited one.
-    if (device.read<uint8_t>(kRirbStatus) & 1) {
-      device.write<uint8_t>(kRirbStatus, 1);
-      try {
-        device.takeResponses();
-      } catch (const std::exception &error) {
-        base::logError("%s: %s.", device.name.c_str(), error.what());
-        device.shutdown();
-        co_return;
-      }
+    try {
+      device.commands->interrupt();
+    } catch (const std::exception &error) {
+      base::logError("%s: %s.", device.name.c_str(), error.what());
+      device.shutdown();
+      co_return;
     }
     device.interrupt.acknowledge();
   }

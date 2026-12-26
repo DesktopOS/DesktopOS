@@ -91,7 +91,8 @@ an `identity` that names it across restarts so a choice of it can be remembered,
 whether it is the device's own, a display's, a Bluetooth device's or a USB one's. VirtioSound lists one output, `Speakers`,
 the stream it selected, whose identity names the device; [HDA](hda.md#outputs) lists its
 analog codec's one output or a display's for each monitor that takes audio; IntelAudio
-lists the XPS 13's `Speakers` once its amplifiers are up; the Bluetooth driver lists
+lists the XPS 13's `Speakers` once its amplifiers are up, and then
+[each monitor that takes audio](intelaudio/README.md#monitors); the Bluetooth driver lists
 headphones while they are connected; and UsbAudio lists
 [what a USB device plays through](usbaudio.md#what-a-device-becomes). The
 [Audio service](../services/audio.md#choosing-the-output) follows every device's list.

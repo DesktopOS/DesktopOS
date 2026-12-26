@@ -375,6 +375,31 @@ inline constexpr uint32_t kPwmEnable = 1u << 31;
 inline constexpr uint32_t kDmcProgram = 0x80000;     // DMC_PROGRAM(DMC_FW_MAIN's base, 0)
 inline constexpr uint32_t kPipeDmcControl = 0x45250; // MTL_PIPEDMC_CONTROL, a pipe every four bits
 
+// The codec that carries monitors' sound (audio.h): its link's frequency (AUD_FREQ_CNTRL) and pin
+// buffer (AUD_PIN_BUF_CTL), the signal that wakes it (HSW_AUD_CHICKENBIT), and the core clock's
+// ratio its time stamps are made by (AUD_TS_CDCLK_M and _N).
+inline constexpr uint32_t kAudioFrequency = 0x65900;
+inline constexpr uint32_t kAudioPinBuffer = 0x48414;
+inline constexpr uint32_t kAudioPinBufferEnable = 1u << 31;
+inline constexpr uint32_t kAudioChicken = 0x65f10;
+inline constexpr uint32_t kAudioCodecWake = 1u << 15;
+inline constexpr uint32_t kAudioStampM = 0x65ea0;
+inline constexpr uint32_t kAudioStampN = 0x65ea4;
+inline constexpr uint32_t kAudioStampEnable = 1u << 31;
+// And each transcoder's part: HSW_AUD_CFG, with its N and HDMI pixel clock; its bits in
+// HSW_AUD_PIN_ELD_CP_VLD, whether it takes sound and whether the hardware holds its display's
+// description; and its early horizontal blank in AUD_CONFIG_BE.
+constexpr uint32_t audioConfiguration(unsigned pipe) { return 0x65000 + 0x100 * pipe; }
+inline constexpr uint32_t kAudioDisplayPort = 1u << 29; // AUD_CONFIG_N_VALUE_INDEX
+inline constexpr uint32_t kAudioProgramN = 1u << 28;    // AUD_CONFIG_N_PROG_ENABLE
+inline constexpr uint32_t kAudioNMask = (0xffu << 20) | (0xfffu << 4);
+inline constexpr uint32_t kAudioClockMask = kAudioNMask | (0xfu << 16);
+inline constexpr uint32_t kAudioPins = 0x650c0;
+constexpr uint32_t audioOutputEnable(unsigned pipe) { return 1u << (4 * pipe + 2); }
+constexpr uint32_t audioDescriptionValid(unsigned pipe) { return 1u << (4 * pipe); }
+inline constexpr uint32_t kAudioBackEnd = 0x65ef0;
+constexpr uint32_t audioEarlyBlank(unsigned pipe) { return 1u << (24 + pipe); }
+
 // CPU_VGACNTRL: the legacy VGA plane, which firmware may leave on.
 inline constexpr uint32_t kVgaControl = 0x41000;
 inline constexpr uint32_t kVgaDisable = 1u << 31;

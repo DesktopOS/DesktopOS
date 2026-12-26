@@ -33,9 +33,9 @@ struct Message {
 
 // What a path is built for: the samples the host's stream carries, as their rate, channels and
 // valid bits of signed integers aligned to the low end of their container; the host stream's tag;
-// for a path with an ALH gateway, the tag of the link stream the gateway uses and the SoundWire
-// link and PDI that stream is of; and whether its processing switches, such as a compressor's,
-// are on.
+// the tag of the link stream the gateway at the other end uses, and for an ALH gateway the
+// SoundWire link and PDI that stream is of; and whether its processing switches, such as a
+// compressor's, are on.
 struct PathParams {
   uint32_t rate = 48000, channels = 2, validDepth = 16;
   uint8_t hostTag = 1, linkTag = 1;
@@ -54,7 +54,7 @@ struct Path {
   // Each pipeline created before its first module, each module initialized and its controls
   // set, and then the modules bound in path order.
   std::vector<Message> setup;
-  // The link's pipeline, which the ALH copier is in, and the others: each paused and then running,
+  // The link's pipeline, which the DAI copier is in, and the others: each paused and then running,
   // from the end sound leaves the path at, and each paused, from the end it enters at.
   std::vector<Message> startLink, startHost, stopLink, stopHost;
   // The pipelines reset, the bindings between pipelines undone, and the pipelines deleted, which
@@ -63,7 +63,8 @@ struct Path {
 };
 
 // Builds the path sound enters at the copier widget named `from`: a host copier, whose path plays
-// to a link, or a DAI copier, whose path records to the host. It follows the topology's routes to
+// to a link, SoundWire's through an ALH gateway or an HD Audio codec's through an HDA one, or an
+// ALH DAI copier, whose path records to the host. It follows the topology's routes to
 // the copier at the other end, each widget's module found by its UUID in `images`. Returns null, or
 // why the path cannot be built.
 const char *buildPath(const Topology &topology, std::span<const Image> images,

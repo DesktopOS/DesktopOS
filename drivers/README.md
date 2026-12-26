@@ -25,7 +25,8 @@ publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 [Sound devices](audio.md) describes the `audio-output` and `audio-input` device classes
 and the QEMU virtio sound driver. [HDA sound](hda.md) covers the HP laptop's
 AMD controller and Realtek analog codec, and [IntelAudio](intelaudio/README.md) the XPS 13's
-speakers and microphones, on SoundWire behind an Intel controller and its audio DSP.
+speakers and microphones, on SoundWire behind an Intel controller and its audio DSP, and its
+monitors' sound.
 [USB sound devices](usbaudio.md) covers headsets, adapters and speakers of the USB Audio Class.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
@@ -310,7 +311,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
 | HDA | Takes the control lock, stops its streams; queued periods are dropped as played, and a submission arriving meanwhile keeps its buffer and waits for waking | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
-| IntelAudio | As HDA, taking the DSP's path down, then hibernates the amplifiers, powers the DSP down with its context saved and powers the SoundWire link down, unless its clock stopped and it is down already | Replies at once; in its own task, resets the controller, brings the link and bus up again, checks the codec, booting it only if it reset, boots the DSP, and wakes the amplifiers, booting any that lost their firmware, then configures the stream and the DSP's path and starts it if it was playing; see [intelaudio/README.md](intelaudio/README.md#suspending) |
+| IntelAudio | As HDA, taking the DSP's path down, then closes the display's codec, hibernates the amplifiers, powers the DSP down with its context saved and powers the SoundWire link down, unless its clock stopped and it is down already | Replies at once; in its own task, resets the controller, brings the link and bus up again, checks the codec, booting it only if it reset, boots the DSP, and wakes the amplifiers, booting any that lost their firmware, then configures the stream and the DSP's path and starts it if it was playing, to a monitor once the display's driver powers its codec; see [intelaudio/README.md](intelaudio/README.md#suspending) |
 | USB sound | Takes the change lock and stops its streams, with what was under way counted as played | Sets the device up again, as it may have lost its power, and starts the streams that ran |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
@@ -473,8 +474,10 @@ Opening a bound device is a grant too. A program reaches a device through
 `DeviceRegistry.open` only if its manifest declares the device's class as a scope of
 `devices`, such as `devices:block` for the Volumes service or `devices:firmware` for
 the drivers that call ACPI methods through `firmware/0`
-([firmware.cpp](firmware/firmware.cpp)), or `devices:gpio` for I2cHid, which claims its
-device's interrupt pin from a GPIO controller ([i2c.md](i2c.md#gpio-interrupts)). A driver needs no such grant for the device
+([firmware.cpp](firmware/firmware.cpp)), `devices:gpio` for I2cHid, which claims its
+device's interrupt pin from a GPIO controller ([i2c.md](i2c.md#gpio-interrupts)), or
+`devices:display-audio` for IntelAudio, whose monitors' codec the display's driver powers
+([intelgpu/README.md](intelgpu/README.md#a-monitors-sound)). A driver needs no such grant for the device
 it was bound to, which arrives with `DriverProvider.bind`. See
 [Declared use](../library/loader.md#declared-use).
 

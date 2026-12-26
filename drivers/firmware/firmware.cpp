@@ -165,4 +165,35 @@ base::Async<base::Channel> openByFirmwareName(base::Executor &executor, std::str
     (void)co_await base::Awaitable(executor, timer.handle());
   }
 }
+
+base::Async<base::Channel> openByClass(base::Executor &executor, std::string deviceClass) {
+  auto devices = co_await openRegistry(executor);
+  if (!devices.valid()) {
+    co_return base::Channel();
+  }
+
+  base::rpc::Client transport(executor, std::move(devices), rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client registry(transport);
+  transport.start();
+
+  base::Channel opened;
+  uint64_t generation = 0;
+  while (!opened.valid()) {
+    auto request = registry.watchRequest();
+    request.setClass(deviceClass.c_str());
+    request.setGeneration(generation);
+    auto watched = co_await request.send();
+    if (!watched.ok()) {
+      break;
+    }
+    generation = watched.results().getGeneration();
+    for (auto name : watched.results().getDevices()) {
+      if (!opened.valid()) {
+        opened = co_await open(registry, name.cStr());
+      }
+    }
+  }
+  transport.stop();
+  co_return opened;
+}
 } // namespace desktop::drivers

@@ -97,6 +97,22 @@ int main() {
     check("the Dell's speakers are front left and right",
           audio.speakersGiven && audio.speakers == 0x01);
     check("the Dell gives no latencies", !audio.videoLatency && !audio.audioLatency);
+
+    auto takes = [](EdidAudio audio) { return audio.stereo48k(); };
+    auto listed = audio;
+    listed.basic = false;
+    check("two channels at 48 kHz, as basic audio", takes({.ctaRevision = 1, .basic = true}));
+    check("or by its descriptor", takes(listed));
+    listed.ctaRevision = 2;
+    check("which an earlier extension does not have", !takes(listed));
+    listed.ctaRevision = 3;
+    listed.descriptors[0].bytes = {0x09, 0x03, 0x07};
+    check("not at 44.1 kHz alone", !takes(listed));
+    listed.descriptors[0].bytes = {0x08, 0x07, 0x07};
+    check("nor in one channel", !takes(listed));
+    listed.descriptors[0].bytes = {0x15, 0x07, 0x50};
+    check("nor as AC-3", !takes(listed));
+    check("nor by a display that says nothing", !takes({}));
   }
 
   // The Dell's HDMI 1.4 block is five bytes, which give no TMDS limit, and it has no HDMI Forum

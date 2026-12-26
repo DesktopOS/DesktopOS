@@ -44,6 +44,8 @@ struct Plan {
   mode::Refresh fixed;
   std::optional<mode::Refresh> variable;
   dp::Capabilities sink;
+  // Whether the display takes the sound the driver's codec sends it (Audio).
+  bool sound = false;
   // The scanout surfaces' GGTT addresses and their stride.
   std::array<uint32_t, 2> surfaces{};
   uint32_t stride = 0;

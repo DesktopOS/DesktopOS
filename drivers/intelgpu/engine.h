@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "audio.h"
 #include "aux.h"
 #include "cdclk.h"
 #include "ddi.h"
@@ -107,6 +108,11 @@ public:
   // What a lit monitor's short pulse asks for.
   base::Async<Monitor::Attention> attention(unsigned index);
 
+  // The codec that carries monitors' sound powered, with DC states off, and with `wake` woken on
+  // the audio controller's link; or let go. A lit monitor that takes sound is given it whether or
+  // not the codec is powered. Always true.
+  base::Async<bool> powerAudio(bool on, bool wake);
+
   // How many times the DMC has entered DC5, which it does on the way to DC6 too, since darkening
   // last allowed DC6.
   uint32_t dc5Entries() const;
@@ -131,7 +137,7 @@ public:
 
 private:
   // DC states: off, with the DMC's wakelock, as gen9_disable_dc_states does; and DC6 allowed, as
-  // skl_enable_dc6 does, where a DMC is loaded and no pipe is lit.
+  // skl_enable_dc6 does, where a DMC is loaded, no pipe is lit and the codec needs no power.
   void disableDcStates();
   void allowDc6();
   void writeDcState(uint32_t state);
@@ -202,11 +208,15 @@ private:
   Ddi ddi_;
   PanelPower panelPower_;
   std::array<Monitor, kMonitors> monitors_;
+  Audio audio_;
+  bool audioPowered_ = false;
 
-  // What memory's latencies are, and each lit pipe's picture and link rate.
+  // What memory's latencies are, and each lit pipe's picture, link rate, and whether its display
+  // takes sound.
   struct Lit {
     watermarks::Picture picture;
     uint32_t linkKhz = 0;
+    bool sound = false;
   };
   watermarks::Memory memory_;
   std::array<std::optional<Lit>, reg::kPipes> shown_;

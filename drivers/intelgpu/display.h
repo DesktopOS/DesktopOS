@@ -12,6 +12,7 @@
 #include "output.h"
 #include "plan.h"
 #include "present.h"
+#include "sound.h"
 
 #include <array>
 #include <base/async.h>
@@ -36,6 +37,11 @@ class Screens : public rpc::Display::Service, public Presenting {
 public:
   // `caller`'s Display channel has ended: drops the calls it left waiting here.
   virtual void forget(const base::rpc::Server &caller) = 0;
+
+  // The "display-audio" class, where the display lights monitors: whether it is served, and a
+  // caller of it.
+  virtual bool carriesSound() const { return false; }
+  virtual void serveSound(base::Channel) {}
 
   // Around a suspend to idle. Always true.
   virtual base::Async<bool> suspend() { co_return true; }
@@ -96,20 +102,24 @@ private:
 // A monitor's part of it, for the plan it was last given.
 class MonitorLighting final : public Lighting {
 public:
-  // `failed` is told when lighting fails.
-  MonitorLighting(Engine &engine, unsigned index, std::function<void()> failed)
-      : engine_(engine), index_(index), failed_(std::move(failed)) {}
+  // `sound` is told of a monitor that takes sound, and `failed` when lighting fails.
+  MonitorLighting(Engine &engine, unsigned index, Sound &sound, std::function<void()> failed)
+      : engine_(engine), index_(index), sound_(sound), failed_(std::move(failed)) {}
 
   void prepare(Plan plan) { plan_ = std::move(plan); }
 
   Pipe &pipe() override { return engine_.pipe(Engine::pipeOf(index_)); }
   const Plan &plan() const override { return plan_; }
   base::Async<bool> light(const Surface &surface, bool variable) override;
-  base::Async<bool> darken() override { return engine_.darkenMonitor(index_, plan_); }
+  base::Async<bool> darken() override {
+    sound_.dark(index_);
+    return engine_.darkenMonitor(index_, plan_);
+  }
 
 private:
   Engine &engine_;
   unsigned index_;
+  Sound &sound_;
   std::function<void()> failed_;
   Plan plan_;
 };
@@ -129,6 +139,8 @@ public:
   base::Async<bool> start(const PipeOutput::Canvas &canvas, bool keep);
 
   void forget(const base::rpc::Server &caller) override;
+  bool carriesSound() const override { return true; }
+  void serveSound(base::Channel client) override { sound_.serve(std::move(client)); }
   // The outputs dark while the machine sleeps, each keeping its mode; and lit again as it wakes,
   // a monitor's only if it is still there. Calls to configure wait meanwhile.
   base::Async<bool> suspend() override;
@@ -187,6 +199,7 @@ private:
   Engine &engine_;
   Memory &memory_;
   Accelerators accelerators_;
+  Sound sound_;
   std::vector<uint8_t> panelEdid_;
   PanelLighting panelLighting_;
   PipeOutput panel_;

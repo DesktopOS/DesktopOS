@@ -1,13 +1,16 @@
-# Intel audio and the XPS 13's speakers and microphones
+# Intel audio and the XPS 13's speakers, microphones and monitors
 
-[IntelAudio](intelaudio.cpp) plays to the built-in speakers of the Dell XPS 13 DX13260, and
-records from its microphones ([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28` and
-its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, and two Cirrus Logic
-CS35L56 amplifiers on the codec's SPI controller. It publishes `audio-output` and implements
+[IntelAudio](intelaudio.cpp) plays to the built-in speakers of the Dell XPS 13 DX13260 and to
+monitors on its USB-C ports, and records from its microphones
+([proposal](../xps13-proposal.md#sound)): Wildcat Lake's audio controller `8086:4d28` and
+its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, two Cirrus Logic
+CS35L56 amplifiers on the codec's SPI controller, and the display engine's codec on the
+controller's HD Audio link. It publishes `audio-output` and implements
 [AudioOutput](../audio.capnp) under the [PCM playback contract](../audio.md#shared-pcm-buffers):
-stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its one
+stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its first
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, has
-an identity naming the controller, and takes its volume itself ([Volume](#the-codec)). It
+an identity naming the controller, and takes its volume itself ([Volume](#the-codec)). Each lit
+monitor that takes sound is [another](#monitors). It
 presents `audio-input` as well, whose one [input](../audio.md#recording), `microphones`, is named
 `Microphone` and records the same format.
 
@@ -16,7 +19,9 @@ bus and its clock stop, the codec, the amplifiers' download and hibernation, and
 again after idle and after suspend. QEMU has none of these devices, so the tests run on the
 build machine, against the files the driver ships: `meson test 'Cirrus DSP files'` parses the amplifiers' files, and
 `meson test 'SOF files'` parses the DSP's and checks the messages that build
-[the speakers' path](#the-speakers-path) and [the microphones'](#the-microphones-path).
+[the speakers' path](#the-speakers-path), [the microphones'](#the-microphones-path) and
+[the monitors'](#monitors). `meson test 'Intel display codec'` sets the display engine's codec up
+against a model of it.
 
 Linux's Cirrus Logic drivers (`cs_dsp`, `cs35l56`, `cs-amp-lib`, `cs42l43` and its SPI
 controller) are GPL-only, so the code here was written from their register layouts and
@@ -31,7 +36,8 @@ Starting the controller follows SOF's `hda_dsp_ctrl_init_chip`: clock gating off
 the reset, the traffic class cleared, the reset, unsolicited responses accepted, stale
 status cleared, no position buffer, and every link's stream map cleared. The driver then
 finds the multi-link capability's SoundWire link: the alternate link whose extended
-capability is SoundWire's, with a sublink per SoundWire link. It also finds the processing
+capability is SoundWire's, with a sublink per SoundWire link. It finds the HD Audio link that
+has the display engine's codec there too, and powers it down until a monitor plays. It also finds the processing
 pipe and the software position in buffer capabilities, which it needs for the DSP, and
 turns the processing pipe and its interrupt on, as `hda_dsp_probe` does. The DSP's
 registers are PCI BAR 4.
@@ -43,13 +49,14 @@ Firmware under IPC4 with a topology that routes a host stream through processing
 to the SoundWire link, and so does this driver. The [files](../../firmware/README.md#sof)
 are the ones Linux loads on the laptop: the base firmware `sof-wcl.ri`, the library
 `sof-wcl-openmodules.ri` with the processing modules, loaded as library 1, the speakers'
-topology `sof-sdca-1amp-id2.tplg`, and the microphones', `sof-sdca-mic-id4.tplg`. [soffiles.cpp](soffiles.cpp) reads the images'
+topology `sof-sdca-1amp-id2.tplg`, the microphones', `sof-sdca-mic-id4.tplg`, and the monitors',
+`sof-hdmi-pcm5-id5.tplg`. [soffiles.cpp](soffiles.cpp) reads the images'
 extended manifests as `ipc4-loader.c` does: each module by its UUID, numbered by its index
 with the library's number from bit 12, with its type, its instance limit and the cycles a
 period it was measured at for given buffer sizes; and the topology's widgets, their
-formats and controls, its routes and its back-end links. Binding reads them all and builds both
-paths. The microphones' topology missing or refused leaves the laptop without microphones, and
-any other file leaves the device dead.
+formats and controls, its routes and its back-end links. Binding reads them all and builds every
+path. The microphones' topology missing or refused leaves the laptop without microphones, the
+monitors' leaves them without sound, and any other file leaves the device dead.
 
 **Booting.** [dsp.cpp](dsp.cpp) boots the DSP as Linux's `mtl.c`, `hda-loader.c` and
 `ipc4-loader.c` do: the DSP subsystem powered, the ROM's handshake with core 0 (tried three
@@ -61,8 +68,8 @@ for core 0), so the next boot starts the copy kept in IMR. The library is sent a
 where the firmware neither keeps its whole context nor says, as it reports ready, that its
 libraries came back. If the firmware did not save, or does not get ready from IMR, the DSP
 boots from the files instead. The first boot from IMR is logged, with how long it took. The DSP boots as the speakers are brought up, after the bus starts, and
-again as a stream needs it; it powers down after the SoundWire link does when idle, and for
-suspend.
+again as a stream needs it; it powers down once the SoundWire link has and no monitor plays, and
+for suspend.
 
 **Messages.** One message at a time goes through the IPC doorbell, with its payload in the
 DSP's downlink mailbox; its reply, and the firmware's notifications, come through the
@@ -145,7 +152,54 @@ The samples are read as [HDA's](../hda.md#inputs) are, through
 [the same accounting](../hda/recording.h). Every step of stopping is taken whether or not those
 before it worked, and a recording that does not start, or that gives nothing for half a second,
 ends by itself and leaves playback alone. A command the DSP or the link does not answer while
-playback starts still ends the device.
+playback to the speakers starts still ends the device.
+
+## Monitors
+
+Sound for a monitor goes through the DSP to the HD Audio codec in the display engine
+(`8086:2823`), which puts it in the picture's DisplayPort stream. [IntelGpu](../intelgpu/README.md#a-monitors-sound)
+has the codec's power and knows which monitors are lit; it serves both as the `display-audio`
+class ([displayaudio.capnp](../displayaudio.capnp)), which [monitors.cpp](monitors.cpp) follows for
+as long as the device lasts, opening it again if the display's driver restarts.
+
+**Outputs.** Each lit monitor whose EDID takes two channels of LPCM at 48 kHz is an output after
+the speakers, `pin-` and its codec pin's node, of a display's kind, with the EDID's name and the
+identity `display:` and its maker and product (`display:DEL-D070`), so it is the same output on
+either port. It has no volume of its own.
+
+**The path.** `sof-hdmi-pcm5-id5.tplg` has a path of the same form for each of three PCMs. The
+driver takes PCM 5's, since one monitor plays at a time:
+
+| Pipeline | Modules |
+|---|---|
+| 50 | host copier, gain, mixer input |
+| 51 | mixer output, gain, DAI copier |
+
+It is built by [the same code](#the-speakers-path), with the switches off as Linux has them until
+told otherwise. The DAI copier's gateway is the HD Audio link's rather than ALH: it names the link
+stream by its tag and sends 24 valid bits of 32.
+
+**The stream.** Monitors have the controller's second output stream, with tag 2. A stream whose
+link side has carried sound to one kind of link does not reach the other kind until the
+controller is reset, so the speakers' stream is not used for both. A controller with one output
+stream, or without the codec's link, has no monitors.
+
+**The codec.** [displaycodec.cpp](displaycodec.cpp) sets it up as Linux's HDMI codec driver does.
+Opening it asks the display's driver for its power and its wake signal, powers the link up, waits
+for the codec to announce itself in `STATESTS`, takes the wake signal away, starts
+[the command rings](../hda/commands.h), which HDA's driver uses too, and gives the link the
+stream's tag. All the codec's pins and converters are then turned on through its vendor node, and
+the pin for the monitor's port is given a converter, the stream in format `0x31` (48 kHz stereo, 24
+bits in 32) and the audio InfoFrame. Lighting a monitor again empties what its pin was set to,
+so each lighting, which the display's driver counts, has the pin set again while the session plays
+on. Three seconds after the last stream to a monitor ends, the codec and its link power down
+and the display's driver has its power back, since the display engine stays out of its deep
+idle states while the codec is on.
+
+**Failures.** A monitor that fails, by its codec, the DSP or its stream, leaves the speakers as
+they are. The driver drops its sound at the rate it would have played, and lists the monitor no
+more until it is lit again, so the [Audio service](../../services/audio.md#choosing-the-output)
+moves on to another output. A step of stopping that fails is logged, and the rest are taken.
 
 ## What firmware describes
 
@@ -306,17 +360,20 @@ calibration downloaded again.
 ## Suspending
 
 Suspending takes the controls, stops recording and playback where they are, as
-[HDA's](../README.md#suspend-and-resume) does, taking their paths down, hibernates the amplifiers, powers the DSP down with its context
+[HDA's](../README.md#suspend-and-resume) does, taking their paths down, closes the display's codec, hibernates the amplifiers, powers the DSP down with its context
 saved, turns the processing pipe off, resets the manager and powers the link down; a link
 whose clock stopped is down already, and only the codec's wake is taken away, as Linux's
 system suspend does. Waking replies at once and, in a task of its own, brings the link and
 the bus up again with a reset of the manager, checks the codec, booting it again only if it
 reset, boots the DSP, from IMR where it can, wakes the amplifiers, booting again any that
 lost their firmware, then configures the stream and builds the path again, and starts it if
-it was playing, and then goes on recording if it was. Submissions wait until then. A failure leaves
-the device dead, but that one in the microphones' part only ends the recording.
+it was playing, and then goes on recording if it was. Playing to a monitor goes on once the
+display's driver is awake and gives the codec power, for which the driver waits up to two
+seconds. Submissions wait until then. A failure leaves
+the device dead, but one in the microphones' part only ends the recording, and one in the
+monitor's only [drops its sound](#monitors).
 
 ## Not done
 
-The speakers' topology's deep-buffer PCM, and volume through the DSP's gains; HDMI and DisplayPort audio (A6), through the display's codec; and recovering in
-place after a failure.
+The speakers' topology's deep-buffer PCM, and volume through the DSP's gains; more than two
+channels, other rates and compressed formats on monitors; and recovering in place after a failure.

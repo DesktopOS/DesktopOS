@@ -56,12 +56,14 @@ base::Async<bool> MonitorLighting::light(const Surface &surface, bool) {
   auto lit = co_await engine_.lightMonitor(index_, plan_, surface);
   if (!lit) {
     failed_();
+  } else if (plan_.sound) {
+    sound_.lit(index_);
   }
   co_return lit;
 }
 
 IntelDisplay::Screen::Screen(IntelDisplay &display, unsigned index)
-    : lighting(display.engine_, index,
+    : lighting(display.engine_, index, display.sound_,
                [this, &display] {
                  failed = true;
                  display.due_ = true;
@@ -74,8 +76,8 @@ IntelDisplay::IntelDisplay(base::Executor &executor, Engine &engine, Memory &mem
                            PanelPlan panel, uint16_t level, std::vector<uint8_t> panelEdid,
                            Accelerators::Make accelerate)
     : executor_(executor), engine_(engine), memory_(memory),
-      accelerators_(executor, std::move(accelerate)), panelEdid_(std::move(panelEdid)),
-      panelLighting_(engine, std::move(panel), level),
+      accelerators_(executor, std::move(accelerate)), sound_(executor, engine),
+      panelEdid_(std::move(panelEdid)), panelLighting_(engine, std::move(panel), level),
       panel_(executor, panelLighting_, "The panel",
              {panelLighting_.plan().timing.width, panelLighting_.plan().timing.height}),
       panelChannels_([this](const base::rpc::Server &caller) { panel_.forget(caller); }),
@@ -99,10 +101,12 @@ void IntelDisplay::forget(const base::rpc::Server &caller) {
 
 base::Async<bool> IntelDisplay::suspend() {
   asleep_.emplace(co_await lock_.lock());
+  sound_.hold();
   co_await panel_.suspend();
   for (auto &screen : screens_) {
     co_await screen->output.suspend();
   }
+  co_await sound_.suspend();
   co_return true;
 }
 
@@ -112,6 +116,7 @@ base::Async<bool> IntelDisplay::resume() {
   }
   base::logInfo("The display engine entered DC5 %u time(s) between going dark and waking.",
                 engine_.dc5Entries());
+  co_await sound_.resume();
   co_await panel_.resume();
   auto changed = false;
   for (unsigned index = 0; index < screens_.size(); ++index) {
@@ -121,6 +126,7 @@ base::Async<bool> IntelDisplay::resume() {
   if (changed) {
     this->changed();
   }
+  sound_.settle();
   asleep_.reset();
   co_return true;
 }

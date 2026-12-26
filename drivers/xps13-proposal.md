@@ -9,8 +9,8 @@ driver's own modeset and variable refresh (G2, G4), USB Ethernet, Wi-Fi, RAPL, H
 hybrid placement (P2-P4), G5a-G6, the GTs set up with their GuCs managing power and
 running the driver's jobs, in VMs of their own, Vulkan through ANV with the compositor on
 the GPU (G7), video decoding through Intel's media driver (G8), the speakers through the
-audio DSP (A1-A5), suspend to idle (S1, S2a), Bluetooth (B1-B3) and the touchscreen. P1 and
-P5 are built; the rest is a plan.
+audio DSP (A1-A5), suspend to idle (S1, S2a), Bluetooth (B1-B3) and the touchscreen. P1, P5,
+monitors on USB-C (G3) and their sound (A6) are built; the rest is a plan.
 
 It rests on three rounds of captures from Linux 7.2.15 (Omarchy) taken on 2026-11-29 and
 2026-11-30 with
@@ -436,8 +436,9 @@ UEFI variable. The speakers play through the DSP as Linux plays them, with the s
 firmware, library and topology ([intelaudio/README.md](intelaudio/README.md#the-dsp)),
 and record from the microphones ([the path](intelaudio/README.md#the-microphones-path)). Linux's
 SOF and SoundWire code is "GPL-2.0-only OR BSD-3-Clause" and can be ported; every Cirrus
-driver is GPL-only and must be reimplemented. HDMI/DP audio needs the display driver as
-well.
+driver is GPL-only and must be reimplemented. A monitor's sound goes through the DSP to the
+display engine's codec, which the display driver powers
+([its path](intelaudio/README.md#monitors)).
 
 | Phase | Work | Size |
 |---|---|---|
@@ -446,7 +447,7 @@ well.
 | A3 | Works on the laptop 2026-12-06: link power, the Cadence manager under the links' hardware sync, commands, peripheral status and alerts on interrupts, clock stop, one stream. The microphones' is a second stream beside it. The driver takes a wake by the codec | L-XL |
 | A4 | Works on the laptop 2026-12-06: the CS42L43's boot, clocks, routing from SoundWire port 6 to its serial port and speaker outputs, its SPI controller, its alerts and reset check | M-L |
 | A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them, and the driver wakes them without downloading firmware they kept | L |
-| A6 | HDMI/DP through the display's codec, after G2 | M |
+| A6 | Built 2026-12-26: a monitor's sound ([Monitors](intelaudio/README.md#monitors)), through a pipeline of its own on the DSP, the controller's HD Audio link and the display engine's codec, with the display driver's part ([A monitor's sound](intelgpu/README.md#a-monitors-sound)). Two channels at 48 kHz | M |
 
 A USB-C adapter for headphones, or a USB headset, has [a driver of its own](usbaudio.md), on
 either laptop.
@@ -465,7 +466,7 @@ either laptop.
 5. **GPU acceleration** (G5-G7), the longest piece; G5a-G6 work.
 6. **Video** (G8) and **Bluetooth** (B1-B3).
 7. **Sound** (A1-A5).
-8. **USB-C displays** (G3) with HDMI/DP audio (A6), and the **TPM**, which is built.
+8. **USB-C displays** (G3) with their sound (A6), and the **TPM**, all built.
 9. **The touchscreen**, working on the laptop.
 
 For comparison, the AMD driver took about nine weeks for display, GPU and video. The
@@ -523,14 +524,11 @@ Made by the user on 2026-12-01, for G5c-G8:
   and the display scanning out tiled buffers.
 - **Video.** iHD over that protocol.
 
-## More to capture from Linux
+## The third round of captures
 
 The third round arrived on 2026-11-30 (`laptop-capture-20261130-083842` with
 `--round2`, and `intel-gpu-capture-20261130-085052`, whose blanking took this time). The
 touchpad's traffic and the I2C and GPIO registers went into T0-T3 above; its idle,
 s2idle, wake and sound captures are for the phases that need them. So did
 `wifi-capture-20261130-085318` with `--trace-load`, the card from binding through a
-join on firmware c106, which W1 and W2 were checked against. Still to capture:
-
-- One boot with `snd_intel_dspcfg.dsp_driver=1` and a monitor on USB-C, then `--audio`,
-  to see whether legacy HD Audio reaches the HDMI codec.
+join on firmware c106, which W1 and W2 were checked against.

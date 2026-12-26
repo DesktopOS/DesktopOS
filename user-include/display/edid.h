@@ -75,6 +75,23 @@ struct EdidAudio {
   uint8_t videoLatency = 0;
   uint8_t audioLatency = 0;
 
+  // Whether it takes two channels of 16-bit LPCM at 48 kHz: as basic audio, or by a descriptor.
+  bool stereo48k() const {
+    constexpr uint8_t kLpcm = 1;
+    constexpr uint8_t k48k = 1u << 2;
+    constexpr uint8_t k16Bit = 1u << 0;
+    if (basic) {
+      return true;
+    }
+    for (const auto &each : descriptors) {
+      if ((ctaRevision >= 3) && (each.format() == kLpcm) && (each.channels() >= 2) &&
+          (each.rates() & k48k) && (each.bytes[2] & k16Bit)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool operator==(const EdidAudio &) const = default;
 };
 

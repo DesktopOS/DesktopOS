@@ -66,8 +66,10 @@ const auto k2160 = monitorTiming(533'250, 3840, 2160, 4000, 2222);
 const auto k2160Cta = monitorTiming(594'000, 3840, 2160, 4400, 2250);
 const auto k1080 = monitorTiming(138'500, 1920, 1080, 2080, 1111);
 
-// An EDID whose detailed timings are `timings`.
-std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t serial) {
+// An EDID whose detailed timings are `timings`, with an extension that takes basic audio for one
+// that takes `sound`.
+std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t serial,
+                            bool sound) {
   std::vector<uint8_t> edid(128);
   for (unsigned at = 1; at < 7; ++at) {
     edid[at] = 0xff;
@@ -99,11 +101,24 @@ std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t
     to[10] = static_cast<uint8_t>((timing.verticalSyncOffset << 4) | timing.verticalSyncWidth);
     to[17] = 0x1a;
   }
-  uint8_t sum = 0;
-  for (auto byte : edid) {
-    sum = static_cast<uint8_t>(sum + byte);
+  edid[126] = sound ? 1 : 0;
+  auto close = [](std::vector<uint8_t> &block) {
+    uint8_t sum = 0;
+    for (auto byte : block) {
+      sum = static_cast<uint8_t>(sum + byte);
+    }
+    block[127] = static_cast<uint8_t>(-sum);
+  };
+  close(edid);
+  if (sound) {
+    std::vector<uint8_t> extension(128);
+    extension[0] = 0x02;
+    extension[1] = 3;
+    extension[2] = 4;
+    extension[3] = 1u << 6;
+    close(extension);
+    edid.insert(edid.end(), extension.begin(), extension.end());
   }
-  edid[127] = static_cast<uint8_t>(-sum);
   return edid;
 }
 
@@ -181,18 +196,17 @@ struct Machine {
           run(engine.light(plan, {.address = kPanelSurface, .stride = plan.stride}, 1000, false)));
   }
 
-  // A monitor plugged into a port, a sink of HBR3 over four lanes unless `rate` and `lanes` say
-  // otherwise.
+  // A monitor plugged into a port, a sink of HBR3 over four lanes, which may take `sound`.
   simulation::Sink &plug(unsigned index, const std::vector<display::Timing> &timings,
-                         uint8_t rate = dp::kHbr3, uint8_t lanes = 4) {
+                         bool sound = false) {
     auto &sink = device->ports[1 + index].sink;
     sink = {};
-    const uint8_t capabilities[] = {0x14, rate, static_cast<uint8_t>(0xc0 | lanes), 0x81, 0x01};
+    const uint8_t capabilities[] = {0x14, dp::kHbr3, 0xc4, 0x81, 0x01};
     for (unsigned at = 0; at < sizeof(capabilities); ++at) {
       sink.dpcd[at] = capabilities[at];
     }
     sink.dpcd[0x200] = 1;
-    sink.edid = edidOf(timings, static_cast<uint8_t>(index + 1));
+    sink.edid = edidOf(timings, static_cast<uint8_t>(index + 1), sound);
     device->plug(index, true);
     return sink;
   }
@@ -223,7 +237,7 @@ struct Machine {
   // After each step: nothing broken, `errors` logged, and the pipes showing what they should, zero
   // for one that is off.
   void expect(const char *step, uint32_t panel, uint32_t first, uint32_t second,
-              unsigned errors = 0) {
+              unsigned errors = 0, bool codec = false) {
     executor.pass(std::chrono::milliseconds(50));
     auto at = std::string(step) + ": ";
     for (const auto &rule : std::exchange(device->broken, {})) {
@@ -250,7 +264,17 @@ struct Machine {
     check(scene, at + "the memory bus joined",
           joined == (((panel != 0) != (first != 0)) && !second));
     check(scene, at + "DC6 allowed",
-          ((device->peek(reg::kDcStateEnable) & 3) == 2) == !(panel || first || second));
+          ((device->peek(reg::kDcStateEnable) & 3) == 2) == !(panel || first || second || codec));
+    // The codec's time stamps follow the core clock, and only a lit pipe takes sound.
+    check(scene, at + "the codec's time stamps",
+          (device->peek(reg::kAudioStampM) == (60 | reg::kAudioStampEnable)) &&
+              (device->peek(reg::kAudioStampN) == engine.cdclkKhz() * 60 / 24'000));
+    for (unsigned pipe = 0; pipe < 3; ++pipe) {
+      auto index = pipe - 1;
+      auto takes = shown[pipe] && pipe && monitorPlans[index].sound;
+      check(scene, at + "pipe " + static_cast<char>('A' + pipe) + "'s sound",
+            ((device->peek(reg::kAudioPins) & reg::audioOutputEnable(pipe)) != 0) == takes);
+    }
   }
 
   const char *scene;
@@ -372,6 +396,41 @@ void slowerLinks() {
   machine.expect("two lanes of four", kPanelSurface, surfaceOf(0), surfaceOf(1), 2);
 }
 
+// Monitors that take sound, and the codec's power with and without anything lit.
+void sound() {
+  Machine machine("sound");
+  auto &engine = machine.engine;
+  machine.lightPanel();
+  machine.run(engine.darken(machine.plan));
+  machine.expect("dark", 0, 0, 0);
+  machine.run(engine.powerAudio(true, true));
+  machine.expect("the codec powered alone", 0, 0, 0, 0, true);
+  auto &device = *machine.device;
+  check(machine.scene, "and woken",
+        (device.peek(reg::kAudioChicken) & reg::kAudioCodecWake) &&
+            (device.peek(reg::kAudioFrequency) == 0x8010) &&
+            (device.peek(reg::kAudioPinBuffer) >> 31));
+  machine.run(engine.powerAudio(true, false));
+  check(machine.scene, "the wake signal goes",
+        !(device.peek(reg::kAudioChicken) & reg::kAudioCodecWake));
+
+  machine.plug(0, {k1080}, true);
+  check(machine.scene, "a monitor lights", machine.lightMonitor(0));
+  machine.expect("a monitor with sound", 0, surfaceOf(0), 0);
+  check(machine.scene, "at twice the codec's clock at least", engine.cdclkKhz() >= 192'000);
+  check(machine.scene, "its time stamps are the hardware's",
+        (device.peek(reg::audioConfiguration(1)) &
+         (reg::kAudioDisplayPort | reg::kAudioProgramN)) == reg::kAudioDisplayPort);
+  machine.plug(1, {k2160Cta});
+  check(machine.scene, "one without lights", machine.lightMonitor(1));
+  machine.expect("a monitor without", 0, surfaceOf(0), surfaceOf(1));
+  machine.darkenMonitor(1);
+  machine.darkenMonitor(0);
+  machine.expect("dark again, the codec powered", 0, 0, 0, 0, true);
+  machine.run(engine.powerAudio(false, false));
+  machine.expect("and not", 0, 0, 0);
+}
+
 // A sink's short pulse as its link fails, and one with nothing behind it.
 void attention() {
   Machine machine("attention");
@@ -428,6 +487,7 @@ int main() {
   besideThePanel(true);
   withoutThePanel();
   slowerLinks();
+  sound();
   attention();
   afterFirmware(true);
   afterFirmware(false);

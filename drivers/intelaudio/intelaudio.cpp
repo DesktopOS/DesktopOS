@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Intel audio controller: speakers and microphones on SoundWire
+ *   Intel audio controller: speakers and microphones on SoundWire, and monitors
  *   Desktop Drivers
  **********************************************************/
 #include <acpi.capnp.h>
@@ -51,13 +51,14 @@
 #include "cs35l56.h"
 #include "cs42l43.h"
 #include "dsp.h"
+#include "monitors.h"
 #include "pipelines.h"
 #include "soffiles.h"
 #include "soundwire.h"
 
 // The speakers and microphones of a laptop whose Intel audio controller reaches them over
-// SoundWire, played and recorded through the controller's audio DSP. See
-// drivers/intelaudio/README.md.
+// SoundWire, and its monitors' sound over the display engine's codec, played and recorded through
+// the controller's audio DSP. See drivers/intelaudio/README.md.
 namespace desktop::intelaudio {
 namespace {
 using hda::Ring;
@@ -67,13 +68,16 @@ constexpr size_t kPayloadSize = kSlots * kPageSize;
 // The descriptor lists of playback and of the recording share a page, and their samples follow.
 constexpr size_t kBdlOffset = 0, kInputBdlOffset = kPageSize / 2, kPcmOffset = kPageSize;
 constexpr size_t kInputPcmOffset = kPcmOffset + Ring::kPeriods * kPageSize;
-constexpr size_t kDmaSize = kInputPcmOffset + Ring::kPeriods * kPageSize;
+// The commands to the display engine's codec and its responses after them.
+constexpr size_t kCommandsOffset = kInputPcmOffset + Ring::kPeriods * kPageSize;
+constexpr size_t kDmaSize = kCommandsOffset + hda::CommandRings::kBytes;
 constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
 // The 24 MHz wall clock's ticks in one frame of that format.
 constexpr uint32_t kTicksPerFrame = 500;
-// The tag of the playback stream and of the recording's, which are counted apart, and of the link
-// side of each.
-constexpr uint8_t kStreamTag = 1;
+// The tag of the speakers' stream and of the recording's, which are counted apart, and of the link
+// side of each; and of the monitors'. A stream whose link side has gone to one kind of link does
+// not reach the other kind until the controller is reset, so the monitors have one of their own.
+constexpr uint8_t kStreamTag = 1, kMonitorTag = 2;
 // The controller's first input stream, which records.
 constexpr size_t kInputStream = 0x80;
 // The controller's registers.
@@ -96,8 +100,8 @@ constexpr uint32_t kMultiLinkCapability = 2, kProcessingPipeCapability = 3, kPos
 constexpr size_t kPipeControl = 4;
 constexpr uint32_t kProcessingEnable = 1u << 30, kPipeInterrupt = 1u << 31;
 // The link side of each stream the pipe decouples, after a block per stream: its control, with
-// its reset, run and tag, and its format. The link side carries what the DSP's ALH gateway sends,
-// 24 valid bits in 32 at 48 kHz in two channels.
+// its reset, run and tag, and its format. A SoundWire link's side carries what the DSP's ALH
+// gateway sends, 24 valid bits in 32 at 48 kHz in two channels, as the bus's formats have it.
 constexpr size_t kLinkStreamBase = 0x10, kLinkStreamStride = 0x10, kLinkStreamFormat = 4;
 constexpr uint32_t kLinkStreamReset = 1, kLinkStreamRun = 2, kLinkStreamTag = 0xfu << 20;
 constexpr uint16_t kLinkFormat = 0x41;
@@ -146,6 +150,9 @@ constexpr const char *kSpeakerHost = "host-copier.2.playback";
 // The one it records from the microphones with, and its copier for the SoundWire link.
 constexpr const char *kMicrophoneTopology = "sof-sdca-mic-id4.tplg";
 constexpr const char *kMicrophoneLink = "alh-copier.Capture-SmartMic.0";
+// And the one for monitors, whose three paths differ only in name.
+constexpr const char *kMonitorTopology = "sof-hdmi-pcm5-id5.tplg";
+constexpr const char *kMonitorHost = "host-copier.5.playback";
 constexpr const char *kCalibrationVariable = "CirrusSmartAmpCalibrationData";
 constexpr const char *kCalibrationVendor = "02f9af02-7734-4233-b43d-93fe5aa35db3";
 
@@ -167,6 +174,14 @@ struct Descriptor {
   uint32_t interrupt;
 };
 static_assert(sizeof(Descriptor) == 16);
+// One of the controller's streams: its registers, or none, its number among them all, its tag, and
+// its link side, which the processing pipe decouples from it.
+struct Stream {
+  size_t registers = 0;
+  unsigned index = 0;
+  uint8_t tag = 0;
+  volatile uint8_t *link = nullptr;
+};
 struct Completion {
   bool busy = false, done = false, canceled = false, leased = false;
   uint64_t lease = 0;
@@ -260,7 +275,10 @@ struct BoundDevice : audio_input::Recorder {
   uint64_t address = 0, nextLease = 0;
   unsigned streamIndex = 0, streams = 0, outputStreams = 0;
   bool wide = false;
-  size_t stream = 0;
+  // The streams that play to the speakers and to a monitor, and the one a session has. The first
+  // also carries the DSP's firmware.
+  Stream speakerStream, monitorStream;
+  const Stream *stream = &speakerStream;
   uint32_t periodBytes = 0, observedClock = 0;
   uint64_t progressedAt = 0;
   Ring ring;
@@ -282,18 +300,34 @@ struct BoundDevice : audio_input::Recorder {
   uint16_t activity = 0;
   std::optional<unsigned> speakerId;
   std::vector<uint8_t> calibrations;
-  // The processing pipe and software position capabilities, the link sides of the playback stream
-  // and of the recording's in the pipe, the multi-link capability and its number of links, the
+  // The processing pipe and software position capabilities, the link side of the recording's
+  // stream in the pipe, the multi-link capability and its number of links, the
   // SoundWire link's block in it, the SoundWire link's registers, and the links' sync register
   // where they have hardware sync.
-  volatile uint8_t *processingPipe = nullptr, *positions = nullptr, *linkStream = nullptr;
+  volatile uint8_t *processingPipe = nullptr, *positions = nullptr;
   volatile uint8_t *inputLinkStream = nullptr;
   volatile uint8_t *multiLinkCapability = nullptr, *multiLink = nullptr, *linkRegisters = nullptr;
   volatile uint8_t *linkSync = nullptr;
   unsigned links = 0;
+  // The display engine's codec and the monitors it plays to, where the controller has its link and
+  // a stream for it, and the path to them on the DSP, empty where it could not be made.
+  volatile uint8_t *codecLink = nullptr;
+  std::unique_ptr<Monitors> monitors;
+  sof::Path monitorPath;
+  // The monitor a session plays to rather than the speakers. One that fails is given up on as it
+  // is lit now: it is `discarding`, its sound dropped as fast as it would have played, and is
+  // listed no more, so the Audio service moves the session elsewhere. `discardTicks` are the wall
+  // clock's not yet a frame.
+  std::optional<Monitors::Monitor> target;
+  bool discarding = false;
+  uint32_t discardTicks = 0;
+  std::vector<Monitors::Monitor> refused;
+  // Moves each time a monitor's stream starts or ends, so only the last one's wait closes the
+  // codec.
+  uint64_t monitorGeneration = 0;
   std::unique_ptr<Dsp> dsp;
-  // The messages that build, run and take down the speakers' path on the DSP, and whether it is
-  // built.
+  // The messages that build, run and take down the speakers' path on the DSP, and whether it, or
+  // the monitors', is built.
   sof::Path playback;
   bool built = false;
   // The microphones' path, empty where it could not be made, and their recording: `powered` while
@@ -323,8 +357,11 @@ struct BoundDevice : audio_input::Recorder {
 
   struct Output {
     std::string identifier, name, identity;
+    bool display = false;
     bool operator==(const Output &) const = default;
   };
+  // The outputs, once the speakers are ready.
+  bool ready = false;
   std::vector<Output> outputs;
   uint32_t outputsGeneration = 1;
   base::Waiters outputsChanged;
@@ -391,13 +428,16 @@ struct BoundDevice : audio_input::Recorder {
     accepting = running = prepared = capture.recording = false;
     if (mmio) {
       write<uint32_t>(kIntctl, 0);
-      if (stream)
-        write<uint8_t>(stream, 0);
+      for (auto &each : {speakerStream, monitorStream})
+        if (each.registers)
+          write<uint8_t>(each.registers, 0);
       if (capture.powered)
         write<uint8_t>(kInputStream, 0);
-      for (auto *side : {linkStream, inputLinkStream})
+      for (auto *side : {speakerStream.link, monitorStream.link, inputLinkStream})
         if (side)
           runLinkStream(side, false);
+      if (monitors)
+        monitors->abandon();
       if (bus)
         bus->stop();
       if (dsp)
@@ -442,18 +482,21 @@ struct BoundDevice : audio_input::Recorder {
     return nullptr;
   }
 
-  // Finds the multi-link capability's SoundWire link: the alternate link whose extended
-  // capability is SoundWire's, with a sublink for each SoundWire link.
-  void findLink() {
+  // Finds the multi-link capability's links: the display codec's, and the alternate link whose
+  // extended capability is SoundWire's, with a sublink for each SoundWire link.
+  void findLinks() {
     auto *found = findCapability(kMultiLinkCapability);
     require(found, "the controller has no multi-link capability");
     multiLinkCapability = found;
+    multiLink = nullptr;
     links = (readAt<uint32_t>(found, 4) & 0xf) + 1;
     for (unsigned index = 0; index < links; ++index) {
       auto *block = found + 0x40 + 0x40 * index;
       auto cap = readAt<uint32_t>(block, kLinkCap);
       auto extended = readAt<uint32_t>(block, kLinkExtended);
-      if (!(cap & kLinkAlternate) || (extended >> 24) != 0)
+      if (Monitors::isLink(block))
+        codecLink = block;
+      if (multiLink || !(cap & kLinkAlternate) || (extended >> 24) != 0)
         continue;
       unsigned sublinks = ((cap >> 20) & 7) + 1;
       require(link < sublinks, "the codec's SoundWire link is not the controller's");
@@ -463,9 +506,8 @@ struct BoundDevice : audio_input::Recorder {
       multiLink = block;
       linkRegisters = mmio + base;
       linkSync = (cap & kLinkSyncs) ? block + kLinkSync : nullptr;
-      return;
     }
-    require(false, "the controller has no SoundWire link");
+    require(multiLink, "the controller has no SoundWire link");
   }
 
   // As Sound Open Firmware's hda_dsp_ctrl_init_chip: clock gating off while it resets, the reset,
@@ -491,16 +533,16 @@ struct BoundDevice : audio_input::Recorder {
     streamIndex = (caps >> 8) & 0xf;
     outputStreams = (caps >> 12) & 0xf;
     streams = ((caps >> 8) & 0xf) + outputStreams + ((caps >> 3) & 0x1f);
-    stream = 0x80 + streamIndex * 0x20;
-    require(kDmaPosition + 0x20 * streamIndex + 4 <= mmioSize,
-            "the stream's DMA position is outside the registers");
+    unsigned playing = std::min(outputStreams, 2u);
+    require(kDmaPosition + 0x20 * (streamIndex + playing - 1) + 4 <= mmioSize,
+            "the streams' DMA positions are outside the registers");
     for (unsigned index = 0; index < streams; ++index)
       write<uint8_t>(0x80 + index * 0x20 + 3, kStreamStatus);
     write<uint16_t>(kStateStatus, 0x7fff);
     write<uint32_t>(kIntStatus, 0xffffffff);
     write<uint32_t>(kPositionBase, 0);
     write<uint32_t>(kPositionBase + 4, 0);
-    findLink();
+    findLinks();
     // Every link's stream map cleared, as hda_bus_ml_reset_losidv does.
     for (unsigned index = 0; index < links; ++index)
       writeAt<uint16_t>(multiLinkCapability + 0x40 + 0x40 * index, kLinkStreams, 0);
@@ -513,21 +555,37 @@ struct BoundDevice : audio_input::Recorder {
     // output stream, the input streams' first.
     size_t linkStreams = static_cast<size_t>(processingPipe - mmio) + kLinkStreamBase +
                          kLinkStreamStride * (streamIndex + outputStreams);
-    require(linkStreams + kLinkStreamStride * (streamIndex + 1) <= mmioSize,
-            "the playback stream's link side is outside the registers");
-    linkStream = mmio + linkStreams + kLinkStreamStride * streamIndex;
+    require(linkStreams + kLinkStreamStride * (streamIndex + playing) <= mmioSize,
+            "the playback streams' link sides are outside the registers");
+    auto output = [&](unsigned which, uint8_t tag) {
+      auto index = streamIndex + which;
+      return Stream{0x80 + index * 0x20, index, tag,
+                    mmio + linkStreams + kLinkStreamStride * index};
+    };
+    speakerStream = output(0, kStreamTag);
+    if (playing > 1 && codecLink)
+      monitorStream = output(1, kMonitorTag);
     inputLinkStream = streamIndex ? mmio + linkStreams : nullptr;
     writeAt<uint32_t>(processingPipe, kPipeControl,
                       readAt<uint32_t>(processingPipe, kPipeControl) | kProcessingEnable);
     writeAt<uint32_t>(processingPipe, kPipeControl,
                       readAt<uint32_t>(processingPipe, kPipeControl) | kPipeInterrupt);
     memset(pool, 0, kDmaSize);
+    // The codec's link is down until a monitor plays.
+    if (monitorStream.registers && !monitors)
+      monitors = std::make_unique<Monitors>(
+          executor, name,
+          Monitors::Controller{mmio, codecLink, pool + kCommandsOffset, address + kCommandsOffset},
+          [this] { monitorsChanged(); });
+    if (monitors)
+      monitors->reset();
     // The streams' interrupts, the SoundWire link's, and the controller's own, which wakes from its
     // peripherals come through.
     writeAt<uint32_t>(multiLink, kLinkCtl,
                       readAt<uint32_t>(multiLink, kLinkCtl) | kLinkInterruptEnable);
-    write<uint32_t>(kIntctl, kGlobalInterrupt | kControllerInterrupt | uint32_t{1} << streamIndex |
-                                 (streamIndex ? 1 : 0));
+    write<uint32_t>(
+        kIntctl, kGlobalInterrupt | kControllerInterrupt | uint32_t{1} << speakerStream.index |
+                     (monitors ? uint32_t{1} << monitorStream.index : 0) | (streamIndex ? 1 : 0));
     co_return true;
   }
 
@@ -607,14 +665,31 @@ struct BoundDevice : audio_input::Recorder {
       bus->stop();
     powerLinkDown();
     allowWakes(stopped);
-    // The DSP goes down after the link, as Linux's runtime suspend of the controller follows its
-    // SoundWire managers'.
+    co_await sleepDsp();
+  }
+
+  // The DSP goes down once the SoundWire link has and no monitor plays, as Linux's runtime suspend
+  // of the controller follows its SoundWire managers' and its codecs'.
+  base::Async<bool> sleepDsp() {
+    if (powered || capture.powered || target || linkAwake || !dsp || !dsp->running())
+      co_return true;
     try {
-      if (dsp && dsp->running())
-        co_await dsp->powerDown();
+      co_await dsp->powerDown();
     } catch (const std::exception &error) {
       base::logWarning("%s: the DSP did not power down: %s.", name.c_str(), error.what());
     }
+    co_return true;
+  }
+
+  // The display's codec, which keeps the display's power up, closes once no monitor has been played
+  // to for kClockStopDelay.
+  base::Task closeMonitorsWhenIdle(uint64_t generation) {
+    co_await sleep(executor, kClockStopDelay);
+    auto held = co_await controls.lock();
+    if (dead || suspended || target || generation != monitorGeneration)
+      co_return;
+    co_await monitors->close();
+    co_await sleepDsp();
   }
 
   // A peripheral woke the link while its clock was stopped: the bus comes back for what it has to
@@ -642,6 +717,17 @@ struct BoundDevice : audio_input::Recorder {
     if (read<uint16_t>(kStateStatus) & read<uint16_t>(kWakeEnable) & sources) {
       allowWakes(false);
       executor.spawn(wakeForPeripheral());
+    }
+  }
+
+  // And the display codec's responses, which whatever sent it commands takes too.
+  void takeCodecInterrupt() {
+    if (!monitors)
+      return;
+    try {
+      monitors->interrupt();
+    } catch (const std::exception &error) {
+      base::logError("%s: the display codec's responses failed: %s.", name.c_str(), error.what());
     }
   }
 
@@ -714,8 +800,8 @@ struct BoundDevice : audio_input::Recorder {
       files.libraries.push_back(readFile(kDspDirectory, kDspLibrary));
       dsp = std::make_unique<Dsp>(executor,
                                   Dsp::Controller{mmio, processingPipe, positions, bars[4], dspSize,
-                                                  base::DeviceRef(access.handle()), streamIndex,
-                                                  kStreamTag, wide},
+                                                  base::DeviceRef(access.handle()),
+                                                  speakerStream.index, speakerStream.tag, wide},
                                   std::move(files));
       // The speakers' path, from the topology and the modules the firmware and its library
       // carry: the host's 16-bit stereo at 48 kHz through the playback stream's tag, and the
@@ -734,6 +820,8 @@ struct BoundDevice : audio_input::Recorder {
       }
       if (streamIndex)
         makeMicrophones(numbers);
+      if (monitors)
+        makeMonitorPath(numbers);
     }
     co_await dsp->boot();
 
@@ -763,26 +851,38 @@ struct BoundDevice : audio_input::Recorder {
     co_return true;
   }
 
-  // The microphones' path, from PDI 2 and the link's input tag through their topology to the
-  // host's 16-bit stereo at 48 kHz, with numbers the speakers' path does not have, and its
-  // processing off, which is how Linux has it until told otherwise. The speakers do without it.
-  void makeMicrophones(sof::Numbers &numbers) {
+  // A path the speakers do without, from the copier `from` of the topology `file` names, with
+  // numbers theirs does not have and its processing off, which is how Linux has it until told
+  // otherwise; or empty, after logging that there is no `what`.
+  sof::Path makePath(const char *file, const char *from, const sof::PathParams &params,
+                     sof::Numbers &numbers, const char *what) {
+    sof::Path path;
     const char *refused = "it could not be read";
     try {
       sof::Topology topology;
-      auto file = readFile(kDspDirectory, kMicrophoneTopology);
-      refused = sof::parseTopology(file, topology);
-      if (!refused) {
-        sof::PathParams params{48000, 2, 16, kStreamTag, kStreamTag, link, kMicrophonePdi, false};
-        refused =
-            sof::buildPath(topology, dsp->images(), kMicrophoneLink, params, numbers, microphones);
-      }
+      auto bytes = readFile(kDspDirectory, file);
+      refused = sof::parseTopology(bytes, topology);
+      if (!refused)
+        refused = sof::buildPath(topology, dsp->images(), from, params, numbers, path);
     } catch (const std::exception &) {
     }
     if (refused) {
-      microphones = {};
-      base::logError("%s: no microphones: %s: %s.", name.c_str(), kMicrophoneTopology, refused);
+      path = {};
+      base::logError("%s: no %s: %s: %s.", name.c_str(), what, file, refused);
     }
+    return path;
+  }
+  // The microphones' path, from PDI 2 and the link's input tag to the host's 16-bit stereo at
+  // 48 kHz; and the monitors', from the same to the display codec's link through their own tag.
+  void makeMicrophones(sof::Numbers &numbers) {
+    microphones = makePath(kMicrophoneTopology, kMicrophoneLink,
+                           {48000, 2, 16, kStreamTag, kStreamTag, link, kMicrophonePdi, false},
+                           numbers, "microphones");
+  }
+  void makeMonitorPath(sof::Numbers &numbers) {
+    monitorPath = makePath(kMonitorTopology, kMonitorHost,
+                           {48000, 2, 16, monitorStream.tag, monitorStream.tag, 0, 0, false},
+                           numbers, "sound on monitors");
   }
 
   // Each hibernating amplifier woken, or booted again where it lost its firmware.
@@ -852,14 +952,13 @@ struct BoundDevice : audio_input::Recorder {
     co_return true;
   }
 
-  // Decouples the stream at `offset`, `index` among all the controller's, from its link by the
-  // processing pipe, so it carries samples between memory and the DSP's host gateway with
-  // kStreamTag, and gives it a ring of periods of `bytes`: its descriptors at `descriptors` and its
-  // samples, silent, at `pcm`, a page to a period.
-  base::Async<bool> layOut(size_t offset, unsigned index, size_t descriptors, size_t pcm,
-                           uint32_t bytes) {
+  // Decouples a stream from its link by the processing pipe, so it carries samples between memory
+  // and the DSP's host gateway with its tag, and gives it a ring of periods of `bytes`: its
+  // descriptors at `descriptors` and its samples, silent, at `pcm`, a page to a period.
+  base::Async<bool> layOut(const Stream &each, size_t descriptors, size_t pcm, uint32_t bytes) {
+    auto offset = each.registers;
     writeAt<uint32_t>(processingPipe, kPipeControl,
-                      readAt<uint32_t>(processingPipe, kPipeControl) | uint32_t{1} << index);
+                      readAt<uint32_t>(processingPipe, kPipeControl) | uint32_t{1} << each.index);
     write<uint8_t>(offset, 0);
     require(co_await wait<uint8_t>(offset, kRun, 0), "HDA stream did not stop");
     write<uint8_t>(offset, 1);
@@ -876,7 +975,7 @@ struct BoundDevice : audio_input::Recorder {
     write<uint32_t>(offset + 8, bytes * Ring::kPeriods);
     write<uint16_t>(offset + 0x0c, Ring::kPeriods - 1);
     write<uint16_t>(offset + 0x12, kFormat);
-    write<uint8_t>(offset + 2, kStreamTag << 4);
+    write<uint8_t>(offset + 2, static_cast<uint8_t>(each.tag << 4));
     write<uint8_t>(offset + 3, kStreamStatus);
     write<uint8_t>(offset, 0x1c);
     co_return true;
@@ -889,7 +988,7 @@ struct BoundDevice : audio_input::Recorder {
 
   // The link side of a stream, as hda_link_dma_hw_params has it: stopped, reset, then given the tag
   // and the format.
-  base::Async<bool> configureLinkStream(volatile uint8_t *side) {
+  base::Async<bool> configureLinkStream(volatile uint8_t *side, uint8_t tag, uint16_t format) {
     auto control = readAt<uint32_t>(side, 0) & ~kLinkStreamRun;
     writeAt<uint32_t>(side, 0, control | kLinkStreamReset);
     co_await delay(executor, 3);
@@ -900,8 +999,8 @@ struct BoundDevice : audio_input::Recorder {
     require(co_await waitAt<uint32_t>(side, 0, kLinkStreamReset, 0),
             "the link stream did not leave reset");
     control = readAt<uint32_t>(side, 0) & ~(kLinkStreamRun | kLinkStreamTag);
-    writeAt<uint32_t>(side, 0, control | uint32_t{kStreamTag} << 20);
-    writeAt<uint16_t>(side, kLinkStreamFormat, kLinkFormat);
+    writeAt<uint32_t>(side, 0, control | uint32_t{tag} << 20);
+    writeAt<uint16_t>(side, kLinkStreamFormat, format);
     co_return true;
   }
   void runLinkStream(volatile uint8_t *side, bool run) {
@@ -922,69 +1021,240 @@ struct BoundDevice : audio_input::Recorder {
     co_return true;
   }
 
+  // A session's stream, of periods of `frames`, set up to play to its monitor or to the speakers,
+  // which throws where the speakers fail; a monitor that does is given up on.
+  base::Async<bool> prepare(uint32_t frames) {
+    periodBytes = frames * 4;
+    ring.reset(periodBytes);
+    discarding = false;
+    stream = target ? &monitorStream : &speakerStream;
+    if (!target) {
+      co_await powerUp();
+      co_await configureStream();
+      co_return true;
+    }
+    ++monitorGeneration;
+    std::string failure;
+    try {
+      co_await dsp->boot();
+      co_await monitors->open(stream->tag);
+      co_await monitors->play(target->port, stream->tag);
+      co_await configureMonitorStream();
+    } catch (const std::exception &error) {
+      failure = error.what();
+    }
+    if (!failure.empty())
+      discard(failure.c_str());
+    co_return true;
+  }
+
   // The speakers' stream through the DSP, as Linux's SOF sets it up: the controller's first output
   // stream carries the samples from memory to the DSP's host gateway, and the stream's link side,
   // with the same tag among the link's own, carries what the pipelines make from the DSP's ALH
   // gateway to the SoundWire link, whose stream map takes the tag and whose PCMSyCM for PDI 3 takes
   // the tag's two channels. Then the pipelines are built. The DSP is booted already, so its loader
   // no longer needs the stream.
-  base::Async<bool> configureStream(uint32_t frames) {
-    periodBytes = frames * 4;
-    ring.reset(periodBytes);
-    co_await layOut(stream, streamIndex, kBdlOffset, kPcmOffset, periodBytes);
-    co_await configureLinkStream(linkStream);
+  base::Async<bool> configureStream() {
+    co_await layOut(*stream, kBdlOffset, kPcmOffset, periodBytes);
+    co_await configureLinkStream(stream->link, stream->tag, kLinkFormat);
     writeAt<uint16_t>(multiLink, kLinkStreams,
-                      readAt<uint16_t>(multiLink, kLinkStreams) | (1u << kStreamTag));
+                      readAt<uint16_t>(multiLink, kLinkStreams) | (1u << stream->tag));
     mapChannels(kPdi, 0);
     co_await sendAll(playback.setup);
     built = true;
     co_return true;
   }
+  // And a monitor's, whose link side carries the samples from the DSP's HDA gateway to the display
+  // codec's link, which takes its tag already.
+  base::Async<bool> configureMonitorStream() {
+    co_await layOut(*stream, kBdlOffset, kPcmOffset, periodBytes);
+    co_await configureLinkStream(stream->link, stream->tag, DisplayCodec::kFormat);
+    built = true;
+    co_await sendAll(monitorPath.setup);
+    co_return true;
+  }
 
-  // As Linux starts it: the SoundWire stream, the link side's DMA, the pipelines from the link's
-  // end, and then the host's DMA.
+  // As Linux starts it: the SoundWire stream, or the codec, which is ready; the link side's DMA,
+  // the pipelines from the link's end, and then the host's DMA.
   base::Async<bool> startStream() {
-    co_await bus->enable(kSpeakerStream);
-    enabled = true;
-    runLinkStream(linkStream, true);
-    co_await sendAll(playback.startLink);
-    co_await sendAll(playback.startHost);
+    if (!target) {
+      co_await bus->enable(kSpeakerStream);
+      enabled = true;
+      co_await runStream(playback);
+      co_return true;
+    }
+    std::string failure;
+    try {
+      if (!discarding)
+        co_await runStream(monitorPath);
+    } catch (const std::exception &error) {
+      failure = error.what();
+    }
+    if (!failure.empty())
+      discard(failure.c_str());
+    if (!running)
+      play();
+    co_return true;
+  }
+  base::Async<bool> runStream(const sof::Path &path) {
+    runLinkStream(stream->link, true);
+    co_await sendAll(path.startLink);
+    co_await sendAll(path.startHost);
+    play();
+    write<uint8_t>(stream->registers, 0x1c | kRun);
+    require(co_await wait<uint8_t>(stream->registers, kRun, kRun), "HDA stream did not start");
+    co_return true;
+  }
+  void play() {
     observedClock = read<uint32_t>(kWallClock);
     progressedAt = now();
     running = true;
     streamStarted.notify();
-    write<uint8_t>(stream, 0x1c | kRun);
-    require(co_await wait<uint8_t>(stream, kRun, kRun), "HDA stream did not start");
-    co_return true;
   }
 
   // As Linux stops it: the pipelines paused from the host's end, the link side's DMA and the
   // SoundWire stream stopped, then the host's DMA; then the pipelines taken down, the link given
   // up and the stream coupled again, and the chain powered down.
   base::Async<bool> stopStream() {
+    if (target) {
+      co_await stopMonitorStream();
+      co_return true;
+    }
     running = false;
     if (built) {
       co_await sendAll(playback.stopHost);
       co_await sendAll(playback.stopLink);
     }
-    if (linkStream)
-      runLinkStream(linkStream, false);
+    runLinkStream(stream->link, false);
     if (powered)
       co_await bus->disable(kSpeakerStream);
     enabled = false;
-    write<uint8_t>(stream, 0);
-    require(co_await wait<uint8_t>(stream, kRun, 0), "HDA stream did not stop");
+    write<uint8_t>(stream->registers, 0);
+    require(co_await wait<uint8_t>(stream->registers, kRun, 0), "HDA stream did not stop");
     if (built) {
       built = false;
       co_await sendAll(playback.teardown);
     }
     writeAt<uint16_t>(multiLink, kLinkStreams,
-                      readAt<uint16_t>(multiLink, kLinkStreams) & ~(1u << kStreamTag));
+                      readAt<uint16_t>(multiLink, kLinkStreams) & ~(1u << stream->tag));
     writeAt<uint16_t>(linkRegisters, pcmChannelMap(kPdi), 0);
-    couple(streamIndex);
+    couple(stream->index);
     if (powered)
       co_await powerDown();
     co_return true;
+  }
+
+  // Steps taken whether or not those before them worked, since the speakers go on. The first that
+  // failed is told of.
+  struct Attempts {
+    const char *what;
+    bool told = false;
+  };
+  base::Async<bool> attempt(Attempts &attempts, base::Async<bool> &&step) {
+    try {
+      co_await step;
+    } catch (const std::exception &error) {
+      if (!std::exchange(attempts.told, true))
+        base::logWarning("%s: the %s did not stop cleanly: %s.", name.c_str(), attempts.what,
+                         error.what());
+    }
+    co_return true;
+  }
+
+  // A monitor's stream stopped in the same order, and its codec closed, now if it failed or else
+  // unless another follows.
+  base::Async<bool> stopMonitorStream() {
+    running = false;
+    Attempts attempts{"monitor"};
+    bool taken = std::exchange(built, false) && dsp->running();
+    if (taken) {
+      co_await attempt(attempts, sendAll(monitorPath.stopHost));
+      co_await attempt(attempts, sendAll(monitorPath.stopLink));
+    }
+    runLinkStream(stream->link, false);
+    co_await monitors->stop();
+    write<uint8_t>(stream->registers, 0);
+    if (!co_await wait<uint8_t>(stream->registers, kRun, 0))
+      base::logWarning("%s: the monitor's HDA stream did not stop.", name.c_str());
+    if (taken)
+      for (auto &message : monitorPath.teardown)
+        co_await attempt(attempts, dsp->run(message));
+    couple(stream->index);
+    if (discarding)
+      co_await monitors->close();
+    if (!suspended)
+      executor.spawn(closeMonitorsWhenIdle(++monitorGeneration));
+    co_return true;
+  }
+
+  // Playback failed. A monitor is given up on as it is lit now, its sound dropped until the session
+  // moves elsewhere; without the speakers there is no device. Whether there is one still.
+  bool fail(const char *reason) {
+    if (target) {
+      discard(reason);
+      return true;
+    }
+    base::logError("%s: the speakers failed: %s.", name.c_str(), reason);
+    shutdown();
+    return false;
+  }
+  void discard(const char *reason) {
+    base::logError("%s: %s does not play: %s.", name.c_str(), target->name.c_str(), reason);
+    discarding = true;
+    discardTicks = 0;
+    write<uint8_t>(stream->registers, 0);
+    refused.push_back(*target);
+    publish();
+  }
+
+  // The speakers, and each monitor that is lit, takes sound and has not failed since it was: named
+  // by its model, wherever it is plugged in.
+  void publish() {
+    if (!ready || dead)
+      return;
+    std::vector<Output> now{{"speakers", "Speakers", "intelaudio:" + name}};
+    if (monitors && !monitorPath.setup.empty()) {
+      const auto &lit = monitors->lit();
+      std::erase_if(refused, [&](const auto &each) { return !std::ranges::contains(lit, each); });
+      for (const auto &each : lit)
+        if (DisplayCodec::pinOf(each.port) && !std::ranges::contains(refused, each))
+          now.push_back({outputOf(each), each.name, "display:" + each.model, true});
+    }
+    publishOutputs(std::move(now));
+  }
+  static std::string outputOf(const Monitors::Monitor &monitor) {
+    char text[16];
+    snprintf(text, sizeof(text), "pin-%x", DisplayCodec::pinOf(monitor.port));
+    return text;
+  }
+
+  // The display's driver told of its monitors. One lit anew has lost what its pin was told.
+  void monitorsChanged() {
+    if (dead || suspended)
+      return;
+    publish();
+    if (target && !discarding)
+      executor.spawn(playAgain());
+  }
+  base::Task playAgain() {
+    auto held = co_await controls.lock();
+    if (dead || suspended || !target || discarding)
+      co_return;
+    const auto &lit = monitors->lit();
+    auto found = std::ranges::find_if(lit, [&](const auto &each) {
+      return each.port == target->port && each.model == target->model;
+    });
+    if (found == lit.end() || found->lit == target->lit)
+      co_return;
+    *target = *found;
+    std::string failure;
+    try {
+      co_await monitors->play(target->port, stream->tag);
+    } catch (const std::exception &error) {
+      failure = error.what();
+    }
+    if (!failure.empty())
+      discard(failure.c_str());
   }
 
   // The microphones' stream, as Linux's SOF sets it up and starts it: the SoundWire ports and the
@@ -1005,8 +1275,9 @@ struct BoundDevice : audio_input::Recorder {
     write<uint32_t>(kPowerControl, power & ~kLinkSleeps);
     co_await bus->prepare(kMicrophoneStream);
     co_await codec->startMicrophones();
-    co_await layOut(kInputStream, 0, kInputBdlOffset, kInputPcmOffset, capture.periodBytes);
-    co_await configureLinkStream(inputLinkStream);
+    co_await layOut({kInputStream, 0, kStreamTag, inputLinkStream}, kInputBdlOffset,
+                    kInputPcmOffset, capture.periodBytes);
+    co_await configureLinkStream(inputLinkStream, kStreamTag, kLinkFormat);
     mapChannels(kMicrophonePdi, kRecords);
     capture.built = true;
     co_await sendAll(microphones.setup);
@@ -1024,41 +1295,30 @@ struct BoundDevice : audio_input::Recorder {
 
   // As Linux stops it: the link's end of the pipelines paused, the link side's DMA and the
   // SoundWire stream stopped, the host's end paused and its DMA stopped, then the pipelines taken
-  // down and the codec's microphones off. Every step is taken, whether or not those before it
-  // worked, since the speakers go on; the first that failed is told of.
+  // down and the codec's microphones off.
   base::Async<bool> stopInput() {
     capture.recording = false;
     if (!std::exchange(capture.powered, false))
       co_return true;
-    bool told = false;
-    auto attempt = [&](base::Async<bool> &&step) -> base::Async<bool> {
-      try {
-        co_await step;
-      } catch (const std::exception &error) {
-        if (!std::exchange(told, true))
-          base::logWarning("%s: the microphones did not stop cleanly: %s.", name.c_str(),
-                           error.what());
-      }
-      co_return true;
-    };
+    Attempts attempts{"microphones"};
     auto built = std::exchange(capture.built, false) && dsp && dsp->running();
     if (built)
-      co_await attempt(sendAll(microphones.stopLink));
+      co_await attempt(attempts, sendAll(microphones.stopLink));
     runLinkStream(inputLinkStream, false);
-    co_await attempt(bus->disable(kMicrophoneStream));
+    co_await attempt(attempts, bus->disable(kMicrophoneStream));
     if (built)
-      co_await attempt(sendAll(microphones.stopHost));
+      co_await attempt(attempts, sendAll(microphones.stopHost));
     write<uint8_t>(kInputStream, 0);
     if (!co_await wait<uint8_t>(kInputStream, kRun, 0))
       base::logWarning("%s: the HDA input stream did not stop.", name.c_str());
     if (built)
       for (auto &message : microphones.teardown)
-        co_await attempt(dsp->run(message));
+        co_await attempt(attempts, dsp->run(message));
     writeAt<uint16_t>(linkRegisters, pcmChannelMap(kMicrophonePdi), 0);
     couple(0);
     if (capture.linkSlept)
       write<uint32_t>(kPowerControl, read<uint32_t>(kPowerControl) | kLinkSleeps);
-    co_await attempt(codec->stopMicrophones());
+    co_await attempt(attempts, codec->stopMicrophones());
     if (!suspended)
       executor.spawn(sleepLinkWhenIdle(++linkGeneration));
     co_return true;
@@ -1132,22 +1392,30 @@ struct BoundDevice : audio_input::Recorder {
   }
 
   // As drivers/hda's: the wall clock counts the wraps a late observation cannot see in the
-  // position.
+  // position. It alone moves a monitor's stream whose sound is dropped.
   bool progress() {
     if (!running || dead)
       return !dead;
-    auto status = read<uint8_t>(stream + 3);
-    if (status & 0x18) {
-      base::logError("%s: the HDA stream failed (status %#x).", name.c_str(), status);
-      shutdown();
-      return false;
+    auto status = discarding ? uint8_t{0} : read<uint8_t>(stream->registers + 3);
+    if (status & (kDescriptorError | kFifoError)) {
+      base::logError("%s: the HDA stream's status is %#x.", name.c_str(), status);
+      return fail("the HDA stream failed");
     }
     auto clock = read<uint32_t>(kWallClock);
     auto elapsed = static_cast<uint32_t>(clock - observedClock);
     if (elapsed >= periodBytes / 4 * Ring::kPeriods * kTicksPerFrame / 2)
       base::logWarning("%s: %u ms passed between position reads; playback may have skipped.",
                        name.c_str(), elapsed / 24000);
-    auto position = read<uint32_t>(kDmaPosition + 0x20 * streamIndex);
+    uint32_t position = 0;
+    if (discarding) {
+      discardTicks += elapsed;
+      auto frames = discardTicks / kTicksPerFrame;
+      discardTicks %= kTicksPerFrame;
+      position =
+          static_cast<uint32_t>((ring.total() + frames * 4) % (periodBytes * Ring::kPeriods));
+    } else {
+      position = read<uint32_t>(kDmaPosition + 0x20 * stream->index);
+    }
     bool moved = false;
     auto played = [&](unsigned index, int slotIndex) {
       moved = true;
@@ -1160,17 +1428,15 @@ struct BoundDevice : audio_input::Recorder {
     };
     bool okay = ring.advance(position, uint64_t{elapsed} / kTicksPerFrame * 4, played);
     if (!okay) {
-      base::logError("%s: DMA position %#x is outside its playback ring.", name.c_str(), position);
-      shutdown();
-      return false;
+      base::logError("%s: the DMA position is %#x.", name.c_str(), position);
+      return fail("the DMA position is outside its ring");
     }
     observedClock = clock;
     if (moved)
       progressedAt = now();
-    if (now() - progressedAt >= 500000) {
-      base::logError("%s: DMA position stopped advancing at %#x.", name.c_str(), position);
-      shutdown();
-      return false;
+    if (now() - progressedAt >= 500000 && !discarding) {
+      base::logError("%s: the DMA position stays at %#x.", name.c_str(), position);
+      return fail("the DMA position stopped advancing");
     }
     return true;
   }
@@ -1193,11 +1459,13 @@ struct BoundDevice : audio_input::Recorder {
     retirePayload();
     prepared = false;
     owner = nullptr;
+    target.reset();
+    stream = &speakerStream;
     co_return SystemCallError::kSuccess;
   }
 
   // Stops playback and recording where they are and takes the controls until the speakers are back.
-  // Queued periods complete as played, as drivers/hda's do. The link goes down with the controller.
+  // Queued periods complete as played, as drivers/hda's do. The links go down with the controller.
   base::Async<bool> suspend() {
     suspendHeld.emplace(co_await controls.lock());
     suspended = true;
@@ -1214,6 +1482,8 @@ struct BoundDevice : audio_input::Recorder {
       base::logWarning("%s: the speakers did not stop for suspend: %s.", name.c_str(),
                        error.what());
     }
+    if (monitors)
+      co_await monitors->close();
     for (auto &slot : slots) {
       if (slot.busy && !slot.done) {
         slot.done = true;
@@ -1266,10 +1536,8 @@ struct BoundDevice : audio_input::Recorder {
           throw std::runtime_error(reason ? reason : "MSI programming failed");
         co_await initialize();
         co_await bringUp();
-        if (prepared) {
-          co_await powerUp();
-          co_await configureStream(periodBytes / 4);
-        }
+        if (prepared)
+          co_await prepare(periodBytes / 4);
         if (resumeRunning)
           co_await startStream();
         if (resumeRecording && !co_await tryInput())
@@ -1283,6 +1551,7 @@ struct BoundDevice : audio_input::Recorder {
     suspended = false;
     suspendHeld.reset();
     resumed.notify();
+    monitorsChanged();
   }
 };
 
@@ -1314,7 +1583,9 @@ base::Task pump(BoundDevice &device) {
     if (!device.progress())
       co_return;
     device.collectInput();
-    device.write<uint8_t>(device.stream + 3, kStreamStatus);
+    for (const auto *stream : {&device.speakerStream, &device.monitorStream})
+      if (stream->registers)
+        device.write<uint8_t>(stream->registers + 3, kStreamStatus);
     if (device.capture.powered)
       device.write<uint8_t>(kInputStream + 3, kStreamStatus);
     // The wait in watchdog moves with the timer.
@@ -1323,6 +1594,7 @@ base::Task pump(BoundDevice &device) {
     if (device.dsp)
       device.dsp->interrupt();
     device.takeLinkInterrupt();
+    device.takeCodecInterrupt();
     device.interrupt.acknowledge();
     device.write<uint32_t>(kIntctl, device.read<uint32_t>(kIntctl) | kGlobalInterrupt);
   }
@@ -1352,13 +1624,16 @@ base::Task watchdog(BoundDevice &device) {
   }
 }
 
-// Brings the speakers up after binding, holding the controls, and lists them and the microphones
-// once they play.
+// Brings the speakers up after binding, holding the controls, lists them and the microphones once
+// they play, and follows the monitors.
 base::Task bringUpAfterBinding(BoundDevice &device) {
   auto held = co_await device.controls.lock();
   try {
     co_await device.bringUp();
-    device.publishOutputs({{"speakers", "Speakers", "intelaudio:" + device.name}});
+    device.ready = true;
+    device.publish();
+    if (device.monitors && !device.monitorPath.setup.empty())
+      device.executor.spawn(device.monitors->follow());
     if (!device.microphones.setup.empty())
       device.input.publish(
           {{"microphones", "Microphone", "intelaudio:" + device.name + ":microphones"}});
@@ -1412,6 +1687,16 @@ public:
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    // A monitor's output names its pin.
+    std::optional<Monitors::Monitor> target;
+    if (listed->display)
+      for (const auto &each : device_.monitors->lit())
+        if (listed->identifier == device_.outputOf(each))
+          target = each;
+    if (listed->display && !target) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
     base::Pageset shared;
     try {
       device_.payload = base::Pageset::create(kPayloadSize, kPagesetRevocable);
@@ -1422,8 +1707,8 @@ public:
       shared = device_.payload.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                          PagesetRights::kObserve | PagesetRights::kRead |
                                          PagesetRights::kWrite);
-      co_await device_.powerUp();
-      co_await device_.configureStream(frames);
+      device_.target = target;
+      co_await device_.prepare(frames);
     } catch (const std::exception &error) {
       base::logError("%s: audio configuration failed: %s.", device_.name.c_str(), error.what());
       device_.shutdown();
@@ -1601,6 +1886,10 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
+    if (device_.target) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
     try {
       co_await device_.setVolume(decibels);
       context.reply();
@@ -1634,8 +1923,9 @@ public:
       list[index].setIdentifier(output.identifier.c_str());
       list[index].setName(output.name.c_str());
       list[index].setIdentity(output.identity.c_str());
-      list[index].setKind(::AudioOutput::OutputKind::BUILT_IN);
-      list[index].setVolume(true);
+      list[index].setKind(output.display ? ::AudioOutput::OutputKind::DISPLAY
+                                         : ::AudioOutput::OutputKind::BUILT_IN);
+      list[index].setVolume(!output.display);
     }
     context.results().setGeneration(device_.outputsGeneration);
     context.reply();

@@ -132,6 +132,8 @@ std::optional<Plan> Monitor::plan(const display::Timing &timing) const {
   plan.bitsPerPixel = kBitsPerPixel;
   plan.setLink(linkOf(*link));
   plan.sink = found_->sink.capabilities;
+  auto edid = display::parseEdid(found_->edid);
+  plan.sound = edid && edid->audio.stereo48k();
   return plan;
 }
 

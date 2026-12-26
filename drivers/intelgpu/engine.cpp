@@ -109,7 +109,7 @@ Engine::Engine(base::Executor &executor, const Mmio &mmio)
       aux_(mmio, kPortA), phy_(mmio, kPortA),
       ddi_(executor, mmio, kPortA, 0, aux_, phy_, "The panel"), panelPower_(executor, mmio),
       monitors_{{{executor, mmio, 0, pipeOf(0), "DP-1"}, {executor, mmio, 1, pipeOf(1), "DP-2"}}},
-      pulsed_(executor) {}
+      audio_(executor, mmio), pulsed_(executor) {}
 
 // gen9_write_dc_state: written again until seven reads in a row show it, at most 100 times.
 void Engine::writeDcState(uint32_t state) {
@@ -144,7 +144,7 @@ void Engine::disableDcStates() {
 }
 
 void Engine::allowDc6() {
-  if (!dmcLoaded_ || litPipes()) {
+  if (!dmcLoaded_ || litPipes() || audioPowered_) {
     return;
   }
   mmio_.modify(kWakelockConfig, 0, kWakelockEnable);
@@ -313,6 +313,7 @@ base::Async<bool> Engine::setClock(const cdclk::Setting &to) {
   if (slower) {
     programTrackers(watermarks::bus(to.khz(), to.vcoKhz(), joined_));
   }
+  audio_.clockChanging();
   auto ratio = from->ratio;
   for (const auto &step : cdclk::steps(*from, to)) {
     if (std::exchange(ratio, step.ratio) != step.ratio) {
@@ -329,6 +330,7 @@ base::Async<bool> Engine::setClock(const cdclk::Setting &to) {
   if (!slower) {
     programTrackers(watermarks::bus(to.khz(), to.vcoKhz(), joined_));
   }
+  audio_.clockChanged(to.khz());
   base::logInfo("The display's core clock is %u kHz, from %u.", cdclkKhz(), from->khz());
   co_return true;
 }
@@ -338,6 +340,7 @@ std::optional<cdclk::Setting> Engine::neededClock() const {
   uint32_t needed = 0;
   for (const auto &lit : shown_) {
     needed = std::max(needed, lit ? cdclk::forPixelClock(lit->picture.pixelClockKhz) : 0);
+    needed = std::max(needed, (lit && lit->sound) ? Audio::kSlowestClockKhz : 0);
   }
   return (firmwareClock_ && (needed <= firmwareClock_->khz())) ? firmwareClock_
                                                                : cdclk::atLeast(needed);
@@ -510,7 +513,8 @@ base::Async<bool> Engine::makeRoom(unsigned pipe, const Plan &plan) {
   shown_[pipe] = Lit{.picture = {.pixelClockKhz = plan.timing.pixelClockKhz,
                                  .horizontalTotal = plan.timing.horizontalTotal,
                                  .width = plan.timing.width},
-                     .linkKhz = plan.link.rateKhz};
+                     .linkKhz = plan.link.rateKhz,
+                     .sound = plan.sound};
   auto needed = neededClock();
   auto now = clock();
   if (cdclk::forPixelClock(plan.timing.pixelClockKhz) > cdclkKhz() && (!now || !needed)) {
@@ -623,6 +627,7 @@ bool Engine::initialize(const dmc::Firmware *firmware) {
     return false;
   }
   firmwareClock_ = clock();
+  audio_.clockChanged(cdclkKhz());
   firmwareDemand_ = {mmio_.read(kDemand0), mmio_.read(kDemand1) & ~kDemandRequest};
   memory_ = {.latency01 = mmio_.read(kLatencyLp01),
              .latency23 = mmio_.read(kLatencyLp23),
@@ -857,6 +862,9 @@ base::Async<bool> Engine::lightMonitorNow(unsigned index, Plan &plan, const Surf
     co_return false;
   }
   co_await demand(false);
+  if (plan.sound) {
+    co_await audio_.start(pipe);
+  }
   co_return true;
 }
 
@@ -870,6 +878,9 @@ base::Async<bool> Engine::darkenMonitorNow(unsigned index, const Plan &plan) {
   auto &pipe = pipes_[pipeOf(index)];
   disableDcStates();
   if (shown_[pipe.index()]) {
+    if (shown_[pipe.index()]->sound && pipe.running()) {
+      co_await audio_.stop(pipe);
+    }
     co_await pipe.hide(plan);
     co_await pipe.stop(plan);
     if (monitor.port().connected()) {
@@ -883,6 +894,21 @@ base::Async<bool> Engine::darkenMonitorNow(unsigned index, const Plan &plan) {
   if (!monitorLit()) {
     disableWell(kWell2, "second");
   }
+  allowDc6();
+  co_return true;
+}
+
+base::Async<bool> Engine::powerAudio(bool on, bool wake) {
+  auto held = co_await lock_.lock();
+  if (!on && !audioPowered_) {
+    co_return true;
+  }
+  disableDcStates();
+  if (on && !std::exchange(audioPowered_, true)) {
+    audio_.power();
+  }
+  co_await audio_.wake(on && wake);
+  audioPowered_ = on;
   allowDc6();
   co_return true;
 }

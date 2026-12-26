@@ -361,7 +361,7 @@ const char *buildPath(const Topology &topology, std::span<const Image> images,
     case kDaiInput:
     case kDaiOutput: {
       // A copier: its output format, no features, and its gateway: the host's DMA by its tag, the
-      // ALH stream, or none; the gateway's buffer, four milliseconds of the samples on its side of
+      // link's, or none; the gateway's buffer, four milliseconds of the samples on its side of
       // a copier that plays and of what a copier that records gives; and the gateway's
       // configuration.
       writer.format(*each.output);
@@ -384,8 +384,16 @@ const char *buildPath(const Topology &topology, std::span<const Image> images,
         break;
       }
       auto *daiType = widget->find(kDaiType);
+      if (daiType && daiType->string == "HDA" && plays) {
+        // The link's DMA by its stream's tag, and the gateway's attributes, one word of none.
+        writer.word(nodeType << 8 | (params.linkTag - 1u));
+        writer.word(4 * buffered);
+        writer.word(1);
+        writer.word(0);
+        break;
+      }
       if (!daiType || daiType->string != "ALH")
-        return "the path's DAI copier is not an ALH gateway";
+        return "the path's DAI copier is not a gateway this driver uses";
       // As intel_ace2x.c numbers the PDI's ALH stream, and hda-dai.c the device it maps to.
       auto alh = params.link * 16 + params.pdi + 3 + (params.pdi >= 2 ? 2 : 0);
       auto device = params.link << 8 | params.pdi;

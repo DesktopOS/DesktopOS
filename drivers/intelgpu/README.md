@@ -346,8 +346,8 @@ than it needs:
 - **The display buffer.** Pipe A or B alone has all of it over a joined MBUS. Otherwise A has the
   first half, and B and C the second, by their widths ([watermarks.h](watermarks.h), `shares`). A lit
   pipe's share shrinks, and a frame passes, before another's takes its place.
-- **The core clock.** Raised, where a pixel clock needs more than twice firmware's, to the slowest
-  that is enough ([cdclk.h](cdclk.h)), and back once it does not. Its PLL crawls to the new ratio
+- **The core clock.** Raised, where a pixel clock needs more than twice firmware's, or a monitor's
+  [sound](#a-monitors-sound) more than firmware's, to the slowest that is enough ([cdclk.h](cdclk.h)), and back once it does not. Its PLL crawls to the new ratio
   and the squash waveform changes while the pipes run. The fastest, 480 MHz, takes pixel clocks to
   937.5 MHz.
 - **The power controller** is told the pipes, the core clock, the fastest link and the most memory
@@ -355,6 +355,30 @@ than it needs:
   more is needed and after it where less is, and firmware's values once none is.
 - **The package C latency** is the longest line time's of the lit pipes, or none while the panel's
   refresh varies.
+
+### A monitor's sound
+
+The codec that carries monitors' sound (`8086:2823`) is in the display engine, but answers on the
+audio controller's HD Audio link, so [IntelAudio](../intelaudio/README.md#monitors) drives it and
+this driver does what the display engine's side needs, as i915's `intel_audio.c` has it. It
+presents a third class for that, `display-audio` ([displayaudio.capnp](../displayaudio.capnp)),
+which [sound.cpp](sound.cpp) serves:
+
+- `power` powers the codec for as long as any caller asks, which keeps the DMC from DC5 and DC6,
+  and raises the signal that has it wake on its link. A caller that goes away no longer asks.
+- `monitors` lists the lit monitors whose EDID takes two channels of LPCM at 48 kHz, each with its
+  port, name, model and a count that moves each time it is lit.
+
+[audio.cpp](audio.cpp) has a pipe take sound once its picture runs: the output marked present for
+the codec, a frame, and the time stamps' ratio left to the hardware. It is undone, over two frames,
+before the pipe stops. The time stamps are made from the core clock, so their ratio is written
+again around each change of it, and a pipe with sound keeps that clock at 192 MHz or more, twice the
+codec's.
+
+A suspend to idle takes the codec's power away once the monitors are dark and gives it back on
+waking; `power` returns `kNotReady` in between. The list keeps the monitors through it, and
+changes only once each has been lit again or put out, so sound returns to a monitor that was
+playing instead of moving to the speakers.
 
 ## The display microcontroller
 
@@ -902,4 +926,3 @@ authenticated by the GuC, and vainfo succeeds with
 - Monitors are lit up to 3840x2160, at 8 bits a color without HDR or variable refresh, over a
   single-stream link: one display behind an MST hub or dock, no display stream compression, and no
   Thunderbolt tunnel.
-- A monitor's sound is not carried.

@@ -25,7 +25,7 @@ program_sources += {
   # function for every HID transport.
   'UsbHid': files('usbhid/usbhid.cpp', 'usbhid/interface.cpp', 'hid/report.cpp', 'hid/functions.cpp'),
   # audio/input.cpp is the recording half every sound driver serves the same way.
-  'Hda': files('hda/hda.cpp', 'audio/input.cpp'),
+  'Hda': files('hda/hda.cpp', 'hda/commands.cpp', 'audio/input.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp', 'audio/input.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   # A TPM 2.0 on either of the TCG's interfaces, whose commands Lock builds; see drivers/tpm.md.
@@ -156,6 +156,9 @@ if arch == 'x86_64'
       'intelaudio/dsp.cpp',
       'intelaudio/soffiles.cpp',
       'intelaudio/pipelines.cpp',
+      'intelaudio/displaycodec.cpp',
+      'intelaudio/monitors.cpp',
+      'hda/commands.cpp',
       'audio/input.cpp',
       'firmware/firmware.cpp',
     ),
@@ -166,7 +169,7 @@ if arch == 'x86_64'
     'IntelGpio': ['device', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'LpssI2c': ['device', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'I2cHid': ['device', 'i2c', 'gpio', 'hid', 'acpi', 'power', 'service_registry', 'logger'],
-    'IntelAudio': ['device', 'audio', 'gpio', 'acpi', 'service_registry', 'logger'],
+    'IntelAudio': ['device', 'audio', 'displayaudio', 'gpio', 'acpi', 'service_registry', 'logger'],
   }
   program_libraries += {'AmdMp2': ['pci'], 'LpssI2c': ['pci'], 'IntelAudio': ['pci']}
   service_programs += ['AmdGpio', 'AmdMp2', 'IntelGpio', 'LpssI2c', 'I2cHid', 'IntelAudio']
@@ -194,6 +197,7 @@ if arch == 'x86_64'
   program_sources += {
     'IntelGpu': files(
       'intelgpu/intelgpu.cpp',
+      'intelgpu/audio.cpp',
       'intelgpu/aux.cpp',
       'intelgpu/capture.cpp',
       'intelgpu/ccs.cpp',
@@ -219,13 +223,16 @@ if arch == 'x86_64'
       'intelgpu/pipe.cpp',
       'intelgpu/ppgtt.cpp',
       'intelgpu/queries.cpp',
+      'intelgpu/sound.cpp',
       'intelgpu/submission.cpp',
       'intelgpu/typec.cpp',
       'intelgpu/vbt.cpp',
       'intelgpu/vm.cpp',
     ) + gpuservice_sources,
   }
-  program_schemas += {'IntelGpu': ['device', 'display', 'gpu', 'sensors', 'service_registry', 'logger']}
+  program_schemas += {
+    'IntelGpu': ['device', 'display', 'displayaudio', 'gpu', 'sensors', 'service_registry', 'logger'],
+  }
   program_libraries += {'IntelGpu': ['pci']}
   program_extra_flags += {'IntelGpu': native_context_flags}
   service_programs += ['IntelGpu']
@@ -326,6 +333,7 @@ capnp_schemas += {
   'ethernet': 'drivers/ethernet.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
+  'displayaudio': 'drivers/displayaudio.capnp',
   'gpio': 'drivers/gpio.capnp',
   'gpu': 'drivers/gpu.capnp',
   'hid': 'drivers/hid.capnp',
@@ -646,6 +654,7 @@ intelgpu_engine_test = executable(
   'intelgpu-engine-test',
   files(
     'intelgpu/engine_test.cpp',
+    'intelgpu/audio.cpp',
     'intelgpu/aux.cpp',
     'intelgpu/ddi.cpp',
     'intelgpu/dmc.cpp',
@@ -756,8 +765,8 @@ test(
   ),
 )
 
-# The Sound Open Firmware files the XPS 13's speakers play through and its microphones record
-# through, parsed as the driver does.
+# The Sound Open Firmware files the XPS 13's speakers and monitors play through and its microphones
+# record through, parsed as the driver does.
 soffiles_test = executable(
   'intelaudio-soffiles-test',
   files('intelaudio/soffiles_test.cpp', 'intelaudio/soffiles.cpp', 'intelaudio/pipelines.cpp'),
@@ -772,8 +781,23 @@ test(
     '../firmware/sof/sof-wcl-openmodules.ri',
     '../firmware/sof/sof-sdca-1amp-id2.tplg',
     '../firmware/sof/sof-sdca-mic-id4.tplg',
+    '../firmware/sof/sof-hdmi-pcm5-id5.tplg',
   ),
 )
+
+# The codec in Intel's display engine, on a simulated one. Its coroutines run on the simulated
+# display engine's executor.
+displaycodec_test = executable(
+  'intelaudio-displaycodec-test',
+  files('intelaudio/displaycodec_test.cpp', 'intelaudio/displaycodec.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'intelgpu/simulation',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Intel display codec', displaycodec_test)
 
 # PCI isolation groups, checked against the groups Linux formed on the laptop.
 pcibus_groups_test = executable(

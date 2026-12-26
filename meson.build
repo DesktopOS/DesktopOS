@@ -2541,6 +2541,7 @@ if arch == 'x86_64'
     'sof-wcl-openmodules.ri',
     'sof-sdca-1amp-id2.tplg',
     'sof-sdca-mic-id4.tplg',
+    'sof-hdmi-pcm5-id5.tplg',
     'LICENCE.Intel',
   ]
     desktop_command += ['--entry', '/Firmware/sof/' + name, files('firmware/sof' / name)[0]]

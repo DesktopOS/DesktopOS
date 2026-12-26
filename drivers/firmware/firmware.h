@@ -33,6 +33,10 @@ base::Async<base::Channel> openFirmware(base::Executor &executor);
 base::Async<base::Channel> openByFirmwareName(base::Executor &executor, std::string deviceClass,
                                               std::string firmwareName, uint64_t patience);
 
+// The first device of `deviceClass`, once one is bound, however long that takes: for a driver that
+// makes use of another's device where the machine has one. An invalid channel if the registry goes.
+base::Async<base::Channel> openByClass(base::Executor &executor, std::string deviceClass);
+
 // A device's _DSD properties, as ACPI's Device Properties UUID lays them out (daffd814-...): the
 // integers and strings among them by name, and the children its Hierarchical Data Extension
 // (dbb8e3e6-...) names, in its order, each with the absolute path of the package holding the
