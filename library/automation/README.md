@@ -92,9 +92,9 @@ whether what it read is still current.
 
 A node reports its role, its name (its text, or what an icon or slider describes itself as), its
 tooltip as its description, its value as text, a combo box's options, a range and where in it the
-node is, whether it is checked, enabled, focusable, focused, pressed, expanded, secret or the
-default button, whether `set` takes a value, the actions `execute` takes, its bounds in the window's
-logical units and the part of them in view, and its children. A value longer than
+node is, whether it is checked, enabled, focusable, focused, pressed, expanded, secret, a heading or
+the default button, whether `set` takes a value, the actions `execute` takes, its bounds in the
+window's logical units and the part of them in view, and its children. A value longer than
 `description::kMaximumValue` bytes is cut at a character's end and marked cut.
 
 One answer fits in a message, at most 64 KB, so a large tree is given in parts: each node says how

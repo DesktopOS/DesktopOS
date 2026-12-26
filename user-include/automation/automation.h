@@ -60,8 +60,8 @@ public:
   Desktop(const Desktop &) = delete;
   Desktop &operator=(const Desktop &) = delete;
 
-  // Opens the compositor's service. False if it could not be opened.
-  base::Async<bool> open();
+  // Opens the compositor's service. kAccessDenied for a program that was not given it.
+  base::Async<SystemCallError> open();
 
   // The windows, at once when `since` differs from the list's generation, and otherwise once the
   // list changes, with the generation in `generation`. kAccessDenied without `windows:automate`.

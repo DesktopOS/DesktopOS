@@ -141,6 +141,7 @@ void write(const Control &control, ::Description::Node::Builder into) {
   into.setSecret(control.secret);
   into.setIsDefault(control.isDefault);
   into.setSettable(control.settable);
+  into.setHeading(control.heading);
   auto actions = into.initActions(static_cast<unsigned>(control.actions.size()));
   for (unsigned index = 0; index < actions.size(); ++index) {
     actions.set(index, as<::Description::Action>(control.actions[index]));
@@ -193,6 +194,7 @@ void read(::Description::Node::Reader from, Node &into) {
   into.secret = from.getSecret();
   into.isDefault = from.getIsDefault();
   into.settable = from.getSettable();
+  into.heading = from.getHeading();
   for (auto action : from.getActions()) {
     into.actions.push_back(as<Action>(action));
   }

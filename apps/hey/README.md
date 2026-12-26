@@ -1,8 +1,9 @@
 # hey
 
 `hey` lists the windows and reads, sets and activates a window's controls from the command line,
-over [automation](../../library/automation/README.md). It declares `windows:automate`, so a
-Terminal running with full access can use it; a sandboxed shell cannot pass the scope on.
+over [automation](../../library/automation/README.md). It declares `windows:automate`, which
+[full access](../../library/loader.md#bounded-launches) leaves out, so a shell cannot start it with
+that: the launcher's Run row opens it as itself, in a Terminal of its own.
 
 ```sh
 hey                                     # the windows
@@ -27,7 +28,7 @@ of it after a slash; `hey <window>` prints each control's full path.
 |---|---|
 | `hey` | Lists the windows: number, kind, program, title, and whether each is current, focused, hidden or offers no controls |
 | `hey <window> [get] [<path>]` | Prints the controls from `path` down, one a line: path, role, name, value, range, state and what it takes (`set` and the actions) |
-| `hey <window> get <path> <property>` | Prints one property: `path`, `role`, `name`, `description`, `value`, `options`, `minimum`, `maximum`, `current`, `checked`, `enabled`, `focusable`, `focused`, `pressed`, `expanded`, `secret`, `default`, `settable`, `actions`, `columns`, `bounds`, `shown` or `children` |
+| `hey <window> get <path> <property>` | Prints one property: `path`, `role`, `name`, `description`, `value`, `options`, `minimum`, `maximum`, `current`, `checked`, `enabled`, `focusable`, `focused`, `pressed`, `expanded`, `secret`, `default`, `settable`, `heading`, `actions`, `columns`, `bounds`, `shown` or `children` |
 | `hey <window> rows <path>` | Prints a table's rows under its columns' titles, in the order it shows them |
 | `hey <window> set <path> <value>` | Gives a control a value, as [the protocol](../../library/automation/README.md#the-protocol) says each takes |
 | `hey <window> execute <path> [<action>]` | `focus`, `activate` (the default), `increment`, `decrement`, `expand` or `collapse` |

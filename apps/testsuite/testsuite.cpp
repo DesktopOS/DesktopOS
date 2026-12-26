@@ -19767,7 +19767,7 @@ static int useDialogs() {
     // A modeless dialog of the dialog leaves it the focus, and belongs to it.
     if (!co_await dialog.openDialog(viewer, "Modeless viewer", true)) {
       fail("the modeless dialog did not open.");
-    } else if (!co_await listing.open()) {
+    } else if (co_await listing.open() != desktop::SystemCallError::kSuccess) {
       fail("the compositor's windows could not be listed.");
     } else {
       std::vector<desktop::automation::Window> windows;
@@ -20068,7 +20068,7 @@ static int useHud() {
     // and closed when the window closes. The window is named as Compositor.windows numbers it.
     std::vector<desktop::automation::Window> listed;
     const desktop::automation::Window *neighbour = nullptr;
-    if (co_await desktop.open() &&
+    if (co_await desktop.open() == desktop::SystemCallError::kSuccess &&
         co_await desktop.windows(listed) == desktop::SystemCallError::kSuccess) {
       neighbour = desktop::automation::findWindow(listed, "HUD neighbour");
     }

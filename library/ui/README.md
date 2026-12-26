@@ -884,7 +884,8 @@ description. A text field's value is its text, in asterisks when it is secret; a
 its choice, with its choices as options; a slider's its value, with its range; a color picker's
 its color; a battery's its percentage, and whether it is charging or plugged in; a tab control's
 the chosen tab's title, with the titles as options; a meter's its level as a percentage; and a
-graph's or a graph icon's what it says it reads. Check boxes,
+graph's or a graph icon's what it says it reads. A label in the heading style says that it is one.
+Check boxes,
 radio buttons and marked menu items report whether they are checked, combo boxes and color
 pickers whether they are open, a scroll region how far it can scroll and has, and the default
 button that it is.

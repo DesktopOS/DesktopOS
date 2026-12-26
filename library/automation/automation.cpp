@@ -90,16 +90,16 @@ struct Desktop::State {
 Desktop::Desktop(base::Executor &executor) : executor_(executor) {}
 Desktop::~Desktop() = default;
 
-base::Async<bool> Desktop::open() {
+base::Async<SystemCallError> Desktop::open() {
   if (state_) {
-    co_return true;
+    co_return SystemCallError::kSuccess;
   }
   auto opened = co_await base::openService(executor_, "windows");
   if (!opened.ok()) {
-    co_return false;
+    co_return opened.status();
   }
   state_ = std::make_unique<State>(executor_, opened.handles.service.take());
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<SystemCallError> Desktop::windows(std::vector<Window> &into, uint32_t since,

@@ -2392,7 +2392,7 @@ std::optional<automation::Window> linuxWindow(const char *title, bool close = fa
                     std::optional<automation::Window> &found) -> base::Task {
     automation::Desktop desktop(executor);
     std::vector<automation::Window> windows;
-    if (co_await desktop.open() &&
+    if (co_await desktop.open() == SystemCallError::kSuccess &&
         (co_await desktop.windows(windows) == SystemCallError::kSuccess)) {
       for (const auto &window : windows) {
         if ((window.title == title) && (window.application == applications::kLinux)) {

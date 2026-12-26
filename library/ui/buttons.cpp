@@ -40,6 +40,11 @@ public:
                            [&](std::string_view text) { return tree.measureStyled(style_, text); });
     return {width, line * static_cast<float>(std::max<size_t>(1, lines.size()))};
   }
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    result.heading = style_ == LabelStyle::Heading;
+    return result;
+  }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     const auto &e = node.element;
     auto color = !e.enabled                        ? p.colors.grayText

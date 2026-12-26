@@ -175,6 +175,7 @@ struct Control {
   bool secret = false;    // Its value is masked.
   bool isDefault = false; // Enter presses it when focus is on something Enter does not press.
   bool settable = false;  // It can be given a value.
+  bool heading = false;   // It is a label that names what follows it.
 
   std::vector<Action> actions;
 

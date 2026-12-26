@@ -50,7 +50,7 @@ void complain(SystemCallError status, std::string_view about, std::string_view v
   auto subject = static_cast<int>(about.size());
   switch (status) {
   case SystemCallError::kAccessDenied:
-    fprintf(stderr, "hey: not given windows:automate\n");
+    fprintf(stderr, "hey: permission denied; run it from the launcher's Run row\n");
     break;
   case SystemCallError::kNotFound:
     fprintf(stderr, "hey: nothing is named %.*s\n", subject, about.data());
@@ -124,6 +124,9 @@ void show(const Node &node, int depth) {
   }
   if (node.isDefault) {
     states.push_back("default");
+  }
+  if (node.heading) {
+    states.push_back("heading");
   }
   if (node.shown.empty() && !node.bounds.empty()) {
     states.push_back("out of view");
@@ -215,6 +218,9 @@ std::optional<std::string> property(const Node &node, std::string_view name) {
   if (name == "settable") {
     return yes(node.settable);
   }
+  if (name == "heading") {
+    return yes(node.heading);
+  }
   if (name == "actions") {
     std::string joined;
     for (auto action : node.actions) {
@@ -279,12 +285,13 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
   result = 1;
 
   auto &desktop = session.desktop;
-  if (!co_await desktop.open()) {
-    fprintf(stderr, "hey: the compositor could not be reached\n");
+  auto status = co_await desktop.open();
+  if (status != SystemCallError::kSuccess) {
+    complain(status, "the desktop");
     co_return;
   }
   std::vector<automation::Window> windows;
-  auto status = co_await desktop.windows(windows);
+  status = co_await desktop.windows(windows);
   if (status != SystemCallError::kSuccess) {
     complain(status, "the windows");
     co_return;

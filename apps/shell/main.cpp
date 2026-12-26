@@ -2588,7 +2588,7 @@ private:
   base::Task findHints() {
     Work held(*this);
     if (!desktopOpened_) {
-      desktopOpened_ = co_await desktop_.open();
+      desktopOpened_ = co_await desktop_.open() == SystemCallError::kSuccess;
     }
     std::vector<automation::Window> windows;
     if (!running_ || !hintsWanted_ || !desktopOpened_ ||

@@ -187,7 +187,7 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   }
   check(co_await test.until([&] { return host.frames() > 0; }), "the window presents a frame");
   auto &desktop = reached.desktop;
-  if (!co_await desktop.open()) {
+  if (co_await desktop.open() != SystemCallError::kSuccess) {
     check(false, "the compositor could not be reached");
     co_return;
   }
@@ -233,6 +233,8 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
             name->settable && name->takes(Action::Focus) && !name->bounds.empty() &&
             name->shown == name->bounds,
         "a field reports its value, what it takes and where it is");
+  const auto *heading = description::find(root, "heading");
+  check(heading && heading->heading && name && !name->heading, "a heading says that it is one");
   const auto *volume = description::find(root, "volume");
   check(volume && volume->role == Role::Slider && volume->minimum == 0 && volume->maximum == 1 &&
             volume->current == 0.25f && volume->takes(Action::Increment),
@@ -497,7 +499,8 @@ int useAutomation() {
     auto token = model.lifetime.token();
     auto root = ui::column(
         "root",
-        {ui::field("name", "Name", model.name.bind()), searchField(model),
+        {ui::label("heading", "Order", ui::LabelStyle::Heading),
+         ui::field("name", "Name", model.name.bind()), searchField(model),
          ui::checkbox("agree", "Agree", model.agree.bind()),
          ui::comboBox("flavor", {"Vanilla", "Mint", "Lemon"}, model.flavor.bind()),
          ui::slider("volume", "Volume", model.volume.bind(), 0, 1, 0.25f, 0.5f),

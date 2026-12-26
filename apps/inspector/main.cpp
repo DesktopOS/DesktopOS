@@ -143,8 +143,12 @@ public:
     if (!host.start()) {
       co_return;
     }
-    if (!co_await desktop_.open()) {
-      say("The compositor could not be reached.");
+    auto reached = co_await desktop_.open();
+    if (!running_) {
+      co_return;
+    }
+    if (reached != SystemCallError::kSuccess) {
+      say("The windows could not be listed: " + why(reached) + ".");
       co_return;
     }
     executor_.spawn(followWindows());

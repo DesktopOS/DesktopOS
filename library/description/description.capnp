@@ -132,6 +132,9 @@ struct Description {
     # A table's columns, order and number of rows, and its rows where they are given with it. Null
     # for anything else.
     table @24 :Table;
+
+    # A label that names what follows it.
+    heading @25 :Bool;
   }
 
   # A table: its columns, which of them it is sorted by, how many rows it has, and `rows` of them from
