@@ -15,6 +15,7 @@
 #include "cursor.h"
 #include "pixelformat.h"
 #include "registers.h"
+#include "stream.h"
 #include "surfaces.h"
 
 #include <base/async.h>
@@ -633,7 +634,7 @@ private:
 
 // How `connector`'s display, whose EDID is `edid`, is sent `timing`: over TMDS at the depth its
 // clock leaves room for (tmdsFormatFor), or to a DisplayPort display over the slowest link that
-// carries it (dp::streamFor). None where nothing carries it: over TMDS, past what the display or
+// carries it (streamFor). None where nothing carries it: over TMDS, past what the display or
 // the adaptor in front of it says it takes, or over DisplayPort, past what the link, `link` where
 // training found it and otherwise the fastest both ends take (Connector::maxLink), or a branch
 // device's HDMI port carries. In HDR (`hdr`), also none for a display that does not take HDR10, or

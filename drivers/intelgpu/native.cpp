@@ -49,10 +49,6 @@ constexpr uint32_t kPriorityLow = 0;
 constexpr uint32_t kPriorityNormal = 1;
 constexpr uint32_t kPriorityHigh = 2;
 
-// Where a presented linear surface starts in the GGTT: on a 256 KB boundary, as i915 aligns
-// linear surfaces from display 9 (intel_linear_alignment).
-constexpr uint32_t kScanoutAlignment = 256u << 10;
-
 // Where a display page table starts in the GGTT: on a 2 MB boundary, 512 times the 4 KB a Tile4
 // surface needs, as tgl_plane_min_alignment asks of PLANE_SURF's GGTT address of a DPT.
 constexpr uint32_t kTableAlignment = 2u << 20;
@@ -214,7 +210,7 @@ std::vector<uint64_t> XeBackend::presentModifiers() const {
   return {I915_FORMAT_MOD_4_TILED};
 }
 
-// A buffer of the context's filling the panel. A linear one is mapped into the GGTT the first time
+// A buffer of the context's filling an output. A linear one is mapped into the GGTT the first time
 // it is presented and from then on until its memory goes; a Tile4 one, compressed or not, through a
 // display page table made for its layout, which the memory keeps while it is presented the same
 // way. The display holds both while it may read them. A compressed buffer's flat CCS is cleared
@@ -230,8 +226,14 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   auto memory = static_cast<XeContext::Object &>(object).memory;
   auto &display = gpu_.display();
   auto &buffer = *memory->buffer;
-  auto width = display.width();
-  auto height = display.height();
+  auto size = display.size(request.output);
+  if (!size) {
+    co_return Presented{.error = SystemCallError::kInvalid};
+  }
+  if (!size->width) {
+    co_return Presented{.error = SystemCallError::kNotReady};
+  }
+  auto [width, height] = *size;
   auto stride = uint64_t{request.stride};
   auto compressed = request.modifier == I915_FORMAT_MOD_4_TILED_LNL_CCS;
   auto tiled = compressed || (request.modifier == I915_FORMAT_MOD_4_TILED);
@@ -241,7 +243,7 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   auto alignment = tiled ? kTileBytes : kScanoutAlignment;
   auto format = request.format == DESKTOP_GPU_FORMAT_A2R10G10B10 ? reg::kPlaneFormatXrgb2101010
                                                                  : reg::kPlaneFormatXrgb8888;
-  if ((request.output != 0) || (request.width != width) || (request.height != height) ||
+  if ((request.width != width) || (request.height != height) ||
       ((request.format != DESKTOP_GPU_FORMAT_B8G8R8A8) &&
        (request.format != DESKTOP_GPU_FORMAT_B8G8R8X8) &&
        (request.format != DESKTOP_GPU_FORMAT_A2R10G10B10)) ||
@@ -261,6 +263,7 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
                                       .format = format,
                                       .tiled = tiled,
                                       .compressed = compressed},
+                          .size = *size,
                           .keep = memory,
                           .owner = &xe};
   if (tiled) {
@@ -303,19 +306,19 @@ base::Async<gpuservice::Presented> XeBackend::present(gpuservice::BackendContext
   auto sequence = xe.progress_.nextSequence(kPresentTimeline);
   // The context lets go of what it showed before it closes (XeContext::close), after any present
   // already waiting for the display, which takes them in turn, so it outlives the flip.
-  auto error =
-      co_await display.present(std::move(image), [&xe, sequence, shown = std::move(shown)] {
-        xe.progress_.complete(kPresentTimeline, sequence);
-        shown();
-      });
+  auto error = co_await display.present(request.output, std::move(image),
+                                        [&xe, sequence, shown = std::move(shown)] {
+                                          xe.progress_.complete(kPresentTimeline, sequence);
+                                          shown();
+                                        });
   if (error != SystemCallError::kSuccess) {
     co_return Presented{.error = error};
   }
   const auto &application = xe.owner_;
-  if ((shownApplication_ != application) || (shownModifier_ != request.modifier)) {
-    shownApplication_ = application;
-    shownModifier_ = request.modifier;
-    base::logInfo("GPU: the panel shows %s's buffers, %s.",
+  Shown now{application, request.modifier};
+  if (auto &before = shown_[request.output]; before != now) {
+    before = std::move(now);
+    base::logInfo("GPU: output %u shows %s's buffers, %s.", request.output,
                   application.empty() ? "a client" : application.c_str(),
                   compressed ? "compressed Tile4" : (tiled ? "Tile4" : "linear"));
   }

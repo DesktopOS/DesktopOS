@@ -741,8 +741,8 @@ field at 2200h in its place where 00Eh says there is one, since a DisplayPort 1.
 in the first for older sources and its fastest rate in the second; `SINK_COUNT`; for a branch
 device that describes its downstream ports, the first port's limit on the TMDS clock it sends;
 and the EDID's base block and first extension over I2C at 0x50, unless a branch device has no
-display behind it. The arithmetic is in [dpcd.h](dpcd.h), checked by the `DisplayPort link choices`
-host test ([dpcd_test.cpp](dpcd_test.cpp)). A display's link is at most its DPCD's lanes at the
+display behind it. The arithmetic is in [dpcd.h](../displayport/dpcd.h), checked by the `DisplayPort link choices`
+host test ([dpcd_test.cpp](../displayport/dpcd_test.cpp)). A display's link is at most its DPCD's lanes at the
 slower of its DPCD's rate and the path's (The other connectors), and its modes are those that link
 carries at 24 bits a pixel and a branch device's port passes. Such a display is logged as `DP-2:
 ... over DisplayPort (DPCD 1.2, 4 lanes at HBR2, enhanced framing, TPS3)`.
@@ -802,7 +802,7 @@ locked and aligned, and lit again after being unplugged and plugged back in.
 Where no link within the one that trained carries a mode in RGB, a display whose EDID says it takes
 YCbCr 4:2:2 is sent that instead, at 8 bits a component and 16 a pixel, as amdgpu's
 `create_validate_stream_for_sink` falls back to it for a DisplayPort link that lacks the bandwidth
-(`dp::streamFor` in [dpcd.h](dpcd.h)): the output pipe's encoding set to 4:2:2 with subsampling mode
+(`streamFor` in [stream.h](stream.h)): the output pipe's encoding set to 4:2:2 with subsampling mode
 2 and its dithering's RGB randomness off (`opp1_set_pixel_encoding`), the DPP's output matrix
 amdgpu's BT.709 limited-range one, and the stream encoder's `DP_PIXEL_FORMAT` and MISC0 saying so.
 Those are the values amdgpu wrote on 2026-11-18 for a Lenovo T32p-20 on the laptop's USB-C port,
@@ -1503,7 +1503,7 @@ the display is told so. Which displays and modes offer it, and what they are sen
   `PHYPLL*_PIXCLK_RESYNC_CNTL` taking the pixel clock from it, and `HDMI_CONTROL` packs the deeper
   pixels.
 - Over DisplayPort, ten bits where the EDID says the display takes them and the link carries them,
-  then RGB at eight, then YCbCr 4:2:2 at ten and at eight, with BT.2020's matrix (`dp::streamFor`).
+  then RGB at eight, then YCbCr 4:2:2 at ten and at eight, with BT.2020's matrix (`streamFor`).
 
 Over HDMI the AVI InfoFrame says BT.2020 RGB, in the full range where the display lets the source
 choose one, and a second, the Dynamic Range and Mastering InfoFrame, goes out in generic packet 5.

@@ -7,9 +7,10 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../displayport/dpcd.h"
 #include "aux.h"
-#include "dpcd.h"
 #include "registers.h"
+#include "stream.h"
 #include "vbios.h"
 
 #include <base/async.h>

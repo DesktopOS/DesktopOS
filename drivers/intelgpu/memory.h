@@ -110,6 +110,10 @@ private:
   std::vector<std::function<void()>> invalidators_;
 };
 
+// Where a linear surface the display scans out starts in the GGTT: on a 256 KB boundary, as i915
+// aligns linear surfaces from display 9 (intel_linear_alignment).
+inline constexpr uint32_t kScanoutAlignment = 256u << 10;
+
 // Writes `size` bytes from `start` back from the processor's caches to memory, for what reads them
 // without snooping: the GPU's page walks and the display.
 void writeBack(const void *start, size_t size);
@@ -125,6 +129,9 @@ public:
   // The same as one run of device addresses, which the GPU reaches uncached where `uncached` says
   // so, as XE_BO_FLAG_NEEDS_UC buffers are.
   std::unique_ptr<Buffer> allocateContiguous(size_t size, const char *name, bool uncached);
+  // What the display reads: aligned in the GGTT as a linear surface must be, and uncached there, as
+  // xe maps it, so what the driver draws reaches it by writeBack.
+  std::unique_ptr<Buffer> allocateScanout(size_t size, const char *name);
   // Pages the GPU reaches only by their device addresses, through a VM's page tables or as page
   // tables themselves, and so not in the GGTT (ggtt() is 0).
   std::unique_ptr<Buffer> allocatePages(size_t size, const char *name);
@@ -136,9 +143,12 @@ public:
   Ggtt &ggtt() { return ggtt_; }
 
 private:
-  // Maps a buffer into the driver and, unless `ggtt` is false, into the GGTT.
+  // The device's pages, not placed anywhere. Null after logging why.
+  std::unique_ptr<Buffer> allocateSystem(size_t size, const char *name);
+  // Maps a buffer into the driver and, unless `alignment` is zero, into the GGTT at a multiple of
+  // it.
   std::unique_ptr<Buffer> place(std::unique_ptr<Buffer> buffer, const char *name, bool uncached,
-                                bool ggtt = true);
+                                uint32_t alignment = 0x1000);
 
   base::DeviceRef device_;
   Ggtt &ggtt_;

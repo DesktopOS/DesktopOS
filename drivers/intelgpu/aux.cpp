@@ -50,9 +50,8 @@ constexpr uint8_t kNativeDefer = 0x2;
 constexpr uint8_t kI2cNack = 0x4;
 constexpr uint8_t kI2cDefer = 0x8;
 
-// drm_dp_dpcd_access's 32 tries, and drm_dp_i2c_do_msg's 7 for a deferral, each after the 400 us
-// the DP spec asks for between them.
-constexpr unsigned kNativeTries = 32;
+// drm_dp_i2c_do_msg's 7 tries for a deferral, as drm_dp_dpcd_access's AuxChannel::kPatient, each
+// after the 400 us the DP spec asks for between them.
 constexpr unsigned kI2cTries = 7;
 constexpr auto kRetryWait = std::chrono::microseconds(500);
 
@@ -63,10 +62,16 @@ void pause(std::chrono::microseconds time) {
 }
 } // namespace
 
+bool AuxChannel::powered() const { return mmio_.read(control_) & kPowerRequest; }
+
+void AuxChannel::setPower(bool on) {
+  mmio_.modify(control_, on ? 0 : kPowerRequest, on ? kPowerRequest : 0);
+}
+
 int AuxChannel::transfer(std::span<const uint8_t> send, std::span<uint8_t> reply) {
   // Any transaction firmware or another request left running ends first.
-  if (!mmio_.spin(reg::kAuxControl, kSendBusy, 0, std::chrono::milliseconds(3))) {
-    status_ = mmio_.read(reg::kAuxControl);
+  if (!mmio_.spin(control_, kSendBusy, 0, std::chrono::milliseconds(3))) {
+    status_ = mmio_.read(control_);
     return -1;
   }
 
@@ -79,16 +84,16 @@ int AuxChannel::transfer(std::span<const uint8_t> send, std::span<uint8_t> reply
         packed <<= 8;
         packed |= (at + byte < send.size()) ? send[at + byte] : 0;
       }
-      mmio_.write(reg::kAuxData + static_cast<uint32_t>(at), packed);
+      mmio_.write(data_ + static_cast<uint32_t>(at), packed);
     }
-    mmio_.write(reg::kAuxControl, kSend | (static_cast<uint32_t>(send.size()) << kSizeShift));
+    mmio_.write(control_, kSend | (static_cast<uint32_t>(send.size()) << kSizeShift));
     uint32_t status = 0;
-    if (!mmio_.spin(reg::kAuxControl, kSendBusy, 0, std::chrono::milliseconds(10), &status)) {
+    if (!mmio_.spin(control_, kSendBusy, 0, std::chrono::milliseconds(10), &status)) {
       status_ = status;
       return -1;
     }
     status_ = status;
-    mmio_.write(reg::kAuxControl, status | kDone | kTimeoutError | kReceiveError);
+    mmio_.write(control_, status | kDone | kTimeoutError | kReceiveError);
     if (status & kTimeoutError) {
       continue;
     }
@@ -105,7 +110,7 @@ int AuxChannel::transfer(std::span<const uint8_t> send, std::span<uint8_t> reply
     }
     received = std::min<uint32_t>(received, static_cast<uint32_t>(reply.size()));
     for (uint32_t at = 0; at < received; at += 4) {
-      auto packed = mmio_.read(reg::kAuxData + at);
+      auto packed = mmio_.read(data_ + at);
       for (uint32_t byte = 0; (byte < 4) && (at + byte < received); ++byte) {
         reply[at + byte] = static_cast<uint8_t>(packed >> (24 - 8 * byte));
       }
@@ -125,7 +130,7 @@ bool AuxChannel::request(uint8_t command, uint32_t address, std::span<uint8_t> d
     sent += data.size();
   }
   auto native = command & kNativeWrite;
-  auto tries = native ? kNativeTries : kI2cTries;
+  auto tries = native ? tries_ : std::min(tries_, kI2cTries);
   for (unsigned attempt = 0; attempt < tries; ++attempt) {
     uint8_t reply[kMaxMessage] = {};
     auto received = transfer(std::span(send, sent), std::span(reply, write ? 2 : data.size() + 1));

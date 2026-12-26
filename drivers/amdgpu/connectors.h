@@ -7,7 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "dpcd.h"
+#include "../displayport/sink.h"
 #include "dualmode.h"
 #include "registers.h"
 #include "vbios.h"
@@ -21,22 +21,6 @@
 #include <vector>
 
 namespace desktop::amdgpu {
-
-// A DisplayPort display, or the branch device in front of one, as its DPCD describes it over the
-// connector's AUX channel: its receiver capabilities, how many displays a branch device has
-// behind it, the TMDS clock a branch device's HDMI or DVI port is limited to, if it says, and
-// whether it takes a VSC packet's word for how pixels are encoded, which it is sent BT.2020 with.
-struct DisplayPortSink {
-  dp::Capabilities capabilities;
-  unsigned sinkCount = 0;
-  uint32_t tmdsLimitKhz = 0;
-  bool vscColorimetry = false;
-
-  bool operator==(const DisplayPortSink &other) const {
-    return (capabilities.bytes == other.capabilities.bytes) && (sinkCount == other.sinkCount) &&
-           (tmdsLimitKhz == other.tmdsLimitKhz) && (vscColorimetry == other.vscColorimetry);
-  }
-};
 
 // One display connector other than the panel's, and what is plugged into it.
 struct Connector {
@@ -52,7 +36,7 @@ struct Connector {
   // DDC line and a sink answers on its AUX channel.
   bool connected = false;
   std::optional<DualModeAdaptor> adaptor;
-  std::optional<DisplayPortSink> sink;
+  std::optional<dp::Sink> sink;
   std::vector<uint8_t> edid;
 
   // Moves on each time what is connected changes, so what was learned of a display by training its
@@ -147,8 +131,8 @@ private:
   // A DisplayPort display's DPCD and EDID over the connector's AUX channel, the EDID left empty
   // where it could not be read or a branch device has no display behind it. Nothing if no sink
   // answers, with `why` saying what failed.
-  std::optional<DisplayPortSink> readSink(const Connector &connector, std::vector<uint8_t> &edid,
-                                          std::string &why);
+  std::optional<dp::Sink> readSink(const Connector &connector, std::vector<uint8_t> &edid,
+                                   std::string &why);
 
   const Mmio &mmio_;
   std::vector<Connector> connectors_;

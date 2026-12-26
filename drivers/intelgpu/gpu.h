@@ -43,11 +43,11 @@ class XeBackend;
 class Gpu {
 public:
   // `configuration` maps the function's configuration space, writable, for its message interrupt;
-  // the pageset and reservation keep it mapped. Clients' buffers are presented on `display`, which
-  // must outlive this.
-  Gpu(base::Executor &executor, const Mmio &mmio, Presenting &display, base::Device access,
-      base::Pageset configPages, base::Vmar configMapping, volatile uint8_t *configuration,
-      uint16_t deviceId, uint8_t revision);
+  // the pageset and reservation keep it mapped. Its buffers and its clients' come from `memory`,
+  // and clients' are presented on `display`; those and `access` must outlive this.
+  Gpu(base::Executor &executor, const Mmio &mmio, Memory &memory, Presenting &display,
+      base::DeviceRef access, base::Pageset configPages, base::Vmar configMapping,
+      volatile uint8_t *configuration, uint16_t deviceId, uint8_t revision);
 
   ~Gpu();
 
@@ -120,14 +120,13 @@ private:
   base::Executor &executor_;
   const Mmio &mmio_;
   Presenting &display_;
-  base::Device access_;
+  base::DeviceRef access_;
   base::Pageset configPages_;
   base::Vmar configMapping_;
   volatile uint8_t *configuration_;
   uint16_t deviceId_;
   uint8_t revision_;
-  Ggtt ggtt_;
-  Memory memory_;
+  Memory &memory_;
   Interrupts interrupts_;
   bool interruptsStarted_ = false;
   Gt primary_;

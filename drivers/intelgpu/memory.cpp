@@ -140,7 +140,7 @@ void Ggtt::flush() {
   }
 }
 
-std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
+std::unique_ptr<Buffer> Memory::allocateSystem(size_t size, const char *name) {
   size = (size + kPage - 1) & ~(kPage - 1);
   auto buffer = std::make_unique<Buffer>();
   buffer->size_ = size;
@@ -153,7 +153,17 @@ std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
                    thrown.what());
     return nullptr;
   }
-  return place(std::move(buffer), name, false);
+  return buffer;
+}
+
+std::unique_ptr<Buffer> Memory::allocate(size_t size, const char *name) {
+  auto buffer = allocateSystem(size, name);
+  return buffer ? place(std::move(buffer), name, false) : nullptr;
+}
+
+std::unique_ptr<Buffer> Memory::allocateScanout(size_t size, const char *name) {
+  auto buffer = allocateSystem(size, name);
+  return buffer ? place(std::move(buffer), name, true, kScanoutAlignment) : nullptr;
 }
 
 std::unique_ptr<Buffer> Memory::allocateContiguous(size_t size, const char *name, bool uncached) {
@@ -197,25 +207,14 @@ std::unique_ptr<Buffer> Memory::allocateClient(size_t size, const base::Process 
 }
 
 std::unique_ptr<Buffer> Memory::allocatePages(size_t size, const char *name) {
-  size = (size + kPage - 1) & ~(kPage - 1);
-  auto buffer = std::make_unique<Buffer>();
-  buffer->size_ = size;
-  buffer->addresses_.resize(size / kPage);
-  try {
-    buffer->pages_ = device_.allocate(size, 0, buffer->addresses_.data());
-    buffer->device_ = device_;
-  } catch (const std::exception &thrown) {
-    base::logError("Could not allocate %zu KB for the GPU's %s: %s.", size >> 10, name,
-                   thrown.what());
-    return nullptr;
-  }
-  return place(std::move(buffer), name, false, false);
+  auto buffer = allocateSystem(size, name);
+  return buffer ? place(std::move(buffer), name, false, 0) : nullptr;
 }
 
 // Maps a buffer's pages into the driver, write-back (the kernel maps the machine's memory no other
-// way), and into the GGTT unless `ggtt` is false.
+// way), and into the GGTT unless `alignment` is zero.
 std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char *name,
-                                      bool uncached, bool ggtt) {
+                                      bool uncached, uint32_t alignment) {
   try {
     buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, buffer->size_);
     buffer->bytes_ = reinterpret_cast<uint8_t *>(
@@ -225,10 +224,10 @@ std::unique_ptr<Buffer> Memory::place(std::unique_ptr<Buffer> buffer, const char
     base::logError("Could not map the GPU's %s: %s.", name, thrown.what());
     return nullptr;
   }
-  if (!ggtt) {
+  if (!alignment) {
     return buffer;
   }
-  auto address = ggtt_.reserve(buffer->size_);
+  auto address = ggtt_.reserve(buffer->size_, alignment);
   if (!address) {
     base::logError("The GGTT has no room for the GPU's %s (%zu KB).", name, buffer->size_ >> 10);
     return nullptr;

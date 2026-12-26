@@ -62,9 +62,10 @@ display without a serial number. Each output keeps its framebuffer for the drive
 pageset cannot be revoked.
 
 - **FirmwareFb** serves one output, lit at firmware's mode.
-- **IntelGpu** serves the XPS 13's panel as one output at its EDID's preferred mode, which offers
+- **IntelGpu** serves the XPS 13's panel as output 0 at its EDID's preferred mode, which offers
   variable refresh down to the EDID's slowest rate, 30 Hz on that panel
-  ([Variable refresh](../drivers/intelgpu/README.md#variable-refresh)).
+  ([Variable refresh](../drivers/intelgpu/README.md#variable-refresh)), and an output for each USB-C
+  port, whose monitor it lights on a pipe of its own ([Monitors](../drivers/intelgpu/README.md#monitors)).
 - **VirtioGpu** serves every scanout its device has, with QEMU's EDIDs.
 - **AmdGpu** serves the panel as output 0 and an output for each connector besides it, which it
   lights on a pipe of its own ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)),
@@ -121,13 +122,11 @@ workspace's button from one bar to the other moved the workspace.
 
 ## Limitations
 
-- **One monitor on the laptop.** The AMD driver lights a connector's display on its second pipe
+- **One monitor on the HP laptop.** The AMD driver lights a connector's display on its second pipe
   only, so one is lit at a time beside the panel, over HDMI or DisplayPort, as on the USB-C port
   ([Limitations](../drivers/amdgpu/README.md#limitations)).
 - **The panel has one mode,** firmware's, or its EDID's preferred one after starting with the lid
   closed.
-- **No monitor on the XPS 13.** The Intel driver serves the panel alone
-  ([Limitations](../drivers/intelgpu/README.md#limitations)).
 - **An absolute pointing device reaches only the first output.**
 
 Not built: mirroring for a projector, which needs either composing twice or scaling one

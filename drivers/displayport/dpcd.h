@@ -7,8 +7,6 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "pixelformat.h"
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -19,10 +17,11 @@
 #include <string>
 
 // What a DisplayPort sink's DPCD says it takes, and the link choices amdgpu's display core makes
-// from it for an 8b/10b link without repeaters: the link that carries a mode, and the slower one
-// to try when training fails. Arithmetic only, so it is tested on the build machine
-// (dpcd_test.cpp). See DisplayPort displays in the README.
-namespace desktop::amdgpu::dp {
+// from it for an 8b/10b link without repeaters, which every display driver here makes alike: the
+// link that carries a mode, and the slower one to try when training fails. Arithmetic only, so it
+// is tested on the build machine (dpcd_test.cpp). See DisplayPort displays in
+// drivers/amdgpu/README.md and Monitors in drivers/intelgpu/README.md.
+namespace desktop::dp {
 
 // LINK_BW_SET's rates, in units of 0.27 Gbps a lane.
 inline constexpr uint8_t kRbr = 0x06;
@@ -33,9 +32,10 @@ inline constexpr uint8_t kHbr3 = 0x1e;
 // DP's link rate unit as a symbol clock, in kHz: each lane carries a byte a symbol.
 inline constexpr uint32_t kLinkRateUnitKhz = 27'000;
 
-// The DPCD's addresses this driver reads and writes (drm_dp.h).
+// The DPCD's addresses the drivers read and write (drm_dp.h).
 namespace dpcd {
 inline constexpr uint32_t kReceiverCapabilities = 0x000;
+inline constexpr uint32_t kSupportedLinkRates = 0x010;
 inline constexpr uint32_t kMstmCap = 0x021;
 inline constexpr uint32_t kDownstreamPort0 = 0x080;
 inline constexpr uint32_t kLinkBwSet = 0x100;
@@ -46,20 +46,32 @@ inline constexpr uint32_t kDownspreadCtrl = 0x107;
 inline constexpr uint32_t kChannelCodingSet = 0x108;
 inline constexpr uint32_t kEdpConfigurationSet = 0x10a;
 inline constexpr uint32_t kMstmCtrl = 0x111;
+inline constexpr uint32_t kLinkRateSet = 0x115;
 inline constexpr uint32_t kSinkCount = 0x200;
 inline constexpr uint32_t kDeviceServiceIrqVector = 0x201;
 inline constexpr uint32_t kLaneStatus = 0x202;
 inline constexpr uint32_t kSinkStatus = 0x205;
+inline constexpr uint32_t kSourceOui = 0x300;
 inline constexpr uint32_t kSetPower = 0x600;
 inline constexpr uint32_t kEdpRevision = 0x700;
 inline constexpr uint32_t kExtendedCapabilities = 0x2200;
 inline constexpr uint32_t kFeatureEnumeration = 0x2210;
+inline constexpr uint32_t kProtocolConverterControl0 = 0x3050;
 
 // SET_POWER's states.
 inline constexpr uint8_t kPowerD0 = 1;
 inline constexpr uint8_t kPowerD3 = 2;
 // DOWNSPREAD_CTRL's 0.5% spread, which amdgpu tells every DisplayPort sink of.
 inline constexpr uint8_t kSpreadAmp = 0x10;
+// And its ignoring of the MSA's timing, which variable refresh needs.
+inline constexpr uint8_t kMsaTimingIgnore = 0x80;
+// MAIN_LINK_CHANNEL_CODING_SET's 8b/10b, LANE_COUNT_SET's enhanced framing, and
+// TRAINING_PATTERN_SET's scrambling off.
+inline constexpr uint8_t kCoding8b10b = 1;
+inline constexpr uint8_t kEnhancedFraming = 0x80;
+inline constexpr uint8_t kScramblingDisable = 0x20;
+// PROTOCOL_CONVERTER_CONTROL_0's HDMI rather than DVI out of an adaptor.
+inline constexpr uint8_t kHdmiOutput = 0x01;
 // DPRX_FEATURE_ENUMERATION_LIST's VSC SDP extension for colorimetry, which BT.2020 is sent with.
 inline constexpr uint8_t kVscColorimetry = 0x08;
 } // namespace dpcd
@@ -124,6 +136,8 @@ struct Capabilities {
   bool tps3() const { return bytes[2] & 0x40; }
   bool tps4() const { return bytes[3] & 0x80; }
   bool downspread() const { return bytes[3] & 0x01; }
+  // DP_MSA_TIMING_PAR_IGNORED: the sink can ignore the MSA's timing.
+  bool ignoresMsaTiming() const { return bytes[7] & 0x40; }
   // A branch device, as an adaptor to HDMI, with a downstream port of `downstreamType`: 0
   // DisplayPort, 1 VGA, 2 DVI, HDMI or DP++, 3 another.
   bool branch() const { return bytes[5] & 0x01; }
@@ -207,37 +221,6 @@ inline std::optional<Link> leastCarrying(const Link &verified, const display::Ti
       Link link{rate, lanes};
       if (link.carries(timing, bitsPerPixel)) {
         return link;
-      }
-    }
-  }
-  return std::nullopt;
-}
-
-// What a mode is sent with: the slowest link that carries it, and its pixels' format.
-struct Stream {
-  Link link;
-  PixelFormat format;
-};
-
-// amdgpu_dm's create_validate_stream_for_sink for a DisplayPort display, as far as this driver
-// follows it: RGB over the slowest link within `verified` that carries it, or where none does and
-// the display takes YCbCr 4:2:2 (`ycbcr422`), that over the slowest that carries it. With `deep`,
-// each at 10 bits a component where a link carries that, and otherwise at 8: RGB at 8 bits comes
-// before 4:2:2 at 10, since text loses more to the second than a dithered gradient to the first.
-// None if nothing fits.
-inline std::optional<Stream> streamFor(const Link &verified, const display::Timing &timing,
-                                       bool ycbcr422, bool deep = false) {
-  for (auto encoding : {Encoding::kRgb, Encoding::kYcbcr422}) {
-    if ((encoding == Encoding::kYcbcr422) && !ycbcr422) {
-      break;
-    }
-    for (auto bits : {10u, 8u}) {
-      PixelFormat format{encoding, bits};
-      if ((bits == 10) && !deep) {
-        continue;
-      }
-      if (auto link = leastCarrying(verified, timing, format.bitsPerPixel())) {
-        return Stream{*link, format};
       }
     }
   }
@@ -328,4 +311,21 @@ inline bool fallBack(Link &max, Link &current, Training result) {
   }
   return false;
 }
-} // namespace desktop::amdgpu::dp
+
+// The fastest link left of `fastest` once `failed`, the slowest within it that carries a mode, did
+// not train with `result`: fewer lanes where some did not recover their clock, and otherwise a
+// slower rate. No lanes where none is left. For a driver that trains only links that carry its
+// mode, where fallBack tries every slower one.
+inline Link without(Link fastest, const Link &failed, Training result) {
+  if ((result == Training::kClockLanes23) || (result == Training::kClockLane1)) {
+    fastest.lanes = std::min<uint8_t>(fastest.lanes, (result == Training::kClockLane1) ? 1 : 2);
+  } else if (failed.rate > kRbr) {
+    fastest.rate = slowerRate(failed.rate);
+  } else if ((failed.lanes > 1) && (result != Training::kClockLane0)) {
+    fastest = {kRbr, fewerLanes(failed.lanes)};
+  } else {
+    fastest = {};
+  }
+  return fastest;
+}
+} // namespace desktop::dp

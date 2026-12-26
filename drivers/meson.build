@@ -189,7 +189,7 @@ if arch == 'x86_64'
     '-I' + src_root / 'external' / 'mesa' / 'include' / 'drm-uapi',
   ]
 
-  # The Intel GPU driver: the eDP panel, its backlight and blanking, the GTs, and the xe native
+  # The Intel GPU driver: the eDP panel, monitors on the USB-C ports, the GTs, and the xe native
   # context. See drivers/intelgpu/README.md.
   program_sources += {
     'IntelGpu': files(
@@ -197,8 +197,10 @@ if arch == 'x86_64'
       'intelgpu/aux.cpp',
       'intelgpu/capture.cpp',
       'intelgpu/ccs.cpp',
-      'intelgpu/dmc.cpp',
       'intelgpu/ct.cpp',
+      'intelgpu/ddi.cpp',
+      'intelgpu/display.cpp',
+      'intelgpu/dmc.cpp',
       'intelgpu/engine.cpp',
       'intelgpu/gpu.cpp',
       'intelgpu/gt.cpp',
@@ -209,11 +211,16 @@ if arch == 'x86_64'
       'intelgpu/interrupts.cpp',
       'intelgpu/lrc.cpp',
       'intelgpu/memory.cpp',
+      'intelgpu/monitor.cpp',
       'intelgpu/native.cpp',
+      'intelgpu/output.cpp',
+      'intelgpu/panelpower.cpp',
       'intelgpu/phy.cpp',
+      'intelgpu/pipe.cpp',
       'intelgpu/ppgtt.cpp',
       'intelgpu/queries.cpp',
       'intelgpu/submission.cpp',
+      'intelgpu/typec.cpp',
       'intelgpu/vbt.cpp',
       'intelgpu/vm.cpp',
     ) + gpuservice_sources,
@@ -585,16 +592,28 @@ amdgpu_dualmode_test = executable(
 test('DisplayPort dual-mode adaptors', amdgpu_dualmode_test)
 
 # DisplayPort sinks' capabilities and the links chosen and fallen back to for them.
-amdgpu_dpcd_test = executable(
-  'amdgpu-dpcd-test',
-  files('amdgpu/dpcd_test.cpp'),
+displayport_dpcd_test = executable(
+  'displayport-dpcd-test',
+  files('displayport/dpcd_test.cpp'),
   native: true,
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'user-include',
   ] + first_party_warning_flags,
 )
-test('DisplayPort link choices', amdgpu_dpcd_test)
+test('DisplayPort link choices', displayport_dpcd_test)
+
+# How the AMD GPU driver sends a mode over a DisplayPort link: RGB or YCbCr 4:2:2, at 8 or 10 bits.
+amdgpu_stream_test = executable(
+  'amdgpu-stream-test',
+  files('amdgpu/stream_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('AMD GPU DisplayPort streams', amdgpu_stream_test)
 
 # The Intel GPU driver's reading of the Video BIOS Table: where the OpRegion puts it, the panel entry
 # a PNP ID chooses, and the panel's power sequence, backlight and port.
@@ -607,8 +626,8 @@ intelgpu_vbt_test = executable(
 test('Intel Video BIOS Table', intelgpu_vbt_test)
 
 # The Intel GPU driver's display arithmetic, checked against what xe wrote on the XPS 13: watermarks
-# and buffer allocation, the link, M/N and timings, the C10 PHY's PLL and drive levels, and the DMC
-# firmware's layout.
+# and buffer allocation, the core clock, the link, M/N and timings, the C10 PHY's PLL and drive
+# levels, and the DMC firmware's layout.
 intelgpu_display_test = executable(
   'intelgpu-display-test',
   files('intelgpu/display_test.cpp', 'intelgpu/dmc.cpp'),
@@ -619,6 +638,34 @@ intelgpu_display_test = executable(
   ] + first_party_warning_flags,
 )
 test('Intel display arithmetic', intelgpu_display_test)
+
+# The Intel GPU driver's modesets on a simulated display engine (intelgpu/simulation), which stands
+# in for its registers and for the part of the base library they use: the panel and monitors lit,
+# flipped and darkened, hot plug, links that do not train, and what firmware lit taken over.
+intelgpu_engine_test = executable(
+  'intelgpu-engine-test',
+  files(
+    'intelgpu/engine_test.cpp',
+    'intelgpu/aux.cpp',
+    'intelgpu/ddi.cpp',
+    'intelgpu/dmc.cpp',
+    'intelgpu/engine.cpp',
+    'intelgpu/monitor.cpp',
+    'intelgpu/panelpower.cpp',
+    'intelgpu/phy.cpp',
+    'intelgpu/pipe.cpp',
+    'intelgpu/typec.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-include',
+    meson.current_source_dir() / 'intelgpu/simulation/mmio.h',
+    '-I' + meson.current_source_dir() / 'intelgpu/simulation',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Intel display engine', intelgpu_engine_test)
 
 # The Intel GPU driver's pipe color: CSC coefficients as xe wrote them on the XPS 13, and the
 # degamma and gamma LUTs Output.setColor's transform becomes.

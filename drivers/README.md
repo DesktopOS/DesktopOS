@@ -321,7 +321,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | Bluetooth | Asks a PCIe controller into D3; a serial or USB controller is left as it is | Brings a USB controller up again, and a PCIe controller that did not come back; see [bluetooth.md](bluetooth.md#one-driver-every-controller) |
 | HID touchpad and touchscreen | Nothing | Selects the input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
-| IntelGpu | To idle only, refusing a suspend to RAM: darkens the panel as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights the panel again with the whole frame, or the buffer held, unless it was blanked; see [intelgpu/README.md](intelgpu/README.md#suspending) |
+| IntelGpu | To idle only, refusing a suspend to RAM: darkens its outputs as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights them again with the whole frame, or the buffer held, unless blanked, and a monitor only if it is still there; see [intelgpu/README.md](intelgpu/README.md#suspending) |
 | Firmware framebuffer | Refuse | |
 
 The firmware framebuffer refuses because waking leaves the display engine unprogrammed

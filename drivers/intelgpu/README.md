@@ -3,7 +3,8 @@
 `IntelGpu` drives the Xe3 graphics of the Dell XPS 13 DX13260's Wildcat Lake processor
 (`8086:fd80`, display version 30.02): its display, the built-in eDP panel, which the driver
 lights itself (G2 in the [bring-up plan](../xps13-proposal.md#display-and-gpu)) with variable
-refresh (G4), its backlight and blanking; and its GTs (G5), set up with their GuCs scheduling and
+refresh (G4), its backlight and blanking, and a [monitor](#monitors) on each USB-C port (G3); and
+its GTs (G5), set up with their GuCs scheduling and
 managing their power ([The GT](#the-gt)), and the device is also a GPU programs draw with
 through the [xe native context](#the-xe-native-context) (G7), which
 [ANV](../../ports/mesa/README.md#anv) speaks.
@@ -12,7 +13,7 @@ Register offsets and the order of operations follow Linux's i915 and xe display 
 checked against traces of xe on the laptop: its probe, which powered the panel off and lit it again
 at 5.4 Gbps, and its DPMS off and on. Where the trace and Linux 7.4's source differ, the driver
 follows the trace, which is what ran on this machine. The files holding what the driver takes from
-xe and i915 (the GT's rule tables, the GuC's interface, register names and fields, the C10 PHY's
+xe and i915 (the GT's rule tables, the GuC's interface, register names and fields, the PHYs'
 tables and the logical ring context) carry Intel's notice after their own header, and the image
 installs those notices as `/Desktop/Licenses/intelgpu`.
 
@@ -46,8 +47,7 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
      test, `display_test.cpp`, checks each against the value xe wrote on the laptop. The timing
      generator's guardband is the whole vertical blank less the context latency, rather than xe's
      shorter one from its prefill model.
-   - The CD clock must carry two pixels a clock. The driver keeps the one firmware chose, 288 MHz,
-     and does not plan a mode it cannot carry.
+   - The core clock (CDCLK) must carry two pixels a clock. The one firmware chose, 288 MHz, does.
    - The panel power sequencer's delays are the larger of firmware's registers and the VBT's, as
      `pps_init_delays` takes them, and are written back.
    - Two surfaces of the mode fit in stolen memory, whose size GGC gives (56 MB). The cursor's
@@ -56,20 +56,29 @@ and variable. What the log shows is under [On the laptop](#on-the-laptop).
 5. If the plan fails, or `intelgpu.modeset=0` is on the command line, the driver keeps firmware's
    plane as G1 did ([Keeping firmware's lighting](#keeping-firmwares-lighting)), logging why.
 6. Otherwise it reads the DMC firmware (below), maps its two surfaces into the GGTT with the flags
-   firmware's entries had, powers down whatever firmware lit (as [Blanking](#blanking) does), sets
+   firmware's entries had, powers down whatever firmware lit (the panel as [Blanking](#blanking)
+   does, and a monitor plugged in as the machine started, on whichever pipe), sets
    up the engine's global state, and lights the panel. The first surface is where firmware's plane
    was, at the start of stolen memory, so where the layouts match the boot splash stays on the
    screen through the lighting.
 
 ## The display engine
 
-[engine.cpp](engine.cpp) holds the engine's sequences. Setting up, once:
+[engine.cpp](engine.cpp) holds the engine's sequences and what its three pipes share, from these
+parts: a pipe with its transcoder, plane, cursor, color blocks and interrupts
+([pipe.cpp](pipe.cpp)); a port's DDI and the training of its link ([ddi.cpp](ddi.cpp)); its PHY
+([phy.cpp](phy.cpp)) and AUX channel ([aux.cpp](aux.cpp)); the panel's power sequencer and
+backlight ([panelpower.cpp](panelpower.cpp)); and a USB-C port ([typec.cpp](typec.cpp)) and its
+monitor ([monitor.cpp](monitor.cpp)). The panel is always pipe A's. A host test,
+`engine_test.cpp`, runs them against a simulated engine ([simulation](simulation/display.h)) that
+answers their register accesses as Linux's code expects the hardware to, and fails what a wrong
+order would break. Setting up, once:
 
 - DC states off, through the DMC's wakelock where DC6 was allowed.
 - The power wells: PG1 and pipe A's on, and pipe B's, pipe C's, PG2 and the Type-C PHYs' PICA
   well off, as Linux leaves them while the panel is lit. The VGA plane goes off first.
-- The DBUF's four slices on with the trackers one pipe on a joined MBUS needs, the MBUS joined,
-  pipe A's DBOX credits, and IPC. Every lighting does all but IPC again.
+- The DBUF's four slices on with the trackers one pipe on a joined MBUS needs, the MBUS joined, and
+  IPC. Every lighting from dark does all but IPC again, with the pipe's DBOX credits.
 - The DMC loaded (below).
 
 Lighting the panel takes, in xe's order:
@@ -103,8 +112,9 @@ Darkening reverses it: compression, a frame before the plane, the backlight with
 delay before the PWM stops, the transcoder and timing generator, the DDI function, the sink in
 D3, the DDI buffer and die-to-die link, the panel's power, the PHY's PLL, pipe A's DMC, the MBUS
 unjoined, the DBUF's slices but the first, pipe A's well, and DC6 allowed. The package C latency
-(`LNL_PKG_C_LATENCY`) goes to all ones, as xe writes it with no pipe on. Xe also slows the CD clock
-then, which the driver does not. The DBUF, the MBUS and the latency follow xe's writes in
+(`LNL_PKG_C_LATENCY`) goes to all ones, as xe writes it with no pipe on. Xe also slows the core
+clock then, which the driver does not. With a monitor lit, the MBUS, the DBUF and DC6 are left as
+the monitor needs them ([Sharing the engine](#sharing-the-engine)). The DBUF, the MBUS and the latency follow xe's writes in
 `blank-trace.txt.gz` of the 2026-11-30 capture; on the laptop the panel went dark and lit again with
 them, across a suspend to idle (2026-12-06).
 
@@ -121,10 +131,10 @@ The live address is read every millisecond until the GPU's interrupt runs
 looks once and then at each interrupt of pipe A's: flip done and, while a flip waits, vblank, as
 xe enables them on the laptop, which also enables the pipe's underrun, reported once per
 lighting. Taking them resets the display's other interrupt blocks, as xe's probe does, since
-firmware leaves some enabled. The pipe's registers are in its power well, so lighting programs
+firmware leaves some enabled. Each pipe's registers are in its power well, so lighting programs
 them again and darkening clears them first. A timer wakes a flip still waiting at 100 ms; one
 found landed only then, with no interrupt from the pipe meanwhile, is logged and flips go back
-to polling. The log says "The panel's flips land by interrupt." once they do, and, once, if a flip
+to polling. The log says "Flips land, and monitors come and go, by interrupt." once they do, and, once, if a flip
 landed on a vblank without its flip done. The output reports the panel's EDID and its preferred
 timing's refresh rate. The plane can also show a buffer a GPU client drew
 ([Presenting from the GPU](#presenting-from-the-gpu)) until the next `flush`.
@@ -154,7 +164,7 @@ fits the 24 MB stolen memory has left. With less left the CFB is planned at 2:1 
 each line may then take; where even 4:1 does not fit, or with `intelgpu.fbc=0` on the command
 line, the plane is not compressed.
 
-[engine.cpp](engine.cpp) drives FBC as `intel_fbc.c` does on display 30:
+[pipe.cpp](pipe.cpp) drives FBC as `intel_fbc.c` does on display 30:
 
 - Compression goes on once the plane shows a surface it can take: the compressor's clock ungated
   (wa_18038517565), the CFB's base, the CFB's stride where it is not the plane's, the control
@@ -169,10 +179,9 @@ line, the plane is not compressed.
   compressor's clock is gated again.
 - An underrun turns compression off until the driver restarts, as Linux leaves it.
 
-The log says "The panel's plane is compressed: 1:1 at worst, into 16800 KB of stolen memory at
+The log says "Pipe A's plane is compressed: 1:1 at worst, into 16800 KB of stolen memory at
 32512 KB." the first time compression goes on, and, once, at the first flip a second after that,
-how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2). None of it has run on the
-laptop.
+how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2).
 
 ## The pipe's color
 
@@ -245,22 +254,24 @@ lighting.
 Blanking darkens the panel as above, as Linux's DPMS off does; unblanking copies the whole frame
 into the surface on the screen and lights the panel again, which takes the panel's power cycle and
 power-up delays, about 0.7 seconds on the XPS 13. While dark, with the DMC loaded, DC6 is allowed,
-and with pipe A's well and PG2 off the DMC can enter it.
+and with pipe A's well and PG2 off the DMC can enter it. A monitor's output blanks the same way,
+its link off and the monitor told to sleep, and unblanking trains the link again.
 
 ## Suspending
 
 A suspend to idle, the XPS 13's only sleep, keeps the display engine powered and as it was: the
 driver asks its bus to leave the function in D0 (`keepsPower`,
-[drivers/README.md](../README.md#suspending-to-idle)). It darkens the panel as [Blanking](#blanking) does, as Linux turns the display off for
-s2idle, so the engine reads no memory while the machine sleeps, with DC6 allowed. Flushes
+[drivers/README.md](../README.md#suspending-to-idle)). It darkens the panel and the monitors as
+[Blanking](#blanking) does, as Linux turns the display off for s2idle, so the engine reads no memory while the machine sleeps, with DC6 allowed. Flushes
 meanwhile only gather their rectangles. A buffer the GPU service presents meanwhile is held, as a
 suspended driver holds requests rather than failing them: the compositor does not know the
 machine is going to sleep, and a pass it began just before, as Chromium draws a frame, would
 otherwise fail its present and leave the GPU. The present is answered once waking has lit the
 panel with that buffer, and a later present or a flush takes its place. Waking lights the panel
 again with the whole frame, or the buffer held, unless it was blanked, about 0.7 seconds as
-unblanking takes. Firmware's lighting, kept by the
-fallback, stays as it is through a suspend to idle. A suspend to RAM is refused.
+unblanking takes, and then each monitor that is still plugged in; one that is not is put out.
+Firmware's lighting, kept by the fallback, stays as it is through a suspend to idle. A suspend to
+RAM is refused.
 
 The GTs are left to their GuCs, which put an idle one in RC6 (MC6 for the media GT) asleep as
 awake. Waking logs how many times the DMC entered DC5, on the way to DC6 or not, since the panel
@@ -268,6 +279,82 @@ went dark, and, unless the driver left the GTs alone, how many seconds each slep
 awake, or a display engine still asking for memory, keeps the processor package out of its deep
 idle states. Linux goes further for s2idle: it stops the GuCs, turns the display engine off as far
 as DC9 and puts the function in D3.
+
+## Monitors
+
+A monitor on either USB-C port is an output of its own, `DP-1` on Type-C port TC1 through pipe B and
+`DP-2` on TC2 through pipe C, beside the panel's output 0. [display.cpp](display.cpp) serves the
+three (`IntelDisplay`), each through [output.cpp](output.cpp)'s `PipeOutput`, which draws, flips,
+blanks and presents alike for all. A monitor is dark until `Display.configure` lights it, at 8 bits
+a color in RGB and at a fixed refresh rate.
+
+### The port
+
+The Type-C subsystem (TCSS) gives a port's PHY to the display engine or to USB by what is plugged in.
+[typec.cpp](typec.cpp) takes it for a display in DisplayPort's alternate mode as `intel_tc.c` does
+from display 14: the subsystem told of a power request through its mailbox (Wa_14020908590), the
+request, the port ready and its power on, and the PHY's ownership taken. The pin assignment the
+cable was given says how many of the link's lanes the display has: four, or two beside USB. The
+PICA's power well holds these registers and is on while either port is claimed. A port is claimed
+to read what is plugged in and while its monitor is lit, and given back otherwise, so DC6 is allowed
+while all is dark.
+
+Its PHY is a C20, whose PLL settings for RBR to HBR3, from Linux's `mtl_c20_dp_*` tables, are written
+to the PHY's SRAM over the message bus, into the context not in use, before the vendor register that
+switches to it. Drive levels are the `mtl_c20_trans_dp14` table's. With two lanes, the PHY's second
+lane is USB's and is left alone.
+
+### What is plugged in
+
+Hot plug is the PICA's interrupt through the south display's, which the GPU's interrupt carries as
+it does flips: a long pulse as a display comes or goes, a short one where it asks for attention.
+Before the GPU's interrupt runs, or without it, the driver looks at both ports every two seconds. A
+long pulse has the monitor read over AUX ([sink.h](../displayport/sink.h), as the AMD driver reads
+one): its DPCD, for an adaptor how many displays are behind it and the TMDS clock its port passes,
+and its EDID. A display that does not answer, or gives no EDID, is tried five more times a second
+apart. It is logged as `DP-1: DELL U2720Q (DEL-...), 597x336 mm, preferring 3840x2160 at 59.997 Hz
+over DisplayPort (DPCD 1.4, 4 lanes at HBR2, enhanced framing), 4 lane(s) of the cable.`
+
+The modes offered are its EDID's detailed timings without interlaced ones, those larger than
+3840x2160, those faster than an adaptor or the display behind it takes, and those the fastest link
+both ends and the cable share does not carry.
+
+A lit monitor that goes away puts its output out, and one whose short pulse or return finds the
+link's training lost is darkened and lit again. If it does not light, its output is put out.
+
+### Lighting one
+
+After the engine makes room (below), in xe's order: PG2 and the pipe's power well on, the pipe's DMC
+let run (pipe C's registers written again, which its power well loses), the PHY's PLL, the DDI, the
+sink woken, single-stream transport and an adaptor's HDMI output asked for, and the link trained at
+the slowest rate and fewest lanes that carry the mode, as the panel's is. A link that does not train
+twice is followed by the next that carries the mode, within what the failure showed: fewer lanes
+where some did not recover their clock, and otherwise a slower rate (`dp::without`). What was
+learned holds until the monitor is plugged in again, so modes it leaves no link for are no longer
+offered. Then the pipe, its transcoder and its plane start as the panel's do.
+
+The picture is the driver's framebuffer copied into one surface in system memory, uncached in the
+GGTT and written back from the processor's caches, with the cursor's two pictures after it. It
+holds until a GPU client presents, and is freed as the output is put out.
+
+### Sharing the engine
+
+`makeRoom` and `giveBack` in [engine.cpp](engine.cpp) change what the pipes share around a pipe that
+lights or goes dark, in the order of `intel_atomic_commit_tail`, so no pipe is ever left with less
+than it needs:
+
+- **The display buffer.** Pipe A or B alone has all of it over a joined MBUS. Otherwise A has the
+  first half, and B and C the second, by their widths ([watermarks.h](watermarks.h), `shares`). A lit
+  pipe's share shrinks, and a frame passes, before another's takes its place.
+- **The core clock.** Raised, where a pixel clock needs more than twice firmware's, to the slowest
+  that is enough ([cdclk.h](cdclk.h)), and back once it does not. Its PLL crawls to the new ratio
+  and the squash waveform changes while the pipes run. The fastest, 480 MHz, takes pixel clocks to
+  937.5 MHz.
+- **The power controller** is told the pipes, the core clock, the fastest link and the most memory
+  bandwidth (`XELPDP_INITIATE_PMDEMAND_REQUEST`) while a monitor is lit, before the change where
+  more is needed and after it where less is, and firmware's values once none is.
+- **The package C latency** is the longest line time's of the lit pipes, or none while the panel's
+  refresh varies.
 
 ## The display microcontroller
 
@@ -279,12 +366,12 @@ five images (the main DMC and pipes A to D's), and each image's version 3 header
 program; the file's images all match every stepping. Loading writes each image's handlers off, its
 program and its registers, with the pipe DMCs' events made FALSE, as Linux leaves them when nothing
 uses the flip queue or DC balancing, then the flip queue's selection and DC_STATE_DEBUG's masks.
-Pipe A's DMC is let run while its pipe is lit. Without the file the driver lights the panel with no
+A pipe's DMC is let run while it is lit. Without the file the driver lights the panel with no
 DC states.
 
-DC6 is allowed only while the panel is dark. Lit, the DMC cannot enter DC5 or DC6 without PSR or
-Panel Replay, which Linux keeps off on this panel, so the driver keeps DC states off and its flips
-need no wakelock.
+DC6 is allowed only while every pipe is dark. With one lit, the DMC cannot enter DC5 or DC6 without
+PSR or Panel Replay, which Linux keeps off on this panel, so the driver keeps DC states off and its
+flips need no wakelock.
 
 ## Keeping firmware's lighting
 
@@ -305,9 +392,8 @@ can draw into, the device is declined and FirmwareFb shows the screen.
 The log should show, in order: the firmware plane and BAR 2; the panel as `SHP` `LQ134Z1` with its
 EDID, preferring 120.001 Hz; VBT 266, entry 1 chosen by the EDID's PNP ID, with the power sequence
 above; DMC firmware 2.31 with five images; "lighting 2560x1600 at 120.001 Hz, 30 bits a pixel,
-over 4 lanes at 540000 kHz (rate table index 6); CD clock 288000 kHz; panel delays 200, 1, 200,
-50, 500 ms; watermarks a000802a, 800842b5, buffer 0f910000"; "The panel's link trained: 4 lanes at
-5.40 Gbps" with the drive the panel settled on; and "the eDP panel lit by the driver, keeping
+over 4 lanes at 540000 kHz (rate table index 6); core clock 288000 kHz; panel delays 200, 1, 200,
+50, 500 ms"; "The panel's link trained: 4 lane(s) at 5.40 Gbps" with the drive the panel settled on; and "the eDP panel lit by the driver, keeping
 firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
 probe.
 
@@ -691,10 +777,10 @@ buffer can be shown as it is.
 
 ### Presenting from the GPU
 
-`Display.accelerator` on the panel's display returns a channel to the same service, its contexts
-charged to the display's caller, and what is made or adopted through it can be presented on
-output 0 ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
-buffer that fills the panel's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
+`Display.accelerator` returns a channel to the same service, its contexts
+charged to the display's caller, and what is made or adopted through it can be presented on the
+display's outputs ([GPU devices](../gpu.md#gpu-devices)). [native.cpp](native.cpp)'s `present` takes a
+buffer that fills the output's mode, in B8G8R8A8 or B8G8R8X8 (scanned out as XRGB8888, the alpha
 ignored) or A2R10G10B10 (XRGB2101010), with rows of at most 128 KB, and not private to a VM, in
 one of three layouts. `presentModifiers` offers the first two, which Mesa's swapchains choose over
 linear:
@@ -729,10 +815,11 @@ waits for one in flight to land first. The plane's [present.h](present.h) interf
 the buffer's memory while the plane may read it, until another flip has landed, so a client that
 frees a shown buffer or exits frees nothing being scanned out. Closing a context whose buffer is
 shown flips back to the driver's own surface, which shows what was last flushed through
-`Output.flush`. While the panel is blanked a present is refused with `kNotReady`, and lighting shows
+`Output.flush`. While an output is blanked or put out a present is refused with `kNotReady`, and
+lighting it from blank shows
 the buffer last presented again; while the machine is suspended to idle one is held until waking
 ([Suspending](#suspending)). The log names the application and layout whenever either changes
-from the last present: "GPU: the panel shows Compositor's buffers, compressed Tile4."
+from an output's last present: "GPU: output 0 shows Compositor's buffers, compressed Tile4."
 
 ### Watching the GPU
 
@@ -805,11 +892,14 @@ authenticated by the GuC, and vainfo succeeds with
 - Suspending to RAM is refused: waking from it needs the engine's global state set up again (the
   DMC reloaded, the CD clock and DBUF checked), which the driver does not do, and the XPS 13
   never suspends that way.
-- The CD clock is firmware's. A mode needing more than it carries is not lit by the driver.
+- The core clock is firmware's or faster: with everything dark, it is not slowed as xe slows it.
 - PSR and Panel Replay stay off, as Linux keeps them on this panel. Linux also keeps the link off
   between frames at fixed refresh (LOBF, with AUX-less ALPM), which is not built, so the link
   stays busy while the picture is still; the compositor runs the panel at
   [variable refresh](#variable-refresh), 30 Hz while still, wherever it can.
 - Spread spectrum is off, as xe left it on the laptop.
-- A link that fails to train twice is not tried at a slower rate; the panel stays dark.
-- Only the panel. USB-C displays are G3.
+- The panel's link is not tried at a slower rate if it fails to train twice; the panel stays dark.
+- Monitors are lit up to 3840x2160, at 8 bits a color without HDR or variable refresh, over a
+  single-stream link: one display behind an MST hub or dock, no display stream compression, and no
+  Thunderbolt tunnel.
+- A monitor's sound is not carried.

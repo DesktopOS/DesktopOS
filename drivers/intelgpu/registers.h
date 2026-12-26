@@ -28,62 +28,93 @@
  * DEALINGS IN THE SOFTWARE.
  */
 #pragma once
+#include "mmio.h"
+
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
-// The display engine registers IntelGpu touches, at their offsets in BAR 0, for the one path it
-// drives: port A (the eDP panel's C10 PHY), transcoder A and pipe A. Names follow Linux's i915 and
-// xe display headers (MIT), where the bit meanings are described; values the driver writes whole
-// are composed from those fields beside the code that writes them.
+// The display engine registers IntelGpu touches, at their offsets in BAR 0: transcoder A's and pipe
+// A's, which onPipe turns into another's, and each port's by where its block is (Port). Names
+// follow Linux's i915 and xe display headers (MIT), where the bit meanings are described; values
+// the driver writes whole are composed from those fields beside the code that writes them.
 namespace desktop::intel_gpu {
 
-class Mmio {
-public:
-  uint32_t read(uint32_t offset) const {
-    return *reinterpret_cast<volatile uint32_t *>(base_ + offset);
-  }
-  void write(uint32_t offset, uint32_t value) const {
-    *reinterpret_cast<volatile uint32_t *>(base_ + offset) = value;
-  }
-  uint64_t read64(uint32_t offset) const {
-    return uint64_t{read(offset)} | (uint64_t{read(offset + 4)} << 32);
-  }
-  void write64(uint32_t offset, uint64_t value) const {
-    write(offset, static_cast<uint32_t>(value));
-    write(offset + 4, static_cast<uint32_t>(value >> 32));
-  }
-  // Clears `clear` and sets `set`, returning what was written.
-  uint32_t modify(uint32_t offset, uint32_t clear, uint32_t set) const {
-    auto value = (read(offset) & ~clear) | set;
-    write(offset, value);
-    return value;
-  }
-
-  // Spins until the register's `mask` bits read `value`, for at most `limit`. For the waits of
-  // microseconds Linux makes with intel_de_wait; longer ones sleep (Engine::poll). True if reached.
-  bool spin(uint32_t offset, uint32_t mask, uint32_t value, std::chrono::microseconds limit,
-            uint32_t *last = nullptr) const {
-    auto deadline = std::chrono::steady_clock::now() + limit;
-    while (true) {
-      auto read = this->read(offset);
-      if (last) {
-        *last = read;
-      }
-      if ((read & mask) == value) {
-        return true;
-      }
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return false;
-      }
-    }
-  }
-
-  volatile uint8_t *base_ = nullptr;
-};
-
 namespace reg {
+// The pipes this engine has, each with a transcoder of its own.
+inline constexpr unsigned kPipes = 3;
+
+// Pipe `pipe`'s register, or its transcoder's, from pipe A's at `offset`: each block of them comes
+// again at a step of its own.
+constexpr uint32_t onPipe(uint32_t offset, unsigned pipe) {
+  auto step = ((offset & ~0xfffu) == 0x60000) || ((offset & ~0xfffu) == 0x70000) ? 0x1000u
+              : (offset & ~0xffu) == 0x49000                                     ? 0x100u // color
+              : (offset & ~0x7ffu) == 0x4a000 ? 0x800u // its LUTs
+              : (offset & ~0x7ffu) == 0x68000 ? 0x800u // scalers
+              : (offset & ~0xffu) == 0x78000  ? 0x200u // DSS
+              : (offset & ~0x3ffu) == 0x5f000 ? 0x400u // the DMC
+              : (offset & ~0xfu) == 0x44400   ? 0x10u  // interrupts
+                                              : 0x4u;  // WM_LINETIME and TRANS_CLK_SEL
+  return offset + step * pipe;
+}
+
+// A port of the display engine: its DDI's registers, its block in the PICA, which holds its PHY's
+// and AUX channel's, and how a transcoder names it. A Type-C port's PHY is the display's only while
+// the display owns it (TypeCPort).
+struct Port {
+  uint32_t buffer;         // DDI_BUF_CTL
+  uint32_t clockFrequency; // DDI_CLK_VALFREQ
+  uint32_t block;          // XELPDP_PORT_BUF_CTL1
+  uint32_t function;       // TRANS_DDI_FUNC_CTL's TGL_TRANS_DDI_SELECT_PORT
+  uint32_t clockSelect;    // TRANS_CLK_SEL's TGL_TRANS_CLK_SEL_PORT, which names its PHY
+};
+// Port A, the panel's, on PHY A; and ports TC1 and TC2, which Linux also calls D and E, on PHYs F
+// and G.
+inline constexpr Port kPortA = {0x64000, 0x64030, 0x16fa00, 1u << 27, 1u << 28};
+inline constexpr std::array<Port, 2> kTypeCPorts = {{
+    {0x64300, 0x64330, 0x16f200, 4u << 27, 6u << 28},
+    {0x64400, 0x64430, 0x16f400, 5u << 27, 7u << 28},
+}};
+inline constexpr unsigned kTypeC = kTypeCPorts.size();
+// A port's registers in its block: XELPDP_PORT_BUF_CTL1 to 3, the AUX channel's control and data
+// (XELPDP_DP_AUX_CH_CTL, _DATA1 to 5), the PHY's message bus (XELPDP_PORT_M2P_MSGBUS_CTL,
+// _P2M_MSGBUS_STATUS and _MSGBUS_TIMER, lane 1 four bytes on), its clocks
+// (XELPDP_PORT_CLOCK_CTL), and a Type-C port's hot plug (XELPDP_PORT_HOTPLUG_CTL).
+inline constexpr uint32_t kPortBuffer1 = 0x00;
+inline constexpr uint32_t kPortBuffer2 = 0x04;
+inline constexpr uint32_t kPortBuffer3 = 0x08;
+inline constexpr uint32_t kAuxControl = 0x10;
+inline constexpr uint32_t kAuxData = 0x14;
+inline constexpr uint32_t kMessageControl = 0x40;
+inline constexpr uint32_t kMessageStatus = 0x48;
+inline constexpr uint32_t kMessageTimer = 0x58;
+inline constexpr uint32_t kPortClock = 0x60;
+inline constexpr uint32_t kPortHotplug = 0x70;
+
+// XELPDP_PORT_BUF_CTL1's bits for a Type-C port: its data from Thunderbolt's tunnel, the display
+// owning its PHY, and the Type-C subsystem's power, asked for and on.
+inline constexpr uint32_t kIoSelectThunderbolt = 1u << 11;
+inline constexpr uint32_t kPhyOwnership = 1u << 6;
+inline constexpr uint32_t kTypeCPowerRequest = 1u << 5;
+inline constexpr uint32_t kTypeCPowerState = 1u << 4;
+// XELPDP_PORT_HOTPLUG_CTL: detection in DisplayPort's alternate mode, and the pulses seen, cleared
+// by writing them back.
+inline constexpr uint32_t kHotplugAltEnable = 1u << 2;
+inline constexpr uint32_t kHotplugAltLong = 1u << 1;
+inline constexpr uint32_t kHotplugAltShort = 1u << 0;
+
+// TCSS_DDI_STATUS, a Type-C port's state in the Type-C subsystem, the next port's four bytes on:
+// ready for the display, and the pin assignment its cable was given.
+inline constexpr uint32_t kTypeCStatus = 0x161500;
+inline constexpr uint32_t kTypeCReady = 1u << 2;
+inline constexpr uint32_t kPinAssignmentShift = 25;
+inline constexpr uint32_t kPinAssignmentMask = 0xf;
+// The mailbox that tells the subsystem of a power request first (Wa_14020908590, display 30.x).
+inline constexpr uint32_t kTypeCMailboxCommand = 0x161300; // TCSS_DISP_MAILBOX_IN_CMD
+inline constexpr uint32_t kTypeCMailboxData = 0x161304;    // TCSS_DISP_MAILBOX_IN_DATA
+inline constexpr uint32_t kTypeCMailboxBusy = 1u << 31;
+inline constexpr uint32_t kTypeCMailboxPower = 1;
+
 // The GGTT, eight megabytes into BAR 0, and its entries.
 inline constexpr uint32_t kGgtt = 0x800000;
 inline constexpr uint64_t kPtePresent = 1u << 0;
@@ -110,6 +141,13 @@ inline constexpr uint32_t kResetHandshake = 1u << 4;
 inline constexpr uint32_t kCdclkControl = 0x46000;   // CDCLK_CTL
 inline constexpr uint32_t kCdclkPllEnable = 0x46070; // BXT_DE_PLL_ENABLE
 inline constexpr uint32_t kCdclkSquash = 0x46008;    // CDCLK_SQUASH_CTL
+// What the display asks of the power controller for what it drives
+// (XELPDP_INITIATE_PMDEMAND_REQUEST), and a request of it on its way (GEN12_DCPR_STATUS_1).
+inline constexpr uint32_t kDemand0 = 0x45230;
+inline constexpr uint32_t kDemand1 = 0x45234;
+inline constexpr uint32_t kDemandRequest = 1u << 31;
+inline constexpr uint32_t kDemandStatus = 0x46440;
+inline constexpr uint32_t kDemandInFlight = 1u << 26;
 inline constexpr uint32_t kDbufControl[] = {0x45008, 0x44fe8, 0x44300, 0x44304}; // DBUF_CTL_S0..3
 inline constexpr uint32_t kDbufPowerRequest = 1u << 31;
 inline constexpr uint32_t kDbufPowerState = 1u << 30;
@@ -164,11 +202,22 @@ inline constexpr uint32_t kPipeUnderrun = 1u << 31;     // GEN8_PIPE_FIFO_UNDERR
 inline constexpr uint32_t kDisplayInterruptControl = 0x44200;
 inline constexpr uint32_t kDisplayInterruptEnable = 1u << 31;
 inline constexpr uint32_t kDisplayPipeA = 1u << 16;
+inline constexpr uint32_t kDisplaySouth = 1u << 23; // GEN8_DE_PCH_IRQ
 // The display's other interrupt blocks, each ISR, IMR, IIR and IER from its base, which firmware
 // may leave enabled: the DE port's, DE misc's, the PICA's (Type-C hotplug) and the south
-// display's. Transcoder A's PSR block has only a mask and an identity.
-inline constexpr std::array<uint32_t, 4> kOtherInterruptBlocks = {0x44440, 0x44460, 0x16fe50,
-                                                                  0xc4000};
+// display's, through which the PICA's come. Transcoder A's PSR block has only a mask and an
+// identity.
+inline constexpr uint32_t kInterruptMask = 0x4;
+inline constexpr uint32_t kInterruptIdentity = 0x8;
+inline constexpr uint32_t kInterruptEnable = 0xc;
+inline constexpr uint32_t kPicaInterrupt = 0x16fe50;
+inline constexpr uint32_t kSouthInterrupt = 0xc4000;
+inline constexpr std::array<uint32_t, 4> kOtherInterruptBlocks = {0x44440, 0x44460, kPicaInterrupt,
+                                                                  kSouthInterrupt};
+inline constexpr uint32_t kSouthPica = 1u << 31; // SDE_PICAINTERRUPT
+// A display on a Type-C port in DisplayPort's alternate mode (XELPDP_DP_ALT_HOTPLUG): in the PICA's
+// status register, whether one is there now.
+constexpr uint32_t typeCHotplug(unsigned port) { return 1u << (16 + port); }
 inline constexpr uint32_t kPsrInterruptMask = 0x60814;
 inline constexpr uint32_t kPsrInterruptIdentity = 0x60818;
 
@@ -220,21 +269,6 @@ inline constexpr uint32_t kPushEnable = 1u << 31;
 inline constexpr uint32_t kPushSend = 1u << 30;
 // LNL_TRANS_PUSH_PSR_PR_EN, which xe sets on every write from Lunar Lake on.
 inline constexpr uint32_t kPushPsr = 1u << 16;
-
-// Port A: the DDI, and its PHY's registers in the PICA block (idx 7 with Xe2LPD's renumbering).
-inline constexpr uint32_t kDdiBuffer = 0x64000;         // DDI_BUF_CTL(A)
-inline constexpr uint32_t kDdiClockFrequency = 0x64030; // DDI_CLK_VALFREQ(A)
-inline constexpr uint32_t kPortBuffer1 = 0x16fa00;      // XELPDP_PORT_BUF_CTL1
-inline constexpr uint32_t kPortBuffer2 = 0x16fa04;      // XELPDP_PORT_BUF_CTL2
-inline constexpr uint32_t kPortBuffer3 = 0x16fa08;      // XELPDP_PORT_BUF_CTL3
-inline constexpr uint32_t kAuxControl = 0x16fa10;       // XELPDP_DP_AUX_CH_CTL
-inline constexpr uint32_t kAuxData = 0x16fa14;          // XELPDP_DP_AUX_CH_DATA1..5
-inline constexpr uint32_t kPortAlpm = 0x16fa2c;         // PORT_ALPM_CTL
-inline constexpr uint32_t kPortAlpmLfps = 0x16fa30;     // PORT_ALPM_LFPS_CTL
-inline constexpr uint32_t kMessageControl = 0x16fa40;   // XELPDP_PORT_M2P_MSGBUS_CTL, lane 1 +4
-inline constexpr uint32_t kMessageStatus = 0x16fa48;    // XELPDP_PORT_P2M_MSGBUS_STATUS, lane 1 +4
-inline constexpr uint32_t kMessageTimer = 0x16fa58;     // XELPDP_PORT_MSGBUS_TIMER, lane 1 +4
-inline constexpr uint32_t kPortClock = 0x16fa60;        // XELPDP_PORT_CLOCK_CTL
 
 // The first plane of pipe A, and the cursor and other planes the driver keeps off.
 inline constexpr uint32_t kPlaneControl = 0x70180;
@@ -293,7 +327,7 @@ inline constexpr uint32_t kPlaneTileStrideUnit = 128;
 inline constexpr uint32_t kSurfaceMask = ~uint32_t{0xfff};
 
 // Frame buffer compression's first instance, FBC A, which compresses pipe A's first plane into a
-// compressed frame buffer (CFB) in stolen memory.
+// compressed frame buffer (CFB) in stolen memory. The other pipes' are not used.
 inline constexpr uint32_t kFbcBase = 0x43200;      // ILK_DPFC_CB_BASE, an offset in stolen memory
 inline constexpr uint32_t kFbcControl = 0x43208;   // ILK_DPFC_CONTROL
 inline constexpr uint32_t kFbcStatus2 = 0x43214;   // ILK_DPFC_STATUS2
@@ -339,7 +373,7 @@ inline constexpr uint32_t kPwmEnable = 1u << 31;
 
 // The display microcontroller.
 inline constexpr uint32_t kDmcProgram = 0x80000;     // DMC_PROGRAM(DMC_FW_MAIN's base, 0)
-inline constexpr uint32_t kPipeDmcControl = 0x45250; // MTL_PIPEDMC_CONTROL
+inline constexpr uint32_t kPipeDmcControl = 0x45250; // MTL_PIPEDMC_CONTROL, a pipe every four bits
 
 // CPU_VGACNTRL: the legacy VGA plane, which firmware may leave on.
 inline constexpr uint32_t kVgaControl = 0x41000;

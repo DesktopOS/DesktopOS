@@ -8,38 +8,39 @@
  **********************************************************/
 #include "engine.h"
 
+#include "wait.h"
+
 #include <algorithm>
 #include <base/log.h>
-#include <base/timer.h>
 #include <bit>
 #include <utility>
 
-// The order of every sequence here is xe's on the XPS 13, as the trace of its probe recorded it
-// (drivers/xps13-proposal.md, Display and GPU), and the register fields are Linux's i915 and xe
-// display headers' (MIT): intel_display_power_well.c for the power wells, intel_dmc.c for the
-// DMC, intel_pps.c for the panel's power, intel_ddi.c and intel_dp_link_training.c for the link,
-// and intel_display.c, intel_vrr.c and skl_universal_plane.c for the pipe and its plane.
+// The order of the panel's sequences here is xe's on the XPS 13, as the trace of its probe recorded
+// it, and a monitor's is that of the same code, i915's and xe's display code (MIT), whose headers
+// give the register fields: intel_display_power_well.c for the power wells, intel_dmc.c for the
+// DMC, intel_cdclk.c for the core clock, intel_pmdemand.c for the power controller, skl_watermark.c
+// for the display buffer and the MBUS, and intel_hotplug_irq.c for hot plug.
 namespace desktop::intel_gpu {
 namespace {
 using namespace std::chrono_literals;
 using namespace reg;
 
 // Power wells: their request and state bits in HSW_PWR_WELL_CTL2, and their fuses in
-// SKL_FUSE_STATUS. Pipe A's well is the only one the panel needs besides PG1, which DMC keeps.
+// SKL_FUSE_STATUS. Each pipe has one; the first, which the DMC keeps, is under them all, and the
+// second under pipe C's and the Type-C ports' lanes.
 constexpr uint32_t wellRequest(unsigned index) { return 2u << (2 * index); }
 constexpr uint32_t wellState(unsigned index) { return 1u << (2 * index); }
 constexpr unsigned kWell1 = 0;
 constexpr unsigned kWell2 = 1;
 constexpr unsigned kWellA = 5;
-constexpr unsigned kWellB = 6;
-constexpr unsigned kWellC = 7;
 constexpr unsigned kFuse1 = 26;
+constexpr unsigned kFuse2 = 25;
 constexpr unsigned kFuseA = 21;
+constexpr const char *kPipeNames[] = {"pipe A", "pipe B", "pipe C"};
 // CLKGATE_DIS_DSSDSC's DSS_PIPE_x_GATING_DISABLED, which Wa_22021048059 sets while a pipe's well
 // is off and clears once it is on.
 constexpr uint32_t kDssGating = 0x46548;
 constexpr uint32_t dssGating(unsigned pipe) { return 1u << (25 + 2 * pipe); }
-constexpr uint32_t kAuxPowerRequest = 1u << 19;
 
 // DC states, and the DMC's wakelock.
 constexpr uint32_t kDcStateMask = 0x0b;
@@ -55,7 +56,8 @@ constexpr uint32_t kWakelockAck = 1u << 15;
 constexpr uint32_t kFlipQueueSelect = 0x8f240;
 constexpr uint32_t kFlipQueueSelectValue = 0x03020100;
 constexpr uint32_t kDcDebugMasks = 0x3;
-// Pipe A's DMC: its flip queue's registers, which intel_flipq_reset clears, and its interrupts.
+// A pipe's DMC: its flip queue's registers, which intel_flipq_reset clears, and its interrupts;
+// pipe A's.
 constexpr uint32_t kFlipQueueRegisters[] = {0x5f078, 0x5f120, 0x5f124, 0x5f128, 0x5f138,
                                             0x5f168, 0x5f174, 0x5f180, 0x5f130, 0x5f140,
                                             0x5f170, 0x5f17c, 0x5f188, 0x5f0a0};
@@ -66,117 +68,48 @@ constexpr uint32_t kPipeDmcInterruptMask = 0x5f194;
 constexpr uint32_t kDispArbitration2 = 0x45004;
 constexpr uint32_t kIpcEnable = 1u << 3;
 
-// DDI_BUF_CTL, the port's PHY idle bit in PORT_BUF_CTL1, and its width field.
-constexpr uint32_t kDdiEnable = 1u << 31;
-constexpr uint32_t kD2dEnable = 1u << 29;
-constexpr uint32_t kD2dState = 1u << 28;
-constexpr uint32_t ddiWidth(uint8_t lanes) { return (uint32_t{lanes == 3 ? 4u : lanes} - 1) << 1; }
-constexpr uint32_t kPhyIdle = 1u << 7;
-constexpr uint32_t kPortWidthMask = 0x7u << 1;
-constexpr uint32_t kPortDataWidthMask = 0x3u << 18;
+// BXT_DE_PLL_ENABLE and CDCLK_SQUASH_CTL: the core clock's PLL, its ratio and changing it while it
+// runs, and the waveform that squashes it.
+constexpr uint32_t kPllEnable = 1u << 31;
+constexpr uint32_t kPllLock = 1u << 30;
+constexpr uint32_t kPllChange = 1u << 23;
+constexpr uint32_t kPllChanged = 1u << 22;
+constexpr uint32_t kPllRatioMask = 0xff;
+constexpr uint32_t kSquashEnable = 1u << 31;
+constexpr uint32_t kSquashWindow = 0xfu << 24;
+constexpr uint32_t kDividerMask = 0x3u << 22; // CDCLK_CTL's, zero for one
 
-// DP_TP_CTL and DP_TP_STATUS.
-constexpr uint32_t kTrainingEnable = 1u << 31;
-constexpr uint32_t kTrainingEnhancedFraming = 1u << 18;
-constexpr uint32_t kPattern1 = 0u << 8;
-constexpr uint32_t kPattern2 = 1u << 8;
-constexpr uint32_t kPatternIdle = 2u << 8;
-constexpr uint32_t kPatternNormal = 3u << 8;
-constexpr uint32_t kPattern3 = 4u << 8;
-constexpr uint32_t kPattern4 = 5u << 8;
-constexpr uint32_t kIdleDone = 1u << 25;
+// DBUF_CTL's trackers and MBUS_CTL's throttle, which follow the memory clock's ratio to the core
+// clock.
+constexpr uint32_t kDbufTrackerMask = 0x7u << 16;
+constexpr uint32_t kMbusThrottleMask = 0x7u << 13;
 
-// TRANS_DDI_FUNC_CTL: enable, DDI A (TGL's encoding, the port plus one), DisplayPort SST, the bits
-// per color, the sync polarities and the lane count.
-constexpr uint32_t kFunctionEnable = 1u << 31;
-constexpr uint32_t kFunctionPortA = 1u << 27;
-constexpr uint32_t kFunctionDpSst = 2u << 24;
-constexpr uint32_t functionBpc(unsigned bitsPerPixel) {
-  return (bitsPerPixel == 30) ? (1u << 20) : (bitsPerPixel == 18) ? (2u << 20) : 0;
+// XELPDP_INITIATE_PMDEMAND_REQUEST's fields: in the first, the memory bandwidth asked for, all of
+// it where Linux has no point to name, and how many pipes and PHYs besides Type-C's are on; in the
+// second, the core clock and the fastest link's in MHz, and how many PLLs are on.
+struct DemandField {
+  unsigned word;
+  uint32_t mask;
+};
+constexpr DemandField kDemandFields[] = {{0, 0xffffu << 16}, {0, 0x7u << 12}, {0, 0xfu << 8},
+                                         {0, 0xfu << 4},     {0, 0x7u},       {1, 0x7ffu << 20},
+                                         {1, 0x7ffu << 8},   {1, 0x7u}};
+constexpr uint32_t fieldOf(uint32_t mask, uint32_t value) {
+  return (value << std::countr_zero(mask)) & mask;
 }
-constexpr uint32_t kFunctionPositiveVsync = 1u << 17;
-constexpr uint32_t kFunctionPositiveHsync = 1u << 16;
-constexpr uint32_t functionWidth(uint8_t lanes) { return (uint32_t{lanes} - 1) << 1; }
-// TRANS_CLK_SEL: port A, as TGL counts it.
-constexpr uint32_t kClockSelectPortA = 1u << 28;
-// TRANS_MSA_MISC: synchronous clock, RGB, and the bits per color.
-constexpr uint32_t msaMisc(unsigned bitsPerPixel) {
-  return 0x1 | ((bitsPerPixel == 30) ? (2u << 5) : (bitsPerPixel == 18) ? 0u : (1u << 5));
-}
-// PIPE_MISC: HDR mode's precision, rounding by truncation, and the bits per color.
-constexpr uint32_t pipeMisc(unsigned bitsPerPixel) {
-  return (1u << 23) | (1u << 8) |
-         ((bitsPerPixel == 30)   ? (1u << 5)
-          : (bitsPerPixel == 18) ? (2u << 5)
-                                 : 0);
-}
-// PIPE_CHICKEN: PIXEL_ROUNDING_TRUNC_FB_PASSTHRU and PER_PIXEL_ALPHA_BYPASS_EN.
-constexpr uint32_t kPipeChickenBits = (1u << 15) | (1u << 7);
-
-// PLANE_CTL for a linear XRGB8888 plane, and PLANE_COLOR_CTL with the plane's gamma off.
-constexpr uint32_t kPlaneGammaDisable = 1u << 13;
-constexpr uint32_t kKeyMaxAlpha = 0xff000000;
-
-// TRANS_VRR_CTL's guardband, from display 13.
-constexpr uint32_t vrrControl(uint32_t guardband) {
-  return kVrrFlipLineEnable | (guardband & 0xffff);
-}
-
-// The PWM's frequency register, BXT_BLC_PWM_FREQ.
-constexpr uint32_t kPwmFrequency = kPwmPeriod;
-
-// DPCD lane status bits.
-constexpr uint8_t kClockRecoveryDone = 0x1;
-constexpr uint8_t kChannelEqualized = 0x2;
-constexpr uint8_t kSymbolLocked = 0x4;
-constexpr uint8_t kInterlaneAligned = 0x1;
-constexpr uint8_t kPattern1Dpcd = 1;
-constexpr uint8_t kPattern2Dpcd = 2;
-constexpr uint8_t kPattern3Dpcd = 3;
-constexpr uint8_t kPattern4Dpcd = 7;
-
-uint8_t laneStatus(const uint8_t *status, unsigned lane) {
-  return (status[lane / 2] >> (4 * (lane % 2))) & 0xf;
-}
-
-// The drive a lane's adjust request asks for, held within what the C10 PHY drives: swing to level
-// 3, and swing and pre-emphasis together to 3, with the maximum-reached flags where they reach it.
-uint8_t requestedDrive(const uint8_t *status, unsigned lane) {
-  auto request = (status[4 + lane / 2] >> (4 * (lane % 2))) & 0xf;
-  uint8_t swing = request & 0x3;
-  uint8_t preemphasis = (request >> 2) & 0x3;
-  preemphasis = std::min<uint8_t>(preemphasis, static_cast<uint8_t>(3 - swing));
-  uint8_t drive = swing | static_cast<uint8_t>(preemphasis << kPreemphasisShift);
-  if (swing == 3) {
-    drive |= kSwingMaxReached;
-  }
-  if (preemphasis == 3 - swing) {
-    drive |= kPreemphasisMaxReached;
-  }
-  return drive;
-}
+constexpr uint32_t kDemandReservedMask1 = ~((0x7ffu << 20) | (0x7ffu << 8) | 0x7u | kDemandRequest);
+constexpr uint32_t kDemandReservedMask0 = ~((0xffffu << 16) | (0x7u << 12) | (0xfu << 8) | 0xf7u);
 } // namespace
 
-base::Async<bool> Engine::sleep(std::chrono::microseconds time) {
-  if (time.count() > 0) {
-    auto timer = base::Timer::create();
-    timer.setAfter(time);
-    (void)co_await base::Awaitable(executor_, timer.handle());
-  }
-  co_return true;
-}
-
-base::Async<bool> Engine::poll(uint32_t offset, uint32_t mask, uint32_t value,
-                               std::chrono::microseconds limit, std::chrono::microseconds period) {
-  auto deadline = base::MonotonicClock::now() + limit;
-  while ((mmio_.read(offset) & mask) != value) {
-    if (base::MonotonicClock::now() >= deadline) {
-      co_return false;
-    }
-    co_await sleep(period);
-  }
-  co_return true;
-}
+Engine::Engine(base::Executor &executor, const Mmio &mmio)
+    : executor_(executor), mmio_(mmio), lock_(executor),
+      pipes_{{{executor, mmio, 0, "The panel"},
+              {executor, mmio, pipeOf(0), "DP-1"},
+              {executor, mmio, pipeOf(1), "DP-2"}}},
+      aux_(mmio, kPortA), phy_(mmio, kPortA),
+      ddi_(executor, mmio, kPortA, 0, aux_, phy_, "The panel"), panelPower_(executor, mmio),
+      monitors_{{{executor, mmio, 0, pipeOf(0), "DP-1"}, {executor, mmio, 1, pipeOf(1), "DP-2"}}},
+      pulsed_(executor) {}
 
 // gen9_write_dc_state: written again until seven reads in a row show it, at most 100 times.
 void Engine::writeDcState(uint32_t state) {
@@ -211,7 +144,7 @@ void Engine::disableDcStates() {
 }
 
 void Engine::allowDc6() {
-  if (!dmcLoaded_) {
+  if (!dmcLoaded_ || litPipes()) {
     return;
   }
   mmio_.modify(kWakelockConfig, 0, kWakelockEnable);
@@ -237,6 +170,9 @@ bool Engine::loadDmc(const dmc::Firmware &firmware) {
     for (const auto &[address, value] : image.registers) {
       mmio_.write(address, value);
     }
+    if ((identifier != dmc::kMain) && (identifier <= pipeDmcs_.size())) {
+      pipeDmcs_[identifier - 1] = image.registers;
+    }
     if (mmio_.read(image.start) != image.program[0]) {
       base::logError("DMC %u's program did not stay written.", identifier);
       return false;
@@ -247,24 +183,33 @@ bool Engine::loadDmc(const dmc::Firmware &firmware) {
   return true;
 }
 
-// intel_dmc_enable_pipe and _disable_pipe for pipe A: its flip queue reset, its interrupts cleared
-// and masked, and its DMC let run or stopped.
-void Engine::enablePipeDmc(bool enable) {
+// intel_dmc_enable_pipe and _disable_pipe: the pipe's flip queue reset, its interrupts cleared and
+// masked, and its DMC let run or stopped. Pipe C's DMC's registers went with its power, so they are
+// written again first (need_pipedmc_load_mmio).
+void Engine::enablePipeDmc(unsigned pipe, bool enable) {
   if (!dmcLoaded_) {
     return;
   }
+  auto running = 1u << (4 * pipe);
+  auto write = [this, pipe](uint32_t offset, uint32_t value) {
+    mmio_.write(onPipe(offset, pipe), value);
+  };
   if (!enable) {
-    mmio_.modify(kPipeDmcControl, 1u << 0, 0);
-    mmio_.write(kPipeDmcInterruptMask, ~0u);
-    mmio_.write(kPipeDmcInterrupt, 0xf);
+    mmio_.modify(kPipeDmcControl, running, 0);
+    write(kPipeDmcInterruptMask, ~0u);
+    write(kPipeDmcInterrupt, 0xf);
+  } else if (pipe == 2) {
+    for (const auto &[address, value] : pipeDmcs_[pipe]) {
+      mmio_.write(address, value);
+    }
   }
   for (auto address : kFlipQueueRegisters) {
-    mmio_.write(address, 0);
+    write(address, 0);
   }
   if (enable) {
-    mmio_.write(kPipeDmcInterrupt, 0xf);
-    mmio_.write(kPipeDmcInterruptMask, ~0xfu);
-    mmio_.modify(kPipeDmcControl, 0, 1u << 0);
+    write(kPipeDmcInterrupt, 0xf);
+    write(kPipeDmcInterruptMask, ~0xfu);
+    mmio_.modify(kPipeDmcControl, 0, running);
   }
 }
 
@@ -280,8 +225,8 @@ bool Engine::enableWell(unsigned index, unsigned fuse, const char *name) {
                    mmio_.read(kPowerWellControl2));
     return false;
   }
-  if (index == kWellA) {
-    mmio_.modify(kDssGating, dssGating(0), 0);
+  if (index >= kWellA) {
+    mmio_.modify(kDssGating, dssGating(index - kWellA), 0);
   }
   return true;
 }
@@ -300,14 +245,28 @@ void Engine::disableWell(unsigned index, const char *name) {
   }
 }
 
-uint32_t Engine::vcoKhz() const {
-  constexpr uint32_t kReferenceKhz = 38'400;
-  auto pll = mmio_.read(kCdclkPllEnable);
-  constexpr uint32_t kPllLock = 1u << 30;
-  return (pll & kPllLock) ? kReferenceKhz * (pll & 0xff) : 0;
+bool Engine::powerPipe(unsigned pipe) {
+  if (!enableWell(kWellA + pipe, kFuseA - pipe, kPipeNames[pipe])) {
+    return false;
+  }
+  pipes_[pipe].powered(true);
+  if (interrupting_) {
+    mmio_.write(kDisplayInterruptControl, kDisplayInterruptEnable);
+  }
+  return true;
 }
 
-// The CD clock: the PLL's VCO, halved, through the squash waveform's share of sixteen and the
+void Engine::unpowerPipe(unsigned pipe) {
+  pipes_[pipe].powered(false);
+  disableWell(kWellA + pipe, kPipeNames[pipe]);
+}
+
+uint32_t Engine::vcoKhz() const {
+  auto pll = mmio_.read(kCdclkPllEnable);
+  return (pll & kPllLock) ? cdclk::kReferenceKhz * (pll & kPllRatioMask) : 0;
+}
+
+// The core clock: the PLL's VCO, halved, through the squash waveform's share of sixteen and the
 // CD2X divider.
 uint32_t Engine::cdclkKhz() const {
   auto vco = vcoKhz();
@@ -321,7 +280,6 @@ uint32_t Engine::cdclkKhz() const {
     return 0;
   }
   auto squash = mmio_.read(kCdclkSquash);
-  constexpr uint32_t kSquashEnable = 1u << 31;
   unsigned steps = 16;
   if (squash & kSquashEnable) {
     steps = static_cast<unsigned>(__builtin_popcount(squash & 0xffff));
@@ -329,11 +287,149 @@ uint32_t Engine::cdclkKhz() const {
   return static_cast<uint32_t>(uint64_t{vco} * steps / 16 / 2 / divider);
 }
 
-// The slices on, with the trackers one pipe on a joined MBUS needs, then the MBUS joined and pipe
-// A's credits, which xe writes again each time it lights the pipe.
-bool Engine::enableBuffer(const watermarks::Values &marks) {
+uint32_t Engine::fastestPixelClockKhz() const {
+  return clock() ? cdclk::kFastestPixelClockKhz : 2 * cdclkKhz();
+}
+
+std::optional<cdclk::Setting> Engine::clock() const {
+  auto pll = mmio_.read(kCdclkPllEnable);
+  auto squash = mmio_.read(kCdclkSquash);
+  if (!(pll & kPllLock) || (mmio_.read(kCdclkControl) & kDividerMask)) {
+    return std::nullopt;
+  }
+  return cdclk::Setting{static_cast<uint8_t>(pll & kPllRatioMask),
+                        (squash & kSquashEnable) ? static_cast<uint16_t>(squash) : cdclk::kWhole};
+}
+
+// bxt_set_cdclk on display 30: the ratio the trackers count follows a slower clock before it and a
+// faster one after it (xe2lpd_mdclk_cdclk_ratio_program); the PLL crawls to its new ratio without
+// stopping (adlp_cdclk_pll_crawl), and the waveform is written (dg2_cdclk_squash_program).
+base::Async<bool> Engine::setClock(const cdclk::Setting &to) {
+  auto from = clock();
+  if (!from || (*from == to)) {
+    co_return from.has_value();
+  }
+  auto slower = to.khz() < from->khz();
+  if (slower) {
+    programTrackers(watermarks::bus(to.khz(), to.vcoKhz(), joined_));
+  }
+  auto ratio = from->ratio;
+  for (const auto &step : cdclk::steps(*from, to)) {
+    if (std::exchange(ratio, step.ratio) != step.ratio) {
+      mmio_.write(kCdclkPllEnable, kPllEnable | step.ratio);
+      mmio_.write(kCdclkPllEnable, kPllEnable | kPllChange | step.ratio);
+      if (!mmio_.spin(kCdclkPllEnable, kPllLock | kPllChanged, kPllLock | kPllChanged, 1ms)) {
+        base::logError("The core clock's PLL did not take its new ratio (%08x).",
+                       mmio_.read(kCdclkPllEnable));
+      }
+      mmio_.write(kCdclkPllEnable, kPllEnable | step.ratio);
+    }
+    mmio_.write(kCdclkSquash, kSquashEnable | kSquashWindow | step.waveform);
+  }
+  if (!slower) {
+    programTrackers(watermarks::bus(to.khz(), to.vcoKhz(), joined_));
+  }
+  base::logInfo("The display's core clock is %u kHz, from %u.", cdclkKhz(), from->khz());
+  co_return true;
+}
+
+// Firmware's, or the slowest that is enough for every lit pipe where firmware's is not.
+std::optional<cdclk::Setting> Engine::neededClock() const {
+  uint32_t needed = 0;
+  for (const auto &lit : shown_) {
+    needed = std::max(needed, lit ? cdclk::forPixelClock(lit->picture.pixelClockKhz) : 0);
+  }
+  return (firmwareClock_ && (needed <= firmwareClock_->khz())) ? firmwareClock_
+                                                               : cdclk::atLeast(needed);
+}
+
+// intel_pmdemand_program_params.
+base::Async<bool> Engine::demand(bool least) {
+  if (!monitorLit() && !demanded_) {
+    co_return true;
+  }
+  auto idle = [this] {
+    return pollFor(executor_, mmio_, kDemand1, kDemandRequest, 0, 10ms, 100us);
+  };
+  if (!co_await idle() ||
+      !co_await pollFor(executor_, mmio_, kDemandStatus, kDemandInFlight, 0, 10ms, 100us)) {
+    base::logError("The power controller did not finish the display's last request.");
+    co_return false;
+  }
+
+  std::array<uint32_t, 2> wanted = firmwareDemand_;
+  if (monitorLit()) {
+    uint32_t link = 0;
+    for (const auto &lit : shown_) {
+      link = std::max(link, lit ? lit->linkKhz : 0);
+    }
+    auto pipes = static_cast<uint32_t>(std::popcount(litPipes()));
+    uint32_t phys = shown_[0] ? 1 : 0;
+    auto needed = neededClock();
+    auto clockKhz = needed ? needed->khz() : cdclkKhz();
+    const uint32_t values[] = {
+        0xffff, 0, 0, pipes, phys, (clockKhz + 999) / 1000, (link + 999) / 1000, phys + 1};
+    wanted = {firmwareDemand_[0] & kDemandReservedMask0, firmwareDemand_[1] & kDemandReservedMask1};
+    for (size_t field = 0; field < std::size(values); ++field) {
+      wanted[kDemandFields[field].word] |= fieldOf(kDemandFields[field].mask, values[field]);
+    }
+  }
+  const std::array<uint32_t, 2> current = {mmio_.read(kDemand0), mmio_.read(kDemand1)};
+  if (least) {
+    for (const auto &field : kDemandFields) {
+      auto &word = wanted[field.word];
+      word = (word & ~field.mask) | std::max(word & field.mask, current[field.word] & field.mask);
+    }
+  }
+  demanded_ = monitorLit();
+  if (wanted == current) {
+    co_return true;
+  }
+  mmio_.write(kDemand0, wanted[0]);
+  mmio_.write(kDemand1, wanted[1]);
+  mmio_.modify(kDemand1, 0, kDemandRequest);
+  if (!co_await idle()) {
+    base::logError("The power controller did not answer the display's request (%08x, %08x).",
+                   mmio_.read(kDemand0), mmio_.read(kDemand1));
+    co_return false;
+  }
+  co_return true;
+}
+
+unsigned Engine::litPipes() const {
+  unsigned lit = 0;
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    lit |= shown_[pipe] ? (1u << pipe) : 0;
+  }
+  return lit;
+}
+
+bool Engine::monitorLit() const { return litPipes() & ~1u; }
+
+watermarks::Bus Engine::bus() const { return watermarks::bus(cdclkKhz(), vcoKhz(), joined_); }
+
+// intel_dbuf_mdclk_cdclk_ratio_update.
+void Engine::programTrackers(const watermarks::Bus &bus) {
+  mmio_.modify(kMbusControl, kMbusThrottleMask, bus.mbus & kMbusThrottleMask);
   for (auto slice : kDbufControl) {
-    mmio_.write(slice, marks.dbuf & ~kDbufPowerState);
+    mmio_.modify(slice, kDbufTrackerMask, bus.dbuf & kDbufTrackerMask);
+  }
+}
+
+void Engine::programCredits(const watermarks::Bus &bus) {
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    if (shown_[pipe]) {
+      mmio_.write(onPipe(kMbusDboxControl, pipe), bus.dbox);
+    }
+  }
+}
+
+// The slices on, with the trackers the lit pipes need, then the MBUS and their credits, which xe
+// writes again each time it lights the pipe.
+bool Engine::enableBuffer() {
+  auto bus = this->bus();
+  for (auto slice : kDbufControl) {
+    mmio_.write(slice, bus.dbuf & ~kDbufPowerState);
   }
   for (auto slice : kDbufControl) {
     if (!mmio_.spin(slice, kDbufPowerState, kDbufPowerState, 1ms)) {
@@ -341,20 +437,22 @@ bool Engine::enableBuffer(const watermarks::Values &marks) {
       return false;
     }
   }
-  mmio_.modify(kMbusControl, marks.mbusMask, marks.mbus);
-  mmio_.write(kMbusDboxControl, marks.dbox);
+  mmio_.modify(kMbusControl, bus.mbusMask, bus.mbus);
+  programCredits(bus);
   return true;
 }
 
 // In xe's order: no pipe selected while the MBUS is still joined, the trackers for an unjoined one,
 // the MBUS unjoined, the latency, and every slice but the first off.
-void Engine::shrinkBuffer(const watermarks::Values &marks) {
-  constexpr uint32_t kJoinAndHash = 3u << 30;
-  mmio_.modify(kMbusControl, marks.mbusMask, marks.darkMbus | (marks.mbus & kJoinAndHash));
+void Engine::shrinkBuffer() {
+  auto lit = bus();
+  joined_.reset();
+  auto dark = bus();
+  mmio_.modify(kMbusControl, dark.mbusMask, lit.mbus | watermarks::kPipeSelectMask);
   for (auto slice : kDbufControl) {
-    mmio_.write(slice, marks.darkDbuf);
+    mmio_.write(slice, dark.dbuf);
   }
-  mmio_.modify(kMbusControl, marks.mbusMask, marks.darkMbus);
+  mmio_.modify(kMbusControl, dark.mbusMask, dark.mbus);
   mmio_.write(kPackageCLatency, kNoPackageCLatency);
   auto first = true;
   for (auto slice : kDbufControl) {
@@ -368,35 +466,183 @@ void Engine::shrinkBuffer(const watermarks::Values &marks) {
   }
 }
 
+base::Async<bool> Engine::shareBuffer() {
+  std::array<uint32_t, kPipes> widths{};
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    widths[pipe] = shown_[pipe] ? shown_[pipe]->picture.width : 0;
+  }
+  auto shares = watermarks::shares(widths);
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    if (!shown_[pipe]) {
+      continue;
+    }
+    auto picture = shown_[pipe]->picture;
+    Pipe::Marks marks;
+    marks.linear = watermarks::compute(memory_, picture, shares[pipe]);
+    picture.tiled = true;
+    marks.tiled = watermarks::compute(memory_, picture, shares[pipe]);
+    if (pipes_[pipe].setMarks(marks)) {
+      co_await pipes_[pipe].waitFrame();
+    }
+  }
+  co_return true;
+}
+
+// intel_program_dpkgc_latency over the lit pipes: the longest line time, or none where a pipe's
+// refresh varies.
+void Engine::programPackageLatency() {
+  uint32_t linetime = 0;
+  auto varies = false;
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    if (shown_[pipe]) {
+      varies = varies || pipes_[pipe].variable();
+      linetime = std::max(linetime, watermarks::compute(memory_, shown_[pipe]->picture).linetime);
+    }
+  }
+  mmio_.write(kPackageCLatency, watermarks::packageLatency(memory_, varies ? 0 : linetime));
+}
+
+// intel_atomic_commit_tail's order around a pipe that lights: the power controller and the core
+// clock for what will be on, the lit pipes' shares shrunk, a frame waited for each, and the MBUS
+// no longer joined where it was for one of them (intel_dbuf_mbus_post_ddb_update).
+base::Async<bool> Engine::makeRoom(unsigned pipe, const Plan &plan) {
+  auto alone = !(litPipes() & ~(1u << pipe));
+  shown_[pipe] = Lit{.picture = {.pixelClockKhz = plan.timing.pixelClockKhz,
+                                 .horizontalTotal = plan.timing.horizontalTotal,
+                                 .width = plan.timing.width},
+                     .linkKhz = plan.link.rateKhz};
+  auto needed = neededClock();
+  auto now = clock();
+  if (cdclk::forPixelClock(plan.timing.pixelClockKhz) > cdclkKhz() && (!now || !needed)) {
+    base::logError("The display's core clock, %u kHz, is too slow for %u kHz of pixels.",
+                   cdclkKhz(), plan.timing.pixelClockKhz);
+    co_return false;
+  }
+  co_await demand(true);
+  if (now && needed && (needed->khz() > now->khz())) {
+    co_await setClock(*needed);
+  }
+  co_await shareBuffer();
+
+  auto joined = watermarks::joinedPipe(litPipes());
+  if (alone) {
+    joined_ = joined;
+    co_return enableBuffer();
+  }
+  auto was = std::exchange(joined_, joined);
+  auto bus = this->bus();
+  programTrackers(bus);
+  programCredits(bus);
+  if (was) {
+    mmio_.modify(kMbusControl, bus.mbusMask,
+                 (bus.mbus & ~watermarks::kPipeSelectMask) | watermarks::pipeSelect(*was));
+    co_await pipes_[*was].waitFrame();
+  }
+  co_return true;
+}
+
+// And around one that went dark: the MBUS joined where a lit pipe is left alone that it joins for
+// (intel_dbuf_mbus_pre_ddb_update), the shares grown, and the clock and demand down to what is
+// left.
+base::Async<bool> Engine::giveBack(unsigned pipe) {
+  if (!shown_[pipe]) {
+    co_return true;
+  }
+  shown_[pipe].reset();
+  if (!litPipes()) {
+    shrinkBuffer();
+  } else {
+    auto joined = watermarks::joinedPipe(litPipes());
+    if (joined && !joined_) {
+      joined_ = joined;
+      auto bus = this->bus();
+      mmio_.modify(kMbusControl, bus.mbusMask, bus.mbus);
+      programCredits(bus);
+      programTrackers(bus);
+    }
+    co_await shareBuffer();
+    programPackageLatency();
+  }
+  auto needed = neededClock();
+  auto now = clock();
+  if (now && needed && (needed->khz() < now->khz())) {
+    co_await setClock(*needed);
+  }
+  co_await demand(false);
+  co_return true;
+}
+
 uint32_t Engine::dc5Entries() const { return mmio_.read(kDmcDc5Count) - dc5Before_; }
 
-bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values &marks) {
+bool Engine::lit() const { return pipes_[0].running() && panelPower_.on(); }
+
+// Firmware lights a monitor that was plugged in as the machine started, beside the panel or, with
+// the lid closed, instead of it: whichever pipe feeds another port than the panel's is stopped, and
+// the Type-C ports with their PHYs.
+base::Async<bool> Engine::takeOver() {
+  disableDcStates();
+  constexpr uint32_t kFunctionPortMask = 0xfu << 27;
+  auto wells = mmio_.read(kPowerWellControl2);
+  const Plan nothing;
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    if (!(wells & wellState(kWellA + pipe)) || !pipes_[pipe].running()) {
+      continue;
+    }
+    auto function = mmio_.read(onPipe(kDdiFunction, pipe));
+    if (!pipe && ((function & kFunctionPortMask) == kPortA.function)) {
+      continue;
+    }
+    base::logInfo("Firmware lit a monitor on pipe %c (%08x); putting it out.",
+                  pipes_[pipe].letter(), function);
+    co_await pipes_[pipe].hide(nothing);
+    co_await pipes_[pipe].stop(nothing);
+    mmio_.write(onPipe(kTrainingControl, pipe), 0);
+    mmio_.write(onPipe(kTranscoderClock, pipe), 0);
+  }
+  if ((wells & wellState(kWell2)) && (mmio_.read(kPicaPowerControl) & kPicaPowerStatus)) {
+    for (auto &monitor : monitors_) {
+      if (monitor.port().owned()) {
+        monitor.abandonLink();
+        co_await monitor.port().disconnect();
+      }
+    }
+  }
+  co_return true;
+}
+
+bool Engine::initialize(const dmc::Firmware *firmware) {
   disableDcStates();
   if (!(mmio_.read(kResetWarning) & kResetHandshake)) {
     mmio_.modify(kResetWarning, 0, kResetHandshake);
   }
-  if (!enableWell(kWell1, kFuse1, "first") || !enableWell(kWellA, kFuseA, "pipe A")) {
+  if (!enableWell(kWell1, kFuse1, "first") || !powerPipe(0)) {
     return false;
   }
-  pipePowered_ = true;
   if (!vcoKhz()) {
-    base::logError("The display's CD clock PLL is off; this driver does not start it.");
+    base::logError("The display's core clock PLL is off; this driver does not start it.");
     return false;
   }
+  firmwareClock_ = clock();
+  firmwareDemand_ = {mmio_.read(kDemand0), mmio_.read(kDemand1) & ~kDemandRequest};
+  memory_ = {.latency01 = mmio_.read(kLatencyLp01),
+             .latency23 = mmio_.read(kLatencyLp23),
+             .latency45 = mmio_.read(kLatencyLp45),
+             .sagv = mmio_.read(kLatencySagv),
+             .info = mmio_.read(kMemoryInfo)};
 
   // The VGA plane off while its well is on, then what the panel does not need off, as Linux
   // leaves it: the second, pipe B and C wells and the Type-C PHYs' PICA well.
   mmio_.modify(kVgaControl, 0, kVgaDisable);
-  disableWell(kWellC, "pipe C");
-  disableWell(kWellB, "pipe B");
+  disableWell(kWellA + 2, kPipeNames[2]);
+  disableWell(kWellA + 1, kPipeNames[1]);
   disableWell(kWell2, "second");
   if (mmio_.read(kPicaPowerControl) & kPicaPowerRequest) {
-    mmio_.write(kPicaPowerControl, 0);
-    (void)mmio_.spin(kPicaPowerControl, kPicaPowerStatus, 0, 1ms);
+    unpowerPorts();
   }
 
   // The DBUF's slices and the MBUS for pipe A, and IPC.
-  if (!enableBuffer(marks)) {
+  joined_ = 0;
+  if (!enableBuffer()) {
     return false;
   }
   mmio_.modify(kDispArbitration2, 0, kIpcEnable);
@@ -407,981 +653,331 @@ bool Engine::initialize(const dmc::Firmware *firmware, const watermarks::Values 
   return true;
 }
 
-PanelDelays Engine::setupPanelPower(const vbt::PowerSequence *vbt) {
-  constexpr uint32_t kFieldMask = 0x1fff;
-  auto on = mmio_.read(kPanelOnDelays);
-  auto off = mmio_.read(kPanelOffDelays);
-  auto control = mmio_.read(kPanelControl);
-  auto cycleField = (control & kPowerCycleMask) >> kPowerCycleShift;
-  vbt::PowerSequence current{.powerUp = (on >> 16) & kFieldMask,
-                             .backlightOn = on & kFieldMask,
-                             .backlightOff = off & kFieldMask,
-                             .powerDown = (off >> 16) & kFieldMask,
-                             .powerCycle = cycleField ? (cycleField - 1) * 1000 : 0};
-  vbt::PowerSequence fromVbt = vbt ? *vbt : vbt::PowerSequence{};
-  // eDP 1.3's limits, in 100 us units.
-  const vbt::PowerSequence spec{2100, 500, 500, 5000, 5100};
-  auto choose = [](uint32_t current, uint32_t vbt, uint32_t spec) {
-    auto chosen = std::max(current, vbt);
-    return chosen ? chosen : spec;
-  };
-  vbt::PowerSequence chosen{
-      .powerUp = choose(current.powerUp, fromVbt.powerUp, spec.powerUp),
-      .backlightOn = choose(current.backlightOn, fromVbt.backlightOn, spec.backlightOn),
-      .backlightOff = choose(current.backlightOff, fromVbt.backlightOff, spec.backlightOff),
-      .powerDown = choose(current.powerDown, fromVbt.powerDown, spec.powerDown),
-      .powerCycle = choose(current.powerCycle, fromVbt.powerCycle, spec.powerCycle)};
-  auto milliseconds = [](uint32_t units) { return (units + 9) / 10; };
-  PanelDelays delays{.powerUp = milliseconds(chosen.powerUp),
-                     .backlightOn = milliseconds(chosen.backlightOn),
-                     .backlightOff = milliseconds(chosen.backlightOff),
-                     .powerDown = milliseconds(chosen.powerDown),
-                     .powerCycle = milliseconds(chosen.powerCycle)};
-
-  // pps_init_registers: the backlight's delays are the driver's to wait, so one unit each, and the
-  // power cycle in whole tenths of a second.
-  mmio_.write(kPanelOnDelays, (chosen.powerUp << 16) | 1);
-  mmio_.write(kPanelOffDelays, (chosen.powerDown << 16) | 1);
-  auto cycle = (chosen.powerCycle + 999) / 1000 + 1;
-  mmio_.modify(kPanelControl, kPowerCycleMask, (cycle << kPowerCycleShift) & kPowerCycleMask);
-  return delays;
-}
-
-bool Engine::lit() const {
-  return (mmio_.read(kTranscoderConfiguration) & kTranscoderEnable) &&
-         (mmio_.read(kPanelStatus) & kPanelOn);
-}
-
-// intel_pps's panel on: the power cycle's delay since power went off, then power and the reset
-// line on, and the sequencer's power-up sequence to its end.
-base::Async<bool> Engine::panelOn(const PanelDelays &delays) {
-  if (mmio_.read(kPanelStatus) & kPanelOn) {
-    co_return true;
-  }
-  auto since = base::MonotonicClock::now() - poweredOff_;
-  auto cycle = std::chrono::milliseconds(delays.powerCycle);
-  if (since < cycle) {
-    co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(cycle - since));
-  }
-  constexpr uint32_t kCycleWaitMask =
-      kPanelOn | kPanelSequenceMask | kPanelCycleActive | kPanelStateMask;
-  (void)co_await poll(kPanelStatus, kCycleWaitMask, 0, 5s, 10ms);
-  mmio_.modify(kPanelControl, 0, kPanelPowerOn | kPanelPowerReset);
-  poweredOn_ = base::MonotonicClock::now();
-  constexpr uint32_t kOnWaitMask = kPanelOn | kPanelSequenceMask | kPanelStateMask;
-  if (!co_await poll(kPanelStatus, kOnWaitMask, kPanelOn | kPanelOnIdle, 5s, 10ms)) {
-    base::logError("The panel's power did not come on (PP_STATUS %08x).", mmio_.read(kPanelStatus));
-    co_return false;
-  }
-  co_return true;
-}
-
-base::Async<bool> Engine::panelOff(const PanelDelays &delays) {
-  mmio_.modify(kPanelControl, kPanelPowerOn | kPanelPowerReset | kForceVdd | kBacklightEnable, 0);
-  constexpr uint32_t kOffWaitMask = kPanelOn | kPanelSequenceMask;
-  if (!co_await poll(kPanelStatus, kOffWaitMask, 0,
-                     std::chrono::milliseconds(std::max<uint32_t>(delays.powerDown * 4, 500)),
-                     5ms)) {
-    base::logError("The panel's power did not go off (PP_STATUS %08x).", mmio_.read(kPanelStatus));
-  }
-  poweredOff_ = base::MonotonicClock::now();
-  co_return true;
-}
-
-void Engine::setPattern(const Plan &plan, uint32_t pattern) {
-  auto control = kTrainingEnable | pattern;
-  if (plan.enhancedFraming) {
-    control |= kTrainingEnhancedFraming;
-  }
-  mmio_.write(kTrainingControl, control);
-  (void)mmio_.read(kTrainingControl);
-}
-
-// intel_dp_link_train_phy for an 8b/10b link without repeaters: clock recovery with the first
-// pattern, then channel equalization with the highest the sink takes, each lane's drive as the sink
-// asks, as intel_dp_link_training_clock_recovery and _channel_equalization do it.
-base::Async<bool> Engine::train(const Plan &plan) {
-  auto lanes = plan.link.lanes;
-  std::array<uint8_t, 4> drive{};
-  auto interval = plan.capabilities[dpcd::kTrainingInterval] & 0x7f;
-  auto revision = plan.capabilities[dpcd::kRevision];
-  auto clockDelay = (!interval || (revision >= 0x14)) ? std::chrono::microseconds(100)
-                                                      : std::chrono::microseconds(interval * 4000);
-  auto equalizationDelay =
-      interval ? std::chrono::microseconds(std::min(interval, 4) * 4000) : 400us;
-
-  // The link's settings: MSA timing ignored where the sink allows it, which variable refresh
-  // needs; 8b/10b; the lane count with enhanced framing; and the rate, by the sink's table's index
-  // where it has one.
-  uint8_t settings[2] = {
-      static_cast<uint8_t>((plan.capabilities[dpcd::kDownstreamPort] & dpcd::kMsaTimingIgnorable)
-                               ? dpcd::kMsaTimingIgnore
-                               : 0),
-      dpcd::kCoding8b10b};
-  bool ok = aux_.write(dpcd::kDownspreadControl, settings);
-  ok = ok && aux_.write(
-                 dpcd::kLaneCount,
-                 static_cast<uint8_t>(lanes | (plan.enhancedFraming ? dpcd::kEnhancedFraming : 0)));
-  if (plan.link.rateIndex) {
-    ok = ok && aux_.write(dpcd::kLinkRateSet, *plan.link.rateIndex);
-  } else {
-    ok = ok && aux_.write(dpcd::kLinkBandwidth, plan.link.bandwidth());
-  }
-  if (!ok) {
-    base::logError("The panel did not take the link's settings (AUX %08x).", aux_.lastStatus());
-    co_return false;
-  }
-
-  auto sendPattern = [&](uint8_t pattern, bool scrambled) {
-    uint8_t bytes[5] = {static_cast<uint8_t>(pattern | (scrambled ? 0 : dpcd::kScramblingDisable))};
-    std::copy_n(drive.begin(), lanes, bytes + 1);
-    return aux_.write(dpcd::kTrainingPattern, std::span(bytes, 1 + lanes));
-  };
-  auto sendDrive = [&]() {
-    phy_.setSignalLevels(drive, lanes);
-    return aux_.write(dpcd::kTrainingLane0, std::span(drive.data(), lanes));
-  };
-  auto readStatus = [&](uint8_t *status) {
-    return aux_.read(dpcd::kLaneStatus, std::span(status, 6));
-  };
-  auto adjust = [&](const uint8_t *status) {
-    bool changed = false;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      auto wanted = requestedDrive(status, lane);
-      changed |= wanted != drive[lane];
-      drive[lane] = wanted;
-    }
-    return changed;
-  };
-
-  // Clock recovery.
-  phy_.setSignalLevels(drive, lanes);
-  setPattern(plan, kPattern1);
-  if (!sendPattern(kPattern1Dpcd, false)) {
-    base::logError("The panel did not take the first training pattern.");
-    co_return false;
-  }
-  bool recovered = false;
-  unsigned sameSwing = 1;
-  for (unsigned attempt = 0; attempt < 10; ++attempt) {
-    co_await sleep(clockDelay);
-    uint8_t status[6] = {};
-    if (!readStatus(status)) {
-      break;
-    }
-    recovered = true;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      recovered = recovered && (laneStatus(status, lane) & kClockRecoveryDone);
-    }
-    if (recovered) {
-      break;
-    }
-    if (sameSwing == 5) {
-      break;
-    }
-    bool maxed = true;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      maxed = maxed && (drive[lane] & kSwingMaxReached);
-    }
-    if (maxed) {
-      break;
-    }
-    auto swing = drive[0] & kSwingMask;
-    (void)adjust(status);
-    if (!sendDrive()) {
-      break;
-    }
-    sameSwing = ((drive[0] & kSwingMask) == swing) ? sameSwing + 1 : 1;
-  }
-  if (!recovered) {
-    base::logError("The panel's link did not recover its clock (drive %02x %02x %02x %02x).",
-                   drive[0], drive[1], drive[2], drive[3]);
-    co_return false;
-  }
-
-  // Channel equalization.
-  auto pattern = plan.tps4 ? kPattern4 : plan.tps3 ? kPattern3 : kPattern2;
-  auto patternDpcd = plan.tps4 ? kPattern4Dpcd : plan.tps3 ? kPattern3Dpcd : kPattern2Dpcd;
-  setPattern(plan, pattern);
-  if (!sendPattern(patternDpcd, plan.tps4)) {
-    base::logError("The panel did not take the equalization pattern.");
-    co_return false;
-  }
-  bool equalized = false;
-  for (unsigned attempt = 0; attempt < 5; ++attempt) {
-    co_await sleep(equalizationDelay);
-    uint8_t status[6] = {};
-    if (!readStatus(status)) {
-      break;
-    }
-    bool clock = true;
-    equalized = (status[2] & kInterlaneAligned);
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      auto bits = laneStatus(status, lane);
-      clock = clock && (bits & kClockRecoveryDone);
-      equalized = equalized && (bits & kChannelEqualized) && (bits & kSymbolLocked);
-    }
-    if (!clock) {
-      equalized = false;
-      base::logError("The panel's link lost its clock while equalizing.");
-      break;
-    }
-    if (equalized) {
-      break;
-    }
-    if (adjust(status) && !sendDrive()) {
-      break;
-    }
-  }
-
-  // Training ends either way: the sink told, and the source sends idle patterns, then the stream.
-  (void)aux_.write(dpcd::kTrainingPattern, uint8_t{0});
-  if (!equalized) {
-    base::logError("The panel's link did not equalize (drive %02x %02x %02x %02x).", drive[0],
-                   drive[1], drive[2], drive[3]);
-    co_return false;
-  }
-  setPattern(plan, kPatternIdle);
-  if (!mmio_.spin(kTrainingStatus, kIdleDone, kIdleDone, 2ms)) {
-    base::logInfo("The link's idle patterns were not confirmed (DP_TP_STATUS %08x).",
-                  mmio_.read(kTrainingStatus));
-  }
-  setPattern(plan, kPatternNormal);
-  base::logInfo("The panel's link trained: %u lanes at %u.%02u Gbps, drive %02x %02x %02x %02x.",
-                lanes, plan.link.rateKhz / 100000, (plan.link.rateKhz / 1000) % 100, drive[0],
-                drive[1], drive[2], drive[3]);
-  co_return true;
-}
-
-void Engine::programMarks(const watermarks::Values &marks) {
-  for (unsigned level = 0; level < kWatermarkLevels; ++level) {
-    mmio_.write(kPlaneWatermark + 4 * level, marks.plane[level]);
-  }
-  mmio_.write(kPlaneWatermarkTransition, marks.transition);
-  mmio_.write(kPlaneWatermarkSagv, marks.sagv);
-  mmio_.write(kPlaneWatermarkSagvTransition, marks.sagvTransition);
-  mmio_.write(kPlaneBuffer, marks.buffer);
-  mmio_.write(kPlaneMinBuffer, marks.minimumBuffer);
-}
-
-uint32_t Engine::stride(const Surface &surface) {
-  return surface.stride / (surface.tiled ? kPlaneTileStrideUnit : kPlaneStrideUnit);
-}
-
-uint32_t Engine::control(const Surface &surface) {
-  return kPlaneEnable | surface.format | (surface.tiled ? kPlaneTiled4 : 0) |
-         (surface.compressed ? kPlaneRenderDecompression : 0);
-}
-
-// The first plane, scanning out `surface`; the other four and the cursor off with no buffer but
-// the cursor's share. The surface's write arms the update for the next frame.
-void Engine::programPlane(const Plan &plan, const Surface &surface) {
-  const auto &timing = plan.timing;
-  mmio_.write(kPlaneStride, stride(surface));
-  mmio_.write(kPlanePosition, 0);
-  mmio_.write(kPlaneSize, ((timing.height - 1) << 16) | (timing.width - 1));
-  mmio_.write(kPlaneKeyValue, 0);
-  mmio_.write(kPlaneKeyMask, 0);
-  mmio_.write(kPlaneKeyMax, kKeyMaxAlpha);
-  mmio_.write(kPlaneOffset, 0);
-  mmio_.write(kPlaneChromaUpsampling, 0);
-  mmio_.write(kPlaneColor, kPlaneGammaDisable);
-  programMarks(surface.tiled ? plan.tiledMarks : plan.marks);
-  tiled_ = surface.tiled;
-  mmio_.write(kLut3dControl, 0);
-  mmio_.write(kPlaneControl, control(surface));
-  mmio_.write(kPlaneSurface, surface.address);
-
-  for (unsigned plane = 1; plane < kPlanes; ++plane) {
-    auto step = plane * kPlaneStep;
-    for (unsigned level = 0; level < kWatermarkLevels; ++level) {
-      mmio_.write(kPlaneWatermark + step + 4 * level, 0);
-    }
-    mmio_.write(kPlaneWatermarkTransition + step, 0);
-    mmio_.write(kPlaneWatermarkSagv + step, 0);
-    mmio_.write(kPlaneWatermarkSagvTransition + step, 0);
-    mmio_.write(kPlaneBuffer + step, 0);
-    mmio_.write(kPlaneMinBuffer + step, 0);
-    mmio_.write(kPlaneControl + step, 0);
-    mmio_.write(kPlaneSurface + step, 0);
-  }
-  for (unsigned level = 0; level < kWatermarkLevels; ++level) {
-    mmio_.write(kCursorWatermark + 4 * level, 0);
-  }
-  mmio_.write(kCursorWatermarkTransition, 0);
-  mmio_.write(kCursorWatermarkSagv, 0);
-  mmio_.write(kCursorWatermarkSagvTransition, 0);
-  mmio_.write(kCursorBuffer, plan.marks.cursorBuffer);
-  mmio_.write(kCursorControl, 0);
-  mmio_.write(kCursorPosition, 0);
-  mmio_.write(kCursorBase, 0);
-  cursorOn_ = false;
-}
-
-// skl_write_cursor_wm where the cursor turns on or off, then i9xx_cursor_update_arm's order:
-// CUR_CTL before CUR_POS, and CUR_BASE always, last, which arms them all, or CUR_CTL itself where
-// it turns the cursor on.
-void Engine::placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown) {
-  auto side = static_cast<int32_t>(kCursorSide);
-  shown = shown && address && (x > -side) && (y > -side) &&
-          (x < static_cast<int32_t>(plan.timing.width)) &&
-          (y < static_cast<int32_t>(plan.timing.height));
-  if (shown != cursorOn_) {
-    const auto &marks = shown ? plan.marks : watermarks::Values{};
-    for (unsigned level = 0; level < kWatermarkLevels; ++level) {
-      mmio_.write(kCursorWatermark + 4 * level, marks.cursor[level]);
-    }
-    mmio_.write(kCursorWatermarkTransition, marks.cursorTransition);
-    mmio_.write(kCursorWatermarkSagv, marks.cursorSagv);
-    mmio_.write(kCursorWatermarkSagvTransition, marks.cursorSagvTransition);
-    mmio_.write(kCursorControl, shown ? kCursorArgb256 : 0);
-    cursorOn_ = shown;
-  }
-  uint32_t position = 0;
-  if (shown) {
-    if (x < 0) {
-      position |= kCursorXNegative;
-      x = -x;
-    }
-    if (y < 0) {
-      position |= kCursorYNegative;
-      y = -y;
-    }
-    position |= ((static_cast<uint32_t>(y) & kCursorMagnitude) << 16) |
-                (static_cast<uint32_t>(x) & kCursorMagnitude);
-  }
-  mmio_.write(kCursorPosition, position);
-  mmio_.write(kCursorBase, shown ? address : 0);
-  if (variable_) {
-    mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
-  }
-}
-
-base::Async<bool> Engine::waitVblank(std::chrono::milliseconds limit) {
-  auto frame = mmio_.read(kFrameCount);
-  co_return co_await poll(kFrameCount, ~0u, frame + 1, limit, 1ms) ||
-      (mmio_.read(kFrameCount) != frame);
-}
-
 base::Async<bool> Engine::powerAux() {
-  if (!(mmio_.read(kAuxControl) & kAuxPowerRequest)) {
-    mmio_.modify(kAuxControl, 0, kAuxPowerRequest);
-    co_await sleep(1200us);
+  if (!aux_.powered()) {
+    aux_.setPower(true);
+    co_await sleepFor(executor_, AuxChannel::kPowerUp);
   }
   co_return true;
 }
 
-base::Async<bool> Engine::light(const Plan &plan, const Surface &surface, uint32_t duty,
+base::Async<bool> Engine::light(const PanelPlan &plan, const Surface &surface, uint32_t duty,
                                 bool variable) {
-  compressAfter_.reset();
-  stoppedFrame_.reset();
+  auto held = co_await lock_.lock();
+  auto lit = co_await lightNow(plan, surface, duty, variable);
+  if (!lit) {
+    co_await darkenNow(plan);
+  }
+  co_return lit;
+}
+
+base::Async<bool> Engine::lightNow(const PanelPlan &plan, const Surface &surface, uint32_t duty,
+                                   bool variable) {
   disableDcStates();
-  if (!enableWell(kWellA, kFuseA, "pipe A")) {
-    co_return false;
-  }
-  if (!std::exchange(pipePowered_, true) && interrupting_) {
-    enablePipeInterrupts();
-  }
-  if (!enableBuffer(plan.marks)) {
+  if (!powerPipe(0) || !co_await makeRoom(0, plan)) {
     co_return false;
   }
   co_await powerAux();
-  enablePipeDmc(true);
-
-  if (!co_await panelOn(plan.delays)) {
+  enablePipeDmc(0, true);
+  if (!co_await panelPower_.turnOn(plan.delays)) {
     co_return false;
   }
-
   std::string failure;
   if (!phy_.enablePll(plan.pll, plan.link.lanes, failure)) {
     base::logError("The panel's PHY did not start: %s (%u message bus failures).", failure.c_str(),
                    phy_.failures());
     co_return false;
   }
-  mmio_.write(kTranscoderClock, kClockSelectPortA);
-  mmio_.write(kDp2Control, 0);
-  auto function = kFunctionPortA | kFunctionDpSst | functionBpc(plan.bitsPerPixel) |
-                  (plan.timing.horizontalSyncPositive ? kFunctionPositiveHsync : 0) |
-                  (plan.timing.verticalSyncPositive ? kFunctionPositiveVsync : 0) |
-                  functionWidth(plan.link.lanes);
-  mmio_.write(kDdiFunction, function);
-  mmio_.write(kDsc, 0);
+  ddi_.select(plan);
 
   // The sink: Intel's OUI as the source's, which some panels take as a cue, and awake.
   const uint8_t oui[3] = {0x00, 0xaa, 0x01};
-  (void)aux_.write(dpcd::kSourceOui, oui);
-  for (unsigned attempt = 0; attempt < 3; ++attempt) {
-    if (aux_.write(dpcd::kSetPower, dpcd::kPowerD0)) {
-      break;
-    }
-    co_await sleep(1ms);
-  }
-
-  // mtl_ddi_prepare_link_retrain: the first pattern, the die-to-die link, the drive, the port's
-  // width, and the buffer on.
-  setPattern(plan, kPattern1);
-  mmio_.modify(kDdiBuffer, 0, kD2dEnable);
-  if (!mmio_.spin(kDdiBuffer, kD2dState, kD2dState, 100us)) {
-    base::logError("The DDI's die-to-die link did not come up (%08x).", mmio_.read(kDdiBuffer));
-  }
-  phy_.setSignalLevels({}, plan.link.lanes);
-  mmio_.modify(kPortBuffer1, kPortWidthMask | kPortDataWidthMask, ddiWidth(plan.link.lanes));
-  mmio_.write(kDdiBuffer, kDdiEnable | kD2dEnable | ddiWidth(plan.link.lanes));
-  (void)mmio_.read(kDdiBuffer);
-  if (!mmio_.spin(kPortBuffer1, kPhyIdle, 0, 10ms)) {
-    base::logError("The DDI's buffer did not become active (%08x).", mmio_.read(kPortBuffer1));
-  }
-
-  bool trained = co_await train(plan);
-  if (!trained) {
-    // One more try from the start of training, as Linux retries a failed link.
-    mmio_.modify(kTrainingControl, kTrainingEnable, 0);
-    co_await sleep(1ms);
-    trained = co_await train(plan);
-  }
-  if (!trained) {
+  (void)aux_.write(dp::dpcd::kSourceOui, oui);
+  co_await ddi_.wakeSink();
+  if (co_await ddi_.start(plan) != dp::Training::kSuccess) {
     co_return false;
   }
 
-  // The transcoder and pipe: the stream's MSA, size and M/N, the timings, the context latency,
-  // the pipe's color, the line time, then the DDI function on and the timing generator at fixed or
-  // variable refresh, and the transcoder on.
-  const auto &timings = plan.transcoder;
-  const auto &refresh = (variable && plan.variable) ? *plan.variable : plan.fixed;
-  variable_ = variable && plan.variable;
-  mmio_.write(kMsaMisc, msaMisc(plan.bitsPerPixel));
-  mmio_.write(kPipeSource, timings.source);
-  mmio_.write(kPipeMisc, pipeMisc(plan.bitsPerPixel));
-  mmio_.write(kDataM, ((mode::Ratios::kTransferUnit - 1) << 25) | plan.ratios.dataM);
-  mmio_.write(kDataN, plan.ratios.dataN);
-  mmio_.write(kLinkM, plan.ratios.linkM);
-  mmio_.write(kLinkN, plan.ratios.linkN);
-  mmio_.write(kContextLatency, mode::kContextLatency);
-  mmio_.write(kTranscoderVsyncShift, 0);
-  mmio_.write(kTranscoderHtotal, timings.htotal);
-  mmio_.write(kTranscoderHblank, timings.hblank);
-  mmio_.write(kTranscoderHsync, timings.hsync);
-  mmio_.write(kTranscoderVtotal, timings.vtotal);
-  mmio_.write(kTranscoderVblank, timings.vblank);
-  mmio_.write(kTranscoderVsync, timings.vsync);
-  mmio_.write(kMinHblank, 0);
-  mmio_.write(kTranscoderMultiplier, 0);
-  mmio_.write(kTranscoderConfiguration, 0);
-  mmio_.write(kBottomColor, 0);
-  programColor();
-  const auto &marks = variable_ ? plan.variableMarks : plan.marks;
-  mmio_.write(kLinetime, marks.linetime);
-  mmio_.modify(kPipeChicken, 0, kPipeChickenBits);
-  mmio_.write(kDdiFunction2, 0);
-  mmio_.write(kDdiFunction, function | kFunctionEnable);
-  mmio_.write(kVrrVmin, refresh.vmin);
-  mmio_.write(kVrrVmax, refresh.vmax);
-  mmio_.write(kVrrFlipline, refresh.flipline);
-  mmio_.write(kVrrVsync, timings.vrrVsync);
-  mmio_.write(kEmpAsSdp, timings.vrrVsync & 0xffff);
-  mmio_.write(kPush, kPushEnable | kPushPsr);
-  mmio_.write(kVrrControl, kVrrEnable | vrrControl(refresh.guardband));
-  mmio_.write(kPackageCLatency, marks.packageC);
-  mmio_.write(kTranscoderConfiguration, kTranscoderEnable);
-  if (!co_await poll(kTranscoderConfiguration, kTranscoderState, kTranscoderState, 100ms, 1ms)) {
-    base::logError("Transcoder A did not start (%08x).", mmio_.read(kTranscoderConfiguration));
+  auto &pipe = panel();
+  pipe.configure(plan, ddi_.function(plan), variable);
+  programPackageLatency();
+  if (!co_await pipe.start(plan, surface)) {
     co_return false;
   }
-
-  // The plane, from the next frame, compressed once it shows the surface, then the backlight once
-  // the panel has had its delay since power came on and a frame has shown the picture.
-  co_await waitVblank(100ms);
-  programPlane(plan, surface);
-  if (variable_) {
-    mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
-  }
-  co_await waitVblank(100ms);
-  if (auto compression = compressible(plan, surface)) {
-    compress(*compression);
-  }
-  auto since = base::MonotonicClock::now() - poweredOn_;
-  auto wanted = std::chrono::milliseconds(plan.delays.backlightOn);
-  if (since < wanted) {
-    co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(wanted - since));
-  }
-  mmio_.write(kPwmControl, 0);
-  mmio_.write(kPwmFrequency, plan.pwmPeriod);
-  mmio_.write(kPwmDuty, duty);
-  (void)mmio_.read(kPwmControl);
-  mmio_.write(kPwmControl, kPwmEnable);
-  mmio_.modify(kPanelControl, 0, kBacklightEnable);
+  co_await demand(false);
+  // The backlight once a frame has shown the picture.
+  co_await panelPower_.lightBacklight(plan, duty);
 
   // AUX is used again only at the next lighting; its power goes until then, as Linux's does.
-  mmio_.modify(kAuxControl, kAuxPowerRequest, 0);
+  aux_.setPower(false);
   co_return true;
 }
 
-base::Async<bool> Engine::darken(const Plan &plan) {
+base::Async<bool> Engine::darken(const PanelPlan &plan) {
+  auto held = co_await lock_.lock();
+  co_return co_await darkenNow(plan);
+}
+
+base::Async<bool> Engine::darkenNow(const PanelPlan &plan) {
   disableDcStates();
 
-  // Compression off a frame before the plane goes off (Display WA #1198), and its setup undone.
-  // A driver that stopped while the plane was compressed left it on, so that is taken as this
-  // one's.
-  compressAfter_.reset();
-  if (mmio_.read(kFbcControl) & kFbcEnable) {
-    compressing_ = true;
-  }
-  if (mmio_.read(kPipeClockGating2) & kFbcGatingDisable) {
-    compressionSetUp_ = true;
-  }
-  deactivate();
-  co_await settle();
-  disable();
-
-  // The cursor and plane off with their watermarks and buffer, then the backlight, waiting its
-  // delay before the PWM stops.
-  placeCursor(plan, 0, 0, 0, false);
-  programMarks(watermarks::Values{});
-  mmio_.write(kPlaneControl, 0);
-  mmio_.write(kPlaneSurface, 0);
-  if (mmio_.read(kPanelControl) & kBacklightEnable) {
-    mmio_.modify(kPanelControl, kBacklightEnable, 0);
-    co_await sleep(std::chrono::milliseconds(plan.delays.backlightOff));
-  }
-  mmio_.write(kPwmDuty, 0);
-  mmio_.write(kPwmControl, 0);
-
-  // The transcoder off and its timing generator, then its DDI function.
-  if (mmio_.read(kTranscoderConfiguration) & kTranscoderEnable) {
-    mmio_.modify(kTranscoderConfiguration, kTranscoderEnable, 0);
-    if (!co_await poll(kTranscoderConfiguration, kTranscoderState, 0, 100ms, 1ms)) {
-      base::logError("Transcoder A did not stop (%08x).", mmio_.read(kTranscoderConfiguration));
-    }
-  }
-  mmio_.write(kVrrControl, vrrControl(plan.fixed.guardband));
-  (void)co_await poll(kVrrStatus, kVrrLive, 0, 100ms, 1ms);
-  mmio_.write(kPush, 0);
-  mmio_.write(kDdiFunction2, 0);
-  mmio_.write(kDdiFunction, functionWidth(plan.link.lanes));
-  mmio_.write(kScalerControl, 0);
-  mmio_.write(kScalerPosition, 0);
-  mmio_.write(kScalerSize, 0);
-  mmio_.write(kVideoDipControl, 0);
-
-  // The sink asleep, the DDI's buffer and die-to-die link off, training off and the clock
-  // unselected, then the panel's power.
+  // The plane and cursor off, the backlight, the transcoder, then the sink asleep and the link off.
+  auto &pipe = panel();
+  co_await pipe.hide(plan);
+  co_await panelPower_.darkenBacklight(plan.delays);
+  co_await pipe.stop(plan);
   co_await powerAux();
-  (void)aux_.write(dpcd::kSetPower, dpcd::kPowerD3);
-  mmio_.modify(kDdiBuffer, kDdiEnable, 0);
-  (void)mmio_.spin(kPortBuffer1, kPhyIdle, kPhyIdle, 10ms);
-  mmio_.modify(kDdiBuffer, kD2dEnable, 0);
-  (void)mmio_.spin(kDdiBuffer, kD2dState, 0, 100us);
-  mmio_.modify(kTrainingControl, kTrainingEnable, 0);
-  mmio_.write(kDp2Control, 0);
-  mmio_.write(kTranscoderClock, 0);
-  co_await panelOff(plan.delays);
+  (void)aux_.write(dp::dpcd::kSetPower, dp::dpcd::kPowerD3);
+  ddi_.stop();
+  co_await panelPower_.turnOff(plan.delays);
 
-  // The PHY's PLL, the pipe's DMC, most of the DBUF, AUX and the pipe's well off, and DC6 allowed.
+  // The PHY's PLL, the pipe's DMC, its room, AUX and the pipe's well off, and DC6 allowed.
   phy_.disablePll();
-  enablePipeDmc(false);
-  shrinkBuffer(plan.marks);
-  mmio_.modify(kAuxControl, kAuxPowerRequest, 0);
-  if (interrupting_) {
-    resetPipeInterrupts();
-  }
-  pipePowered_ = false;
-  disableWell(kWellA, "pipe A");
+  enablePipeDmc(0, false);
+  co_await giveBack(0);
+  aux_.setPower(false);
+  unpowerPipe(0);
   allowDc6();
   co_return true;
 }
 
-// The plane's registers, its watermarks and buffer among them, are double-buffered and armed by
-// the write to PLANE_SURF, so the stride, format, layout and watermarks change with the address at
-// the same vertical blank, as Linux writes them before arming.
-//
-// A flip to a surface with the compressed one's format, stride and layout keeps compression on:
-// as it lands the compressor makes again the lines FBC_DIRTY_RECT names (a flip nuke). The
-// driver does not know which lines of a client's buffer changed, so it names the whole plane, as
-// Linux does without damage. Any other flip turns compression off first, as intel_fbc_pre_update
-// does, and landed turns it on again where the surface can be compressed.
-base::Async<bool> Engine::flip(const Plan &plan, const Surface &surface) {
-  auto compression = compressible(plan, surface);
-  auto nuke = compressing_ && (compression == compression_);
-  compressAfter_.reset();
-  if (!nuke) {
-    deactivate();
-    co_await settle();
-    if (!compression) {
-      disable();
-    }
-  }
-  if (surface.tiled != tiled_) {
-    programMarks(surface.tiled ? plan.tiledMarks : plan.marks);
-    tiled_ = surface.tiled;
-  }
-  mmio_.write(kPlaneStride, stride(surface));
-  mmio_.write(kPlaneControl, control(surface));
-  if (nuke) {
-    // How much of the plane the compressor kept compressed, once, from the first flip a second
-    // after compression went on.
-    if (!loggedCompressing_ && (base::MonotonicClock::now() - compressedAt_ >= 1s)) {
-      loggedCompressing_ = true;
-      base::logInfo("Frame buffer compression held %u segments of the panel's plane compressed.",
-                    mmio_.read(kFbcStatus2) & kFbcCompressedSegments);
-    }
-    markDirty(plan.timing.height);
-  }
-  mmio_.write(kPlaneSurface, surface.address);
-  if (variable_) {
-    mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
-  }
-  if (compression && !nuke) {
-    compressAfter_ = std::pair{surface.address, *compression};
-  }
-  co_return true;
-}
-
-// intel_fbc_check_plane on display 30: one of the formats FBC takes, here XRGB8888 and not
-// XRGB2101010, and a CFB that fits at 4:1 or better. Tiling, flat CCS and the stride do not
-// matter. Not once an underrun turned compression off.
-std::optional<Engine::Compression> Engine::compressible(const Plan &plan,
-                                                        const Surface &surface) const {
-  if (compressionFailed_ || !plan.compressedCapacity || (surface.format != kPlaneFormatXrgb8888)) {
-    return std::nullopt;
-  }
-  auto layout =
-      fbc::layout(plan.timing.width, plan.timing.height, surface.stride, plan.compressedCapacity);
-  if (!layout) {
-    return std::nullopt;
-  }
-  return Compression{.format = surface.format,
-                     .stride = surface.stride,
-                     .tiled = surface.tiled,
-                     .compressed = surface.compressed,
-                     .height = plan.timing.height,
-                     .base = plan.compressedBase,
-                     .layout = *layout};
-}
-
-void Engine::markDirty(uint32_t height) {
-  mmio_.write(kFbcDirtyRect, (height - 1) << kFbcDirtyEndShift);
-}
-
-// __intel_fbc_enable's setup where it is not set up: the whole plane dirty, the compressor's clock
-// ungated (wa_18038517565) and the CFB's base. Then intel_fbc_activate: ivb_fbc_activate's
-// override of the CFB's stride, the control written first without the enable
-// (wa_14019417088), the dirty rectangle on, compression on, and snb_fbc_nuke, which has the
-// compressor make the CFB again.
-void Engine::compress(const Compression &compression) {
-  markDirty(compression.height);
-  if (!compressionSetUp_) {
-    mmio_.modify(kPipeClockGating2, 0, kFbcGatingDisable);
-    mmio_.write(kFbcBase, compression.base);
-    compressionSetUp_ = true;
-  }
-  const auto &layout = compression.layout;
-  mmio_.write(kFbcStride, layout.strideOverride ? (kFbcStrideOverride | layout.strideOverride) : 0);
-  auto control = static_cast<uint32_t>(std::countr_zero(layout.limit)) << kFbcLimitShift;
-  mmio_.write(kFbcControl, control);
-  mmio_.write(kFbcDirtyControl, kFbcDirtyRectEnable);
-  mmio_.write(kFbcControl, kFbcEnable | control);
-  mmio_.write(kFbcRenderState, kFbcNuke);
-  (void)mmio_.read(kFbcRenderState);
-  compressing_ = true;
-  compression_ = compression;
-  compressedAt_ = base::MonotonicClock::now();
-  if (!std::exchange(announcedCompression_, true)) {
-    base::logInfo("The panel's plane is compressed: %u:1 at worst, into %u KB of stolen memory "
-                  "at %u KB.",
-                  layout.limit, layout.bytes >> 10, compression.base >> 10);
-  }
-}
-
-// ilk_fbc_deactivate.
-void Engine::deactivate() {
-  if (!std::exchange(compressing_, false)) {
+void Engine::setVariable(const PanelPlan &plan, bool variable) {
+  auto &pipe = panel();
+  if (!plan.variable || (pipe.variable() == variable)) {
     return;
   }
-  mmio_.write(kFbcDirtyControl, 0);
-  mmio_.modify(kFbcControl, kFbcEnable, 0);
-  stoppedFrame_ = mmio_.read(kFrameCount);
+  // No latency to keep to for as long as the refresh may vary.
+  if (variable) {
+    mmio_.write(kPackageCLatency, kNoPackageCLatency);
+  }
+  pipe.setVariable(plan, variable);
+  if (!variable) {
+    programPackageLatency();
+  }
 }
 
-base::Async<bool> Engine::settle() {
-  auto frame = std::exchange(stoppedFrame_, std::nullopt);
-  if (frame && (mmio_.read(kFrameCount) == *frame)) {
-    co_await waitVblank(100ms);
+bool Engine::powerPorts() {
+  if (mmio_.read(kPicaPowerControl) & kPicaPowerStatus) {
+    return true;
   }
+  mmio_.write(kPicaPowerControl, kPicaPowerRequest);
+  if (!mmio_.spin(kPicaPowerControl, kPicaPowerStatus, kPicaPowerStatus, 1ms)) {
+    base::logError("The Type-C ports' power well did not come on (%08x).",
+                   mmio_.read(kPicaPowerControl));
+    return false;
+  }
+  return true;
+}
+
+void Engine::unpowerPorts() {
+  auto used = std::any_of(monitors_.begin(), monitors_.end(),
+                          [](Monitor &other) { return other.port().connected(); });
+  if (!used) {
+    mmio_.write(kPicaPowerControl, 0);
+    (void)mmio_.spin(kPicaPowerControl, kPicaPowerStatus, 0, 1ms);
+  }
+}
+
+// The PICA's power, the port's PHY from the Type-C subsystem, and its AUX channel's power, which
+// the link on a Type-C port needs for as long as it is on.
+base::Async<bool> Engine::claimPort(unsigned index) {
+  auto &monitor = monitors_[index];
+  if (monitor.port().connected()) {
+    co_return true;
+  }
+  if (!powerPorts()) {
+    co_return false;
+  }
+  if (!co_await monitor.port().connect()) {
+    co_await releasePort(index);
+    co_return false;
+  }
+  monitor.aux().setPower(true);
+  co_await sleepFor(executor_, AuxChannel::kPowerUp);
   co_return true;
 }
 
-// __intel_fbc_disable's wa_18038517565: the compressor's clock gated again.
-void Engine::disable() {
-  if (std::exchange(compressionSetUp_, false)) {
-    mmio_.modify(kPipeClockGating2, kFbcGatingDisable, 0);
+base::Async<bool> Engine::releasePort(unsigned index) {
+  auto &monitor = monitors_[index];
+  if (monitor.port().connected()) {
+    monitor.aux().setPower(false);
+    co_await monitor.port().disconnect();
   }
+  unpowerPorts();
+  co_return true;
 }
 
-// With interrupts, looked for once at the start and again at each flip done or vblank, the
-// vblank's unmasked only while a flip waits. The timer wakes a wait at its limit, and one that
-// finds the flip landed only then, with no interrupt since it began, turns interrupts off for
-// flips.
-base::Async<bool> Engine::landed(uint32_t address, std::chrono::milliseconds limit) {
-  auto shown = co_await awaitLive(kPlaneSurfaceLive, address, limit);
-  auto after = std::exchange(compressAfter_, std::nullopt);
-  if (shown && after && (after->first == address) && !compressionFailed_) {
-    compress(after->second);
+base::Async<bool> Engine::identify(unsigned index) {
+  auto held = co_await lock_.lock();
+  auto &monitor = monitors_[index];
+  auto lit = shown_[pipeOf(index)].has_value();
+  if (!monitor.port().live()) {
+    co_return monitor.gone();
   }
-  co_return shown;
+  disableDcStates();
+  auto changed = co_await claimPort(index) ? co_await monitor.identify() : monitor.gone();
+  if (!lit) {
+    co_await releasePort(index);
+  }
+  allowDc6();
+  co_return changed;
 }
 
-base::Async<bool> Engine::cursorLanded(uint32_t address, std::chrono::milliseconds limit) {
-  co_return co_await awaitLive(kCursorSurfaceLive, address, limit);
+base::Async<Monitor::Attention> Engine::attention(unsigned index) {
+  auto held = co_await lock_.lock();
+  co_return shown_[pipeOf(index)] ? monitors_[index].attention()
+                                  : Monitor::Attention{.retrain = false, .identify = true};
 }
 
-base::Async<bool> Engine::awaitLive(uint32_t live, uint32_t address,
-                                    std::chrono::milliseconds limit) {
-  if (!interrupting_) {
-    co_return co_await poll(live, kSurfaceMask, address, limit, 1ms);
+base::Async<bool> Engine::lightMonitor(unsigned index, Plan &plan, const Surface &surface) {
+  auto held = co_await lock_.lock();
+  auto lit = co_await lightMonitorNow(index, plan, surface);
+  if (!lit) {
+    co_await darkenMonitorNow(index, plan);
   }
-  auto deadline = base::MonotonicClock::now() + limit;
-  if (!waiting_++) {
-    raised_ = 0;
-    unmask(kPipeVblank, true);
+  co_return lit;
+}
+
+base::Async<bool> Engine::lightMonitorNow(unsigned index, Plan &plan, const Surface &surface) {
+  auto &monitor = monitors_[index];
+  auto &pipe = pipes_[pipeOf(index)];
+  disableDcStates();
+  if (!co_await claimPort(index) || !enableWell(kWell2, kFuse2, "second") ||
+      !powerPipe(pipe.index()) || !co_await makeRoom(pipe.index(), plan)) {
+    co_return false;
   }
-  flipTimer_.setAfter(limit);
-  flipTimerArmed_.notify();
-  auto interrupts = pipeInterrupts_;
-  auto shown = false;
-  auto late = false;
-  for (;;) {
-    shown = (mmio_.read(live) & kSurfaceMask) == address;
-    late = base::MonotonicClock::now() >= deadline;
-    if (shown || late) {
-      break;
+  enablePipeDmc(pipe.index(), true);
+  if (!co_await monitor.startLink(plan)) {
+    co_return false;
+  }
+  shown_[pipe.index()]->linkKhz = plan.link.rateKhz;
+  pipe.configure(plan, monitor.ddi().function(plan), false);
+  programPackageLatency();
+  if (!co_await pipe.start(plan, surface)) {
+    co_return false;
+  }
+  co_await demand(false);
+  co_return true;
+}
+
+base::Async<bool> Engine::darkenMonitor(unsigned index, const Plan &plan) {
+  auto held = co_await lock_.lock();
+  co_return co_await darkenMonitorNow(index, plan);
+}
+
+base::Async<bool> Engine::darkenMonitorNow(unsigned index, const Plan &plan) {
+  auto &monitor = monitors_[index];
+  auto &pipe = pipes_[pipeOf(index)];
+  disableDcStates();
+  if (shown_[pipe.index()]) {
+    co_await pipe.hide(plan);
+    co_await pipe.stop(plan);
+    if (monitor.port().connected()) {
+      co_await monitor.stopLink();
     }
-    co_await pipeRaised_;
+    enablePipeDmc(pipe.index(), false);
+    co_await giveBack(pipe.index());
   }
-  auto raised = raised_;
-  if (!--waiting_) {
-    unmask(kPipeVblank, false);
-    (void)flipTimer_.cancel();
+  co_await releasePort(index);
+  unpowerPipe(pipe.index());
+  if (!monitorLit()) {
+    disableWell(kWell2, "second");
   }
-
-  auto plane = live == kPlaneSurfaceLive;
-  if (shown && late && (pipeInterrupts_ == interrupts)) {
-    base::logError("The panel's %s landed with no interrupt from the pipe; polling for flips from "
-                   "now on.",
-                   plane ? "flip" : "cursor");
-    interrupting_ = false;
-  } else if (plane && shown && (pipeInterrupts_ != interrupts) && !(raised & kPipePlaneFlipDone) &&
-             !std::exchange(loggedVblankOnly_, true)) {
-    base::logInfo("A flip of the panel landed with a vblank but no flip done interrupt.");
-  }
-  co_return shown;
+  allowDc6();
+  co_return true;
 }
 
 void Engine::takeInterrupts() {
-  if (interrupting_) {
+  if (std::exchange(interrupting_, true)) {
     return;
   }
   // gen11_display_irq_reset: the master off, then every block firmware may have left enabled
-  // masked, disabled and cleared, as xe's probe on the XPS 13 does. The other pipes' wells are
-  // off.
+  // masked, disabled and cleared, as xe's probe on the XPS 13 does.
   mmio_.write(kDisplayInterruptControl, 0);
   mmio_.write(kPsrInterruptMask, ~0u);
   mmio_.write(kPsrInterruptIdentity, ~0u);
-  if (pipePowered_) {
-    resetPipeInterrupts();
-  }
   for (auto block : kOtherInterruptBlocks) {
-    mmio_.write(block + 4, ~0u);
-    (void)mmio_.read(block + 4);
-    mmio_.write(block + 0xc, 0);
+    mmio_.write(block + kInterruptMask, ~0u);
+    (void)mmio_.read(block + kInterruptMask);
+    mmio_.write(block + kInterruptEnable, 0);
     for (unsigned clear = 0; clear < 2; ++clear) {
-      mmio_.write(block + 8, ~0u);
-      (void)mmio_.read(block + 8);
+      mmio_.write(block + kInterruptIdentity, ~0u);
+      (void)mmio_.read(block + kInterruptIdentity);
     }
   }
-
-  flipTimer_ = base::Timer::create();
-  executor_.spawn(watchFlips());
-  interrupting_ = true;
-  if (pipePowered_) {
-    enablePipeInterrupts();
+  for (auto &pipe : pipes_) {
+    pipe.takeInterrupts();
   }
-  base::logInfo("The panel's flips land by interrupt.");
-}
-
-// gen8_irq_power_well_post_enable for pipe A, and gen11_de_irq_postinstall's master on: flip done,
-// vblank and underrun enabled, as xe enables them on the XPS 13, and flip done and underrun
-// unmasked, with the vblank too while a flip waits.
-void Engine::enablePipeInterrupts() {
-  for (unsigned clear = 0; clear < 2; ++clear) {
-    mmio_.write(kPipeInterruptIdentity, ~0u);
-    (void)mmio_.read(kPipeInterruptIdentity);
-  }
-  unmasked_ = kPipePlaneFlipDone | kPipeUnderrun | (waiting_ ? kPipeVblank : 0);
-  mmio_.write(kPipeInterruptEnable, kPipeVblank | kPipePlaneFlipDone | kPipeUnderrun);
-  mmio_.write(kPipeInterruptMask, ~unmasked_);
-  (void)mmio_.read(kPipeInterruptMask);
+  enableHotplug();
   mmio_.write(kDisplayInterruptControl, kDisplayInterruptEnable);
+  base::logInfo("Flips land, and monitors come and go, by interrupt.");
 }
 
-// gen8_irq_power_well_pre_disable for pipe A: masked, disabled and cleared before its well goes
-// off.
-void Engine::resetPipeInterrupts() {
-  mmio_.write(kPipeInterruptMask, ~0u);
-  (void)mmio_.read(kPipeInterruptMask);
-  mmio_.write(kPipeInterruptEnable, 0);
-  for (unsigned clear = 0; clear < 2; ++clear) {
-    mmio_.write(kPipeInterruptIdentity, ~0u);
-    (void)mmio_.read(kPipeInterruptIdentity);
+// xelpdp_hpd_irq_setup for the Type-C ports' alternate mode: each port's detection on, which lasts
+// while their power is off, and the PICA's interrupt through the south display's.
+void Engine::enableHotplug() {
+  uint32_t ports = 0;
+  powerPorts();
+  for (unsigned index = 0; index < kTypeC; ++index) {
+    ports |= typeCHotplug(index);
+    mmio_.modify(kTypeCPorts[index].block + kPortHotplug, 0, kHotplugAltEnable);
   }
-  unmasked_ = 0;
+  unpowerPorts();
+  mmio_.write(kPicaInterrupt + kInterruptEnable, ports);
+  mmio_.write(kPicaInterrupt + kInterruptMask, ~ports);
+  (void)mmio_.read(kPicaInterrupt + kInterruptMask);
+  mmio_.write(kSouthInterrupt + kInterruptEnable, kSouthPica);
+  mmio_.write(kSouthInterrupt + kInterruptMask, ~kSouthPica);
+  (void)mmio_.read(kSouthInterrupt + kInterruptMask);
 }
 
-void Engine::unmask(uint32_t bits, bool unmasked) {
-  auto wanted = unmasked ? (unmasked_ | bits) : (unmasked_ & ~bits);
-  if (!pipePowered_ || (wanted == unmasked_)) {
-    return;
-  }
-  unmasked_ = wanted;
-  mmio_.write(kPipeInterruptMask, ~unmasked_);
-}
-
-// gen11_display_irq_handler for pipe A: the master off while the pipe's identity is read and
-// cleared, then on again.
+// gen11_display_irq_handler: the master off while each source's identity is read and cleared, then
+// on again.
 void Engine::interrupt() {
   auto control = mmio_.read(kDisplayInterruptControl);
   mmio_.write(kDisplayInterruptControl, 0);
-  uint32_t raised = 0;
-  if ((control & kDisplayPipeA) && pipePowered_) {
-    raised = mmio_.read(kPipeInterruptIdentity);
-    if (raised) {
-      mmio_.write(kPipeInterruptIdentity, raised);
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    if (control & (kDisplayPipeA << pipe)) {
+      pipes_[pipe].interrupt();
     }
+  }
+  if (control & kDisplaySouth) {
+    hotplug();
   }
   mmio_.write(kDisplayInterruptControl, kDisplayInterruptEnable);
-  if (!raised) {
+}
+
+// gen8_read_and_ack_pch_irqs, with the PICA's interrupts off while theirs are cleared so that one
+// raised meanwhile is raised again, and xelpdp_pica_irq_handler.
+void Engine::hotplug() {
+  auto south = mmio_.read(kSouthInterrupt + kInterruptIdentity);
+  if (!south) {
     return;
   }
-
-  ++pipeInterrupts_;
-  raised_ |= raised;
-  if (raised & kPipeUnderrun) {
-    // As Linux reports an underrun: once, until the pipe is lit again. Compression goes off and,
-    // as intel_fbc_underrun_work_fn leaves it, stays off; the next flip or darkening undoes its
-    // setup, a frame on.
-    unmask(kPipeUnderrun, false);
-    auto compressed = compressionSetUp_ && !compressionFailed_;
-    if (compressed) {
-      compressionFailed_ = true;
-      compressAfter_.reset();
-      deactivate();
+  uint32_t pica = 0;
+  uint32_t enabled = 0;
+  if (south & kSouthPica) {
+    enabled = mmio_.read(kPicaInterrupt + kInterruptEnable);
+    mmio_.write(kPicaInterrupt + kInterruptEnable, 0);
+    pica = mmio_.read(kPicaInterrupt + kInterruptIdentity);
+    mmio_.write(kPicaInterrupt + kInterruptIdentity, pica);
+  }
+  mmio_.write(kSouthInterrupt + kInterruptIdentity, south);
+  if (south & kSouthPica) {
+    mmio_.write(kPicaInterrupt + kInterruptEnable, enabled);
+  }
+  for (unsigned index = 0; index < kTypeC; ++index) {
+    if (!(pica & typeCHotplug(index))) {
+      continue;
     }
-    base::logError("Pipe A underran: its plane's buffer emptied while it scanned out %08x. Not "
-                   "reported again until it is next lit.%s",
-                   mmio_.read(kPlaneSurfaceLive) & kSurfaceMask,
-                   compressed ? " Frame buffer compression is off until the driver restarts." : "");
+    auto control = kTypeCPorts[index].block + kPortHotplug;
+    auto seen = mmio_.read(control);
+    mmio_.write(control, seen);
+    pulses_.longs |= (seen & kHotplugAltLong) ? (1u << index) : 0;
+    pulses_.shorts |= (seen & kHotplugAltShort) ? (1u << index) : 0;
   }
-  if (raised & (kPipeVblank | kPipePlaneFlipDone)) {
-    pipeRaised_.notify();
+  if (pulsing()) {
+    pulsed_.notify();
   }
-}
-
-base::Task Engine::watchFlips() {
-  for (;;) {
-    auto status = co_await base::Awaitable(executor_, flipTimer_.handle());
-    if (status != SystemCallError::kSuccess) {
-      base::logError("The panel's flip timer failed with %ld.", static_cast<long>(status));
-      co_return;
-    }
-    // Signaled until armed again, which a wait does before it can need the timer.
-    pipeRaised_.notify();
-    co_await flipTimerArmed_;
-  }
-}
-
-void Engine::setDuty(uint32_t duty) { mmio_.write(kPwmDuty, duty); }
-
-// intel_vrr's fastset between fixed and variable refresh: the timing generator's maximum, the
-// watermarks and package C latency that go with it, and pushes from the next frame.
-void Engine::setVariable(const Plan &plan, bool variable) {
-  if (!plan.variable || (variable == variable_)) {
-    return;
-  }
-  variable_ = variable;
-  const auto &refresh = variable ? *plan.variable : plan.fixed;
-  const auto &marks = variable ? plan.variableMarks : plan.marks;
-  mmio_.write(kVrrVmin, refresh.vmin);
-  mmio_.write(kVrrVmax, refresh.vmax);
-  mmio_.write(kVrrFlipline, refresh.flipline);
-  mmio_.write(kPackageCLatency, marks.packageC);
-  mmio_.write(kPush, kPushEnable | kPushPsr | (variable ? kPushSend : 0));
-}
-
-void Engine::setColor(color::PipeColor color, bool lit) {
-  if (color == color_) {
-    return;
-  }
-  color_ = std::move(color);
-  if (!color_.converts()) {
-    base::logDebug("The pipe converts nothing of what it shows.");
-  } else {
-    const auto &c = color_.coefficients;
-    base::logDebug("The pipe converts what it shows: degamma %s, CSC %s %04x %04x %04x / %04x %04x "
-                   "%04x / %04x %04x %04x, gamma %s.",
-                   color_.degamma.empty() ? "off" : "on", color_.csc ? "on" : "off", c[0], c[1],
-                   c[2], c[3], c[4], c[5], c[6], c[7], c[8], color_.gamma.empty() ? "off" : "on");
-  }
-  if (lit) {
-    programColor();
-    if (variable_) {
-      mmio_.write(kPush, kPushEnable | kPushPsr | kPushSend);
-    }
-  }
-}
-
-// intel_color_load_luts, then intel_color_commit_noarm's CSC and commit_arm's modes, as xe wrote
-// them for Hyprland's matrix on the XPS 13. From display 30 the LUTs are double-buffered as the
-// CSC is (HAS_DOUBLE_BUFFERED_LUT), so all of it may be written while the pipe scans out and
-// changes together at the frame after the modes are written. A LUT bypassed is not written.
-void Engine::programColor() {
-  constexpr uint32_t kRegister = 4;
-  if (!color_.degamma.empty()) {
-    // The index is written alone first: with auto-increment set, the hardware seems to ignore it.
-    mmio_.write(kDegammaIndex, 0);
-    mmio_.write(kDegammaIndex, kDegammaAutoIncrement);
-    for (auto word : color_.degamma) {
-      mmio_.write(kDegammaData, word);
-    }
-    mmio_.write(kDegammaIndex, 0);
-  }
-  if (color_.csc) {
-    // Each row's first two coefficients share a register, the third has the next to itself.
-    const auto &c = color_.coefficients;
-    for (uint32_t row = 0; row < 3; ++row) {
-      mmio_.write(kCscPreOffset + row * kRegister, 0);
-    }
-    for (uint32_t row = 0; row < 3; ++row) {
-      mmio_.write(kCscCoefficients + 2 * row * kRegister,
-                  (uint32_t{c[row * 3]} << 16) | c[row * 3 + 1]);
-      mmio_.write(kCscCoefficients + (2 * row + 1) * kRegister, uint32_t{c[row * 3 + 2]} << 16);
-    }
-    for (uint32_t row = 0; row < 3; ++row) {
-      mmio_.write(kCscPostOffset + row * kRegister, color_.offsets[row]);
-    }
-  }
-  if (!color_.gamma.empty()) {
-    mmio_.write(kPaletteIndex, 0);
-    mmio_.write(kPaletteIndex, kPaletteAutoIncrement);
-    for (auto word : color_.gamma) {
-      mmio_.write(kPaletteData, word);
-    }
-    // Reset, as Linux leaves it, so the index does not run on into a later write.
-    mmio_.write(kPaletteIndex, 0);
-    for (uint32_t channel = 0; channel < 3; ++channel) {
-      mmio_.write(kPaletteExtendedMaximum + channel * kRegister, color::kGammaMaximum);
-      mmio_.write(kPaletteExtended2Maximum + channel * kRegister, color::kGammaMaximum);
-    }
-  }
-  mmio_.write(kGammaMode, color_.gammaMode());
-  mmio_.write(kCscMode, color_.cscMode());
 }
 } // namespace desktop::intel_gpu

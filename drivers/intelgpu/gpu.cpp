@@ -92,18 +92,18 @@ bool running(unsigned state) {
 }
 } // namespace
 
-Gpu::Gpu(base::Executor &executor, const Mmio &mmio, Presenting &display, base::Device access,
-         base::Pageset configPages, base::Vmar configMapping, volatile uint8_t *configuration,
-         uint16_t deviceId, uint8_t revision)
-    : executor_(executor), mmio_(mmio), display_(display), access_(std::move(access)),
+Gpu::Gpu(base::Executor &executor, const Mmio &mmio, Memory &memory, Presenting &display,
+         base::DeviceRef access, base::Pageset configPages, base::Vmar configMapping,
+         volatile uint8_t *configuration, uint16_t deviceId, uint8_t revision)
+    : executor_(executor), mmio_(mmio), display_(display), access_(access),
       configPages_(std::move(configPages)), configMapping_(std::move(configMapping)),
-      configuration_(configuration), deviceId_(deviceId), revision_(revision), ggtt_(mmio),
-      memory_(access_, ggtt_), interrupts_(executor, mmio),
-      primary_(executor, mmio, Gt::Kind::kPrimary), media_(executor, mmio, Gt::Kind::kMedia) {
+      configuration_(configuration), deviceId_(deviceId), revision_(revision), memory_(memory),
+      interrupts_(executor, mmio), primary_(executor, mmio, Gt::Kind::kPrimary),
+      media_(executor, mmio, Gt::Kind::kMedia) {
   // ggtt_invalidate_gt_tlb for each GT: through its GuC once that schedules contexts, as xe's
   // send_tlb_inval_ggtt does, and before then through the GT's registers with its domain awake.
   for (auto *gt : {&primary_, &media_}) {
-    ggtt_.addInvalidator([this, gt] {
+    memory_.ggtt().addInvalidator([this, gt] {
       auto *guc = gt->media() ? mediaGuc_.get() : primaryGuc_.get();
       if (guc && guc->invalidateGgtt()) {
         return;

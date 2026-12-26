@@ -7,7 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "dpcd.h"
+#include "../displayport/dpcd.h"
 #include "pixelformat.h"
 
 #include <algorithm>

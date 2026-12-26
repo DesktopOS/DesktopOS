@@ -3,24 +3,23 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Intel GPU driver: the built-in panel
+ *   Intel GPU driver: finding the panel, and serving the device
  *   Desktop Drivers
  **********************************************************/
 #include "../firmwarefb/pixels.h"
 #include "../gpuservice/connections.h"
 #include "../sensors/sensors.h"
-#include "aux.h"
-#include "color.h"
+#include "display.h"
 #include "dmc.h"
 #include "engine.h"
 #include "fbc.h"
 #include "gpu.h"
+#include "memory.h"
 #include "mode.h"
 #include "phy.h"
-#include "present.h"
+#include "plan.h"
 #include "registers.h"
 #include "vbt.h"
-#include "watermarks.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -51,13 +50,12 @@
 #include <string>
 #include <vector>
 
-// A driver for Intel's Xe3 graphics (the XPS 13's Wildcat Lake, 8086:fd80): its display, the
-// built-in eDP panel, lit by the driver's own modeset (Engine) at the mode its EDID prefers, with
-// pixels the processor copies into one of two surfaces in stolen memory and flips to at a vertical
-// blank, the backlight, and blanking by panel power; and once the panel is lit, the GTs beside it
-// (Gpu), as far as their GuCs. Where the driver cannot light the panel itself, or
-// `intelgpu.modeset=0` asks it not to, it keeps the plane firmware lit, as its first step did. See
-// drivers/intelgpu/README.md.
+// A driver for Intel's Xe3 graphics (the XPS 13's Wildcat Lake, 8086:fd80): its display (Engine,
+// IntelDisplay), the built-in eDP panel lit by the driver's own modeset at the mode its EDID
+// prefers and the monitors on its USB-C ports as they are asked for; and once the panel is lit, the
+// GTs beside it (Gpu). This file finds the panel and what lighting it takes at bind, and serves the
+// device. Where the driver cannot light the panel itself, or `intelgpu.modeset=0` asks it not to,
+// it keeps the plane firmware lit, with no monitors. See drivers/intelgpu/README.md.
 //
 // Register offsets and the order of operations follow Linux's i915 and xe display code (MIT),
 // checked against traces of xe on the laptop.
@@ -155,37 +153,6 @@ struct PhysicalMapping {
   size_t size = 0;
 };
 
-// One of a transform's curves, or nothing for one the pipe does not hold: HDR's, which no output of
-// this driver offers.
-std::optional<color::Curve> curveOf(::ColorCurve::Reader curve) {
-  color::Curve made;
-  if (curve.isSrgb()) {
-    made.kind = color::Curve::Kind::kSrgb;
-  } else if (curve.isTable()) {
-    made.kind = color::Curve::Kind::kTable;
-    for (auto value : curve.getTable()) {
-      made.table.push_back(value);
-    }
-  } else if (!curve.isIdentity()) {
-    return std::nullopt;
-  }
-  return made;
-}
-
-// What the pipe's color registers hold for Output.setColor's transform, or nothing for one they
-// cannot hold.
-std::optional<color::PipeColor> pipeColorOf(::ColorTransform::Reader transform) {
-  std::vector<float> numbers;
-  for (auto number : transform.getMatrix()) {
-    numbers.push_back(number);
-  }
-  auto degamma = curveOf(transform.getDegamma());
-  auto regamma = curveOf(transform.getRegamma());
-  if (!degamma || !regamma) {
-    return std::nullopt;
-  }
-  return color::pipeColor(*degamma, numbers, *regamma);
-}
 } // namespace
 
 // The panel's backlight through the PWM firmware left running. Brightness is Output.setBrightness's
@@ -276,24 +243,9 @@ struct Plane {
   uint64_t physical = 0;
 };
 
-// The panel's Output, either way it is lit, what it lets go of when a caller's channel ends, what
-// it does as the machine suspends to idle and wakes, and the GPU's presenting, which only the
-// driver's own lighting takes.
-class PanelOutput : public rpc::Output::Service, public Presenting {
-public:
-  virtual void forget(const base::rpc::Server &caller) = 0;
-  virtual base::Async<bool> suspend() { co_return true; }
-  virtual base::Async<bool> resume() { co_return true; }
-
-  base::Async<SystemCallError> present(Image, std::function<void()>) override {
-    co_return SystemCallError::kNoCall;
-  }
-  base::Async<bool> release(const void *) override { co_return true; }
-};
-
-// The panel as firmware lit it, the driver's first step and its fallback: the copy callers draw
-// into, firmware's surface it is copied to, the backlight and blanking by plane and backlight.
-class FirmwarePanel final : public PanelOutput {
+// The panel as firmware lit it, the driver's fallback: the copy callers draw into, firmware's
+// surface it is copied to, the backlight and blanking by plane and backlight.
+class FirmwarePanel final : public rpc::Output::Service {
 public:
   FirmwarePanel(base::Executor &executor, const Mmio &mmio, const Plane &plane,
                 std::optional<Backlight> backlight)
@@ -327,9 +279,6 @@ public:
     // The scanout keeps the boot splash until the first flush, as with FirmwareFb.
     memset(pixels_, 0, frameSize_);
   }
-
-  uint32_t width() const override { return plane_.width; }
-  uint32_t height() const override { return plane_.height; }
 
   base::rpc::Handled mode(ModeContext context) override {
     answer(context);
@@ -443,7 +392,7 @@ public:
     co_return;
   }
 
-  void forget(const base::rpc::Server &caller) override {
+  void forget(const base::rpc::Server &caller) {
     std::erase_if(watchers_, [&caller](const WatchContext &context) {
       return context.replyTarget().server == &caller;
     });
@@ -476,574 +425,84 @@ private:
   display::Showing showing_;
 };
 
-// The panel lit by the driver: the copy callers draw into, two surfaces in stolen memory it is
-// copied to in turn, each shown from a vertical blank, clients' buffers the GPU service presents,
-// the backlight, and blanking by turning the panel off. Every change to the engine is made under
-// one lock, so a flush cannot flip while the panel is being lit or darkened, and each flip waits
-// for the one before it to land.
-class OwnPanel final : public PanelOutput {
+// Display for the panel firmware lit, as SingleOutput serves it. It lasts through a suspend to idle
+// as it is, and shows nothing of the GPU's.
+class FirmwareDisplay final : public Screens {
 public:
-  // `cursors` maps the cursor's two pictures where the plan has them.
-  OwnPanel(base::Executor &executor, Engine &engine, Plan plan,
-           std::array<volatile uint8_t *, 2> surfaces, std::array<volatile uint8_t *, 2> cursors,
-           uint16_t level)
-      : executor_(executor), engine_(engine), plan_(std::move(plan)), surfaces_(surfaces),
-        cursors_(cursors), lock_(executor), cursorLock_(executor), landed_(executor),
-        level_(level) {
-    layout_ = {.width = plan_.timing.width,
-               .height = plan_.timing.height,
-               .stride = plan_.stride,
-               .bytesPerPixel = 4,
-               .redMask = 0x00ff0000,
-               .greenMask = 0x0000ff00,
-               .blueMask = 0x000000ff,
-               .reservedMask = 0xff000000};
-    frameSize_ = (size_t{layout_.width} * layout_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
-    frame_ = base::PagesetRef::create(frameSize_);
-    frame_.alloc(0, frameSize_);
-    frameMapping_ = base::Vmar::reserve(kCurrentAddressSpace, frameSize_);
-    pixels_ = reinterpret_cast<uint32_t *>(
-        frameMapping_.map(frame_, frameSize_, MemoryPermissions::kReadWrite,
-                          MemoryCache::kWriteBack, 0, frameMapping_.start()));
-    memset(pixels_, 0, frameSize_);
-    // The second surface holds whatever stolen memory did, so the first flip to it copies the
-    // whole frame.
-    pending_[1].push_back(Damage{0, 0, layout_.width, layout_.height});
+  FirmwareDisplay(base::Executor &executor, const Mmio &mmio, const Plane &plane,
+                  std::optional<Backlight> backlight,
+                  display::SingleOutput::Description description, Accelerators::Make accelerate)
+      : size_{plane.width, plane.height}, panel_(executor, mmio, plane, std::move(backlight)),
+        display_(executor, panel_, std::move(description),
+                 [this](const base::rpc::Server &caller) { panel_.forget(caller); }),
+        accelerators_(executor, std::move(accelerate)) {}
+
+  void forget(const base::rpc::Server &caller) override { display_.forget(caller); }
+
+  std::optional<Size> size(uint32_t output) const override {
+    return output ? std::nullopt : std::optional(size_);
   }
-
-  // The panel lit for the first time, showing the first surface as it is: firmware's splash where
-  // firmware's plane was there.
-  base::Async<bool> start() {
-    auto held = co_await lock_.lock();
-    lit_ = co_await engine_.light(plan_, own(front_), duty(), false);
-    placeCursor();
-    co_return lit_;
+  base::Async<SystemCallError> present(uint32_t, Image, std::function<void()>) override {
+    co_return SystemCallError::kNoCall;
   }
+  base::Async<bool> release(const void *) override { co_return true; }
 
-  uint32_t width() const override { return layout_.width; }
-  uint32_t height() const override { return layout_.height; }
-
-  // Variable refresh on or off, from the next frame while lit, and kept for the next lighting.
-  // With it each flip starts its frame at once, so the panel refreshes as often as the picture
-  // changes, between the EDID's range limits.
-  base::Async<bool> setVariable(bool variable) {
-    if (variable && !plan_.variable) {
-      co_return false;
-    }
-    auto held = co_await lock_.lock();
-    variable_ = variable;
-    if (lit_ && !blanked_) {
-      engine_.setVariable(plan_, variable);
-    }
-    base::logInfo("The panel's refresh is %s.", variable ? "variable" : "fixed");
-    co_return true;
+  base::rpc::Handled outputs(OutputsContext context) override {
+    return display_.outputs(std::move(context));
   }
-
-  // Suspending to idle darkens the panel as blanking does, as Linux turns the display off for
-  // s2idle, so the engine reads no memory until the machine wakes; flushes meanwhile only gather
-  // their rectangles, and a client's buffer presented meanwhile waits, as present says. Waking
-  // lights it again with the whole frame, or that buffer, unless it was blanked.
-  base::Async<bool> suspend() override {
-    auto held = co_await lock_.lock();
-    co_await settle();
-    suspended_ = true;
-    if (std::exchange(lit_, false)) {
-      co_await engine_.darken(plan_);
-    }
-    co_return true;
+  base::rpc::Handled output(OutputContext context) override {
+    return display_.output(std::move(context));
   }
-
-  base::Async<bool> resume() override {
-    auto held = co_await lock_.lock();
-    suspended_ = false;
-    base::logInfo("The display engine entered DC5 %u time(s) between going dark and waking.",
-                  engine_.dc5Entries());
-    // A buffer presented while asleep is what the panel shows from now on: it lands once the panel
-    // lights with it, or at once where the panel stays dark.
-    std::function<void()> landed;
-    if (waiting_) {
-      shown_ = std::move(waiting_->image);
-      landed = std::move(waiting_->done);
-      waiting_.reset();
-      showing_.imageShown(shown_->owner);
-    }
-    if (!blanked_ && !lit_) {
-      lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
-      if (!lit_) {
-        base::logError("The panel did not light again after the machine woke.");
-      }
-      placeCursor();
-    }
-    if (landed) {
-      landed();
-    }
-    co_return true;
+  base::rpc::Handled configure(ConfigureContext context) override {
+    return display_.configure(std::move(context));
   }
-
-  base::rpc::Handled mode(ModeContext context) override {
-    answer(context);
-    co_return;
-  }
-
-  base::rpc::Handled frame(FrameContext context) override {
-    context.handles.pages =
-        frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
-                         PagesetRights::kDuplicate | PagesetRights::kObserve);
-    context.reply();
-    co_return;
-  }
-
-  // The rectangles copied into the surface not on the screen, with those the last flush copied
-  // into the other, then that surface shown from the next vertical blank. Answered once it is
-  // scanned out, so a caller drawing a frame per flush draws one per refresh. A client's buffer
-  // shown until then is let go of.
-  base::rpc::Handled flush(FlushContext context) override {
-    auto rectangles = context.params().getRectangles();
-    auto *server = context.replyTarget().server;
-    if (rectangles.size()) {
-      auto held = co_await lock_.lock();
-      co_await settle();
-      for (auto rectangle : rectangles) {
-        damage(Damage{rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
-                      rectangle.getHeight()});
-      }
-      if (lit_ && !blanked_ && !suspended_) {
-        auto back = 1 - front_;
-        copyPending(back);
-        co_await flipTo(own(back));
-        front_ = back;
-      }
-      shown_.reset();
-      letWaitingGo();
-    }
-    showing_.flushed(server);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled showing(ShowingContext context) override {
-    showing_.watch(std::move(context));
-    co_return;
-  }
-
-  // Blanking darkens the panel: backlight, pipe, link and panel power off, as Linux's DPMS off
-  // does, with DC6 allowed. Unblanking lights it again with the whole frame, which takes the
-  // panel's power cycle and power-up delays, about 0.7 seconds on the XPS 13.
-  base::rpc::Handled blank(BlankContext context) override {
-    auto blanked = context.params().getBlanked();
-    auto held = co_await lock_.lock();
-    co_await settle();
-    if ((blanked != blanked_) && suspended_) {
-      // Waking decides: the panel lights then only if it is not blanked.
-      blanked_ = blanked;
-    } else if (blanked != blanked_) {
-      blanked_ = blanked;
-      if (blanked) {
-        if (std::exchange(lit_, false)) {
-          co_await engine_.darken(plan_);
-        }
-      } else {
-        lit_ = co_await engine_.light(plan_, shownSurface(), duty(), variable_);
-        if (!lit_) {
-          base::logError("The panel did not light again after blanking.");
-        }
-        placeCursor();
-      }
-    }
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled watch(WatchContext context) override {
-    if (context.params().getSince() != 1) {
-      answer(context);
-    } else {
-      watchers_.push_back(std::move(context));
-    }
-    co_return;
-  }
-
-  base::rpc::Handled brightness(BrightnessContext context) override {
-    context.results().setLevel(level_);
-    context.reply();
-    co_return;
-  }
-
-  // Shown at once while lit; otherwise kept for the next lighting.
-  base::rpc::Handled setBrightness(SetBrightnessContext context) override {
-    level_ = context.params().getLevel();
-    if (lit_ && !blanked_) {
-      engine_.setDuty(duty());
-    }
-    context.reply();
-    co_return;
-  }
-
-  // The cursor is on pipe A's cursor plane where stolen memory had room for its pictures, and
-  // otherwise the compositor's to draw.
-  base::rpc::Handled setCursor(SetCursorContext context) override {
-    if (!plan_.cursors[0]) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    auto parameters = context.params();
-    auto width = parameters.getWidth();
-    auto height = parameters.getHeight();
-    auto hotspotX = parameters.getHotspotX();
-    auto hotspotY = parameters.getHotspotY();
-    auto pixels = parameters.getPixels();
-    if (!width || !height || (width > kCursorSide) || (height > kCursorSide) ||
-        (pixels.size() != size_t{width} * height * 4) || (hotspotX >= width) ||
-        (hotspotY >= height)) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-
-    // Into the picture the cursor is not scanning out: the other one, once the last change has
-    // landed, so the change does not tear.
-    auto held = co_await cursorLock_.lock();
-    auto next = 1 - cursorSlot_;
-    if (engine_.cursorOn() &&
-        ((engine_.read(kCursorSurfaceLive) & kSurfaceMask) == plan_.cursors[next])) {
-      (void)co_await engine_.cursorLanded(plan_.cursors[cursorSlot_], kFlipLimit);
-    }
-    auto *to = const_cast<uint8_t *>(cursors_[next]);
-    for (uint32_t row = 0; row < kCursorSide; ++row) {
-      auto *line = to + size_t{row} * kCursorSide * 4;
-      auto copied = row < height ? size_t{width} * 4 : 0;
-      if (copied) {
-        std::memcpy(line, pixels.begin() + size_t{row} * width * 4, copied);
-      }
-      std::memset(line + copied, 0, size_t{kCursorSide} * 4 - copied);
-    }
-    firmwarefb::completeWrites();
-    cursorSlot_ = next;
-    cursorImage_ = true;
-    hotspotX_ = hotspotX;
-    hotspotY_ = hotspotY;
-    placeCursor();
-    context.reply();
-  }
-
-  base::rpc::Handled moveCursor(MoveCursorContext context) override {
-    if (!plan_.cursors[0]) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    auto parameters = context.params();
-    cursorX_ = parameters.getX();
-    cursorY_ = parameters.getY();
-    cursorVisible_ = parameters.getVisible();
-    placeCursor();
-    context.reply();
-  }
-
-  // The pipe's color blocks convert the picture and the cursor: from the next frame while lit, and
-  // at every lighting after. kInvalid for a transform they cannot hold (color::pipeColor).
-  base::rpc::Handled setColor(SetColorContext context) override {
-    auto color = pipeColorOf(context.params().getTransform());
-    if (!color) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-    auto held = co_await lock_.lock();
-    engine_.setColor(std::move(*color), lit_ && !blanked_ && !suspended_);
-    context.reply();
-  }
-
-  void forget(const base::rpc::Server &caller) override {
-    std::erase_if(watchers_, [&caller](const WatchContext &context) {
-      return context.replyTarget().server == &caller;
-    });
-    showing_.forget(&caller);
-  }
-
-  // Written now, and landed once the watcher sees the plane scan it out, which is when the image
-  // it replaces is let go of. Kept through blanking and suspending, and shown again by the next
-  // lighting.
-  //
-  // While the machine suspends to idle, a present waits for waking, which lights the panel with
-  // it, as a suspended driver holds requests rather than failing them: its caller, a compositor
-  // finishing a pass it began as the machine went to sleep, does not know the panel is dark, and
-  // would take a refusal as a present that failed. A later one takes its place, and it lands
-  // unshown. While blanked the caller knows, and is refused.
-  base::Async<SystemCallError> present(Image image, std::function<void()> done) override {
-    auto held = co_await lock_.lock();
-    co_await settle();
-    if (suspended_ && !blanked_) {
-      letWaitingGo();
-      waiting_.emplace(InFlight{std::move(image), std::move(done)});
-      co_return SystemCallError::kSuccess;
-    }
-    if (!lit_ || blanked_ || suspended_) {
-      co_return SystemCallError::kNotReady;
-    }
-    auto address = image.surface.address;
-    co_await engine_.flip(plan_, image.surface);
-    inFlight_.emplace(InFlight{std::move(image), std::move(done)});
-    executor_.spawn(watchFlip(address));
-    co_return SystemCallError::kSuccess;
-  }
-
-  bool takeInterrupts() override {
-    engine_.takeInterrupts();
-    return true;
-  }
-
-  void displayInterrupt() override { engine_.interrupt(); }
-
-  base::Async<bool> release(const void *owner) override {
-    auto held = co_await lock_.lock();
-    co_await settle();
-    if (waiting_ && (waiting_->image.owner == owner)) {
-      letWaitingGo();
-    }
-    if (!shown_ || (shown_->owner != owner)) {
-      co_return true;
-    }
-    if (lit_ && !blanked_ && !suspended_) {
-      copyPending(front_);
-      co_await flipTo(own(front_));
-    }
-    shown_.reset();
-    showing_.framebufferShown();
-    co_return true;
-  }
-
-private:
-  // How long a flip waits for its surface to be scanned out: past a frame at the slowest refresh.
-  static constexpr std::chrono::milliseconds kFlipLimit{100};
-  // More rectangles than this waiting for a surface are taken as the whole frame.
-  static constexpr size_t kMostPending = 64;
-
-  struct Damage {
-    uint32_t x = 0;
-    uint32_t y = 0;
-    uint32_t width = 0;
-    uint32_t height = 0;
-  };
-
-  // A client's buffer flipped to and not yet scanned out, and what runs once it is.
-  struct InFlight {
-    Image image;
-    std::function<void()> done;
-  };
-
-  // One of the panel's own surfaces in stolen memory.
-  Surface own(unsigned index) const {
-    return {
-        .address = plan_.surfaces[index], .stride = plan_.stride, .format = kPlaneFormatXrgb8888};
-  }
-
-  // What lighting the panel shows: the client's buffer last presented, or the panel's own surface
-  // brought up to the frame callers drew.
-  Surface shownSurface() {
-    if (shown_) {
-      return shown_->surface;
-    }
-    damage(Damage{0, 0, layout_.width, layout_.height});
-    copyPending(front_);
-    return own(front_);
-  }
-
-  // A client's buffer waiting for waking lands unshown, as when a later present or a flush replaced
-  // it, or its context closes.
-  void letWaitingGo() {
-    if (waiting_) {
-      auto replaced = std::move(*waiting_);
-      waiting_.reset();
-      replaced.done();
-    }
-  }
-
-  // Waits for a client's buffer in flight to land, under the lock, so nothing flips over it.
-  base::Async<bool> settle() {
-    while (inFlight_) {
-      co_await landed_;
-    }
-    co_return true;
-  }
-
-  // Flips to one of the panel's own surfaces and waits for it to be scanned out.
-  base::Async<bool> flipTo(const Surface &surface) {
-    co_await engine_.flip(plan_, surface);
-    if (!co_await engine_.landed(surface.address, kFlipLimit)) {
-      late();
-    }
-    co_return true;
-  }
-
-  // The cursor as last set and moved, on the screen while the panel is lit: lighting leaves it
-  // off. Its picture's hot spot is at the position moveCursor gave. Not called while the panel
-  // darkens, which lit_ already says it is.
-  void placeCursor() {
-    if (!plan_.cursors[0] || !lit_ || blanked_ || suspended_) {
-      return;
-    }
-    auto shown = cursorImage_ && cursorVisible_;
-    engine_.placeCursor(plan_, plan_.cursors[cursorSlot_],
-                        cursorX_ - static_cast<int32_t>(hotspotX_),
-                        cursorY_ - static_cast<int32_t>(hotspotY_), shown);
-    if (shown && !std::exchange(cursorAnnounced_, true)) {
-      base::logInfo("The panel's cursor plane shows the cursor.");
-    }
-  }
-
-  void late() {
-    ++lateFlips_;
-    if ((lateFlips_ == 1) || !(lateFlips_ % 1000)) {
-      base::logError("A flip of the panel was not scanned out within %lld ms (%u so far).",
-                     static_cast<long long>(kFlipLimit.count()), lateFlips_);
-    }
-  }
-
-  // A client's buffer has been scanned out, or the wait for it gave up: it is what the panel shows,
-  // and the one before it may go.
-  base::Task watchFlip(uint32_t address) {
-    if (!co_await engine_.landed(address, kFlipLimit)) {
-      late();
-    }
-    auto flip = std::move(*inFlight_);
-    inFlight_.reset();
-    shown_ = std::move(flip.image);
-    showing_.imageShown(shown_->owner);
-    flip.done();
-    landed_.notify();
-  }
-
-  template <typename Context> void answer(Context &context) {
-    context.results().setWidth(layout_.width);
-    context.results().setHeight(layout_.height);
-    context.results().setStride(layout_.width * 4);
-    context.results().setGeneration(1);
-    context.reply();
-  }
-
-  // The backlight's duty for the level: the floor at 0, the whole period at 65535.
-  uint32_t duty() const {
-    return plan_.pwmFloor +
-           static_cast<uint32_t>((uint64_t{plan_.pwmPeriod - plan_.pwmFloor} * level_) / 0xffff);
-  }
-
-  // A rectangle both surfaces lack.
-  void damage(const Damage &rectangle) {
-    for (auto &pending : pending_) {
-      if (pending.size() >= kMostPending) {
-        pending.assign(1, Damage{0, 0, layout_.width, layout_.height});
-      } else {
-        pending.push_back(rectangle);
-      }
-    }
-  }
-
-  void copyPending(unsigned surface) {
-    for (const auto &rectangle : pending_[surface]) {
-      firmwarefb::copy(layout_, surfaces_[surface], pixels_, rectangle.x, rectangle.y,
-                       rectangle.width, rectangle.height);
-    }
-    pending_[surface].clear();
-    firmwarefb::completeWrites();
-  }
-
-  base::Executor &executor_;
-  Engine &engine_;
-  Plan plan_;
-  std::array<volatile uint8_t *, 2> surfaces_;
-  std::array<volatile uint8_t *, 2> cursors_;
-  base::AsyncMutex lock_;
-  // One cursor picture at a time, apart from lock_, so moving the cursor never waits for a flip.
-  base::AsyncMutex cursorLock_;
-  // The client's buffer the plane shows, if it shows one, the one flipped to and not yet seen, and
-  // one presented while the machine suspends to idle, which waking shows.
-  std::optional<Image> shown_;
-  std::optional<InFlight> inFlight_;
-  std::optional<InFlight> waiting_;
-  base::Waiters landed_;
-  FramebufferLayout layout_{};
-  base::Pageset frame_;
-  base::Vmar frameMapping_;
-  uint32_t *pixels_ = nullptr;
-  size_t frameSize_ = 0;
-  std::array<std::vector<Damage>, 2> pending_;
-  unsigned front_ = 0;
-  uint16_t level_;
-  bool lit_ = false;
-  bool blanked_ = false;
-  bool suspended_ = false;
-  bool variable_ = false;
-  unsigned lateFlips_ = 0;
-  // The cursor: the picture last set, in cursors_[cursorSlot_], its hot spot, and where moveCursor
-  // last put it.
-  unsigned cursorSlot_ = 0;
-  bool cursorImage_ = false;
-  uint32_t hotspotX_ = 0;
-  uint32_t hotspotY_ = 0;
-  int32_t cursorX_ = 0;
-  int32_t cursorY_ = 0;
-  bool cursorVisible_ = false;
-  bool cursorAnnounced_ = false;
-  std::vector<WatchContext> watchers_;
-  display::Showing showing_;
-};
-
-// Display for the panel as SingleOutput serves it, with the GPU reached through accelerator: each
-// caller is served a Gpu service `accelerate` makes for its connection, whose resources present.
-class PanelDisplay final : public display::SingleOutput {
-public:
-  using Accelerate =
-      std::function<std::unique_ptr<rpc::Gpu::Service>(const base::rpc::Server &caller)>;
-
-  PanelDisplay(base::Executor &executor, rpc::Output::Service &output, Description description,
-               display::OutputChannels::Forget forget, Accelerate accelerate)
-      : SingleOutput(executor, output, std::move(description), std::move(forget)),
-        executor_(executor), accelerate_(std::move(accelerate)) {}
-
   base::rpc::Handled accelerator(AcceleratorContext context) override {
-    // The gate's calls wait for bring-up to decide, so a finished server can still have one.
-    std::erase_if(accelerators_, [](const Accelerator &accelerator) {
-      return accelerator.server->finished() && accelerator.server->idle();
-    });
-    auto pair = base::Channel::create();
-    Accelerator accelerator;
-    accelerator.service = accelerate_(*context.replyTarget().server);
-    accelerator.server =
-        std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), *accelerator.service);
-    accelerator.server->start();
-    accelerators_.push_back(std::move(accelerator));
-    context.handles.gpu = std::move(pair.second);
-    context.reply();
+    accelerators_.serve(context);
     co_return;
   }
 
 private:
-  // An accelerator's service and its server, destroyed server first since it refers to the
-  // service.
-  struct Accelerator {
-    std::unique_ptr<rpc::Gpu::Service> service;
-    std::unique_ptr<rpc::Gpu::Server> server;
-  };
-
-  base::Executor &executor_;
-  Accelerate accelerate_;
-  std::vector<Accelerator> accelerators_;
+  Size size_;
+  FirmwarePanel panel_;
+  display::SingleOutput display_;
+  Accelerators accelerators_;
 };
 
-// The device: Display for the built-in panel, however it is lit, and the gpu device it presents,
-// served the xe native context once the GTs are up (gpuservice::Connections; callers before then
-// wait, and are turned away if the GTs do not come up).
+// The mapped registers, what drives them, and the memory the driver and the GPU take, in the order
+// each needs the one before.
+struct Hardware {
+  Hardware(base::Executor &executor, base::Device given, base::Pageset pages, base::Vmar reserved,
+           volatile uint8_t *bytes)
+      : access(std::move(given)), registers(std::move(pages)), mapping(std::move(reserved)),
+        ggtt(mmio), memory(access, ggtt), engine(executor, mmio) {
+    mmio.base_ = bytes;
+  }
+
+  base::Device access;
+  base::Pageset registers;
+  base::Vmar mapping;
+  Mmio mmio;
+  Ggtt ggtt;
+  Memory memory;
+  Engine engine;
+  // The panel's surfaces and cursor's pictures in stolen memory, where the driver lights it.
+  std::vector<PhysicalMapping> stolen;
+};
+
+// The device: Display, however the panel is lit, and the gpu device it presents, served the xe
+// native context once the GTs are up (gpuservice::Connections; callers before then wait, and are
+// turned away if the GTs do not come up).
 class Device final : public rpc::DeviceProvider::Service {
 public:
-  Device(base::Executor &executor, base::Pageset registers, base::Vmar mapping,
-         std::unique_ptr<Mmio> mmio, std::unique_ptr<Engine> engine,
-         std::vector<PhysicalMapping> mappings, std::unique_ptr<PanelOutput> panel,
-         display::SingleOutput::Description description)
-      : executor_(executor), registers_(std::move(registers)), mapping_(std::move(mapping)),
-        mmio_(std::move(mmio)), engine_(std::move(engine)), mappings_(std::move(mappings)),
-        panel_(std::move(panel)),
-        display_(
-            executor, *panel_, std::move(description),
-            [this](const base::rpc::Server &caller) { panel_->forget(caller); },
-            [this](const base::rpc::Server &caller) { return accelerate(caller); }),
+  // The display that `makeScreens` makes serves its accelerators through this.
+  using MakeScreens =
+      std::function<std::unique_ptr<Screens>(Hardware &hardware, Accelerators::Make accelerate)>;
+
+  Device(base::Executor &executor, std::unique_ptr<Hardware> hardware,
+         const MakeScreens &makeScreens)
+      : executor_(executor), hardware_(std::move(hardware)),
+        display_(makeScreens(
+            *hardware_, [this](const base::rpc::Server &caller) { return accelerate(caller); })),
         gpuCallers_(executor), sensors_(executor, [this] { return readSensors(); }) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
@@ -1056,17 +515,24 @@ public:
       context.reply();
       co_return;
     }
+    std::erase_if(callers_, [this](const DisplayCaller &known) {
+      if (!known.server->finished()) {
+        return false;
+      }
+      display_->forget(known.server->transport());
+      return known.server->idle();
+    });
     DisplayCaller caller;
     caller.payer = gpuservice::Connections::payerOf(context);
     caller.server = std::make_unique<rpc::Display::Server>(
-        executor_, context.paramHandles.client.take(), display_);
+        executor_, context.paramHandles.client.take(), *display_);
     caller.server->start();
     callers_.push_back(std::move(caller));
     context.reply();
     co_return;
   }
 
-  // To idle, which keeps the display engine powered and as it was: the panel darkened, as Linux
+  // To idle, which keeps the display engine powered and as it was: the outputs darkened, as Linux
   // turns the display off for s2idle, and lit again on waking. To RAM is refused: waking from it
   // needs the engine's global state set up again (the DMC reloaded, the CD clock and DBUF checked),
   // which the driver does not do, and the XPS 13 never suspends that way. Firmware's lighting, kept
@@ -1076,7 +542,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    (void)co_await panel_->suspend();
+    (void)co_await display_->suspend();
     if (gpu_) {
       gpu_->suspending();
     }
@@ -1089,7 +555,7 @@ public:
     if (gpu_) {
       gpu_->resumed();
     }
-    (void)co_await panel_->resume();
+    (void)co_await display_->resume();
     context.reply();
     co_return;
   }
@@ -1101,16 +567,16 @@ public:
 
   // Starts bringing up the GTs, once the panel is lit, unless `intelgpu.gt=0` asks not to. The
   // configuration space, mapped writable, is for the GPU's message interrupt.
-  void startGpu(base::Device access, base::Pageset configPages, base::Vmar configMapping,
+  void startGpu(base::Pageset configPages, base::Vmar configMapping,
                 volatile uint8_t *configuration, uint16_t deviceId, uint8_t revision) {
     if (base::commandLineOption(kGtOption) == "0") {
       base::logInfo("GPU: intelgpu.gt=0 leaves the GTs as firmware left them.");
       gpuCallers_.gate().open(nullptr);
       return;
     }
-    gpu_ =
-        std::make_unique<Gpu>(executor_, *mmio_, *panel_, std::move(access), std::move(configPages),
-                              std::move(configMapping), configuration, deviceId, revision);
+    gpu_ = std::make_unique<Gpu>(executor_, hardware_->mmio, hardware_->memory, *display_,
+                                 hardware_->access, std::move(configPages),
+                                 std::move(configMapping), configuration, deviceId, revision);
     executor_.spawn(runGpu());
   }
 
@@ -1144,13 +610,8 @@ private:
   }
 
   base::Executor &executor_;
-  base::Pageset registers_;
-  base::Vmar mapping_;
-  std::unique_ptr<Mmio> mmio_;
-  std::unique_ptr<Engine> engine_;
-  std::vector<PhysicalMapping> mappings_;
-  std::unique_ptr<PanelOutput> panel_;
-  PanelDisplay display_;
+  std::unique_ptr<Hardware> hardware_;
+  std::unique_ptr<Screens> display_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<DisplayCaller> callers_;
   gpuservice::Connections gpuCallers_;
@@ -1330,50 +791,40 @@ private:
   // Everything the driver's own lighting of the panel takes, from the panel's EDID, DPCD and VBT,
   // or nothing with `why` saying what stops it. Reads the DPCD over the AUX channel, which must be
   // powered, and programs the panel power sequencer's delays.
-  static std::optional<Plan> plan(const std::string &name, Engine &engine,
-                                  const std::vector<uint8_t> &edid,
-                                  const std::optional<vbt::Panel> &panel, uint64_t stolenSize,
-                                  std::string &why) {
+  static std::optional<PanelPlan> plan(const std::string &name, Engine &engine,
+                                       const std::vector<uint8_t> &edid,
+                                       const std::optional<vbt::Panel> &panel, uint64_t stolenSize,
+                                       std::string &why) {
     auto parsed = display::parseEdid(edid);
     if (!parsed || parsed->timings.empty()) {
       why = "the panel gave no EDID with a preferred timing";
       return std::nullopt;
     }
-    Plan plan;
-    plan.timing = parsed->timings.front();
+    PanelPlan plan;
     const auto &timing = plan.timing;
+    plan.setTiming(parsed->timings.front());
     if (timing.interlaced || !timing.width || !timing.height) {
       why = "the panel's preferred timing is not one the driver shows";
       return std::nullopt;
     }
 
-    // The DPCD's receiver capabilities, with DisplayPort 1.3's extended field where it has one, and
-    // eDP 1.4's link rate table.
+    // The DPCD's receiver capabilities and eDP 1.4's link rate table.
     auto &aux = engine.aux();
-    auto &capabilities = plan.capabilities;
-    if (!aux.read(dpcd::kRevision, capabilities)) {
+    auto sink = dp::readSink(aux);
+    if (!sink) {
       why = "the panel's DPCD did not read";
       return std::nullopt;
     }
-    if (capabilities[dpcd::kTrainingInterval] & 0x80) {
-      std::array<uint8_t, 16> extended{};
-      if (aux.read(dpcd::kExtendedCapabilities, extended) && extended[0] &&
-          (extended[0] >= capabilities[0])) {
-        capabilities = extended;
-      }
-    }
+    plan.sink = sink->capabilities;
     uint8_t edpRevision = 0;
-    (void)aux.read(dpcd::kEdpRevision, std::span(&edpRevision, 1));
+    (void)aux.read(dp::dpcd::kEdpRevision, std::span(&edpRevision, 1));
     std::array<uint8_t, 16> table{};
-    bool rateTable = (edpRevision >= 3) && aux.read(dpcd::kSupportedLinkRates, table);
+    bool rateTable = (edpRevision >= 3) && aux.read(dp::dpcd::kSupportedLinkRates, table);
     auto rates =
         mode::sinkRates(rateTable ? std::span<const uint8_t>(table) : std::span<const uint8_t>(),
-                        capabilities[dpcd::kMaxLinkRate]);
+                        plan.sink.max().rate);
     rateTable = rateTable && table[0];
-    auto maxLanes = static_cast<uint8_t>(capabilities[dpcd::kMaxLaneCount] & 0x1f);
-    plan.enhancedFraming = capabilities[dpcd::kMaxLaneCount] & 0x80;
-    plan.tps3 = capabilities[dpcd::kMaxLaneCount] & 0x40;
-    plan.tps4 = capabilities[dpcd::kMaxDownspread] & 0x80;
+    auto maxLanes = plan.sink.max().lanes;
 
     // The bits per pixel the EDID's color depth gives, up to 30, and the slowest link that carries
     // the mode at them, or at 24 where none does.
@@ -1393,50 +844,28 @@ private:
       why = "no link the panel and the C10 PHY share carries its mode";
       return std::nullopt;
     }
-    plan.link = *link;
+    plan.setLink(*link);
     if (!c10Pll(plan.link.rateKhz, plan.pll)) {
       why = "the C10 PHY has no PLL settings for the link's rate";
       return std::nullopt;
     }
-    plan.ratios = mode::ratios(timing, plan.link, plan.bitsPerPixel);
-    plan.transcoder = mode::transcoder(timing);
-    plan.fixed = mode::refresh(timing);
 
     // Variable refresh, as intel_vrr_is_capable allows it on eDP: the sink ignores the MSA's
     // timing, its EDID gives a range more than 10 Hz wide with continuous frequencies, and the mode
     // is within it.
     auto refresh = timing.refreshMillihertz();
-    if ((capabilities[dpcd::kDownstreamPort] & dpcd::kMsaTimingIgnorable) &&
-        parsed->continuousFrequencies && parsed->minimumVerticalHz &&
-        (parsed->maximumVerticalHz > parsed->minimumVerticalHz + 10) &&
+    if (plan.sink.ignoresMsaTiming() && parsed->continuousFrequencies &&
+        parsed->minimumVerticalHz && (parsed->maximumVerticalHz > parsed->minimumVerticalHz + 10) &&
         (refresh >= parsed->minimumVerticalHz * 1000) &&
         (refresh <= (parsed->maximumVerticalHz + 1) * 1000)) {
       plan.variable = mode::refresh(timing, parsed->minimumVerticalHz);
     }
 
-    // The CD clock must keep up with two pixels a clock; the driver keeps the one firmware chose.
-    auto cdclk = engine.cdclkKhz();
-    if (!cdclk || (uint64_t{cdclk} * 2 < timing.pixelClockKhz)) {
-      why = "the CD clock firmware chose (" + std::to_string(cdclk) +
-            " kHz) is too slow for the mode, and the driver does not change it";
+    if (timing.pixelClockKhz > engine.fastestPixelClockKhz()) {
+      why = "the mode's pixel clock is past the fastest the display's core clock allows, " +
+            std::to_string(engine.fastestPixelClockKhz()) + " kHz";
       return std::nullopt;
     }
-    watermarks::Memory memory{.latency01 = engine.read(kLatencyLp01),
-                              .latency23 = engine.read(kLatencyLp23),
-                              .latency45 = engine.read(kLatencyLp45),
-                              .sagv = engine.read(kLatencySagv),
-                              .info = engine.read(kMemoryInfo)};
-    watermarks::Picture picture{.pixelClockKhz = timing.pixelClockKhz,
-                                .horizontalTotal = timing.horizontalTotal,
-                                .width = timing.width,
-                                .cdclkKhz = cdclk,
-                                .vcoKhz = engine.vcoKhz()};
-    plan.marks = watermarks::compute(memory, picture);
-    picture.tiled = true;
-    plan.tiledMarks = watermarks::compute(memory, picture);
-    picture.tiled = false;
-    picture.variable = true;
-    plan.variableMarks = watermarks::compute(memory, picture);
 
     // Two surfaces in stolen memory, each at a GGTT address of its own.
     plan.stride = (timing.width * 4 + kPlaneStrideUnit - 1) & ~(kPlaneStrideUnit - 1);
@@ -1479,18 +908,17 @@ private:
     plan.pwmFloor = static_cast<uint32_t>(
         (uint64_t{plan.pwmPeriod} * std::min(floor, kFloorLimit) + kFloorScale / 2) / kFloorScale);
 
-    plan.delays = engine.setupPanelPower(panel ? &panel->power : nullptr);
+    plan.delays = engine.panelPower().setup(panel ? &panel->power : nullptr);
     auto minimum = plan.variable ? plan.variable->minimumMillihertz : 0;
     base::logInfo("%s: lighting %ux%u at %u.%03u Hz (variable down to %u.%03u Hz), %u bits a "
-                  "pixel, over %u lanes at %u kHz (%s index %d); CD clock %u kHz; panel delays "
-                  "%u, %u, %u, %u, %u ms; watermarks %08x, %08x, buffer %08x.",
+                  "pixel, over %u lanes at %u kHz (%s index %d); core clock %u kHz; panel delays "
+                  "%u, %u, %u, %u, %u ms.",
                   name.c_str(), timing.width, timing.height, refresh / 1000, refresh % 1000,
                   minimum / 1000, minimum % 1000, plan.bitsPerPixel, plan.link.lanes,
                   plan.link.rateKhz, rateTable ? "rate table" : "link bandwidth",
-                  plan.link.rateIndex ? int{*plan.link.rateIndex} : -1, cdclk, plan.delays.powerUp,
-                  plan.delays.backlightOn, plan.delays.backlightOff, plan.delays.powerDown,
-                  plan.delays.powerCycle, plan.marks.plane[0], plan.marks.plane[1],
-                  plan.marks.buffer);
+                  plan.link.rateIndex ? int{*plan.link.rateIndex} : -1, engine.cdclkKhz(),
+                  plan.delays.powerUp, plan.delays.backlightOn, plan.delays.backlightOff,
+                  plan.delays.powerDown, plan.delays.powerCycle);
     return plan;
   }
 
@@ -1535,25 +963,27 @@ private:
     auto span = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
     base::Pageset registers(region.handles.pages.release());
     auto mapping = base::Vmar::reserve(kCurrentAddressSpace, span);
-    auto mmio = std::make_unique<Mmio>();
-    mmio->base_ = reinterpret_cast<volatile uint8_t *>(
+    auto *bytes = reinterpret_cast<volatile uint8_t *>(
                       mapping.map(registers, span, MemoryPermissions::kReadWrite,
                                   MemoryCache::kStrongUncacheable, 0, mapping.start())) +
                   offset;
-    auto engine = std::make_unique<Engine>(executor_, *mmio);
+    auto hardware = std::make_unique<Hardware>(executor_, std::move(access), std::move(registers),
+                                               std::move(mapping), bytes);
+    const auto &mmio = hardware->mmio;
+    auto &engine = hardware->engine;
 
     Plane plane;
     uint64_t entry = 0;
-    auto firmwareProblem = firmwarePlane(name, *mmio, size, bar2, plane, entry);
+    auto firmwareProblem = firmwarePlane(name, mmio, size, bar2, plane, entry);
 
     // The panel's EDID over its AUX channel, and the VBT, which needs the EDID to choose this
     // panel's entry.
-    co_await engine->powerAux();
-    auto edid = engine->aux().readEdid();
+    co_await engine.powerAux();
+    auto edid = engine.aux().readEdid();
     std::optional<display::Edid> parsed;
     if (edid.empty()) {
       base::logError("%s: the panel's EDID did not read (AUX status %08x).", name.c_str(),
-                     engine->aux().lastStatus());
+                     engine.aux().lastStatus());
     } else if ((parsed = display::parseEdid(edid))) {
       auto refresh = parsed->timings.empty() ? 0 : parsed->timings.front().refreshMillihertz();
       base::logInfo("%s: the panel is %s %s (%s), %zu EDID bytes, preferring %u.%03u Hz.",
@@ -1566,20 +996,20 @@ private:
     auto panel = readVbt(name, configuration, edid);
 
     std::string why;
-    std::optional<Plan> chosen;
-    auto gms = (mmio->read(kGgc) >> 8) & 0xff;
+    std::optional<PanelPlan> chosen;
+    auto gms = (mmio.read(kGgc) >> 8) & 0xff;
     auto stolenSize = (gms && (gms < 0xf0)) ? gms * kStolenUnit - kWopcm : 0;
     if (base::commandLineOption(kModesetOption) == "0") {
       why = "intelgpu.modeset=0 asks to keep firmware's";
     } else {
-      chosen = plan(name, *engine, edid, panel, stolenSize, why);
+      chosen = plan(name, engine, edid, panel, stolenSize, why);
     }
     if (!chosen) {
-      auto *reason = adopt(name, why, firmwareProblem, std::move(registers), std::move(mapping),
-                           std::move(mmio), std::move(engine), plane, entry, panel, edid, parsed);
+      auto *reason =
+          adopt(name, why, firmwareProblem, std::move(hardware), plane, entry, panel, edid, parsed);
       if (!reason) {
-        device_->startGpu(std::move(access), std::move(configurationPages),
-                          std::move(configurationMapping), configuration, deviceId, revision);
+        device_->startGpu(std::move(configurationPages), std::move(configurationMapping),
+                          configuration, deviceId, revision);
       }
       co_return reason;
     }
@@ -1591,35 +1021,34 @@ private:
     auto surfaceBytes = (uint64_t{chosen->stride} * chosen->timing.height + kSurfaceAlignment - 1) &
                         ~(kSurfaceAlignment - 1);
     auto flags = firmwareProblem ? (kPtePresent | kPteDeviceMemory) : (entry & ~kPteAddress);
-    std::vector<PhysicalMapping> mappings;
-    std::array<volatile uint8_t *, 2> surfaces{};
+    auto &mappings = hardware->stolen;
+    PipeOutput::Canvas canvas;
     for (unsigned index = 0; index < 2; ++index) {
       auto at = index * surfaceBytes;
       for (uint64_t page = 0; page < surfaceBytes / kPageSize; ++page) {
         auto address =
             ((flags & kPteDeviceMemory) ? kStolenOffset : stolen) + at + page * kPageSize;
-        mmio->write64(kGgtt +
-                          static_cast<uint32_t>((chosen->surfaces[index] / kPageSize + page) * 8),
-                      address | flags);
+        mmio.write64(kGgtt +
+                         static_cast<uint32_t>((chosen->surfaces[index] / kPageSize + page) * 8),
+                     address | flags);
       }
       mappings.emplace_back(stolen + at, surfaceBytes, MemoryCache::kWriteCombining);
-      surfaces[index] = mappings.back().bytes;
+      canvas.surfaces[index] = mappings.back().bytes;
     }
-    std::array<volatile uint8_t *, 2> cursors{};
     if (chosen->cursors[0]) {
       auto at = 2 * surfaceBytes;
       for (uint64_t page = 0; page < 2 * kCursorBytes / kPageSize; ++page) {
         auto address =
             ((flags & kPteDeviceMemory) ? kStolenOffset : stolen) + at + page * kPageSize;
-        mmio->write64(kGgtt + static_cast<uint32_t>((kCursorGgtt / kPageSize + page) * 8),
-                      address | flags);
+        mmio.write64(kGgtt + static_cast<uint32_t>((kCursorGgtt / kPageSize + page) * 8),
+                     address | flags);
       }
       mappings.emplace_back(stolen + at, 2 * kCursorBytes, MemoryCache::kWriteCombining);
-      cursors = {mappings.back().bytes, mappings.back().bytes + kCursorBytes};
+      canvas.cursors = {mappings.back().bytes, mappings.back().bytes + kCursorBytes};
     }
     // ggtt_flush: the GGTT's writes out of the write buffer before the display reads them.
-    mmio->write(kGfxFlush, kGfxFlushEnable);
-    (void)mmio->read(kGfxFlush);
+    mmio.write(kGfxFlush, kGfxFlushEnable);
+    (void)mmio.read(kGfxFlush);
     bool splash = !firmwareProblem && (plane.physical == stolen) &&
                   (plane.stride == chosen->stride) && (plane.width == chosen->timing.width) &&
                   (plane.height == chosen->timing.height);
@@ -1628,13 +1057,13 @@ private:
                                .height = chosen->timing.height,
                                .stride = chosen->stride,
                                .bytesPerPixel = 4};
-      firmwarefb::clear(layout, surfaces[0]);
+      firmwarefb::clear(layout, canvas.surfaces[0]);
     }
 
     // The brightness firmware left, as a level.
     uint16_t level = 0xffff;
-    if (mmio->read(kPwmControl) & kPwmEnable) {
-      auto duty = std::min(mmio->read(kPwmDuty), chosen->pwmPeriod);
+    if (mmio.read(kPwmControl) & kPwmEnable) {
+      auto duty = std::min(mmio.read(kPwmDuty), chosen->pwmPeriod);
       auto range = chosen->pwmPeriod - chosen->pwmFloor;
       level = (duty <= chosen->pwmFloor) || !range
                   ? 0
@@ -1642,47 +1071,39 @@ private:
                         (uint64_t{duty - chosen->pwmFloor} * 0xffff + range / 2) / range, 0xffff));
     }
 
+    // What firmware lit put out, a monitor with it, and the engine as the driver lights it.
     auto firmware = readDmc(name);
-    if (engine->lit()) {
-      co_await engine->darken(*chosen);
+    co_await engine.takeOver();
+    if (engine.lit()) {
+      co_await engine.darken(*chosen);
     }
-    if (!engine->initialize(firmware ? &*firmware : nullptr, chosen->marks)) {
+    if (!engine.initialize(firmware ? &*firmware : nullptr)) {
       co_return "the display engine could not be set up";
     }
-    auto refresh = chosen->timing.refreshMillihertz();
-    auto minimum = chosen->variable ? chosen->variable->minimumMillihertz : 0;
-    auto own = std::make_unique<OwnPanel>(executor_, *engine, std::move(*chosen), surfaces, cursors,
-                                          level);
-    auto *lighting = own.get();
-    display::SingleOutput::Description output{
-        .connector = "eDP",
-        .builtIn = true,
-        .width = lighting->width(),
-        .height = lighting->height(),
-        .refreshMillihertz = refresh,
-        .edid = edid,
-        .minimumRefreshMillihertz = minimum,
-        .variable = [lighting](bool variable) { return lighting->setVariable(variable); },
-        .colorTransform = true};
-    device_ = std::make_unique<Device>(executor_, std::move(registers), std::move(mapping),
-                                       std::move(mmio), std::move(engine), std::move(mappings),
-                                       std::move(own), std::move(output));
-    if (co_await lighting->start()) {
+    IntelDisplay *lighting = nullptr;
+    device_ = std::make_unique<Device>(
+        executor_, std::move(hardware), [&](Hardware &hardware, Accelerators::Make accelerate) {
+          auto made = std::make_unique<IntelDisplay>(executor_, hardware.engine, hardware.memory,
+                                                     std::move(*chosen), level, std::move(edid),
+                                                     std::move(accelerate));
+          lighting = made.get();
+          return made;
+        });
+    if (co_await lighting->start(canvas, splash)) {
       base::logInfo("Took %s: Intel Xe3 display, the eDP panel lit by the driver%s.", name.c_str(),
                     splash ? ", keeping firmware's picture" : "");
     } else {
       base::logError("Took %s, but the panel did not light; see above.", name.c_str());
     }
-    device_->startGpu(std::move(access), std::move(configurationPages),
-                      std::move(configurationMapping), configuration, deviceId, revision);
+    device_->startGpu(std::move(configurationPages), std::move(configurationMapping), configuration,
+                      deviceId, revision);
     co_return nullptr;
   }
 
-  // G1's way: the plane firmware lit, kept as it is, with its backlight. Null on success, otherwise
-  // why the device is declined.
+  // The fallback: the plane firmware lit, kept as it is, with its backlight. Null on success,
+  // otherwise why the device is declined.
   const char *adopt(const std::string &name, const std::string &why, const char *firmwareProblem,
-                    base::Pageset registers, base::Vmar mapping, std::unique_ptr<Mmio> mmio,
-                    std::unique_ptr<Engine> engine, const Plane &plane, uint64_t entry,
+                    std::unique_ptr<Hardware> hardware, const Plane &plane, uint64_t entry,
                     const std::optional<vbt::Panel> &panel, std::vector<uint8_t> &edid,
                     const std::optional<display::Edid> &parsed) {
     base::logError("%s: keeping firmware's lighting of the panel: %s.", name.c_str(), why.c_str());
@@ -1695,7 +1116,7 @@ private:
       refresh = parsed->timings.front().refreshMillihertz();
     }
     auto floor = (panel && panel->backlight) ? panel->backlight->minimum : kDefaultFloor;
-    auto backlight = Backlight::take(*mmio, floor);
+    auto backlight = Backlight::take(hardware->mmio, floor);
     base::logInfo("Took %s: Intel Xe3 display, eDP panel %ux%u as firmware lit it at %llx (GGTT "
                   "entry %llx), backlight %s.",
                   name.c_str(), plane.width, plane.height,
@@ -1706,16 +1127,18 @@ private:
                                std::to_string(backlight->floor()))
                                   .c_str()
                             : "not lit by firmware, so not controlled");
-    auto output = std::make_unique<FirmwarePanel>(executor_, *mmio, plane, std::move(backlight));
-    display::SingleOutput::Description description{.connector = "eDP",
-                                                   .builtIn = true,
-                                                   .width = plane.width,
-                                                   .height = plane.height,
-                                                   .refreshMillihertz = refresh,
-                                                   .edid = std::move(edid)};
     device_ = std::make_unique<Device>(
-        executor_, std::move(registers), std::move(mapping), std::move(mmio), std::move(engine),
-        std::vector<PhysicalMapping>{}, std::move(output), std::move(description));
+        executor_, std::move(hardware), [&](Hardware &hardware, Accelerators::Make accelerate) {
+          display::SingleOutput::Description description{.connector = "eDP",
+                                                         .builtIn = true,
+                                                         .width = plane.width,
+                                                         .height = plane.height,
+                                                         .refreshMillihertz = refresh,
+                                                         .edid = std::move(edid)};
+          return std::make_unique<FirmwareDisplay>(executor_, hardware.mmio, plane,
+                                                   std::move(backlight), std::move(description),
+                                                   std::move(accelerate));
+        });
     return nullptr;
   }
 

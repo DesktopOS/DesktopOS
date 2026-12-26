@@ -75,38 +75,9 @@ std::vector<uint8_t> readEdid(AuxChannel &aux) {
   return edid;
 }
 
-// As "DisplayPort (DPCD 1.2, 4 lanes at HBR2, enhanced framing), through a branch device to HDMI
-// up to 300 MHz".
-std::string describeSink(const DisplayPortSink &sink) {
-  static constexpr const char *kDownstream[] = {"DisplayPort", "VGA", "HDMI or DVI", "another"};
-  auto text = "DisplayPort (" + sink.capabilities.describe() + ")";
-  if (sink.capabilities.branch()) {
-    text += ", through a branch device to ";
-    text += kDownstream[sink.capabilities.downstreamType()];
-    if (sink.tmdsLimitKhz) {
-      text += " up to " + std::to_string(sink.tmdsLimitKhz / 1000) + " MHz";
-    }
-  }
-  return text;
-}
-
 std::string summarize(std::span<const uint8_t> bytes) {
   auto edid = display::parseEdid(bytes);
-  if (!edid) {
-    return "an EDID that does not parse";
-  }
-  char text[256];
-  auto written =
-      snprintf(text, sizeof(text), "%s (%s), %ux%u mm",
-               edid->name.empty() ? "a display" : edid->name.c_str(), edid->identity().c_str(),
-               edid->widthMillimeters, edid->heightMillimeters);
-  if (!edid->timings.empty() && (written > 0) && (static_cast<size_t>(written) < sizeof(text))) {
-    const auto &preferred = edid->timings.front();
-    auto refresh = preferred.refreshMillihertz();
-    snprintf(text + written, sizeof(text) - written, ", preferring %ux%u at %u.%03u Hz",
-             preferred.width, preferred.height, refresh / 1000, refresh % 1000);
-  }
-  return text;
+  return edid ? edid->summary() : "an EDID that does not parse";
 }
 } // namespace
 
@@ -162,8 +133,8 @@ void Connectors::initializeAux(const Connector &connector) {
   mmio_.modify(at(kAuxDphyRxControl0, aux, kAuxStride), kAuxRxReceiveWindow, 0);
 }
 
-std::optional<DisplayPortSink> Connectors::readSink(const Connector &connector,
-                                                    std::vector<uint8_t> &edid, std::string &why) {
+std::optional<dp::Sink> Connectors::readSink(const Connector &connector, std::vector<uint8_t> &edid,
+                                             std::string &why) {
   AuxChannel aux(mmio_, connector.path.aux);
   auto failed = [&aux, &why](const char *what) {
     why = std::string(what) + ": " + AuxChannel::describe(aux.last());
@@ -179,35 +150,13 @@ std::optional<DisplayPortSink> Connectors::readSink(const Connector &connector,
       usleep(kAuxWakeRetry);
     }
   }
-  uint8_t first[dp::Capabilities::kSize] = {};
-  if (!aux.read(dp::dpcd::kReceiverCapabilities, first)) {
+  auto sink = dp::readSink(aux);
+  if (!sink) {
     return failed("its DPCD did not answer");
-  }
-  uint8_t extended[dp::Capabilities::kSize] = {};
-  auto saysExtended = (first[0x0e] & 0x80) != 0;
-  auto hasExtended = saysExtended && aux.read(dp::dpcd::kExtendedCapabilities, extended);
-  DisplayPortSink sink;
-  // Its features are in the extended field too, which a sink without one leaves undefined.
-  uint8_t features = 0;
-  sink.vscColorimetry = saysExtended &&
-                        aux.read(dp::dpcd::kFeatureEnumeration, std::span(&features, 1)) &&
-                        (features & dp::dpcd::kVscColorimetry);
-  sink.capabilities = dp::Capabilities::from(first, hasExtended ? std::span<const uint8_t>(extended)
-                                                                : std::span<const uint8_t>());
-  uint8_t count = 0;
-  if (aux.read(dp::dpcd::kSinkCount, std::span(&count, 1))) {
-    // SINK_COUNT's low six bits, and its seventh in the top bit.
-    sink.sinkCount = (count & 0x3fu) | ((count & 0x80u) >> 1);
-  }
-  if (sink.capabilities.branch() && sink.capabilities.detailedDownstream()) {
-    uint8_t port[4] = {};
-    if (aux.read(dp::dpcd::kDownstreamPort0, port)) {
-      sink.tmdsLimitKhz = dp::downstreamTmdsLimitKhz(port);
-    }
   }
 
   // A branch device with nothing behind it has no EDID to give.
-  if (!sink.capabilities.branch() || sink.sinkCount) {
+  if (sink->displays()) {
     edid = readEdid(aux);
     if (edid.empty()) {
       why = std::string("its EDID could not be read: ") + AuxChannel::describe(aux.last());
@@ -243,7 +192,7 @@ bool Connectors::read(Connector &connector) {
   // A DisplayPort connector without an adaptor has a DisplayPort display, whose DPCD and EDID are
   // read over AUX.
   std::vector<uint8_t> edid;
-  std::optional<DisplayPortSink> sink;
+  std::optional<dp::Sink> sink;
   auto result = DdcLine::Result::kOk;
   std::string why;
   if ((connector.path.type() != DisplayPath::kDisplayPort) || adaptor) {
@@ -268,14 +217,14 @@ bool Connectors::read(Connector &connector) {
   ++connector.changes;
 
   auto through = adaptor ? " through " + adaptor->describe()
-                 : sink  ? " over " + describeSink(*sink)
+                 : sink  ? " over " + sink->describe()
                          : std::string();
   if (!connector.edid.empty()) {
     base::logInfo("%s: %s%s.", connector.name.c_str(), summarize(connector.edid).c_str(),
                   through.c_str());
-  } else if (sink && sink->capabilities.branch() && !sink->sinkCount) {
+  } else if (sink && !sink->displays()) {
     base::logInfo("%s: %s, with no display behind it.", connector.name.c_str(),
-                  describeSink(*sink).c_str());
+                  sink->describe().c_str());
   } else if ((connector.path.type() == DisplayPath::kDisplayPort) && !adaptor && !sink) {
     base::logInfo("%s: something whose hot plug detect is high, but no dual-mode adaptor or "
                   "DisplayPort sink answered (%s).",
@@ -350,40 +299,23 @@ Connectors::ShortPulse Connectors::shortPulse(unsigned pin) {
       continue;
     }
     pulse.identifier = connector.identifier;
-    // dp_read_hpd_rx_irq_data: SINK_COUNT, DEVICE_SERVICE_IRQ_VECTOR, and the lanes' status.
     AuxChannel aux(mmio_, connector.path.aux);
-    uint8_t status[8] = {};
-    if (!aux.read(dp::dpcd::kSinkCount, status)) {
+    auto status = dp::readPulse(aux);
+    if (!status) {
       base::logInfo("%s: a short pulse, whose status could not be read (%s); reading it again.",
                     connector.name.c_str(), AuxChannel::describe(aux.last()));
       pulse.changed = read(connector);
       arm(connector);
       return pulse;
     }
-    if (status[1]) {
-      (void)aux.write(dp::dpcd::kDeviceServiceIrqVector, std::span<const uint8_t>(&status[1], 1));
-    }
-    auto count = (status[0] & 0x3fu) | ((status[0] & 0x80u) >> 1);
-    base::logInfo("%s: a short pulse: sink count %u, service requests %02x, lane status %02x %02x, "
-                  "alignment %02x, sink %02x.",
-                  connector.name.c_str(), count, status[1], status[2], status[3], status[4],
-                  status[5]);
+    base::logInfo("%s: a short pulse: %s.", connector.name.c_str(), status->describe().c_str());
     // A branch device whose displays came or went is read again, as amdgpu detects it again.
-    if (connector.sink->capabilities.branch() && (count != connector.sink->sinkCount)) {
+    if (connector.sink->capabilities.branch() && (status->sinkCount != connector.sink->sinkCount)) {
       pulse.changed = read(connector);
       arm(connector);
       return pulse;
     }
-    // dp_parse_link_loss_status over the lanes the sink was told of.
-    uint8_t laneCount = 0;
-    auto lanes = aux.read(dp::dpcd::kLaneCountSet, std::span(&laneCount, 1))
-                     ? static_cast<uint8_t>(laneCount & 0x1f)
-                     : uint8_t{0};
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      auto bits = (status[2 + lane / 2] >> (4 * (lane % 2))) & 0x7;
-      pulse.linkLost = pulse.linkLost || (bits != 0x7);
-    }
-    pulse.linkLost = pulse.linkLost || (lanes && !(status[4] & 0x01));
+    pulse.linkLost = status->linkLost;
     return pulse;
   }
   return pulse;

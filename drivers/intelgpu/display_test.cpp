@@ -6,14 +6,17 @@
  *   Intel display arithmetic tests
  *   Desktop Drivers
  **********************************************************/
+#include "cdclk.h"
 #include "dmc.h"
 #include "fbc.h"
 #include "mode.h"
 #include "phy.h"
+#include "registers.h"
 #include "watermarks.h"
 
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 using namespace desktop;
@@ -72,13 +75,10 @@ int main() {
                               .latency45 = 0x009b009b,
                               .sagv = 0x0000000c,
                               .info = 0x00000442};
-    watermarks::Picture picture{.pixelClockKhz = 552930,
-                                .horizontalTotal = 2720,
-                                .width = 2560,
-                                .cdclkKhz = 288000,
-                                .vcoKhz = 614400};
+    watermarks::Picture picture{.pixelClockKhz = 552930, .horizontalTotal = 2720, .width = 2560};
     auto values = watermarks::compute(memory, picture);
-    check("latencies", values.latencies == std::array<uint32_t, 6>{6, 161, 161, 161, 161, 161});
+    check("latencies",
+          watermarks::latencies(memory) == std::array<uint32_t, 6>{6, 161, 161, 161, 161, 161});
     checkValue("level 0", values.plane[0], 0xa000802a);
     for (unsigned level = 1; level < watermarks::kLevels; ++level) {
       checkValue("levels 1 to 5", values.plane[level], 0x800842b5);
@@ -100,19 +100,19 @@ int main() {
     checkValue("cursor SAGV", values.cursorSagv, 0x8001000c);
     checkValue("cursor SAGV transition", values.cursorSagvTransition, 0x8000001a);
     checkValue("line time", values.linetime, 0x28);
-    checkValue("package C latency", values.packageC, 0xa5);
-    checkValue("DBUF", values.dbuf, 0xc0450000);
-    checkValue("MBUS", (0x1c024800 & ~values.mbusMask) | values.mbus, 0xc0024800);
-    checkValue("DBOX", values.dbox, 0x01030a4c);
+    checkValue("package C latency", watermarks::packageLatency(memory, values.linetime), 0xa5);
+    checkValue("variable refresh's package C latency", watermarks::packageLatency(memory, 0),
+               0x1fff);
+    auto bus = watermarks::bus(288'000, 614'400, 0);
+    checkValue("DBUF", bus.dbuf, 0xc0450000);
+    checkValue("MBUS", (0x1c024800 & ~bus.mbusMask) | bus.mbus, 0xc0024800);
+    checkValue("DBOX", bus.dbox, 0x01030a4c);
     // What xe wrote as it turned the panel off.
-    checkValue("DBUF while dark", values.darkDbuf, 0xc0420000);
-    checkValue("MBUS while dark", (0xc0024800 & ~values.mbusMask) | values.darkMbus, 0x1c024800);
-    picture.variable = true;
-    checkValue("variable refresh's package C latency",
-               watermarks::compute(memory, picture).packageC, 0x1fff);
+    bus = watermarks::bus(288'000, 614'400, std::nullopt);
+    checkValue("DBUF while dark", bus.dbuf, 0xc0420000);
+    checkValue("MBUS while dark", (0xc0024800 & ~bus.mbusMask) | bus.mbus, 0x1c024800);
 
     // What xe wrote for the same mode with Hyprland's Tile4 framebuffer on the plane.
-    picture.variable = false;
     picture.tiled = true;
     values = watermarks::compute(memory, picture);
     checkValue("Tile4 level 0", values.plane[0], 0xa0010050);
@@ -126,6 +126,88 @@ int main() {
     checkValue("Tile4 plane minimum buffer", values.minimumBuffer, 0x80a100a1);
     checkValue("Tile4 cursor buffer", values.cursorBuffer, 0x0fff0f92);
     checkValue("Tile4 cursor level 0", values.cursor[0], 0x80008006);
+  }
+
+  // How the pipes share the display buffer and the MBUS (adlp_allowed_dbufs,
+  // intel_crtc_dbuf_weights).
+  {
+    using watermarks::Share;
+    using watermarks::shares;
+    check("A alone has it all", shares<3>({2560, 0, 0})[0] == Share{0, 4096, true});
+    check("and B", shares<3>({0, 3840, 0})[1] == Share{0, 4096, true});
+    check("C alone has the second half", shares<3>({0, 0, 3840})[2] == Share{0, 2048, true});
+    auto two = shares<3>({2560, 3840, 0});
+    check("A and B have a half each",
+          (two[0] == Share{0, 2048, false}) && (two[1] == Share{0, 2048, false}));
+    auto three = shares<3>({2560, 3840, 1920});
+    check("B and C share theirs by width", (three[0] == Share{0, 2048, false}) &&
+                                               (three[1] == Share{0, 1365, false}) &&
+                                               (three[2] == Share{1365, 683, false}));
+    check("joined for A or B alone",
+          (watermarks::joinedPipe(0b001) == 0u) && (watermarks::joinedPipe(0b010) == 1u));
+    check("and for nothing else", !watermarks::joinedPipe(0) && !watermarks::joinedPipe(0b100) &&
+                                      !watermarks::joinedPipe(0b011) &&
+                                      !watermarks::joinedPipe(0b111));
+
+    // Three pipes at the core clock a 594 MHz picture needs: every plane has level 0 in its share.
+    watermarks::Memory memory{.latency01 = 0x009b0000,
+                              .latency23 = 0x009b009b,
+                              .latency45 = 0x009b009b,
+                              .sagv = 0x0000000c,
+                              .info = 0x00000442};
+    const watermarks::Picture pictures[] = {
+        {552'930, 2720, 2560, true}, {594'000, 4400, 3840, true}, {148'500, 2200, 1920, true}};
+    for (unsigned pipe = 0; pipe < 3; ++pipe) {
+      auto values = watermarks::compute(memory, pictures[pipe], three[pipe]);
+      check("level 0 fits a share", values.plane[0] >> 31);
+      checkValue("a share's start", values.buffer & 0xfff, three[pipe].start);
+      checkValue("a share's end", values.cursorBuffer >> 16,
+                 three[pipe].start + three[pipe].size - 1);
+      checkValue("the cursor after the plane", values.cursorBuffer & 0xfff,
+                 (values.buffer >> 16) + 1);
+    }
+  }
+
+  // The core clock (xe3lpd_cdclk_table), and the way from one to another.
+  {
+    using cdclk::Setting;
+    check("the slowest", cdclk::atLeast(0) == Setting{16, 0xaaaa});
+    checkValue("in kHz", cdclk::atLeast(0)->khz(), 153'600);
+    check("firmware's on the XPS 13", cdclk::atLeast(280'000) == Setting{16, 0xfffe});
+    checkValue("which is", Setting{16, 0xfffe}.khz(), 288'000);
+    check("for 594 MHz", cdclk::atLeast(cdclk::forPixelClock(594'000)) == Setting{16, 0xffff});
+    check("past the slowest PLL", cdclk::atLeast(307'201) == Setting{17, 0xffff});
+    checkValue("the fastest", cdclk::atLeast(480'000)->khz(), 480'000);
+    check("and none past it", !cdclk::atLeast(480'001));
+    check("nothing to change", cdclk::steps({16, 0xfffe}, {16, 0xfffe}).empty());
+    check("the waveform before a faster PLL", cdclk::steps({16, 0xfffe}, {20, 0xffff}) ==
+                                                  std::vector<Setting>{{16, 0xffff}, {20, 0xffff}});
+    check("and after a slower one", cdclk::steps({20, 0xffff}, {16, 0xfffe}) ==
+                                        std::vector<Setting>{{16, 0xffff}, {16, 0xfffe}});
+  }
+
+  // Where the blocks of the other pipes' registers are, as Linux's headers give them.
+  {
+    struct {
+      uint32_t first;
+      uint32_t second;
+      uint32_t third;
+    } const kRegisters[] = {{reg::kTranscoderHtotal, 0x61000, 0x62000},
+                            {reg::kTranscoderConfiguration, 0x71008, 0x72008},
+                            {reg::kPlaneSurface, 0x7119c, 0x7219c},
+                            {reg::kScalerControl, 0x68980, 0x69180},
+                            {reg::kGammaMode, 0x4ac80, 0x4b480},
+                            {reg::kCscMode, 0x49128, 0x49228},
+                            {reg::kDsc, 0x78200, 0x78400},
+                            {0x5f190, 0x5f590, 0x5f990},
+                            {reg::kLinetime, 0x45274, 0x45278},
+                            {reg::kTranscoderClock, 0x46144, 0x46148},
+                            {reg::kPipeInterruptMask, 0x44414, 0x44424}};
+    for (const auto &[first, second, third] : kRegisters) {
+      checkValue("pipe A's register", reg::onPipe(first, 0), first);
+      checkValue("pipe B's", reg::onPipe(first, 1), second);
+      checkValue("pipe C's", reg::onPipe(first, 2), third);
+    }
   }
 
   // The link xe chose: at 30 bits a pixel only 5.4 Gbps on four lanes carries the mode, which is
@@ -195,10 +277,10 @@ int main() {
     check("5.4 Gbps's PLL bytes", !std::memcmp(pll.pll.data(), wanted, sizeof(wanted)));
     check("its TX and common bytes", (pll.tx == 0x10) && (pll.cmn == 0x21));
     check("no PLL for 1 Gbps", c10Pll(100000, pll) == nullptr);
-    check("swing 0, pre-emphasis 0", c10Level(0x00) == 0);
-    check("swing 1, pre-emphasis 0", c10Level(0x01) == 4);
-    check("swing 1, pre-emphasis 2", c10Level(0x01 | (2 << kPreemphasisShift)) == 6);
-    check("swing 3", c10Level(0x03 | kSwingMaxReached) == 9);
+    check("swing 0, pre-emphasis 0", driveLevel(0x00) == 0);
+    check("swing 1, pre-emphasis 0", driveLevel(0x01) == 4);
+    check("swing 1, pre-emphasis 2", driveLevel(0x01 | (2 << kPreemphasisShift)) == 6);
+    check("swing 3", driveLevel(0x03 | kSwingMaxReached) == 9);
   }
 
   // A DMC file laid out as xe3lpd_3002_dmc.bin is: a main image and a pipe image whose event

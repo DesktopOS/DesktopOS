@@ -24,8 +24,6 @@ constexpr uint8_t kAllLanes = 4;
 
 // LANE_COUNT_SET's enhanced framing, TRAINING_PATTERN_SET's scrambling disable, and
 // CHANNEL_CODING_SET's 8b/10b.
-constexpr uint8_t kEnhancedFraming = 0x80;
-constexpr uint8_t kScramblingDisable = 0x20;
 constexpr uint8_t kChannelCoding8b10b = 1;
 // EDP_CONFIGURATION_CAP's and _SET's alternate scrambler reset.
 constexpr size_t kEdpConfigurationCap = 0x0d;
@@ -247,9 +245,10 @@ base::Async<dp::Training> DisplayPortLink::trainOnce(const Settings &settings) {
   (void)aux_.write(dp::dpcd::kChannelCodingSet,
                    std::span<const uint8_t>(&kChannelCoding8b10b, 1)); // Only DP 1.4 sinks take it.
   writeDpcd(dp::dpcd::kDownspreadCtrl, settings.downspread, "the downspread");
-  writeDpcd(dp::dpcd::kLaneCountSet,
-            static_cast<uint8_t>(lanes | (settings.enhancedFraming ? kEnhancedFraming : 0)),
-            "the lane count");
+  writeDpcd(
+      dp::dpcd::kLaneCountSet,
+      static_cast<uint8_t>(lanes | (settings.enhancedFraming ? dp::dpcd::kEnhancedFraming : 0)),
+      "the lane count");
   writeDpcd(dp::dpcd::kLinkBwSet, link.rate, "the link rate");
 
   // TRAINING_AUX_RD_INTERVAL counts in 4 ms from DPCD 1.2; zero, or an older sink, means the
@@ -271,7 +270,7 @@ base::Async<dp::Training> DisplayPortLink::trainOnce(const Settings &settings) {
   auto writeSettings = [&](bool first, uint32_t pattern) {
     uint8_t burst[5] = {(pattern == kPattern4)
                             ? kSetPattern4
-                            : static_cast<uint8_t>(kScramblingDisable | (pattern + 1))};
+                            : static_cast<uint8_t>(dp::dpcd::kScramblingDisable | (pattern + 1))};
     for (unsigned lane = 0; lane < lanes; ++lane) {
       burst[1 + lane] = laneSet();
     }

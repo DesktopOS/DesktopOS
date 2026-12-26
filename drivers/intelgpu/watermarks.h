@@ -10,12 +10,15 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
+#include <span>
 
-// The display buffer (DBUF) pipe A's planes get, and the watermarks that say how early each level
-// of memory power saving must wake to refill it, as Linux's skl_watermark.c computes them on
-// display 30 for one pipe with one unscaled, unrotated 32-bit plane, linear or Tile4, and a
-// 256-pixel ARGB cursor in its fixed share. Arithmetic only, so it is tested on the build machine
-// against the values xe wrote on the XPS 13 (display_test.cpp). See drivers/intelgpu/README.md.
+// The share of the display buffer (DBUF) each lit pipe's planes get, the watermarks that say how
+// early each level of memory power saving must wake to refill it, and the memory bus (MBUS) between
+// them, as Linux's skl_watermark.c computes them on display 30 for pipes with one unscaled,
+// unrotated 32-bit plane each, linear or Tile4, and a 256-pixel ARGB cursor in its fixed share.
+// Arithmetic only, so it is tested on the build machine against the values xe wrote on the XPS 13
+// (display_test.cpp). See drivers/intelgpu/README.md.
 namespace desktop::intel_gpu::watermarks {
 
 inline constexpr unsigned kLevels = 6;
@@ -30,22 +33,28 @@ struct Memory {
   uint32_t info = 0;
 };
 
-// The picture: its pixel clock, line length and width, and the CD clock with the CD clock PLL's
-// VCO, which sets the memory clock's ratio.
+// The picture a pipe shows: its pixel clock, line length and width, and whether the plane's surface
+// is in Tile4, which the display fetches four rows at a time, rather than linear.
 struct Picture {
   uint32_t pixelClockKhz = 0;
   uint32_t horizontalTotal = 0;
   uint32_t width = 0;
-  uint32_t cdclkKhz = 0;
-  uint32_t vcoKhz = 0;
-  // Variable refresh leaves package C states no line time to round to.
-  bool variable = false;
-  // The plane's surface is in Tile4, which the display fetches four rows at a time, rather than
-  // linear.
   bool tiled = false;
 };
 
-// The registers' values.
+inline constexpr uint32_t kBufferBlocks = 4096;
+
+// A pipe's share of the display buffer, in blocks of 512 bytes: where it starts, counted from the
+// start of the half it is in, as the registers count it, and its size; and whether the pipe is the
+// only one lit, whose cursor gets more.
+struct Share {
+  uint32_t start = 0;
+  uint32_t size = kBufferBlocks;
+  bool alone = true;
+  bool operator==(const Share &) const = default;
+};
+
+// One pipe's registers' values.
 struct Values {
   std::array<uint32_t, kLevels> plane{}; // PLANE_WM(A, 1, 0..5)
   uint32_t transition = 0;               // PLANE_WM_TRANS
@@ -60,20 +69,23 @@ struct Values {
   uint32_t cursorSagv = 0;                // CUR_WM_SAGV
   uint32_t cursorSagvTransition = 0;      // CUR_WM_SAGV_TRANS
   uint32_t linetime = 0;                  // WM_LINETIME
-  uint32_t packageC = 0;                  // LNL_PKG_C_LATENCY
-  uint32_t dbuf = 0;                      // DBUF_CTL_S0..3, MBUS joined
-  uint32_t mbus = 0;                      // MBUS_CTL's fields this sets: join, hashing, throttle
-  uint32_t mbusMask = 0;                  // which they are
-  uint32_t dbox = 0;                      // PIPE_MBUS_DBOX_CTL
-  uint32_t darkDbuf = 0;                  // DBUF_CTL_S0..3 with no pipe on, the MBUS not joined
-  uint32_t darkMbus = 0;                  // MBUS_CTL's fields then
-  // The latencies, in microseconds, after Linux's adjustments, and the SAGV block time.
-  std::array<uint32_t, kLevels> latencies{};
-  uint32_t sagvBlock = 0;
+  bool operator==(const Values &) const = default;
 };
 
+// The registers all pipes share, for the memory clock's ratio to the CD clock and how the pipes
+// share the MBUS.
+struct Bus {
+  uint32_t dbuf = 0;     // DBUF_CTL_S0..3
+  uint32_t mbus = 0;     // MBUS_CTL's fields this sets: join, hashing, pipe, throttle
+  uint32_t mbusMask = 0; // which they are
+  uint32_t dbox = 0;     // each lit pipe's PIPE_MBUS_DBOX_CTL
+};
+
+// MBUS_CTL's pipe the bus is joined for, or was until it is no longer; none with all bits set.
+inline constexpr uint32_t kPipeSelectMask = 7u << 26;
+constexpr uint32_t pipeSelect(unsigned pipe) { return pipe << 26; }
+
 namespace detail {
-inline constexpr uint32_t kDbufSize = 4096;
 inline constexpr uint32_t kBlockBytes = 512;
 inline constexpr uint32_t kCursorWidth = 256;
 inline constexpr uint32_t kUnusable = 0xffff;
@@ -189,17 +201,14 @@ constexpr uint32_t encode(const Level &level) {
 constexpr uint32_t field(uint32_t value, unsigned low) { return (value >> low) & 0x1fff; }
 } // namespace detail
 
-// Everything pipe A's one plane needs, as Linux computes it for a pipe that has the whole DBUF
-// and the MBUS joined.
-constexpr Values compute(const Memory &memory, const Picture &picture) {
-  using namespace detail;
-  Values values;
-
-  // The latencies, sanitized as Linux does: nothing after the first zero, never decreasing, and
-  // with the memory read latency's 6 microseconds added where level 0 reads zero.
-  auto &latency = values.latencies;
-  latency = {field(memory.latency01, 0),  field(memory.latency01, 16), field(memory.latency23, 0),
-             field(memory.latency23, 16), field(memory.latency45, 0),  field(memory.latency45, 16)};
+// The latencies, in microseconds, as Linux takes them from what the display reports: nothing after
+// the first zero, never decreasing, and with the memory read latency's 6 microseconds added where
+// level 0 reads zero.
+constexpr std::array<uint32_t, kLevels> latencies(const Memory &memory) {
+  using detail::field;
+  std::array<uint32_t, kLevels> latency = {field(memory.latency01, 0), field(memory.latency01, 16),
+                                           field(memory.latency23, 0), field(memory.latency23, 16),
+                                           field(memory.latency45, 0), field(memory.latency45, 16)};
   for (unsigned level = 1; level < kLevels; ++level) {
     if (!latency[level]) {
       for (auto later = level + 1; later < kLevels; ++later) {
@@ -218,8 +227,21 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
       latency[level] += kReadLatency;
     }
   }
+  return latency;
+}
+
+// How long memory takes to change speed (SAGV), in microseconds, or zero where it has one speed.
+constexpr uint32_t sagvBlock(const Memory &memory) {
   auto qgvPoints = (memory.info >> 8) & 0xf;
-  values.sagvBlock = (qgvPoints > 1) ? (memory.sagv & 0x1fff) : 0;
+  return (qgvPoints > 1) ? (memory.sagv & 0x1fff) : 0;
+}
+
+// Everything a pipe's one plane and its cursor need in the pipe's `share` of the display buffer.
+constexpr Values compute(const Memory &memory, const Picture &picture, const Share &share = {}) {
+  using namespace detail;
+  Values values;
+  auto latency = latencies(memory);
+  auto block = sagvBlock(memory);
 
   // The plane's levels, transition and SAGV watermarks.
   auto plane = parameters(picture.width, picture, picture.tiled);
@@ -231,12 +253,12 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
     previous = levels[level];
   }
   auto trans = transition(plane, levels[0]);
-  auto sagv = compute(plane, values.sagvBlock ? values.sagvBlock + latency[0] : 0, levels[0], true);
+  auto sagv = compute(plane, block ? block + latency[0] : 0, levels[0], true);
   auto sagvTrans = transition(plane, sagv);
 
-  // The cursor's share is what its deepest usable level needs at 256 pixels wide, and 32 blocks
-  // at least, at the DBUF's end. Its levels are the plane's kind with no automatic minimum, and
-  // those past the deepest usable one are disabled as the plane's are.
+  // The cursor's part is what its deepest usable level needs at 256 pixels wide, and 32 blocks at
+  // least, or 8 beside other pipes, at the share's end. Its levels are the plane's kind with no
+  // automatic minimum, and those past the deepest usable one are disabled as the plane's are.
   auto cursor = parameters(kCursorWidth, picture, false);
   std::array<Level, kLevels> cursorLevels{};
   uint32_t cursorMinimum = 0;
@@ -252,7 +274,7 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
     cursorMinimum = computed.minimumDdb;
     cursorDeepest = static_cast<int>(level);
   }
-  auto cursorSize = std::max(32u, cursorMinimum);
+  auto cursorSize = std::max(share.alone ? 32u : 8u, cursorMinimum);
   for (auto level = static_cast<unsigned>(cursorDeepest + 1); level < kLevels; ++level) {
     cursorLevels[level] = {.enabled = false,
                            .autoMinimum = false,
@@ -262,8 +284,7 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   }
   auto cursorTrans = cursorDeepest >= 0 ? transition(cursor, cursorLevels[0]) : Level{};
   auto cursorSagv = cursorDeepest >= 0
-                        ? compute(cursor, values.sagvBlock ? values.sagvBlock + latency[0] : 0,
-                                  cursorLevels[0], false)
+                        ? compute(cursor, block ? block + latency[0] : 0, cursorLevels[0], false)
                         : Level{};
   auto cursorSagvTrans = cursorSagv.enabled ? transition(cursor, cursorSagv) : Level{};
   for (auto *level : {&cursorTrans, &cursorSagv, &cursorSagvTrans}) {
@@ -273,7 +294,7 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   }
 
   // The plane takes the rest: enough for the deepest level that fits, and all that is left over.
-  auto size = kDbufSize - cursorSize;
+  auto size = share.size - cursorSize;
   int deepest = kLevels - 1;
   for (; deepest >= 0; --deepest) {
     if (levels[deepest].minimumDdb <= size) {
@@ -301,8 +322,9 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   values.transition = encode(trans);
   values.sagv = encode(sagv);
   values.sagvTransition = encode(sagvTrans);
-  values.buffer = ((planeEnd - 1) << 16) | 0;
-  values.cursorBuffer = ((kDbufSize - 1) << 16) | (kDbufSize - cursorSize);
+  auto end = share.start + share.size;
+  values.buffer = ((share.start + planeEnd - 1) << 16) | share.start;
+  values.cursorBuffer = ((end - 1) << 16) | (end - cursorSize);
   for (unsigned level = 0; level < kLevels; ++level) {
     values.cursor[level] = encode(cursorLevels[level]);
   }
@@ -312,34 +334,76 @@ constexpr Values compute(const Memory &memory, const Picture &picture) {
   auto minimum = (levels[0].minimumDdb << 16) | sagv.minimumDdb;
   values.minimumBuffer = minimum ? (minimum | (1u << 31)) : 0;
 
-  // The line time in eighths of a microsecond, and the package C latency rounded up to a whole
-  // number of lines, as Wa_22020299601 asks, or none where variable refresh leaves no line time.
+  // The line time, in eighths of a microsecond.
   values.linetime =
       std::min<uint32_t>(static_cast<uint32_t>(ceilDiv(uint64_t{picture.horizontalTotal} * 1000 * 8,
                                                        picture.pixelClockKhz)),
                          0x1ff);
-  auto packageLatency = latency[kLevels - 1];
-  auto packageLine = picture.variable ? 0 : static_cast<uint32_t>(ceilDiv(values.linetime, 8));
-  values.packageC = (packageLine && packageLatency)
-                        ? static_cast<uint32_t>(ceilDiv(packageLatency, packageLine) * packageLine)
-                        : 0x1fff;
+  return values;
+}
 
-  // The memory clock runs at the CD clock PLL's VCO over a ratio; with the MBUS joined, the DBUF's
-  // trackers count twice it.
-  auto ratio = static_cast<uint32_t>(ceilDiv(picture.vcoKhz, picture.cdclkKhz));
+// How early package C states must wake for the display (LNL_PKG_C_LATENCY): the deepest level's
+// latency rounded up to a whole number of `linetime`, the longest of the lit pipes', as
+// Wa_22020299601 asks; or none, with `linetime` zero, where a pipe's variable refresh leaves no
+// line time to round to.
+constexpr uint32_t packageLatency(const Memory &memory, uint32_t linetime) {
+  constexpr uint32_t kNone = 0x1fff;
+  auto latency = latencies(memory)[kLevels - 1];
+  auto line = static_cast<uint32_t>(detail::ceilDiv(linetime, 8));
+  return (line && latency) ? static_cast<uint32_t>(detail::ceilDiv(latency, line) * line) : kNone;
+}
+
+// The bus for the CD clock and its PLL's VCO, at which the memory clock runs over a ratio: joined
+// into one for the pipe `joined`, whose DBUF trackers count twice the ratio, or not joined, for
+// several pipes, pipe C alone, or none.
+constexpr Bus bus(uint32_t cdclkKhz, uint32_t vcoKhz, std::optional<unsigned> joined) {
+  auto ratio = static_cast<uint32_t>(detail::ceilDiv(vcoKhz, cdclkKhz));
   constexpr uint32_t kPowerRequest = 1u << 31;
   constexpr uint32_t kPowerState = 1u << 30;
   constexpr uint32_t kTrackerState = 8u << 19;
-  values.dbuf = kPowerRequest | kPowerState | kTrackerState | ((ratio * 2 - 1) << 16);
   constexpr uint32_t kJoin = 1u << 31;
   constexpr uint32_t kHash1x4 = 1u << 30;
-  constexpr uint32_t kPipeSelectMask = 7u << 26;
   constexpr uint32_t kThrottleMask = 7u << 13;
-  values.mbus = kJoin | kHash1x4 | (0u << 26) | ((ratio - 1) << 13);
-  values.mbusMask = kJoin | kHash1x4 | kPipeSelectMask | kThrottleMask;
-  values.dbox = (2u << 5) | (16u << 20) | (1u << 17) | (1u << 16) | 12 | (0xau << 8);
-  values.darkDbuf = kPowerRequest | kPowerState | kTrackerState | ((ratio - 1) << 16);
-  values.darkMbus = kPipeSelectMask | ((ratio - 1) << 13);
-  return values;
+  Bus bus;
+  bus.dbuf = kPowerRequest | kPowerState | kTrackerState | ((ratio * (joined ? 2 : 1) - 1) << 16);
+  bus.mbus =
+      (joined ? (kJoin | kHash1x4 | pipeSelect(*joined)) : kPipeSelectMask) | ((ratio - 1) << 13);
+  bus.mbusMask = kJoin | kHash1x4 | kPipeSelectMask | kThrottleMask;
+  bus.dbox = (2u << 5) | (16u << 20) | (1u << 17) | (1u << 16) | (joined ? 12u : 8u) | (0xau << 8);
+  return bus;
+}
+
+// The lit pipe the MBUS is joined for, of the pipes `lit` counts a bit each: A or B alone.
+constexpr std::optional<unsigned> joinedPipe(unsigned lit) {
+  return (lit == 0b001) ? std::optional(0u) : (lit == 0b010) ? std::optional(1u) : std::nullopt;
+}
+
+// How the lit pipes, by the width of each's picture or zero for a dark one, share the display
+// buffer (adlp_allowed_dbufs): A or B alone all of it; otherwise A the first half, and B and C the
+// second, in proportion to their widths. Lighting a pipe only ever shrinks the others' shares in
+// place, and darkening one only grows them, so no two overlap on the way.
+template <size_t kPipes>
+constexpr std::array<Share, kPipes> shares(const std::array<uint32_t, kPipes> &widths) {
+  static_assert(kPipes == 3);
+  constexpr uint32_t kHalf = kBufferBlocks / 2;
+  unsigned lit = 0;
+  unsigned count = 0;
+  for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
+    lit |= widths[pipe] ? (1u << pipe) : 0;
+    count += widths[pipe] ? 1 : 0;
+  }
+  std::array<Share, kPipes> result{};
+  if (joinedPipe(lit)) {
+    return result;
+  }
+  auto alone = count == 1;
+  auto split = (widths[1] && widths[2])
+                   ? static_cast<uint32_t>(uint64_t{kHalf} * widths[1] / (widths[1] + widths[2]))
+               : widths[1] ? kHalf
+                           : 0;
+  result[0] = {.start = 0, .size = kHalf, .alone = alone};
+  result[1] = {.start = 0, .size = split, .alone = alone};
+  result[2] = {.start = split, .size = kHalf - split, .alone = alone};
+  return result;
 }
 } // namespace desktop::intel_gpu::watermarks

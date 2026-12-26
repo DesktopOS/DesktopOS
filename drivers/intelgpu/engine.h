@@ -8,295 +8,221 @@
  **********************************************************/
 #pragma once
 #include "aux.h"
-#include "color.h"
+#include "cdclk.h"
+#include "ddi.h"
 #include "dmc.h"
-#include "fbc.h"
-#include "mode.h"
+#include "monitor.h"
+#include "panelpower.h"
 #include "phy.h"
+#include "pipe.h"
+#include "plan.h"
 #include "registers.h"
-#include "vbt.h"
 #include "watermarks.h"
 
 #include <array>
 #include <base/async.h>
-#include <base/clock.h>
 #include <base/executor.h>
-#include <base/timer.h>
 #include <base/waiters.h>
-#include <chrono>
 #include <cstdint>
-#include <display/edid.h>
 #include <optional>
-#include <string>
 #include <utility>
 
 namespace desktop::intel_gpu {
 
-// The panel power sequencer's delays, in milliseconds, as pps_init_delays takes them: the larger of
-// the registers firmware left and the VBT's, or eDP's limits where both are zero.
-struct PanelDelays {
-  uint32_t powerUp = 210;
-  uint32_t backlightOn = 50;
-  uint32_t backlightOff = 50;
-  uint32_t powerDown = 500;
-  uint32_t powerCycle = 510;
-};
-
-// Everything one lighting of the panel takes, decided once at bind from the EDID, DPCD and VBT.
-struct Plan {
-  display::Timing timing;
-  unsigned bitsPerPixel = 24;
-  mode::Link link;
-  mode::Ratios ratios;
-  mode::Transcoder transcoder;
-  // The fixed refresh's timing generator, and where the panel takes it, the variable one's.
-  mode::Refresh fixed;
-  std::optional<mode::Refresh> variable;
-  watermarks::Values marks;
-  watermarks::Values variableMarks;
-  // The plane's watermarks and buffer while it scans out a Tile4 surface; the rest of `marks`
-  // holds for either layout.
-  watermarks::Values tiledMarks;
-  C10Pll pll{};
-  // The sink: its DPCD receiver capabilities, and whether it takes enhanced framing, TPS3 and TPS4.
-  std::array<uint8_t, 16> capabilities{};
-  bool enhancedFraming = false;
-  bool tps3 = false;
-  bool tps4 = false;
-  PanelDelays delays;
-  // The scanout surfaces' GGTT addresses and their stride.
-  std::array<uint32_t, 2> surfaces{};
-  uint32_t stride = 0;
-  // The cursor's two pictures' GGTT addresses, each kCursorBytes, or zero where stolen memory
-  // has no room for them.
-  std::array<uint32_t, 2> cursors{};
-  // Where frame buffer compression's CFB goes: its offset in stolen memory and the most it may
-  // take there. The plane is not compressed where that is zero.
-  uint32_t compressedBase = 0;
-  uint32_t compressedCapacity = 0;
-  // The backlight's PWM period and floor in cycles of its clock.
-  uint32_t pwmPeriod = 0;
-  uint32_t pwmFloor = 0;
-};
-
-// What the plane scans out: a surface's address, its stride in bytes, its format as PLANE_CTL
-// holds it, and whether it is in Tile4, which the plane reaches through a display page table
-// (README.md#tiled-surfaces) whose GGTT address is the address, rather than linear in the GGTT.
-struct Surface {
-  uint32_t address = 0;
-  uint32_t stride = 0;
-  uint32_t format = reg::kPlaneFormatXrgb8888;
-  bool tiled = false;
-  // Tiled and compressed, its metadata in flat CCS (I915_FORMAT_MOD_4_TILED_LNL_CCS), which the
-  // plane decompresses as it reads.
-  bool compressed = false;
-};
-
-// The display engine with pipe A driving the built-in eDP panel through transcoder A, DDI A and its
-// C10 PHY, as Linux's xe display code drives it on display 30, and the global state that needs:
-// DC states and the display microcontroller, power wells, the display buffer and memory bus. See
-// drivers/intelgpu/README.md for the order and what is left out.
+// The display engine of display 30.02, as Linux's xe display code drives it: pipe A driving the
+// built-in eDP panel through port A, pipes B and C driving a monitor each through the Type-C ports,
+// and what they share: DC states and the display microcontroller, power wells, the core clock and
+// what is asked of the power controller for it, the display buffer and the memory bus. Everything
+// that changes what is shared runs one at a time. See drivers/intelgpu/README.md for the order and
+// what is left out.
 class Engine {
 public:
-  Engine(base::Executor &executor, const Mmio &mmio)
-      : executor_(executor), mmio_(mmio), aux_(mmio), phy_(mmio) {}
+  static constexpr unsigned kMonitors = reg::kTypeC;
+  // The pipe that drives `monitor`.
+  static constexpr unsigned pipeOf(unsigned monitor) { return 1 + monitor; }
 
-  AuxChannel &aux() { return aux_; }
+  Engine(base::Executor &executor, const Mmio &mmio);
+  Engine(const Engine &) = delete;
+  Engine &operator=(const Engine &) = delete;
+
   uint32_t read(uint32_t offset) const { return mmio_.read(offset); }
 
-  // The AUX channel's power, which Linux leaves off between uses, on for a while.
+  // The built-in panel's AUX channel and the power it needs first, its power sequencer and
+  // backlight, and its pipe.
+  AuxChannel &aux() { return aux_; }
   base::Async<bool> powerAux();
+  PanelPower &panelPower() { return panelPower_; }
+  Pipe &panel() { return pipes_[0]; }
+  // And any pipe: a monitor's is pipeOf its port.
+  Pipe &pipe(unsigned index) { return pipes_[index]; }
+
+  // Whether firmware left the panel lit, as the bind finds it, and everything else firmware lit put
+  // out: a monitor, on any pipe. Before darken and initialize. Always true.
+  bool lit() const;
+  base::Async<bool> takeOver();
 
   // The state a lighting needs that does not change with it, as icl_display_core_init leaves it
   // with firmware's work already done: DC states off, the power wells pipe A, its port and AUX need
-  // on and those it does not off, the VGA plane off, the DBUF's slices and MBUS for one joined
-  // pipe, and the display microcontroller loaded from `firmware` where there is one. Logs what it
-  // found and did. False if the engine is in no state to light the panel.
-  bool initialize(const dmc::Firmware *firmware, const watermarks::Values &marks);
+  // on and those it does not off, the VGA plane off, the DBUF's slices and MBUS for pipe A alone,
+  // and the display microcontroller loaded from `firmware` where there is one. Logs what it found
+  // and did. False if the engine is in no state to light the panel.
+  bool initialize(const dmc::Firmware *firmware);
 
-  // The CD clock firmware left, and its PLL's VCO, in kHz; zero if the PLL is off.
+  // The core clock, and its PLL's VCO, in kHz; zero if the PLL is off. Firmware's until a monitor
+  // needs a faster one.
   uint32_t cdclkKhz() const;
   uint32_t vcoKhz() const;
-
-  // The panel's power sequencer's delays, from the registers and the VBT's, and the sequencer's
-  // registers programmed with them, as pps_init_delays and pps_init_registers do.
-  PanelDelays setupPanelPower(const vbt::PowerSequence *vbt);
-
-  // Whether firmware left the panel lit, as the bind finds it.
-  bool lit() const;
+  // The fastest pixel clock a pipe takes, at the fastest core clock the driver can set.
+  uint32_t fastestPixelClockKhz() const;
 
   // Everything between a dark panel and a lit one, in the order xe's modeset takes: DC states off,
   // the pipe's DMC on, panel power, the PHY's PLL, the DDI and its training, the transcoder and
-  // pipe with the timing generator, the plane scanning out `surface`, and the backlight at
-  // `duty`. False after logging which step failed, with the panel left dark.
-  base::Async<bool> light(const Plan &plan, const Surface &surface, uint32_t duty, bool variable);
+  // pipe with the timing generator, the plane scanning out `surface`, and the backlight at `duty`.
+  // False after logging which step failed, with the panel left dark.
+  base::Async<bool> light(const PanelPlan &plan, const Surface &surface, uint32_t duty,
+                          bool variable);
 
-  // Everything back: the backlight, plane, pipe and transcoder off, the link and its PHY down, the
-  // panel's power off, the DBUF down to one slice and, with a DMC loaded, DC6 allowed.
-  base::Async<bool> darken(const Plan &plan);
+  // Everything back: the backlight, plane, pipe and transcoder off, the link and its PHY down, and
+  // the panel's power off; and with no monitor lit, the DBUF down to one slice and, with a DMC
+  // loaded, DC6 allowed. Always true.
+  base::Async<bool> darken(const PanelPlan &plan);
 
-  // How many times the DMC has entered DC5, which it does on the way to DC6 too, since darken last
-  // allowed DC6.
+  // Fixed or variable refresh on the lit panel, from the next frame.
+  void setVariable(const PanelPlan &plan, bool variable);
+
+  // A Type-C port's monitor. What is plugged in is read by identify, which is true if it is
+  // something else than before; the PHY is the display's only meanwhile, or while the monitor is
+  // lit.
+  Monitor &monitor(unsigned index) { return monitors_[index]; }
+  base::Async<bool> identify(unsigned index);
+
+  // The monitor lit for `plan`, whose link may become another that carries it, showing `surface`:
+  // the pipes already lit making room first. False after logging which step failed, with the
+  // monitor left dark.
+  base::Async<bool> lightMonitor(unsigned index, Plan &plan, const Surface &surface);
+  // And dark, the others taking its room, with no wait for a display that was taken away. Always
+  // true.
+  base::Async<bool> darkenMonitor(unsigned index, const Plan &plan);
+
+  // What a lit monitor's short pulse asks for.
+  base::Async<Monitor::Attention> attention(unsigned index);
+
+  // How many times the DMC has entered DC5, which it does on the way to DC6 too, since darkening
+  // last allowed DC6.
   uint32_t dc5Entries() const;
 
-  // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
-  // plane takes its stride, format and layout with its address, and the watermarks for its layout
-  // from `plan`. Where the plane is compressed and `surface` cannot be compressed alike,
-  // compression stops a frame before the plane changes. Always true.
-  base::Async<bool> flip(const Plan &plan, const Surface &surface);
-
-  // Waits until the plane scans out `address`, at most `limit`. False if it did not by then. With
-  // the pipe's interrupts taken it looks when one arrives; otherwise it polls every millisecond.
-  // A flip that stopped compression and shows a surface that can be compressed starts it again
-  // once it lands.
-  base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
-
-  // Pipe A's cursor showing the 256-pixel picture at GGTT `address`, its top left at (x, y) on the
-  // pipe, which may lie partly off it; off where `shown` is false or none of it would be on the
-  // pipe. Taken with its watermarks at the next vertical blank, as a flip is, and pushed with
-  // variable refresh. Lighting turns it off.
-  void placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown);
-  bool cursorOn() const { return cursorOn_; }
-
-  // Waits until the cursor scans out `address`, at most `limit`, as landed does for the plane.
-  base::Async<bool> cursorLanded(uint32_t address, std::chrono::milliseconds limit);
-
-  // Takes pipe A's interrupts from now on, and the display's master with them, which the GPU's
-  // interrupt carries (Interrupts::onDisplay): flip done, vblank only while a flip waits, and the
-  // first underrun. The pipe's registers are in its power well, so lighting programs them again.
+  // Takes the display's interrupts from now on, which the GPU's interrupt carries
+  // (Interrupts::onDisplay): each lit pipe's, and the Type-C ports' hot plug.
   void takeInterrupts();
+  bool interrupting() const { return interrupting_; }
 
-  // What the display raised, read and acknowledged as gen11_display_irq_handler does, waking a
-  // flip that waits.
+  // What the display raised, read and acknowledged as gen11_display_irq_handler does.
   void interrupt();
 
-  // The backlight's duty cycle, while lit.
-  void setDuty(uint32_t duty);
-
-  // Fixed or variable refresh on a lit pipe, from the next frame.
-  void setVariable(const Plan &plan, bool variable);
-
-  // How the pipe converts what it shows, the cursor with it (Output.setColor): every lighting
-  // programs it, and with `lit`, the lit pipe takes it at its next frame, which variable refresh
-  // starts at once.
-  void setColor(color::PipeColor color, bool lit);
-
-  // Sleeps for `time`. Always true; the coroutines here return a value.
-  base::Async<bool> sleep(std::chrono::microseconds time);
-  // Polls until the register's `mask` reads `value`, every `period` up to `limit`.
-  base::Async<bool> poll(uint32_t offset, uint32_t mask, uint32_t value,
-                         std::chrono::microseconds limit, std::chrono::microseconds period);
+  // The hot plug pulses since the last call, a port a bit: long as a display comes or goes, and
+  // short where one asks for attention. `pulsed` is notified of each.
+  struct Pulses {
+    unsigned longs = 0;
+    unsigned shorts = 0;
+  };
+  Pulses takePulses() { return std::exchange(pulses_, {}); }
+  bool pulsing() const { return pulses_.longs || pulses_.shorts; }
+  base::Waiters &pulsed() { return pulsed_; }
 
 private:
   // DC states: off, with the DMC's wakelock, as gen9_disable_dc_states does; and DC6 allowed, as
-  // skl_enable_dc6 does, where a DMC is loaded.
+  // skl_enable_dc6 does, where a DMC is loaded and no pipe is lit.
   void disableDcStates();
   void allowDc6();
   void writeDcState(uint32_t state);
   bool loadDmc(const dmc::Firmware &firmware);
-  void enablePipeDmc(bool enable);
-
-  // The DBUF's slices and the MBUS for pipe A alone, joined, with its credits; and for no pipe, one
-  // slice and no package C latency to keep to, as intel_dbuf_mbus_pre_ and post_ddb_update and
-  // intel_program_dpkgc_latency leave them. False if a slice did not power up.
-  bool enableBuffer(const watermarks::Values &marks);
-  void shrinkBuffer(const watermarks::Values &marks);
+  void enablePipeDmc(unsigned pipe, bool enable);
 
   bool enableWell(unsigned index, unsigned fuse, const char *name);
   void disableWell(unsigned index, const char *name);
+  bool powerPipe(unsigned pipe);
+  void unpowerPipe(unsigned pipe);
 
-  base::Async<bool> panelOn(const PanelDelays &delays);
-  base::Async<bool> panelOff(const PanelDelays &delays);
-  base::Async<bool> train(const Plan &plan);
-  void setPattern(const Plan &plan, uint32_t pattern);
-  void programPlane(const Plan &plan, const Surface &surface);
-  // The pipe's color registers as color_ says, the LUTs and CSC first and GAMMA_MODE and
-  // PIPE_CSC_MODE last, which arm them all for the next frame.
-  void programColor();
-  void programMarks(const watermarks::Values &marks);
-  // PLANE_STRIDE and PLANE_CTL for `surface`, enabled.
-  static uint32_t stride(const Surface &surface);
-  static uint32_t control(const Surface &surface);
-  base::Async<bool> waitVblank(std::chrono::milliseconds limit);
-  // Pipe A's interrupt registers as gen8_irq_power_well_post_enable and _pre_disable leave them.
-  void enablePipeInterrupts();
-  void resetPipeInterrupts();
-  // Masks or unmasks `bits` of pipe A's, where its power well is on.
-  void unmask(uint32_t bits, bool unmasked);
-  // Frame buffer compression of the plane, as intel_fbc.c drives FBC A on display 30: what it is
-  // set up for, which a flip must match to keep it on.
-  struct Compression {
-    uint32_t format = 0;
-    uint32_t stride = 0;
-    bool tiled = false;
-    bool compressed = false;
-    uint32_t height = 0;
-    uint32_t base = 0;
-    fbc::Layout layout;
-    bool operator==(const Compression &) const = default;
-  };
-  // How the plane would be compressed showing `surface`, or nothing where it would not be.
-  std::optional<Compression> compressible(const Plan &plan, const Surface &surface) const;
-  // Compression on for the surface the plane shows, set up first where it is not, and the CFB
-  // made again from the whole plane.
-  void compress(const Compression &compression);
-  // Compression off where it is on, for a change to the plane that would not keep it.
-  void deactivate();
-  // Waits for the frame after compression went off to start, where it has not, before the plane
-  // changes (Display WA #1198).
-  base::Async<bool> settle();
-  // Compression's setup undone once it is off: the compressor's clock gated again.
-  void disable();
-  // The whole plane, as the lines the next flip changes.
-  void markDirty(uint32_t height);
-  // Waits until the live address register `live` shows `address`, for landed and cursorLanded.
-  base::Async<bool> awaitLive(uint32_t live, uint32_t address, std::chrono::milliseconds limit);
-  // Wakes a waiting flip at its limit, in case no interrupt does.
-  base::Task watchFlips();
+  // The well the Type-C ports' registers are in, on, and off again where no port is claimed.
+  bool powerPorts();
+  void unpowerPorts();
+  // A Type-C port's PHY and AUX channel for the display, and given back.
+  base::Async<bool> claimPort(unsigned index);
+  base::Async<bool> releasePort(unsigned index);
+
+  // The lighting and darkening above, with the lock held.
+  base::Async<bool> lightNow(const PanelPlan &plan, const Surface &surface, uint32_t duty,
+                             bool variable);
+  base::Async<bool> darkenNow(const PanelPlan &plan);
+  base::Async<bool> lightMonitorNow(unsigned index, Plan &plan, const Surface &surface);
+  base::Async<bool> darkenMonitorNow(unsigned index, const Plan &plan);
+
+  // Before `pipe` lights for `plan`, and after it is dark: the core clock, the power controller's
+  // demand, and every lit pipe's share of the display buffer and the MBUS. False if the clock
+  // cannot be as fast as the pipe needs.
+  base::Async<bool> makeRoom(unsigned pipe, const Plan &plan);
+  base::Async<bool> giveBack(unsigned pipe);
+  // The pipes lit, a bit each.
+  unsigned litPipes() const;
+  bool monitorLit() const;
+  // Each lit pipe's watermarks for its share now. A pipe whose plane changes with them gets a frame
+  // to take them before this returns.
+  base::Async<bool> shareBuffer();
+  // The DBUF's slices and the MBUS for the lit pipes, from none lit; and for none, one slice and no
+  // package C latency to keep to, as intel_dbuf_mbus_pre_ and post_ddb_update and
+  // intel_program_dpkgc_latency leave them. False if a slice did not power up.
+  bool enableBuffer();
+  void shrinkBuffer();
+  watermarks::Bus bus() const;
+  // DBUF_CTL's trackers and MBUS_CTL's throttle for `bus`, and each lit pipe's credits.
+  void programTrackers(const watermarks::Bus &bus);
+  void programCredits(const watermarks::Bus &bus);
+  void programPackageLatency();
+
+  // The core clock's setting, which the driver changes only where its divider is one, and what the
+  // lit pipes need of it.
+  std::optional<cdclk::Setting> clock() const;
+  base::Async<bool> setClock(const cdclk::Setting &to);
+  std::optional<cdclk::Setting> neededClock() const;
+
+  // The power controller told what the display drives, as intel_pmdemand.c tells it: the values for
+  // the pipes lit, or firmware's where no monitor is; and with `least`, no less than it was last
+  // told, for while the display changes.
+  base::Async<bool> demand(bool least);
+
+  void enableHotplug();
+  void hotplug();
 
   base::Executor &executor_;
   const Mmio &mmio_;
+  base::AsyncMutex lock_;
+  std::array<Pipe, reg::kPipes> pipes_;
   AuxChannel aux_;
   C10Phy phy_;
+  Ddi ddi_;
+  PanelPower panelPower_;
+  std::array<Monitor, kMonitors> monitors_;
+
+  // What memory's latencies are, and each lit pipe's picture and link rate.
+  struct Lit {
+    watermarks::Picture picture;
+    uint32_t linkKhz = 0;
+  };
+  watermarks::Memory memory_;
+  std::array<std::optional<Lit>, reg::kPipes> shown_;
+  // The pipe the MBUS is joined for.
+  std::optional<unsigned> joined_;
+  // The core clock and demand firmware left.
+  std::optional<cdclk::Setting> firmwareClock_;
+  std::array<uint32_t, 2> firmwareDemand_{};
+  bool demanded_ = false;
+
   bool dmcLoaded_ = false;
+  // Each pipe's DMC's registers, which pipe C loses with its power.
+  std::array<std::vector<std::pair<uint32_t, uint32_t>>, reg::kPipes> pipeDmcs_;
   uint32_t dc5Before_ = 0;
-  // When panel power last went off, for the power cycle delay.
-  base::MonotonicClock::time_point poweredOff_{};
-  base::MonotonicClock::time_point poweredOn_{};
-  bool variable_ = false;
-  color::PipeColor color_;
-  // Whether the plane's watermarks are those for a tiled surface.
-  bool tiled_ = false;
-  // Whether the cursor is on, with its watermarks.
-  bool cursorOn_ = false;
-  // Whether flips land by interrupt, and whether pipe A's power well, with its interrupt
-  // registers, is on.
   bool interrupting_ = false;
-  bool pipePowered_ = false;
-  // Pipe A's interrupts unmasked now, flips waiting, and what pipe A raised since the first of
-  // them began.
-  uint32_t unmasked_ = 0;
-  unsigned waiting_ = 0;
-  uint32_t raised_ = 0;
-  // How many times the display named pipe A.
-  uint64_t pipeInterrupts_ = 0;
-  base::Waiters pipeRaised_{executor_};
-  base::Timer flipTimer_;
-  base::Waiters flipTimerArmed_{executor_};
-  bool loggedVblankOnly_ = false;
-  // Compression: set up (the CFB's base written, its clock ungated), on, and with what; the frame
-  // it went off in, until the plane next changes; what a flip waiting to land compresses once it
-  // does; and whether an underrun turned it off for good.
-  bool compressionSetUp_ = false;
-  bool compressing_ = false;
-  Compression compression_;
-  std::optional<uint32_t> stoppedFrame_;
-  std::optional<std::pair<uint32_t, Compression>> compressAfter_;
-  bool compressionFailed_ = false;
-  // When compression last went on, and whether the first flip a second after that has logged how
-  // much of the plane was compressed.
-  base::MonotonicClock::time_point compressedAt_{};
-  bool loggedCompressing_ = false;
-  bool announcedCompression_ = false;
+  Pulses pulses_;
+  base::Waiters pulsed_;
 };
 } // namespace desktop::intel_gpu

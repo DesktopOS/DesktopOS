@@ -1315,7 +1315,7 @@ std::optional<Route> routeFor(const Connector &connector, const display::Edid &e
     deep = format && (format->bits == 10);
   }
   auto within = link ? link : connector.maxLink();
-  auto stream = within ? dp::streamFor(*within, timing, edid.ycbcr422, hdr && deep) : std::nullopt;
+  auto stream = within ? streamFor(*within, timing, edid.ycbcr422, hdr && deep) : std::nullopt;
   if (!stream) {
     return std::nullopt;
   }
