@@ -329,10 +329,11 @@ base::Task check(base::Executor &executor, window::Window &first, window::Window
     }
   }
 
-  // A Terminal says what the program in it reports, once the program has asked whether it can.
+  // A Terminal says what the program in it reports, once the program has asked whether it can. It
+  // leaves line mode before it asks, since an answer that comes while still in it loses its end.
   const char *arguments[] = {
       "Terminal", "/Desktop/Tools/zsh", "-f", "-c",
-      "print -rn -- $'\\e]7501;?\\e\\\\'; read -rs -t 10 -d '\\' answer; "
+      "stty -icanon -echo; print -rn -- $'\\e]7501;?\\e\\\\'; read -rs -t 10 -d '\\' answer; "
       // "Ready?" and "No".
       "[[ $answer == *states=*blocked* ]] && message=UmVhZHk/ || message=Tm8=; "
       "print -rn -- $'\\e]7501;state=blocked:msg='$message$'\\a'; read -t 2; exit 0"};
