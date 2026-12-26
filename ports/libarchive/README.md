@@ -1,7 +1,7 @@
 # libarchive
 
 DesktopOS builds the unmodified [libarchive source](../../external/libarchive), pinned to release
-3.8.11 (`03036ffa409a2aa1c5bbad35be2202641a040fda`), into `/Desktop/Libraries/libarchive.so` in test
+3.8.12 (`68acf70c1fb6e490e45bbd0c29590945c29a069d`), into `/Desktop/Libraries/libarchive.so` in test
 and production system images. It reads and writes tar, cpio, Zip, 7-Zip, ISO 9660, XAR, ar, WARC and
 shar archives, and reads RAR, RAR 5, CAB and LHA too, in gzip, bzip2, xz, LZMA, lzip, Zstandard and
 compress streams, over [zlib](../zlib), [bzip2](../bzip2/README.md), [liblzma](../xz/README.md),

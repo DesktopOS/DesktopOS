@@ -1,7 +1,7 @@
 # libjpeg-turbo
 
 DesktopOS builds the unmodified [libjpeg-turbo source](../../external/libjpeg-turbo),
-pinned to release 3.2.1 (`7b4993786d856cbccabfc0ed2f923ba000e326cc`), into
+pinned to release 3.2.2 (`1c00544ba99ec151c3f4aa3c93c099f9079950cc`), into
 `/Desktop/Libraries/libjpeg.so` and `/Desktop/Libraries/libturbojpeg.so` in test
 and production system images. Both use mlibc in `libbase.so` and become available
 when the system volume mounts.

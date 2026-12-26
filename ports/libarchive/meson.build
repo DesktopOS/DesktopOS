@@ -4,7 +4,7 @@
 # upstream's build would find is written down in config.h. With __LIBARCHIVE_ENABLE_VISIBILITY its API keeps
 # default visibility, as upstream's shared library's does, and the rest is hidden. See README.md.
 libarchive_root = src_root / 'external' / 'libarchive'
-libarchive_version = '3.8.11'
+libarchive_version = '3.8.12'
 libarchive_include = ['-I' + libarchive_root / 'libarchive']
 libarchive_library = static_library(
   'archive',

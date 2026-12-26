@@ -1,7 +1,7 @@
 # libavc
 
 DesktopOS builds the decoder of the unmodified [libavc source](../../external/libavc), Android's
-H.264 decoder, pinned to release 1.10.0 (`ddc061bd80b60667248ff185b8d31bf6edd115de`), into
+H.264 decoder, pinned to release 1.11.1 (`95ad054b52b657257915a2d3ed05d7cb10999853`), into
 `/Desktop/Libraries/libavcdec.so` in test and production system images. The
 [media engine](../../library/media/README.md) decodes H.264 with it, on the processor.
 

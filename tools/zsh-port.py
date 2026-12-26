@@ -1723,8 +1723,8 @@ def main() -> None:
 
     outputs["zsh.mdh"].write_text(module_header())
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
-    outputs["version.h"].write_text('#define ZSH_VERSION "5.9.2"\n')
-    outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9.2-desktopos"\n')
+    outputs["version.h"].write_text('#define ZSH_VERSION "5.9.3"\n')
+    outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9.3-desktopos"\n')
     # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's .zshrc is seeded into the user volume
     # instead. See ports/zsh/README.md.
     # The completion functions are installed in one directory, as upstream's install.fns does, and

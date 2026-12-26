@@ -1,7 +1,7 @@
 # libhevc
 
 DesktopOS builds the decoder of [libhevc](../../external/libhevc), Android's HEVC decoder, pinned to
-release 1.8.7 (`1a27996586d45083e5cd6712f83cdf17d78831c8`) with [one patch](#the-patch), into
+release 1.8.8 (`65a2fb5573a848fee460540a3b025c88657cfb87`) with [one patch](#the-patch), into
 `/Desktop/Libraries/libhevcdec.so` in test and production system images. The
 [media engine](../../library/media/README.md) decodes HEVC with it, on the processor: Main and
 Main 10, and the range extensions profile the library decodes, in 4:2:0.

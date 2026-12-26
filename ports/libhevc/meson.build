@@ -4,7 +4,7 @@
 # time as Android chooses them; the decoder has no AVX2 code. library/media/README.md decodes with
 # it. See README.md.
 libhevc_root = src_root / 'external' / 'libhevc'
-libhevc_version = '1.8.7'
+libhevc_version = '1.8.8'
 libhevc_include = ['-I' + libhevc_root / 'decoder', '-I' + libhevc_root / 'common']
 libhevc_flags = user_flags + user_include + libhevc_include + [
   '-D_LIB',
@@ -131,13 +131,20 @@ if arch == 'aarch64'
     '../../external/libhevc/common/arm/ihevc_hbd_chroma_itrans_recon_8x8_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_chroma_itrans_recon_16x16_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_chroma_itrans_recon_32x32_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_chroma_itrans_recon_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_chroma_itrans_recon_8x8_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_chroma_itrans_recon_16x16_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_chroma_itrans_recon_32x32_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_inter_pred_filters_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_intra_pred_filters_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_hbd_intra_pred_filters_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_hbd_chroma_intra_pred_filters_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_deblk_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_sao_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_weighted_pred_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_weighted_pred_neon_intr.c',
     '../../external/libhevc/common/arm/ihevc_hbd_padding_neon_intr.c',
+    '../../external/libhevc/common/arm/ihevc_padding_neon_intr.c',
     '../../external/libhevc/common/arm64/ihevc_deblk_chroma_horz.s',
     '../../external/libhevc/common/arm64/ihevc_deblk_chroma_vert.s',
     '../../external/libhevc/common/arm64/ihevc_deblk_luma_horz.s',
@@ -205,6 +212,7 @@ if arch == 'aarch64'
     '../../external/libhevc/decoder/arm64/ihevcd_itrans_recon_dc_chroma.s',
     '../../external/libhevc/decoder/arm64/ihevcd_itrans_recon_dc_luma.s',
     '../../external/libhevc/decoder/arm/ihevcd_hbd_itrans_recon_dc_neon_intr.c',
+    '../../external/libhevc/decoder/arm/ihevcd_fmt_conv_neon_intr.c',
   )
 else
   libhevc_flags += [
