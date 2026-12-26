@@ -517,7 +517,7 @@ linear space still bands in its darkest steps.
 
 ### Chromium
 
-In [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) (patches 0087 and 0118), the Ozone platform takes each window's display color spaces from its configuration's preferred
+In [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) (patches 0086 and 0117), the Ozone platform takes each window's display color spaces from its configuration's preferred
 description and headroom (the window library's `Configuration::colorPrimaries` and `headroom`), which
 reach it with each configuration as the scale does, and gives its one screen's display the last window's. Chromium
 then draws web content, pictures with their profiles, CSS's wide colors and video into that space,
