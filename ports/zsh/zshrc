@@ -29,6 +29,9 @@ precmd_functions+=(_desktop_bundles)
 autoload -Uz compinit
 compinit
 
+# Shift+Tab goes back through the completions Tab goes on through.
+bindkey '^[[Z' reverse-menu-complete
+
 # Tells the terminal what the shell is doing (services/terminal.md#shell-integration): the working
 # directory and how the last command ended before each prompt, where each prompt and what is typed
 # after it begin, and where each command's output begins. A percent sign in the directory is written

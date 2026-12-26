@@ -327,9 +327,10 @@ four flags set and a minimum of one. Changing canonical mode preserves queued in
 lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
 set it exits; zsh sets its own before each prompt.
 
-A key sends the same bytes in every mode of the line discipline. What a key types is the text its event carries, from
-the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a tab. Enter sends
-a carriage return and Backspace DEL (`0x7f`). Control with a key typing one ASCII character
+A key sends the same bytes in every mode of the line discipline. What a key types is the text its
+event carries, from the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a
+tab, and with Shift sends `ESC [ Z`, as xterm's does. Enter sends a carriage return and Backspace
+DEL (`0x7f`). Control with a key typing one ASCII character
 produces its control byte; Alt prefixes Escape. Navigation keys and F1 to F12 produce terminal
 escape sequences, the function keys xterm's. An arrow, Home or End held with Shift, Alt or Control
 carries the modifiers as xterm's does, `ESC [ 1 ; m` and the key's letter, where `m` is one more

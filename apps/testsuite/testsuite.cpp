@@ -13751,6 +13751,22 @@ static int useTerminalInput() {
     ++failures;
   }
 
+  // Shift+Tab is a key of its own, for going back where Tab goes on.
+  {
+    desktop::terminal::Keys keys;
+    auto pressed = [&](::Key key) {
+      return keys.accept(key, ::KeyAction::PRESS, typedBy(key, ::KeyAction::PRESS));
+    };
+    auto forward = pressed(::Key::TAB);
+    (void)pressed(::Key::LEFT_SHIFT);
+    auto back = pressed(::Key::TAB);
+    (void)typedBy(::Key::LEFT_SHIFT, ::KeyAction::RELEASE);
+    if (forward != "\t" || back != "\33[Z") {
+      debugf("  Tab or Shift+Tab sent something else.\n");
+      ++failures;
+    }
+  }
+
   // ISIG Ctrl-C is an event, flushes pending input and echoes visibly in canonical mode.
   TypedTerminal interrupted;
   interrupted.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS));

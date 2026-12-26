@@ -250,6 +250,8 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
     bytes = "\r";
   } else if (key == ::Key::BACKSPACE) {
     bytes = alt() ? "\33\177" : "\177"; // Alt prefixes Escape, as below.
+  } else if (key == ::Key::TAB && shifted() && !control() && !alt()) {
+    bytes = "\33[Z";
   } else {
     // Tab's meaning is not text, so the keymap gives none, but a terminal sends it as a character.
     std::string typing = (key == ::Key::TAB) ? std::string("\t") : std::string(text);
