@@ -22,7 +22,7 @@
 // What a JavaScript engine and its allocators ask of reservations: memory reserved inaccessible
 // and opened later, pages discarded without giving up their addresses, ranges replaced without a
 // moment in which another thread can take them, and placement at large alignments. See
-// kernel/memory/large-reservations-proposal.md.
+// kernel/memory/reservations.md.
 namespace desktop::reservations_test {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -787,7 +787,7 @@ int useLargeReservations() {
   return checks.failures;
 }
 
-// The benchmark measure=reservations runs; see kernel/memory/large-reservations-proposal.md.
+// The benchmark measure=reservations runs; see kernel/memory/reservations.md.
 int measureReservations() {
   using namespace desktop::reservations_test;
   Checks checks;

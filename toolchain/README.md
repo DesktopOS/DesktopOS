@@ -90,7 +90,7 @@ records the compiler when it configures: `meson setup --wipe build/<arch>` does.
   `libbase-dynamic.a`, then `libbase-cpp`, `libc++`, `libbase` and compiler-rt's builtins,
   the libraries a shared library records only if it uses them;
 - with `-no-pie`, places a program at `0x100010000`, above the low 4 GB every process keeps
-  unmapped ([gap 9](../kernel/memory/large-reservations-proposal.md#9-the-low-4-gb-is-unmappable)),
+  unmapped ([why](../kernel/memory/reservations.md#the-low-4-gb)),
   and has lld generate its LTO code position-independent, since x86-64 code for a fixed
   address uses 32-bit absolute addresses, which cannot reach above 4 GB; objects compiled
   `-fno-pic` without LTO still cannot be linked there on x86-64;

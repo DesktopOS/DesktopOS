@@ -85,7 +85,7 @@ inline constexpr size_t kVmarLabelLength = 64;
 // Nothing below it is ever mapped: not the low 4 GB, so a 32-bit value mistaken for a pointer
 // faults, which V8 requires of the bottom of the address space before it relies on that, nor the
 // 64 KB after it, so such a value plus a structure offset or array index faults too. A V8 platform
-// reports this as the zero segment's size. See kernel/memory/large-reservations-proposal.md.
+// reports this as the zero segment's size. See kernel/memory/reservations.md.
 inline constexpr uintptr_t kUserArenaStart = 0x100010000;
 
 // The upper half of user space, which the kernel's automatic placement leaves alone while the lower

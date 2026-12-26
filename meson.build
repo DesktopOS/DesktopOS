@@ -478,7 +478,7 @@ user_flags = standard_flags + user_target_flags + [
 
 # Libraries use PIC and share those objects with static archives. Programs are position-independent
 # executables, placed wherever the Loader finds room, which is never in the low 4 GB
-# (kernel/memory/large-reservations-proposal.md#9-the-low-4-gb-is-unmappable).
+# (kernel/memory/reservations.md#the-low-4-gb).
 user_program_flags = user_flags + ['-fPIE']
 
 # Hide first-party symbols unless marked Export. Inline definitions are hidden
