@@ -19,7 +19,10 @@
 #include <memory>
 #include <open.capnp.h>
 #include <open.rpc.h>
+#include <pty.h>
 #include <string>
+#include <string_view>
+#include <sys/ioctl.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <unistd.h>
@@ -29,8 +32,8 @@
 // Automation (library/automation/README.md): a window of the suite's own, shown by a window host,
 // reached through the compositor as another program reaches one: listed, its controls read, given
 // values and activated, a change and the work an action started waited for, and the same through
-// hey; and the trusted window and the powerbox's dialog, which nothing outside reaches. Who may
-// list the windows at all is checked by useDeclaredUse.
+// hey and show; and the trusted window and the powerbox's dialog, which nothing outside reaches.
+// Who may list the windows at all is checked by useDeclaredUse.
 namespace desktop::automation_test {
 namespace {
 
@@ -170,6 +173,59 @@ struct Reached {
   std::unique_ptr<base::rpc::Client> chooser;
   window::Window trusted;
 };
+
+// Runs show on a pseudoterminal, on the window, with the keyboard in its first field.
+base::Async<bool> showOnTerminal(Test &test, Model &model, std::string window) {
+  int master = -1, slave = -1;
+  winsize size = {.ws_row = 40, .ws_col = 100, .ws_xpixel = 0, .ws_ypixel = 0};
+  if (openpty(&master, &slave, nullptr, nullptr, &size)) {
+    test.check(false, "a pseudoterminal could not be made");
+    co_return false;
+  }
+  (void)fcntl(master, F_SETFL, O_NONBLOCK);
+  const char *arguments[] = {"show", window.c_str()};
+  base::SpawnRequest request;
+  request.name = "show";
+  request.arguments = arguments;
+  request.argumentCount = 2;
+  request.input = request.output = request.error = slave;
+  uint64_t id = 0;
+  ProcessHandle child;
+  auto started = !base::spawn(request, &id) && !base::childProcess(id, &child);
+  close(slave);
+  if (!started) {
+    close(master);
+    test.check(false, "show could not be started");
+    co_return false;
+  }
+  std::string drawn;
+  auto draws = [&](std::string_view text) {
+    char buffer[4096];
+    for (ssize_t count; (count = read(master, buffer, sizeof buffer)) > 0;) {
+      drawn.append(buffer, static_cast<size_t>(count));
+    }
+    return drawn.contains(text);
+  };
+  auto type = [&](std::string_view keys) {
+    drawn.clear();
+    return write(master, keys.data(), keys.size()) == static_cast<ssize_t>(keys.size());
+  };
+  test.check(co_await test.until([&] { return draws("From hey"); }), "show draws the window");
+  test.check(type("!\r") && co_await test.until([&] { return model.name.get() == "From hey!"; }),
+             "a field typed in on a terminal is set");
+  test.check(type("\t\t ") && co_await test.until([&] { return !model.agree.get(); }),
+             "a check box is reached with Tab and cleared with Space");
+  test.check(co_await test.until([&] { return draws("[ ] Agree"); }), "show draws what changed");
+  test.check(type("\003") && co_await test.until([&] { return draws("\033[?1049l"); }),
+             "Ctrl+C gives the terminal back");
+  (void)co_await base::Awaitable(test.executor, child);
+  (void)base::handleClose(child);
+  uint64_t ended = 0;
+  int status = -1;
+  test.check(!base::waitFor(id, true, &ended, &status) && ended == id && status == 0, "show ends");
+  close(master);
+  co_return true;
+}
 
 base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached) {
   struct Stop {
@@ -391,6 +447,14 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
         "hey prints a table's rows");
   check(co_await test.hey({}, &output) == 0 && output.find(kTitle) != std::string::npos,
         "hey lists the windows");
+
+  // And as text: printed, and then on a terminal, whose keys act on the controls.
+  check(co_await test.program("show", {identifier}, &output) == 0 && output.contains("Order") &&
+            output.contains("From hey") && output.contains("[x] Agree") &&
+            output.contains("[Apply]") && output.contains("file 3"),
+        "show prints the window");
+  check(co_await test.program("show", {"no such window"}) == 1, "show reports a refusal");
+  (void)co_await showOnTerminal(test, model, identifier);
 
   // The highlight an inspector shows, which the compositor draws; how it looks is checked by eye.
   check(co_await desktop.highlight(window.identifier, {4, 4, 40, 20}) == SystemCallError::kSuccess,

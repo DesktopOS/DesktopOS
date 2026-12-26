@@ -1,0 +1,696 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   show
+ *   Desktop Automation Utility
+ **********************************************************/
+#include "layout.h"
+#include "view.h"
+
+#include <algorithm>
+#include <atomic>
+#include <automation/automation.h>
+#include <base/async.h>
+#include <base/executor.h>
+#include <base/timer.h>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <description/description.h>
+#include <memory>
+#include <optional>
+#include <poll.h>
+#include <string>
+#include <string_view>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+// Shows a window's controls as text, and takes keys for them. See apps/show/README.md.
+namespace {
+
+using namespace desktop;
+using description::Action;
+using description::Node;
+
+// The least time between two reads of a window that keeps changing, so one that follows the pointer
+// or draws a graph is not read for every change.
+constexpr std::chrono::milliseconds kRereadAfter{50};
+
+// How long an Escape waits for the rest of a longer sequence before it is the key.
+constexpr std::chrono::milliseconds kEscapeAfter{50};
+
+// The columns a window is given where it is not shown on a terminal.
+constexpr int kPrintedColumns = 100;
+
+// The path of the list of windows, which this program shows as a table of its own.
+constexpr const char *kWindows = "windows";
+
+// A move of more rows than this chooses the row at its end by name.
+constexpr int kFarther = 64;
+
+int usage(int status) {
+  fprintf(status ? stderr : stdout,
+          "usage: show [<window>]\n"
+          "  Shows a window's controls as text. A window is its number, its application or its\n"
+          "  title. Without one, lists the windows to choose from.\n"
+          "  Tab and the arrows move, Enter uses a control, and q or Ctrl+C quits.\n"
+          "  Prints the window once when input or output is not a terminal.\n");
+  return status;
+}
+
+std::string why(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kAccessDenied:
+    return "permission denied; run it from the launcher's Run row";
+  case SystemCallError::kNotFound:
+    return "it is no longer there";
+  case SystemCallError::kNoCall:
+    return "it does not do that";
+  case SystemCallError::kNotReady:
+    return "it is disabled";
+  case SystemCallError::kInvalid:
+    return "it does not take that value";
+  case SystemCallError::kPeerClosed:
+  case SystemCallError::kCanceled:
+    return "the window has closed";
+  default:
+    return "error " + std::to_string(static_cast<long>(status));
+  }
+}
+
+std::string sentence(std::string text) {
+  if (!text.empty() && text.front() >= 'a' && text.front() <= 'z') {
+    text.front() = static_cast<char>(text.front() - 'a' + 'A');
+  }
+  return text + ".";
+}
+
+// The last part of an application's name, which is a path for one installed elsewhere.
+std::string programOf(const automation::Window &window) {
+  return window.application.substr(window.application.rfind('/') + 1);
+}
+std::string titleOf(const automation::Window &window) {
+  return window.title.empty() ? programOf(window) : window.title;
+}
+
+// The terminal as a full-screen program has it: keys as they are typed, unechoed, and a screen of
+// its own, which is given back when this goes.
+class Terminal {
+public:
+  bool open() {
+    if (tcgetattr(STDIN_FILENO, &original_)) {
+      return false;
+    }
+    auto raw = original_;
+    cfmakeraw(&raw);
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw)) {
+      return false;
+    }
+    opened_ = true;
+    write("\033[?1049h\033[?2004h\033[?25l\033[2J");
+    return true;
+  }
+  ~Terminal() { close(); }
+  void close() {
+    if (opened_) {
+      write("\033[0m\033[?25h\033[?2004l\033[?1049l");
+      tcsetattr(STDIN_FILENO, TCSANOW, &original_);
+      opened_ = false;
+    }
+  }
+
+  // Draws the rows that differ from those last drawn, in one write.
+  void draw(const show::View::Screen &screen) {
+    const auto &canvas = screen.canvas;
+    std::string output = "\033[?25l";
+    if (canvas.width() != width_ || static_cast<size_t>(canvas.height()) != rows_.size()) {
+      width_ = canvas.width();
+      rows_.assign(static_cast<size_t>(canvas.height()), {});
+      output += "\033[0m\033[2J";
+    }
+    for (int row = 0; row < canvas.height(); ++row) {
+      auto line = canvas.drawn(row);
+      auto &before = rows_[static_cast<size_t>(row)];
+      if (line != before) {
+        output += "\033[" + std::to_string(row + 1) + ";1H" + line;
+        before = std::move(line);
+      }
+    }
+    if (screen.caret) {
+      output += "\033[" + std::to_string(screen.caret->first + 1) + ";" +
+                std::to_string(screen.caret->second + 1) + "H\033[?25h";
+    }
+    write(output);
+  }
+
+  // Forgets what is on the screen, so the next drawing is of all of it.
+  void forget() { rows_.clear(); }
+
+private:
+  static void write(std::string_view text) {
+    while (!text.empty()) {
+      auto count = ::write(STDOUT_FILENO, text.data(), text.size());
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count <= 0) {
+        return;
+      }
+      text.remove_prefix(static_cast<size_t>(count));
+    }
+  }
+
+  termios original_ = {};
+  bool opened_ = false;
+  int width_ = 0;
+  std::vector<std::string> rows_;
+};
+
+std::atomic<bool> resized = false;
+std::atomic<bool> ended = false;
+void signaled(int signal) { (signal == SIGWINCH ? resized : ended) = true; }
+
+class Show {
+public:
+  explicit Show(std::string name) : name_(std::move(name)), desktop_(executor_) {}
+
+  int run(bool interactive) {
+    if (!executor_.valid()) {
+      fprintf(stderr, "show: could not start\n");
+      return 1;
+    }
+    interactive_ = interactive;
+    executor_.spawn(start());
+    executor_.run();
+
+    running_ = false;
+    if (keyboard_.joinable()) {
+      (void)::write(stop_[1], "", 1);
+      keyboard_.join();
+      ::close(stop_[0]);
+      ::close(stop_[1]);
+    }
+    desktop_.stop();
+    forget();
+    executor_.drain();
+    terminal_.close();
+    if (!said_.empty()) {
+      fprintf(stderr, "show: %s\n", said_.c_str());
+    }
+    return result_;
+  }
+
+private:
+  base::Task start() {
+    auto status = co_await desktop_.open();
+    if (status == SystemCallError::kSuccess) {
+      status = co_await desktop_.windows(windows_, 0, &listed_);
+    }
+    if (status != SystemCallError::kSuccess) {
+      finish("the windows could not be listed: " + why(status));
+      co_return;
+    }
+    if (!name_.empty()) {
+      const auto *window = automation::findWindow(windows_, name_);
+      if (!window || !window->automatable) {
+        finish(window ? name_ + " does not offer its controls" : "no window is named " + name_);
+        co_return;
+      }
+      chosen_ = window->identifier;
+    }
+    if (!interactive_) {
+      executor_.spawn(print());
+      co_return;
+    }
+    if (!terminal_.open() || ::pipe(stop_)) {
+      finish("the terminal could not be used");
+      co_return;
+    }
+    keyboard_ = std::thread([this] { readKeys(); });
+    look();
+    executor_.spawn(followWindows());
+  }
+
+  // Ends the program, saying why once the terminal is as it was.
+  void finish(std::string said = {}) {
+    result_ = said.empty() ? 0 : 1;
+    said_ = std::move(said);
+    running_ = false;
+    executor_.stop();
+  }
+
+  // Prints the window as it is, or the list of windows, once.
+  base::Task print() {
+    Node tree;
+    if (!chosen_) {
+      tree = listing();
+    } else {
+      base::Channel channel;
+      auto status = co_await desktop_.automate(chosen_, channel);
+      if (status == SystemCallError::kSuccess) {
+        controls_ = std::make_shared<automation::Controls>(executor_, std::move(channel));
+        auto controls = controls_;
+        uint64_t generation = 0;
+        status = co_await controls->get("", tree, automation::kEveryLevel, &generation);
+        if (status == SystemCallError::kSuccess) {
+          (void)co_await readRows(controls, tree, 0);
+        }
+      }
+      if (status != SystemCallError::kSuccess) {
+        finish(name_ + " could not be read: " + why(status));
+        co_return;
+      }
+    }
+    int width = kPrintedColumns;
+    if (const auto *columns = getenv("COLUMNS"); columns && atoi(columns) > 0) {
+      width = std::min(atoi(columns), 1000);
+    }
+    auto laid = show::lay(tree, width, std::nullopt, {});
+    for (int row = 0; row < laid.canvas.height(); ++row) {
+      printf("%s\n", laid.canvas.text(row).c_str());
+    }
+    finish();
+  }
+
+  // Reads the rows each table is drawn with. `height` is the screen's, or none to draw a table as
+  // tall as it is in the window.
+  base::Async<bool> readRows(std::shared_ptr<automation::Controls> controls, Node &node,
+                             int height) {
+    if (node.table) {
+      auto rows =
+          view_.wanted(node, height ? height : static_cast<int>(node.bounds.height / 10) + 1);
+      description::Table table;
+      if (co_await controls->rows(node.path, table, rows.first, rows.count) ==
+          SystemCallError::kSuccess) {
+        node.table = std::move(table);
+      }
+    }
+    for (auto &child : node.children) {
+      (void)co_await readRows(controls, child, height);
+    }
+    co_return true;
+  }
+
+  const automation::Window *windowOf(uint32_t identifier) const {
+    auto found = std::ranges::find(windows_, identifier, &automation::Window::identifier);
+    return found == windows_.end() ? nullptr : &*found;
+  }
+
+  // The windows that can be shown, as a table to choose one from.
+  Node listing() {
+    Node root;
+    root.role = description::Role::Column;
+    root.bounds = {0, 0, 600, 400};
+    Node table;
+    table.path = kWindows;
+    table.role = description::Role::Table;
+    table.bounds = root.bounds;
+    table.enabled = table.focusable = table.focused = true;
+    table.actions = {Action::Activate, Action::Increment, Action::Decrement};
+    auto &rows = table.table.emplace();
+    rows.columns = {{.key = "title", .title = "Window"},
+                    {.key = "program", .title = "Program"},
+                    {.key = "number", .title = "#", .alignEnd = true}};
+    offered_.clear();
+    for (const auto &window : windows_) {
+      if (window.automatable &&
+          (window.kind == automation::Kind::Window || window.kind == automation::Kind::Panel)) {
+        offered_.push_back(window.identifier);
+        rows.rows.push_back(
+            {.cells = {titleOf(window), programOf(window), std::to_string(window.identifier)},
+             .values = {},
+             .identity = {}});
+      }
+    }
+    rows.count = rows.rows.size();
+    if (!offered_.empty()) {
+      row_ = std::min(row_, offered_.size() - 1);
+      // On a terminal, one is chosen for the keyboard to start from.
+      rows.rows[row_].selected = interactive_;
+      table.current = static_cast<float>(row_);
+      table.value = rows.rows[row_].cells.front();
+    }
+    root.children.push_back(std::move(table));
+    return root;
+  }
+
+  // Shows what there is to show now: the list of windows, or the window chosen or what it opened
+  // over itself.
+  void look() {
+    if (chosen_ && !windowOf(chosen_)) {
+      if (!name_.empty()) {
+        finish();
+        return;
+      }
+      chosen_ = 0;
+      view_.say("The window has closed.");
+    }
+    auto wanted = chosen_ ? over(chosen_) : 0;
+    if (wanted != shown_ || (!wanted && !listing_)) {
+      forget();
+      shown_ = wanted;
+      listing_ = !wanted;
+      const auto *window = windowOf(wanted);
+      view_.open(window ? titleOf(*window) : "Windows");
+      if (wanted) {
+        executor_.spawn(follow(wanted, ++inspection_));
+      }
+    }
+    if (listing_) {
+      view_.show(listing());
+    }
+    if (const auto *waiting = dialogOver(shown_); waiting && !waiting->automatable) {
+      view_.say("A dialog on the screen is waiting: " + titleOf(*waiting) + ".");
+    }
+    draw();
+  }
+
+  // The newest dialog, popup or menu of a window.
+  const automation::Window *dialogOver(uint32_t identifier) const {
+    const automation::Window *newest = nullptr;
+    for (const auto &window : windows_) {
+      if (identifier && window.owner == identifier &&
+          (window.kind == automation::Kind::Dialog || window.kind == automation::Kind::Popup ||
+           window.kind == automation::Kind::Menu) &&
+          (!newest || window.identifier > newest->identifier)) {
+        newest = &window;
+      }
+    }
+    return newest;
+  }
+
+  // What a window has open over it that can be shown, or itself.
+  uint32_t over(uint32_t identifier) const {
+    const auto *window = dialogOver(identifier);
+    return window && window->automatable ? over(window->identifier) : identifier;
+  }
+
+  // Stops reading the window shown.
+  void forget() {
+    ++inspection_;
+    requests_.clear();
+    if (controls_) {
+      controls_->stop();
+      retired_.push_back(std::move(controls_));
+    }
+    // Each goes once its reader has ended and no coroutine holds it.
+    std::erase_if(retired_, [](const std::shared_ptr<automation::Controls> &each) {
+      return each.use_count() == 1 && each->finished();
+    });
+  }
+
+  base::Task followWindows() {
+    while (running_) {
+      std::vector<automation::Window> windows;
+      auto status = co_await desktop_.windows(windows, listed_, &listed_);
+      if (!running_) {
+        break;
+      }
+      if (status != SystemCallError::kSuccess) {
+        finish("the windows could not be listed: " + why(status));
+        break;
+      }
+      windows_ = std::move(windows);
+      look();
+    }
+  }
+
+  // Reads a window's controls, and again after each change, until another is shown.
+  base::Task follow(uint32_t window, uint64_t inspection) {
+    auto still = [&] { return running_ && inspection == inspection_; };
+    base::Channel channel;
+    auto status = co_await desktop_.automate(window, channel);
+    if (!still()) {
+      co_return;
+    }
+    // Shared with this coroutine, so a call it is waiting on outlives forget, which stops it.
+    std::shared_ptr<automation::Controls> controls;
+    if (status == SystemCallError::kSuccess) {
+      controls = std::make_shared<automation::Controls>(executor_, std::move(channel));
+      controls_ = controls;
+    }
+    auto timer = base::Timer::create();
+    uint64_t generation = 0;
+    while (status == SystemCallError::kSuccess) {
+      Node tree;
+      status = co_await controls->get("", tree, automation::kEveryLevel, &generation);
+      if (!still()) {
+        co_return;
+      }
+      if (status == SystemCallError::kSuccess) {
+        (void)co_await readRows(controls, tree, size().first);
+        if (!still()) {
+          co_return;
+        }
+        view_.show(std::move(tree));
+        draw();
+        status = co_await controls->changed(generation, generation);
+      } else if (status == SystemCallError::kBusy) {
+        // It changed through every try, so it is read again shortly.
+        status = SystemCallError::kSuccess;
+      }
+      if (!still()) {
+        co_return;
+      }
+      timer.setAfter(kRereadAfter);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      if (!still()) {
+        co_return;
+      }
+    }
+    // A window that closes leaves the list of windows too, which says what to show next.
+    if (status != SystemCallError::kPeerClosed && status != SystemCallError::kCanceled) {
+      view_.say(sentence("the window could not be read: " + why(status)));
+      draw();
+    }
+  }
+
+  // Asks the window for what keys asked, one after the other.
+  base::Task carry(uint64_t inspection) {
+    carrying_ = true;
+    while (running_ && inspection == inspection_ && controls_ && !requests_.empty()) {
+      auto request = std::move(requests_.front());
+      requests_.pop_front();
+      auto controls = controls_;
+      auto status = SystemCallError::kSuccess;
+      if (!request.action) {
+        status = co_await controls->set(request.path, request.value);
+      } else if (request.times > kFarther) {
+        status = co_await jump(controls, request);
+      } else {
+        for (int time = 0; time < request.times && status == SystemCallError::kSuccess; ++time) {
+          status = co_await controls->execute(request.path, *request.action);
+        }
+      }
+      if (status != SystemCallError::kSuccess && running_ && inspection == inspection_) {
+        view_.say(sentence(why(status)));
+        draw();
+      }
+    }
+    carrying_ = false;
+    if (running_ && !requests_.empty()) {
+      executor_.spawn(carry(inspection_));
+    }
+  }
+
+  // Moves a table's selection many rows, by the first cell of the row to go to.
+  base::Async<SystemCallError> jump(std::shared_ptr<automation::Controls> controls,
+                                    show::Request request) {
+    Node table;
+    auto status = co_await controls->get(request.path, table, 0);
+    if (status != SystemCallError::kSuccess || !table.table || !table.table->count) {
+      co_return status;
+    }
+    auto last = static_cast<int64_t>(table.table->count) - 1;
+    auto to = static_cast<int64_t>(table.current) +
+              (request.action == Action::Increment ? request.times : -request.times);
+    description::Table rows;
+    status = co_await controls->rows(request.path, rows,
+                                     static_cast<uint64_t>(std::clamp<int64_t>(to, 0, last)), 1);
+    if (status != SystemCallError::kSuccess || rows.rows.empty() || rows.rows[0].cells.empty()) {
+      co_return status;
+    }
+    co_return co_await controls->set(request.path, rows.rows[0].cells[0]);
+  }
+
+  // Does what keys asked of the list of windows.
+  void list(const show::Request &request) {
+    if (offered_.empty()) {
+      return;
+    }
+    auto last = static_cast<int>(offered_.size()) - 1;
+    auto row = static_cast<int>(row_);
+    if (request.action == Action::Activate) {
+      chosen_ = offered_[row_];
+    } else if (request.action == Action::Increment) {
+      row = std::min(last, row + request.times);
+    } else {
+      row = std::max(0, row - request.times);
+    }
+    row_ = static_cast<size_t>(row);
+  }
+
+  // Takes keys, on the executor's thread.
+  void take(const std::vector<show::Key> &keys) {
+    for (const auto &key : keys) {
+      if (key == show::Key{show::Key::Kind::Control, "l"}) {
+        terminal_.forget();
+      }
+      auto requests = view_.press(key);
+      auto leaving = view_.leaving();
+      if (leaving == show::View::Leaving::Program ||
+          (leaving == show::View::Leaving::Window && (listing_ || !name_.empty()))) {
+        finish();
+        return;
+      }
+      if (leaving == show::View::Leaving::Window) {
+        chosen_ = 0;
+      } else if (listing_) {
+        std::ranges::for_each(requests, [this](const auto &request) { list(request); });
+      } else {
+        std::ranges::move(requests, std::back_inserter(requests_));
+        if (!requests_.empty() && !carrying_ && controls_) {
+          executor_.spawn(carry(inspection_));
+          carrying_ = true;
+        }
+        continue;
+      }
+      look();
+      if (!running_) {
+        return;
+      }
+    }
+    draw();
+  }
+
+  void typed(std::string_view bytes) {
+    if (!running_) {
+      return;
+    }
+    ++typing_;
+    take(keys_.read(bytes));
+    if (running_ && keys_.waiting()) {
+      executor_.spawn(expire(typing_));
+    }
+  }
+  base::Task expire(uint64_t typing) {
+    auto timer = base::Timer::create();
+    timer.setAfter(kEscapeAfter);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    if (running_ && typing == typing_) {
+      take(keys_.expire());
+    }
+  }
+
+  // Reads the terminal, on a thread of its own, until it closes or the program ends. Signals are
+  // taken here too, by the poll they interrupt.
+  void readKeys() {
+    char buffer[4096];
+    for (;;) {
+      pollfd waiting[2] = {{STDIN_FILENO, POLLIN, 0}, {stop_[0], POLLIN, 0}};
+      auto ready = ::poll(waiting, 2, -1);
+      if (resized.exchange(false)) {
+        executor_.post([this] {
+          if (running_) {
+            terminal_.forget();
+            draw();
+          }
+        });
+      }
+      if (waiting[1].revents && ready > 0) {
+        return;
+      }
+      if (ready < 0 && errno == EINTR && !ended) {
+        continue;
+      }
+      auto count = ready > 0 && !ended ? ::read(STDIN_FILENO, buffer, sizeof buffer) : 0;
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count <= 0) {
+        executor_.post([this] { finish(); });
+        return;
+      }
+      executor_.post(
+          [this, typed = std::string(buffer, static_cast<size_t>(count))] { this->typed(typed); });
+    }
+  }
+
+  // The terminal's rows and columns.
+  static std::pair<int, int> size() {
+    winsize window = {};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &window) || !window.ws_row || !window.ws_col) {
+      return {25, 80};
+    }
+    return {window.ws_row, window.ws_col};
+  }
+
+  void draw() {
+    auto [rows, columns] = size();
+    terminal_.draw(view_.draw(columns, rows));
+  }
+
+  std::string name_; // The window asked for, or empty for the list.
+  bool interactive_ = false;
+  bool running_ = true;
+  int result_ = 0;
+  std::string said_;
+
+  // Declared first, so what waits on it goes before it.
+  base::Executor executor_;
+  automation::Desktop desktop_;
+  Terminal terminal_;
+  show::KeyReader keys_;
+  show::View view_;
+
+  std::vector<automation::Window> windows_;
+  uint32_t listed_ = 0;           // The generation of `windows_`.
+  std::vector<uint32_t> offered_; // The windows of the list's rows.
+  size_t row_ = 0;                // The list's selected row.
+  bool listing_ = false;          // Whether the list is shown.
+  uint32_t chosen_ = 0;           // The window chosen, or none.
+  uint32_t shown_ = 0;            // That, or what it has open over it.
+
+  // The window shown's controls. The inspection counts the windows shown, so a coroutine that was
+  // reading one before knows to stop.
+  std::shared_ptr<automation::Controls> controls_;
+  std::vector<std::shared_ptr<automation::Controls>> retired_;
+  uint64_t inspection_ = 0;
+  std::deque<show::Request> requests_;
+  bool carrying_ = false;
+
+  std::thread keyboard_;
+  int stop_[2] = {-1, -1};
+  uint64_t typing_ = 0; // Counts what was typed, so an Escape knows whether anything followed it.
+};
+} // namespace
+
+int main(int argc, char **argv, char **) {
+  std::string name;
+  if (argc > 2) {
+    return usage(2);
+  }
+  if (argc == 2) {
+    name = argv[1];
+    if (name == "-h" || name == "--help") {
+      return usage(0);
+    }
+    if (name.empty() || name.front() == '-') {
+      return usage(2);
+    }
+  }
+  struct sigaction action = {};
+  action.sa_handler = signaled;
+  for (auto signal : {SIGWINCH, SIGTERM, SIGHUP, SIGINT}) {
+    sigaction(signal, &action, nullptr);
+  }
+  return Show(std::move(name)).run(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));
+}
