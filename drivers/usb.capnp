@@ -56,11 +56,14 @@ struct UsbInterface {
   alternateSettings  @16 :List(UsbAlternateSetting);
 }
 
-# One of an interface's alternate settings and the endpoints it has, from which a class driver
-# chooses the one whose isochronous endpoint has the bandwidth its stream needs (USB 2.0, 5.6.3).
+# One of an interface's alternate settings, from which a class driver chooses: the endpoints it has,
+# whose bandwidth a stream needs (USB 2.0, 5.6.3), and its class- and vendor-specific descriptors, as
+# UsbInterface.descriptors has the current setting's, such as those that say what format an audio
+# interface streams in it.
 struct UsbAlternateSetting {
-  number    @0 :UInt8;
-  endpoints @1 :List(UsbEndpoint);
+  number      @0 :UInt8;
+  endpoints   @1 :List(UsbEndpoint);
+  descriptors @2 :Data;
 }
 
 # What one service interval of a stream brought; see UsbDevice.startStream.

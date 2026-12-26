@@ -93,7 +93,8 @@ struct Shared {
 struct Device {
   struct Input {
     std::string identifier, name, identity;
-    bool bluetooth = false;
+    // How well it suits a program that names none, against others: the higher the better.
+    int rank = 0;
   };
   // The driver's name for it, and its inputs, in the order it prefers them.
   std::string name;
@@ -583,17 +584,31 @@ std::vector<Listed> Service::microphones() const {
   return listed;
 }
 
-// The one the person chose while it is there, and otherwise the first of a device that records. One
-// over Bluetooth comes last, since headphones play no better than a telephone while it is in use.
+// How well each kind suits a program that names no microphone. A USB headset was plugged in to be
+// used. One over Bluetooth comes last, since headphones play no better than a telephone while it is
+// in use.
+int rankOf(::AudioInput::InputKind kind) {
+  switch (kind) {
+  case ::AudioInput::InputKind::USB_HEADSET:
+    return 2;
+  case ::AudioInput::InputKind::BLUETOOTH:
+    return 0;
+  default:
+    return 1;
+  }
+}
+
+// The one the person chose while it is there, and otherwise the first of those that suit best, of a
+// device that records.
 std::string Service::chosen() const {
   const Device::Input *best = nullptr;
-  std::pair<bool, bool> most;
+  std::pair<bool, int> most;
   for (const auto &device : devices_) {
     for (const auto &input : device->inputs) {
       if ((input.identity == preferred_) && !device->failed) {
         return input.identity;
       }
-      std::pair suits{!device->failed, !input.bluetooth};
+      std::pair suits{!device->failed, input.rank};
       if (!best || (suits > most)) {
         best = &input;
         most = suits;
@@ -893,8 +908,7 @@ base::Task Service::followInputs(std::shared_ptr<Device> device) {
     device->inputs.clear();
     for (auto input : answered.results().getInputs()) {
       device->inputs.push_back({input.getIdentifier().cStr(), input.getName().cStr(),
-                                input.getIdentity().cStr(),
-                                input.getKind() == ::AudioInput::InputKind::BLUETOOTH});
+                                input.getIdentity().cStr(), rankOf(input.getKind())});
       base::logInfo("%s has \"%s\" (%s).", device->name.c_str(), input.getName().cStr(),
                     input.getIdentity().cStr());
     }

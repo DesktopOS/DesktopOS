@@ -1,14 +1,15 @@
 # Sound devices
 
-`VirtioSound`, [Hda](hda.md) and [IntelAudio](intelaudio/README.md) publish an
-`audio-output` device through Device Manager, and the
+`VirtioSound`, [Hda](hda.md), [IntelAudio](intelaudio/README.md) and
+[UsbAudio](usbaudio.md) publish an `audio-output` device through Device Manager, and the
 [Bluetooth driver](bluetooth.md#audio-devices) one for each audio device it is paired with. The [Audio service](../services/audio.md)
 opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
 applications submit PCM through the service. A device that records is an `audio-input` one as
 well ([Recording](#recording)).
 The sections below describe VirtioSound; [HDA](hda.md) and
 [IntelAudio](intelaudio/README.md) describe their native controllers, routing, and DMA
-differences. All use the buffer lease and exclusive connection ownership rules below.
+differences, and [UsbAudio](usbaudio.md), which copies samples from the pool into packets
+([output.h](audio/output.h)), its devices. All use the buffer lease and exclusive connection ownership rules below.
 
 The [VirtioSound driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
@@ -87,11 +88,12 @@ follows changes: generations start at 1 and move whenever the list changes, 0 re
 once, and the generation last answered waits for a change, one wait to a connection.
 Each output has an `identifier` that `configure` takes, a `name` a person knows it by,
 an `identity` that names it across restarts so a choice of it can be remembered, and
-whether it is the device's own, a display's or a Bluetooth device's. VirtioSound lists one output, `Speakers`,
+whether it is the device's own, a display's, a Bluetooth device's or a USB one's. VirtioSound lists one output, `Speakers`,
 the stream it selected, whose identity names the device; [HDA](hda.md#outputs) lists its
 analog codec's one output or a display's for each monitor that takes audio; IntelAudio
-lists the XPS 13's `Speakers` once its amplifiers are up; and the Bluetooth driver lists
-headphones while they are connected. The
+lists the XPS 13's `Speakers` once its amplifiers are up; the Bluetooth driver lists
+headphones while they are connected; and UsbAudio lists
+[what a USB device plays through](usbaudio.md#what-a-device-becomes). The
 [Audio service](../services/audio.md#choosing-the-output) follows every device's list.
 
 An output whose `volume` is true takes its volume itself, after the device's own
@@ -168,7 +170,8 @@ in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones
 [the XPS 13's](intelaudio/README.md#the-microphones-path) as one input, `Microphone`. The Bluetooth
 driver lists [a headset's](bluetooth.md#a-headsets-microphone) under the headset's name while it is
 connected, and says it is Bluetooth's, since recording from it changes how the headset sounds. Its
-recording ends when the computer sleeps, as its connection does.
+recording ends when the computer sleeps, as its connection does. UsbAudio lists what a USB device
+records, and says whether it is a headset's.
 
 The [microphone service](../services/microphones.md) is the client of every one of them, and
 shares their sound between programs.
@@ -176,7 +179,8 @@ shares their sound between programs.
 ## Trying sound
 
 Attach a sound device explicitly. `--audio-device` defaults to `virtio`; `hda`
-attaches an Intel HDA controller and one of QEMU's codecs on x86_64, and a
+attaches an Intel HDA controller and one of QEMU's codecs on x86_64, `usb` a
+[USB device](usbaudio.md#testing-under-qemu) that only plays, and a
 comma-separated list, such as `virtio,hda`, attaches one device for each, all playing
 into the one host backend:
 
@@ -205,9 +209,8 @@ for macOS, and `pipewire` and `pa`, PulseAudio, for Linux; the selected QEMU run
 sound controller. These flags also pass through the UTM runtime; audio is independent
 of the viewer's SPICE connection.
 
-## Further audio work (proposal)
+## Limitations
 
-A USB audio driver could implement the same device contracts.
-Output per application, and capabilities beyond stereo S16, need an extension.
-Application mixing and its current limitations are described in
-[the Audio service contract](../services/audio.md).
+Devices play and record stereo signed 16-bit samples, whatever more the hardware can do, and
+one session at a time. Applications are mixed by [the Audio service](../services/audio.md), which plays
+through one output at a time.

@@ -77,9 +77,6 @@ class Device:
     CLASS = (0, 0, 0)
     INTERFACES: tuple[tuple[int, int, int], ...] = ()
 
-    # The one interface that may have alternate settings.
-    STREAMING = 1
-
     def __init__(self, vendor: int, product: int, descriptor: bytes, configuration: bytes, name: str) -> None:
         self.vendor = vendor
         self.product = product
@@ -88,18 +85,23 @@ class Device:
         self.name = name
         self.writer: asyncio.StreamWriter | None = None
         self.plugged = True
-        self.setting = 0
-        self.settings = 0
+        # The highest alternate setting of each interface that has any but 0, and the one it is in.
+        self.settings: dict[int, int] = {}
+        self.selected: dict[int, int] = {}
 
     # For the class's part.
 
     def endpoints(self) -> list[Endpoint]:
-        """The endpoints of the setting selected, `setting` of up to `settings`, but for the control endpoint."""
+        """The endpoints of the settings selected, but for the control endpoint."""
         raise NotImplementedError
 
     def stop(self) -> None:
-        """The stream or transfers under way are over."""
+        """The streams or transfers under way are over."""
         raise NotImplementedError
+
+    def leave(self, interface: int) -> None:
+        """The interface is about to be put in a setting, which ends its streams."""
+        self.stop()
 
     def handle(self, kind: int, identifier: int, body: bytes) -> None:
         """A packet that is not the same for every device."""
@@ -110,6 +112,9 @@ class Device:
         raise NotImplementedError
 
     # The protocol.
+
+    def setting(self, interface: int = 1) -> int:
+        return self.selected.get(interface, 0)
 
     def send(self, kind: int, identifier: int, body: bytes) -> None:
         if self.writer:
@@ -132,7 +137,7 @@ class Device:
         self.send(EP_INFO, 0, bytes(types + intervals + interfaces) + struct.pack("<32H", *packets))
 
     def connect(self) -> None:
-        self.setting = 0
+        self.selected = {}
         count = len(self.INTERFACES)
         info = struct.pack("<I", count) + bytes(range(count)).ljust(32, b"\0")
         for field in range(3):
@@ -167,25 +172,25 @@ class Device:
                 self.connect()
         elif kind == RESET:
             self.stop()
-            self.setting = 0
+            self.selected = {}
         elif kind == SET_CONFIGURATION:
             self.stop()
-            self.setting = 0
+            self.selected = {}
             self.tell_endpoints()
             self.send(CONFIGURATION_STATUS, identifier, bytes((SUCCESS, body[0])))
         elif kind == GET_CONFIGURATION:
             self.send(CONFIGURATION_STATUS, identifier, bytes((SUCCESS, 1)))
         elif kind == SET_ALT_SETTING:
             interface, setting = body[0], body[1]
-            okay = setting == 0 or (interface == self.STREAMING and setting <= self.settings)
-            if okay and interface == self.STREAMING:
-                self.stop()
-                self.setting = setting
+            highest = self.settings.get(interface, 0)
+            okay = setting <= highest
+            if okay and highest:
+                self.leave(interface)
+                self.selected[interface] = setting
                 self.tell_endpoints()
             self.send(ALT_SETTING_STATUS, identifier, bytes((SUCCESS if okay else STALL, interface, setting)))
         elif kind == GET_ALT_SETTING:
-            setting = self.setting if body[0] == self.STREAMING else 0
-            self.send(ALT_SETTING_STATUS, identifier, bytes((SUCCESS, body[0], setting)))
+            self.send(ALT_SETTING_STATUS, identifier, bytes((SUCCESS, body[0], self.setting(body[0]))))
         elif kind == CONTROL_PACKET:
             self.control(identifier, body[:10], body[10:])
         else:

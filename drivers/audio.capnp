@@ -48,8 +48,8 @@ interface AudioOutput {
     # What a person calls it: "Speakers", "Headphones", or a monitor's or a Bluetooth device's name.
     name @1 :Text;
     # Names it across restarts, so a choice of it can be remembered: a display's names its monitor,
-    # wherever it is connected, a Bluetooth device's its address, and a device's own output names
-    # the device.
+    # wherever it is connected, a Bluetooth device's its address, a USB device's its maker and
+    # product, and a device's own output names the device.
     identity @2 :Text;
     kind @3 :OutputKind;
     # Whether it takes its volume through setVolume, after the device's own processing, which
@@ -64,6 +64,10 @@ interface AudioOutput {
     display @1;
     # Bluetooth headphones or a speaker, listed while they are connected.
     bluetooth @2;
+    # A USB device's speakers, line out or digital output, listed while it is connected.
+    usb @3;
+    # Headphones or a headset on USB, listed while they are connected.
+    usbHeadphones @4;
   }
 }
 
@@ -115,5 +119,7 @@ interface AudioInput {
     # A Bluetooth headset's, listed while it is connected. While it records, the headset plays what it
     # is given as in a call.
     bluetooth @1;
+    # A USB headset's, listed while it is connected.
+    usbHeadset @2;
   }
 }

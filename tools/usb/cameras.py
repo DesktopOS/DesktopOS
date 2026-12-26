@@ -297,7 +297,7 @@ class Camera(Device):
         self.model = model
         protocol = 1 if model.version >= 0x0150 else 0
         self.INTERFACES = ((0x0E, 1, protocol), (0x0E, 2, protocol))
-        self.settings = 0 if model.bulk else len(model.packets)
+        self.settings = {} if model.bulk else {1: len(model.packets)}
         self.probe = self.proposed(model.frames[0], model.frames[0].intervals[0])
         self.committed: tuple[Frame, int] | None = None
         self.sending: asyncio.Task | None = None
@@ -311,11 +311,11 @@ class Camera(Device):
     def endpoints(self) -> list[Endpoint]:
         if self.model.bulk:
             return [Endpoint(ENDPOINT, TYPE_BULK, 0, 1, self.model.packets[0])]
-        return [Endpoint(ENDPOINT, TYPE_ISO, 1, 1, self.model.packets[self.setting - 1])] if self.setting else []
+        return [Endpoint(ENDPOINT, TYPE_ISO, 1, 1, self.model.packets[self.setting() - 1])] if self.setting() else []
 
     def handle(self, kind: int, identifier: int, body: bytes) -> None:
         if kind == START_ISO_STREAM:
-            okay = self.setting and self.committed
+            okay = self.setting() and self.committed
             self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS if okay else STALL, body[0])))
             if okay:
                 self.start(self.isochronous())
@@ -400,7 +400,7 @@ class Camera(Device):
         """A packet every microframe, sent a tick's worth at a time: a payload while there is a picture to send, and
         empty between one picture and the next."""
         frame, interval = self.committed
-        packet = self.model.packets[self.setting - 1]
+        packet = self.model.packets[self.setting() - 1]
         loop = asyncio.get_running_loop()
         began = loop.time()
         sent = 0

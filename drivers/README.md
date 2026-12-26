@@ -26,6 +26,7 @@ publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 and the QEMU virtio sound driver. [HDA sound](hda.md) covers the HP laptop's
 AMD controller and Realtek analog codec, and [IntelAudio](intelaudio/README.md) the XPS 13's
 speakers and microphones, on SoundWire behind an Intel controller and its audio DSP.
+[USB sound devices](usbaudio.md) covers headsets, adapters and speakers of the USB Audio Class.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
@@ -310,6 +311,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
 | HDA | Takes the control lock, stops its streams; queued periods are dropped as played, and a submission arriving meanwhile keeps its buffer and waits for waking | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
 | IntelAudio | As HDA, taking the DSP's path down, then hibernates the amplifiers, powers the DSP down with its context saved and powers the SoundWire link down, unless its clock stopped and it is down already | Replies at once; in its own task, resets the controller, brings the link and bus up again, checks the codec, booting it only if it reset, boots the DSP, and wakes the amplifiers, booting any that lost their firmware, then configures the stream and the DSP's path and starts it if it was playing; see [intelaudio/README.md](intelaudio/README.md#suspending) |
+| USB sound | Takes the change lock and stops its streams, with what was under way counted as played | Sets the device up again, as it may have lost its power, and starts the streams that ran |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | Intel GPIO | Nothing | Sets up again each claimed pin firmware did not lock, clears every group's status and writes its interrupt enables back |
@@ -1018,8 +1020,8 @@ resume costs at least 50 ms before the device's first transfer, somewhat more be
 a hub that suspended too, and up to the hub's interval more behind one that is awake,
 as one is for two seconds after it woke with devices behind it still suspended.
 The Bluetooth driver's USB transport allows suspend while its controller has no
-connection ([bluetooth.md](bluetooth.md#power)), and UsbVideo while its camera is not
-streaming. QEMU's xHCI and hub carry suspend, resume and remote wakeup,
+connection ([bluetooth.md](bluetooth.md#power)), and UsbVideo and UsbAudio while their device is
+not streaming. QEMU's xHCI and hub carry suspend, resume and remote wakeup,
 and on 2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1
 showed:
 

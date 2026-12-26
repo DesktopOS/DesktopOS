@@ -277,6 +277,7 @@ program_sources += {
     'testsuite/wireless.cpp',
     'testsuite/bluetooth.cpp',
     'testsuite/cameras.cpp',
+    'testsuite/headset.cpp',
     'camera/picture.cpp',
     'camera/stream.cpp',
     'testsuite/hid.cpp',

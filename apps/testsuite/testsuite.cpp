@@ -36425,6 +36425,7 @@ int useUsbEthernet();
 int useWireless();
 int useWirelessService();
 int useBluetooth();
+int useHeadset();
 int useCameras();
 int useCameraService();
 int useHidDevices();
@@ -37831,6 +37832,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUsbEthernet", useUsbEthernet)) {
+    return result;
+  }
+
+  if (auto result = runTest("useHeadset", useHeadset)) {
     return result;
   }
 

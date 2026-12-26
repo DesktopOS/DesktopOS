@@ -1405,10 +1405,10 @@ def plug_outputs(paths: list[str], width: int, height: int) -> None:
 
 
 def audio_controllers(text: str, architecture: str) -> list[str]:
-    """The sound controllers --audio-device names, comma-separated: virtio, and hda on x86_64."""
+    """The sound controllers --audio-device names, comma-separated: virtio, usb once, and hda on x86_64."""
     controllers = text.split(",")
-    if any(controller not in ("virtio", "hda") for controller in controllers):
-        raise SystemExit("--audio-device takes virtio and hda.")
+    if any(controller not in ("virtio", "hda", "usb") for controller in controllers) or controllers.count("usb") > 1:
+        raise SystemExit("--audio-device takes virtio, hda, and usb once.")
     if "hda" in controllers and architecture != "x86_64":
         raise SystemExit("--audio-device hda requires x86_64.")
     return controllers
@@ -1419,7 +1419,7 @@ def attach_audio(
 ) -> None:
     """Attaches one sound device for each controller, all playing into QEMU's audio backend `backend`, which
     mixes them: its name and options, such as "none" or "wav,path=out.wav". With `microphone` each records from the
-    backend as well, which has the host open its input."""
+    backend as well, which has the host open its input. QEMU's USB sound device only plays."""
     device = "virtio-sound-device" if architecture == "aarch64" else "virtio-sound-pci"
     command += ["-audiodev", backend.replace(",", ",id=audio0,", 1) if "," in backend else backend + ",id=audio0"]
     for index, controller in enumerate(controllers):
@@ -1430,6 +1430,8 @@ def attach_audio(
                 "-device",
                 f"{'hda-micro' if microphone else 'hda-output'},bus=hda{index}.0,audiodev=audio0",
             ]
+        elif controller == "usb":
+            command += ["-device", "usb-audio,id=usbaudio,audiodev=audio0,bus=xhci.0,port=3"]
         else:
             # The first stream plays and the second records.
             command += ["-device", device + f",audiodev=audio0,streams={2 if microphone else 1}"]
@@ -1560,18 +1562,25 @@ def install_drive(disk: str) -> list[str]:
 
 
 def installed_command(
-    directory: str, disk: str, bluetooth: int | None, usb: bool, cameras: tuple[int, ...] | None
+    directory: str,
+    disk: str,
+    bluetooth: int | None,
+    usb: bool,
+    cameras: tuple[int, ...] | None,
+    headset: tuple[int, ...] | None,
 ) -> list[str]:
     """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
     network and, when the first boot had them, the Bluetooth controller at `bluetooth`, over `usb` or not, and the
-    simulated `cameras`, which the installed command line expects, and Install.disk in place of the boot disk and the
-    system volume. No device has a bootindex, which would be tried first, so the firmware goes by its own entries, as a
-    PC does. The data volume stays, since the suite writes to it."""
+    simulated `cameras` and `headset`, which the installed command line expects, and Install.disk in place of the boot
+    disk and the system volume. No device has a bootindex, which would be tried first, so the firmware goes by its own
+    entries, as a PC does. The data volume stays, since the suite writes to it."""
     command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
     if bluetooth:
         command = add_bluetooth(command, bluetooth, usb)
     if cameras:
         command = add_cameras(command, cameras)
+    if headset:
+        command = add_headset(command, headset[0])
     kept = []
     at = 0
     while at < len(command):
@@ -2047,7 +2056,7 @@ def main() -> int:
     parser.add_argument(
         "--audio-device",
         default="virtio",
-        help="sound controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
+        help="sound controllers, comma-separated: virtio, hda (x86_64 only) or usb, one device each",
     )
     parser.add_argument(
         "--bluetooth",
@@ -2345,8 +2354,8 @@ def main() -> int:
     if arguments.timeout is None:
         arguments.timeout = TIMEOUT_SECONDS if runs_on_host(command) else EMULATED_TIMEOUT_SECONDS
     controllers = audio_controllers(arguments.audio_device, arguments.architecture)
-    if "hda" in controllers and not arguments.audio:
-        raise SystemExit("--audio-device hda requires --audio.")
+    if controllers != ["virtio"] and not arguments.audio:
+        raise SystemExit("--audio-device requires --audio.")
     if arguments.microphone and arguments.audio in (None, "wav"):
         raise SystemExit("--microphone requires --audio coreaudio, pa, pipewire or none.")
     microphone = arguments.microphone or arguments.audio == "none"
@@ -2366,6 +2375,7 @@ def main() -> int:
     line = arguments.command_line
     bluetooth = None
     cameras = None
+    headset = None
 
     # After --command-line's words, so they do not conflict: the Loader takes the last occurrence, and --trace is the
     # more specific request.
@@ -2382,7 +2392,8 @@ def main() -> int:
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
         if arguments.audio:
-            line = (line + " audiotest=" + ("recording" if microphone else "required")).strip()
+            recording = microphone and any(controller != "usb" for controller in controllers)
+            line = (line + " audiotest=" + ("recording" if recording else "required")).strip()
             if len(controllers) > 1:
                 line = (line + f" audiodevices={len(controllers)}").strip()
         # Devices with no hardware, whose drivers are in the test media: a GPU for Linux in a virtual machine
@@ -2426,6 +2437,10 @@ def main() -> int:
             if cameras := start_usb(directory, command[0], "cameras"):
                 command = add_cameras(command, cameras)
                 line = (line + f" camport={cameras[-1]}").strip()
+            # And the simulated headset, which it plugs in, at headsetport.
+            if headset := start_usb(directory, command[0], "headset"):
+                command = add_headset(command, headset[0])
+                line = (line + f" headsetport={headset[-1]}").strip()
         if software:
             line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
@@ -2565,7 +2580,12 @@ def main() -> int:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
                 second = installed_command(
-                    directory, install_disk, bluetooth and bluetooth[0], arguments.bluetooth == "usb", cameras
+                    directory,
+                    install_disk,
+                    bluetooth and bluetooth[0],
+                    arguments.bluetooth == "usb",
+                    cameras,
+                    headset,
                 )
                 if arguments.memory:
                     set_memory(second, arguments.memory)
@@ -2581,7 +2601,12 @@ def main() -> int:
                     install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
                 )
                 third = installed_command(
-                    directory, install_disk, bluetooth and bluetooth[0], arguments.bluetooth == "usb", cameras
+                    directory,
+                    install_disk,
+                    bluetooth and bluetooth[0],
+                    arguments.bluetooth == "usb",
+                    cameras,
+                    headset,
                 )
                 if arguments.memory:
                     set_memory(third, arguments.memory)
@@ -2878,6 +2903,18 @@ def add_cameras(command: list[str], cameras: tuple[int, ...]) -> list[str]:
             f"usb-redir,id=camera-{name},chardev=camera-{name},bus=xhci.0,port={root}",
         ]
     return [*command, *added]
+
+
+def add_headset(command: list[str], port: int) -> list[str]:
+    """Has the first xHCI controller's third root port take the headset headset.py listens for at `port`, or the
+    fourth beside a sound device on the third (attach_audio)."""
+    return [
+        *command,
+        "-chardev",
+        f"socket,id=headset,host=127.0.0.1,port={port},nodelay=on",
+        "-device",
+        f"usb-redir,id=headset,chardev=headset,bus=xhci.0,port={4 if '-audiodev' in command else 3}",
+    ]
 
 
 def add_wireless_uplink(command: list[str]) -> list[str]:

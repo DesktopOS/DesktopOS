@@ -31,9 +31,9 @@ the [mixer's resampler](audio.md#mixing-and-pacing).
 ## Which microphone
 
 A program that names no microphone hears the one in use: the one the person chose while it is
-connected, and otherwise the first listed, which is a headset's while one is plugged in. When that
-changes, the recording moves with it, and the program only waits a little longer for its next
-period. A program that names one stays with it for as long as it is there.
+connected, and otherwise the first listed, which is a headset's while one is plugged in, by its
+jack or by USB. When that changes, the recording moves with it, and the program only waits a little
+longer for its next period. A program that names one stays with it for as long as it is there.
 
 A [Bluetooth headset's](../drivers/bluetooth.md#a-headsets-microphone) microphone is in use only if
 the person chose it or there is no other. While one records, the headset plays everything with a

@@ -91,7 +91,7 @@ class Adapter(Device):
 
     def __init__(self, controller: asyncio.StreamWriter) -> None:
         super().__init__(0x1209, 0xCA03, *describe(), "Simulated Bluetooth Adapter")
-        self.settings = len(VOICE_PACKETS)
+        self.settings = {1: len(VOICE_PACKETS)}
         self.controller = controller
         self.listening = False
         # Events and ACL data the guest has yet to ask for, and the transfers that wait for ACL data.
@@ -109,7 +109,7 @@ class Adapter(Device):
         self.speaking: asyncio.Task[None] | None = None
 
     def endpoints(self) -> list[Endpoint]:
-        packet = VOICE_PACKETS[self.setting - 1] if self.setting else 0
+        packet = VOICE_PACKETS[self.setting() - 1] if self.setting() else 0
         return [
             Endpoint(EVENTS_IN, TYPE_INTERRUPT, 1, 0, PACKET),
             Endpoint(ACL_OUT, TYPE_BULK, 0, 0, PACKET),
@@ -156,8 +156,8 @@ class Adapter(Device):
                     self.waiting.remove(transfer)
                     self.send(BULK_PACKET, identifier, struct.pack("<BBHIH", ACL_IN, CANCELLED, 0, 0, 0))
         elif kind == START_ISO_STREAM:
-            self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS if self.setting else STALL, body[0])))
-            if self.setting and body[0] == VOICE_IN and not self.speaking:
+            self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS if self.setting() else STALL, body[0])))
+            if self.setting() and body[0] == VOICE_IN and not self.speaking:
                 self.speaking = asyncio.create_task(self.speak())
         elif kind == STOP_ISO_STREAM:
             if body[0] == VOICE_IN:
@@ -165,7 +165,7 @@ class Adapter(Device):
             self.send(ISO_STREAM_STATUS, identifier, bytes((SUCCESS, body[0])))
         elif kind == ISO_PACKET and body[0] == VOICE_OUT:
             packet = body[4:]
-            if len(packet) > VOICE_PACKETS[self.setting - 1]:
+            if len(packet) > VOICE_PACKETS[self.setting() - 1]:
                 logging.warning("a voice packet of %d bytes is longer than its endpoint's", len(packet))
             self.spoken = self.forward(VOICE, self.spoken + packet)
 
@@ -192,7 +192,7 @@ class Adapter(Device):
                 self.events += (packet[at : at + PACKET] for at in range(0, len(packet), PACKET))
             elif kind == ACL:
                 self.data.append(packet)
-            elif kind == VOICE and self.setting:
+            elif kind == VOICE and self.setting():
                 self.hear(packet)
             self.tell()
 
@@ -213,8 +213,8 @@ class Adapter(Device):
         """Takes voice from the air, whose packets are of its own lengths, and cuts it as the setting has it."""
         self.handle_of_voice = packet[:2]
         self.heard += packet[3:]
-        payload = VOICE_PAYLOADS[self.setting - 1]
-        size = VOICE_PACKETS[self.setting - 1]
+        payload = VOICE_PAYLOADS[self.setting() - 1]
+        size = VOICE_PACKETS[self.setting() - 1]
         while len(self.heard) >= payload:
             whole = self.handle_of_voice + bytes((payload,)) + self.heard[:payload]
             self.heard = self.heard[payload:]

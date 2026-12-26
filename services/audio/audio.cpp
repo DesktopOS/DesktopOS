@@ -83,6 +83,21 @@ private:
 
 class Stream;
 
+Choice::Kind kindOf(::AudioOutput::OutputKind kind) {
+  switch (kind) {
+  case ::AudioOutput::OutputKind::DISPLAY:
+    return Choice::Kind::kDisplay;
+  case ::AudioOutput::OutputKind::BLUETOOTH:
+    return Choice::Kind::kBluetooth;
+  case ::AudioOutput::OutputKind::USB:
+    return Choice::Kind::kUsb;
+  case ::AudioOutput::OutputKind::USB_HEADPHONES:
+    return Choice::Kind::kUsbHeadphones;
+  default:
+    return Choice::Kind::kBuiltIn;
+  }
+}
+
 // An audio-output device the service follows: its connection, through which it both lists outputs
 // and plays, and what it lists.
 struct Device {
@@ -147,7 +162,8 @@ public:
   std::vector<Offered> offered() const;
   // The output to play through, as choice_ says.
   std::optional<Offered> wanted() const;
-  // Chooses the offered output `identity` names, saving the choice unless it is a Bluetooth one.
+  // Chooses the offered output `identity` names, saving the choice unless it is one that takes over
+  // when it connects.
   // False if none is offered.
   bool chooseOutput(const std::string &identity);
   uint32_t outputsGeneration = 1;
@@ -262,7 +278,8 @@ private:
   // The session: the device and output it plays through, its pool, and the periods it was given.
   std::shared_ptr<Device> playing_;
   std::string playingOutput_;
-  bool playingBluetooth_ = false;
+  // Whether what plays is paused should that output go.
+  bool pausedWithout_ = false;
   // How many of the output's frames lie between what was mixed last and what is heard, and how many
   // of them the device adds to what is queued for it.
   uint32_t latencyFrames_ = 0, deviceFrames_ = 0;
@@ -975,16 +992,13 @@ base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
     }
     auto before = std::exchange(device->outputs, {});
     for (auto output : answered.results().getOutputs()) {
-      auto kind = output.getKind() == ::AudioOutput::OutputKind::DISPLAY ? Choice::Kind::kDisplay
-                  : output.getKind() == ::AudioOutput::OutputKind::BLUETOOTH
-                      ? Choice::Kind::kBluetooth
-                      : Choice::Kind::kBuiltIn;
+      auto kind = kindOf(output.getKind());
       device->outputs.push_back({output.getIdentifier().cStr(), output.getName().cStr(),
                                  output.getIdentity().cStr(), kind,
                                  output.getVolume() && ((kind != Choice::Kind::kBluetooth) || own),
                                  (kind == Choice::Kind::kBluetooth) && own});
       const auto &listed = device->outputs.back();
-      if ((kind == Choice::Kind::kBluetooth) &&
+      if (Choice::takesOver(kind) &&
           (std::ranges::find(before, listed.identity, &Device::Output::identity) == before.end())) {
         choice_.appeared(listed.identity);
       }
@@ -1090,7 +1104,7 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   playing_ = device;
   playingOutput_ = target.identifier;
   sessionVolume_ = volume;
-  playingBluetooth_ = target.kind == Choice::Kind::kBluetooth;
+  pausedWithout_ = Choice::takesOver(target.kind);
   base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
                 target.identifier.c_str(), device->name.c_str(), selected);
   // An output that takes the volume itself has it before it starts, after any call to the last
@@ -1236,7 +1250,7 @@ void Audio::finishMixed() {
 }
 bool Audio::leftBehind() const {
   auto outputs = offered();
-  return playingBluetooth_ && std::ranges::none_of(outputs, [this](const Offered &output) {
+  return pausedWithout_ && std::ranges::none_of(outputs, [this](const Offered &output) {
            return (output.device == playing_) && (output.identifier == playingOutput_);
          });
 }

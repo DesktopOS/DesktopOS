@@ -1,0 +1,9 @@
+{
+  "program": "UsbAudio",
+  "services": ["driver.usb-audio"],
+  "devices": ["usb-class:01:01:00", "usb-class:01:01:20"],
+  "class": "audio-output",
+  "presents": ["audio-input"],
+  "dma": 0,
+  "priority": "high"
+}

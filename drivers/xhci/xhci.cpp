@@ -3980,6 +3980,8 @@ void UsbService::describe(::UsbInterface::Builder result) {
     settings[i].setNumber(alternate.description.setting);
     describeEndpoints(alternate,
                       settings[i].initEndpoints(static_cast<unsigned>(alternate.endpoints.size())));
+    const auto &descriptors = alternate.description.descriptors;
+    settings[i].setDescriptors(capnp::Data::Reader(descriptors.data(), descriptors.size()));
   }
 }
 

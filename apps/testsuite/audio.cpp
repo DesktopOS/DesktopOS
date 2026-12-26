@@ -232,8 +232,8 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
 }
 
 // With two devices attached (tools/run.py --audio-device virtio,virtio), both outputs are listed
-// and told apart, the first plays until another is chosen, choosing moves a playing stream to the
-// other device without ending it, and the choice is saved and followed from the settings.
+// and told apart, the machine's own plays until another is chosen, choosing moves a playing stream
+// to the other device without ending it, and the choice is saved and followed from the settings.
 base::Async<bool> exerciseChoice(base::Executor &executor, int &failures) {
   auto check = [&](bool okay, const char *message) {
     if (!okay) {
@@ -255,10 +255,14 @@ base::Async<bool> exerciseChoice(base::Executor &executor, int &failures) {
     co_return false;
   }
   auto outputs = listed.results().getOutputs();
-  std::string first = outputs[0].getIdentity().cStr(), second = outputs[1].getIdentity().cStr();
-  check(first != second && outputs[0].getName() != outputs[1].getName(),
+  check(outputs[0].getIdentity() != outputs[1].getIdentity() &&
+            outputs[0].getName() != outputs[1].getName(),
         "two outputs share an identity or a name");
-  check(listed.results().getPlaying() == first, "the first output was not the one to play");
+  // The machine's own plays before a USB device's, whichever is listed first.
+  auto playing = listed.results().getPlaying() == outputs[1].getIdentity() ? 1u : 0u;
+  std::string first = outputs[playing].getIdentity().cStr();
+  std::string second = outputs[1 - playing].getIdentity().cStr();
+  check(listed.results().getPlaying() == first, "neither output is the one to play");
   auto choose = [&](const std::string &identity) {
     auto request = audio.chooseOutputRequest();
     request.setIdentity(identity.c_str());

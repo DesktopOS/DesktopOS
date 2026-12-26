@@ -21,6 +21,8 @@ const Choice::Output kMonitor{"monitor", Kind::kDisplay};
 const Choice::Output kSpeakers{"speakers", Kind::kBuiltIn};
 const Choice::Output kHeadphones{"headphones", Kind::kBluetooth};
 const Choice::Output kSpeaker{"speaker", Kind::kBluetooth};
+const Choice::Output kInterface{"interface", Kind::kUsb};
+const Choice::Output kHeadset{"headset", Kind::kUsbHeadphones};
 
 void expect(const Choice &choice, const std::vector<Choice::Output> &offered, const char *identity,
             const char *what) {
@@ -69,6 +71,16 @@ int main() {
     ++failures;
   }
   expect(choice, {kMonitor, kSpeakers, kHeadphones}, "monitor", "a choice made in the settings");
+
+  // USB headphones are as Bluetooth ones, and any other USB output waits to be chosen.
+  choice.appeared("headset");
+  expect(choice, {kMonitor, kSpeakers, kHeadset}, "headset", "USB headphones that connect");
+  if (choice.choose(kHeadset) || !choice.choose(kInterface)) {
+    printf("FAILED: only the USB output that is not headphones is saved\n");
+    ++failures;
+  }
+  expect(choice, {kSpeakers, kInterface}, "interface", "a USB output chosen");
+  expect(Choice(), {kInterface, kSpeakers}, "speakers", "a USB output not chosen");
   if (!failures) {
     printf("audio output choice: all passed\n");
   }

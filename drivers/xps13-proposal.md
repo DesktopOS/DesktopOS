@@ -448,8 +448,8 @@ well.
 | A5 | Works on the laptop 2026-12-06: the two CS35L56s' firmware and tuning download, calibration, play and pause. The amplifiers never run without tuning and calibration, and Linux's volume cap is kept. They hibernate between streams, as Linux's runtime suspend has them, and the driver wakes them without downloading firmware they kept | L |
 | A6 | HDMI/DP through the display's codec, after G2 | M |
 
-A USB Audio Class driver (M, testable with QEMU's usb-audio) would give sound through a
-USB-C adapter on both laptops in the meantime.
+A USB-C adapter for headphones, or a USB headset, has [a driver of its own](usbaudio.md), on
+either laptop.
 
 ## Order
 

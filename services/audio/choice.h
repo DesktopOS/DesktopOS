@@ -15,13 +15,17 @@
 
 namespace desktop::audio {
 
-// Chooses among the outputs offered: Bluetooth headphones or a speaker from when they connect,
+// Chooses among the outputs offered: a Bluetooth output or USB headphones from when they connect,
 // until a person chooses another or they go; then the output a person chose, while it is offered;
 // then the first built in, or else the first. Pure policy, as the mixer is. See
 // services/audio.md#choosing-the-output.
 class Choice {
 public:
-  enum class Kind { kBuiltIn, kDisplay, kBluetooth };
+  enum class Kind { kBuiltIn, kDisplay, kBluetooth, kUsb, kUsbHeadphones };
+  // Whether an output plays from when it connects until it goes.
+  static bool takesOver(Kind kind) {
+    return (kind == Kind::kBluetooth) || (kind == Kind::kUsbHeadphones);
+  }
   struct Output {
     std::string identity;
     Kind kind = Kind::kBuiltIn;
@@ -39,13 +43,13 @@ public:
   }
   const std::string &preferred() const { return preferred_; }
 
-  // A Bluetooth output was offered that was not before.
+  // An output that takes over was offered that was not before.
   void appeared(std::string identity) { connected_ = std::move(identity); }
 
-  // A person chose `output`. A Bluetooth one plays only until it goes, and leaves the choice it
+  // A person chose `output`. One that takes over plays only until it goes, and leaves the choice it
   // interrupts as it was; true for any other, which is to be saved.
   bool choose(const Output &output) {
-    if (output.kind == Kind::kBluetooth) {
+    if (takesOver(output.kind)) {
       connected_ = output.identity;
       return false;
     }

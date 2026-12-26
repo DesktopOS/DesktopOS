@@ -44,6 +44,15 @@ program_sources += {
   ),
   # Cameras of the USB Video Class; uvc.cpp is what they describe and negotiate.
   'UsbVideo': files('usbvideo/usbvideo.cpp', 'usbvideo/uvc.cpp', 'usb/client.cpp'),
+  # Sound devices of the USB Audio Class; uac.cpp is what they describe and the arithmetic of their
+  # packets. audio/output.cpp is the playback half.
+  'UsbAudio': files(
+    'usbaudio/usbaudio.cpp',
+    'usbaudio/uac.cpp',
+    'audio/input.cpp',
+    'audio/output.cpp',
+    'usb/client.cpp',
+  ),
   # The command layout is a separate file, so what the device reads and the order of operations are
   # separate concerns, the split services/fatfs keeps between fat.cpp and the code that awaits.
   'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
@@ -344,6 +353,7 @@ program_schemas += {
   'Rtl8168': ['device', 'ethernet', 'pci', 'service_registry', 'logger'],
   'UsbEthernet': ['device', 'ethernet', 'usb', 'service_registry', 'logger'],
   'UsbVideo': ['device', 'camera', 'usb', 'service_registry', 'logger'],
+  'UsbAudio': ['device', 'audio', 'usb', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
@@ -372,6 +382,7 @@ service_programs += [
   'Rtl8168',
   'UsbEthernet',
   'UsbVideo',
+  'UsbAudio',
   'FirmwareFb',
   'VirtioGpu',
   'VirtioKeyboard',
@@ -400,6 +411,7 @@ package_manifests += files(
   'rtl8168/rtl8168.json',
   'usbethernet/usbethernet.json',
   'usbvideo/usbvideo.json',
+  'usbaudio/usbaudio.json',
   'firmwarefb/firmwarefb.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
@@ -462,6 +474,15 @@ usb_video_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('USB cameras', usb_video_test)
+
+# A USB sound device's descriptors, and the packets and samples it is sent.
+usb_audio_test = executable(
+  'usb-audio-test',
+  files('usbaudio/uac_test.cpp', 'usbaudio/uac.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('USB audio', usb_audio_test)
 
 # The AtomBIOS interpreter, on images built by the test. See drivers/amdgpu/README.md.
 atom_test = executable(
