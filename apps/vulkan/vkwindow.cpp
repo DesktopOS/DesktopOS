@@ -27,9 +27,13 @@
 // loader at run time, as vkinfo does, so it runs where Vulkan cannot present into windows and says
 // so.
 //
-// Where the device offers VK_EXT_present_timing, it then presents kTimedFrames more, each asked to
-// be shown two refreshes after the one before, and reports the refresh the swapchain gives and how
-// far apart the frames reached the screen. See services/windows.md, Showing a frame at a time.
+// Where the surface offers HDR10 in ten bits, it then presents kHdrFrames more through a swapchain
+// in it, saying how bright they get. See services/color.md, Vulkan.
+//
+// Where the device offers VK_EXT_present_timing, the first swapchain also presents kTimedFrames
+// more, each asked to be shown two refreshes after the one before, and reports the refresh the
+// swapchain gives and how far apart the frames reached the screen. See services/windows.md, Showing
+// a frame at a time.
 //
 // Exits 0 when every frame was presented, 2 when Vulkan cannot present into a window here, and 1
 // on any failure. See services/windows.md, Buffers drawn on a GPU.
@@ -37,6 +41,7 @@ namespace {
 constexpr int kNoWindows = 2;
 constexpr uint32_t kFrames = 240;
 constexpr uint32_t kTimedFrames = 120;
+constexpr uint32_t kHdrFrames = 60;
 // How many refreshes apart each timed frame asks to be shown.
 constexpr uint64_t kTimedRefreshes = 2;
 
@@ -76,12 +81,13 @@ struct Device {
 #define VK_DEVICE(device, name) (device).proc<PFN_##name>(#name)
 
 // A swapchain the window's size, which the surface says, and its images; made for present timing
-// where `timing` says.
+// where `timing` says, and in HDR10 where `hdr` does.
 struct Swapchain {
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkExtent2D extent{};
   std::vector<VkImage> images;
   bool timing = false;
+  bool hdr = false;
 };
 
 VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface,
@@ -104,8 +110,9 @@ VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurface
           chain.timing ? VkSwapchainCreateFlagsKHR{VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT} : 0,
       .surface = surface,
       .minImageCount = capabilities.minImageCount,
-      .imageFormat = VK_FORMAT_B8G8R8A8_UNORM,
-      .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+      .imageFormat = chain.hdr ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM,
+      .imageColorSpace =
+          chain.hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
       .imageExtent = capabilities.currentExtent,
       .imageArrayLayers = 1,
       .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -129,7 +136,14 @@ VkResult makeSwapchain(VkInstance instance, VkPhysicalDevice physical, VkSurface
   getImages(device.device, chain.swapchain, &count, nullptr);
   chain.images.resize(count);
   getImages(device.device, chain.swapchain, &count, chain.images.data());
-  printf("Swapchain of %u %ux%u images.\n", count, chain.extent.width, chain.extent.height);
+  printf("Swapchain of %u %ux%u images%s.\n", count, chain.extent.width, chain.extent.height,
+         chain.hdr ? " in HDR10" : "");
+  if (chain.hdr) {
+    VkHdrMetadataEXT metadata{.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
+                              .maxLuminance = 1000,
+                              .maxContentLightLevel = 600};
+    VK_DEVICE(device, vkSetHdrMetadataEXT)(device.device, 1, &chain.swapchain, &metadata);
+  }
   // Room for every timed frame's record, so none is refused for a full queue.
   if (chain.timing) {
     return VK_DEVICE(device, vkSetSwapchainPresentTimingQueueSizeEXT)(
@@ -196,9 +210,9 @@ void reportTiming(const Device &device, const Swapchain &chain, uint64_t asked) 
 }
 
 // The frames: acquire, clear to a color that changes each frame, present; then, with `timing`, the
-// timed ones. Returns the exit code.
+// timed ones; or, with `hdr`, those in HDR10. Returns the exit code.
 int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface,
-            const Device &device, bool timing) {
+            const Device &device, bool timing, bool hdr) {
   auto acquire = VK_DEVICE(device, vkAcquireNextImageKHR);
   auto queuePresent = VK_DEVICE(device, vkQueuePresentKHR);
   auto reset = VK_DEVICE(device, vkResetCommandBuffer);
@@ -245,6 +259,7 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
   // The window gets its size from the compositor shortly after it opens.
   Swapchain chain;
   chain.timing = timing;
+  chain.hdr = hdr;
   for (int tries = 0; !status && (tries < 100); ++tries) {
     result = makeSwapchain(instance, physical, surface, device, chain);
     if (result != VK_NOT_READY) {
@@ -260,7 +275,7 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
   uint32_t remade = 0;
   auto last = std::chrono::steady_clock::now();
   auto started = last;
-  auto frames = kFrames + (timing ? kTimedFrames : 0);
+  auto frames = hdr ? kHdrFrames : kFrames + (timing ? kTimedFrames : 0);
   // What each timed frame asks: to be shown kTimedRefreshes after the one before, which the
   // swapchain's refresh gives once it is made.
   uint64_t asked = 0;
@@ -445,6 +460,28 @@ bool timingOffered(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR 
          timing.presentTimingSupported && timing.presentAtRelativeTimeSupported;
 }
 
+// Whether the device takes HDR metadata, and the surface presents HDR10 in ten bits.
+bool hdrOffered(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface) {
+  auto enumerate = VK_LOOKUP(instance, vkEnumerateDeviceExtensionProperties);
+  uint32_t count = 0;
+  enumerate(physical, nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> extensions(count);
+  enumerate(physical, nullptr, &count, extensions.data());
+  auto getFormats = VK_LOOKUP(instance, vkGetPhysicalDeviceSurfaceFormatsKHR);
+  getFormats(physical, surface, &count, nullptr);
+  std::vector<VkSurfaceFormatKHR> formats(count);
+  getFormats(physical, surface, &count, formats.data());
+  return std::ranges::any_of(extensions,
+                             [](const VkExtensionProperties &each) {
+                               return strcmp(each.extensionName,
+                                             VK_EXT_HDR_METADATA_EXTENSION_NAME) == 0;
+                             }) &&
+         std::ranges::any_of(formats, [](const VkSurfaceFormatKHR &each) {
+           return (each.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
+                  (each.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT);
+         });
+}
+
 // The first device with a graphics queue that can present to the surface, and the frames. Returns
 // the exit code.
 int run(VkInstance instance, VkSurfaceKHR surface) {
@@ -487,6 +524,10 @@ int run(VkInstance instance, VkSurfaceKHR surface) {
         extensions.insert(extensions.end(), std::begin(kTimingExtensions),
                           std::end(kTimingExtensions));
       }
+      auto hdr = hdrOffered(instance, physical, surface);
+      if (hdr) {
+        extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+      }
       VkDeviceCreateInfo deviceInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                     .pNext = timing ? &presentTiming : nullptr,
                                     .queueCreateInfoCount = 1,
@@ -503,7 +544,10 @@ int run(VkInstance instance, VkSurfaceKHR surface) {
       }
       device.getDeviceProcAddr = VK_LOOKUP(instance, vkGetDeviceProcAddr);
       VK_DEVICE(device, vkGetDeviceQueue)(device.device, family, 0, &device.queue);
-      auto status = present(instance, physical, surface, device, timing);
+      auto status = present(instance, physical, surface, device, timing, false);
+      if (!status && hdr) {
+        status = present(instance, physical, surface, device, false, true);
+      }
       VK_DEVICE(device, vkDestroyDevice)(device.device, nullptr);
       return status;
     }
@@ -534,10 +578,11 @@ int main(int, char *[], char *[]) {
   // into windows has it.
   const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME,
                               VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME,
-                              VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME};
+                              VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+                              VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME};
   VkInstanceCreateInfo instanceInfo{.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                     .pApplicationInfo = &application,
-                                    .enabledExtensionCount = 3,
+                                    .enabledExtensionCount = 4,
                                     .ppEnabledExtensionNames = extensions};
   VkInstance instance;
   if (auto result = createInstance(&instanceInfo, nullptr, &instance); result != VK_SUCCESS) {

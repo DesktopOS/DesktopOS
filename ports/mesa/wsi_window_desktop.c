@@ -207,28 +207,41 @@ static const VkFormat surface_formats[] = {
 /* What a window's pixels may be (Window.setColor), sRGB first: with VK_EXT_swapchain_colorspace
  * enabled, the spaces the compositor converts from, and PASS_THROUGH_EXT for the space the window's
  * output composes in, which it shows without converting (services/color.md). Without the
- * extension, only sRGB, as Vulkan requires. */
+ * extension, only sRGB, as Vulkan requires. The HDR ones are last, for ten bits alone, since eight
+ * would band. */
 static const VkColorSpaceKHR surface_color_spaces[] = {
     VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,    VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT,
     VK_COLOR_SPACE_DISPLAY_P3_LINEAR_EXT, VK_COLOR_SPACE_BT709_NONLINEAR_EXT,
     VK_COLOR_SPACE_BT709_LINEAR_EXT,      VK_COLOR_SPACE_ADOBERGB_NONLINEAR_EXT,
-    VK_COLOR_SPACE_PASS_THROUGH_EXT,
+    VK_COLOR_SPACE_PASS_THROUGH_EXT,      VK_COLOR_SPACE_HDR10_ST2084_EXT,
+    VK_COLOR_SPACE_HDR10_HLG_EXT,
 };
+#define HDR_COLOR_SPACES 2
 
-static unsigned wsi_window_color_space_count(struct wsi_device *wsi_device) {
+static unsigned wsi_window_color_space_count(struct wsi_device *wsi_device, VkFormat format) {
   VK_FROM_HANDLE(vk_physical_device, device, wsi_device->pdevice);
-  return device->instance->enabled_extensions.EXT_swapchain_colorspace
-             ? ARRAY_SIZE(surface_color_spaces)
-             : 1;
+  if (!device->instance->enabled_extensions.EXT_swapchain_colorspace)
+    return 1;
+  return ARRAY_SIZE(surface_color_spaces) -
+         (format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ? 0 : HDR_COLOR_SPACES);
 }
 
 /* Window.setColor for a swapchain's color space: BT.709's curve as skcms's parameters for the
- * BT709 ones, Adobe RGB's 563/256 gamma likewise, and the window's output's own space for
- * PASS_THROUGH_EXT. */
-static int wsi_window_set_color(desktop_window_surface *connection, VkColorSpaceKHR space) {
+ * BT709 ones, Adobe RGB's 563/256 gamma likewise, the window's output's own space for
+ * PASS_THROUGH_EXT, and for the HDR10 ones the brightest the content holds, zero where the
+ * application has not said, which the compositor tone maps from. */
+static int wsi_window_set_color(desktop_window_surface *connection, VkColorSpaceKHR space,
+                                float peak) {
   static const float bt709[7] = {1 / 0.45f, 1 / 1.099f, 0.099f / 1.099f, 1 / 4.5f, 0.081f, 0, 0};
   static const float adobe[7] = {563.0f / 256, 1, 0, 0, 0, 0, 0};
+  const float luminances[2] = {0, peak};
   switch (space) {
+  case VK_COLOR_SPACE_HDR10_ST2084_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_BT2020,
+                                            DESKTOP_WINDOW_TRANSFER_PQ, luminances);
+  case VK_COLOR_SPACE_HDR10_HLG_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_BT2020,
+                                            DESKTOP_WINDOW_TRANSFER_HLG, luminances);
   case VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT:
     return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3,
                                             DESKTOP_WINDOW_TRANSFER_SRGB, NULL);
@@ -259,7 +272,7 @@ static VkResult wsi_window_surface_get_formats(VkIcdSurfaceBase *surface,
                                                VkSurfaceFormatKHR *pSurfaceFormats) {
   VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
   for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
-    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device); j++) {
+    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device, surface_formats[i]); j++) {
       vk_outarray_append_typed(VkSurfaceFormatKHR, &out, format) {
         format->format = surface_formats[i];
         format->colorSpace = surface_color_spaces[j];
@@ -276,7 +289,7 @@ static VkResult wsi_window_surface_get_formats2(VkIcdSurfaceBase *surface,
                                                 VkSurfaceFormat2KHR *pSurfaceFormats) {
   VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
   for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
-    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device); j++) {
+    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device, surface_formats[i]); j++) {
       vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, format) {
         format->surfaceFormat.format = surface_formats[i];
         format->surfaceFormat.colorSpace = surface_color_spaces[j];
@@ -332,6 +345,8 @@ struct wsi_window_present {
   desktop_window_rectangle damage[DESKTOP_WINDOW_MOST_DAMAGE];
   /* VK_EXT_present_timing's for it: its serial, zero for none, and when it is to be shown. */
   struct wsi_image_timing_request timing;
+  /* The brightest the picture gets, in cd/m², zero where the application has not said. */
+  float peak;
 };
 
 struct wsi_window_swapchain {
@@ -373,10 +388,16 @@ struct wsi_window_swapchain {
   /* The timing request set_timing_request gave for the present about to be queued. The
    * application's, so not guarded by lock. */
   struct wsi_image_timing_request timing_request;
+  /* The swapchain's color space, and the brightest VK_EXT_hdr_metadata last said what is
+   * presented gets, zero for none. The application's likewise. */
+  VkColorSpaceKHR color_space;
+  float peak;
   /* The present thread's own: the timing serial of the last present it committed, and its image,
-   * whose time comes with the next commit's answer. */
+   * whose time comes with the next commit's answer; and the peak the window was last described
+   * with. */
   uint64_t previous_serial;
   struct wsi_image *previous_image;
+  float described_peak;
 
   struct wsi_window_image images[0];
 };
@@ -508,8 +529,10 @@ static VkResult wsi_window_queue_present(struct wsi_swapchain *drv_chain, uint32
     image->queued = true;
     struct wsi_window_present *present =
         &chain->queue[(chain->head + chain->count) % chain->base.image_count];
-    *present = (struct wsi_window_present){
-        .image = image_index, .id = present_id, .timing = chain->timing_request};
+    *present = (struct wsi_window_present){.image = image_index,
+                                           .id = present_id,
+                                           .timing = chain->timing_request,
+                                           .peak = chain->peak};
     wsi_window_keep_damage(present, damage);
     chain->count++;
   }
@@ -565,6 +588,11 @@ static int wsi_window_present_thread(void *argument) {
     desktop_window_timing timing = wsi_window_timing_of(&present.timing);
     VkResult result = chain->base.wsi->WaitForFences(
         chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
+    if ((result == VK_SUCCESS) && (present.peak != chain->described_peak)) {
+      chain->described_peak = present.peak;
+      if (wsi_window_set_color(chain->connection, chain->color_space, present.peak))
+        result = VK_ERROR_SURFACE_LOST_KHR;
+    }
     if (result == VK_SUCCESS) {
       int committed = desktop_window_surface_commit(
           chain->connection, image->buffer, chain->scale, chain->generation, chain->width,
@@ -713,6 +741,20 @@ static void wsi_window_set_timing_request(struct wsi_swapchain *drv_chain,
   chain->timing_request = *request;
 }
 
+/* What the application presents from now on, of which the compositor takes the brightest: that of
+ * the content where it is given, and otherwise that of the display it was mastered on. Only an HDR
+ * color space has any. */
+static void wsi_window_set_hdr_metadata(struct wsi_swapchain *drv_chain,
+                                        const VkHdrMetadataEXT *metadata) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  if ((chain->color_space != VK_COLOR_SPACE_HDR10_ST2084_EXT) &&
+      (chain->color_space != VK_COLOR_SPACE_HDR10_HLG_EXT))
+    return;
+  float peak =
+      metadata->maxContentLightLevel > 0 ? metadata->maxContentLightLevel : metadata->maxLuminance;
+  chain->peak = peak >= 1 ? MIN2(peak, 10000.0f) : 0;
+}
+
 /* The window's output's refresh period, from its fastest rate; the interval is the same at a fixed
  * rate and UINT64_MAX with variable refresh. Zero for both where the output reports no rate. A
  * change of rate is a new configuration, which puts the swapchain out of date, so the next one
@@ -791,6 +833,7 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   chain->base.queue_present = wsi_window_queue_present;
   chain->base.wait_for_present = wsi_window_wait_for_present;
   chain->base.set_timing_request = wsi_window_set_timing_request;
+  chain->base.set_hdr_metadata = wsi_window_set_hdr_metadata;
   chain->base.poll_early_refresh = wsi_window_poll_refresh;
   chain->base.present_timing.time_domain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
   chain->base.present_mode = VK_PRESENT_MODE_FIFO_KHR;
@@ -798,6 +841,7 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   chain->width = pCreateInfo->imageExtent.width;
   chain->height = pCreateInfo->imageExtent.height;
   chain->scale = configuration.scale;
+  chain->color_space = pCreateInfo->imageColorSpace;
   chain->generation = configuration.generation;
   chain->format = ten_bits        ? DESKTOP_WINDOW_FORMAT_XRGB2101010
                   : premultiplied ? DESKTOP_WINDOW_FORMAT_ARGB8888
@@ -815,8 +859,7 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
            : !chain->connection ? VK_ERROR_SURFACE_LOST_KHR
                                 : VK_SUCCESS;
   /* The window's pixels are what the swapchain's color space says, from its first commit. */
-  if ((result == VK_SUCCESS) &&
-      wsi_window_set_color(chain->connection, pCreateInfo->imageColorSpace))
+  if ((result == VK_SUCCESS) && wsi_window_set_color(chain->connection, chain->color_space, 0))
     result = VK_ERROR_SURFACE_LOST_KHR;
 
   uint32_t made = 0;

@@ -132,7 +132,10 @@ int desktop_window_surface_attach(desktop_window_surface *surface, int descripto
 
 int desktop_window_surface_set_color(desktop_window_surface *surface, uint32_t primaries,
                                      uint32_t transfer, const float *parameters) {
-  if (!surface || ((transfer == DESKTOP_WINDOW_TRANSFER_PARAMETRIC) && !parameters)) {
+  auto takesParameters = (transfer == DESKTOP_WINDOW_TRANSFER_PARAMETRIC) ||
+                         (transfer == DESKTOP_WINDOW_TRANSFER_PQ) ||
+                         (transfer == DESKTOP_WINDOW_TRANSFER_HLG);
+  if (!surface || (takesParameters && !parameters)) {
     return -1;
   }
   try {
@@ -177,6 +180,13 @@ int desktop_window_surface_set_color(desktop_window_surface *surface, uint32_t p
         for (unsigned index = 0; index < 7; ++index) {
           list.set(index, parameters[index]);
         }
+        break;
+      }
+      case DESKTOP_WINDOW_TRANSFER_PQ:
+      case DESKTOP_WINDOW_TRANSFER_HLG: {
+        auto luminances = transfer == DESKTOP_WINDOW_TRANSFER_PQ ? curve.initPq() : curve.initHlg();
+        luminances.setReferenceWhite(parameters[0]);
+        luminances.setPeak(parameters[1]);
         break;
       }
       default:

@@ -430,10 +430,13 @@ checks that sRGB red decodes to Display P3's numbers when asked.
 The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
 offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises), `DISPLAY_P3_NONLINEAR`,
 `DISPLAY_P3_LINEAR`, `BT709_NONLINEAR`, `BT709_LINEAR`, `ADOBERGB_NONLINEAR` and
-`PASS_THROUGH_EXT`, which means the window's preferred description; without it, only
+`PASS_THROUGH_EXT`, which means the window's preferred description, as well as the HDR ones below; without it, only
 `SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
 space before its first commit through `<window/surface.h>`'s `desktop_window_surface_set_color`,
-BT.709's curve and Adobe RGB's gamma as skcms's parameters. Window surfaces offer
+BT.709's curve and Adobe RGB's gamma as skcms's parameters. A ten-bit one may also be in
+`HDR10_ST2084_EXT` or `HDR10_HLG_EXT`, whatever the display, since the compositor fits [HDR](#hdr) to
+it; the peak is `vkSetHdrMetadataEXT`'s `maxContentLightLevel`, or its `maxLuminance` where that is
+zero, applied with the next present. Window surfaces offer
 `A2R10G10B10_UNORM_PACK32` beside the `B8G8R8A8` formats, in every color space, and attach its
 images as `xrgb2101010` ([Window buffers in ten bits](#window-buffers-in-ten-bits)), opaque only; a
 linear space still bands in its darkest steps.

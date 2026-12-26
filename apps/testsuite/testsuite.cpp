@@ -7865,8 +7865,8 @@ static int useGraphitePresentation() { return runPresenter("graphitepresent", tr
 
 // vkwindow: 240 swapchain images cleared to a new color each, presented into a window through
 // VK_DESKTOP_window_surface, which the compositor samples where it composes on the GPU, then 120
-// more for times where the device offers VK_EXT_present_timing. It exits 2 where Vulkan cannot
-// present into windows, as runPresenter's programs do where there is no display. See
+// more for times where the device offers VK_EXT_present_timing, and 60 in HDR10. It exits 2 where
+// Vulkan cannot present into windows, as runPresenter's programs do where there is no display. See
 // services/windows.md, Buffers drawn on a GPU.
 static int useVulkanWindow() { return runPresenter("vkwindow", false); }
 
