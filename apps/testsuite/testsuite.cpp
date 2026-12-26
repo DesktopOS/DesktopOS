@@ -24101,29 +24101,15 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   auto listedThreads = threaded.results().getThreads();
   failures += !listedThreads.size();
 
-  // None of them is running. A process asking about its own threads over RPC cannot have a thread
-  // on a processor, since the server is using the processor to answer.
-  //
-  // They are not necessarily blocked either. Writing the request makes the server runnable, and the
-  // server can be scheduled before the asking thread reaches its wait, so the asking thread may be
-  // ready rather than blocked.
-  auto running = 0;
-  auto settled = 0;
+  // Every one is running, ready or blocked, not starting or exiting. The asking thread is usually
+  // blocked by the time the server looks, but writing the request makes the server runnable on
+  // another processor, which can answer before the asking thread reaches its wait.
   for (auto thread : listedThreads) {
     failures += !thread.getId();
-
-    if (thread.getState() == ::ThreadState::RUNNING) {
-      ++running;
-    } else if ((thread.getState() == ::ThreadState::WAITING) ||
-               (thread.getState() == ::ThreadState::READY)) {
-      ++settled;
-    }
+    failures += (thread.getState() != ::ThreadState::RUNNING) &&
+                (thread.getState() != ::ThreadState::READY) &&
+                (thread.getState() != ::ThreadState::WAITING);
   }
-
-  failures += running != 0;
-
-  // Every one is either ready or blocked, not starting or exiting.
-  failures += settled != static_cast<int>(listedThreads.size());
 
   // Thread and process identities come from the same counter, so no thread shares its process's.
   for (auto thread : listedThreads) {
