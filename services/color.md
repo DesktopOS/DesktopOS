@@ -276,8 +276,7 @@ on needs none of that: the engine is given another transform and the swapchain's
 another space (`VulkanDisplay::setSpace`).
 
 A color chosen for the display ([Characterizing a display](#characterizing-a-display)) is not used in
-HDR, where the display converts from BT.2020 to its own colors itself. A buffer is not shown as it is
-on an output in HDR, since no window draws in its composition space.
+HDR, where the display converts from BT.2020 to its own colors itself.
 `Compositor.outputs` reports whether a display offers HDR at its mode, whether it is on, the white and
 the peak, and `displays` which modes offer it. `hdrpattern`
 ([hdrpattern.cpp](../apps/displays/hdrpattern.cpp)) shows grays of known light, every light up to a
@@ -372,34 +371,41 @@ Display P3 numbers; and the golden images were unchanged with neither.
 
 [window.capnp](compositor/window.capnp) has a `ColorDescription`:
 
-- **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
-  three primaries as chromaticities.
+- **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, a white point and
+  three primaries as chromaticities, or those the window's output prefers.
 - **Transfer:** sRGB's, linear, gamma 2.2, BT.1886, the seven parameters skcms describes curves
-  with, or, for [HDR](#hdr), PQ or HLG with the content's reference white and peak in cd/m².
-- **Preferred:** whatever the window's configuration prefers, the composition space of its output
-  for the configuration the commit names. A program that renders into the display's space, as
+  with, or, for [HDR](#hdr), PQ or HLG with the content's reference white and peak in cd/m², or
+  sRGB's curve carried on to a headroom, which its one stands for.
+- **Preferred:** what the window's configuration prefers, its output's primaries with sRGB's curve,
+  on the output the window is drawn on. A program that renders into the display's space, as
   Chromium can, says this rather than spelling out a display's primaries, and its buffer then
   qualifies to be shown as it is.
+
+On an output lit in HDR, the preferred primaries on the extended curve at the output's headroom are
+what it [composes](#hdr-displays) in, so a window with HDR content that draws in them, as Chromium's
+do, is not converted, and its buffer too can be shown as it is.
 
 `Window.setColor` sets the description the next commit applies, as Wayland's color management
 protocol does, and a window starts as sRGB. `configure` carries the preferred description with
 the size and scale: the display's primaries, by name or as chromaticities, with sRGB's curve, on an
-output composing in them, and sRGB otherwise; it changes with a new generation, as when the window
-moves to another output or the person chooses another profile, and a window that described its
-pixels as the preferred space is drawn in the new one.
+output composing in them, and sRGB otherwise; and the output's headroom, one unless it is lit in
+HDR. They change with a new generation, as when the window moves to another output or the person
+chooses another profile or SDR brightness, and a window that described its pixels in the preferred
+primaries is drawn in the new ones.
 
 Descriptions are parametric only. A program with an ICC profile converts with skcms in its own
 process, or finds a parametric description that matches, so the compositor never parses a
 profile a program gave it. Chromium and Skia both convert this way already. The compositor checks
 a description's numbers ([description.h](compositor/description.h), the `Window color descriptions`
 host test): finite, primaries that could be a display's (`display::color::plausible`), a curve
-skcms takes as sRGB-like and can invert, and luminances of 1 to 10000 cd/m²; otherwise `kInvalid`.
+skcms takes as sRGB-like and can invert, luminances of 1 to 10000 cd/m², and a headroom of 1 to 125;
+otherwise `kInvalid`.
 The suite's window test checks that.
 
 ### HDR
 
-A window whose pixels are PQ's or HLG's is shown within the range of its display: its reference white
-is the display's white, as an ordinary window's is, and what is brighter is rolled off to fit. On an
+A window brighter than its white, one whose pixels are PQ's, HLG's or on the extended curve, is shown
+within the range of its display: its reference white is the display's white, as an ordinary window's is, and what is brighter is rolled off to fit. On an
 output lit in HDR the display's range goes past its white, to the output's
 [headroom](#hdr-displays). The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
 white and what most content is mastered to.
@@ -495,10 +501,13 @@ checks that sRGB red decodes to Display P3's numbers when asked.
 The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
 offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises), `DISPLAY_P3_NONLINEAR`,
 `DISPLAY_P3_LINEAR`, `BT709_NONLINEAR`, `BT709_LINEAR`, `ADOBERGB_NONLINEAR` and
-`PASS_THROUGH_EXT`, which means the window's preferred description, as well as the HDR ones below; without it, only
+`PASS_THROUGH_EXT`, as well as the HDR ones below; without it, only
 `SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
 space before its first commit through `<window/surface.h>`'s `desktop_window_surface_set_color`,
-BT.709's curve and Adobe RGB's gamma as skcms's parameters. A ten-bit one may also be in
+BT.709's curve and Adobe RGB's gamma as skcms's parameters. One in `PASS_THROUGH_EXT` sets none: the
+application describes the window itself, by the same call on a connection of its own, before the
+swapchain's first present, and once another swapchain's presents are over, which destroying it waits
+for. A ten-bit one may also be in
 `HDR10_ST2084_EXT` or `HDR10_HLG_EXT`, whatever the display, since the compositor fits [HDR](#hdr) to
 it; the peak is `vkSetHdrMetadataEXT`'s `maxContentLightLevel`, or its `maxLuminance` where that is
 zero, applied with the next present. Window surfaces offer
@@ -508,17 +517,25 @@ linear space still bands in its darkest steps.
 
 ### Chromium
 
-In [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) (patch 0087), the Ozone platform takes each window's display color spaces from its configuration's preferred
-description (the window library's `Configuration::colorPrimaries`), which reaches it with each
-configuration as the scale does, and gives its one screen's display the last window's. Chromium
+In [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports/blob/master/chromium/README.md) (patches 0087 and 0118), the Ozone platform takes each window's display color spaces from its configuration's preferred
+description and headroom (the window library's `Configuration::colorPrimaries` and `headroom`), which
+reach it with each configuration as the scale does, and gives its one screen's display the last window's. Chromium
 then draws web content, pictures with their profiles, CSS's wide colors and video into that space,
 converting video's primaries and transfer as it already does and its YCbCr matrix in the sampler.
 A window Viz composites on the GPU presents through ANGLE's EGL window surface, whose swapchain is
-in `PASS_THROUGH_EXT`, so its commits carry the preferred description. Where Viz composites in
-software, Chromium rasterizes in sRGB whatever the display's space, and its commits are sRGB. The
-depth stays 8 bits a component, though the window surface offers ten: Chromium's EGL surfaces
-choose an 8-bit or RGB565 configuration (`ui/gl/gl_surface_egl.cc`), and its tiles are 8-bit, so
-ten bits would gain little but video's conversion. Chromium tone maps HDR video for an SDR display itself.
+in `PASS_THROUGH_EXT`, and the platform gives the window the preferred description. Where Viz
+composites in software, Chromium rasterizes in sRGB whatever the display's space, and its commits are
+sRGB. The depth is 8 bits a component, since its tiles are 8-bit and ten bits would gain little but
+video's conversion.
+
+On an output lit in [HDR](#hdr-displays), pages see a display that shows HDR (CSS's
+`dynamic-range: high`), and while a window has HDR content on it, a film, a picture with a gain map
+or a canvas brighter than white, Viz draws the whole window in what the output composes in, the
+preferred primaries on the extended curve at its headroom, in ten bits. The compositor then converts
+nothing, ordinary content keeps its colors, and Viz blends in that space directly, without the
+half-float layer it needs for a window in PQ. Viz tone maps the content to the headroom itself, taking
+203 cd/m² as white, and to an ordinary display's range elsewhere. The EGL surface is made again as HDR
+content comes and goes and as the headroom changes.
 
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
 converted by the compositor wherever the composition space is wide.
@@ -584,8 +601,8 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 
 ## Limitations
 
-- **HDR displays.** Only the AMD driver lights a display in HDR, and only one on a connector. Chromium
-  tone maps HDR video to SDR itself, so what is shown in HDR is a film in Viewer and a program that
+- **HDR displays.** Only the AMD driver lights a display in HDR, and only one on a connector. What is
+  shown in HDR is a film in Viewer, Chromium where it composites on the GPU, and a program that
   describes its window so, through the window library or a Vulkan swapchain. A window in linear light
   brighter than white, as Vulkan's extended sRGB is, cannot be described. The XPS 13's panel takes
   PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is not read.

@@ -621,7 +621,8 @@ base::Async<bool> Window::configure(uint32_t since) {
                       results.getResized(),
                       primariesOf(results.getColor()),
                       results.getRefreshMillihertz(),
-                      results.getSlowestRefreshMillihertz()};
+                      results.getSlowestRefreshMillihertz(),
+                      results.getHeadroom()};
   }
   co_return true;
 }

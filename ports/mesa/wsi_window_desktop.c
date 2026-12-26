@@ -205,10 +205,9 @@ static const VkFormat surface_formats[] = {
 };
 
 /* What a window's pixels may be (Window.setColor), sRGB first: with VK_EXT_swapchain_colorspace
- * enabled, the spaces the compositor converts from, and PASS_THROUGH_EXT for the space the window's
- * output composes in, which it shows without converting (services/color.md). Without the
- * extension, only sRGB, as Vulkan requires. The HDR ones are last, for ten bits alone, since eight
- * would band. */
+ * enabled, the spaces the compositor converts from, and PASS_THROUGH_EXT for one the application
+ * gives the compositor itself (services/color.md). Without the extension, only sRGB, as Vulkan
+ * requires. The HDR ones are last, for ten bits alone, since eight would band. */
 static const VkColorSpaceKHR surface_color_spaces[] = {
     VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,    VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT,
     VK_COLOR_SPACE_DISPLAY_P3_LINEAR_EXT, VK_COLOR_SPACE_BT709_NONLINEAR_EXT,
@@ -227,9 +226,10 @@ static unsigned wsi_window_color_space_count(struct wsi_device *wsi_device, VkFo
 }
 
 /* Window.setColor for a swapchain's color space: BT.709's curve as skcms's parameters for the
- * BT709 ones, Adobe RGB's 563/256 gamma likewise, the window's output's own space for
- * PASS_THROUGH_EXT, and for the HDR10 ones the brightest the content holds, zero where the
- * application has not said, which the compositor tone maps from. */
+ * BT709 ones, Adobe RGB's 563/256 gamma likewise, and for the HDR10 ones the brightest the content
+ * holds, zero where the application has not said, which the compositor tone maps from.
+ * PASS_THROUGH_EXT leaves the window described as the application has it, through a connection of
+ * its own. */
 static int wsi_window_set_color(desktop_window_surface *connection, VkColorSpaceKHR space,
                                 float peak) {
   static const float bt709[7] = {1 / 0.45f, 1 / 1.099f, 0.099f / 1.099f, 1 / 4.5f, 0.081f, 0, 0};
@@ -258,8 +258,7 @@ static int wsi_window_set_color(desktop_window_surface *connection, VkColorSpace
     return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_ADOBE_RGB,
                                             DESKTOP_WINDOW_TRANSFER_PARAMETRIC, adobe);
   case VK_COLOR_SPACE_PASS_THROUGH_EXT:
-    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_PREFERRED,
-                                            DESKTOP_WINDOW_TRANSFER_SRGB, NULL);
+    return 0;
   default:
     return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_SRGB,
                                             DESKTOP_WINDOW_TRANSFER_SRGB, NULL);

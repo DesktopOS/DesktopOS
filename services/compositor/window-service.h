@@ -23,6 +23,7 @@
 #include <base/vmar.h>
 #include <base/worker.h>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <drawing/cube.h>
 #include <drawing/raster.h>
@@ -686,6 +687,8 @@ public:
     uint32_t slowestRefreshMillihertz = 0;
   };
 
+  using Description = description::Description;
+
   // What a window's pixels are: their color space, null for sRGB, and how many times its white the
   // brightest gets.
   struct Colors {
@@ -726,9 +729,23 @@ public:
     described.getTransfer().setSrgb();
   }
 
-  // The window's output composes as `composition` says. A change of what it prefers or how fast it
-  // refreshes is a new configuration, and a window drawing in the preferred space is drawn in the
-  // new one.
+  // What a window described as `description` is, its output composing as it does now. On the
+  // extended curve at the output's headroom, in the primaries it prefers, that is what it composes
+  // in: within a thousandth, since a client may work the headroom out of a color space it was given
+  // it in.
+  Colors resolve(const Description &description) const {
+    if (description.preferred && (description.transfer == Description::Transfer::kExtendedSrgb) &&
+        (composition_.headroom > 1) &&
+        (std::abs(description.headroom - composition_.headroom) * 1000 < composition_.headroom)) {
+      return {composition_.space, composition_.headroom};
+    }
+    auto space = description::colorSpaceOf(description, composition_.preferred);
+    return {space ? std::move(*space) : nullptr, description::brightestOf(description)};
+  }
+
+  // The window's output composes as `composition` says. A change of what it prefers, how bright it
+  // gets or how fast it refreshes is a new configuration, and a window drawing in the preferred
+  // primaries is drawn in the new ones.
   void compose(Composition composition) {
     auto preferredChanged = !sameSpace(composition.preferred, composition_.preferred) ||
                             (composition.named != composition_.named) ||
@@ -742,8 +759,8 @@ public:
       return;
     }
     composition_ = std::move(composition);
-    if (colorPreferred_ && preferredChanged) {
-      colors_ = {composition_.preferred};
+    if (description_.preferred) {
+      colors_ = resolve(description_);
     }
     if (const auto *buffer = find(showing_);
         buffer && (preferredChanged || spaceChanged || brightnessChanged)) {
@@ -751,7 +768,7 @@ public:
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
       wake_();
     }
-    if (preferredChanged || refreshChanged) {
+    if (preferredChanged || brightnessChanged || refreshChanged) {
       ++generation_;
       auto waiting = std::move(configuring_);
       configuring_.clear();
@@ -1732,18 +1749,12 @@ public:
 
   // Staged until the next commit, as its pixels are what it describes. See show().
   desktop::base::rpc::Handled setColor(SetColorContext context) override {
-    auto description = context.params().getDescription();
-    if (description.isPreferred()) {
-      stagedColor_ = Staged{true, {}};
-      context.reply();
-      co_return;
-    }
-    auto colors = colorsOf(description);
-    if (!colors) {
+    auto description = descriptionOf(context.params().getDescription());
+    if (!description || !description::colorSpaceOf(*description, composition_.preferred)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    stagedColor_ = Staged{false, std::move(*colors)};
+    stagedColor_ = description;
     context.reply();
     co_return;
   }
@@ -2433,9 +2444,8 @@ private:
 
     // A description set since the last commit applies from this one, to all of its pixels.
     if (stagedColor_) {
-      colorPreferred_ = stagedColor_->preferred;
-      auto colors =
-          colorPreferred_ ? Colors{composition_.preferred} : std::move(stagedColor_->colors);
+      description_ = *stagedColor_;
+      auto colors = resolve(description_);
       resized = resized || !sameSpace(colors.space, colors_.space) ||
                 (colors.brightest != colors_.brightest);
       colors_ = std::move(colors);
@@ -2646,19 +2656,24 @@ private:
     context.results().setResized(bounds_.resized);
     context.results().setRefreshMillihertz(composition_.refreshMillihertz);
     context.results().setSlowestRefreshMillihertz(composition_.slowestRefreshMillihertz);
+    context.results().setHeadroom(composition_.headroom);
     describe(composition_, context.results().initColor());
     context.reply();
   }
 
-  // What a ColorDescription other than the preferred one names, or nothing for one that names no
-  // color space.
-  static std::optional<Colors> colorsOf(::ColorDescription::Reader reader) {
-    using desktop::compositor::description::Description;
+  // What a ColorDescription says, or nothing for one that says what this does not know.
+  static std::optional<Description> descriptionOf(::ColorDescription::Reader reader) {
     namespace color = desktop::display::color;
     Description description;
+    if (reader.isPreferred()) {
+      description.preferred = true;
+      return description;
+    }
     auto described = reader.getDescribed();
     auto primaries = described.getPrimaries();
-    if (primaries.isCustom()) {
+    if (primaries.isPreferred()) {
+      description.preferred = true;
+    } else if (primaries.isCustom()) {
       auto chromaticities = primaries.getCustom();
       auto point = [](::Chromaticity::Reader at) { return color::Point{at.getX(), at.getY()}; };
       description.custom =
@@ -2717,14 +2732,14 @@ private:
       description.referenceWhite = transfer.getHlg().getReferenceWhite();
       description.peak = transfer.getHlg().getPeak();
       break;
+    case ::ColorDescription::Described::Transfer::EXTENDED_SRGB:
+      description.transfer = Description::Transfer::kExtendedSrgb;
+      description.headroom = transfer.getExtendedSrgb();
+      break;
     default:
       return std::nullopt;
     }
-    auto space = desktop::compositor::description::colorSpaceOf(description, nullptr);
-    if (!space) {
-      return std::nullopt;
-    }
-    return Colors{std::move(*space), desktop::compositor::description::brightestOf(description)};
+    return description;
   }
 
   desktop::base::Executor &executor_;
@@ -2804,17 +2819,13 @@ private:
 
   // Its window is another service's now (retire).
   bool retired_ = false;
-  // What the window's buffers are drawn in, and what setColor gave for the next commit.
+  // What the window's pixels are, as setColor last said for a commit that has been shown, and what
+  // that is on its output; and what it said since, for the next commit.
+  Description description_;
   Colors colors_;
+  std::optional<Description> stagedColor_;
   // What converts video samples made into pixels on the CPU from those colors to the output's.
   mutable std::unique_ptr<desktop::drawing::Cube> cube_;
-  struct Staged {
-    bool preferred = false;
-    Colors colors;
-  };
-  std::optional<Staged> stagedColor_;
-  // Whether the window draws in the preferred space, and its output's composition.
-  bool colorPreferred_ = false;
   Composition composition_;
   mutable ToneMaps toneMaps_;
 

@@ -94,6 +94,15 @@ int main() {
         colorSpaceOf(preferred, p3Space.value_or(nullptr)) == p3Space);
   check("an sRGB output's preferred description is null",
         colorSpaceOf(preferred, srgb) == std::optional<sk_sp<SkColorSpace>>(nullptr));
+  auto linear = p3;
+  linear.transfer = Description::Transfer::kLinear;
+  auto preferredLinear = preferred;
+  preferredLinear.transfer = Description::Transfer::kLinear;
+  check("its primaries go with other curves",
+        SkColorSpace::Equals(colorSpaceOf(preferredLinear, p3Space.value_or(nullptr))->get(),
+                             colorSpaceOf(linear, nullptr)->get()));
+  check("and are sRGB's on an sRGB output",
+        (*colorSpaceOf(preferredLinear, nullptr))->gammaIsLinear());
 
   Description custom;
   custom.custom = kDisplayP3;
@@ -192,6 +201,26 @@ int main() {
         within(drawn(192, 192, 192, *pqSpace, hdr), {255, 255, 255}, 2));
   check("no headroom leaves the display's own space",
         similar(hdrSpaceOf(kDisplayP3, 1).get(), p3Space->get()));
+
+  // A window drawn for that output describes itself as what it composes in, and one drawn for
+  // another headroom keeps its light.
+  auto extended = preferred;
+  extended.transfer = Description::Transfer::kExtendedSrgb;
+  extended.headroom = static_cast<float>(headroom);
+  auto extendedSpace = colorSpaceOf(extended, p3Space.value_or(nullptr));
+  check("the extended curve in the preferred primaries is what an output in HDR composes in",
+        extendedSpace && similar(extendedSpace->get(), hdr.get()));
+  check("and gets as bright as it says", brightestOf(extended) == extended.headroom);
+  extended.headroom = 2;
+  auto twice = colorSpaceOf(extended, p3Space.value_or(nullptr));
+  auto white255 = static_cast<int>(std::lround(255 / headroomScale(2)));
+  check("white at another headroom is as bright as an ordinary window's",
+        twice && within(drawn(white255, white255, white255, *twice, hdr),
+                        {scaled(255), scaled(255), scaled(255)}, 2));
+  for (auto wrong : {0.0f, 0.5f, 126.0f, NAN, INFINITY}) {
+    extended.headroom = wrong;
+    check("a headroom that is none is refused", !colorSpaceOf(extended, nullptr));
+  }
 
   // The table the CPU converts a film with gives what drawing it does.
   auto compare = [&](const char *what, sk_sp<SkColorSpace> from, sk_sp<SkColorFilter> filter,

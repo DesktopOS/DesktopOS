@@ -276,6 +276,9 @@ struct DragIcon {
 // pixels drawn in it and described as Color::kPreferred (Window::setColor) are shown as they are,
 // and others are converted into it. sRGB's where the output composes in sRGB.
 //
+// `headroom` is how many times brighter than ordinary white the window's output gets, one unless it
+// is lit in HDR.
+//
 // `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
 // output refreshes, in thousandths of a hertz: equal at a fixed rate, apart with variable refresh,
 // and both zero where the output reports none. See Window.configure in
@@ -292,6 +295,7 @@ struct Configuration {
   display::color::Primaries colorPrimaries = display::color::kSrgb;
   uint32_t refreshMillihertz = 0;
   uint32_t slowestRefreshMillihertz = 0;
+  float headroom = 1;
 
   uint32_t pixelWidth() const { return pixelsFor(width, scale); }
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }

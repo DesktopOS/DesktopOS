@@ -18545,6 +18545,15 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     };
     auto tooBright = co_await pq(20000);
     auto bright = co_await pq(4000);
+    auto extended = [&](float headroom) {
+      return describe([headroom](::ColorDescription::Builder description) {
+        auto described = description.initDescribed();
+        described.getPrimaries().setPreferred();
+        described.getTransfer().setExtendedSrgb(headroom);
+      });
+    };
+    auto belowWhite = co_await extended(0.5f);
+    auto aboveWhite = co_await extended(5);
     // The window's own pixels are the preferred space's.
     auto back = co_await describe(
         [](::ColorDescription::Builder description) { description.setPreferred(); });
@@ -18559,6 +18568,16 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
       desktop::base::logError("  setColor answered %ld for PQ to 4000 cd/m², and %ld for 20000.",
                               static_cast<long>(bright.status()),
                               static_cast<long>(tooBright.status()));
+      ++failures;
+    }
+    if (!aboveWhite.ok() || (belowWhite.status() != desktop::SystemCallError::kInvalid)) {
+      desktop::base::logError("  setColor answered %ld for a headroom of 5, and %ld for 0.5.",
+                              static_cast<long>(aboveWhite.status()),
+                              static_cast<long>(belowWhite.status()));
+      ++failures;
+    }
+    if (configured.results().getHeadroom() != 1) {
+      desktop::base::logError("  a window on an output that is not in HDR has headroom.");
       ++failures;
     }
   }

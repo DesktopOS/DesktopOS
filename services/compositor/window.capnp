@@ -790,6 +790,8 @@ struct ColorDescription {
         # A standard space's, other than custom.
         named @1 :ColorPrimaries;
         custom @2 :Chromaticities;
+        # Those of the preferred description, for the output the window is on as it is drawn.
+        preferred @10 :Void;
       }
       transfer :union {
         srgb @3 :Void;
@@ -803,6 +805,10 @@ struct ColorDescription {
         # system gamma.
         pq @8 :Luminances;
         hlg @9 :Luminances;
+        # sRGB's curve carried on past white to this many times it, all divided by one number so
+        # that the brightest is one: what an output lit in HDR composes in, at its headroom. From 1
+        # to 125.
+        extendedSrgb @11 :Float32;
       }
     }
   }
@@ -1412,6 +1418,10 @@ interface Window {
   # window drawing in it is shown in without conversion (see setColor). An output lit in HDR prefers
   # the primaries it composes in, and gives what is drawn in them its place in its range.
   #
+  # `headroom` is how many times brighter than ordinary white the output gets: one unless it is lit
+  # in HDR. A window with anything brighter to show draws it in the preferred primaries on the
+  # extendedSrgb curve at this headroom, which is then shown without conversion.
+  #
   # `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
   # output refreshes, in thousandths of a hertz: equal where it refreshes at a fixed rate, and
   # apart where it is lit with variable refresh, which shows each frame as it is drawn, as often as
@@ -1422,7 +1432,7 @@ interface Window {
   configure @0 (since :UInt32)
       -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool,
           largestWidth :UInt32, largestHeight :UInt32, resized :Bool, color :ColorDescription,
-          refreshMillihertz :UInt32, slowestRefreshMillihertz :UInt32);
+          refreshMillihertz :UInt32, slowestRefreshMillihertz :UInt32, headroom :Float32 = 1);
 
   # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
@@ -1908,8 +1918,8 @@ interface Window {
   # reference white. See services/color.md, Describing a window's pixels.
   #
   # kInvalid for chromaticities that are no display's, parameters that are not a curve the
-  # compositor can invert, luminances outside 1 to 10000 cd/m² that are not zero, or custom named
-  # primaries, which are given as chromaticities instead.
+  # compositor can invert, luminances outside 1 to 10000 cd/m² that are not zero, a headroom
+  # outside 1 to 125, or custom named primaries, which are given as chromaticities instead.
   setColor @32 (description :ColorDescription) -> ();
 
   # A surface embedded in this window, which another program may draw into, as the program that

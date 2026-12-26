@@ -316,11 +316,11 @@ with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking call
 reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
 formats and `A2R10G10B10_UNORM_PACK32`, a swapchain in which attaches its images as `xrgb2101010`
 ([ten bits](../../services/color.md#window-buffers-in-ten-bits)), in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
-Adobe RGB, Display P3's and BT.709's primaries linear, and `PASS_THROUGH_EXT`, the space the
-window's output composes in, and in ten bits `HDR10_ST2084` and `HDR10_HLG`, which a swapchain says
-through `desktop_window_surface_set_color`
+Adobe RGB, and Display P3's and BT.709's primaries linear, and in ten bits `HDR10_ST2084` and
+`HDR10_HLG`, which a swapchain says through `desktop_window_surface_set_color`
 before its first commit ([window colors](../../services/windows.md#window-colors)), and again before
-the first whose `VK_EXT_hdr_metadata` gives another peak; FIFO
+the first whose `VK_EXT_hdr_metadata` gives another peak, or in `PASS_THROUGH_EXT`, with which the
+application says it instead ([Vulkan](../../services/color.md#vulkan)); FIFO
 presentation; and opaque or premultiplied composite alpha: a swapchain made with
 premultiplied alpha attaches its images as `argb8888`, which the compositor blends over what is
 beneath the window ([translucent windows](../../services/windows.md#translucent-windows)), and

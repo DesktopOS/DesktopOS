@@ -585,10 +585,11 @@ A window's pixels are sRGB unless it says otherwise with `Window.setColor`, whic
 next commit's and later ones' primaries and transfer function, or names the space its output
 composes in, which `configure` reports as `color` (the window library's
 `Configuration::colorPrimaries`). The compositor draws a described window's
-buffers converted into that space, clipping colors outside it, and never shows one as it is. An
+buffers converted into that space, clipping colors outside it, and shows one as it is only where the
+window drew in that space. An
 output composes in sRGB, or in its display's own primaries when the display is wide or its display
 engine cannot convert to it. A window described as HDR is tone mapped to what its output shows
-([HDR](color.md#hdr)). A program calls it through `Window::setColor`, or for a Vulkan
+([HDR](color.md#hdr)), which `configure` reports as its `headroom`. A program calls it through `Window::setColor`, or for a Vulkan
 swapchain's window, which sets it from the swapchain's color space, `desktop_window_surface_set_color`
 ([surface.h](../user-include/window/surface.h)). See [color management](color.md#windows),
 which also describes the displays' side.

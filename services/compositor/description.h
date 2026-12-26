@@ -23,27 +23,45 @@
 namespace desktop::compositor::description {
 
 struct Description {
-  // The window's configuration's preferred description, its output's composition space.
+  // Its primaries are those its output prefers, on the output it is drawn on, whatever `named` and
+  // `custom` say; with sRGB's curve, the whole of the preferred description.
   bool preferred = false;
   // Its primaries, by name or as chromaticities.
   std::optional<display::color::Named> named = display::color::Named::kSrgb;
   std::optional<display::color::Primaries> custom;
-  enum class Transfer { kSrgb, kLinear, kGamma22, kBt1886, kParametric, kPq, kHlg };
+  enum class Transfer {
+    kSrgb,
+    kLinear,
+    kGamma22,
+    kBt1886,
+    kParametric,
+    kPq,
+    kHlg,
+    kExtendedSrgb,
+  };
   Transfer transfer = Transfer::kSrgb;
   // skcms's seven parameters, g, a, b, c, d, e and f, for kParametric.
   std::array<float, 7> parameters{};
   // The luminances of Window.setColor's Luminances, for kPq and kHlg, zero for the usual ones.
   float referenceWhite = 0;
   float peak = 0;
-
-  bool hdr() const {
-    return !preferred && (transfer == Transfer::kPq || transfer == Transfer::kHlg);
-  }
+  // How many times its white the brightest is, for kExtendedSrgb.
+  float headroom = 1;
 };
+
+// The most headroom a description may have: from the least light a display shows as white, 80
+// cd/m², to PQ's brightest.
+constexpr float kMostHeadroom = 125;
 
 // How many times brighter than its white a window's pixels get: more than one only for HDR.
 inline float brightestOf(const Description &described) {
-  if (!described.hdr()) {
+  switch (described.transfer) {
+  case Description::Transfer::kExtendedSrgb:
+    return described.headroom;
+  case Description::Transfer::kPq:
+  case Description::Transfer::kHlg:
+    break;
+  default:
     return 1;
   }
   auto white = described.referenceWhite != 0 ? described.referenceWhite : drawing::kReferenceWhite;
@@ -62,21 +80,39 @@ inline skcms_Matrix3x3 skcmsOf(const display::color::Matrix &matrix) {
   return converted;
 }
 
-// The color space `described` names, `preferred` for the preferred description, or nothing for one
-// that names none: custom primaries that are no display's (display::color::plausible),
-// parameters that are not finite or not a curve Skia can invert as an sRGB-like one, or luminances
-// that are not zero or 1 to 10000 cd/m². A description that is sRGB gives null.
+// sRGB's curve carried on to `headroom` times ordinary white, which is then its one
+// (display::color::headroomScale). Skia takes a linear light of one as ordinary white, so the curve
+// decodes one to the headroom.
+inline skcms_TransferFunction extendedCurve(double headroom) {
+  auto scale = static_cast<float>(display::color::headroomScale(headroom));
+  auto curve = SkNamedTransferFn::kSRGB;
+  curve.a *= scale;
+  curve.c *= scale;
+  curve.d /= scale;
+  return curve;
+}
+
+// The color space `described` names, on an output that prefers `preferred`, null for sRGB; or
+// nothing for one that names none: custom primaries that are no display's
+// (display::color::plausible), parameters that are not finite or not a curve Skia can invert as an
+// sRGB-like one, luminances that are not zero or 1 to 10000 cd/m², or a headroom outside 1 to
+// kMostHeadroom. A description that is sRGB gives null.
 //
 // In linear light, an HDR space's one is its reference white, and its brighter pixels are more,
 // which drawing::toneMap brings back within one.
 inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &described,
                                                        const sk_sp<SkColorSpace> &preferred) {
   using namespace display::color;
-  if (described.preferred) {
-    return preferred && !preferred->isSRGB() ? preferred : nullptr;
-  }
   skcms_Matrix3x3 gamut;
-  if (described.custom) {
+  if (described.preferred) {
+    if (described.transfer == Description::Transfer::kSrgb) {
+      return preferred && !preferred->isSRGB() ? preferred : nullptr;
+    }
+    gamut = SkNamedGamut::kSRGB;
+    if (preferred && !preferred->toXYZD50(&gamut)) {
+      return std::nullopt;
+    }
+  } else if (described.custom) {
     if (!plausible(*described.custom)) {
       return std::nullopt;
     }
@@ -145,6 +181,12 @@ inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &descri
                                                                 : drawing::hlgCurve(peak, white);
     break;
   }
+  case Description::Transfer::kExtendedSrgb:
+    if (!(described.headroom >= 1) || (described.headroom > kMostHeadroom)) {
+      return std::nullopt;
+    }
+    transfer = extendedCurve(described.headroom);
+    break;
   }
   auto space = SkColorSpace::MakeRGB(transfer, gamut);
   if (!space) {
@@ -178,9 +220,7 @@ inline sk_sp<SkColorSpace> displaySpaceOf(const display::color::Characterization
   return SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, skcmsOf(*matrix));
 }
 
-// The color space an output lit in HDR composes in: `primaries`, on sRGB's curve carried on to
-// `headroom` times ordinary white, which is then its one (display::color::headroomScale). Skia
-// takes a linear light of one as ordinary white, so the curve decodes one to the headroom. Null for
+// The color space an output lit in HDR composes in: `primaries` on extendedCurve. Null for
 // primaries that are no display's.
 inline sk_sp<SkColorSpace> hdrSpaceOf(const display::color::Primaries &primaries, double headroom) {
   using namespace display::color;
@@ -188,11 +228,6 @@ inline sk_sp<SkColorSpace> hdrSpaceOf(const display::color::Primaries &primaries
   if (!matrix) {
     return nullptr;
   }
-  auto scale = static_cast<float>(headroomScale(headroom));
-  auto curve = SkNamedTransferFn::kSRGB;
-  curve.a *= scale;
-  curve.c *= scale;
-  curve.d /= scale;
-  return SkColorSpace::MakeRGB(curve, skcmsOf(*matrix));
+  return SkColorSpace::MakeRGB(extendedCurve(headroom), skcmsOf(*matrix));
 }
 } // namespace desktop::compositor::description
