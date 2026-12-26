@@ -1,7 +1,7 @@
 # Mesa port
 
-Mesa is pinned to `836d3e166a4ca671463fb12fd4d1370e68032863`
-(upstream `mesa-26.3.2`), libdrm to `libdrm-2.4.134`, and the Venus protocol, which Venus's
+Mesa is pinned to `fdf425f62482414d8de33b623f2519819b5cb6a0`
+(upstream `mesa-26.3.3`), libdrm to `libdrm-2.4.134`, and the Venus protocol, which Venus's
 headers are generated from, to `v1.1.3`, the release Mesa's wrap names. Their licenses are in
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
 each libdrm and Venus protocol source file.
@@ -65,7 +65,7 @@ well, [mesa-port.py](../../tools/mesa-port.py) therefore gives the cached types 
 Programs flush and invalidate such memory, and on x86-64 the backend does that with `CLFLUSH`,
 since the cache system calls do nothing there. The uncached type also needs KVM to honor the guest's
 caching, which the release's `run.sh` asks for ([release.py](../../tools/release.py)). This is read
-from the sources of Mesa 26.3.2 and virglrenderer; the suite's hosts have no Intel GPU, so it never
+from the sources of Mesa 26.3.3 and virglrenderer; the suite's hosts have no Intel GPU, so it never
 takes this path.
 
 On 2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6

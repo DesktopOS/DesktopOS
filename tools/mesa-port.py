@@ -817,7 +817,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     private = virtio / "intel_virtio_priv.h"
     replace_once(
         private,
-        "   uint32_t next_blob_id;\n   uint32_t refcnt;\n\n   bool vpipe;\n};",
+        "   uint32_t next_blob_id;\n   uint32_t refcnt;\n\n   bool vpipe;\n",
         "   uint32_t next_blob_id;\n   uint32_t refcnt;\n\n   bool vpipe;\n\n"
         "   /* The descriptor the device was opened with, which fds are matched against: on DesktopOS\n"
         "    * no two descriptors are known to share a description. */\n"
@@ -827,8 +827,7 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "   /* The PAT index compressed memory is bound with, or 0 where none may be. */\n"
         "   uint32_t xe_compressed_pat;\n"
         "   uint32_t *xe_timelines;\n"
-        "   uint32_t xe_timeline_count;\n"
-        "};",
+        "   uint32_t xe_timeline_count;\n",
     )
     replace_once(
         private,
@@ -934,8 +933,8 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
     replace_once(
         device,
-        "      close(dev->fd);\n      free(dev);",
-        "      close(dev->fd);\n      free(dev->xe_timelines);\n      free(dev);",
+        "      vdrm_device_close(dev->vdrm);\n      close(dev->fd);\n",
+        "      vdrm_device_close(dev->vdrm);\n      close(dev->fd);\n      free(dev->xe_timelines);\n",
     )
     # xe's ioctls share numbers with i915's, so a context speaking xe takes the driver's own, those
     # in DRM's driver range, before the i915 commands see them. DRM's own (syncobjs above the range,
