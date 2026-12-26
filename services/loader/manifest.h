@@ -547,6 +547,11 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
 // started with rather than what it uses itself. See library/loader.md#bounded-launches.
 Permissions authorityOf(const Permissions &permissions, const Permissions *ceiling);
 
+// Whether a program `declared` as it is opens windows of its own, so that it is not a command-line
+// program: whether it declares `windows`, with a scope or without. `windows:automate` alone, which
+// is for other programs' windows, does not say so, and nor does having no declaration.
+bool opensWindows(const Permissions &declared);
+
 // Where an opened program keeps what it remembers, which it may write: /User/State/<program>. See
 // library/settings.md#program-state.
 std::string dataDirectory(std::string_view program);

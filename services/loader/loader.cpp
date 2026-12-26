@@ -877,12 +877,10 @@ struct StartOptions {
   }
 
   // Whether a program `declared` as it is starts in a Terminal of its own rather than by itself:
-  // one that does not declare `windows`, which one without a manifest does not. Not one given
-  // handles, which its launcher means to go on using with it.
+  // one that opens no windows. Not one given handles, which its launcher means to go on using with
+  // it.
   bool needTerminal(const loader::Permissions &declared) const {
-    std::vector<std::string> scopes;
-    return terminal && !any() && handles.empty() &&
-           (declared.full || !loader::allows(declared, "windows", scopes));
+    return terminal && !any() && handles.empty() && !loader::opensWindows(declared);
   }
 
   // How the Terminal that a program `declared` as it is runs in is started: under the same

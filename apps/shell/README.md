@@ -29,7 +29,7 @@ It is a [launcher](../../library/ui/launcher.md) of the UI library's, as each ap
 
 The shell starts nothing itself: the [Open service](../../services/open.md) opens what the
 launcher asks for as itself (see [Opening programs](launcher.md#opening-programs)), and a program
-that declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
+that opens no windows, such as `zsh` or `top`, runs in a new Terminal window
 (see [Terminal launches](#terminal-launches)), and anything else starts by itself. Launch failures
 appear on the bar at the start of the spacer, when they fit there. The clock wakes at minute boundaries, or every second
 while its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
@@ -308,7 +308,8 @@ Only that child and the programs it passes the slave end on to write to the wind
 A program started with no streams has no terminal (see
 [standard streams](../../services/output.md#standard-streams)), so the Loader
 starts a command-line program launched from the bar as `Terminal --hold program`, in
-a window of its own rather than one already open. See
+a window of its own rather than one already open. A command-line program is one that declares no use
+of `windows`, or only `windows:automate`, which is for other programs' windows. See
 [terminal behavior](../../services/terminal.md) for stream and foreground contracts.
 
 ## Compositor integration

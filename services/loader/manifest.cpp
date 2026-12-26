@@ -897,6 +897,12 @@ std::string dataDirectory(std::string_view program) {
   return "/User/State/" + std::string(program);
 }
 
+bool opensWindows(const Permissions &declared) {
+  return !declared.full && std::ranges::any_of(declared.uses, [](const std::string &entry) {
+    return splitUse(entry).name == "windows" && entry != "windows:automate";
+  });
+}
+
 bool installedBundle(std::string_view bundle) {
   return filesystem::view::checkPath(bundle) &&
          (filesystem::view::components(bundle).size() ==

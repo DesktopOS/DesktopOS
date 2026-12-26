@@ -426,6 +426,28 @@ int run() {
     }
   }
 
+  // Which programs open windows of their own, and so do not start in a Terminal.
+  {
+    auto expectWindows = [&](std::vector<std::string> uses, bool opens) {
+      loader::Permissions declared;
+      declared.uses = std::move(uses);
+      if (loader::opensWindows(declared) != opens) {
+        std::fprintf(stderr, "A program was wrongly said %sto open windows.\n",
+                     opens ? "not " : "");
+        ++failures;
+      }
+    };
+    expectWindows({"windows", "windows:automate"}, true);
+    expectWindows({"network:internet", "windows:bar"}, true);
+    expectWindows({"windows:automate"}, false);
+    expectWindows({"network:internet"}, false);
+    expectWindows({}, false);
+    if (loader::opensWindows(loader::fullAccess())) {
+      std::fprintf(stderr, "A program with no declaration was said to open windows.\n");
+      ++failures;
+    }
+  }
+
   // Restricted launches: what a request may ask for, what a restricted set allows, and what a
   // restricted launcher passes on. See library/loader.md#restricted-launch.
   {

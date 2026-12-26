@@ -27,9 +27,10 @@ interface Loader {
   # program's terminal. A ring given with a channel for the same stream is closed unused. See
   # services/files.md#pipes and services/terminal.md#pseudoterminals.
   #
-  # `terminal` asks for a program that is given no streams and declares no use of `windows` to run
-  # in a new Terminal window, as a person launching a command-line program expects. The process is
-  # then that Terminal's, which ends with the program's status once its window is closed.
+  # `terminal` asks for a program that is given no streams and declares no use of `windows`, or only
+  # `windows:automate`, to run in a new Terminal window, as a person launching a command-line program
+  # expects. The process is then that Terminal's, which ends with the program's status once its
+  # window is closed.
   #
   # The process handle can wait for the process, read its exit code, post to its attention object
   # (kernel/attention.md), suspend it (processSuspend, as a shell stops a job) and end it. With `debug` it has every right instead, so the caller can
