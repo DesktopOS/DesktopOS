@@ -607,6 +607,7 @@ boost_libs = [
   # boost::json and its dependencies. Only the programs that read manifests or settings JSON compile
   # against these (see program_extra_flags in the top-level meson.build), but the include list is
   # shared, since which libraries are populated depends on the checkout, not the consumer.
+  'charconv',
   'compat',
   'container',
   'container_hash',
@@ -637,6 +638,10 @@ foreach lib : boost_libs
     boost_missing += 'libs/' + lib
   endif
 endforeach
+
+# Boost.JSON writes numbers with Boost.Charconv's to_chars, whose compiled half has no header like
+# Boost.JSON's src.hpp. The files that include src.hpp include its source, to_chars.cpp, too.
+boost_include += '-isystem' + boost / 'libs' / 'charconv' / 'src'
 
 if boost_missing.length() > 0
   error(

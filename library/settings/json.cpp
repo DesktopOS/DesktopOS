@@ -12,6 +12,9 @@
 #include <limits>
 #include <settings/path.h>
 
+// Boost.Charconv's compiled half, which Boost.JSON writes numbers with.
+#include <to_chars.cpp>
+
 namespace desktop::settings {
 namespace {
 bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,

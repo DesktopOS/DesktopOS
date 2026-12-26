@@ -15,3 +15,6 @@
 // object the Loader builds, and so that the warnings a large third-party header set produces are
 // not mixed in with ours.
 #include <boost/json/src.hpp>
+
+// Boost.Charconv's compiled half, which Boost.JSON writes numbers with.
+#include <to_chars.cpp>
