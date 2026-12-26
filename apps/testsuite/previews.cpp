@@ -427,20 +427,55 @@ base::Task overtaken(ui::files::Previewer &previewer, std::string path,
   into->done = true;
 }
 
+// Turns the suite's media extension on or off in system.media, which the Media service follows.
+bool turnExtension(bool on) {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.media", error);
+  if (!store) {
+    return false;
+  }
+  if (on) {
+    return store->reset("disabled", error) && store->save(error);
+  }
+  settings::Value::Array disabled{settings::Value(kMediaFixture)};
+  return store->set("disabled", settings::Value(std::move(disabled)), error) && store->save(error);
+}
+
+// Whether system.media has the suite's media extension off, as a run stopped between turning it off
+// and on again leaves the volume.
+bool extensionIsOff() {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.media", error);
+  const auto *off = store ? store->get("disabled") : nullptr;
+  return off && off->isArray() &&
+         std::ranges::any_of(off->asArray(), [](const settings::Value &each) {
+           return each.isString() && each.asString() == kMediaFixture;
+         });
+}
+
 // The suite's media extension decodes sound through the protocol, as Previewer has it do: the Media
 // service gives the extension that decodes IMA ADPCM, which turns a block whose first sample is
-// 1000 and whose steps are all naught into 801 samples of 1000.
-void extensionSound(Checks &checks) {
+// 1000 and whose steps are all naught into 801 samples of 1000. `turnedOn` is whether the extension
+// was turned on just now, which the service may take a moment to follow.
+void extensionSound(Checks &checks, bool turnedOn) {
   auto opened = base::openService("media");
   if (!checks.check(opened.ok(), "the Media service is reached")) {
     return;
   }
   base::rpc::Client transport(opened.handles.service.take(), rpc::MediaExtensions::kInterfaceId);
   rpc::MediaExtensions::Client service(transport);
-  auto request = service.decoderRequest();
-  request.setCodec("adpcm-ima");
-  auto answered = request.send().wait();
+  auto ask = [&service] {
+    auto request = service.decoderRequest();
+    request.setCodec("adpcm-ima");
+    return request.send().wait();
+  };
+  auto answered = ask();
   auto channel = answered.ok() ? answered.handles.extension.take() : base::Channel();
+  for (int tries = 0; turnedOn && tries < 40 && !channel.valid(); ++tries) {
+    usleep(100'000);
+    answered = ask();
+    channel = answered.ok() ? answered.handles.extension.take() : base::Channel();
+  }
   if (!checks.check(answered.ok() &&
                         std::string_view(answered.results().getProgram().cStr()) == kMediaFixture &&
                         channel.valid(),
@@ -1039,21 +1074,8 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
 
     // An extension turned off in system.media is not used, from the next file opened, until it is
     // turned on again. The Media service follows the domain's file, which may take a moment.
-    auto turnOff = [](bool off) {
-      settings::Diagnostic error;
-      auto store = settings::domain::open({}, "system.media", error);
-      if (!store) {
-        return false;
-      }
-      if (off) {
-        settings::Value::Array disabled{settings::Value(kMediaFixture)};
-        return store->set("disabled", settings::Value(std::move(disabled)), error) &&
-               store->save(error);
-      }
-      return store->reset("disabled", error) && store->save(error);
-    };
     auto unused = false;
-    if (checks.check(turnOff(true), "an extension is turned off")) {
+    if (checks.check(turnExtension(false), "an extension is turned off")) {
       for (int tries = 0; tries < 40 && !unused; ++tries) {
         preview = co_await previewer.decode(folder + "/extension.avi", 64, 64);
         unused = preview.status == Status::Unknown && preview.format == "AVI";
@@ -1066,7 +1088,7 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     }
     checks.check(unused, "an extension turned off is not used");
     auto used = false;
-    if (checks.check(turnOff(false), "an extension is turned on again")) {
+    if (checks.check(turnExtension(true), "an extension is turned on again")) {
       for (int tries = 0; tries < 40 && !used; ++tries) {
         preview = co_await previewer.decode(folder + "/extension.avi", 64, 64);
         used = preview.status == Status::Decoded;
@@ -1346,7 +1368,12 @@ int usePreviews(std::string media) {
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
       "the pictures are written");
 
-  extensionSound(checks);
+  auto left = extensionIsOff();
+  if (left) {
+    base::logInfo("The media extension was off, as a run that was stopped leaves it.");
+    checks.check(turnExtension(true), "an extension left off is turned on");
+  }
+  extensionSound(checks, left);
 
   {
     base::Executor executor;
