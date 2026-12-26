@@ -46,7 +46,7 @@ index 0000000..8d55ee5
 +    STDOUT_FILENO,
 +};
 diff --git a/src/new/mod.rs b/src/new/mod.rs
-index 5f3accb..d06d982 100644
+index e4d0325..edc345e 100644
 --- a/src/new/mod.rs
 +++ b/src/new/mod.rs
 @@ -53,6 +53,9 @@ cfg_if! {
@@ -2468,20 +2468,20 @@ index 0000000..08c72c2
 +pub const MINSIGSTKSZ: size_t = 2048;
 +pub const SIGSTKSZ: size_t = 8192;
 diff --git a/src/unix/mod.rs b/src/unix/mod.rs
-index 62d48c9..3e6d264 100644
+index 21fa279..0f0028a 100644
 --- a/src/unix/mod.rs
 +++ b/src/unix/mod.rs
-@@ -295,7 +295,8 @@ cfg_if! {
-     if #[cfg(not(any(
+@@ -296,7 +296,8 @@ cfg_if! {
          target_os = "nto",
          target_os = "qnx",
--        target_os = "l4re"
-+        target_os = "l4re",
+         target_os = "l4re",
+-        target_os = "hurd"
++        target_os = "hurd",
 +        target_os = "desktopos"
      )))] {
          pub const USRQUOTA: c_int = 0;
          pub const GRPQUOTA: c_int = 1;
-@@ -655,6 +656,8 @@ cfg_if! {
+@@ -657,6 +658,8 @@ cfg_if! {
          #[link(name = "bsd")]
          #[link(name = "pthread")]
          extern "C" {}
@@ -2490,7 +2490,7 @@ index 62d48c9..3e6d264 100644
      } else {
          #[link(name = "c")]
          #[link(name = "m")]
-@@ -667,6 +670,7 @@ cfg_if! {
+@@ -669,6 +672,7 @@ cfg_if! {
  cfg_if! {
      if #[cfg(not(any(
          target_os = "hurd",
@@ -2498,7 +2498,7 @@ index 62d48c9..3e6d264 100644
          all(target_os = "linux", target_env = "gnu")
      )))] {
          extern_ty! {
-@@ -2556,6 +2560,9 @@ cfg_if! {
+@@ -2569,6 +2573,9 @@ cfg_if! {
      } else if #[cfg(target_os = "hurd")] {
          mod hurd;
          pub use self::hurd::*;

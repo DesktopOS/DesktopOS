@@ -10,22 +10,22 @@ one vendored, which carries no DesktopOS module.
  2 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/library/Cargo.lock b/library/Cargo.lock
-index 98fa2c511..4d5718c3e 100644
+index bd631440..06d20e5f 100644
 --- a/library/Cargo.lock
 +++ b/library/Cargo.lock
 @@ -153,9 +153,7 @@ dependencies = [
  
  [[package]]
  name = "libc"
--version = "0.2.189"
+-version = "0.2.191"
 -source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
-+version = "0.2.191"
+-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++version = "0.2.192"
  dependencies = [
   "rustc-std-workspace-core",
  ]
 diff --git a/library/Cargo.toml b/library/Cargo.toml
-index 788c990c1..0f24a296e 100644
+index 788c990c..0f24a296 100644
 --- a/library/Cargo.toml
 +++ b/library/Cargo.toml
 @@ -88,3 +88,8 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }

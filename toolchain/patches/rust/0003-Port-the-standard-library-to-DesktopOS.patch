@@ -29,7 +29,7 @@ MetadataExt and the raw types.
  create mode 100644 library/std/src/os/desktopos/raw.rs
 
 diff --git a/library/std/build.rs b/library/std/build.rs
-index 98856b58d..e8213ebb6 100644
+index 98856b58..e8213ebb 100644
 --- a/library/std/build.rs
 +++ b/library/std/build.rs
 @@ -51,6 +51,7 @@ fn main() {
@@ -42,7 +42,7 @@ index 98856b58d..e8213ebb6 100644
          || target_os == "zkvm"
 diff --git a/library/std/src/os/desktopos/fs.rs b/library/std/src/os/desktopos/fs.rs
 new file mode 100644
-index 000000000..abdb871c9
+index 00000000..abdb871c
 --- /dev/null
 +++ b/library/std/src/os/desktopos/fs.rs
 @@ -0,0 +1,364 @@
@@ -412,7 +412,7 @@ index 000000000..abdb871c9
 +}
 diff --git a/library/std/src/os/desktopos/mod.rs b/library/std/src/os/desktopos/mod.rs
 new file mode 100644
-index 000000000..a3c4f4e8c
+index 00000000..a3c4f4e8
 --- /dev/null
 +++ b/library/std/src/os/desktopos/mod.rs
 @@ -0,0 +1,7 @@
@@ -425,7 +425,7 @@ index 000000000..a3c4f4e8c
 +pub mod raw;
 diff --git a/library/std/src/os/desktopos/raw.rs b/library/std/src/os/desktopos/raw.rs
 new file mode 100644
-index 000000000..72f680cad
+index 00000000..72f680ca
 --- /dev/null
 +++ b/library/std/src/os/desktopos/raw.rs
 @@ -0,0 +1,41 @@
@@ -471,7 +471,7 @@ index 000000000..72f680cad
 +#[stable(feature = "pthread_t", since = "1.8.0")]
 +pub type pthread_t = *mut c_void;
 diff --git a/library/std/src/os/mod.rs b/library/std/src/os/mod.rs
-index 8068f92bc..815bbef60 100644
+index f95c6ac8..9435c56a 100644
 --- a/library/std/src/os/mod.rs
 +++ b/library/std/src/os/mod.rs
 @@ -89,6 +89,8 @@ pub mod aix;
@@ -484,7 +484,7 @@ index 8068f92bc..815bbef60 100644
  pub mod dragonfly;
  #[cfg(target_os = "emscripten")]
 diff --git a/library/std/src/os/unix/mod.rs b/library/std/src/os/unix/mod.rs
-index 436062cf0..c873bc47b 100644
+index 436062cf..c873bc47 100644
 --- a/library/std/src/os/unix/mod.rs
 +++ b/library/std/src/os/unix/mod.rs
 @@ -46,6 +46,8 @@ mod platform {
@@ -497,7 +497,7 @@ index 436062cf0..c873bc47b 100644
      pub use crate::os::dragonfly::*;
      #[cfg(target_os = "emscripten")]
 diff --git a/library/std/src/sys/args/unix.rs b/library/std/src/sys/args/unix.rs
-index 197931d8c..138d05ae8 100644
+index 197931d8..138d05ae 100644
 --- a/library/std/src/sys/args/unix.rs
 +++ b/library/std/src/sys/args/unix.rs
 @@ -85,6 +85,7 @@ pub fn args() -> Args {
@@ -509,10 +509,10 @@ index 197931d8c..138d05ae8 100644
  mod imp {
      use crate::ffi::c_char;
 diff --git a/library/std/src/sys/fd/unix.rs b/library/std/src/sys/fd/unix.rs
-index aa84f6bc2..aa0ed1f1f 100644
+index 6ebbc6af..e7caf8c1 100644
 --- a/library/std/src/sys/fd/unix.rs
 +++ b/library/std/src/sys/fd/unix.rs
-@@ -577,6 +577,7 @@ impl FileDesc {
+@@ -581,6 +581,7 @@ impl FileDesc {
          target_os = "nto",
          target_os = "qnx",
          target_os = "wasi",
@@ -520,7 +520,7 @@ index aa84f6bc2..aa0ed1f1f 100644
      )))]
      pub fn set_cloexec(&self) -> io::Result<()> {
          unsafe {
-@@ -602,6 +603,7 @@ impl FileDesc {
+@@ -606,6 +607,7 @@ impl FileDesc {
          target_os = "nto",
          target_os = "qnx",
          target_os = "wasi",
@@ -529,7 +529,7 @@ index aa84f6bc2..aa0ed1f1f 100644
      pub fn set_cloexec(&self) -> io::Result<()> {
          unsafe {
 diff --git a/library/std/src/sys/io/error/unix.rs b/library/std/src/sys/io/error/unix.rs
-index 5f60abf9d..8e0dba30d 100644
+index 5f60abf9..8e0dba30 100644
 --- a/library/std/src/sys/io/error/unix.rs
 +++ b/library/std/src/sys/io/error/unix.rs
 @@ -18,6 +18,7 @@ unsafe extern "C" {
@@ -541,10 +541,10 @@ index 5f60abf9d..8e0dba30d 100644
          link_name = "__errno_location"
      )]
 diff --git a/library/std/src/sys/paths/unix.rs b/library/std/src/sys/paths/unix.rs
-index e023451b1..ad9b1eb77 100644
+index 756c5ec2..f731045c 100644
 --- a/library/std/src/sys/paths/unix.rs
 +++ b/library/std/src/sys/paths/unix.rs
-@@ -282,6 +282,19 @@ pub fn current_exe() -> io::Result<PathBuf> {
+@@ -281,6 +281,19 @@ pub fn current_exe() -> io::Result<PathBuf> {
      }
  }
  
@@ -565,7 +565,7 @@ index e023451b1..ad9b1eb77 100644
  pub fn current_exe() -> io::Result<PathBuf> {
      let mut e = crate::fs::read("/proc/self/exefile")?;
 diff --git a/library/std/src/sys/process/unix/unix.rs b/library/std/src/sys/process/unix/unix.rs
-index aa47fcb33..c1a691e2f 100644
+index d1262ba3..721fdb02 100644
 --- a/library/std/src/sys/process/unix/unix.rs
 +++ b/library/std/src/sys/process/unix/unix.rs
 @@ -7,6 +7,7 @@ use libc::{c_int, pid_t};
@@ -664,7 +664,7 @@ index aa47fcb33..c1a691e2f 100644
              Some(cwd) => {
                  if cfg!(target_vendor = "apple") {
 diff --git a/library/std/src/sys/random/mod.rs b/library/std/src/sys/random/mod.rs
-index bc3dd5017..4ca874302 100644
+index 23f6ce8d..10f5bcec 100644
 --- a/library/std/src/sys/random/mod.rs
 +++ b/library/std/src/sys/random/mod.rs
 @@ -28,7 +28,7 @@ cfg_select! {
@@ -677,7 +677,7 @@ index bc3dd5017..4ca874302 100644
          pub use getentropy::fill_bytes;
      }
 diff --git a/library/std/src/sys/thread/unix.rs b/library/std/src/sys/thread/unix.rs
-index b7908dea2..d5b867d21 100644
+index b7908dea..d5b867d2 100644
 --- a/library/std/src/sys/thread/unix.rs
 +++ b/library/std/src/sys/thread/unix.rs
 @@ -166,6 +166,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
