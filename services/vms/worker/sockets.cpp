@@ -1286,10 +1286,14 @@ void Sockets::serve(Connection &connection) {
       break;
     }
     // The caller has gone: the guest is told, and what it sends from now on is dropped.
-    (void)base::handleClose(connection.channel);
-    connection.channel = ChannelHandle();
     connection.forwarded += static_cast<uint32_t>(connection.toHost.size());
     connection.toHost.clear();
+    if (connection.hostPort == agent::kDesktopPort) {
+      // A command of the host's that has ended, whose last output and status are still to be read.
+      break;
+    }
+    (void)base::handleClose(connection.channel);
+    connection.channel = ChannelHandle();
     connection.toGuest.clear();
     connection.hostEnded = true;
   }

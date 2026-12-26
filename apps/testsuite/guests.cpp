@@ -1671,6 +1671,11 @@ int testLinuxDesktop() {
              "desktop missing-command 2>/dev/null",
          127, "1\n0\n13\n2\n1\n2\n");
   expect("Diagnose", "desktop logview | grep -c . >/dev/null && echo read", 0, "read\n");
+  // A command that ends with input still to come gives its status all the same.
+  expect("Inspect",
+         "for i in $(seq 20); do seq 100000 | desktop missing-command 2>/dev/null; echo $?; done | "
+         "uniq",
+         0, "127\n");
 
   // Its words, its input and its output, each more than is carried at once, its folder and its
   // status. What sudo starts, without the variable that names the command, has what the last that

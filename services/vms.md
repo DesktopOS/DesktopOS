@@ -1269,10 +1269,11 @@ had been replaced.
 `linux` runs [the host's commands](#desktop-commands-in-linux) from `system`: that there are none
 without a profile, that `Inspect` lists settings and programs and neither changes a setting nor
 reads the log, which `Diagnose` does, that words, a megabyte of input and output, the terminal's
-size, the folder and the exit status go through, that a profile giving more than the shared guest
-and an isolated one have gives each its own folders and network, and that a command ends with
-`desktop` and with `linux`. The host test `commands for Linux`
-([authority_test.cpp](vms/authority_test.cpp)) checks how a profile is narrowed.
+size, the folder and the exit status go through, that a command which ends before its input does
+still gives its status, that a profile giving more than the shared guest and an isolated one have
+gives each its own folders and network, and that a command ends with `desktop` and with `linux`. The
+host test `commands for Linux` ([authority_test.cpp](vms/authority_test.cpp)) checks how a profile
+is narrowed.
 
 Late in the run, `linuxPauses` waits for the idle guest to pause, and checks that
 it unplugged some of what it grew by and that a command resumes it with the time of day, then leaves

@@ -62,6 +62,8 @@ The guest's address is 3 and the host's 2.
   that runs the command answers with Output and Exit. No arguments in Start ask for the guide
   `desktop --help` prints. The host reads only a terminal's variables, `TERM` and `COLORTERM`, of
   Start's, and ignores its image, Terminal and `allowed`. Either end closing the connection ends the command.
+  The host closes it after Exit: what it sent first still reaches `desktop`, and input the command did
+  not read is dropped.
 
 ## Messages
 
