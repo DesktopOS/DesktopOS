@@ -19,12 +19,11 @@ result with the command, configuration and date, and the failures that remain.
 
 ## Name lookups through the system's resolver
 
-Go's own resolver reads `/etc/resolv.conf` and asks the network service's DNS servers itself.
-The C library's `getaddrinfo` asks the network service's resolver, which knows more of the
-system's configuration. A program built with cgo calls it only when `net` would choose it on Linux
-([README.md#go](README.md#the-standard-library)). Preferring it on DesktopOS, and calling it through
-trampolines in programs without cgo, as Go on macOS does (`net/cgo_unix_syscall.go`), would make it
-the default.
+A program built with cgo resolves names with the C library's `getaddrinfo`, which asks the network
+service's resolver ([README.md](README.md#the-standard-library-1)). One built without cgo uses Go's
+own, which reads `/etc/resolv.conf` and asks the DNS servers itself, so it does not know which
+servers know which names. Calling `getaddrinfo` through trampolines there, as Go on macOS does
+(`net/cgo_unix_syscall.go`), would give both the same answers.
 
 ## Diagnostics
 

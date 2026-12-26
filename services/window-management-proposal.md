@@ -3,8 +3,9 @@
 This is a proposal for where window management goes next. What the compositor does, including
 stacks of tabbed windows, floating windows, workspaces kept across restarts, where an
 application's windows go back to, and the decisions behind them, is described in
-[windows.md](windows.md#layout-and-decorations). This document holds only what is still ahead;
-each item moves into windows.md as it lands.
+[windows.md](windows.md#layout-and-decorations), and how windows come back after a restart in
+[restore.md](restore.md). This document holds only what is still ahead; each item moves into
+windows.md as it lands.
 
 The aim is that the computer manages window geometry and the person manages intent: windows
 fill useful, non-overlapping parts of the screen, arrangements persist, an application comes back
@@ -34,6 +35,4 @@ to where it was, and floating is an explicit exception rather than the default.
 - The [launcher](../apps/shell/launcher.md), which lists applications, workspaces, settings and
   commands, also finds files.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.
-- Launching a workspace's applications when it is first activated, then full session restore
-  through a protocol applications opt into.
 - An optional focus-follows-pointer setting; click-to-focus with click-through stays the default.

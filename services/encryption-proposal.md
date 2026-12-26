@@ -409,7 +409,7 @@ changes V after a leak.
   them first.
 - **Compressed chunks** are rewritten as they are stored, without decompressing them
   ([compression](desktopfs-format-proposal.md#compression)).
-- **Shared blocks** stay shared: the pass rewrites each once and remembers where it went
+- **Shared blocks** are rewritten for each file that names them, so the files no longer share them
   ([clones](desktopfs-format-proposal.md#clones)).
 - **The volume's own structures** are rewritten as a commit rewrites anything it changes.
 - **Never writing in the clear is better than converting.** A volume formatted encrypted, by
@@ -568,7 +568,7 @@ lays out the key area and the pointers' key generations.
    the recovery key, `tools/run.py --tpm` and `tools/drive.py --tpm`, and the suite's `useTpm`. Not
    built: the Settings page saying whether a TPM is used, and setting the TPM's lockout, which is left
    as its owner set it.
-7. **Other volumes**: slots under U, asking when one is attached, and `lock unlock`.
+7. **Other volumes**: slots under U, and asking when one is attached. `lock unlock` is built.
 
 ## Later
 

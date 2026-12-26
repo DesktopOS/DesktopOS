@@ -365,7 +365,7 @@ Ninja does not see that tree, so delete `build/<arch>/GoFixture` to have the fix
 |---|---|
 | [0001](patches/go/0001-Add-the-desktopos-GOOS-to-the-toolchain.patch) | Adds `desktopos` to Go's systems, in the `unix` family, and teaches the toolchain to link it: always externally, as a position-independent executable, with the C library's calls left for the C linker. See [linking](#linking). |
 | [0002](patches/go/0002-Port-the-runtime-to-DesktopOS.patch) | Ports the runtime and `runtime/cgo`. See [the runtime](#the-runtime) and [cgo](#cgo). |
-| [0003](patches/go/0003-Port-syscall-and-os-to-DesktopOS.patch) | Ports `syscall`, `internal/syscall/unix`, `internal/poll` and `os`. See [the standard library](#the-standard-library). |
+| [0003](patches/go/0003-Port-syscall-and-os-to-DesktopOS.patch) | Ports `syscall`, `internal/syscall/unix`, `internal/poll` and `os`. See [the standard library](#the-standard-library-1). |
 | [0004](patches/go/0004-Port-net-crypto-and-archive-tar-to-DesktopOS.patch) | Ports `net`, its cgo resolver among it, `crypto/x509`'s and `crypto/rand`'s sources and `archive/tar`. |
 
 ### Calling the system
