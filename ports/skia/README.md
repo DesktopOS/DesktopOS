@@ -1,6 +1,6 @@
 # Skia port
 
-The source submodule is pinned to `8dd5129a33854d117f550aa9e2fb495a6d4b209c`
+The source submodule is pinned to `f8a878386208ba3d41be6cdcdef9d9b34e3b2d31`
 (upstream `chrome/m159`). Its BSD license is in
 [external/skia/LICENSE](../../external/skia/LICENSE). A few upstream files are built from patched
 copies, which leaves the submodule as upstream has it ([Patches](#patches)).
