@@ -76,6 +76,11 @@ bool Control::act(Tree &tree, Node &node, Act act) const {
 }
 
 bool Control::set(Tree &, Node &, std::string_view) const { return false; }
+std::vector<std::string> Control::lines(const Tree &, const Node &, size_t, size_t) const {
+  return {};
+}
+sk_sp<SkImage> Control::image(const Tree &, const Node &) const { return nullptr; }
+bool Control::sort(Tree &, Node &, const description::Order &) const { return false; }
 
 std::vector<description::Row> Control::rows(const Tree &, const Node &, size_t, size_t) const {
   return {};

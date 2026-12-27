@@ -283,6 +283,110 @@ base::Async<SystemCallError> Controls::rows(std::string_view path, description::
   co_return SystemCallError::kBusy;
 }
 
+base::Async<SystemCallError> Controls::lines(std::string_view path, description::Lines &into,
+                                             uint64_t first, uint64_t count, uint64_t *generation) {
+  std::string asked(path);
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    std::optional<uint64_t> since;
+    bool changed = false;
+    std::vector<std::string> read;
+    while (true) {
+      auto request = state_->controls.linesRequest();
+      request.setPath(asked);
+      request.setFirst(first + read.size());
+      request.setCount(static_cast<uint32_t>(std::min<uint64_t>(count - read.size(), UINT32_MAX)));
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        co_return answered.status();
+      }
+      auto now = answered.results().getGeneration();
+      if (since && *since != now) {
+        changed = true;
+        break;
+      }
+      since = now;
+      description::read(answered.results().getLines(), into);
+      auto given = into.lines.size();
+      std::ranges::move(into.lines, std::back_inserter(read));
+      if (given == 0 || read.size() >= count || first + read.size() >= into.count) {
+        break;
+      }
+    }
+    if (!changed) {
+      into.first = first;
+      into.lines = std::move(read);
+      if (generation) {
+        *generation = *since;
+      }
+      co_return SystemCallError::kSuccess;
+    }
+  }
+  co_return SystemCallError::kBusy;
+}
+
+base::Async<SystemCallError> Controls::image(std::string_view path, uint32_t width, uint32_t height,
+                                             description::Pixels &into) {
+  std::string asked(path);
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    into = {};
+    bool changed = false;
+    while (true) {
+      auto stride = size_t{into.image.width} * 3;
+      auto request = state_->controls.imageRequest();
+      request.setPath(asked);
+      request.setWidth(width);
+      request.setHeight(height);
+      request.setFirst(stride ? static_cast<uint32_t>(into.bytes.size() / stride) : 0);
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        co_return answered.status();
+      }
+      description::Image image;
+      description::read(answered.results().getImage(), image);
+      auto pixels = answered.results().getPixels();
+      changed = !into.bytes.empty() && image != into.image;
+      if (changed) {
+        break;
+      }
+      into.image = image;
+      into.bytes.insert(into.bytes.end(), pixels.begin(), pixels.end());
+      auto whole = size_t{image.width} * image.height * 3;
+      if (into.bytes.size() == whole) {
+        co_return SystemCallError::kSuccess;
+      }
+      // Rows that are not whole, or none, or too many, are no picture.
+      if (pixels.size() == 0 || into.bytes.size() > whole || image.width > kLargestImage ||
+          image.height > kLargestImage || pixels.size() % (size_t{image.width} * 3) != 0) {
+        into = {};
+        co_return SystemCallError::kInvalid;
+      }
+    }
+  }
+  into = {};
+  co_return SystemCallError::kBusy;
+}
+
+base::Async<SystemCallError> Controls::sort(std::string_view path, const description::Order &order,
+                                            uint64_t *generation) {
+  auto request = state_->controls.sortRequest();
+  request.setPath(capnp::Text::Reader(path.data(), path.size()));
+  request.setColumn(order.column);
+  request.setDescending(order.descending);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    co_return answered.status();
+  }
+  if (generation) {
+    *generation = answered.results().getGeneration();
+  }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> Controls::dismiss() {
+  auto answered = co_await state_->controls.dismissRequest().send();
+  co_return answered.ok() ? SystemCallError::kSuccess : answered.status();
+}
+
 base::Async<SystemCallError> Controls::set(std::string_view path, std::string_view value,
                                            uint64_t *generation) {
   auto request = state_->controls.setRequest();

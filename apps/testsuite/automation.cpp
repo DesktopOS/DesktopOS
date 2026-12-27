@@ -14,6 +14,7 @@
 #include <base/timer.h>
 #include <chrono>
 #include <description/description.h>
+#include <drawing/raster.h>
 #include <fcntl.h>
 #include <functional>
 #include <memory>
@@ -23,8 +24,10 @@
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <ui/editor/editor.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
+#include <ui/image.h>
 #include <unistd.h>
 #include <vector>
 #include <window/window.h>
@@ -138,7 +141,14 @@ struct Model {
   ui::State<ui::TableSort> sort{{"size", true}};
   // Whether the window also shows more controls in one column than an answer holds.
   bool crowded = false;
+  // An outline of two rows, the second beneath the first; a dialog over the window; an editor's
+  // text; and a picture whose left half is red and right half blue.
+  ui::State<std::optional<size_t>> branch{0};
+  bool opened = false, asking = false, dismissed = false;
+  std::shared_ptr<ui::editor::Document> document = std::make_shared<ui::editor::Document>();
+  sk_sp<SkImage> picture;
   int applied = 0, searched = 0;
+  bool agreed = false;
   bool worked = false;
   // What a wait for a change heard, which outlives the check that waits for it.
   bool heard = false;
@@ -155,6 +165,32 @@ ui::TableRow fileRow(size_t index) {
           .identity = "/files/" + name};
 }
 
+// Enough lines that reading them takes several answers, one of them longer than is sent.
+constexpr size_t kLines = 5000, kLongLine = 7;
+std::string lineOf(size_t index) {
+  return index == kLongLine ? std::string(3 * description::kMaximumValue, 'x')
+                            : "line " + std::to_string(index);
+}
+std::string manyLines() {
+  std::string text;
+  for (size_t index = 0; index < kLines; ++index) {
+    text += (index ? "\n" : "") + lineOf(index);
+  }
+  return text;
+}
+
+constexpr uint32_t kPictureWidth = 600, kPictureHeight = 300;
+sk_sp<SkImage> twoColors() {
+  std::vector<uint32_t> pixels(size_t{kPictureWidth} * kPictureHeight);
+  for (size_t index = 0; index < pixels.size(); ++index) {
+    pixels[index] = index % kPictureWidth < kPictureWidth / 2 ? 0xffff0000 : 0xff0000ff;
+  }
+  const SkPixmap from(SkImageInfo::Make(kPictureWidth, kPictureHeight, kBGRA_8888_SkColorType,
+                                        kOpaque_SkAlphaType, SkColorSpace::MakeSRGB()),
+                      pixels.data(), kPictureWidth * 4);
+  return SkImages::RasterFromPixmapCopy(from);
+}
+
 // Enough labels that reading them takes several answers.
 constexpr size_t kCrowd = 1000;
 ui::Element crowd() {
@@ -169,7 +205,7 @@ ui::Element crowd() {
 struct Reached {
   explicit Reached(base::Executor &executor) : desktop(executor), trusted(executor) {}
   automation::Desktop desktop;
-  std::unique_ptr<automation::Controls> controls;
+  std::unique_ptr<automation::Controls> controls, dialog;
   std::unique_ptr<base::rpc::Client> chooser;
   window::Window trusted;
 };
@@ -415,6 +451,110 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   check(co_await controls.settle() == SystemCallError::kSuccess && model.worked,
         "settling waits for the work the button started");
 
+  // Sorting and opening a row of an outline, as the header and Right and Left do.
+  check(co_await controls.sort("files", {"name", false}) == SystemCallError::kSuccess &&
+            model.sort.get() == ui::TableSort{"name", false},
+        "a table is sorted by a column");
+  check(co_await controls.sort("files", {"missing", false}) == SystemCallError::kInvalid,
+        "a table is not sorted by a column it does not have");
+  check(co_await controls.sort("tree", {"name", false}) == SystemCallError::kNoCall &&
+            co_await controls.sort("name", {"name", false}) == SystemCallError::kNoCall,
+        "what does not sort is not sorted");
+  check(co_await controls.get("tree", one, 0) == SystemCallError::kSuccess &&
+            one.takes(Action::Expand) && one.table && one.table->count == 1 && !one.table->sorts,
+        "an outline takes opening and closing a row");
+  check(co_await controls.execute("tree", Action::Expand) == SystemCallError::kSuccess &&
+            model.opened && co_await controls.rows("tree", files) == SystemCallError::kSuccess &&
+            files.rows.size() == 2 && files.rows[1].depth == 1,
+        "expanding shows the rows beneath the selected one");
+  check(co_await controls.execute("tree", Action::Expand) == SystemCallError::kSuccess &&
+            model.opened && model.branch.get() == 0 &&
+            co_await controls.execute("tree", Action::Collapse) == SystemCallError::kSuccess &&
+            !model.opened,
+        "expanding again changes nothing, and collapsing hides them");
+  check(co_await controls.execute("files", Action::Expand) == SystemCallError::kNoCall,
+        "a table that is no outline has no rows to open");
+
+  // An editor's lines.
+  check(co_await controls.get("text", one, 0) == SystemCallError::kSuccess && one.lines &&
+            one.lines->count == kLines && one.lines->lines.empty() && one.current == 0,
+        "an editor says how many lines it has");
+  description::Lines lines;
+  check(co_await controls.lines("text", lines) == SystemCallError::kSuccess &&
+            lines.lines.size() == kLines,
+        "every line of an editor is read");
+  bool same = lines.lines.size() == kLines;
+  for (size_t index = 0; same && index < kLines; ++index) {
+    same = lines.lines[index] == lineOf(index).substr(0, description::kMaximumValue);
+  }
+  check(same, "the lines are the editor's, a long one cut");
+  check(co_await controls.lines("text", lines, kLines - 2, 10) == SystemCallError::kSuccess &&
+            lines.lines == std::vector{lineOf(kLines - 2), lineOf(kLines - 1)} &&
+            lines.first == kLines - 2 && lines.count == kLines,
+        "some of an editor's lines are read");
+  check(co_await controls.lines("name", lines) == SystemCallError::kNoCall, "a field has no lines");
+
+  // A picture, at a size that takes several answers.
+  check(co_await controls.get("picture", one, 0) == SystemCallError::kSuccess && one.image &&
+            one.image->width == kPictureWidth && one.image->height == kPictureHeight,
+        "a picture says how large it is");
+  description::Pixels pixels;
+  check(co_await controls.image("picture", 300, 300, pixels) == SystemCallError::kSuccess &&
+            pixels.image.width == 300 && pixels.image.height == 150 &&
+            pixels.bytes.size() == size_t{300} * 150 * 3,
+        "a picture is made to fit, keeping its proportions");
+  auto pixel = [&](size_t x, size_t y) {
+    auto at = (y * pixels.image.width + x) * 3;
+    return at + 3 <= pixels.bytes.size()
+               ? uint32_t{pixels.bytes[at]} << 16 | uint32_t{pixels.bytes[at + 1]} << 8 |
+                     pixels.bytes[at + 2]
+               : 0;
+  };
+  check(pixel(10, 0) == 0xff0000 && pixel(290, 149) == 0x0000ff, "its pixels are the picture's");
+  check(co_await controls.image("picture", 5000, 5000, pixels) == SystemCallError::kSuccess &&
+            pixels.image.width == kPictureWidth,
+        "a picture is not made larger than it is");
+  check(co_await controls.image("picture", 0, 10, pixels) == SystemCallError::kInvalid &&
+            co_await controls.image("apply", 10, 10, pixels) == SystemCallError::kNoCall,
+        "a picture of no size, or of a button, is refused");
+
+  // Closing what is open without choosing: a field's context menu, and a dialog of the window's.
+  check(co_await controls.dismiss() == SystemCallError::kNoCall,
+        "a window with nothing open is not dismissed");
+  const auto *place = host.tree().find("name");
+  if (place) {
+    (void)host.tree().context(place->bounds.x + 4, place->bounds.y + place->bounds.height - 4);
+    host.invalidate();
+  }
+  check(!host.tree().overlay().empty() &&
+            co_await controls.dismiss() == SystemCallError::kSuccess &&
+            host.tree().overlay().empty() && model.name.get() == "Hello",
+        "a context menu is closed");
+  model.asking = true;
+  host.invalidate();
+  uint32_t dialog = 0;
+  for (int tries = 0; tries < 500 && !dialog; ++tries) {
+    listed = co_await test.windows(desktop);
+    for (const auto &each : listed) {
+      dialog = each.owner == window.identifier && each.kind == automation::Kind::Dialog &&
+                       each.automatable
+                   ? each.identifier
+                   : dialog;
+    }
+    (void)co_await test.sleep(std::chrono::microseconds(10000));
+  }
+  check(dialog && co_await desktop.automate(dialog, channel) == SystemCallError::kSuccess,
+        "a dialog's controls are reached");
+  if (channel.valid()) {
+    reached.dialog = std::make_unique<automation::Controls>(test.executor, std::move(channel));
+    check(co_await reached.dialog->get("agree-to", one, 0) == SystemCallError::kSuccess &&
+              !one.bounds.empty(),
+          "what a dialog holds has a place as soon as it is read");
+    check(co_await reached.dialog->dismiss() == SystemCallError::kSuccess &&
+              co_await test.until([&] { return model.dismissed; }) && !model.agreed,
+          "a dialog is closed without choosing anything");
+  }
+
   // Waiting for a change: one already made is answered at once, and one made later when it is.
   check(co_await controls.get("", root, 0, &generation) == SystemCallError::kSuccess,
         "the generation is read");
@@ -445,6 +585,13 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   check(co_await test.hey({identifier, "rows", "files"}, &output) == 0 &&
             output.starts_with("NAME") && output.contains("\nfile 3 "),
         "hey prints a table's rows");
+  check(co_await test.hey({identifier, "sort", "files", "Size", "descending"}) == 0 &&
+            model.sort.get() == ui::TableSort{"size", true},
+        "hey sorts a table");
+  check(co_await test.hey({identifier, "lines", "text"}, &output) == 0 &&
+            output.starts_with("line 0\nline 1\n"),
+        "hey prints an editor's lines");
+  check(co_await test.hey({identifier, "dismiss"}) == 1, "hey reports nothing to dismiss");
   check(co_await test.hey({}, &output) == 0 && output.find(kTitle) != std::string::npos,
         "hey lists the windows");
 
@@ -558,6 +705,8 @@ int useAutomation() {
     base::logError("Automation: the UI font could not be opened.");
     return 1;
   }
+  model.document->reset(manyLines());
+  model.picture = twoColors();
   ui::WindowHost *shown = nullptr;
   auto view = [&] {
     auto token = model.lifetime.token();
@@ -593,7 +742,35 @@ int useAutomation() {
                              .count = kFiles,
                              .row = fileRow,
                              .selected = model.file.bind(),
-                             .sort = model.sort.bind()})});
+                             .sort = model.sort.bind()}),
+         ui::table("tree", {.columns = {{.key = "name", .title = "Name"}},
+                            .count = model.opened ? size_t{2} : size_t{1},
+                            .row =
+                                [&model](size_t index) {
+                                  auto closed =
+                                      model.opened ? ui::Disclosure::Open : ui::Disclosure::Closed;
+                                  return ui::TableRow{.cells = {index ? "leaf" : "branch"},
+                                                      .depth = index ? 1u : 0u,
+                                                      .disclosure =
+                                                          index ? ui::Disclosure::None : closed};
+                                },
+                            .selected = model.branch.bind(),
+                            .outline = true,
+                            .disclose = [&model](size_t, bool open) { model.opened = open; }}),
+         ui::editor::view("text", model.document),
+         ui::image("picture", model.picture, "Two colors")});
+    if (model.asking && !model.dismissed) {
+      ui::Popup popup;
+      popup.id = "ask";
+      popup.kind = ui::PopupKind::Dialog;
+      popup.title = "Automation ask";
+      popup.width = 240;
+      popup.height = 80;
+      popup.content = ui::column(
+          "ask", {ui::button("agree-to", "Agree", {token, [&model] { model.agreed = true; }})});
+      popup.dismissed = {token, [&model] { model.dismissed = true; }};
+      root.popups.push_back(std::move(popup));
+    }
     if (model.crowded) {
       root.children.push_back(crowd());
     }
@@ -610,6 +787,9 @@ int useAutomation() {
   host.stop();
   if (reached.controls) {
     reached.controls->stop();
+  }
+  if (reached.dialog) {
+    reached.dialog->stop();
   }
   reached.desktop.stop();
   if (reached.chooser) {

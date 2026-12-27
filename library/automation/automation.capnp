@@ -23,7 +23,9 @@ interface Automation {
   # inside it: 0 for the node alone. Its own children are given from the one numbered `first` on.
   # Nodes past what fits in one answer are left out, as Node.childCount says, but at least one child
   # is given while there is one, so asking again from the first one missing always gets further. A
-  # table comes without its rows, which `rows` gives.
+  # table comes without its rows, which `rows` gives, and an editor without its lines, which `lines`
+  # does. A window that has yet to be drawn answers once it has been, since nothing in it has a place
+  # until then.
   get @0 (path :Text, depth :UInt32, first :UInt32)
       -> (node :Description.Node, generation :UInt64);
 
@@ -51,4 +53,27 @@ interface Automation {
   # its columns, its order and how many rows it has. An answer without rows is past the last.
   rows @5 (path :Text, first :UInt64, count :UInt32)
       -> (table :Description.Table, generation :UInt64);
+
+  # The lines of a control for text of many lines from `first` on, at most `count` of them and no
+  # more than fit in one answer. An answer without lines is past the last.
+  lines @6 (path :Text, first :UInt64, count :UInt32)
+      -> (lines :Description.Lines, generation :UInt64);
+
+  # The picture a control shows, over the window's background, made to fit in `width` by `height`
+  # pixels with its proportions kept, and no larger than it is: its size then, and `pixels`, whole
+  # rows of it from `first` on, as many as fit in one answer, each pixel red, green and blue in sRGB,
+  # a byte each. An answer without pixels is past the last row. kInvalid for no width or height;
+  # one past automation::kLargestImage counts as that.
+  image @7 (path :Text, width :UInt32, height :UInt32, first :UInt32)
+      -> (image :Description.Image, pixels :Data, generation :UInt64);
+
+  # Sorts a table by the column with this key, as a press on its header does. kInvalid for a key
+  # none of its columns has, and kNoCall for a table that does not sort.
+  sort @8 (path :Text, column :Text, descending :Bool) -> (generation :UInt64);
+
+  # Closes what is open over the window without choosing anything from it, such as a context menu or
+  # a combo box's list, as Escape would; or with nothing open, a popup, menu or dialog itself, as
+  # its close button would. A window that closes answers first, and then ends the channel. kNoCall
+  # for a window of a program's own with nothing open over it.
+  dismiss @9 () -> ();
 }

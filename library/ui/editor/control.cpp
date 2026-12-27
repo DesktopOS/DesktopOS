@@ -453,11 +453,17 @@ public:
     return true;
   }
 
-  // A multi-line text field to an accessibility provider: its text as its value, up to 64 KB.
+  // A multi-line text field to an accessibility provider: its text as its value, up to 64 KB, how
+  // many lines it has, and as its range and reading, the one its caret is on.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     if (auto document = document_.lock()) {
       result.value = document->text(0, kAccessibleText);
+      auto count = document->lines();
+      result.lines = {.count = count, .first = 0, .lines = {}};
+      result.maximum = static_cast<float>(count);
+      result.current =
+          static_cast<float>(document->lineOf(bind(node, *document).session.selection.caret));
     }
     if (result.focusable) {
       result.actions = {Act::Focus};
@@ -465,6 +471,19 @@ public:
     return result;
   }
   bool act(Tree &, Node &, Act) const override { return false; }
+  std::vector<std::string> lines(const Tree &, const Node &, size_t first,
+                                 size_t count) const override {
+    std::vector<std::string> result;
+    if (auto document = document_.lock()) {
+      for (auto line = first; line < document->lines() && result.size() < count; ++line) {
+        // No more than is sent of one, which may be the whole of a large file.
+        auto start = document->lineStart(line);
+        result.push_back(document->text(
+            start, std::min(document->lineEnd(line), start + description::kMaximumValue + 1)));
+      }
+    }
+    return result;
+  }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override;
 

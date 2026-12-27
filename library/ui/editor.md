@@ -266,7 +266,8 @@ keyboard macros, sentences, s-expressions, and any mode's own keys.
 ## Accessibility
 
 To an [accessibility provider](README.md#accessibility) the editor is a text field whose value is
-its text, up to 64 KB, which it can focus.
+its text, up to 64 KB, which it can focus. `Semantics::lines` says how many lines it has and
+`Control::lines` gives them, and its reading is the line its caret is on.
 
 ## Validation
 

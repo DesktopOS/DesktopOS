@@ -423,10 +423,16 @@ public:
     // Pressing the column it is sorted by turns the order around; another sorts by that column,
     // ascending, or descending if its cells are numbers.
     const auto &column = table_.columns[*header];
-    auto sort = table_.sort.get();
-    sort = sort.column == column.key ? TableSort{column.key, !sort.descending}
-                                     : TableSort{column.key, column.numeric};
-    table_.sort.set(sort);
+    auto now = table_.sort.get();
+    sort(tree, node, {column.key, now.column == column.key ? !now.descending : column.numeric});
+    return true;
+  }
+  bool sort(Tree &, Node &, const description::Order &order) const override {
+    if (std::ranges::find(table_.columns, order.column, &TableColumn::key) ==
+        table_.columns.end()) {
+      return false;
+    }
+    table_.sort.set({order.column, order.descending});
     auto sorted = table_.sorted;
     sorted.invoke();
     return true;
@@ -667,6 +673,9 @@ public:
     result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, Act::Increment, Act::Decrement};
+      if (table_.outline) {
+        result.actions.insert(result.actions.end(), {Act::Expand, Act::Collapse});
+      }
     }
     auto &described = result.table.emplace();
     for (const auto &column : table_.columns) {
@@ -678,6 +687,7 @@ public:
     }
     auto sort = table_.sort.get();
     described.order = {sort.column, sort.descending};
+    described.sorts = result.enabled && table_.header && table_.sort.valid();
     described.count = table_.count;
     return result;
   }
@@ -723,6 +733,18 @@ public:
       return key(tree, node, {Key::Down});
     case Act::Decrement:
       return key(tree, node, {Key::Up});
+    case Act::Expand:
+    case Act::Collapse: {
+      // The rows beneath the selected one, where they are hidden or shown.
+      auto open = act == Act::Expand;
+      auto selected = table_.selected.get();
+      if (!table_.outline || !selected || *selected >= table_.count ||
+          table_.row(*selected).disclosure != (open ? Disclosure::Closed : Disclosure::Open)) {
+        return false;
+      }
+      disclose(*selected, open);
+      return true;
+    }
     default:
       return false;
     }

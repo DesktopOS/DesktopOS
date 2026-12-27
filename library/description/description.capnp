@@ -36,7 +36,8 @@ struct Description {
 
   # What can be asked of a node: to take keyboard focus, to be activated as a press, Space or Enter
   # would, to move a slider, spin box, table or scroll region a step either way, or to open or close
-  # a combo box's list or a color picker's panel.
+  # a combo box's list, a color picker's panel, or in an outline, the rows beneath a table's selected
+  # row.
   enum Action {
     focus @0;
     activate @1;
@@ -135,10 +136,32 @@ struct Description {
 
     # A label that names what follows it.
     heading @25 :Bool;
+
+    # How many lines a control for text of many lines has, such as an editor, and the lines where
+    # they are given with it. Null for anything else.
+    lines @26 :Lines;
+
+    # The picture it shows, whose pixels Automation.image gives. Null for anything else.
+    image @27 :Image;
+  }
+
+  # Text of many lines: how many it has, and `lines` of them from `first` on, without their line
+  # breaks, each at most description::kMaximumValue bytes.
+  struct Lines {
+    count @0 :UInt64;
+    first @1 :UInt64;
+    lines @2 :List(Text);
+  }
+
+  # A picture: its size in pixels, and a number that stays the same while the picture does.
+  struct Image {
+    identity @0 :UInt64;
+    width @1 :UInt32;
+    height @2 :UInt32;
   }
 
   # A table: its columns, which of them it is sorted by, how many rows it has, and `rows` of them from
-  # `first` on.
+  # `first` on. `sorts` is whether it can be sorted by another of its columns.
   struct Table {
     columns @0 :List(Column);
     order @1 :Order;
@@ -146,6 +169,7 @@ struct Description {
     first @3 :UInt64;
     rows @4 :List(Row);
     commands @5 :List(Command);
+    sorts @6 :Bool;
   }
 
   # A column's title, and how its cells are shown. `key` names it among the table's. `numeric` cells

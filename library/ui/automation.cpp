@@ -11,10 +11,14 @@
 #include <algorithm>
 #include <automation.capnp.h>
 #include <automation.rpc.h>
+#include <automation/automation.h>
 #include <base/rpc/server.h>
+#include <cmath>
 #include <description/wire.h>
+#include <drawing/raster.h>
 #include <string_view>
 #include <ui/control.h>
+#include <ui/paint.h>
 #include <utility>
 
 namespace desktop::ui {
@@ -102,6 +106,42 @@ void write(const Planned &planned, ::Description::Node::Builder into) {
   }
 }
 
+// A picture made to fit a size over a color, kept while an answer after another gives its rows.
+struct Fitted {
+  description::Pixels pixels;
+  uint32_t width = 0, height = 0; // What it was to fit.
+
+  void make(SkImage &picture, uint32_t acrossMost, uint32_t downMost, uint32_t background) {
+    width = acrossMost;
+    height = downMost;
+    auto wide = static_cast<float>(picture.width()), tall = static_cast<float>(picture.height());
+    auto scale =
+        std::min({1.0f, static_cast<float>(width) / wide, static_cast<float>(height) / tall});
+    auto &image = pixels.image;
+    image = {.identity = picture.uniqueID(),
+             .width = std::max(1u, static_cast<uint32_t>(std::lround(wide * scale))),
+             .height = std::max(1u, static_cast<uint32_t>(std::lround(tall * scale)))};
+    std::vector<uint32_t> drawn(size_t{image.width} * image.height);
+    auto surface = drawing::wrapRaster({drawn.data(), image.width, image.height, image.width * 4},
+                                       SkColorSpace::MakeSRGB());
+    pixels.bytes.clear();
+    if (!surface) {
+      return;
+    }
+    auto &canvas = *surface->getCanvas();
+    canvas.clear(drawing::opaque(background));
+    canvas.drawImageRect(
+        &picture, SkRect::MakeWH(static_cast<float>(image.width), static_cast<float>(image.height)),
+        SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear));
+    pixels.bytes.reserve(drawn.size() * 3);
+    for (auto pixel : drawn) {
+      for (int shift : {16, 8, 0}) {
+        pixels.bytes.push_back(static_cast<uint8_t>(pixel >> shift));
+      }
+    }
+  }
+};
+
 } // namespace
 
 // One program's channel to the controls.
@@ -139,6 +179,8 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
     Call call(automating.host);
     auto &host = automating.host;
     auto path = context.params().getPath();
+    // Nothing has a place until the window's first frame lays it out.
+    co_await Presented{host};
     // A declaration applied since the last frame has not been laid out, so what it added has no
     // place yet; laying it out at the last size gives it one, which the next frame keeps.
     if (host.running_ && host.dirty_ && host.frames_ > 0) {
@@ -281,6 +323,139 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
     context.reply();
   }
 
+  base::rpc::Handled lines(LinesContext context) override {
+    Call call(automating.host);
+    auto &host = automating.host;
+    auto path = context.params().getPath();
+    const auto *node = find(context, {path.cStr(), path.size()});
+    if (!node) {
+      co_return;
+    }
+    const auto &control = *node->element.control;
+    auto semantics = control.semantics(host.tree_, *node);
+    if (!semantics.lines) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    // A few at a time, and the first whatever its size, as rows are.
+    constexpr size_t kTogether = 32;
+    auto &lines = *semantics.lines;
+    lines.first = context.params().getFirst();
+    size_t spent = 0, left = context.params().getCount();
+    bool full = false;
+    while (left > 0 && !full) {
+      auto made = control.lines(host.tree_, *node, lines.first + lines.lines.size(),
+                                std::min(left, kTogether));
+      left = made.empty() ? 0 : left - made.size();
+      for (auto &line : made) {
+        spent += description::costOfLine(line);
+        full = spent > kBudget && !lines.lines.empty();
+        if (full) {
+          break;
+        }
+        lines.lines.push_back(std::move(line));
+      }
+    }
+    description::write(lines, context.results().initLines());
+    context.results().setGeneration(host.generation_);
+    context.reply();
+  }
+
+  base::rpc::Handled image(ImageContext context) override {
+    Call call(automating.host);
+    auto &host = automating.host;
+    auto params = context.params();
+    auto path = params.getPath();
+    const auto *node = find(context, {path.cStr(), path.size()});
+    if (!node) {
+      co_return;
+    }
+    auto picture = node->element.control->image(host.tree_, *node);
+    if (!picture) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto width = std::min(params.getWidth(), automation::kLargestImage);
+    auto height = std::min(params.getHeight(), automation::kLargestImage);
+    if (!width || !height) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!fitted || fitted->pixels.image.identity != picture->uniqueID() || fitted->width != width ||
+        fitted->height != height) {
+      fitted = std::make_unique<Fitted>();
+      fitted->make(*picture, width, height, host.colors_.face);
+    }
+    const auto &pixels = fitted->pixels;
+    auto stride = size_t{pixels.image.width} * 3;
+    auto from = std::min(pixels.bytes.size(), params.getFirst() * stride);
+    auto size =
+        std::min(pixels.bytes.size() - from, std::max<size_t>(1, kBudget / stride) * stride);
+    description::write(pixels.image, context.results().initImage());
+    context.results().setPixels(capnp::Data::Reader(pixels.bytes.data() + from, size));
+    context.results().setGeneration(host.generation_);
+    // The last rows are the end of what it is kept for.
+    if (from + size == pixels.bytes.size()) {
+      fitted.reset();
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled sort(SortContext context) override {
+    Call call(automating.host);
+    auto &host = automating.host;
+    auto params = context.params();
+    auto path = params.getPath();
+    const auto *found = find(context, {path.cStr(), path.size()});
+    if (!found) {
+      co_return;
+    }
+    auto semantics = found->element.control->semantics(host.tree_, *found);
+    if (!semantics.enabled) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    if (!semantics.table || !semantics.table->sorts) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    auto *node = host.tree_.node(found->id);
+    if (!node || !node->element.control->sort(
+                     host.tree_, *node, {params.getColumn().cStr(), params.getDescending()})) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    host.automated();
+    context.results().setGeneration(host.generation_);
+    context.reply();
+  }
+
+  base::rpc::Handled dismiss(DismissContext context) override {
+    Call call(automating.host);
+    auto &host = automating.host;
+    if (!host.running_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!host.tree_.overlay().empty()) {
+      host.overlayLost(false);
+    } else if (host.parent_) {
+      // As its close button would, which its owner may refuse. Closing it ends this channel, so it
+      // is answered first.
+      context.reply();
+      window::Event close;
+      close.kind = window::Input::kClose;
+      if (!host.options_.intercept || !host.options_.intercept(close)) {
+        host.end(End::Closed, "");
+      }
+      co_return;
+    } else {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.reply();
+  }
+
   // The program closed its end: its waiting calls end.
   static void disconnected(void *state) {
     auto &connection = *static_cast<Connection *>(state);
@@ -291,6 +466,7 @@ struct WindowHost::Automating::Connection : public rpc::Automation::Service {
 
   Automating &automating;
   bool ended = false;
+  std::unique_ptr<Fitted> fitted;
 
   // Destroyed before the service it calls into.
   std::unique_ptr<rpc::Automation::Server> server;

@@ -31,6 +31,9 @@ namespace desktop::automation {
 // How many levels of a tree a read gives at most, which Controls::get takes for all of them.
 inline constexpr uint32_t kEveryLevel = UINT32_MAX;
 
+// The most pixels across or down an image is read at.
+inline constexpr uint32_t kLargestImage = 1024;
+
 // What kind of window the compositor lists, in the schema's order.
 enum class Kind : uint8_t { Window, Dialog, Panel, Popup, Menu, Hud, Overlay };
 
@@ -111,6 +114,23 @@ public:
   base::Async<SystemCallError> rows(std::string_view path, description::Table &into,
                                     uint64_t first = 0, uint64_t count = UINT64_MAX,
                                     uint64_t *generation = nullptr);
+
+  // An editor's lines, as rows reads a table's rows. kNoCall for a control without lines.
+  base::Async<SystemCallError> lines(std::string_view path, description::Lines &into,
+                                     uint64_t first = 0, uint64_t count = UINT64_MAX,
+                                     uint64_t *generation = nullptr);
+
+  // The picture a control shows, made to fit `width` by `height` pixels as Automation.image makes
+  // it, over as many answers as it takes. A picture that changes between two starts it over, at
+  // most a few times. kNoCall for a control without one.
+  base::Async<SystemCallError> image(std::string_view path, uint32_t width, uint32_t height,
+                                     description::Pixels &into);
+
+  // Sorts a table, by a column's key, and closes what is open over the window, or the window, as
+  // Automation.dismiss does.
+  base::Async<SystemCallError> sort(std::string_view path, const description::Order &order,
+                                    uint64_t *generation = nullptr);
+  base::Async<SystemCallError> dismiss();
 
   // Automation.set and execute, with the generation once the window has rebuilt after them.
   base::Async<SystemCallError> set(std::string_view path, std::string_view value,

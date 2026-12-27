@@ -86,8 +86,12 @@ whether what it read is still current.
 |---|---|
 | `get(path, depth, first)` | The node and `depth` levels of those inside it, 0 for the node alone, its own children from the one numbered `first` on |
 | `rows(path, first, count)` | A table's rows from `first` on, in the order it shows them |
+| `lines(path, first, count)` | An editor's lines from `first` on |
+| `image(path, width, height, first)` | The picture a control shows, made to fit `width` by `height` pixels, from its row `first` on |
 | `set(path, value)` | Gives the node a value, as typing or choosing it would |
 | `execute(path, action)` | Focuses, activates, steps, expands or collapses the node |
+| `sort(path, column, descending)` | Sorts a table by a column, as its header does |
+| `dismiss()` | Closes what is open over the window, or a popup or dialog itself, choosing nothing |
 | `changed(since)` | Answers once the generation differs from `since` |
 | `settle()` | Answers once no work an action started is under way |
 
@@ -109,6 +113,15 @@ rows, as many as fit in an answer: each has a cell for each column, whether it i
 picture, its place in an outline, and its identity, such as the path of a file Files lists.
 `automation::Controls::rows` asks until it has all of them, starting over as `get` does.
 
+An [editor](../ui/editor.md)'s node has how many lines it has and the one its caret is on, and `lines`
+gives them, each cut to `description::kMaximumValue` bytes, as `rows` gives a table's. A node
+showing a [picture](../ui/README.md#images) has its size, and a number that changes when it does, so
+a reader need fetch only a new one. `image` gives the pixels, as red, green and blue in sRGB over the
+window's face color, no larger than the picture or `automation::kLargestImage` either way. What
+another program draws in the picture's place, as a film's, is not given.
+
+A window not yet drawn answers `get` once it has been, since its controls have no place until then.
+
 `set` takes, by role:
 
 | Control | Value |
@@ -126,11 +139,16 @@ Each runs what the control runs when a person does the same, such as a combo box
 action. `execute` takes the actions the node lists: `focus` moves keyboard focus to it, `activate`
 does what a press, Space or Enter would, which for a text field is running its action, as an
 address bar goes where it was told, `increment` and `decrement` step a slider, spin box,
-table's selection or scroll region, and `expand` and `collapse` open and close a combo box's list or
-a color picker's panel.
+table's selection or scroll region, and `expand` and `collapse` open and close a combo box's list, a
+color picker's panel, or the rows beneath an outline's selected row.
+
+`sort` names a column by its key, and `Table.sorts` says whether a table takes it. `dismiss` closes a
+combo box's list or a context menu open over the window, as Escape would. With neither, it closes a
+popup, menu or dialog the window host shows for a declaration, as its close button would, which ends
+the channel; an application's own window takes `kNoCall`.
 
 A call fails with `kNotFound` for no node at the path, `kNotReady` for a disabled one, `kNoCall`
-for a value or action the node does not take or the rows of one that is not a table, and `kInvalid` for a value it does not take. An
+for a value or action the node does not take or the rows, lines or picture of one with none, and `kInvalid` for a value it does not take. An
 answer to `set` or `execute` comes once the window has rebuilt its declaration after the change.
 Work the action handed to the window host to finish later, such as saving, may still be running;
 `settle` waits for it, and never answers while that work waits for a person, as a file dialog does.
@@ -152,9 +170,13 @@ does. The popup showing a control's overlay, such as a combo box's list, offers 
 in the owner's tree reports what the overlay shows. The Open service's file dialog and Policy's
 sheets turn it off. The host answers from its tree
 ([automation.cpp](../ui/automation.cpp)): `Control::semantics` for what a node is, `Control::rows`
-for a table's rows, `Tree::act` for `execute`, and `Tree::set`, which calls `Control::set`, for `set`. After either, it carries out
+for a table's rows, `Control::lines`, `image` and `sort` for those, `Tree::act` for `execute`, and `Tree::set`, which calls `Control::set`, for `set`. After either, it carries out
 what the tree asked for, as it does after input, and rebuilds the declaration. Calls waiting on
 `changed` or `settle` end when the host stops, and its `idle` waits for them.
+
+An anchored popup opens only for a window with the focus, and closes as it loses it
+([anchored popups](../../services/windows.md#anchored-popups)), so activating a control that opens one
+in a window without the focus shows nothing. A dialog opens either way.
 
 What the protocol does not reach: the items of a context menu, which are not nodes of the tree;
 tooltips; and the window's

@@ -116,6 +116,7 @@ void write(const Table &table, ::Description::Table::Builder into) {
     commands[index].setCommand(command.command);
     commands[index].setPath(command.path);
   }
+  into.setSorts(table.sorts);
 }
 
 void write(const Control &control, ::Description::Node::Builder into) {
@@ -149,6 +150,39 @@ void write(const Control &control, ::Description::Node::Builder into) {
   if (control.table) {
     write(*control.table, into.initTable());
   }
+  if (control.lines) {
+    write(*control.lines, into.initLines());
+  }
+  if (control.image) {
+    write(*control.image, into.initImage());
+  }
+}
+
+void write(const Lines &lines, ::Description::Lines::Builder into) {
+  into.setCount(lines.count);
+  into.setFirst(lines.first);
+  auto given = into.initLines(static_cast<unsigned>(lines.lines.size()));
+  for (unsigned index = 0; index < given.size(); ++index) {
+    auto line = cut(lines.lines[index], kMaximumValue);
+    given.set(index, capnp::Text::Reader(line.data(), line.size()));
+  }
+}
+
+void write(const Image &image, ::Description::Image::Builder into) {
+  into.setIdentity(image.identity);
+  into.setWidth(image.width);
+  into.setHeight(image.height);
+}
+
+void read(::Description::Lines::Reader from, Lines &into) {
+  into = {.count = from.getCount(), .first = from.getFirst(), .lines = {}};
+  for (auto line : from.getLines()) {
+    into.lines.push_back(textOf(line));
+  }
+}
+
+void read(::Description::Image::Reader from, Image &into) {
+  into = {.identity = from.getIdentity(), .width = from.getWidth(), .height = from.getHeight()};
 }
 
 void read(::Description::Table::Reader from, Table &into) {
@@ -169,6 +203,7 @@ void read(::Description::Table::Reader from, Table &into) {
     into.commands.push_back(
         {textOf(command.getTitle()), textOf(command.getCommand()), command.getPath()});
   }
+  into.sorts = from.getSorts();
 }
 
 void read(::Description::Node::Reader from, Node &into) {
@@ -204,6 +239,12 @@ void read(::Description::Node::Reader from, Node &into) {
   if (from.hasTable()) {
     read(from.getTable(), into.table.emplace());
   }
+  if (from.hasLines()) {
+    read(from.getLines(), into.lines.emplace());
+  }
+  if (from.hasImage()) {
+    read(from.getImage(), into.image.emplace());
+  }
   auto children = from.getChildren();
   into.children.resize(children.size());
   for (unsigned index = 0; index < children.size(); ++index) {
@@ -213,6 +254,8 @@ void read(::Description::Node::Reader from, Node &into) {
 
 // Its bytes, a terminator and padding to a word, and a pointer.
 size_t costOf(std::string_view text) { return (text.size() + 1 + 7) / 8 * 8 + 8; }
+
+size_t costOfLine(std::string_view line) { return costOf(cut(line, kMaximumValue)); }
 
 size_t costOf(const Row &row) {
   // The row's structure and its lists' headers, then its text and values.
@@ -241,6 +284,15 @@ size_t costOf(const Control &control) {
     for (const auto &command : control.table->commands) {
       cost += 24 + costOf(command.title) + costOf(command.command);
     }
+  }
+  if (control.lines) {
+    cost += 32;
+    for (const auto &line : control.lines->lines) {
+      cost += costOfLine(line);
+    }
+  }
+  if (control.image) {
+    cost += 24;
   }
   return cost;
 }

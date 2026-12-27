@@ -51,7 +51,8 @@ enum class Role : uint8_t {
 
 // What can be asked of a control: to take keyboard focus, to be activated as a press, Space or
 // Enter would, to move a step either way, as a slider, a spin box, a table's selection and a scroll
-// region do, or to open or close a combo box's list or a color picker's panel.
+// region do, or to open or close a combo box's list, a color picker's panel, or in an outline, the
+// rows beneath a table's selected row.
 enum class Action : uint8_t { Focus, Activate, Increment, Decrement, Expand, Collapse };
 
 // A check box's state, whether a radio button is the one selected, or whether a menu item has its
@@ -132,7 +133,7 @@ struct Command {
 };
 
 // A table: its columns, how many rows it has, and those of them that were asked for, from `first`
-// on.
+// on. `sorts` is whether it can be sorted by another of its columns.
 struct Table {
   std::vector<Column> columns;
   Order order;
@@ -140,7 +141,31 @@ struct Table {
   uint64_t first = 0;
   std::vector<Row> rows;
   std::vector<Command> commands;
+  bool sorts = false;
   bool operator==(const Table &) const = default;
+};
+
+// Text of many lines: how many it has, and those of them that were asked for, from `first` on,
+// without their line breaks.
+struct Lines {
+  uint64_t count = 0;
+  uint64_t first = 0;
+  std::vector<std::string> lines;
+  bool operator==(const Lines &) const = default;
+};
+
+// A picture: its size in pixels, and a number that stays the same while the picture does.
+struct Image {
+  uint64_t identity = 0;
+  uint32_t width = 0, height = 0;
+  bool operator==(const Image &) const = default;
+};
+
+// An image's pixels, at the size `image` says: red, green and blue in sRGB, a byte each, row after
+// row from the top.
+struct Pixels {
+  Image image;
+  std::vector<uint8_t> bytes;
 };
 
 // What a control is, apart from where it is and what is inside it.
@@ -182,6 +207,12 @@ struct Control {
   // A table's columns and order. A window gives its rows apart from it, since it may have many
   // thousands: see automation::Controls::rows.
   std::optional<Table> table;
+
+  // How many lines a control for text of many lines has, such as an editor, which a window gives
+  // apart from it too, and the picture a control shows, whose pixels it does: see
+  // automation::Controls::lines and image.
+  std::optional<Lines> lines;
+  std::optional<Image> image;
 
   bool operator==(const Control &) const = default;
 

@@ -59,13 +59,6 @@ struct WindowHost::Changed {
   void await_suspend(std::coroutine_handle<> next) { host.waiter_ = next; }
   void await_resume() const {}
 };
-// Waits for a frame to be presented, which lays out the anchors popups are placed by.
-struct WindowHost::Presented {
-  WindowHost &host;
-  bool await_ready() const { return host.frames_ > 0 || !host.running_; }
-  void await_suspend(std::coroutine_handle<> next) { host.presentWaiters_.push_back(next); }
-  void await_resume() const {}
-};
 // A popup and the host showing it: a declared popup, which keeps the latest declaration's settings
 // but not its content, which goes to the host; or the tree's overlay, where its control asked for
 // it to be shown.

@@ -304,6 +304,19 @@ public:
   virtual std::vector<description::Row> rows(const Tree &tree, const Node &node, size_t first,
                                              size_t count) const;
 
+  // The lines from `first` on, at most `count` of them, of a control whose semantics say it has
+  // lines (Semantics::lines), without their line breaks. Unless overridden: none.
+  virtual std::vector<std::string> lines(const Tree &tree, const Node &node, size_t first,
+                                         size_t count) const;
+
+  // The picture it shows, whose size its semantics give (Semantics::image). Unless overridden:
+  // null, for none.
+  virtual sk_sp<SkImage> image(const Tree &tree, const Node &node) const;
+
+  // An accessibility provider sorting a table by one of its columns, as a press on its header would
+  // (Semantics::table's `sorts`): whether it has the column. Unless overridden: none.
+  virtual bool sort(Tree &tree, Node &node, const description::Order &order) const;
+
   // An accessibility provider's request (Tree::act), other than Focus, which the tree handles.
   // Whether it did anything. Unless overridden, Activate activates it when it can take focus and
   // the rest do nothing.

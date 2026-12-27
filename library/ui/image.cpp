@@ -51,6 +51,19 @@ public:
     tree.embeds(embedded_);
   }
   Role role() const override { return Role::Icon; }
+  sk_sp<SkImage> image(const Tree &, const Node &) const override {
+    // What another program draws there instead is not the application's to give.
+    return embedded_ && embedded_->showing ? nullptr : picture_;
+  }
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    if (auto shown = image(tree, node)) {
+      result.image = {.identity = shown->uniqueID(),
+                      .width = static_cast<uint32_t>(shown->width()),
+                      .height = static_cast<uint32_t>(shown->height())};
+    }
+    return result;
+  }
   bool focusable() const override { return false; }
 
   // Its largest size, or as much of its height as the width offered leaves room for.

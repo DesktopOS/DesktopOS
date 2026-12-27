@@ -21,8 +21,10 @@ it decides to.
 |---|---|
 | `Control` | A role, a name and description, a value as text, a range, options, states, and the actions it takes |
 | `Node` | A `Control` in a window: its path, its bounds and the part of them in view, and the nodes inside it |
-| `Table` | Columns, the order the rows are in, how many there are, and those given, from `first` on |
+| `Table` | Columns, the order the rows are in and whether that can be changed, how many there are, and those given, from `first` on |
 | `Column` | A key and title, and whether its cells line up at their end, are numbers or dates, or are shares of a whole to draw as meters |
+| `Lines` | How many lines a text has, and those given, from `first` on |
+| `Image` | A picture's size, and a number that stays the same while it does |
 | `Row` | A cell of text for each column, what the cells come to where they are numbers, what the row is (`identity`), a folder's or file's picture, its place in an outline, and whether it is selected |
 | `Command` | A button's title and the command it types with the chosen row's identity |
 

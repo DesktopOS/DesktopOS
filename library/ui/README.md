@@ -335,9 +335,10 @@ the table has focus in a focused window, and the focus rule around the name of t
 keyboard is on; otherwise it is tinted `inactiveSelectionRow` with its name on `face`. With nothing
 selected, a focused table draws the focus rule around its first row. To an accessibility provider
 a table's value is the name of the row the keyboard is on and its range the rows; `Increment` and
-`Decrement` move the selection and `Activate` opens it. Rows are not nodes of their own:
-`Semantics::table` has the columns and order, and `Control::rows` gives the rows and which are
-selected. Fitting a column to its contents remains
+`Decrement` move the selection, `Activate` opens it, and in an outline `Expand` and `Collapse` show and
+hide the rows beneath it. Rows are not nodes of their own: `Semantics::table` has the columns and
+order, `Control::rows` gives the rows and which are selected, and `Control::sort` sorts by a column as
+its header does. Fitting a column to its contents remains
 future work.
 
 A table [drags](#drag-and-drop) its rows out when it declares `Table::drag`: a press on a row
@@ -736,7 +737,7 @@ to whole units around it leaves it sharp. Drawn a pixel to a device pixel, it is
 otherwise it is smoothed, through mipmaps where it is drawn much smaller. Its content length is
 that largest size, a pixel to a device pixel for `Fit`, so it fills only when declared to, and a
 column gives it the height its width leaves room for. It takes no input, and an accessibility provider sees it as an icon that does nothing, named by its
-`name`. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
+`name`, with the picture's size; `Control::image` gives the picture. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
 does not.
 
 Given an `Embedded`, the picture has an [embedded
@@ -894,7 +895,8 @@ A provider asks for something with `Tree::act`. `Act::Focus` moves focus to anyt
 and reveals it. `Activate` does what Space or a press would: presses a button or icon, toggles a
 check box, selects a radio button, activates a menu item, or opens a combo box's list or a color
 picker's panel; it runs a text field's action, as Enter in it does, for one that has one. `Increment` and `Decrement` move a slider a step
-and a scroll region a line, and `Expand` and `Collapse` open and close a list or panel. Each
+and a scroll region a line, and `Expand` and `Collapse` open and close a list, a panel, or the rows
+beneath an outline's selected row. Each
 node's `actions` say which it takes.
 
 `Tree::set` gives a node a value as typing or choosing it would, in the text its semantics report:

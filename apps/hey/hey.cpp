@@ -6,6 +6,7 @@
  *   hey
  *   Desktop Automation Utility
  **********************************************************/
+#include <algorithm>
 #include <automation/automation.h>
 #include <base/executor.h>
 #include <base/process.h>
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <description/description.h>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,8 +37,11 @@ int usage(int status) {
           "usage: hey                                   list the windows\n"
           "       hey <window> [get] [<path> [<property>]]\n"
           "       hey <window> rows <path>\n"
+          "       hey <window> lines <path>\n"
           "       hey <window> set <path> <value>\n"
           "       hey <window> execute <path> [<action>]\n"
+          "       hey <window> sort <path> <column> [descending]\n"
+          "       hey <window> dismiss\n"
           "       hey <window> wait [<path> <property> <value>]\n"
           "       hey <window> settle\n"
           "  A window is its number, its application or its title. A path names a control by its\n"
@@ -96,7 +101,13 @@ void show(const Node &node, int depth) {
   if (!node.name.empty()) {
     line += " \"" + node.name + "\"";
   }
-  if (!node.value.empty() || node.settable) {
+  if (node.image) {
+    line += " " + std::to_string(node.image->width) + "x" + std::to_string(node.image->height);
+  }
+  if (node.lines) {
+    // Its value is the first of them.
+    line += " " + std::to_string(node.lines->count) + (node.lines->count == 1 ? " line" : " lines");
+  } else if (!node.value.empty() || node.settable) {
     line += " = \"" + node.value + (node.valueCut ? "..." : "") + "\"";
   }
   if (node.maximum > node.minimum) {
@@ -235,6 +246,14 @@ std::optional<std::string> property(const Node &node, std::string_view name) {
     }
     return joined;
   }
+  if (name == "order") {
+    return !node.table || node.table->order.column.empty()
+               ? std::string()
+               : node.table->order.column + (node.table->order.descending ? " descending" : "");
+  }
+  if (name == "lines") {
+    return std::to_string(node.lines ? node.lines->count : 0);
+  }
   if (name == "bounds") {
     return area(node.bounds);
   }
@@ -326,8 +345,9 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
     rest.assign(arguments.begin() + 2, arguments.end());
   }
   // "hey Settings apply" reads apply, as "hey Settings get apply" does.
-  if (verb != "get" && verb != "rows" && verb != "set" && verb != "execute" && verb != "wait" &&
-      verb != "settle") {
+  static constexpr std::string_view kVerbs[] = {"get",  "rows", "lines",   "set",   "execute",
+                                                "sort", "wait", "dismiss", "settle"};
+  if (std::ranges::find(kVerbs, verb) == std::end(kVerbs)) {
     rest.insert(rest.begin(), verb);
     verb = "get";
   }
@@ -367,6 +387,57 @@ base::Task run(Session &session, std::vector<std::string> arguments, int &result
       co_return;
     }
     printf("%s", description::textOf(table).c_str());
+    result = 0;
+  } else if (verb == "lines") {
+    if (rest.size() != 1) {
+      result = usage(2);
+      co_return;
+    }
+    description::Lines lines;
+    status = co_await controls.lines(rest[0], lines);
+    if (status != SystemCallError::kSuccess) {
+      complain(status, rest[0]);
+      co_return;
+    }
+    for (const auto &line : lines.lines) {
+      printf("%s\n", line.c_str());
+    }
+    result = 0;
+  } else if (verb == "sort") {
+    if (rest.size() < 2 || rest.size() > 3 || (rest.size() == 3 && rest[2] != "descending")) {
+      result = usage(2);
+      co_return;
+    }
+    // A column is named by its title, as the header shows it, or by its key.
+    Node node;
+    status = co_await controls.get(rest[0], node, 0);
+    description::Order order{rest[1], rest.size() == 3};
+    if (status == SystemCallError::kSuccess && node.table) {
+      for (const auto &column : node.table->columns) {
+        if (column.title == rest[1]) {
+          order.column = column.key;
+          break;
+        }
+      }
+    }
+    if (status == SystemCallError::kSuccess) {
+      status = co_await controls.sort(rest[0], order);
+    }
+    if (status != SystemCallError::kSuccess) {
+      complain(status, rest[0], rest[1]);
+      co_return;
+    }
+    result = 0;
+  } else if (verb == "dismiss") {
+    if (!rest.empty()) {
+      result = usage(2);
+      co_return;
+    }
+    status = co_await controls.dismiss();
+    if (status != SystemCallError::kSuccess) {
+      complain(status, arguments[0]);
+      co_return;
+    }
     result = 0;
   } else if (verb == "set") {
     if (rest.size() != 2) {
