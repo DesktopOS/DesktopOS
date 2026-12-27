@@ -51,6 +51,8 @@ private:
   struct Format {
     uint32_t rate = 0;
     uint32_t channels = 0;
+    // Linux queues short buffers, so what it plays is to be heard soon.
+    bool interactive = false;
     uint32_t frame() const { return channels * 2; }
   };
 

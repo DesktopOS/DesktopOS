@@ -1010,7 +1010,8 @@ nothing to play.
 
 - **Time.** A buffer goes back to Linux once the service has read it, which is what Linux counts as
   played, and the card reports how long it then takes to be heard
-  ([Latency](audio.md#latency)) as its delay.
+  ([Latency](audio.md#latency)) as its delay. A stream whose periods are shorter than 20 ms, as
+  PipeWire's are, is an interactive one of the service's, and others are for playback.
 - **Without an output**, or while the service is unavailable, buffers go back at the pace they would
   have been played at and nothing is heard, so a program that plays goes on. The worker tries the
   service again every two seconds.

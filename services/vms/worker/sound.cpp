@@ -13,6 +13,7 @@
 #include <base/pageset.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/thread.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <playback.rpc.h>
@@ -100,6 +101,9 @@ struct Played {
   uint32_t status;
   uint32_t latency;
 };
+
+// Buffers shorter than this, in a share of a second, say that Linux keeps little ahead.
+constexpr uint32_t kInteractive = 50;
 
 // How often the service is tried again while it cannot play.
 constexpr auto kRetry = std::chrono::seconds(2);
@@ -268,6 +272,8 @@ uint32_t Sound::set(const Chain &chain) {
     return kUnsupported;
   }
   format_ = {kRates[parameters.rate], parameters.channels};
+  format_.interactive =
+      uint64_t{parameters.periodBytes} * kInteractive < uint64_t{format_.rate} * format_.frame();
   return kOk;
 }
 
@@ -275,7 +281,10 @@ void Sound::begin() {
   playing_ = true;
   auto turn = ++turn_;
   if (!thread_.joinable()) {
-    thread_ = std::thread([this] { executor_.run(); });
+    thread_ = std::thread([this] {
+      (void)base::threadSetLatency(ThreadLatency::kInteractive);
+      executor_.run();
+    });
   }
   executor_.post([this, turn] { executor_.spawn(play(turn)); });
 }
@@ -382,6 +391,8 @@ base::Async<bool> Sound::sound(uint64_t turn, Format format) {
   auto configure = audio.configureRequest();
   configure.setSampleRate(format.rate);
   configure.setChannels(format.channels);
+  configure.setLatency(format.interactive ? ::Audio::Latency::INTERACTIVE
+                                          : ::Audio::Latency::PLAYBACK);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
     co_return false;
