@@ -15,7 +15,7 @@ The properties the design below either keeps or replaces:
 |---|---|
 | Run queues | Global, one per priority level, one lock |
 | Within a level | EEVDF: eligibility and earliest virtual deadline |
-| Policy | Strict priority between levels, fair within one |
+| Policy | Strict priority between levels, fair within one, with [a slice now and then for a starving thread](scheduling.md#starving-threads) and [lock owners raised to their waiters' level](scheduling.md#lock-owners) |
 | Slice | 1 ms interactive, 3 ms normal, 9 ms background |
 | Preemption timer | One per processor, armed by that processor |
 | Tick | None; the timer is one-shot |
@@ -49,118 +49,88 @@ The three latency classes already do this within a level.
 **Timing guarantee** is a reservation: this much runtime in each period. It belongs
 to a small set of authorized workloads and requires admission control.
 
-**Sponsorship** is whose entitlement the work is charged against. It is normally the
-thread's own process, and for an authorized service handling a client request it may
-temporarily be the client's.
+**Sponsorship** is whose entitlement the work is charged against. It is the
+thread's own process. Nothing yet needs it to be a client's while a service handles that
+client's request.
 
-## Work contexts
+## Message levels
 
-User space here is asynchronous. `portWait`, `futexWait`, `channelCall` and
-`channelWriteWait` are the only system calls that block, and a service's executor blocks
-only in `portWait` and `channelWriteWait`; everything else returns rather than waiting.
-A logical request
-crosses several processes without any thread staying blocked for it:
+A message is served at its receiver's level, not its sender's. A process above normal
+that calls a normal service, or whose page fault one serves, therefore waits behind
+whatever else runs at normal. Usually that is short, since a service that is mostly idle
+preempts on waking. It is not once the service has used more than its share of the
+level: its callers then wait for the level's other threads to have theirs.
 
-```text
-application → filesystem service → block service → NVMe driver
-```
+Measured 2026-12-27 on x86_64 under KVM with 4 processors, a production build, as the
+time a normal program's `stat` of a desktopfs file took, called every millisecond for 2
+or 3 s:
 
-Each hop is a message and an executor dispatch. No thread's lifetime corresponds to
-the request, so there is no thread to donate a scheduling context to. This is why
-seL4-style donation across synchronous IPC is not the right primitive for this
-system, however clean it is in one.
+| Beside it | Median | p99 | Longest |
+|---|---:|---:|---:|
+| 12 spinning threads | 0.10 ms | 0.5-0.6 ms | 2-3 ms |
+| 8 threads calling `stat` without a break | 0.33 ms | 0.6 ms | 0.7 ms |
+| Both | 0.5 ms | 29-34 ms | 38-48 ms |
 
-The unit of propagation is therefore a kernel-managed **work context**: the
-statement that the CPU work being done right now is causally part of some operation.
-It carries a sponsor, a latency class, an optional soft deadline, an optional
-reservation reference, and a propagation depth. It does not describe the user-mode
-coroutine and does not expose scheduler internals.
+The second row is what the queue ahead of a call costs, which is about what a service
+running above the spinners would give.
 
-Propagation rules matter as much as the mechanism. A receiving endpoint constrains
-what it will inherit, so an untrusted process cannot obtain privileged scheduling by
-sending a message to a service. Depth is bounded — 8 or 16 hops — because service
-graphs contain cycles.
+### The rule
 
-Soft latency propagates by default. Sponsorship and reservations require
-authorization.
+The kernel records the sender's level with each message as it is queued, and the
+faulting thread's with each page request. A service's thread runs at the highest of:
 
-### Where contexts attach
+- its own level;
+- the level of every message queued at a channel end bound to its port, and of every
+  page request queued to it;
+- the level of the message or request it took last, until it takes another or blocks.
 
-Two transports carry work, and they are not equally ready for this.
+So a service is raised as the message is sent, not when it gets to it, and serves what
+is ahead of that message in the queue at the raised level too. It drops back at the next
+message from a lower sender, so a stream of those cannot keep it raised.
 
-**Ports** are the good case. [`PortPacket`](../common-include/base/system/port.h)
-already carries a `key` the kernel only relays, and its `Type` reserves arms for
-kernel senders. Interrupts already arrive this way, through `objectWaitAsync`, so an
-interrupt object is a natural place to configure a scheduling profile — input as
-interactive, an audio period as a reservation.
+No system call changes. A service is one thread with one executor on one port, so
+whatever is queued to it has to pass through that thread, and the most urgent of it is
+all the scheduler can act on. The level is a private field of the kernel's own message,
+and what [`channelWrite`](../common-include/base/system/channel.h) and
+[`PortPacket`](../common-include/base/system/port.h) carry stays as it is.
 
-Two problems have to be settled before writing the ABI:
+- **Chains.** A thread's level at the moment it writes is the one recorded, raised or
+  not. A raised service's own calls carry the level on, and the reply that wakes it
+  brings the level back, although it blocked in between and dropped it. This suits
+  services whose requests are coroutines, where no thread stays blocked for one.
+- **Edge bindings.** An executor's binding reports a channel once, however many messages
+  follow, so the raise belongs to the write, which finds the port through the end's
+  observers, and not to the packet.
+- **Authority.** The kernel writes the level, and a program can only send at one it was
+  given, so a client cannot raise a service above itself. A raised client can hold a
+  normal service at its level for as long as it keeps calling, which is one more reason
+  only trusted programs are [raised](scheduling.md#who-runs-above-normal). The kernel's
+  own levels, 7 and 8, are recorded as 6.
+- **Threads the kernel cannot see.** Work a service hands to a
+  [`Worker`](../library/executor.md#workers) runs at the service's own level. An
+  interrupt carries no level, so a driver finishing a raised request from one does it at
+  its own.
 
-- `PortPacket` is a fixed 48-byte layout whose union arms are tied together by a
-  `static_assert`, and the `user` arm fills its 32 bytes. A context reference has to
-  live outside the union, which grows the structure and touches every caller. It is
-  much cheaper to reserve the field now than after more code depends on the layout.
+### What it leaves out
 
-- `portWait` returns a *batch* of packets, clamped to `Port::kMaxBatch`. The
-  attractive claim that the common executor loop needs no extra system call assumes
-  one packet per return. With several packets carrying several contexts, either the
-  kernel installs none and the executor adopts per packet — which gives up the
-  syscall-free fast path — or it installs the most urgent and the executor adopts as
-  it dispatches. This choice shapes the ABI and should be made first.
-  `channelWriteWait` returns the same batch, so whatever is decided applies to it too.
+- **Lowering.** A service answers a lowered client at its own level. A client that waits
+  for each reply cannot run on a busy machine, so it limits itself: eight threads at
+  niceness 19 calling DesktopFs without a break took about 1% from spinners at normal on
+  three of four processors (same machine and date). Lowering the service would also
+  leave whatever it holds to the [starvation rule](scheduling.md#starving-threads).
+- **Latency classes.** An interactive caller does not make its service interactive. The
+  class changes the processor's performance state, and changing it at the rate of input
+  reports is enough to make the XPS 13's voltage regulator whine
+  ([performance.md](performance.md#interactive-threads)).
+- **Charging.** The service's time stays the service's. Charging it to the client needs
+  [groups](#groups) to charge and a consumer that needs it.
+- **Callers at one level.** A window and a compile both run at normal, so there is no
+  difference to pass on. What they need is a fair share for each application rather than
+  each thread, which is also what groups are for.
 
-**Channels** are the hard case, and the largest piece of work in this design.
-[`channelWrite`/`channelRead`](../common-include/base/system/channel.h) have no
-metadata slot, and a channel signals readiness only through `objectWaitAsync`, which
-produces one `kSignal` packet naming the signals that fired and a count hint. There is no per-message packet at
-all. Since Cap'n Proto over channels is the primary RPC transport, carried by
-[`libbase-cpp`](../library/README.md), propagating context through real RPC means
-either adding a per-message context slot to both calls, or accepting a
-coarse aggregate hint — "this channel has interactive work" — used only for
-placement and preemption until the message is read.
-
-This is its own phase with its own cost. It should not be a bullet inside the
-work-context phase.
-
-### Executors
-
-[library/executor.md](../library/executor.md) states that an `Executor` runs on one
-thread, that its ready queue is not synchronized for concurrent use, and that
-parallel execution is a proposal to be avoided until measurements demand it. The
-few threads beside executors do one blocking job each: ACPICA's event handlers, the
-Compositor's GPU present wait, the Logger's keeper, and the wireless layer's timeout
-and task threads.
-
-So the parts of an asynchronous scheduler design that assume worker pools do not
-apply here yet:
-
-- There is no work stealing between executor workers.
-- A packet cannot wake sixteen threads and have fifteen lose the race; there is one
-  thread per port.
-- `sched_work_adopt`/`sched_work_clear` for user-space task switches only pay for
-  themselves with pools. In a single-threaded executor the whole ready queue belongs
-  to one thread, whose context is whatever packet it last received.
-
-Explicit adoption calls should wait until a worker pool exists. `Executor::post` only
-hands work from another thread to the executor's own.
-Until then a context installed by `portWait` covers the dispatch that follows it.
-
-One smaller gap: separating service classes onto different queues is the usual
-advice for keeping background traffic from queueing ahead of interactive traffic,
-and ports here are strict FIFO by design, which is right. But `portWait` takes one
-port handle and an executor waits on one port, so multiple lanes need either
-multiple threads or a port-set concept that does not exist.
-
-### Futexes
-
-A thread in `futexWait` is still doing the same logical work, unlike an idle
-executor in `portWait`, so its context is preserved across the wait rather than
-cleared.
-
-Priority inversion needs the kernel to know who is blocking progress, which an
-ordinary futex does not say. A form carrying the owner's identity would let the owner
-receive a temporary latency boost, released when the lock is. Urgency only, not
-sponsorship: boosting latency avoids the inversion without double-charging anyone.
+It should be built once a [trace](../library/trace.md) shows a raised process missing a
+deadline behind a service it called or faulted into. The drivers the Compositor and
+Audio call already run at or above them.
 
 ## Groups
 
@@ -182,12 +152,10 @@ constant bandwidth server. Admission control keeps admitted utilization below a
 fraction of capacity, somewhere near 70-80% initially, leaving room for fair work,
 interrupts, and estimation error.
 
-Two rules keep reservations from inflating as a request crosses services. A
-reservation propagating through a work context is *referenced, not copied*, so
-execution in two services consumes one budget. And a reservation is *serial*: if a
-deadline operation fans out, only one strand may consume the reservation at a time
-and the rest run as fair work. Parallel reservations need explicit multi-CPU
-admission analysis and should not appear by accident.
+A reservation belongs to one thread, and does not cross to the services that thread calls. One
+that did would have to be referenced rather than copied, so that execution in two
+services consumed one budget, and serial, so that a request that fans out did not spend
+it twice at once.
 
 On overrun the default should be to lose deadline eligibility and continue as fair
 work until replenishment, rather than continuing at deadline priority, which would
@@ -254,12 +222,8 @@ switch.
 
 Timer slack follows the latency model: tight for interactive work, loose for
 background work, so that several maintenance wakeups become one
-([time.md](time.md#slack)). With work contexts, the tier would come from the
-context rather than from the arming thread.
-
-A timer should not implicitly capture the work context active when it was created.
-Timers routinely outlive the request that armed them, so capturing a request context
-should be explicit.
+([time.md](time.md#slack)). The tier comes from the arming thread's class, and a timer
+carries no level: timers routinely outlive the request that armed them.
 
 ## Sequencing
 
@@ -275,10 +239,9 @@ states and the fair class came first.
 |---|---|---|
 | 1 | Per-CPU queues and migration | Riskiest change, worth least at this scale; do it once EEVDF is trusted |
 | 2 | Job object and hierarchical groups | Includes the capability-system work, not just scheduler state |
-| 3 | Work contexts, latency only, ports first | Defers the channel question until port-carried context proves itself |
-| 4 | Per-message channel context | The cost usually hidden inside the phase above |
-| 5 | Topology, then utilization export, then power and DVFS | A separate project; build on measurement |
-| 6 | Sponsorship, and a deadline class once a consumer exists | Both need a real consumer and an ABI story |
+| 3 | [Message levels](#message-levels) | Kernel only, and independent of the steps above; waits for a trace that shows the need |
+| 4 | Topology, then utilization export, then power and DVFS | A separate project; build on measurement |
+| 5 | Sponsorship, and a deadline class once a consumer exists | Both need a real consumer and an ABI story |
 
 Step 1 is where [scheduling.md](scheduling.md) has to be re-read carefully. The
 scheduler owns a thread's kernel stack until `completeSwitch` runs on the incoming
@@ -289,7 +252,7 @@ transit" trivial; per-CPU queues make it a new invariant that has to be stated a
 enforced. `enqueue` already panics on a double queue because the symptom otherwise is
 a ready thread that never runs, arbitrarily far from the code that queued it twice.
 
-Step 6 also changes an observability contract. `Thread::charge` credits both the
+Step 5 also changes an observability contract. `Thread::charge` credits both the
 thread and its process, and the stats service reports CPU time per process. Under
 sponsorship a process's reported time no longer equals the time its own threads ran,
 so [stats](../services/stats.md) needs to report own and sponsored time separately.
@@ -299,22 +262,16 @@ so [stats](../services/stats.md) needs to report own and sponsored time separate
 Whatever the implementation, these should hold.
 
 - More threads do not mean more entitlement for an application.
-- A work context follows causal work, not a particular thread.
 - Cross-process charging happens only where it is authorized.
-- Propagating a reservation never duplicates its budget.
+- A reservation's budget is never duplicated.
 - Energy policy may delay background work but must not silently change entitlement.
 - Latency hints change placement and latency, not long-term CPU share.
-- A less privileged client cannot manufacture a more privileged context by sending
-  a message.
+- A client cannot have its message served at a level it does not run at.
 
 ## Observability
 
 Scheduling decisions are hard to debug from outside. [Tracing](../library/trace.md)
-should cover wakes, blocks, placement, migrations, virtual deadlines, reservation
-activation and budget use, frequency requests and idle transitions, plus work context
-identity and parentage.
-
-Context identity is worth more than scheduler debugging: it makes one request
-traceable from input through the window service, the application, the compositor and
-the GPU driver, a distributed trace across services that tracing's
-[flows](../library/trace.md#flows) provide only for work RPC messages carry.
+should cover wakes, blocks, placement, migrations, virtual deadlines, raised levels and what
+raised them, reservation activation and budget use, frequency requests and idle
+transitions. Its [flows](../library/trace.md#flows) already follow one request through every
+service that RPC messages take it to.

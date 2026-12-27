@@ -250,8 +250,7 @@ work after a reply delays the reply, until the coroutine suspends.
 
 The batch `channelWriteWait` returns is whatever the port holds, as `portWait` returns.
 Delivering the woken message itself, seL4's reply-and-receive, would need the kernel to
-pick which of the packets to read, which is the question
-[work contexts](../kernel/scheduling-design.md#where-contexts-attach) leaves open.
+pick which of the batch's packets to read a message for.
 
 ## Mutual exclusion
 

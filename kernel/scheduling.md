@@ -258,18 +258,18 @@ for it, after the wait times out, and at the end of a chain of two.
 
 ## Inversions left
 
-Nothing passes a priority along with a request yet: a message is served at the
-receiver's level, not the sender's. [Work contexts](scheduling-design.md#work-contexts)
-are the proposal for that. Raising whole paths together keeps the hot ones free of
-inversion: the drivers the Compositor and Audio wait on run at or above them. The
-inversions left are bounded:
+A message is served at its receiver's level, not its sender's; [message
+levels](scheduling-design.md#message-levels) are the proposal for passing the sender's
+along. Raising whole paths together keeps the hot ones free of inversion: the drivers
+the Compositor and Audio wait on run at or above them. The inversions left are bounded:
 
 - A raised process waiting on a normal service, such as a file pager for its own code
   pages, Settings, or the Loader, is delayed by fair sharing with everything else at
-  level 4, such as a compile, but not starved by it.
-- A lowered thread holding something with no owner to name can delay a thread above it by
-  the 100 ms and more it takes to be given a [slice](#starving-threads), for each slice
-  the work needs.
+  level 4, such as a compile, but not starved by it. While the service is itself busy
+  that can be [tens of milliseconds](scheduling-design.md#message-levels).
+- A lowered thread holding something with no owner to name can delay a thread above it
+  by the 100 ms and more it takes to be given a [slice](#starving-threads), for each
+  slice the work needs.
 
 # Fair scheduling
 
