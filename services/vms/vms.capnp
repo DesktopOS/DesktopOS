@@ -68,11 +68,12 @@ interface VmManager {
   # the guest if it is not running. `url` and `files`, absolute paths, are what it is to open, if
   # anything: the folder of each file is shared with Linux first, as a command's is, where the
   # person allows it. Its first window may take the focus, if `asker` is a program a person is
-  # using. Answered once it runs.
+  # using and not `behind`, as Open.application's. Answered once it runs.
   #
   # `status` is as for `run`, kNotFound too when Linux has no such application, kCanceled when a
   # file's folder is not to be shared, and kAccessDenied for another caller.
-  open @4 (application :Text, url :Text, files :List(Text), asker :UInt64) -> (status :Int64);
+  open @4 (application :Text, url :Text, files :List(Text), asker :UInt64, behind :Bool)
+      -> (status :Int64);
 
   # A session with a guest that has the internet and nothing of the host's, on whose disk
   # `environment` is to be installed, which Start asks for with kStartPrepare. Isolated guests' disks

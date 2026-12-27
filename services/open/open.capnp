@@ -26,7 +26,8 @@ interface Open {
   # (keepEntry), and `entry` is then ignored; such an entry opens it as one of its manifest's does.
   #
   # With `behind`, the application may not bring its window forward, which leaves the focus where it
-  # is, for a caller that goes on being used itself.
+  # is, for a caller that goes on being used itself. Its window goes to the caller's own workspace,
+  # if it was lent one (Compositor.lendWorkspace).
   #
   # kNotFound for a path no installed application has, or an entry it does not have; kAccessDenied
   # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled

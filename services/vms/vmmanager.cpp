@@ -560,7 +560,7 @@ private:
   // Has the Loader know that the program `session`, which runs the host's commands for a guest, and
   // what it launches act on the guest's behalf. False, having said why, if it could not.
   base::Async<bool> actFor(uint64_t session, const Guest &guest);
-  base::Async<bool> activate(uint64_t worker, std::vector<uint64_t> askers);
+  base::Async<bool> activate(uint64_t worker, std::vector<uint64_t> askers, bool behind = false);
   base::Async<SystemCallError> startApplication(base::Channel session,
                                                 std::vector<std::string> arguments);
   Worker *makeWorker(Guest &guest);
@@ -1029,8 +1029,9 @@ base::Async<bool> VmManager::forward(const Worker &worker) {
 }
 
 // Lets `worker` bring a window forward, or open one that takes the focus, for the first of
-// `askers` that a person is using, and says whether it may.
-base::Async<bool> VmManager::activate(uint64_t worker, std::vector<uint64_t> askers) {
+// `askers` that a person is using, and says whether it may; or with `behind`, has it open windows
+// in the workspace lent to one of them.
+base::Async<bool> VmManager::activate(uint64_t worker, std::vector<uint64_t> askers, bool behind) {
   if (askers.empty()) {
     co_return false;
   }
@@ -1051,6 +1052,7 @@ base::Async<bool> VmManager::activate(uint64_t worker, std::vector<uint64_t> ask
     auto request = compositor.allowActivationRequest();
     request.setSession(worker);
     request.setAsker(asker);
+    request.setBehind(behind);
     auto answer = co_await request.send();
     if (answer.ok()) {
       co_return true;
@@ -1344,6 +1346,7 @@ base::Async<SystemCallError> VmManager::startApplication(base::Channel session,
 base::rpc::Handled VmManager::open(Service::OpenContext context) {
   auto params = context.params();
   auto asker = params.getAsker();
+  auto behind = params.getBehind();
   std::vector<std::string> arguments = {params.getApplication().cStr()};
   if (std::string url = params.getUrl().cStr(); !url.empty()) {
     arguments.push_back(std::move(url));
@@ -1376,7 +1379,7 @@ base::rpc::Handled VmManager::open(Service::OpenContext context) {
   auto [status, session] = co_await openSession(::SessionKind::COMMAND);
   if (status == SystemCallError::kSuccess) {
     if (shared_.current && asker) {
-      (void)co_await activate(shared_.current->session, {asker});
+      (void)co_await activate(shared_.current->session, {asker}, behind);
     }
     status = co_await startApplication(std::move(session), std::move(arguments));
   }

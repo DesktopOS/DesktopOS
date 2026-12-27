@@ -312,8 +312,10 @@ struct Asked {
 
   // The program that asked the Open service, then those that launched it, nearest first, as a
   // Terminal launched the command run in it: a person must be using one of them for what opens to
-  // come forward (Compositor.allowActivation). Empty for none.
+  // come forward (Compositor.allowActivation). Empty for none. With `behind` it is not to, and goes
+  // to the workspace lent to one of them, if any is.
   std::vector<uint64_t> requesters;
+  bool behind = false;
 
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
@@ -946,9 +948,9 @@ public:
         if (!opening.arguments.empty()) {
           given.arguments.assign(opening.arguments.begin() + 1, opening.arguments.end());
         }
-        status = co_await deliver(*running, given,
-                                  opening.restore.empty() ? filesOf(opening.intent) : opening.held,
-                                  opening.grantor, opening.asker, opening.requesters);
+        status = co_await deliver(
+            *running, given, opening.restore.empty() ? filesOf(opening.intent) : opening.held,
+            opening.grantor, opening.asker, opening.requesters, opening.behind);
         if (status != SystemCallError::kPeerClosed) {
           if ((status != SystemCallError::kSuccess) &&
               (!opening.retried || (status != SystemCallError::kAccessDenied))) {
@@ -1077,9 +1079,6 @@ public:
 
     auto launched = co_await request.send();
     transport.stop();
-    if (launched.ok() && !opening.intent.files.empty() && opening.restore.empty()) {
-      (void)co_await remember(application, filesOf(opening.intent));
-    }
     if (!launched.ok()) {
       status = launched.status();
       // A name that runs nothing is usually a mistyped command, which the caller reports.
@@ -1096,10 +1095,13 @@ public:
       instances_.push_back({application, session, std::move(openings)});
     }
     // A program a person asked for comes forward as its window opens, or at once if it opened one
-    // already.
+    // already. Asked before anything else is waited for, so the window seldom opens first.
     auto process = launched.handles.process.take();
     (void)co_await allowActivation(application.empty() ? opening.name : application, session,
-                                   opening.requesters);
+                                   opening.requesters, opening.behind);
+    if (!opening.intent.files.empty() && opening.restore.empty()) {
+      (void)co_await remember(application, filesOf(opening.intent));
+    }
     status = SystemCallError::kSuccess;
     co_return process;
   }
@@ -1137,6 +1139,7 @@ public:
       files.set(index, paths[index].c_str());
     }
     request.setAsker(opening.requesters.empty() ? 0 : opening.requesters.front());
+    request.setBehind(opening.behind);
     auto answer = co_await request.send();
     transport.stop();
     co_return answer.ok() ? static_cast<SystemCallError>(answer.results().getStatus())
@@ -1249,8 +1252,8 @@ public:
       } else if (rejoin && (running->openings.peerId() != 0)) {
         co_return SystemCallError::kBusy;
       } else if (!rejoin) {
-        auto status =
-            co_await deliver(*running, opening, filesOf(opening.intent), session, 0, {session});
+        auto status = co_await deliver(*running, opening, filesOf(opening.intent), session, 0,
+                                       {session}, false);
         if (status != SystemCallError::kPeerClosed) {
           delivered = (status == SystemCallError::kSuccess);
           co_return status;
@@ -1442,14 +1445,13 @@ private:
 
   // Gives the running instance an opening: first `files`, each a path and whether it may be
   // changed, as `grantor` sees them when it is not zero, for `asker`, with the files beside them it
-  // declares it reads with them; then it lets the instance bring a window forward, where one of
-  // `requesters` is a program a person is using, and writes the opening itself. kPeerClosed when it
-  // has ended, crashed or stopped taking openings, so another is to be started; kBusy when it has
-  // left too many unread.
+  // declares it reads with them; then it lets the instance bring a window forward as
+  // allowActivation does, and writes the opening itself. kPeerClosed when it has ended, crashed or
+  // stopped taking openings, so another is to be started; kBusy when it has left too many unread.
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening,
                                        std::vector<std::pair<std::string, bool>> files,
                                        uint64_t grantor, uint64_t asker,
-                                       const std::vector<uint64_t> &requesters) {
+                                       const std::vector<uint64_t> &requesters, bool behind) {
     if ((running.openings.peerId() == 0) || co_await crashed(running.session)) {
       co_return SystemCallError::kPeerClosed;
     }
@@ -1472,7 +1474,7 @@ private:
 
     // Allowed first, so an instance quick to bring its window forward as it reads the opening is
     // not refused.
-    (void)co_await allowActivation(running.application, running.session, requesters);
+    (void)co_await allowActivation(running.application, running.session, requesters, behind);
     auto status = writeOpening(running.openings, opening);
     if (status == SystemCallError::kNotReady) {
       base::logWarning("%s's running instance has left its openings unread.",
@@ -1508,9 +1510,10 @@ private:
 
   // Lets a program it opened, or the running instance given an opening, bring one of its windows
   // forward, as a person opening it expects, when one of `requesters` is a program a person is
-  // using (services/windows.md, Activation). One that cannot still runs, or has its opening.
+  // using (services/windows.md, Activation). One that cannot still runs, or has its opening. With
+  // `behind`, it goes to the workspace lent to one of them instead, if any is.
   base::Async<bool> allowActivation(std::string application, uint64_t session,
-                                    std::vector<uint64_t> requesters) {
+                                    std::vector<uint64_t> requesters, bool behind) {
     if (requesters.empty()) {
       co_return false;
     }
@@ -1530,6 +1533,7 @@ private:
       auto request = compositor.allowActivationRequest();
       request.setSession(session);
       request.setAsker(requester);
+      request.setBehind(behind);
       status = (co_await request.send()).status();
       if (status != SystemCallError::kNotReady) {
         break;
@@ -1640,9 +1644,8 @@ public:
     std::string kept = context.params().getKept().cStr();
 
     Asked opening;
-    if (!context.params().getBehind()) {
-      opening.requesters = requesters_;
-    }
+    opening.requesters = requesters_;
+    opening.behind = context.params().getBehind();
     opening.grantor = session_;
     auto given = context.params().getIntent();
     opening.intent.url = given.getUrl().cStr();

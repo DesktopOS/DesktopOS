@@ -31,7 +31,8 @@ launcher, Files and [`open`](#the-open-command) in a Terminal bring what they op
 program in the background opening itself or another gets a window that waits behind
 ([activation](windows.md#activation)). A caller that goes on being used while the application is
 open, as [`tui`](../apps/tui/README.md#opening-applications) is, passes `behind` to
-`Open.application`, and the service asks nothing.
+`Open.application`: the window then stays behind, in the workspace
+[lent to the caller](windows.md#windows-used-off-screen) if there is one.
 
 An installed bundle, opened this way or by a command line that names it, first goes through the
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
