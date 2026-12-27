@@ -1,11 +1,12 @@
 {
   "program": "tui",
-  "uses": ["windows:automate"],
+  "uses": ["windows:automate", "open"],
+  "files": { "/User/Apps": "read" },
   "application": {
     "launch": [
       {
         "name": "Text UI",
-        "keywords": ["tui", "windows", "controls", "keyboard"],
+        "keywords": ["tui", "windows", "controls", "keyboard", "applications"],
         "icon": "tui"
       }
     ]

@@ -29,7 +29,9 @@ compositor to let its first window take the focus (`Compositor.allowActivation`)
 and then each program that launched it, one of which the compositor must find a person using. So the
 launcher, Files and [`open`](#the-open-command) in a Terminal bring what they open to the front, while a
 program in the background opening itself or another gets a window that waits behind
-([activation](windows.md#activation)).
+([activation](windows.md#activation)). A caller that goes on being used while the application is
+open, as [`tui`](../apps/tui/README.md#opening-applications) is, passes `behind` to
+`Open.application`, and the service asks nothing.
 
 An installed bundle, opened this way or by a command line that names it, first goes through the
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it

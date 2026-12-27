@@ -1640,7 +1640,9 @@ public:
     std::string kept = context.params().getKept().cStr();
 
     Asked opening;
-    opening.requesters = requesters_;
+    if (!context.params().getBehind()) {
+      opening.requesters = requesters_;
+    }
     opening.grantor = session_;
     auto given = context.params().getIntent();
     opening.intent.url = given.getUrl().cStr();

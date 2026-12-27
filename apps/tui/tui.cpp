@@ -10,10 +10,13 @@
 #include "view.h"
 
 #include <algorithm>
+#include <applications/catalog.h>
 #include <atomic>
 #include <automation/automation.h>
 #include <base/async.h>
 #include <base/executor.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/timer.h>
 #include <cerrno>
 #include <chrono>
@@ -23,6 +26,7 @@
 #include <deque>
 #include <description/description.h>
 #include <memory>
+#include <open.rpc.h>
 #include <optional>
 #include <poll.h>
 #include <string>
@@ -50,8 +54,19 @@ constexpr std::chrono::milliseconds kEscapeAfter{50};
 // The columns a window is given where it is not shown on a terminal.
 constexpr int kPrintedColumns = 100;
 
-// The path of the list of windows, which this program shows as a table of its own.
+// The paths of the list of windows and the list of applications, which this program shows as tables
+// of its own.
 constexpr const char *kWindows = "windows";
+constexpr const char *kApplications = "applications";
+
+// This program's name, which its list of applications leaves out.
+constexpr const char *kProgram = "tui";
+
+// How often the windows are looked through for one an application opens; for how long; how long one
+// has to offer its controls; and how long an application already running has to open another before
+// one it has is shown.
+constexpr std::chrono::milliseconds kLookAgain{100};
+constexpr int kOpeningLooks = 100, kOfferingLooks = 30, kRunningLooks = 5;
 
 // A move of more rows than this chooses the row at its end by name.
 constexpr int kFarther = 64;
@@ -59,7 +74,7 @@ constexpr int kFarther = 64;
 int usage(int status) {
   fprintf(status ? stderr : stdout,
           "usage: tui [<window>]\n"
-          "  show a window as text, or list the windows to choose from\n"
+          "  show a window as text, or list the windows and applications to choose from\n"
           "  <window>  its number, application or title\n"
           "\n"
           "  Tab and the arrows move, Enter uses a control, q leaves a window, Ctrl+C quits.\n"
@@ -193,6 +208,9 @@ public:
     executor_.run();
 
     running_ = false;
+    if (broker_) {
+      broker_->stop();
+    }
     if (keyboard_.joinable()) {
       (void)::write(stop_[1], "", 1);
       keyboard_.join();
@@ -311,18 +329,32 @@ private:
     return found == windows_.end() ? nullptr : &*found;
   }
 
-  // The windows that can be shown, as a table to choose one from.
+  // A list as a table, with a row for each thing and one of them chosen for the keyboard to start
+  // from on a terminal.
+  Node tableOf(const char *path, description::Table rows, size_t &row) const {
+    Node table;
+    table.path = path;
+    table.role = description::Role::Table;
+    table.enabled = table.focusable = true;
+    table.actions = {Action::Activate, Action::Increment, Action::Decrement};
+    rows.count = rows.rows.size();
+    if (!rows.rows.empty()) {
+      row = std::min(row, rows.rows.size() - 1);
+      rows.rows[row].selected = interactive_;
+      table.current = static_cast<float>(row);
+      table.value = rows.rows[row].cells.front();
+    }
+    table.table = std::move(rows);
+    return table;
+  }
+
+  // The windows that can be shown, and beside them on a terminal the applications to open, as
+  // tables to choose from.
   Node listing() {
     Node root;
     root.role = description::Role::Column;
     root.bounds = {0, 0, 600, 400};
-    Node table;
-    table.path = kWindows;
-    table.role = description::Role::Table;
-    table.bounds = root.bounds;
-    table.enabled = table.focusable = table.focused = true;
-    table.actions = {Action::Activate, Action::Increment, Action::Decrement};
-    auto &rows = table.table.emplace();
+    description::Table rows;
     rows.columns = {{.key = "title", .title = "Window"},
                     {.key = "program", .title = "Program"},
                     {.key = "number", .title = "#", .alignEnd = true}};
@@ -337,16 +369,111 @@ private:
              .identity = {}});
       }
     }
-    rows.count = rows.rows.size();
-    if (!offered_.empty()) {
-      row_ = std::min(row_, offered_.size() - 1);
-      // On a terminal, one is chosen for the keyboard to start from.
-      rows.rows[row_].selected = interactive_;
-      table.current = static_cast<float>(row_);
-      table.value = rows.rows[row_].cells.front();
+    root.children.push_back(tableOf(kWindows, std::move(rows), row_));
+    root.children[0].bounds = root.bounds;
+    if (interactive_) {
+      description::Table names;
+      names.columns = {{.key = "name", .title = "Application"}};
+      for (const auto &entry : applications_) {
+        names.rows.push_back({.cells = {entry.name}, .values = {}, .identity = {}});
+      }
+      root.children.push_back(tableOf(kApplications, std::move(names), application_));
+      root.children[0].bounds.width = 360;
+      root.children[1].bounds = {370, 0, 230, 400};
     }
-    root.children.push_back(std::move(table));
+    root.children[offered_.empty() && interactive_ ? 1 : 0].focused = true;
     return root;
+  }
+
+  // Reads the applications to open, those the launcher lists but for this program. An entry an
+  // application keeps for itself, as for a web page, is left to the launcher.
+  void readApplications() {
+    (void)catalog_.read();
+    applications_ = catalog_.entries();
+    std::erase_if(applications_, [](const applications::Entry &entry) {
+      return !entry.kept.empty() || (entry.bundle.empty() && entry.program == kProgram);
+    });
+  }
+
+  // Opens an application as the launcher does, as itself, but behind the Terminal, whose keys go on
+  // coming here, and shows the window it opens unless something else was chosen since.
+  base::Task open(applications::Entry entry) {
+    auto opening = ++opening_;
+    auto still = [&] { return running_ && listing_ && opening == opening_; };
+    auto say = [&](std::string said) {
+      view_.say(std::move(said));
+      draw();
+    };
+    say("Opening " + entry.name + "...");
+    auto before = windows_;
+    auto status = SystemCallError::kSuccess;
+    if (!broker_) {
+      auto opened = co_await base::openService(executor_, "open");
+      if (!running_) {
+        co_return;
+      }
+      status = opened.status();
+      if (opened.ok() && !broker_) {
+        broker_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                      rpc::Open::kInterfaceId);
+        broker_->start();
+      }
+    }
+    auto delivered = false;
+    if (status == SystemCallError::kSuccess) {
+      auto request = rpc::Open::Client(*broker_).applicationRequest();
+      request.setPath(entry.path.c_str());
+      request.setEntry(entry.name.c_str());
+      request.setBehind(true);
+      auto answer = co_await request.send();
+      status = answer.status();
+      delivered = answer.ok() && answer.results().getDelivered();
+    }
+    if (!still()) {
+      co_return;
+    }
+    if (status != SystemCallError::kSuccess) {
+      say(status == SystemCallError::kCanceled
+              ? entry.name + " was not opened."
+              : entry.name + " could not be opened: " + why(status) + ".");
+      co_return;
+    }
+
+    const auto &application = entry.bundle.empty() ? entry.program : entry.path;
+    auto timer = base::Timer::create();
+    int hidden = 0; // For how many looks it has had a window that does not offer its controls.
+    for (int look = 0; look < kOpeningLooks && hidden < kOfferingLooks; ++look) {
+      const automation::Window *found = nullptr;
+      auto there = false;
+      for (const auto &window : windows_) {
+        if (window.application != application || window.owner) {
+          continue;
+        }
+        auto had =
+            std::ranges::contains(before, window.identifier, &automation::Window::identifier);
+        if (had && !(delivered && look >= kRunningLooks)) {
+          continue;
+        }
+        there = true;
+        if (window.automatable && (!found || window.identifier > found->identifier)) {
+          found = &window;
+        }
+      }
+      if (found) {
+        chosen_ = found->identifier;
+        view_.say({});
+        this->look();
+        co_return;
+      }
+      hidden += there ? 1 : 0;
+      timer.setAfter(kLookAgain);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      if (!still()) {
+        co_return;
+      }
+    }
+    say(hidden ? entry.name + " is open on the screen. It does not offer its controls."
+               : entry.name + " opened no window.");
   }
 
   // Shows what there is to show now: the list of windows, or the window chosen or what it opened
@@ -362,12 +489,15 @@ private:
     }
     auto wanted = chosen_ ? over(chosen_) : 0;
     if (wanted != shown_ || (!wanted && !listing_)) {
+      if (!wanted) {
+        readApplications();
+      }
       forget();
       shown_ = wanted;
       listing_ = !wanted;
       const auto *window = windowOf(wanted);
       // `q` goes back to the list, or from it, or from a window named on the command line, quits.
-      view_.open(window ? titleOf(*window) : "Windows", {.quits = !wanted || !name_.empty()});
+      view_.open(window ? titleOf(*window) : "Text UI", {.quits = !wanted || !name_.empty()});
       view_.closes(wanted != chosen_);
       if (wanted) {
         executor_.spawn(follow(wanted, ++inspection_));
@@ -375,6 +505,8 @@ private:
     }
     if (listing_) {
       view_.show(listing());
+    } else if (const auto *window = windowOf(shown_)) {
+      view_.rename(titleOf(*window));
     }
     // What is open over the window that is not shown here, such as a context menu, Escape can still
     // close.
@@ -583,21 +715,24 @@ private:
     co_return co_await controls->set(request.path, rows.rows[0].cells[0]);
   }
 
-  // Does what keys asked of the list of windows.
+  // Does what keys asked of the list of windows or of applications.
   void list(const tui::Request &request) {
-    if (offered_.empty()) {
+    auto windows = request.path == kWindows;
+    auto &row = windows ? row_ : application_;
+    auto count = windows ? offered_.size() : applications_.size();
+    if (row >= count) {
       return;
     }
-    auto last = static_cast<int>(offered_.size()) - 1;
-    auto row = static_cast<int>(row_);
-    if (request.action == Action::Activate) {
-      chosen_ = offered_[row_];
-    } else if (request.action == Action::Increment) {
-      row = std::min(last, row + request.times);
+    auto times = static_cast<size_t>(request.times);
+    if (request.action == Action::Increment) {
+      row = std::min(count - 1, row + times);
+    } else if (request.action == Action::Decrement) {
+      row -= std::min(row, times);
+    } else if (windows) {
+      chosen_ = offered_[row];
     } else {
-      row = std::max(0, row - request.times);
+      executor_.spawn(open(applications_[row]));
     }
-    row_ = static_cast<size_t>(row);
   }
 
   // Takes keys, on the executor's thread.
@@ -720,10 +855,18 @@ private:
   std::vector<automation::Window> windows_;
   uint32_t listed_ = 0;           // The generation of `windows_`.
   std::vector<uint32_t> offered_; // The windows of the list's rows.
-  size_t row_ = 0;                // The list's selected row.
+  size_t row_ = 0;                // The selected row among them.
   bool listing_ = false;          // Whether the list is shown.
   uint32_t chosen_ = 0;           // The window chosen, or none.
   uint32_t shown_ = 0;            // That, or what it has open over it.
+
+  // The applications to open, the selected row among them, how many have been opened, and the Open
+  // service, once one has.
+  applications::Catalog catalog_;
+  std::vector<applications::Entry> applications_;
+  size_t application_ = 0;
+  uint64_t opening_ = 0;
+  std::unique_ptr<base::rpc::Client> broker_;
 
   // The window shown's controls. The inspection counts the windows shown, so a coroutine that was
   // reading one before knows to stop.

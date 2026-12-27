@@ -586,6 +586,8 @@ void closing() {
         "Escape stops typing, and then closes it");
   view.closes(false);
   check(press(view, "\033").empty(), "there is nothing else for it to close");
+  view.rename("Asked");
+  check(find(view.draw(100, 24).canvas, "Asked").row == 0, "the title follows the window's");
 }
 
 // Windows and terminals of every shape, which must neither fail nor draw outside the screen: a

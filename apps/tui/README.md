@@ -6,15 +6,33 @@ the [vocabulary for controls](../../library/description/README.md) `hey` lists, 
 window that offers its controls and needs nothing of the window's program.
 
 ```sh
-tui              # the windows, to choose one from
+tui              # the windows and applications, to choose one from
 tui Settings     # Settings' window
 ```
 
-The launcher lists it as Text UI, which opens it on the list of windows in a Terminal of its own; the
+The launcher lists it as Text UI, which opens it on its lists in a Terminal of its own; the
 launcher's Run row takes a window's name after it. It declares `windows:automate`, which a shell
 cannot start it with ([full access](../../library/loader.md#bounded-launches)).
 
 **The window** is named as [`hey`](../hey/README.md) names it.
+
+## Opening applications
+
+Beside the windows is a list of the applications the launcher has, but for `tui` itself and the
+entries applications [keep for themselves](../../services/open.md#kept-entries), such as web
+applications.
+Enter opens one and shows its window; an application of a
+[single instance](../../services/open.md#single-instances) that is running shows the window it has.
+It opens behind the Terminal, which keeps the keyboard (`Open.application`'s `behind`). One that
+does not offer its controls is left open on the screen, and the last line says so.
+
+Opening an application gives `tui` no more access than it has. The Open service starts only what is
+installed, as itself, bounded by its own manifest and by what a person approved on its
+[review sheet](../../services/policy.md#the-review-sheet), and with only the arguments its manifest
+gives the entry, so `tui` can neither lend it access nor pass it a command. Bundles from anyone may
+[use it](../../library/loader.md#what-a-bundle-may-use) as well. What `tui` does with a window once
+it is open, it can do to every window through `windows:automate`, and it does that only for keys
+from its own terminal.
 
 ## Keys
 
@@ -35,11 +53,11 @@ typing reaches the window when it is finished.
 | Left, Right, on a slider, spin box or tabs | Step it |
 | Escape | Closes the dialog, popup or menu over the window without choosing anything |
 | Ctrl+L | Draws the screen again |
-| q | Leaves the window, for the list if it was chosen there |
+| q | Leaves the window, for the lists if it was chosen there |
 | Ctrl+C | Quits |
 
-The first line always says how to leave, and when Escape closes something. Letters are `tui`'s own until Enter starts typing, so `q` works
-wherever the keyboard is but while something is being typed.
+The first line always says how to leave, and when Escape closes something. Letters are `tui`'s own
+until Enter starts typing, so `q` works wherever the keyboard is but while something is being typed.
 
 While typing, Enter gives the control what was typed and then runs a field's action, as Enter in the
 window does. Tab, Up and Down give it and move on, Ctrl+U clears it, and Escape leaves the control as

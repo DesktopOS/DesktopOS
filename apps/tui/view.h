@@ -54,6 +54,9 @@ public:
   // Shows another window: nothing of the one before is kept.
   void open(std::string title, Ways ways);
 
+  // The window shown took another title.
+  void rename(std::string title) { title_ = std::move(title); }
+
   // Something opened over the window shown, or closed, that Escape closes.
   void closes(bool closes) { ways_.closes = closes; }
 

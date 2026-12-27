@@ -616,10 +616,11 @@ template <typename Response> Answered answered(Response &answer) {
   return result;
 }
 
-// Opens the application at `path` with the launch entry `entry` and an intent of `url`, or with
-// `file` and no entry when `file` is not empty, or the URL alone with no path, and says how.
+// Opens the application at `path` with the launch entry `entry` and an intent of `url`, `behind` or
+// not, or with `file` and no entry when `file` is not empty, or the URL alone with no path, and
+// says how.
 Answered openSingle(const std::string &path, const std::string &entry, const std::string &url,
-                    const std::string &file = {}) {
+                    const std::string &file = {}, bool behind = false) {
   auto connection = base::openService("open");
   if (!connection.ok()) {
     return {.status = connection.status()};
@@ -642,6 +643,7 @@ Answered openSingle(const std::string &path, const std::string &entry, const std
   auto request = broker.applicationRequest();
   request.setPath(path.c_str());
   request.setEntry(entry.c_str());
+  request.setBehind(behind);
   request.initIntent().setUrl(url.c_str());
   auto answer = request.send().wait();
   return answered(answer);
@@ -998,6 +1000,11 @@ void windowedSingle(Checks &checks) {
     executor.run();
     checks.expect(opened && !windowsOf(program).focused, true,
                   "another program's window taking focus");
+    checks.expect(delivered(openSingle(program, "SingleDemo", "", {}, true)), true,
+                  "opening a running window library program behind");
+    usleep(300'000);
+    checks.expect(windowsOf(program).focused, false,
+                  "a program opened behind bringing its window forward");
     checks.expect(delivered(openSingle(program, "SingleDemo", "")), true,
                   "opening a running window library program");
     checks.expect(awaitWindows(program, 1, true), true,

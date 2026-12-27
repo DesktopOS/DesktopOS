@@ -13,6 +13,7 @@
 #include <base/spawn.h>
 #include <base/timer.h>
 #include <chrono>
+#include <csignal>
 #include <description/description.h>
 #include <drawing/raster.h>
 #include <fcntl.h>
@@ -300,6 +301,47 @@ base::Async<bool> tuiOnTerminal(Test &test, Model &model, ui::WindowHost &host,
                  !model.agreed && co_await test.until([&] { return tui.draws("Order"); }),
              "Escape closes the dialog");
   test.check(co_await tui.ends("\003"), "Ctrl+C ends tui and gives the terminal back");
+  co_return true;
+}
+
+// Opens an application from tui's list, one of a single instance that is running already, so that
+// the suite can end it.
+base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop) {
+  const char *arguments[] = {"Settings"};
+  base::SpawnRequest request;
+  request.name = "Settings";
+  request.arguments = arguments;
+  request.argumentCount = 1;
+  uint64_t settings = 0;
+  auto running = !base::spawn(request, &settings);
+  auto shown = false;
+  for (int tries = 0; tries < 500 && running && !shown; ++tries) {
+    auto listed = co_await test.windows(desktop);
+    const auto *window = automation::findWindow(listed, "Settings");
+    shown = window && window->automatable;
+    (void)co_await test.sleep(std::chrono::microseconds(10000));
+  }
+  OnTerminal tui(test);
+  if (!shown || !tui.start({})) {
+    test.check(false, "Settings and tui could not be started");
+    co_return false;
+  }
+  test.check(co_await test.until([&] { return tui.draws("Window") && tui.draws("Application"); }),
+             "tui lists the windows and the applications");
+  // To the first application, and down to Settings.
+  auto chosen = tui.type("\t\033[H\f") && co_await test.until([&] { return tui.draws("\u203a "); });
+  while (chosen && !tui.draws("\u203a Settings")) {
+    chosen = tui.type("\033[B") && co_await test.until([&] { return tui.draws("\u203a "); });
+  }
+  test.check(chosen && tui.type("\r") && co_await test.until([&] { return tui.draws("q leaves"); }),
+             "an application opened from tui is shown in it");
+  test.check(tui.type("q") && co_await test.until([&] { return tui.draws("q quits"); }),
+             "q goes back to the lists");
+  test.check(co_await tui.ends("q"), "and from them ends tui");
+  (void)kill(static_cast<pid_t>(settings), SIGKILL);
+  uint64_t ended = 0;
+  int status = 0;
+  (void)base::waitFor(settings, true, &ended, &status);
   co_return true;
 }
 
@@ -642,6 +684,7 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
         "tui prints the window");
   check(co_await test.program("tui", {"no such window"}) == 1, "tui reports a refusal");
   (void)co_await tuiOnTerminal(test, model, host, identifier);
+  (void)co_await tuiOpens(test, desktop);
 
   // The highlight an inspector shows, which the compositor draws; how it looks is checked by eye.
   check(co_await desktop.highlight(window.identifier, {4, 4, 40, 20}) == SystemCallError::kSuccess,

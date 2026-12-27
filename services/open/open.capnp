@@ -25,11 +25,14 @@ interface Open {
   # `kept`, when not empty, names an entry the application keeps for itself by its id instead
   # (keepEntry), and `entry` is then ignored; such an entry opens it as one of its manifest's does.
   #
+  # With `behind`, the application may not bring its window forward, which leaves the focus where it
+  # is, for a caller that goes on being used itself.
+  #
   # kNotFound for a path no installed application has, or an entry it does not have; kAccessDenied
   # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled
   # when the person declined to open it on its review sheet; kBusy when a running instance has
   # left the openings it was given unread.
-  application @0 (path :Text, entry :Text, intent :Intent, kept :Text)
+  application @0 (path :Text, entry :Text, intent :Intent, kept :Text, behind :Bool)
       -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
 
   # Runs a command line as a person typing it in the launcher would: `arguments` name the program,
