@@ -28,6 +28,7 @@
 #include <fcntl.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <optional>
 #include <service_registry.rpc.h>
 #include <string>
 #include <sys/stat.h>
@@ -207,6 +208,9 @@ public:
     for (auto &each : listed_) {
       each.seen = true;
     }
+    if (gpuFailure_) {
+      gpuFailure_->seen = true;
+    }
     publish();
   }
 
@@ -218,7 +222,12 @@ public:
           release(next->identifier);
         }
         listed_.clear();
+        gpuFailure_.reset();
         publish();
+      } else if (entry == kGpuDismiss) {
+        gpuFailed(false);
+      } else if (entry == kGpuDetails) {
+        co_return gpuDetailsForm();
       }
       co_return bar::Form{};
     }
@@ -259,6 +268,12 @@ public:
     crash->time = now.tv_sec;
 
     executor_.spawn(handle(std::move(crash), std::move(exception), std::move(process)));
+  }
+
+  // See CrashReporter.gpuFailed.
+  void gpuFailed(bool failed) {
+    gpuFailure_ = failed ? std::optional(GpuFailure{}) : std::nullopt;
+    publish();
   }
 
   const std::deque<Crash> &recent() const { return recent_; }
@@ -468,14 +483,14 @@ private:
     return nullptr;
   }
 
-  // What the item shows: the crashes not dismissed that are still kept, with Debug for those held
-  // while no other is being debugged.
+  // What the item shows: the GPU's failure and the crashes not dismissed that are still kept, with
+  // Debug for those held while no other is being debugged.
   void publish() {
     std::erase_if(listed_, [this](const Listed &each) { return !find(each.identifier); });
     for (auto &each : listed_) {
       each.debuggable = !debugger_.valid() && (held(each.identifier) != stopped_.end());
     }
-    item_.publish(itemState(listed_));
+    item_.publish(itemState(listed_, gpuFailure_));
   }
 
   void dismiss(uint64_t identifier) {
@@ -568,14 +583,17 @@ private:
   // The bar item, and the crashes it shows, oldest first.
   bar::Publisher item_;
   std::vector<Listed> listed_;
+  std::optional<GpuFailure> gpuFailure_;
   uint64_t lastIdentifier_ = 0;
   bool warnedUnsaved_ = false;
 };
 
-// One connection: the Loader's, which gives crashes, or a program's, which lists them.
+// One connection: the Loader's, which gives crashes, or a program's, which lists them or, with
+// `crashreporter:gpu`, says whether the GPU failed.
 class Connection : public rpc::CrashReporter::Service {
 public:
-  Connection(Reporter &service, bool fromLoader) : service_(service), fromLoader_(fromLoader) {}
+  Connection(Reporter &service, bool fromLoader, bool gpu)
+      : service_(service), fromLoader_(fromLoader), gpu_(gpu) {}
 
   base::rpc::Handled crashed(CrashedContext context) override {
     if (!fromLoader_) {
@@ -626,6 +644,16 @@ public:
 
   base::rpc::Handled letGo(LetGoContext context) override {
     context.results().setCrashed(co_await service_.letGo(context.params().getSession()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled gpuFailed(GpuFailedContext context) override {
+    if (!gpu_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    service_.gpuFailed(context.params().getFailed());
     context.reply();
     co_return;
   }
@@ -722,6 +750,7 @@ private:
 
   Reporter &service_;
   bool fromLoader_;
+  bool gpu_;
 };
 
 class Provider : public rpc::Provider::Service {
@@ -740,8 +769,11 @@ public:
     }
 
     // The Loader's own opens carry session zero (Provider.connect), and nothing else can.
+    auto scopes = context.params().getScopes();
+    auto gpu = std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "gpu"; });
     Open opened;
-    opened.service = std::make_unique<Connection>(service_, context.params().getSession() == 0);
+    opened.service =
+        std::make_unique<Connection>(service_, context.params().getSession() == 0, gpu);
     opened.server = std::make_unique<rpc::CrashReporter::Server>(
         executor_, context.paramHandles.client.take(), *opened.service);
     opened.server->start();

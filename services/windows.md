@@ -66,6 +66,13 @@ memory with clients, and with `composition=cpu` on the boot command line, the co
 the CPU. The log says which it chose, and why
 when it is the CPU.
 
+A GPU that failed is [shown on the desktop](crashreporter.md#the-gpu), since the person loses speed and
+HDR to it. That is one the display's driver has but could not start, or that the compositor could not
+draw with, at startup; and later, an output that fell back to the CPU and did not come back to the GPU
+at the next attempt. A machine whose display has no GPU the compositor composes on, as under QEMU, has
+none to fail, and neither has one with `composition=cpu`. A display driver that declines its device,
+leaving the firmware's framebuffer, is not noticed either.
+
 Having chosen the GPU, every output composes there once it is lit: each has a `GpuBackend` of
 its own on the one device, with its own swapchain, presents, pacing and cursor plane, and is
 logged as composing on the GPU, or on the CPU and why. Window buffers are the device's, so

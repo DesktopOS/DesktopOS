@@ -383,7 +383,33 @@ void checkItem() {
   check(state.status == window::Status{}, "crashes that were seen leave no status");
   check(state.menu("crash-1")->entries[1].enabled, "a held crash offers Debug");
 
+  state = itemState({}, GpuFailure{});
+  check(state.shown && state.tooltip == "The GPU is not working" && state.menus.size() == 2 &&
+            state.menus[0].entries.size() == 3 && state.menus[0].entries[0].identifier == "gpu" &&
+            state.menus[0].entries[2].identifier == "dismiss-all",
+        "the GPU's failure shows the item without a crash");
+  check(state.status.state == window::StatusState::kFailed &&
+            state.status.line == "The GPU is not working",
+        "the status says the GPU failed");
+  const auto *gpu = state.menu("gpu");
+  check(gpu && gpu->entries.size() == 3 && gpu->entries[0].identifier == kGpuDetails &&
+            gpu->entries[2].identifier == kGpuDismiss,
+        "the GPU's menu offers Details and Dismiss");
+  state = itemState({{1, "Files", "17:01"}}, GpuFailure{});
+  check(state.menus[0].entries[0].identifier == "gpu" &&
+            state.menus[0].entries[1].identifier == "crash-1" &&
+            state.status.line == "The GPU is not working, and Files quit unexpectedly",
+        "the GPU comes before the crashes, and the status says both");
+  state = itemState({{1, "Files", "17:01"}}, GpuFailure{.seen = true});
+  check(state.status.line == "Files quit unexpectedly" &&
+            state.tooltip == "The GPU is not working, and Files quit unexpectedly",
+        "a failure that was seen leaves the status and stays in the tooltip");
+  check(itemState({}, GpuFailure{.seen = true}).status == window::Status{},
+        "alone, it leaves no status");
+
   Named named;
+  check(!parse(kGpuDetails, named) && !parse(kGpuDismiss, named),
+        "the GPU's entries name no crash");
   check(parse("debug-12", named) && named.action == "debug" && named.identifier == 12,
         "an entry names its action and crash");
   check(!parse("dismiss-all", named) && !parse("details-", named), "other identifiers name none");

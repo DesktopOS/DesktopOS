@@ -33,16 +33,18 @@ int main() {
     check("a first fallback is tried", recovery.fellBack(kStart));
     check("the first attempt waits for the driver's reset",
           recovery.due() == kStart + Recovery::kDelays[0]);
+    check("the GPU is not failing before that attempt", !recovery.failing());
 
     auto now = kStart + Recovery::kDelays[0];
     for (size_t attempt = 1; attempt < Recovery::kDelays.size(); ++attempt) {
       check("a failed attempt before the last is followed by another", recovery.failed(now));
       check("each attempt backs off", recovery.due() == now + Recovery::kDelays[attempt]);
+      check("the GPU is failing once an attempt failed", recovery.failing());
       now += Recovery::kDelays[attempt];
     }
     check("the last failed attempt gives up", !recovery.failed(now));
     check("nothing is due once given up", !recovery.due());
-    check("given up stays given up", recovery.abandoned());
+    check("given up stays given up", recovery.abandoned() && recovery.failing());
     check("a later fallback is not tried", !recovery.fellBack(now + Recovery::kTrial * 10));
   }
 
@@ -50,8 +52,9 @@ int main() {
     Recovery recovery;
     recovery.fellBack(kStart);
     auto back = kStart + Recovery::kDelays[0];
+    recovery.failed(back);
     recovery.returned(back);
-    check("nothing is due once back", !recovery.due());
+    check("nothing is due once back", !recovery.due() && !recovery.failing());
     check("a fallback long after returning is tried",
           recovery.fellBack(back + Recovery::kTrial + 1));
     check("which starts the attempts over",

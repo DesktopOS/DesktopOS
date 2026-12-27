@@ -70,6 +70,7 @@
 #include <base/waiters.h>
 #include <base/worker.h>
 #include <cmath>
+#include <crashreporter.rpc.h>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -83,6 +84,7 @@
 #include <drawing/raster.h>
 #include <exception>
 #include <functional>
+#include <gpu.rpc.h>
 #include <gpu/native.h>
 #include <icons/cursors.h>
 #include <icons/window.h>
@@ -2731,6 +2733,19 @@ private:
   bool gpuIdleTrimming_ = false;
   desktop::base::Timer gpuIdleTimer_;
   bool gpuPressureWatched_ = false;
+
+  // Whether the GPU failed, so the desktop is drawn on the CPU: at startup, with a GPU the
+  // compositor composes on elsewhere (findFailedGpu), or for a lit output that did not come back to
+  // it. Not where the machine has no such GPU, or the boot command line asks for the CPU. The crash
+  // reporter shows it; followGpu tells it of each change.
+  bool gpuUnopened_ = false;
+  bool gpuFailedAtStart_ = false;
+  bool gpuFailureTold_ = false;
+  bool tellingGpuFailure_ = false;
+  bool gpuFailed() const;
+  void followGpu();
+  desktop::base::Task findFailedGpu(desktop::rpc::Display::Client &engine);
+  desktop::base::Task tellGpuFailure();
 
   // Whether the last output to stop composing on the GPU was reopening (Leaving::kReopening), so
   // the next openGpu keeps the device, and the buffers made through it are still sampled rather
@@ -6931,6 +6946,7 @@ void Screen::pointers(desktop::rpc::Compositor::PointersContext context) {
 }
 
 void Screen::noticeOutputs() {
+  followGpu();
   std::vector<OutputUse> uses;
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     const auto &output = outputAt(key);
@@ -11181,12 +11197,14 @@ void Screen::chooseBackend() {
   gpuDevice_ = desktop::compositor::GpuDevice::open(why);
   if (!gpuDevice_) {
     desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
+    gpuUnopened_ = true;
     return;
   }
   const auto &area = out().scene.output();
   if (!openGpu(out(), area.width, area.height, why)) {
     gpuDevice_.reset();
     desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
+    gpuUnopened_ = true;
     return;
   }
   gpuWanted_ = true;
@@ -11194,6 +11212,70 @@ void Screen::chooseBackend() {
   if (desktop::base::commandLineOption("cursor") == "software") {
     desktop::base::logInfo("Drawing the cursor in the compositor, as the boot command line asks.");
   }
+}
+
+bool Screen::gpuFailed() const {
+  return gpuFailedAtStart_ || std::ranges::any_of(outputs_, [](const auto &output) {
+           return output->active && !onGpu(*output) && output->recovery.failing();
+         });
+}
+
+void Screen::followGpu() {
+  if (!tellingGpuFailure_ && (gpuFailed() != gpuFailureTold_)) {
+    tellingGpuFailure_ = true;
+    executor_.spawn(tellGpuFailure());
+  }
+}
+
+// The display's driver has a GPU for it whether or not the GPU came up, and one that did not
+// refuses every call (drivers/gpu.md). A display without a GPU refuses the accelerator itself, and
+// Venus shares no memory with windows, so neither is a failure.
+desktop::base::Task Screen::findFailedGpu(desktop::rpc::Display::Client &engine) {
+  auto accelerated = co_await engine.acceleratorRequest().send();
+  if (!accelerated.ok()) {
+    co_return;
+  }
+  desktop::base::rpc::Client transport(executor_, accelerated.handles.gpu.take(),
+                                       desktop::rpc::Gpu::kInterfaceId);
+  desktop::rpc::Gpu::Client gpu(transport);
+  transport.start();
+  auto answer = co_await gpu.capabilitiesRequest().send();
+  auto venus = answer.ok() && (answer.results().getProtocol() == ::GpuProtocol::VENUS);
+  transport.stop();
+  if (!venus) {
+    desktop::base::logWarning("The display's GPU failed, so the desktop stays on the CPU.");
+    gpuFailedAtStart_ = true;
+    followGpu();
+  }
+}
+
+desktop::base::Task Screen::tellGpuFailure() {
+  auto status = desktop::SystemCallError::kSuccess;
+  while ((status == desktop::SystemCallError::kSuccess) && (gpuFailed() != gpuFailureTold_)) {
+    auto failed = gpuFailed();
+    auto opened = co_await desktop::base::openService(executor_, "crashreporter");
+    status = opened.status();
+    if (!opened.ok()) {
+      break;
+    }
+    desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                         desktop::rpc::CrashReporter::kInterfaceId);
+    desktop::rpc::CrashReporter::Client reporter(transport);
+    transport.start();
+    auto request = reporter.gpuFailedRequest();
+    request.setFailed(failed);
+    auto answer = co_await request.send();
+    transport.stop();
+    status = answer.status();
+    if (answer.ok()) {
+      gpuFailureTold_ = failed;
+    }
+  }
+  if (status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("The crash reporter could not be told of the GPU: %ld.",
+                              static_cast<long>(status));
+  }
+  tellingGpuFailure_ = false;
 }
 
 bool Screen::anyOnGpu() const {
@@ -11463,6 +11545,7 @@ void Screen::stopGpu(Output &output, const std::string &why, Leaving leaving) {
     output.blankWhenShown = false;
     executor_.spawn(setBlank());
   }
+  followGpu();
 }
 
 void Screen::fallBack(Output &output, const std::string &why) {
@@ -11542,7 +11625,9 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
           "Could not compose output %u on the GPU again (%s); it composes on the CPU from now on.",
           output.identifier, why.c_str());
     }
+    followGpu();
   }
+  followGpu();
   output.returning = false;
 }
 
@@ -15103,6 +15188,9 @@ std::pair<uint32_t, uint32_t> sizeOf(::OutputInfo::Reader described) {
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
   engine_ = &engine;
   executor_.spawn(follow(engine));
+  if (gpuUnopened_) {
+    executor_.spawn(findFailedGpu(engine));
+  }
 }
 
 // A display that goes away puts its output out (see Display.outputs), so an output with a display

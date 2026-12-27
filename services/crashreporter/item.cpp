@@ -24,6 +24,24 @@ std::string quitText(const std::string &program) { return program + " quit unexp
 std::string quitText(size_t programs) {
   return std::to_string(programs) + " programs quit unexpectedly";
 }
+
+constexpr const char *kGpuText = "The GPU is not working";
+
+// What failed, in a line: the GPU, or how many programs did, the newest of them `newest`.
+std::string failedText(size_t programs, const std::string &newest, bool gpu) {
+  auto quit = programs == 1 ? quitText(newest) : quitText(programs);
+  if (!gpu) {
+    return quit;
+  }
+  return programs ? std::string(kGpuText) + ", and " + quit : kGpuText;
+}
+
+void note(bar::Form &form, std::string text) {
+  bar::Field field;
+  field.identifier = "note-" + std::to_string(form.fields.size());
+  field.label = std::move(text);
+  form.fields.push_back(std::move(field));
+}
 } // namespace
 
 bool parse(const std::string &identifier, Named &named) {
@@ -44,9 +62,9 @@ std::string displayName(const std::string &program) {
   return program.substr(program.rfind('/') + 1);
 }
 
-bar::State itemState(const std::vector<Listed> &crashes) {
+bar::State itemState(const std::vector<Listed> &crashes, const std::optional<GpuFailure> &gpu) {
   bar::State state;
-  if (crashes.empty()) {
+  if (crashes.empty() && !gpu) {
     return state;
   }
 
@@ -56,11 +74,20 @@ bar::State itemState(const std::vector<Listed> &crashes) {
   state.icon.name = "warning";
   state.popup = bar::Popup::Menus;
 
-  const auto &newest = crashes.back();
-  state.tooltip = (crashes.size() == 1) ? quitText(newest.program) : quitText(crashes.size());
+  auto newest = crashes.empty() ? std::string() : crashes.back().program;
+  state.tooltip = failedText(crashes.size(), newest, gpu.has_value());
 
   bar::Menu list{"crashes", {}, 0, 0};
   std::vector<bar::Menu> each;
+  if (gpu) {
+    list.entries.push_back(bar::Entry::opening("gpu", "GPU", "gpu"));
+    each.push_back(
+        {"gpu",
+         {bar::Entry::action(kGpuDetails, "Details…"), bar::Entry::separator("gpu-separator"),
+          bar::Entry::action(kGpuDismiss, "Dismiss")},
+         0,
+         0});
+  }
   size_t listed = 0;
   for (auto crash = crashes.rbegin(); (crash != crashes.rend()) && (listed < kListedCrashes);
        ++crash, ++listed) {
@@ -87,10 +114,10 @@ bar::State itemState(const std::vector<Listed> &crashes) {
 
   // The newest one not seen is the last to have crashed, since opening the menu shows them all.
   auto unseen = static_cast<size_t>(std::ranges::count(crashes, false, &Listed::seen));
-  if (unseen) {
+  auto unseenGpu = gpu && !gpu->seen;
+  if (unseen || unseenGpu) {
     state.status.state = window::StatusState::kFailed;
-    state.status.line =
-        window::statusText(unseen == 1 ? quitText(newest.program) : quitText(unseen));
+    state.status.line = window::statusText(failedText(unseen, newest, unseenGpu));
   }
   return state;
 }
@@ -100,30 +127,35 @@ bar::Form detailsForm(const Crash &crash) {
   form.identifier = named("details", crash.identifier);
   form.title = quitText(displayName(crash.program));
 
-  auto note = [&form](std::string text) {
-    bar::Field field;
-    field.identifier = "note-" + std::to_string(form.fields.size());
-    field.label = std::move(text);
-    form.fields.push_back(std::move(field));
-  };
-  note("It crashed with " + describe(crash.report) + ".");
+  note(form, "It crashed with " + describe(crash.report) + ".");
   for (const auto &thread : crash.threads) {
     if (thread.id != crash.report.threadId) {
       continue;
     }
     for (size_t index = 0; (index < thread.frames.size()) && (index < kDetailedFrames); ++index) {
       const auto &frame = thread.frames[index];
-      note(frame.function.empty()
-               ? describe(frame, index)
-               : "#" + std::to_string(index) + " " + frame.function + " in " + frame.module);
+      note(form, frame.function.empty()
+                     ? describe(frame, index)
+                     : "#" + std::to_string(index) + " " + frame.function + " in " + frame.module);
     }
   }
   // The directory and the name on lines of their own, since together they are wider than a
   // dialog.
   if (auto slash = crash.text.rfind('/'); slash != std::string::npos) {
-    note("Its report is in " + crash.text.substr(0, slash) + ":");
-    note(crash.text.substr(slash + 1));
+    note(form, "Its report is in " + crash.text.substr(0, slash) + ":");
+    note(form, crash.text.substr(slash + 1));
   }
+  return form;
+}
+
+bar::Form gpuDetailsForm() {
+  bar::Form form;
+  form.identifier = kGpuDetails;
+  form.title = kGpuText;
+  note(form, "The desktop is drawn on the CPU.");
+  note(form, "It is slower, and HDR is unavailable.");
+  note(form, "Restart the computer to try the GPU again.");
+  note(form, "The system log (logview) says what failed.");
   return form;
 }
 
@@ -138,17 +170,11 @@ bar::Form debuggingForm(const Crash &crash, uint16_t port) {
   bar::Form form;
   form.identifier = named("debugging", crash.identifier);
   form.title = "Debugging " + program;
-  auto note = [&form](std::string text) {
-    bar::Field field;
-    field.identifier = "note-" + std::to_string(form.fields.size());
-    field.label = std::move(text);
-    form.fields.push_back(std::move(field));
-  };
-  note("lldb-server is waiting for a debugger on port " + std::to_string(port) + ".");
-  note("From the build machine:");
-  note("tools/lldb.py " + std::string(architecture) + " " + program +
-       " --connect <address>:" + std::to_string(port));
-  note("Ending the debugger ends " + program + ".");
+  note(form, "lldb-server is waiting for a debugger on port " + std::to_string(port) + ".");
+  note(form, "From the build machine:");
+  note(form, "tools/lldb.py " + std::string(architecture) + " " + program +
+                 " --connect <address>:" + std::to_string(port));
+  note(form, "Ending the debugger ends " + program + ".");
   return form;
 }
 } // namespace desktop::crashreporter

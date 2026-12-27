@@ -82,6 +82,10 @@ public:
     due_.reset();
   }
 
+  // Whether the GPU did not come back at the last attempt, or will not be tried again, rather than
+  // the fallback being one the next attempt may well end.
+  bool failing() const { return abandoned_ || (due_ && attempts_); }
+
   // Whether the GPU will not be tried again.
   bool abandoned() const { return abandoned_; }
 

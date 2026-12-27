@@ -107,4 +107,9 @@ interface CrashReporter {
   # debugger has stays as it is. The Open service asks before it gives a running instance an opening
   # (services/open.md#single-instances).
   letGo @3 (session :UInt64) -> (crashed :Bool);
+
+  # The compositor's: whether the desktop is drawn on the CPU because the GPU failed, which the bar
+  # item shows as it does a crash until a person dismisses it or the GPU works again. kAccessDenied
+  # without `crashreporter:gpu`.
+  gpuFailed @4 (failed :Bool) -> ();
 }

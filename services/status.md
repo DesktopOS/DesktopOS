@@ -135,7 +135,7 @@ status](terminal.md#program-status)).
 | Chromium | Downloads as Working with progress, Waiting for you while one needs keeping, then New or Failed. A site's notifications as New, with the latest one's title and how many others are open |
 | Linux's programs | Their [notifications](vms/bridge.md#notifications), as a site's, on the program's window, or its [tray icon](vms/bridge.md#tray-icons) while it has none. Time-critical for one marked critical and for an incoming call |
 | The battery's item | Time-critical once it is [almost empty](power.md#the-battery-on-the-bar) |
-| The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop) |
+| The crash reporter's item | Failed, naming what [crashed](crashreporter.md#on-the-desktop), or that the [GPU](crashreporter.md#the-gpu) failed |
 | The desktop | Waiting for you, on the window of a program it has [something to ask](#what-the-desktop-asks) for |
 
 ### What the desktop asks

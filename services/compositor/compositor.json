@@ -3,6 +3,7 @@
   "services": ["windows", "bar.brightness"],
   "uses": [
     "audio",
+    "crashreporter:gpu",
     "devices:display",
     "devices:gpu",
     "devices:firmware",

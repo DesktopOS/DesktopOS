@@ -246,6 +246,10 @@ int testCrashReporter() {
   if (crashes.crashedRequest().send().wait().status() != SystemCallError::kAccessDenied) {
     failures += report("a program other than the Loader was let give a crash");
   }
+  // Only the compositor says whether the GPU failed.
+  if (crashes.gpuFailedRequest().send().wait().status() != SystemCallError::kAccessDenied) {
+    failures += report("a program other than the compositor was let say that the GPU failed");
+  }
 
   auto recent = crashes.recentRequest().send().wait();
   if (!recent.ok()) {

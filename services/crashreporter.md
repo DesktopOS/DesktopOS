@@ -218,6 +218,17 @@ Details… opens a dialog saying what happened, the first 8 frames of the thread
 exception, and where the report is; its only button is Close. Dismissing a crash takes it off the
 item; the reports stay.
 
+### The GPU
+
+The item also shows that the desktop is drawn on the CPU because the GPU failed, which makes it slow
+and leaves it without [HDR](color.md#hdr): its status is Failed, "The GPU is not working", and its menu
+has the GPU before the crashes, with Details… and Dismiss. Details… says what that means and to restart
+the computer. The compositor says so with `CrashReporter.gpuFailed`, which takes the scope
+`crashreporter:gpu` that only it has, and says so again once the GPU works, which takes it off the item
+([when it counts as failed](windows.md#backends)). It writes no report; the log has the reason.
+
+### Opening a crashed program again
+
 The service starts no crashed program again. All it knows of the program is the path of the file that
 crashed, which anything with write access to that directory could have put there, and opening that
 path would run it without the review an opening through the launcher gets. A person opens the
