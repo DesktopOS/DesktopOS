@@ -2947,9 +2947,9 @@ static int useEnergyInfo() {
   return failures;
 }
 
-// The processor package's state and the processors' temperatures. No virtual machine here has them,
-// so there both calls must say so; on a processor that has them, the statistics service must relay
-// what the kernel reports.
+// The processor package's state, and the processors' temperatures and performance levels. No
+// virtual machine here has them, so there each call must say so; on a processor that has them, the
+// statistics service must relay what the kernel reports.
 static int usePackageInfo() {
   int failures = 0;
   auto check = [&failures](bool held, const char *what) {
@@ -2986,6 +2986,27 @@ static int usePackageInfo() {
   check(desktop::base::systemProcessorTemperatures(processors, &none) ==
             desktop::SystemCallError::kInvalid,
         "asking about no processors was not refused");
+
+  desktop::SystemPerformanceLevels levels[desktop::kMaxProcessorInfoCount];
+  size_t leveled = desktop::kMaxProcessorInfoCount;
+  auto offered = desktop::base::systemPerformanceLevels(levels, &leveled);
+  if (offered != desktop::SystemCallError::kSuccess) {
+    check(offered == desktop::SystemCallError::kNoCall, "systemPerformanceLevels failed");
+    leveled = 0;
+  }
+  none = 0;
+  check(desktop::base::systemPerformanceLevels(levels, &none) == desktop::SystemCallError::kInvalid,
+        "asking for the levels of no processors was not refused");
+
+  std::vector<desktop::stats::Processor> listed;
+  uint64_t listedAt = 0;
+  check(desktop::stats::readProcessors(listed, listedAt) &&
+            desktop::stats::readPerformanceLevels(listed),
+        "the statistics service did not read the performance levels");
+  check(static_cast<size_t>(
+            std::count_if(listed.begin(), listed.end(),
+                          [](const auto &each) { return each.levels.has_value(); })) == leveled,
+        "the statistics service left out a processor's performance levels");
 
   std::vector<desktop::stats::SensorDevice> devices;
   check(desktop::stats::readSensors(devices), "the statistics service did not read the sensors");

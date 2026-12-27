@@ -108,6 +108,9 @@ struct Processor {
   // Zero otherwise.
   uint32_t hardwareRequest = 0;
 
+  // The levels it offers now, where it chooses its own frequency and readPerformanceLevels asked.
+  std::optional<SystemPerformanceLevels> levels;
+
   // Cycles run since boot at the frequency the processor ran and at `referenceMegahertz`, counted
   // only while it runs; all zero without the counters. See kernel/performance.md.
   uint32_t referenceMegahertz = 0;
@@ -472,6 +475,10 @@ struct Snapshot {
 // error code, since callers could not act differently: the data is simply unavailable.
 Export bool readMemory(Memory &into);
 Export bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds);
+
+// Fills in `levels` for each of `into`, which readProcessors listed. Wakes every processor, so for
+// when someone is looking at the answer. True where the processors have none.
+Export bool readPerformanceLevels(std::vector<Processor> &into);
 Export bool readProcesses(std::vector<Process> &into);
 Export bool readMounts(std::vector<Mount> &into);
 
@@ -509,6 +516,9 @@ Export bool readSpace(const char *target, Space &into);
 struct Wanted {
   bool memory = true;
   bool processors = true;
+
+  // Only with `processors` or `processes`, whose list it adds to.
+  bool performanceLevels = true;
   bool processes = true;
   bool mounts = true;
   bool devices = true;

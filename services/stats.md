@@ -59,6 +59,12 @@ machine with two kinds of processor, each reports `cpu.N.kind`, `big` or
 `little`, and `cpu.N.capacity`, which the scheduler places threads by; see
 [kernel/scheduling.md](../kernel/scheduling.md#placement).
 
+`Stats.performanceLevels` relays `systemPerformanceLevels`: the highest and
+guaranteed performance each processor that chooses its own frequency offers now, as
+`sysctl cpu.N.hwp.highest` and `cpu.N.hwp.guaranteed`. It fails with `kNoCall` where
+none does. It is apart from `Stats.processors` because reading the levels wakes every
+processor. See [kernel/performance.md](../kernel/performance.md#seeing-what-happened).
+
 `Stats.energy` relays `systemEnergyInfo`: the microjoules used since boot by
 the processor package and, where the processor counts them, its cores together,
 its GPU, the memory and the platform, as `sysctl energy.package`,

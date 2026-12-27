@@ -85,6 +85,21 @@ interface Stats {
   # asks each guest's worker, which asks the guest's agent for its processes, waking it unless it
   # is paused; see services/vms.md#what-runs-in-a-guest.
   guests @13 () -> (guests :List(Vms.GuestInfo));
+
+  # The performance levels each processor that chooses its own frequency offers now. kNoCall where
+  # none does. See kernel/performance.md.
+  #
+  # Reading wakes every processor, so ask only while someone is looking at the answer.
+  performanceLevels @14 () -> (processors :List(PerformanceLevels));
+}
+
+# SystemPerformanceLevels (base/system/system.h).
+struct PerformanceLevels {
+  processor @0 :UInt32;
+  highest @1 :UInt32;
+  guaranteed @2 :UInt32;
+  highestChanged @3 :Bool;
+  guaranteedChanged @4 :Bool;
 }
 
 # One device and what it measures.

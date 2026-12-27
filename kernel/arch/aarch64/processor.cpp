@@ -148,6 +148,10 @@ void performanceSwitch(bool, bool, uint64_t) {}
 
 SystemCallError setPerformancePreference(PerformancePreference) { return SystemCallError::kNoCall; }
 
+SystemCallError readPerformanceLevels(SystemPerformanceLevels *, size_t, size_t &) {
+  return SystemCallError::kNoCall;
+}
+
 uint32_t referenceCycleMegahertz() { return 0; }
 
 // Neither board has a counter of the energy its processors use.

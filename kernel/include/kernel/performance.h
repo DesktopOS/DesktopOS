@@ -13,6 +13,10 @@
 #include <cstdint>
 #include <desktop/types.h>
 
+namespace desktop {
+struct SystemPerformanceLevels;
+}
+
 namespace desktop::kernel {
 
 // One processor's frequency governor. Only that processor reads or writes it, at timer level, so a
@@ -79,6 +83,11 @@ void performanceSwitch(bool toIdle, bool interactive, uint64_t now);
 // Sets how every processor trades speed for power, as systemPerformancePreference describes.
 // Architecture-specific: aarch64 returns kNoCall.
 SystemCallError setPerformancePreference(PerformancePreference preference);
+
+// What systemPerformanceLevels reports, at most `capacity` processors, their count in `count`.
+// Interrupts every processor. Architecture-specific: aarch64 returns kNoCall.
+SystemCallError readPerformanceLevels(SystemPerformanceLevels *entries, size_t capacity,
+                                      size_t &count);
 
 // The frequency the reference cycle counter (MPERF) counts at, in MHz, or zero where the processor
 // has none.

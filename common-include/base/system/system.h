@@ -352,6 +352,19 @@ struct SystemProcessorTemperature {
   int32_t limitCelsius;
 };
 
+// The performance levels a processor that chooses its own frequency (Intel's HWP) offers now, in
+// the units of SystemProcessorInfo::capacity: the most it reaches, and the most it sustains. Heat
+// and power limits can move both. See kernel/performance.md.
+struct SystemPerformanceLevels {
+  uint32_t processor;
+  uint32_t highest;
+  uint32_t guaranteed;
+
+  // Whether the processor has reported each moving since boot, even if it is back where it was.
+  bool highestChanged;
+  bool guaranteedChanged;
+};
+
 // The most wired lines systemSuspendToIdle can be asked to leave unmasked.
 inline constexpr size_t kMaxWakeLines = 16;
 
@@ -496,6 +509,17 @@ SystemCall SystemCallError systemPackageInfo(desktop::SystemPackageInfo *info,
 // Unprivileged, like systemProcessorInfo.
 SystemCall SystemCallError systemProcessorTemperatures(desktop::SystemProcessorTemperature *entries,
                                                        size_t *count);
+
+// Reports the performance levels each processor offers now. `count` is in and out (see
+// systemcall.h), at most kMaxProcessorInfoCount.
+//
+// Interrupts every processor, like systemProcessorTemperatures.
+//
+// Returns kNoCall where the processors do not choose their own frequency.
+//
+// Unprivileged, like systemProcessorInfo.
+SystemCall SystemCallError systemPerformanceLevels(desktop::SystemPerformanceLevels *entries,
+                                                   size_t *count);
 
 // Reports each region of physical memory and its free blocks. `count` is in and out (see
 // systemcall.h), at most kMaxRegionInfoCount.

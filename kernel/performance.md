@@ -152,6 +152,17 @@ microseconds it was busy there since boot. Through Stats these are
 bits of each processor's request instead, as `cpu.N.hwp.minimum`,
 `cpu.N.hwp.maximum` and `cpu.N.hwp.preference`.
 
+`systemPerformanceLevels` reads what each processor offers now from its
+`IA32_HWP_CAPABILITIES`: the highest level and the guaranteed one, as
+`cpu.N.hwp.highest` and `cpu.N.hwp.guaranteed`. Heat and power limits can move
+both, and `cpu.N.capacity` and the request keep the levels read at boot, so a
+difference between them is a processor held back. `cpu.N.hwp.highest.changed` and
+`cpu.N.hwp.guaranteed.changed` are 1 once the processor has set that level's bit in
+`IA32_HWP_STATUS`, which the kernel clears only as the processor starts, so they
+also show a change that came and went between two readings. Only the processor
+itself can read these registers, so the call interrupts every one of them, and
+`sysctl` makes it only for `cpu` names.
+
 Where CPUID leaf 6 offers the APERF and MPERF counters, a processor also reads
 them as it starts and stops being busy, and reports what they advanced since
 boot: `activeCycles` at the frequency it ran, `referenceCycles` at
@@ -173,7 +184,8 @@ without a switch reports its counts as of its last one.
 - The guaranteed performance can change at run time, which the processor reports by
   an interrupt the kernel does not take (P5 in
   [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)), so
-  an interactive thread's floor is the guaranteed level read at boot.
+  an interactive thread's floor is the guaranteed level read at boot, and
+  placement's capacities are the highest levels read then.
 - HWP is not offered without its energy/performance preference, which every
   processor with HWP since Skylake has; `IA32_ENERGY_PERF_BIAS` is not used.
 - `_PSD` (which processors share a frequency) is not read. On the HP laptop it

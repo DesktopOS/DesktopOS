@@ -150,6 +150,37 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
   executor.stop();
 }
 
+base::Task readPerformanceLevelsFrom(base::Executor &executor, rpc::Stats::Client &stats,
+                                     std::vector<Processor> &into, bool &ok) {
+  auto answer = co_await stats.performanceLevelsRequest().send();
+  if (!answer.ok()) {
+    // kNoCall is every processor that does not choose its own frequency.
+    if (answer.status() == SystemCallError::kNoCall) {
+      ok = true;
+    } else {
+      base::logError("Reading the processors' performance levels failed with %ld.",
+                     static_cast<long>(answer.status()));
+    }
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getProcessors()) {
+    for (auto &processor : into) {
+      if (processor.number == entry.getProcessor()) {
+        processor.levels = {.processor = entry.getProcessor(),
+                            .highest = entry.getHighest(),
+                            .guaranteed = entry.getGuaranteed(),
+                            .highestChanged = entry.getHighestChanged(),
+                            .guaranteedChanged = entry.getGuaranteedChanged()};
+      }
+    }
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats,
                              std::vector<Process> &into, bool &ok) {
   uint64_t cursor = 0;
@@ -731,6 +762,12 @@ bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds) {
   });
 }
 
+bool readPerformanceLevels(std::vector<Processor> &into) {
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readPerformanceLevelsFrom(executor, stats, into, ok);
+  });
+}
+
 bool readProcesses(std::vector<Process> &into) {
   return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
     return readProcessesFrom(executor, stats, into, ok);
@@ -814,6 +851,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
   // can include work after that timestamp; the result is not an atomic snapshot.
   if (wanted.processors || wanted.processes) {
     ok = readProcessors(into.processors, into.upMicroseconds) && ok;
+  }
+
+  if (wanted.performanceLevels && !into.processors.empty()) {
+    ok = readPerformanceLevels(into.processors) && ok;
   }
 
   if (wanted.processes) {

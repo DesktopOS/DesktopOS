@@ -237,6 +237,28 @@ public:
     co_return;
   }
 
+  base::rpc::Handled performanceLevels(PerformanceLevelsContext context) override {
+    desktop::SystemPerformanceLevels levels[desktop::kMaxProcessorInfoCount];
+    size_t count = desktop::kMaxProcessorInfoCount;
+    if (auto error = base::systemPerformanceLevels(levels, &count);
+        error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    auto listed = context.results().initProcessors(static_cast<unsigned>(count));
+    for (size_t index = 0; index < count; ++index) {
+      listed[index].setProcessor(levels[index].processor);
+      listed[index].setHighest(levels[index].highest);
+      listed[index].setGuaranteed(levels[index].guaranteed);
+      listed[index].setHighestChanged(levels[index].highestChanged);
+      listed[index].setGuaranteedChanged(levels[index].guaranteedChanged);
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled energy(EnergyContext context) override {
     desktop::SystemEnergyInfo info = {};
     uint64_t up = 0;

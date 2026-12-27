@@ -74,6 +74,11 @@ Snapshot sample() {
        .idleStateEntries = {40, 7},
        .idleStateMicroseconds = {0, 9000000},
        .hardwareRequest = 0xc0003201,
+       .levels = {{.processor = 1,
+                   .highest = 48,
+                   .guaranteed = 17,
+                   .highestChanged = true,
+                   .guaranteedChanged = false}},
        .referenceMegahertz = 2496,
        .activeCycles = 3000000,
        .referenceCycles = 2000000,
@@ -375,6 +380,16 @@ void checkNames() {
   check("its value", value, "50");
   check("an HWP request's preference", text::namedValue(from, "cpu.1.hwp.preference", value), true);
   check("its value", value, "192");
+  check("the level it reaches now", text::namedValue(from, "cpu.1.hwp.highest", value), true);
+  check("its value", value, "48");
+  check("whether that moved", text::namedValue(from, "cpu.1.hwp.highest.changed", value), true);
+  check("that it did", value, "1");
+  check("the level it sustains", text::namedValue(from, "cpu.1.hwp.guaranteed", value), true);
+  check("its value", value, "17");
+  check("whether that moved", text::namedValue(from, "cpu.1.hwp.guaranteed.changed", value), true);
+  check("that it did not", value, "0");
+  check("no levels where the processor has none",
+        text::namedValue(from, "cpu.0.hwp.highest", value), false);
   check("no HWP request where the processor has none",
         text::namedValue(from, "cpu.0.hwp.minimum", value), false);
   check("a hybrid processor's kind", text::namedValue(from, "cpu.1.kind", value), true);
@@ -518,8 +533,9 @@ void checkEnumeration() {
                        [&](const std::string &, const std::string &) { ++underProcessor; });
   // Five names each. Processor 0's performance states add its current state and a time for each of
   // two; processor 1's two idle states add two more each, its kind and capacity two, its HWP
-  // request three and its cycle counts three.
-  check("both processors are enumerated", underProcessor == 2 * 5 + 3 + 2 * 2 + 2 + 3 + 3, true);
+  // request three, its performance levels four and its cycle counts three.
+  check("both processors are enumerated", underProcessor == 2 * 5 + 3 + 2 * 2 + 2 + 3 + 4 + 3,
+        true);
 
   // "process" must not match "processors", a component under "machine": a substring match would get
   // this wrong.
@@ -650,6 +666,11 @@ void checkWanted() {
   // Its memory figures are in pages, and the page size comes with the memory statistics.
   check("a process needs the page size", text::wantedFor("process.0.owned").memory, true);
   check("a processor needs processors", text::wantedFor("cpu.0.idle").processors, true);
+
+  // Reading the levels wakes every processor, so only for a name that can show them.
+  check("a processor needs its levels", text::wantedFor("cpu.0.hwp.highest").performanceLevels,
+        true);
+  check("the machine needs no levels", text::wantedFor("machine.uptime").performanceLevels, false);
 
   // The uptime comes back with the processors, so asking about the machine is asking about them.
   check("the machine needs processors", text::wantedFor("machine.uptime").processors, true);

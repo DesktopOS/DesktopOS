@@ -234,6 +234,30 @@ SystemCallError systemProcessorTemperatures(desktop::SystemProcessorTemperature 
   return SystemCallError::kSuccess;
 }
 
+SystemCallError systemPerformanceLevels(desktop::SystemPerformanceLevels *entries, size_t *count) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessorInfoCount, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  if (!isWritable(space, entries, capacity * sizeof(*entries))) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemPerformanceLevels staged[desktop::kMaxProcessorInfoCount] = {};
+  size_t written = 0;
+  if (auto error = readPerformanceLevels(staged, capacity, written);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  space.copyIn(entries, staged, written * sizeof(*staged));
+  space.copyIn(count, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t *count) {
   auto &space = currentProcess()->addressSpace();
   size_t capacity = 0;

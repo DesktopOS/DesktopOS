@@ -10,6 +10,7 @@
 #include <arch/cpuid.h>
 #include <arch/msr.h>
 #include <arch/time.h>
+#include <base/system/system.h>
 #include <iterator>
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
@@ -42,10 +43,27 @@ constexpr uint32_t kAmd = 0x68747541;
 constexpr uint32_t kIntel = 0x756e6547;
 
 // Intel's hardware-controlled performance (HWP): IA32_PM_ENABLE, which turns it on for the package
-// until the next reset, and each processor's IA32_HWP_CAPABILITIES and IA32_HWP_REQUEST.
+// until the next reset, and each processor's IA32_HWP_CAPABILITIES, IA32_HWP_REQUEST and
+// IA32_HWP_STATUS.
 constexpr uint32_t kHwpEnable = 0x770;
 constexpr uint32_t kHwpCapabilities = 0x771;
 constexpr uint32_t kHwpRequest = 0x774;
+constexpr uint32_t kHwpStatus = 0x777;
+
+// IA32_HWP_STATUS: the guaranteed and highest performance have changed. Each stays set until zero
+// is written to it.
+constexpr uint64_t kGuaranteedChanged = 1u << 0;
+constexpr uint64_t kHighestChanged = 1u << 3;
+
+// IA32_HWP_CAPABILITIES holds a level in each byte, from the lowest: highest, guaranteed, most
+// efficient and lowest.
+constexpr uint8_t highestLevel(uint64_t capabilities) { return static_cast<uint8_t>(capabilities); }
+constexpr uint8_t guaranteedLevel(uint64_t capabilities) {
+  return static_cast<uint8_t>(capabilities >> 8);
+}
+constexpr uint8_t lowestLevel(uint64_t capabilities) {
+  return static_cast<uint8_t>(capabilities >> 24);
+}
 
 // CPUID leaf 6's EAX: HWP itself and its energy/performance preference field; its ECX: the APERF
 // and MPERF cycle counters.
@@ -208,6 +226,30 @@ void applyPreference(void *) {
   }
 }
 
+// Where the processors' levels go. Each writes only its own.
+struct Levels {
+  SystemPerformanceLevels entries[kMaxProcessorInfoCount];
+  bool read[kMaxProcessorInfoCount];
+};
+
+// On every processor, at IPI level.
+void readLevels(void *context) {
+  auto &levels = *static_cast<Levels *>(context);
+  auto &pcb = *currentPcb();
+  if ((pcb.number >= kMaxProcessorInfoCount) || !pcb.performance.hardware) {
+    return;
+  }
+  auto capabilities = readMsr(kHwpCapabilities);
+  uint64_t status = 0;
+  readMsrSafe(kHwpStatus, status);
+  levels.entries[pcb.number] = {.processor = static_cast<uint32_t>(pcb.number),
+                                .highest = highestLevel(capabilities),
+                                .guaranteed = guaranteedLevel(capabilities),
+                                .highestChanged = (status & kHighestChanged) != 0,
+                                .guaranteedChanged = (status & kGuaranteedChanged) != 0};
+  levels.read[pcb.number] = true;
+}
+
 struct Installation {
   unsigned number;
   uint32_t controlRegister;
@@ -300,9 +342,15 @@ void initializePerformance() {
 
   writeMsr(kHwpEnable, 1);
   auto capabilities = readMsr(kHwpCapabilities);
-  performance.highest = static_cast<uint8_t>(capabilities);
-  performance.guaranteed = static_cast<uint8_t>(capabilities >> 8);
-  performance.lowest = static_cast<uint8_t>(capabilities >> 24);
+  performance.highest = highestLevel(capabilities);
+  performance.guaranteed = guaranteedLevel(capabilities);
+  performance.lowest = lowestLevel(capabilities);
+
+  // Cleared, so a change it reports later came after boot.
+  uint64_t status = 0;
+  if (readMsrSafe(kHwpStatus, status) && status) {
+    writeMsr(kHwpStatus, 0);
+  }
 
   // Placement's capacity is the highest performance, which Intel scales to compare across the
   // kinds. Only here: Intel allows reading HWP's other registers only once HWP is on (the SDM's
@@ -334,6 +382,24 @@ uint32_t referenceCycleMegahertz() {
   return currentPcb()->performance.countsCycles
              ? static_cast<uint32_t>((TscRate.hertz() + 500000) / 1000000)
              : 0;
+}
+
+SystemCallError readPerformanceLevels(SystemPerformanceLevels *entries, size_t capacity,
+                                      size_t &count) {
+  if (!HardwareChooses) {
+    return SystemCallError::kNoCall;
+  }
+
+  Levels levels = {};
+  ipiCall(readLevels, &levels);
+
+  count = 0;
+  for (size_t number = 0; (number < kMaxProcessorInfoCount) && (count < capacity); ++number) {
+    if (levels.read[number]) {
+      entries[count++] = levels.entries[number];
+    }
+  }
+  return SystemCallError::kSuccess;
 }
 
 SystemCallError setPerformancePreference(PerformancePreference preference) {

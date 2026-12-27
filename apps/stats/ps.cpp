@@ -400,6 +400,7 @@ int main(int argc, char *argv[], char *[]) {
   // and device list just to print processes.
   if (!desktop::stats::read(snapshot, {.memory = true,
                                        .processors = true,
+                                       .performanceLevels = false,
                                        .processes = true,
                                        .mounts = false,
                                        .devices = false,

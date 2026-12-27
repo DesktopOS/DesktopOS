@@ -208,10 +208,11 @@ constexpr NamedProcessor kProcessorNames[] = {
 };
 
 // A processor's kind and power-state figures: on a hybrid machine, kind (big or little) and
-// capacity; if it chooses its own frequency, hwp.minimum, hwp.maximum and hwp.preference; if it
-// counts its cycles, cycles.active, cycles.reference and cycles.megahertz, the reference cycles'
-// rate; if it was given performance states, pstate and pstateN.time; and its idle states, as many
-// as it used: stateN.entries and stateN.time.
+// capacity; if it chooses its own frequency, hwp.minimum, hwp.maximum and hwp.preference, which it
+// was asked for, and hwp.highest and hwp.guaranteed, which it offers now, each with .changed, 1 if
+// it has moved since boot; if it counts its cycles, cycles.active, cycles.reference and
+// cycles.megahertz, the reference cycles' rate; if it was given performance states, pstate and
+// pstateN.time; and its idle states, as many as it used: stateN.entries and stateN.time.
 std::vector<std::pair<std::string, std::string>> powerStateValues(const Processor &of) {
   std::vector<std::pair<std::string, std::string>> values;
   if (of.coreKind != SystemCoreKind::kUnknown) {
@@ -222,6 +223,12 @@ std::vector<std::pair<std::string, std::string>> powerStateValues(const Processo
     values.emplace_back("hwp.minimum", decimal(of.hardwareRequest & 0xff));
     values.emplace_back("hwp.maximum", decimal((of.hardwareRequest >> 8) & 0xff));
     values.emplace_back("hwp.preference", decimal(of.hardwareRequest >> 24));
+  }
+  if (of.levels) {
+    values.emplace_back("hwp.highest", decimal(of.levels->highest));
+    values.emplace_back("hwp.highest.changed", of.levels->highestChanged ? "1" : "0");
+    values.emplace_back("hwp.guaranteed", decimal(of.levels->guaranteed));
+    values.emplace_back("hwp.guaranteed.changed", of.levels->guaranteedChanged ? "1" : "0");
   }
   if (of.referenceMegahertz) {
     values.emplace_back("cycles.active", decimal(of.activeCycles));
@@ -778,6 +785,7 @@ Wanted wantedFor(const char *name) {
   // "read only memory" would read everything.
   Wanted wanted = {.memory = false,
                    .processors = false,
+                   .performanceLevels = false,
                    .processes = false,
                    .mounts = false,
                    .devices = false,
@@ -791,6 +799,7 @@ Wanted wantedFor(const char *name) {
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
+            .performanceLevels = true,
             .processes = true,
             .mounts = true,
             .devices = true,
@@ -832,6 +841,7 @@ Wanted wantedFor(const char *name) {
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
+    wanted.performanceLevels = group == "cpu";
   }
 
   return wanted;
