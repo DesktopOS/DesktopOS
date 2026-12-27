@@ -93,8 +93,10 @@ private:
   static constexpr uint32_t kPlaceBytes = 4096;
   struct Period {
     uint64_t lease = 0;
-    // The count of frames submitted in the session as this one ends.
+    // The count of frames submitted in the session as this one ends, and the silence that played
+    // before it.
     uint64_t end = 0;
+    uint32_t late = 0;
     bool leased = false, busy = false, done = false, canceled = false;
   };
 
@@ -128,6 +130,8 @@ private:
   std::array<Period, kPeriods> periods_{};
   std::deque<uint32_t> queue_;
   uint64_t submitted_ = 0, taken_ = 0, played_ = 0;
+  // The silence taken since the last frame submitted.
+  uint32_t silence_ = 0;
   // Leases never repeat while the device is bound.
   uint64_t nextLease_ = 0;
 };

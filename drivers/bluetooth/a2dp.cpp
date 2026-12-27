@@ -81,6 +81,9 @@ uint8_t streamVolumeOf(uint8_t volume) {
 base::MonotonicClock::duration timeOf(uint64_t frames) {
   return std::chrono::nanoseconds(frames * 1'000'000'000 / avdtp::kRate);
 }
+uint32_t framesOf(base::MonotonicClock::duration time) {
+  return static_cast<uint32_t>(time / std::chrono::microseconds(1) * avdtp::kRate / 1'000'000);
+}
 } // namespace
 
 // One connection to the device.
@@ -211,6 +214,7 @@ public:
       co_return;
     }
     context.results().setLatencyFrames(peer_.latency());
+    context.results().setLateFrames(slot->late);
     context.reply();
   }
 
@@ -925,6 +929,7 @@ base::Task AudioPeer::pace(uint64_t run) {
   auto origin = base::MonotonicClock::now();
   auto retry = origin + kRestartWait;
   uint64_t position = 0;
+  uint32_t late = 0;
   auto talking = false;
   while (run == run_) {
     if (std::exchange(talking, headset_.talking()) != talking) {
@@ -940,6 +945,7 @@ base::Task AudioPeer::pace(uint64_t run) {
       // What the owner left out is not made up.
       if (auto now = base::MonotonicClock::now(); now > due) {
         origin += now - due;
+        late += position ? framesOf(now - due) : 0;
       }
       continue;
     }
@@ -963,6 +969,7 @@ base::Task AudioPeer::pace(uint64_t run) {
     std::atomic_thread_fence(std::memory_order_acquire);
     encode(samples_ + size_t{index} * kStride, periodFrames_);
     position += periodFrames_;
+    slots_[index].late = std::exchange(late, 0);
     slots_[index].done = true;
     completed_.notify();
   }

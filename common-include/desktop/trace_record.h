@@ -146,6 +146,10 @@ enum class TraceCategory : uint8_t {
   // per device. See library/trace.md.
   kDevice,
 
+  // The Audio service mixing, how long what it mixed takes to be heard, and what cut sound short.
+  // See services/audio.md#interruptions.
+  kAudio,
+
   kCount
 };
 
@@ -160,7 +164,7 @@ inline constexpr uint64_t kTraceAllCategories =
 // Category names as spelled in DESKTOP_TRACE and the host tool's output, indexed by TraceCategory.
 inline constexpr const char *kTraceCategoryNames[] = {
     "app", "loader", "rpc",   "sched",  "pager",    "compress", "block",
-    "fs",  "ui",     "power", "sample", "messages", "device"};
+    "fs",  "ui",     "power", "sample", "messages", "device",   "audio"};
 
 static_assert(sizeof(kTraceCategoryNames) / sizeof(kTraceCategoryNames[0]) ==
                   static_cast<size_t>(TraceCategory::kCount),

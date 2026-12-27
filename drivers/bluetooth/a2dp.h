@@ -236,6 +236,8 @@ private:
   static constexpr uint32_t kMaxFrames = kStride / 4;
   struct Slot {
     uint64_t lease = 0;
+    // How long the headphones were left without sound before this one, in frames.
+    uint32_t late = 0;
     bool leased = false, busy = false, done = false, canceled = false;
   };
   Output *owner_ = nullptr;

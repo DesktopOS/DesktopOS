@@ -34,6 +34,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `sample` | What each busy processor is running, with its stack, a thousand times a second of running time; see [Sampling](#sampling) |
 | `messages` | Permits recording RPC messages with their payloads, for the flows of a program traced for them; see [Messages](#messages) |
 | `device` | The Device Manager starting, suspending and resuming each device, a span apiece; see [Starting devices](../drivers/README.md#starting-devices) |
+| `audio` | The [Audio service](../services/audio.md#interruptions) mixing each period, how long the last one takes to be heard, and each time sound was cut short |
 
 The [boot command line](commandline.md) overrides configuration, including an empty
 `trace=` to disable it. The Loader sets its own mask, calls `traceControl` for the

@@ -25,6 +25,7 @@ public:
     bytes_ = periodBytes;
     position_ = 0;
     total_ = completed_ = next_ = 0;
+    late_ = 0;
     slots_.fill(-1);
   }
   template <typename Complete>
@@ -54,18 +55,22 @@ public:
     if (slots_[index] != -1)
       return -1;
     slots_[index] = slot;
+    late_ = next_ ? static_cast<uint32_t>(period - next_) : 0;
     next_ = period + 1;
     return static_cast<int>(index);
   }
   // The bytes the link has moved, and the periods complete, since reset.
   uint64_t total() const { return total_; }
   uint64_t completed() const { return completed_; }
+  // The frames of silence between the last submission and the one before it, which it came too late
+  // to follow.
+  uint32_t lateFrames() const { return late_ * bytes_ / 4; }
   uint32_t latencyFrames() const {
     return next_ * bytes_ > total_ ? static_cast<uint32_t>((next_ * bytes_ - total_) / 4) : 0;
   }
 
 private:
-  uint32_t bytes_ = 0, position_ = 0;
+  uint32_t bytes_ = 0, position_ = 0, late_ = 0;
   uint64_t total_ = 0, completed_ = 0, next_ = 0;
   std::array<int, kPeriods> slots_{};
 };

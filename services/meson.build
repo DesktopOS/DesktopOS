@@ -1873,6 +1873,14 @@ keeping_test = executable(
 )
 test('audio keeping the machine awake', keeping_test)
 
+interruptions_test = executable(
+  'audio-interruptions-test',
+  files('audio/interruptions_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('audio interruptions', interruptions_test)
+
 choice_test = executable(
   'choice-test',
   files('audio/choice_test.cpp'),

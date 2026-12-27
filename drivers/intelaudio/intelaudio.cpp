@@ -1816,6 +1816,7 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
+    auto late = device_.ring.lateFrames();
     slot.done = slot.canceled = false;
     std::atomic_thread_fence(std::memory_order_acquire);
     memcpy(device_.pool + kPcmOffset + period * kPageSize, device_.samples + index * kPageSize,
@@ -1830,6 +1831,7 @@ public:
       context.fail(error);
     else {
       context.results().setLatencyFrames(latency);
+      context.results().setLateFrames(late);
       context.reply();
     }
     co_return;

@@ -76,7 +76,9 @@ int main() {
   check(consumed == std::vector<int>({0, 1, 2}), "coalesced completions lost order");
   check(ring.append(8, true) == 8, "refill lost submission order");
   check(ring.advance(15 * 4096, 0, complete), "forward position rejected");
+  check(!ring.lateFrames(), "a refill in time was late");
   check(ring.append(9, true) == 1, "starvation did not leave two guard periods");
+  check(ring.lateFrames() == 8 * 1024, "starvation was not counted");
   consumed.clear();
   check(ring.advance(2 * 4096, 0, complete), "wrap rejected");
   check(consumed == std::vector<int>({-1, -1, 9}), "wrap replayed stale submissions");

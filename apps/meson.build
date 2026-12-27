@@ -1684,3 +1684,9 @@ program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
 program_schemas += {'sound-tone': ['playback', 'service_registry', 'terminal', 'logger']}
 tool_programs += ['sound-tone']
 package_manifests += files('audio/sound-tone.json')
+
+# How long sound takes to be heard, and how often it was cut short. See services/audio.md.
+program_sources += {'sound': files('audio/sound.cpp')}
+program_schemas += {'sound': ['playback', 'service_registry', 'terminal', 'logger']}
+tool_programs += ['sound']
+package_manifests += files('audio/sound.json')

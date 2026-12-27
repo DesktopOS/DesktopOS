@@ -131,6 +131,7 @@ public:
     period->done = period->canceled = false;
     device_.submitted_ += device_.frames_;
     period->end = device_.submitted_;
+    period->late = std::exchange(device_.silence_, 0);
     device_.queue_.push_back(index);
     if (device_.running_) {
       device_.player_.submitted();
@@ -144,6 +145,7 @@ public:
       co_return;
     }
     context.results().setLatencyFrames(static_cast<uint32_t>(device_.submitted_ - device_.played_));
+    context.results().setLateFrames(period->late);
     context.reply();
   }
 
@@ -279,6 +281,7 @@ base::Async<SystemCallError> OutputDevice::configure(Connection &connection,
   }
   frames_ = frames;
   submitted_ = taken_ = played_ = 0;
+  silence_ = 0;
   owner_ = &connection;
   auto status = co_await player_.preparePlayback(chosen, rate);
   if (dead_) {
@@ -363,6 +366,8 @@ uint32_t OutputDevice::take(int16_t *into, uint32_t frames) {
     }
   }
   memset(into + size_t{copied} * 2, 0, size_t{frames - copied} * kFrameBytes);
+  // Silence before a session's first frame keeps nothing waiting.
+  silence_ += submitted_ ? frames - copied : 0;
   return copied;
 }
 

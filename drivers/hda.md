@@ -154,7 +154,8 @@ longer than the ring is the exception: the DMA wraps onto periods not yet cleare
 Each submission completes after the link position crosses its period's end. The lease is held
 until completion even though its samples have already been copied.
 `latencyFrames` estimates the remaining frames through the last scheduled period;
-it excludes codec and analog amplifier delay and is not an audible fence.
+it excludes codec and analog amplifier delay and is not an audible fence. `lateFrames` is the
+periods of silence between a submission placed that way and the last one.
 
 While the stream runs, completion interrupts and a timer both collect link
 positions. The timer runs at half a period, bounded to 1–10 ms, and does not run

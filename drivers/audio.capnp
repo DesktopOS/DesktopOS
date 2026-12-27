@@ -16,8 +16,10 @@ interface AudioOutput {
     -> (pages :UInt32 $Rpc.handle(pageset), latencyFrames :UInt32);
   # Consumes a writable lease. The buffer becomes available again when this call finishes.
   # latencyFrames estimates how long the last frame queued takes to be heard; it is not an audible
-  # fence.
-  submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32) -> (latencyFrames :UInt32);
+  # fence. lateFrames is how much silence the device played before these frames because they came too
+  # late to follow the last ones, or is 0. Virtio's sound device does not say, and always answers 0.
+  submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32)
+    -> (latencyFrames :UInt32, lateFrames :UInt32);
   start @3 () -> ();
   # Discards queued playback and relinquishes ownership. Configure again before writing.
   stop @4 () -> ();

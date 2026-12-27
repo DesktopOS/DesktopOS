@@ -61,6 +61,7 @@ CATEGORIES = [
     "sample",
     "messages",
     "device",
+    "audio",
 ]
 
 # kMaxTraceValues: the most values a record carries.

@@ -466,6 +466,72 @@ base::Async<bool> exerciseHold(base::Executor &executor, int &failures) {
   co_return true;
 }
 
+// The service says what plays and counts the times a stream was late with its input
+// (services/audio.md#interruptions).
+base::Async<bool> exerciseInterruptions(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio interruptions: %s\n", message);
+      ++failures;
+    }
+  };
+  auto opened = co_await base::openService(executor, "audio");
+  if (!opened.ok()) {
+    check(false, "service did not open");
+    co_return false;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
+  transport.start();
+  auto configure = audio.configureRequest();
+  configure.setSampleRate(48000);
+  configure.setChannels(2);
+  auto configured = co_await configure.send();
+  if (!configured.ok()) {
+    check(false, "a stream was not configured");
+    co_return false;
+  }
+  auto pages = configured.handles.pages.take();
+  // One buffer, silent as the pool begins, answered once it is mixed.
+  auto play = [&]() -> base::Async<bool> {
+    auto acquired = co_await audio.acquireRequest().send();
+    if (!acquired.ok()) {
+      co_return false;
+    }
+    auto submit = audio.submitRequest();
+    submit.setBuffer(acquired.results().getBuffer());
+    submit.setLease(acquired.results().getLease());
+    submit.setFrames(acquired.results().getCapacityFrames());
+    co_return (co_await submit.send()).ok();
+  };
+  auto timer = base::Timer::create();
+  auto pause = [&](std::chrono::milliseconds delay) -> base::Async<bool> {
+    timer.setAfter(delay);
+    co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
+  };
+  check(co_await play(), "the stream did not play");
+  auto before = co_await audio.stateRequest().send();
+  check(before.ok() && before.results().getOutput().size() && before.results().getStreams() &&
+            before.results().getSampleRate() && before.results().getPeriodFrames() &&
+            before.results().getLatency(),
+        "the service did not say what plays");
+  (void)co_await pause(std::chrono::milliseconds(100));
+  check(co_await play(), "the stream did not play again");
+  auto after = co_await audio.stateRequest().send();
+  check(before.ok() && after.ok() &&
+            (after.results().getRanOut() == before.results().getRanOut() + 1),
+        "a stream that gave input late was not counted once");
+  check((co_await audio.drainRequest().send()).ok(), "the stream did not drain");
+  check(co_await play(), "the stream did not play after draining");
+  auto drained = co_await audio.stateRequest().send();
+  check(after.ok() && drained.ok() &&
+            (drained.results().getRanOut() == after.results().getRanOut()),
+        "a stream that drained was counted as late");
+  check((co_await audio.stopRequest().send()).ok(), "the stream did not stop");
+  transport.stop();
+  co_return true;
+}
+
 base::Task exercise(base::Executor &executor, int &failures) {
   auto check = [&](bool okay, const char *message) {
     if (!okay) {
@@ -937,6 +1003,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       }
       newTransport.stop();
     }
+    co_await exerciseInterruptions(executor, failures);
     co_await exerciseHold(executor, failures);
     if (std::atoi(base::commandLineOption("audiodevices").value_or("1").c_str()) >= 2) {
       co_await exerciseChoice(executor, failures);

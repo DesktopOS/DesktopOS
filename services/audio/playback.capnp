@@ -56,6 +56,14 @@ interface Audio {
   # Bluetooth output or USB headphones play until they disconnect, and their choice is not saved.
   # kNotFound for an identity not listed.
   chooseOutput @13 (identity :Text) -> ();
+  # How playing goes: what the output that plays is called, the rate it plays at, how many frames are
+  # mixed at a time, and how long what is mixed now takes to be heard, in microseconds, or an empty
+  # name and zeros while no stream is configured; how many streams are; and the times sound was cut
+  # short since the service started. `late` counts periods that came too late for the device, and
+  # `silence` how long it played silence for them, in microseconds. `ranOut` counts the times a stream
+  # gave input late. See services/audio.md#interruptions.
+  state @14 () -> (output :Text, sampleRate :UInt32, periodFrames :UInt32, latency :UInt32,
+                   streams :UInt32, late :UInt64, silence :UInt64, ranOut :UInt64);
 
   struct Output {
     # Names it across restarts, and names it to chooseOutput.

@@ -60,7 +60,10 @@ consumption before START would leave playback waiting. After START, maintain
 several outstanding submissions and acquire replacement buffers as completions
 arrive. `latencyFrames` is the device's reported remaining latency in stereo frames,
 and `configure`'s what it adds to whatever is queued, as Bluetooth headphones do;
-consumption is not a guarantee that sound has reached the host speakers.
+consumption is not a guarantee that sound has reached the host speakers. `lateFrames` is how much
+silence the device played before a submission because it came too late to follow the last one, which
+the Audio service [counts](../services/audio.md#interruptions). VirtioSound always answers 0: its
+device does not say.
 
 `stop` sends STOP when running, then RELEASE, cancels pending playback and outstanding
 writable leases, revokes the shared pageset, and relinquishes ownership. All old

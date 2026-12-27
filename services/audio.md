@@ -117,6 +117,35 @@ submitted. The [Viewer's films](../library/ui/files.md#films) follow it
 ([soundclock.h](../apps/previewer/soundclock.h)), and
 [Linux](vms.md#sound) is given it as its sound card's delay.
 
+## Interruptions
+
+Sound is cut short in two ways, and the service counts each:
+
+- **A period came late.** The device played everything it had before the service gave it more. The
+  driver says how much silence it played, with the reply to the period that came late (`lateFrames`
+  in [AudioOutput](../drivers/audio.capnp)). Virtio's sound device cannot tell.
+- **A stream ran out.** A mixed period had less input from a stream than it needed, and more came
+  within a quarter of a second ([interruptions.h](audio/interruptions.h)). One that gives more later
+  than that had paused, and one that drained had ended.
+
+`state` answers what plays, at what rate, how long sound takes to be heard, and both counts since the
+service started. The `sound` command prints it:
+
+```
+$ sound
+output   Speakers, 48000 Hz
+latency  85.3 ms, mixed 21.3 ms at a time
+streams  1
+late     0 (0.0 ms of silence)
+ran out  0
+```
+
+The service logs the first interruption of each kind as a warning, naming the program for a stream,
+and after that at most one line of each kind in ten seconds, with how many there were. The `audio`
+[trace category](../library/trace.md) records each period mixed as a span, the latency of the last
+period as a counter, and each interruption as an instant. With `sched` as well, a trace shows what
+the processors ran while a period was late.
+
 ## Master volume
 
 `masterVolume(since)` reports the service-owned percentage, from zero (silent)
@@ -312,6 +341,7 @@ stops. `sound-tone 5` plays five seconds, rounded up to a complete input buffer.
 Multiple instances share the mixer. Host backend options and WAV capture are
 [documented with the device](../drivers/audio.md#trying-sound).
 
+`meson test -C build/aarch64 'audio interruptions'` checks what counts as an interruption, and
 `meson test -C build/aarch64 'audio mixing'` runs deterministic host checks for
 signed PCM decoding, summation and saturation, gain, mono duplication,
 filter quality, packet/period boundary independence, input reuse after completion,
@@ -322,7 +352,7 @@ design and allocation are excluded. Build with optimization when measuring, and
 do not infer device or target-architecture timing from this host check.
 `tools/run.py test aarch64 --headless --audio none` exercises the service with a
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
-stream and master volume, mute, delayed persistence, settings updates, drain,
+interruptions, stream and master volume, mute, delayed persistence, settings updates, drain,
 cancellation, and reconfiguration. The same command with `x86_64` exercises the
 PCI transport; adding `--audio-device hda` exercises the HDA driver, and `usb` the USB one. Naming two
 devices, as `--audio-device virtio,virtio`, also has the suite choose between their

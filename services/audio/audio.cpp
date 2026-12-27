@@ -6,6 +6,7 @@
  *   Application PCM playback and mixing
  **********************************************************/
 #include "choice.h"
+#include "interruptions.h"
 #include "keeping.h"
 #include "levels.h"
 #include "mixer.h"
@@ -26,6 +27,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
+#include <base/trace.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
 #include <cassert>
@@ -55,6 +57,11 @@ constexpr size_t kPoolSize = size_t{kBuffers} * kStride;
 
 // How long sound goes to nobody after headphones disconnect, for the players told to pause to.
 constexpr auto kHush = std::chrono::milliseconds(500);
+
+// Microseconds on the monotonic clock.
+uint64_t now() {
+  return static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000);
+}
 
 // Broadcast notifications on the service's single executor. Predicates live in the caller;
 // notifications only cause them to be checked again.
@@ -180,6 +187,13 @@ public:
   }
   uint64_t queued = 0, consumed = 0;
   bool pumping = false;
+  // What the output that plays is called, or nothing while no stream is configured.
+  const std::string &playingLabel() const { return playingLabel_; }
+
+  // The times the device played silence for want of a period, and those a stream gave input late.
+  Interruptions late, ranOut;
+  // `stream` gave input `without` microseconds after it had run out.
+  void streamRanOut(const Stream &stream, uint64_t without);
 
 private:
   void advance();
@@ -209,6 +223,8 @@ private:
   }
   // Mixes the next period into `pcm`, which the caller plays or not.
   void mix(std::span<uint8_t> pcm);
+  // The device played `count` frames of silence before a period, which came too late.
+  void playedLate(uint32_t count);
   // Tells callers which of their buffers the periods mixed so far have finished with.
   void finishMixed();
   // Whether the session plays through headphones that disconnected.
@@ -277,7 +293,7 @@ private:
   Choice choice_;
   // The session: the device and output it plays through, its pool, and the periods it was given.
   std::shared_ptr<Device> playing_;
-  std::string playingOutput_;
+  std::string playingOutput_, playingLabel_;
   // Whether what plays is paused should that output go.
   bool pausedWithout_ = false;
   // How many of the output's frames lie between what was mixed last and what is heard, and how many
@@ -378,6 +394,7 @@ public:
       pcm = samples;
       source = std::move(input);
       slots = {};
+      supply = {};
       configured = true;
       canceled = false;
       lastMixed = 0;
@@ -449,6 +466,9 @@ public:
     }
     std::atomic_thread_fence(std::memory_order_acquire);
     source->enqueue({pcm + size_t{buffer} * kStride, frames, buffer});
+    if (auto without = supply.given(now())) {
+      audio.streamRanOut(*this, without);
+    }
     struct Submission {
       Submission(Stream &stream, Slot &slot) : stream(stream), slot(slot) {
         slot.submitted = true;
@@ -589,6 +609,21 @@ public:
     }
     co_return;
   }
+  base::rpc::Handled state(StateContext context) override {
+    auto results = context.results();
+    if (audio.rate) {
+      results.setOutput(audio.playingLabel().c_str());
+      results.setSampleRate(audio.rate);
+      results.setPeriodFrames(audio.frames);
+      results.setLatency(audio.latencyAtDepth());
+    }
+    results.setStreams(static_cast<uint32_t>(audio.streamCount()));
+    results.setLate(audio.late.count());
+    results.setSilence(audio.late.duration());
+    results.setRanOut(audio.ranOut.count());
+    context.reply();
+    co_return;
+  }
   base::rpc::Handled drain(DrainContext context) override {
     auto status = ready();
     if (status != SystemCallError::kSuccess || draining) {
@@ -600,6 +635,7 @@ public:
       ~Drain() { draining = false; }
       bool &draining;
     } drain(draining);
+    supply.ended();
     while (configured && (!source->empty() || audio.consumed < lastMixed)) {
       co_await changed;
     }
@@ -629,6 +665,7 @@ public:
   base::Vmar mapping;
   const uint8_t *pcm = nullptr;
   std::unique_ptr<Source> source;
+  Supply supply;
   std::array<Slot, kBuffers> slots{};
   uint64_t nextLease = 0, lastMixed = 0;
   unsigned submitting = 0;
@@ -1103,6 +1140,7 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
   deviceFrames_ = latencyFrames_ = configured.results().getLatencyFrames();
   playing_ = device;
   playingOutput_ = target.identifier;
+  playingLabel_ = target.label;
   sessionVolume_ = volume;
   pausedWithout_ = Choice::takesOver(target.kind);
   base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
@@ -1190,7 +1228,10 @@ base::Async<SystemCallError> Audio::enqueue() {
       uint64_t{frames} * 4 > outputSize_ - offset) {
     co_return SystemCallError::kInvalid;
   }
-  mix({pcm_ + offset, size_t{frames} * 4});
+  {
+    base::TraceScope span(TraceCategory::kAudio, "mix");
+    mix({pcm_ + offset, size_t{frames} * 4});
+  }
   std::atomic_thread_fence(std::memory_order_release);
   auto submit = output.submitRequest();
   submit.setBuffer(lease.getBuffer());
@@ -1202,6 +1243,7 @@ base::Async<SystemCallError> Audio::enqueue() {
   co_return SystemCallError::kSuccess;
 }
 void Audio::mix(std::span<uint8_t> pcm) {
+  auto now = audio::now();
   std::array<Source *, kStreams> sources{};
   size_t count = 0;
   for (auto &caller : callers_) {
@@ -1214,12 +1256,12 @@ void Audio::mix(std::span<uint8_t> pcm) {
     if (!stream.source->empty()) {
       stream.lastMixed = queued + 1;
     }
+    stream.supply.mixed(stream.source->available() >= frames, now);
     sources[count++] = stream.source.get();
   }
   auto audible = render(std::span(sources).first(count), pcm, masterGain());
   // Who sounded, for the hold on the machine and the programs' bands; a silent period, as a muted
   // one is, names nobody.
-  auto now = static_cast<uint64_t>(base::MonotonicClock::now().time_since_epoch().count() / 1000);
   sounding_.clear();
   if (audible) {
     for (auto &caller : callers_) {
@@ -1234,6 +1276,27 @@ void Audio::mix(std::span<uint8_t> pcm) {
     rethinkHold();
   }
   ++queued;
+}
+void Audio::playedLate(uint32_t count) {
+  base::traceInstant(TraceCategory::kAudio, "period late");
+  auto duration = microseconds(count);
+  if (auto times = late.add(duration, now())) {
+    base::logWarning("%s played %.1f ms of silence: a period came late (%llu since last logged).",
+                     playingLabel_.c_str(), duration / 1000.0,
+                     static_cast<unsigned long long>(times));
+  }
+}
+void Audio::streamRanOut(const Stream &stream, uint64_t without) {
+  base::traceInstant(TraceCategory::kAudio, "stream ran out");
+  auto times = ranOut.add(without, now());
+  if (!times) {
+    return;
+  }
+  auto caller = std::ranges::find_if(
+      callers_, [&](const auto &each) { return each->stream.get() == &stream; });
+  base::logWarning("%s gave its sound %.1f ms late (%llu since last logged).",
+                   caller == callers_.end() ? "A program" : (*caller)->application.c_str(),
+                   static_cast<double>(without) / 1000.0, static_cast<unsigned long long>(times));
 }
 void Audio::finishMixed() {
   for (auto &caller : callers_) {
@@ -1327,6 +1390,10 @@ base::Async<SystemCallError> Audio::play(bool &failed) {
       // A device may count only what it has taken, so what is queued for it is the least it can be.
       latencyFrames_ = std::max(reply.results().getLatencyFrames(),
                                 static_cast<uint32_t>(pending_.size()) * frames);
+      base::traceCounter(TraceCategory::kAudio, "latency (us)", latency());
+      if (auto silence = reply.results().getLateFrames()) {
+        playedLate(silence);
+      }
       if (streamCount() && !moved()) {
         status = co_await enqueue();
         if (status != SystemCallError::kSuccess) {
@@ -1359,6 +1426,7 @@ base::Async<bool> Audio::endSession() {
   latencyFrames_ = deviceFrames_ = 0;
   auto device = std::exchange(playing_, nullptr);
   playingOutput_.clear();
+  playingLabel_.clear();
   // A device that went away while playing lets its connection go once the session has.
   if (device->failed) {
     device->transport->stop();
