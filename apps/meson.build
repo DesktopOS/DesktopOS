@@ -760,18 +760,18 @@ program_schemas += {'hey': ['service_registry']}
 tool_programs += ['hey']
 package_manifests += files('hey/hey.json')
 
-# Shows a window's controls as text in a terminal, and takes keys for them; see apps/show/README.md.
-show_sources = files('show/canvas.cpp', 'show/keys.cpp', 'show/layout.cpp', 'show/view.cpp')
-program_sources += {'show': files('show/show.cpp') + show_sources}
-program_libraries += {'show': ['description', 'automation', 'window']}
-program_schemas += {'show': ['service_registry']}
-tool_programs += ['show']
-package_manifests += files('show/show.json')
+# Shows a window's controls as text in a terminal, and takes keys for them; see apps/tui/README.md.
+tui_sources = files('tui/canvas.cpp', 'tui/keys.cpp', 'tui/layout.cpp', 'tui/view.cpp')
+program_sources += {'tui': files('tui/tui.cpp') + tui_sources}
+program_libraries += {'tui': ['description', 'automation', 'window']}
+program_schemas += {'tui': ['service_registry']}
+app_programs += ['tui']
+package_manifests += files('tui/tui.json')
 
 # Everything but the terminal and the window, on the build machine.
-show_test = executable(
-  'show-test',
-  files('show/show_test.cpp') + show_sources,
+tui_test = executable(
+  'tui-test',
+  files('tui/tui_test.cpp') + tui_sources,
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -779,7 +779,7 @@ show_test = executable(
     '-I' + src_root / 'common-include',
   ] + first_party_warning_flags,
 )
-test('windows as text', show_test)
+test('windows as text', tui_test)
 
 # Opens files and URLs as Files does; see services/open.md#the-open-command.
 program_sources += {'open': files('open/open.cpp')}

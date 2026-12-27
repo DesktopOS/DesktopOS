@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: cells of text
+ *   tui: cells of text
  *   Desktop Automation Utility
  **********************************************************/
 #pragma once
@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-namespace desktop::show {
+namespace desktop::tui {
 
 // How a cell is drawn. `field` is the underline of what takes text, which a row's plain text says
 // with underscores; `faint` is the terminal's gray, for what cannot be used; and `color` fills the
@@ -70,4 +70,4 @@ private:
   int width_ = 0;
   std::vector<std::vector<Cell>> rows_;
 };
-} // namespace desktop::show
+} // namespace desktop::tui

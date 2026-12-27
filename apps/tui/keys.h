@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: keys from a terminal
+ *   tui: keys from a terminal
  *   Desktop Automation Utility
  **********************************************************/
 #pragma once
@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace desktop::show {
+namespace desktop::tui {
 
 // What a terminal sent: a key, or text pasted. `text` is the character a Text key typed, the letter
 // pressed with Control, or what a Paste holds.
@@ -55,4 +55,4 @@ private:
   std::string held_;
   bool pasting_ = false;
 };
-} // namespace desktop::show
+} // namespace desktop::tui

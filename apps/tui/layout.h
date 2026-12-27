@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: a window laid out in cells
+ *   tui: a window laid out in cells
  *   Desktop Automation Utility
  **********************************************************/
 #pragma once
@@ -16,8 +16,8 @@
 #include <vector>
 
 // Lays a window's controls out as text, by what the window says of them alone: where each is beside
-// the others, and what it holds. See apps/show/README.md#how-a-window-is-laid-out.
-namespace desktop::show {
+// the others, and what it holds. See apps/tui/README.md#how-a-window-is-laid-out.
+namespace desktop::tui {
 
 // Whether a person can do something with a control, so the keyboard stops at it.
 bool usable(const description::Node &node);
@@ -72,4 +72,4 @@ struct Laid {
 // Lays a window out in `width` columns and `height` rows, or without a height in as many rows as it
 // takes, with everything its scroll regions hold.
 Laid lay(const description::Node &root, int width, std::optional<int> height, const Look &look);
-} // namespace desktop::show
+} // namespace desktop::tui

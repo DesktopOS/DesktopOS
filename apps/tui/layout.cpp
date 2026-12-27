@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: a window laid out in cells
+ *   tui: a window laid out in cells
  *   Desktop Automation Utility
  **********************************************************/
 #include "layout.h"
@@ -14,7 +14,7 @@
 #include <string_view>
 #include <utility>
 
-namespace desktop::show {
+namespace desktop::tui {
 namespace {
 
 using description::Action;
@@ -922,4 +922,4 @@ Laid lay(const Node &root, int width, std::optional<int> height, const Look &loo
   }
   return laid;
 }
-} // namespace desktop::show
+} // namespace desktop::tui

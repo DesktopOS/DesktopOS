@@ -350,6 +350,12 @@ public:
     pace();
   }
 
+  // Whether the program drew on a screen of its own and has left nothing to read.
+  bool leftNothing() {
+    drain();
+    return screen_.leftNothing();
+  }
+
 private:
   // Reads what the program and its descendants write, until every holder of the slave end has
   // closed it.
@@ -1263,7 +1269,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
   long code = 1;
   child.tryExitCode(&code);
   result = static_cast<int>(code);
-  if (hold && !stopping) {
+  if (hold && !stopping && (code != 0 || !session.leftNothing())) {
     auto signal = desktop::exitSignal(code);
     session.ended(name, signal ? 128 + signal : static_cast<int>(code));
     co_return;
@@ -1498,7 +1504,8 @@ int settingsWindow(bool smoke) {
 // the sandbox profile named or the one its settings name (full access unless changed). Opened with
 // a file and no program, it runs the editor its settings name (Vim unless changed) on the file. The
 // terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
-// program's last output can still be read.
+// program's last output can still be read. One that drew on a screen of its own, succeeded and left
+// nothing to read closes it all the same.
 int main(int argc, char *argv[], char *envp[]) {
   if ((argc > 1) && (std::strcmp(argv[1], "--settings") == 0)) {
     return settingsWindow((argc > 2) && (std::strcmp(argv[2], "--smoke") == 0));

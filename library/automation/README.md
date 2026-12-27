@@ -3,7 +3,7 @@
 A window's controls can be reached from outside it: listed with what each is, what it holds, the
 state it is in and where it is, given values and activated as a person would. One protocol serves
 [`hey`](../../apps/hey/README.md), which does this from the command line;
-[`show`](../../apps/show/README.md), which draws a window's controls as text and takes keys for
+[`tui`](../../apps/tui/README.md), which draws a window's controls as text and takes keys for
 them; the suite's UI tests, which check what a window shows without looking at its pixels; the
 [Inspector](../../apps/inspector/README.md), which shows a window's controls and highlights one over
 it; and the Shell's [keyboard hints](../../apps/shell/README.md#keyboard-hints), which label the
@@ -49,7 +49,7 @@ sequenceDiagram
 Both calls need `windows:automate`, which a manifest declares and a bundle may not
 ([what a bundle may use](../loader.md#what-a-bundle-may-use)). Like any scope it is bounded by the
 launcher's authority, so a program started by one without it does not have it
-([bounded launches](../loader.md#bounded-launches)). `hey`, `show`, the Inspector, the Shell and
+([bounded launches](../loader.md#bounded-launches)). `hey`, `tui`, the Inspector, the Shell and
 the test suite declare it.
 
 ### The trusted path

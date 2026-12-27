@@ -2,6 +2,7 @@
 #include "escape.h"
 #include "reports.h"
 #include "table.h"
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <drawing/raster.h>
@@ -254,6 +255,14 @@ public:
 
   // Whether the program draws on a screen of its own. It has no scrollback to view.
   bool alternate() const { return primary_.has_value(); }
+
+  // Whether a program has drawn on a screen of its own and given this one back with nothing to read
+  // on it or in its scrollback.
+  bool leftNothing() const {
+    return drewApart_ && !primary_ && history_.empty() &&
+           std::ranges::all_of(
+               cells_, [](const Cell &cell) { return cell.character == U' ' && !cell.tail; });
+  }
 
   // Sends pending titles and paints changed rows and the scrollbar into the private image,
   // copies what an acquired frame lacks into it and commits the damage. Changes made during the
@@ -751,6 +760,7 @@ private:
     SavedCursor saved;
   };
   std::optional<Primary> primary_;
+  bool drewApart_ = false; // Whether a program ever has.
 
   // Link URIs cells name by index, interned so equal ones are equal cells, and the indices given up
   // to be used again. Index zero is none. `link_` is what is being written; `hovered_` what the

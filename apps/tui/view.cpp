@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: a window at the keyboard
+ *   tui: a window at the keyboard
  *   Desktop Automation Utility
  **********************************************************/
 #include "view.h"
@@ -15,7 +15,7 @@
 #include <text/utf8.h>
 #include <text/width.h>
 
-namespace desktop::show {
+namespace desktop::tui {
 namespace {
 
 using description::Action;
@@ -90,6 +90,11 @@ bool adjusted(const Node &node) {
   return node.role == Role::Slider || node.role == Role::SpinBox || node.role == Role::Tabs;
 }
 
+// What a number or a color can begin with, which starts typing one.
+bool numeric(std::string_view text) {
+  return text.size() == 1 && std::string_view("0123456789-.#").contains(text.front());
+}
+
 // Whether typing gives a control its value.
 bool typed(const Node &node) {
   return node.settable && !multiline(node) &&
@@ -98,10 +103,11 @@ bool typed(const Node &node) {
 }
 } // namespace
 
-void View::open(std::string title) {
+void View::open(std::string title, Ways ways) {
   auto message = std::move(message_);
   *this = {};
   title_ = std::move(title);
+  ways_ = ways;
   message_ = std::move(message);
 }
 
@@ -431,19 +437,25 @@ std::vector<Request> View::press(const Key &key) {
   case Kind::Enter:
     return node ? activate(*node) : std::vector<Request>{};
   case Kind::Text:
-    if (node && typed(*node) &&
-        (node->role == Role::TextField || (node->role != Role::Slider && key.text != " "))) {
-      // Typing in a field adds to what it holds, and in a number replaces it.
-      type(*node, node->role == Role::TextField && !node->secret ? node->value : std::string());
-      return pressTyping(key);
-    }
     if (key.text == " ") {
       return node ? activate(*node) : std::vector<Request>{};
     }
-    leaving_ = key.text == "q" ? Leaving::Window : Leaving::No;
+    // Letters are the program's own until Enter starts typing, so `q` leaves a window whatever has
+    // the keyboard.
+    if (key.text == "q") {
+      leaving_ = Leaving::Window;
+    } else if (node && typed(*node)) {
+      if (node->role != Role::TextField && numeric(key.text)) {
+        // In place of the number it holds.
+        type(*node, {});
+        return pressTyping(key);
+      }
+      say("Enter starts typing.");
+    }
     return {};
   case Kind::Paste:
     if (node && typed(*node)) {
+      // Added to what a field holds, and in place of a number or a secret.
       type(*node, node->role == Role::TextField && !node->secret ? node->value : std::string());
       return pressTyping(key);
     }
@@ -493,6 +505,15 @@ std::string View::hint() const {
     said += (said.empty() ? "" : "  ") + node->description;
   }
   return said;
+}
+
+// The keys the first line gives, the way out of the window last.
+std::string View::keys() const {
+  if (list_ || look_.typing) {
+    // Letters are typed.
+    return "Ctrl+C quits";
+  }
+  return ways_.quits ? "q quits" : "q leaves";
 }
 
 // Draws the open list in a box below its combo box, or above it where there is more room.
@@ -570,11 +591,11 @@ View::Screen View::draw(int width, int height) {
     screen.caret = {top + laid.caret->first, laid.caret->second};
   }
   if (around) {
-    const std::string keys = "Tab moves  Ctrl+C quits";
-    screen.canvas.put(0, 0, title_, {.bold = true}, width);
-    if (columnsOf(title_) + 2 + columnsOf(keys) <= width) {
-      screen.canvas.put(0, width - columnsOf(keys), keys, {.faint = true}, columnsOf(keys));
-    }
+    // The way out is there whatever the title is cut to.
+    const auto way = keys(), all = "Tab moves  Enter uses  " + way;
+    const auto &said = columnsOf(title_) + 2 + columnsOf(all) <= width ? all : way;
+    screen.canvas.put(0, 0, title_, {.bold = true}, std::max(0, width - columnsOf(said) - 2));
+    screen.canvas.put(0, width - columnsOf(said), said, {.faint = true}, columnsOf(said));
     screen.canvas.put(height - 1, 0, hint(), {}, width);
   }
   if (list_) {
@@ -582,4 +603,4 @@ View::Screen View::draw(int width, int height) {
   }
   return screen;
 }
-} // namespace desktop::show
+} // namespace desktop::tui

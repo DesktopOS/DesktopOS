@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: keys from a terminal
+ *   tui: keys from a terminal
  *   Desktop Automation Utility
  **********************************************************/
 #include "keys.h"
@@ -12,7 +12,7 @@
 #include <optional>
 #include <text/utf8.h>
 
-namespace desktop::show {
+namespace desktop::tui {
 namespace {
 
 using Kind = Key::Kind;
@@ -165,4 +165,4 @@ std::vector<Key> KeyReader::expire() {
   }
   return escape ? std::vector<Key>{{Kind::Escape, {}}} : std::vector<Key>{};
 }
-} // namespace desktop::show
+} // namespace desktop::tui

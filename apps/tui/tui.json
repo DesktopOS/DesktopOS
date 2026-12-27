@@ -1,0 +1,13 @@
+{
+  "program": "tui",
+  "uses": ["windows:automate"],
+  "application": {
+    "launch": [
+      {
+        "name": "Text UI",
+        "keywords": ["tui", "windows", "controls", "keyboard"],
+        "icon": "tui"
+      }
+    ]
+  }
+}

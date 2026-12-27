@@ -299,7 +299,9 @@ instead. Each instance runs one program and owns its screen and a
 [pseudoterminal](../../services/terminal.md#pseudoterminals), whose slave end it gives its child
 as all three standard streams. It preserves arguments and environment, and waits for that child.
 Child exit closes the window and supplies Terminal's exit status. With `--hold`, the window stays
-open after the child exits, showing its status, until it is closed; keys then only move the view.
+open after the child exits, showing its status, until it is closed; keys then only move the view. A
+full-screen program, one that drew on a screen of its own, closes it when it exits with 0 and leaves
+nothing to read.
 Closing the window terminates the immediate child and closes the master end, a hangup for
 everything still holding the slave end; there is no process-group or recursive descendant
 termination facility.

@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show
+ *   tui
  *   Desktop Automation Utility
  **********************************************************/
 #include "layout.h"
@@ -33,7 +33,7 @@
 #include <unistd.h>
 #include <vector>
 
-// Shows a window's controls as text, and takes keys for them. See apps/show/README.md.
+// Shows a window's controls as text, and takes keys for them. See apps/tui/README.md.
 namespace {
 
 using namespace desktop;
@@ -58,10 +58,11 @@ constexpr int kFarther = 64;
 
 int usage(int status) {
   fprintf(status ? stderr : stdout,
-          "usage: show [<window>]\n"
-          "  Shows a window's controls as text. A window is its number, its application or its\n"
-          "  title. Without one, lists the windows to choose from.\n"
-          "  Tab and the arrows move, Enter uses a control, and q or Ctrl+C quits.\n"
+          "usage: tui [<window>]\n"
+          "  show a window as text, or list the windows to choose from\n"
+          "  <window>  its number, application or title\n"
+          "\n"
+          "  Tab and the arrows move, Enter uses a control, q leaves a window, Ctrl+C quits.\n"
           "  Prints the window once when input or output is not a terminal.\n");
   return status;
 }
@@ -69,7 +70,7 @@ int usage(int status) {
 std::string why(SystemCallError status) {
   switch (status) {
   case SystemCallError::kAccessDenied:
-    return "permission denied; run it from the launcher's Run row";
+    return "permission denied; open it from the launcher";
   case SystemCallError::kNotFound:
     return "it is no longer there";
   case SystemCallError::kNoCall:
@@ -128,7 +129,7 @@ public:
   }
 
   // Draws the rows that differ from those last drawn, in one write.
-  void draw(const show::View::Screen &screen) {
+  void draw(const tui::View::Screen &screen) {
     const auto &canvas = screen.canvas;
     std::string output = "\033[?25l";
     if (canvas.width() != width_ || static_cast<size_t>(canvas.height()) != rows_.size()) {
@@ -178,13 +179,13 @@ std::atomic<bool> resized = false;
 std::atomic<bool> ended = false;
 void signaled(int signal) { (signal == SIGWINCH ? resized : ended) = true; }
 
-class Show {
+class Program {
 public:
-  explicit Show(std::string name) : name_(std::move(name)), desktop_(executor_) {}
+  explicit Program(std::string name) : name_(std::move(name)), desktop_(executor_) {}
 
   int run(bool interactive) {
     if (!executor_.valid()) {
-      fprintf(stderr, "show: could not start\n");
+      fprintf(stderr, "tui: could not start\n");
       return 1;
     }
     interactive_ = interactive;
@@ -203,7 +204,7 @@ public:
     executor_.drain();
     terminal_.close();
     if (!said_.empty()) {
-      fprintf(stderr, "show: %s\n", said_.c_str());
+      fprintf(stderr, "tui: %s\n", said_.c_str());
     }
     return result_;
   }
@@ -273,7 +274,7 @@ private:
     if (const auto *columns = getenv("COLUMNS"); columns && atoi(columns) > 0) {
       width = std::min(atoi(columns), 1000);
     }
-    auto laid = show::lay(tree, width, std::nullopt, {});
+    auto laid = tui::lay(tree, width, std::nullopt, {});
     for (int row = 0; row < laid.canvas.height(); ++row) {
       printf("%s\n", laid.canvas.text(row).c_str());
     }
@@ -359,7 +360,8 @@ private:
       shown_ = wanted;
       listing_ = !wanted;
       const auto *window = windowOf(wanted);
-      view_.open(window ? titleOf(*window) : "Windows");
+      // `q` goes back to the list, or from it, or from a window named on the command line, quits.
+      view_.open(window ? titleOf(*window) : "Windows", {.quits = !wanted || !name_.empty()});
       if (wanted) {
         executor_.spawn(follow(wanted, ++inspection_));
       }
@@ -490,7 +492,9 @@ private:
           status = co_await controls->execute(request.path, *request.action);
         }
       }
-      if (status != SystemCallError::kSuccess && running_ && inspection == inspection_) {
+      // One that closed the window, as a dialog's button does, did what it asked.
+      auto closed = status == SystemCallError::kPeerClosed || status == SystemCallError::kCanceled;
+      if (status != SystemCallError::kSuccess && !closed && running_ && inspection == inspection_) {
         view_.say(sentence(why(status)));
         draw();
       }
@@ -503,7 +507,7 @@ private:
 
   // Moves a table's selection many rows, by the first cell of the row to go to.
   base::Async<SystemCallError> jump(std::shared_ptr<automation::Controls> controls,
-                                    show::Request request) {
+                                    tui::Request request) {
     Node table;
     auto status = co_await controls->get(request.path, table, 0);
     if (status != SystemCallError::kSuccess || !table.table || !table.table->count) {
@@ -522,7 +526,7 @@ private:
   }
 
   // Does what keys asked of the list of windows.
-  void list(const show::Request &request) {
+  void list(const tui::Request &request) {
     if (offered_.empty()) {
       return;
     }
@@ -539,19 +543,19 @@ private:
   }
 
   // Takes keys, on the executor's thread.
-  void take(const std::vector<show::Key> &keys) {
+  void take(const std::vector<tui::Key> &keys) {
     for (const auto &key : keys) {
-      if (key == show::Key{show::Key::Kind::Control, "l"}) {
+      if (key == tui::Key{tui::Key::Kind::Control, "l"}) {
         terminal_.forget();
       }
       auto requests = view_.press(key);
       auto leaving = view_.leaving();
-      if (leaving == show::View::Leaving::Program ||
-          (leaving == show::View::Leaving::Window && (listing_ || !name_.empty()))) {
+      if (leaving == tui::View::Leaving::Program ||
+          (leaving == tui::View::Leaving::Window && (listing_ || !name_.empty()))) {
         finish();
         return;
       }
-      if (leaving == show::View::Leaving::Window) {
+      if (leaving == tui::View::Leaving::Window) {
         chosen_ = 0;
       } else if (listing_) {
         std::ranges::for_each(requests, [this](const auto &request) { list(request); });
@@ -648,8 +652,8 @@ private:
   base::Executor executor_;
   automation::Desktop desktop_;
   Terminal terminal_;
-  show::KeyReader keys_;
-  show::View view_;
+  tui::KeyReader keys_;
+  tui::View view_;
 
   std::vector<automation::Window> windows_;
   uint32_t listed_ = 0;           // The generation of `windows_`.
@@ -664,7 +668,7 @@ private:
   std::shared_ptr<automation::Controls> controls_;
   std::vector<std::shared_ptr<automation::Controls>> retired_;
   uint64_t inspection_ = 0;
-  std::deque<show::Request> requests_;
+  std::deque<tui::Request> requests_;
   bool carrying_ = false;
 
   std::thread keyboard_;
@@ -692,5 +696,5 @@ int main(int argc, char **argv, char **) {
   for (auto signal : {SIGWINCH, SIGTERM, SIGHUP, SIGINT}) {
     sigaction(signal, &action, nullptr);
   }
-  return Show(std::move(name)).run(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));
+  return Program(std::move(name)).run(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));
 }

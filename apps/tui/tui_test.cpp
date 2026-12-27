@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show, checked
+ *   tui, checked
  *   Desktop Automation Utility
  **********************************************************/
 #include "canvas.h"
@@ -26,7 +26,7 @@
 namespace {
 
 using namespace desktop;
-using namespace desktop::show;
+using namespace desktop::tui;
 using description::Action;
 using description::Checked;
 using description::Node;
@@ -262,7 +262,7 @@ void layouts() {
 
 View viewOf(Node window, int height = 24) {
   View view;
-  view.open("Settings");
+  view.open("Settings", {});
   view.show(std::move(window));
   (void)view.draw(100, height);
   return view;
@@ -328,15 +328,15 @@ void acting() {
 
   // Typing.
   press(view, "\t");
-  check(press(view, "2").empty() && press(view, "\r") == std::vector{set("image", "/Hills.jpg2")},
+  check(press(view, "\r2").empty() && press(view, "\r") == std::vector{set("image", "/Hills.jpg2")},
         "typing adds to a field, and Enter sets it");
-  check(press(view, "x\033").empty() && press(view, "\r\r").empty(),
+  check(press(view, "\rx\033").empty() && press(view, "\r\r").empty(),
         "Escape leaves a field as it was, and so does setting what it holds");
   check(press(view, "\r\025\033[200~a\nb\033[201~\033[D\177c\r") == std::vector{set("image", "cb")},
         "what is pasted loses its line breaks, and the caret moves");
-  check(press(view, "q\t") == std::vector{set("image", "/Hills.jpgq")} &&
+  check(press(view, "\rq\t") == std::vector{set("image", "/Hills.jpgq")} &&
             view.focus() == "browse" && view.leaving() == View::Leaving::No,
-        "Tab sets a field and goes on, and q is a letter in one");
+        "Tab sets a field and goes on, and q is a letter while typing");
   check(press(view, "\r") == std::vector{act("browse", Action::Activate)} &&
             press(view, " ") == std::vector{act("browse", Action::Activate)},
         "Enter and Space press a button");
@@ -348,7 +348,7 @@ void acting() {
   image.value = "***";
   image.focused = true;
   auto secret = viewOf(window);
-  press(secret, "pw");
+  press(secret, "\rpw");
   check(find(secret.draw(100, 24).canvas, "**__").row >= 0 &&
             find(secret.draw(100, 24).canvas, "pw").row < 0,
         "a secret is not shown as it is typed");
@@ -375,6 +375,18 @@ void acting() {
   check(press(view, "\r\0257\r") == std::vector{set("size", "7")}, "a slider takes a number");
 
   check(press(view, "q").empty() && view.leaving() == View::Leaving::Window, "q leaves the window");
+  view = viewOf(form());
+  check(press(view, "\tz").empty() && view.leaving() == View::Leaving::No &&
+            press(view, "q").empty() && view.leaving() == View::Leaving::Window,
+        "q leaves from a field no one is typing in");
+  auto quits = viewOf(form());
+  check(find(quits.draw(100, 24).canvas, "q leaves") == At{0, 92} &&
+            find(quits.draw(12, 24).canvas, "q leaves") == At{0, 4},
+        "the first line says how to leave, however narrow");
+  press(quits, "\t\r");
+  check(find(quits.draw(100, 24).canvas, "q leaves").row < 0, "but not while q is typed");
+  quits.open("Settings", {.quits = true});
+  check(find(quits.draw(100, 24).canvas, "q quits").row == 0, "or that it ends the program");
 
   window = form();
   auto &spin = window.children[1].children[1];
@@ -383,7 +395,8 @@ void acting() {
   spin.focused = true;
   view = viewOf(window);
   check(press(view, "14\r") == std::vector{set("image", "14")} &&
-            press(view, " \1775\r") == std::vector{set("image", "15")},
+            press(view, " \1775\r") == std::vector{set("image", "15")} &&
+            press(view, "x").empty() && press(view, "\r").empty(),
         "typing replaces a number, and Space starts from it");
   view = viewOf(form());
   check(press(view, "\t\003").empty() && view.leaving() == View::Leaving::Program,
@@ -453,7 +466,7 @@ void anything() {
   bool inside = true, clean = true;
   for (int round = 0; round < 400; ++round) {
     View view;
-    view.open(text());
+    view.open(text(), {.quits = upTo(1) == 1});
     for (int step = 0; step < 6; ++step) {
       if (step % 3 == 0) {
         view.show(make(make, 3));

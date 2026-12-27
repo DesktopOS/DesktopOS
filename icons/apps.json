@@ -8,6 +8,7 @@
     "settings": { "source": "apps/settings.svg" },
     "setup": { "source": "apps/setup.svg" },
     "terminal": { "source": "apps/terminal.svg" },
+    "tui": { "source": "apps/tui.svg" },
     "viewer": { "source": "apps/viewer.svg" }
   }
 }

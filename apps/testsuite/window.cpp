@@ -3229,6 +3229,10 @@ base::Task terminalEditingTests(Harness &test) {
   holds("\33[?1049h\33[?25l\33[2;3r\33[4h\33[7m\33cabc\33[Gd", "dbc",
         "a reset gives back the first screen, blank, without modes");
   test.check(!screen.alternate(), "a reset leaves a program's own screen");
+  test.check(!screen.leftNothing(), "text is something to read");
+  screen.setScrollback(0);
+  write("\33[H\33[2J");
+  test.check(screen.leftNothing(), "a program with a screen of its own can leave nothing to read");
   test.executor.stop();
 }
 

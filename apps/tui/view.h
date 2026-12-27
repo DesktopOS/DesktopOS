@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: a window at the keyboard
+ *   tui: a window at the keyboard
  *   Desktop Automation Utility
  **********************************************************/
 #pragma once
@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-namespace desktop::show {
+namespace desktop::tui {
 
 // What a key asks of the window: an action, some number of times, or without one a value.
 struct Request {
@@ -32,15 +32,21 @@ struct Request {
 
 // A window's controls on a terminal's screen, with a keyboard of their own: which control has it,
 // what is being typed and what list is open are kept here, and the window hears only what is asked
-// of its controls. See apps/show/README.md#keys.
+// of its controls. See apps/tui/README.md#keys.
 class View {
 public:
   // Shows a window's controls as they are now, each table with the rows `wanted` says. What has the
   // keyboard keeps it while it is still there.
   void show(description::Node tree);
 
+  // What the keys that go out of a window do, which the first line says: whether `q` ends the
+  // program rather than going back to the list of windows.
+  struct Ways {
+    bool quits = false;
+  };
+
   // Shows another window: nothing of the one before is kept.
-  void open(std::string title);
+  void open(std::string title, Ways ways);
 
   // The rows of a table to read for it to be drawn on a screen `height` rows tall.
   struct Rows {
@@ -83,8 +89,10 @@ private:
   std::vector<Request> pressList(const Key &key);
   void drawList(Canvas &canvas, int top, int bottom) const;
   std::string hint() const;
+  std::string keys() const;
 
   std::string title_;
+  Ways ways_;
   description::Node tree_;
   Look look_;
   std::vector<Place> places_;
@@ -95,4 +103,4 @@ private:
   std::string message_;
   Leaving leaving_ = Leaving::No;
 };
-} // namespace desktop::show
+} // namespace desktop::tui

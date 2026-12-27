@@ -1903,6 +1903,7 @@ void Screen::leaveText() {
 
 void Screen::enterAlternate() {
   leaveText();
+  drewApart_ = true;
   primary_ = Primary{std::move(cells_),
                      std::move(wrapped_),
                      std::move(history_),

@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   show: cells of text
+ *   tui: cells of text
  *   Desktop Automation Utility
  **********************************************************/
 #include "canvas.h"
@@ -14,7 +14,7 @@
 #include <text/utf8.h>
 #include <text/width.h>
 
-namespace desktop::show {
+namespace desktop::tui {
 namespace {
 
 // The next character of `text`: its bytes, the space that stands for one that does not print, and
@@ -241,4 +241,4 @@ std::string Canvas::drawn(int row) const {
   }
   return line;
 }
-} // namespace desktop::show
+} // namespace desktop::tui
