@@ -1881,6 +1881,14 @@ interruptions_test = executable(
 )
 test('audio interruptions', interruptions_test)
 
+pacing_test = executable(
+  'audio-pacing-test',
+  files('audio/pacing_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('audio pacing', pacing_test)
+
 choice_test = executable(
   'choice-test',
   files('audio/choice_test.cpp'),

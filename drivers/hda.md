@@ -135,31 +135,33 @@ ring loses periods, which the recording's `position` accounts for.
 
 ## Playback memory and completion
 
-`info` reports 48,000 Hz, `minPeriodFrames=128`, `maxPeriodFrames=1024`, and
-`queuePeriods=8`. `configure` allocates a new 32 KB ordinary pageset, split into
-eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
-ring. Each period holds exactly the requested number of stereo S16 frames.
+`info` reports 48,000 Hz, a period of 128 frames and eight buffers of 1,024. `configure`
+allocates a new 32 KB ordinary pageset, split into
+eight page-aligned producer ranges, and configures a private cyclic DMA
+ring of 64 KB, 341 ms of stereo S16, in 16 descriptors.
 The producer pool is not device memory. Only the driver's private 256 KB
 allocation is DMA-addressable; it contains the [command rings](hda/commands.h) (CORB and RIRB),
 the buffer descriptor lists, and PCM storage. The driver uses a read-only mapping
-of the producer pool and copies each submitted period into private PCM storage.
+of the producer pool and copies each submission into private PCM storage.
 RPC messages contain handles and metadata, never samples.
 
 HDA's last-valid-descriptor index and cyclic length remain fixed while RUN is set.
-The [ring accounting](hda/ring.h) associates private periods with submissions in
+The [playback ring](hda/playback.h) counts its memory in periods of 128 frames, a submission taking
+as many as it fills, in
 arrival order. Prebuffered samples start at period zero. Running submissions are
-placed at least two periods ahead of the observed link position. Consumed periods
+placed past the period the link is in and those the stream's FIFO can have read ahead of it, one at
+least and four at most, which is the `reserveFrames` that `configure` answers. Consumed periods
 are cleared to silence, so starvation cannot replay old audio. A driver held up for
 longer than the ring is the exception: the DMA wraps onto periods not yet cleared.
-Each submission completes after the link position crosses its period's end. The lease is held
+Each submission completes after the link position crosses its end. The lease is held
 until completion even though its samples have already been copied.
 `latencyFrames` estimates the remaining frames through the last scheduled period;
 it excludes codec and analog amplifier delay and is not an audible fence. `lateFrames` is the
 periods of silence between a submission placed that way and the last one.
 
-While the stream runs, completion interrupts and a timer both collect link
-positions. The timer runs at half a period, bounded to 1–10 ms, and does not run
-when nothing is playing. The link position is modulo the ring, so an observation
+While the stream runs, each descriptor's completion interrupt and a timer both collect link
+positions. The timer is set for when the next submission is due to end, and for 25 ms at the
+longest, and does not run when nothing is playing. The link position is modulo the ring, so an observation
 late enough can miss whole wraps. Each observation also reads the 24 MHz HDA wall
 clock, and where the gap since the last one reaches half the ring's duration, the
 ring takes the movement nearest what the clock measured, completes every period it
@@ -185,7 +187,7 @@ A verb timeout logs the codec address, node, operation, payload, and ring pointe
 Successful discovery logs output routes, codec/subsystem IDs, and amplifier gain;
 routing changes and playback failures are logged at info/error respectively.
 
-Invalid rates, period sizes, buffer IDs, tokens, and frame counts return `kInvalid`;
+Invalid rates, buffer IDs, tokens, and frame counts return `kInvalid`;
 wrong ownership, pool exhaustion, or invalid playback state returns `kNotReady`.
 A valid lease is consumed even by an invalid-frame submission. Failed device work
 and unconsumed stopped submissions return `kCanceled`. Pool construction errors

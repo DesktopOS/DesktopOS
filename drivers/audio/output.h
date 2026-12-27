@@ -17,6 +17,7 @@
 #include <base/system/systemcall.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -40,10 +41,11 @@ struct Output {
   bool operator==(const Output &) const = default;
 };
 
-// What a device plays, in the terms AudioOutput.info answers.
+// What a device plays: the rates AudioOutput.info answers, and how long before it is played the
+// driver takes what was submitted, which AudioOutput.configure answers in frames.
 struct Limits {
   std::vector<uint32_t> rates;
-  uint32_t minFrames = 0, maxFrames = 0;
+  std::chrono::microseconds reserve{0};
 };
 
 // The hardware half, which the driver has. The three calls never overlap, and stopPlayback follows
@@ -63,14 +65,14 @@ public:
 
 class OutputDevice {
 public:
-  // The periods a session may have submitted or be filling at once.
-  static constexpr uint32_t kPeriods = 8;
+  // The periods a session may have submitted or be filling at once, and the most frames one holds.
+  // A period may be of any length up to that.
+  static constexpr uint32_t kPeriods = 8, kPeriodFrames = 1024;
 
   OutputDevice(base::Executor &executor, Player &player);
   ~OutputDevice();
 
-  // What the device plays and its outputs, in the order it prefers them. No period may be larger
-  // than 1024 frames, which is what a place in the pool holds.
+  // What the device plays and its outputs, in the order it prefers them.
   void describe(Limits limits) { limits_ = std::move(limits); }
   void publish(std::vector<Output> outputs);
 
@@ -90,18 +92,19 @@ public:
 
 private:
   class Connection;
-  static constexpr uint32_t kPlaceBytes = 4096;
+  static constexpr uint32_t kPlaceBytes = kPeriodFrames * kFrameBytes;
   struct Period {
     uint64_t lease = 0;
-    // The count of frames submitted in the session as this one ends, and the silence that played
-    // before it.
+    // The count of frames submitted in the session as this one ends, how many it has, and the
+    // silence that played before it.
     uint64_t end = 0;
+    uint32_t frames = 0;
     uint32_t late = 0;
     bool leased = false, busy = false, done = false, canceled = false;
   };
 
   base::Async<SystemCallError> configure(Connection &connection, const std::string &output,
-                                         uint32_t rate, uint32_t frames);
+                                         uint32_t rate);
   base::Async<SystemCallError> start(Connection &connection);
   base::Async<SystemCallError> stop(Connection &connection);
   // Cancels what the session submitted and takes its memory back.
@@ -123,7 +126,6 @@ private:
   // order, and its frames submitted, taken and played.
   Connection *owner_ = nullptr;
   bool accepting_ = false, running_ = false;
-  uint32_t frames_ = 0;
   base::Pageset pages_;
   base::Vmar mapping_;
   const uint8_t *memory_ = nullptr;

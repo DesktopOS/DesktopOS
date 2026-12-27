@@ -46,11 +46,12 @@ with `kBusy`.
 
 ## Streaming
 
-Playback keeps 24 ms with the controller, in six blocks of 4 ms, each of which holds a packet for
+Playback keeps up to 24 ms with the controller, in six blocks of 4 ms, each of which holds a packet for
 every interval of the endpoint. A block is filled once it has room and enough was submitted. With
 fewer than two blocks under way it goes out with silence for what is missing, so a producer that is
-late is heard as a gap, and the stream goes on. A period completes when the last block that holds any
-of it was sent.
+late is heard as a gap, and the stream goes on. So a session's `reserveFrames` is 8 ms, and a producer
+that keeps less than 24 ms submitted has less with the controller. A submission completes when the last
+block that holds any of it was sent.
 
 Most devices play on a crystal of their own, and say on a feedback endpoint how fast. The packets then
 hold as many frames as the device plays in their interval, a frame more or less from one to the next.

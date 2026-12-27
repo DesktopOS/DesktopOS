@@ -3,12 +3,14 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <atomic>
 #include <audio.capnp.h>
 #include <audio.rpc.h>
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -78,11 +80,12 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "output info failed");
     co_return false;
   }
-  auto minimum = described.results().getMinPeriodFrames();
-  auto frames = described.results().getMaxPeriodFrames();
-  auto depth = described.results().getQueuePeriods();
+  auto period = described.results().getPeriodFrames();
+  auto frames = described.results().getBufferFrames();
+  auto depth = described.results().getBuffers();
   auto rates = described.results().getSampleRates();
-  if (!minimum || minimum > frames || frames > 16384 || !depth || depth > 32 || !rates.size()) {
+  if (!period || frames > 16384 || frames < 4 * period || frames % period || depth < 2 ||
+      depth > 32 || !rates.size()) {
     check(false, "invalid output capabilities");
     co_return false;
   }
@@ -96,21 +99,17 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
             "an output has no identifier, name or identity");
     }
   }
-  auto configure = [&](uint32_t period) {
+  auto configure = [&] {
     auto request = output.configureRequest();
     request.setSampleRate(rates[0]);
-    request.setPeriodFrames(period);
     return request.send();
   };
-  check((co_await configure(minimum - 1)).status() == SystemCallError::kInvalid,
-        "period below minimum accepted");
   auto elsewhere = output.configureRequest();
   elsewhere.setSampleRate(rates[0]);
-  elsewhere.setPeriodFrames(frames);
   elsewhere.setOutput("no such output");
   check((co_await elsewhere.send()).status() == SystemCallError::kNotFound,
         "an output the device does not list was configured");
-  auto configured = co_await configure(frames);
+  auto configured = co_await configure();
   if (!configured.ok()) {
     check(false, "output configuration failed");
     co_return false;
@@ -126,7 +125,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   memset(pcm, 0, size);
   check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccessDenied,
         "output client received revocation authority");
-  check((co_await configure(frames)).status() == SystemCallError::kNotReady,
+  check((co_await configure()).status() == SystemCallError::kNotReady,
         "second output configuration accepted");
   struct Lease {
     uint32_t buffer;
@@ -182,7 +181,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   mapping = {};
   pages = {};
   // Stop a prebuffered session without START: every queued submission must be canceled.
-  auto next = co_await configure(frames);
+  auto next = co_await configure();
   if (!next.ok()) {
     check(false, "output reconfiguration failed");
     co_return false;
@@ -213,19 +212,60 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   }
   nextMapping = {};
   nextPages = {};
-  // Exercise the smallest accepted period, and prove old leases cannot enter a new session.
-  auto shortest = co_await configure(minimum);
-  if (!shortest.ok()) {
-    check(false, "minimum output period refused");
+  // Submissions of every length follow each other, short ones keep playback going, and old leases
+  // cannot enter a new session.
+  auto mixed = co_await configure();
+  if (!mixed.ok()) {
+    check(false, "output reconfiguration failed");
     co_return false;
   }
-  base::Pageset shortestPages = shortest.handles.pages.take();
+  auto reserve = mixed.results().getReserveFrames();
+  base::Pageset mixedPages = mixed.handles.pages.take();
   auto old = output.discardRequest();
   old.setBuffer(leases[0].buffer);
   old.setLease(leases[0].token);
   check((co_await old.send()).status() == SystemCallError::kInvalid,
         "output accepted an old session lease");
-  check((co_await output.stopRequest().send()).ok(), "minimum output period stop failed");
+  auto queue = [&](uint32_t length) -> base::Async<bool> {
+    auto acquired = co_await output.acquireRequest().send();
+    if (!acquired.ok()) {
+      co_return false;
+    }
+    auto submit = output.submitRequest();
+    submit.setBuffer(acquired.results().getBuffer());
+    submit.setLease(acquired.results().getLease());
+    submit.setFrames(length);
+    pending.push_back(submit.send());
+    co_return true;
+  };
+  if (period > 1) {
+    check(co_await queue(period + 1), "output acquisition failed");
+    check((co_await pending.front()).status() == SystemCallError::kInvalid,
+          "part of a period was accepted");
+    pending.pop_front();
+  }
+  // About 5 ms, and as many as keep past the reserve while one plays.
+  auto brief = std::clamp((rates[0] / 190 + period - 1) / period * period, period, frames);
+  auto count = 2 + (reserve + brief - 1) / brief;
+  auto okay = co_await queue(period) && co_await queue(frames);
+  for (uint32_t each = 0; each < count; ++each) {
+    okay = okay && co_await queue(brief);
+  }
+  check(okay && (co_await output.startRequest().send()).ok(), "short output start failed");
+  uint32_t late = 0;
+  for (unsigned turn = 0; okay && !pending.empty(); ++turn) {
+    auto played = co_await pending.front();
+    pending.pop_front();
+    okay = played.ok();
+    late += okay && played.results().getLateFrames() ? 1 : 0;
+    if (okay && (turn >= 1) && (turn < 200)) {
+      okay = co_await queue(brief);
+    }
+  }
+  check(okay, "short output submissions were not all played");
+  base::logInfo("Audio output: %u of 200 submissions of %u frames, %u ahead, came late.", late,
+                brief, count);
+  check((co_await output.stopRequest().send()).ok(), "short output stop failed");
   transport.stop();
   registryTransport.stop();
   co_return true;
@@ -529,6 +569,77 @@ base::Async<bool> exerciseInterruptions(base::Executor &executor, int &failures)
         "a stream that drained was counted as late");
   check((co_await audio.stopRequest().send()).ok(), "the stream did not stop");
   transport.stop();
+  co_return true;
+}
+
+// An interactive stream has less mixed ahead than one that plays, whatever else plays, and only
+// while it is there (services/audio.md#latency).
+base::Async<bool> exerciseLatency(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio latency: %s\n", message);
+      ++failures;
+    }
+  };
+  struct Stream {
+    Stream(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Audio::kInterfaceId), audio(transport) {
+      transport.start();
+    }
+    base::rpc::Client transport;
+    rpc::Audio::Client audio;
+    base::Pageset pages;
+    uint32_t period = 0, latency = 0;
+  };
+  auto begin = [&](::Audio::Latency latency) -> base::Async<std::unique_ptr<Stream>> {
+    auto opened = co_await base::openService(executor, "audio");
+    if (!opened.ok()) {
+      co_return nullptr;
+    }
+    auto stream = std::make_unique<Stream>(executor, opened.handles.service.take());
+    auto configure = stream->audio.configureRequest();
+    configure.setSampleRate(48000);
+    configure.setChannels(2);
+    configure.setLatency(latency);
+    auto configured = co_await configure.send();
+    if (!configured.ok()) {
+      co_return nullptr;
+    }
+    stream->pages = configured.handles.pages.take();
+    stream->period = configured.results().getOutputPeriodFrames();
+    stream->latency = configured.results().getLatency();
+    co_return stream;
+  };
+  // Waits for the periods mixed so far to be played, and answers how long one takes from then on.
+  auto timer = base::Timer::create();
+  auto settle = [&](Stream &stream) -> base::Async<uint32_t> {
+    timer.setAfter(std::chrono::milliseconds(200));
+    (void)co_await base::Awaitable(executor, timer.handle());
+    auto state = co_await stream.audio.stateRequest().send();
+    co_return state.ok() ? state.results().getLatency() : 0;
+  };
+  auto music = co_await begin(::Audio::Latency::PLAYBACK);
+  if (!music) {
+    check(false, "a stream was not configured");
+    co_return false;
+  }
+  auto relaxed = co_await settle(*music);
+  auto game = co_await begin(::Audio::Latency::INTERACTIVE);
+  if (!game) {
+    check(false, "an interactive stream was not configured");
+    co_return false;
+  }
+  check(game->period < music->period, "an interactive stream is mixed as much at a time");
+  auto prompt = co_await settle(*music);
+  check(prompt && (prompt < relaxed), "an interactive stream did not shorten the queue");
+  check((co_await game->audio.stopRequest().send()).ok(), "the interactive stream did not stop");
+  auto again = co_await settle(*music);
+  check(again > prompt, "the queue stayed short once the interactive stream was gone");
+  base::logInfo("Audio latency: %u us for playback, %u us for an interactive stream, %u us after.",
+                relaxed, prompt, again);
+  check((co_await music->audio.stopRequest().send()).ok(), "the stream did not stop");
+  game->transport.stop();
+  music->transport.stop();
   co_return true;
 }
 
@@ -1004,6 +1115,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       newTransport.stop();
     }
     co_await exerciseInterruptions(executor, failures);
+    co_await exerciseLatency(executor, failures);
     co_await exerciseHold(executor, failures);
     if (std::atoi(base::commandLineOption("audiodevices").value_or("1").c_str()) >= 2) {
       co_await exerciseChoice(executor, failures);

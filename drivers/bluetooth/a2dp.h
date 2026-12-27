@@ -167,10 +167,10 @@ private:
   base::Task rest(uint64_t run);
   void encode(const uint8_t *samples, uint32_t frames);
   void sendMedia(const avdtp::Bytes &packet);
-  // How long the last frame queued takes to be heard, in frames.
-  uint32_t latency() const;
-  // How long after its time by this side's clock a frame is heard, played in periods of `period`.
-  uint32_t delay(uint32_t period) const;
+  // How long the last frame queued takes to be heard, in frames, as a period of `taken` is taken.
+  uint32_t latency(uint32_t taken) const;
+  // How long after its time by this side's clock a frame is heard.
+  uint32_t delay() const;
   // Ends the session `owner_` holds, canceling what it submitted.
   void release();
   void reap();
@@ -230,14 +230,16 @@ private:
   base::Waiters outputsChanged_;
 
   // The session: its owner, its pool, and the periods it submitted, in order.
-  static constexpr uint32_t kSlots = 3;
+  static constexpr uint32_t kSlots = 8;
   static constexpr uint32_t kStride = 4096;
-  static constexpr uint32_t kMinFrames = 128;
   static constexpr uint32_t kMaxFrames = kStride / 4;
+  // What a session keeps submitted beyond the period being taken, so that the radio's other work
+  // does not hold the next one up.
+  static constexpr uint32_t kReserveFrames = 256;
   struct Slot {
     uint64_t lease = 0;
-    // How long the headphones were left without sound before this one, in frames.
-    uint32_t late = 0;
+    // How many frames it has, and how long the headphones were left without sound before it.
+    uint32_t frames = 0, late = 0;
     bool leased = false, busy = false, done = false, canceled = false;
   };
   Output *owner_ = nullptr;
@@ -246,7 +248,8 @@ private:
   base::Pageset pages_;
   base::Vmar mapping_;
   const uint8_t *samples_ = nullptr;
-  uint32_t periodFrames_ = 0;
+  // How long after the session's first frame the first packet left, which every one since keeps to.
+  uint32_t departure_ = 0;
   std::deque<uint32_t> queue_;
   base::Waiters submitted_;
   base::Waiters completed_;

@@ -52,6 +52,13 @@ std::vector<uint8_t> capture(Source &source, size_t frames) {
            std::span(bytes).subspan(offset, std::min<size_t>(4096, bytes.size() - offset)));
   return bytes;
 }
+// The buffers `source` has finished with.
+std::vector<uint32_t> buffers(const Source &source) {
+  std::vector<uint32_t> finished;
+  for (const auto &each : source.completed)
+    finished.push_back(each.buffer);
+  return finished;
+}
 double amplitude(std::span<const uint8_t> bytes, uint32_t rate, double frequency) {
   // Discard startup/transient output and fit sine/cosine at the frequency of interest.
   constexpr size_t start = 2048;
@@ -151,7 +158,7 @@ void streaming() {
   enqueue();
   for (size_t offset = 0; offset < actual.size(); offset += 4) {
     render(sources, std::span(actual).subspan(offset, 4));
-    for (auto buffer : incremental.completed) {
+    for (auto [buffer, frame] : incremental.completed) {
       input[buffer * 2] = input[buffer * 2 + 1] = 0xff;
       if (next < 300)
         enqueue();
@@ -168,7 +175,7 @@ void streaming() {
   auto continuous = capture(reference, 256);
   interrupted.enqueue({pulse.data(), 1, 0});
   auto beforeGap = capture(interrupted, 8);
-  require(interrupted.completed == std::vector<uint32_t>{0} && !interrupted.empty(),
+  require(buffers(interrupted) == std::vector<uint32_t>{0} && !interrupted.empty(),
           "lease completion does not exhaust delayed output");
   interrupted.enqueue({pulse.data(), 1, 1});
   auto afterGap = capture(interrupted, 248);
@@ -195,7 +202,7 @@ void streaming() {
   Source slow(8000, 1, 192000);
   slow.enqueue({pulse.data(), 1, 0});
   auto first = capture(slow, 1024);
-  require(slow.completed == std::vector<uint32_t>{0} && !slow.empty(),
+  require(buffers(slow) == std::vector<uint32_t>{0} && !slow.empty(),
           "pending output survives an output-period boundary without an input lease");
   auto tail = capture(slow, 1024);
   require(slow.empty() &&
@@ -211,12 +218,12 @@ void streaming() {
   switched.enqueue({moved.data(), 300, 0});
   switched.enqueue({moved.data() + 600, 300, 1});
   capture(switched, 300);
-  require(switched.completed == std::vector<uint32_t>{0}, "the first packet played at 44.1 kHz");
+  require(buffers(switched) == std::vector<uint32_t>{0}, "the first packet played at 44.1 kHz");
   switched.completed.clear();
   switched.retarget(48000);
   direct.enqueue({moved.data() + 600, 300, 1});
   require(capture(switched, 512) == capture(direct, 512) &&
-              switched.completed == std::vector<uint32_t>{1},
+              buffers(switched) == std::vector<uint32_t>{1},
           "a retargeted source resamples its queued input with its gain at the new rate");
 }
 } // namespace
@@ -257,7 +264,7 @@ int main(int argc, char **argv) {
   render(sources, output);
   require(sample(output, 0) == 30000 && sample(output, 1) == -30000,
           "clipping must follow summation, with signed stereo decoding");
-  require(sample(output, 4) == 0 && a.completed == std::vector<uint32_t>{7},
+  require(sample(output, 4) == 0 && buffers(a) == std::vector<uint32_t>{7},
           "exhaustion returns exactly its buffer and fills silence");
   a.enqueue({left.data(), 2, 10});
   b.enqueue({right.data(), 2, 11});
@@ -291,7 +298,7 @@ int main(int argc, char **argv) {
   require(mono.completed.empty(), "partial input remains leased");
   mono.gain(0);
   render(one, output);
-  require(output == std::array<uint8_t, 16>{} && mono.completed == std::vector<uint32_t>{1},
+  require(output == std::array<uint8_t, 16>{} && buffers(mono) == std::vector<uint32_t>{1},
           "muting still consumes input");
   require(!mono.empty(), "completed leases can still have pending filter output");
   require(capture(mono, 256) == std::vector<uint8_t>(256 * 4) && mono.empty(),
@@ -322,7 +329,7 @@ int main(int argc, char **argv) {
     for (size_t offset = 0; offset < pieces.size(); offset += 4)
       render(splitSource, std::span(pieces).subspan(offset, 4));
     require(contiguous == pieces, "resampling is independent of packet and period boundaries");
-    require(whole.empty() && split.empty() && split.completed == std::vector<uint32_t>({2, 3}),
+    require(whole.empty() && split.empty() && buffers(split) == std::vector<uint32_t>({2, 3}),
             "downsampling consumes skipped input and preserves completion order");
   }
   mono.enqueue({ramp.data(), 4, 4});

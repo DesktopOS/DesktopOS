@@ -5,15 +5,17 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # Low-level playback device. The current contract is stereo signed 16-bit little-endian PCM.
 # See drivers/audio.md for ownership, ordering, and error semantics.
 interface AudioOutput {
-  # Choose a period within the inclusive minPeriodFrames..maxPeriodFrames range.
-  info @0 () -> (sampleRates :List(UInt32), maxPeriodFrames :UInt32, queuePeriods :UInt32,
-                 minPeriodFrames :UInt32);
+  # A submission is a whole number of `periodFrames`, up to `bufferFrames`, and each may be of another
+  # length than the last. A session has `buffers` buffers.
+  info @0 () -> (sampleRates :List(UInt32), periodFrames :UInt32, bufferFrames :UInt32,
+                 buffers :UInt32);
   # A session's PCM-only pool, playing through the output `output` names, or the device's first
   # with an empty name; kNotFound for an output the device does not list. Map once with write-back
   # caching; stop revokes the pageset. latencyFrames estimates how long a frame with nothing queued
-  # before it takes to be heard, such as what Bluetooth headphones hold, or is 0.
-  configure @1 (sampleRate :UInt32, periodFrames :UInt32, output :Text)
-    -> (pages :UInt32 $Rpc.handle(pageset), latencyFrames :UInt32);
+  # before it takes to be heard, such as what Bluetooth headphones hold, or is 0. While it plays, a
+  # submission follows the last without a gap if at least `reserveFrames` are still to be played.
+  configure @1 (sampleRate :UInt32, output :Text)
+    -> (pages :UInt32 $Rpc.handle(pageset), latencyFrames :UInt32, reserveFrames :UInt32);
   # Consumes a writable lease. The buffer becomes available again when this call finishes.
   # latencyFrames estimates how long the last frame queued takes to be heard; it is not an audible
   # fence. lateFrames is how much silence the device played before these frames because they came too
@@ -23,7 +25,7 @@ interface AudioOutput {
   start @3 () -> ();
   # Discards queued playback and relinquishes ownership. Configure again before writing.
   stop @4 () -> ();
-  # A writable range in the configured pool. Initialize the full period before submitting.
+  # A writable range in the configured pool, of `bufferFrames`. Initialize what is submitted.
   acquire @5 () -> (buffer :UInt32, lease :UInt64, offset :UInt64, capacityFrames :UInt32);
   # Returns a lease that has not been submitted. It cannot discard an in-flight buffer.
   discard @6 (buffer :UInt32, lease :UInt64) -> ();

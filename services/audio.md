@@ -11,11 +11,12 @@ conversion and summation.
 
 ## Input and ownership
 
-`configure(sampleRate, channels)` accepts integer rates from 8,000 through 192,000
-Hz and one or two interleaved channels of signed 16-bit little-endian PCM. It
+`configure(sampleRate, channels, latency)` accepts integer rates from 8,000 through 192,000
+Hz and one or two interleaved channels of signed 16-bit little-endian PCM, and
+[how soon the stream has to be heard](#latency). It
 returns a shared pageset, `maxFrames`, `queueBuffers`, the chosen
-`outputRate`, `outputPeriodFrames` (the device period at that rate), and the
-[latency](#latency) input submitted at once would have.
+`outputRate`, `outputPeriodFrames` (the most the service mixes of the stream at a time, at
+that rate), and the latency input submitted at once would have.
 Map the pageset once with read/write permissions and write-back
 caching. There are eight input buffers, each holding up to 1,024 frames, in a
 32 KB pool. Use `acquire`'s offset and capacity rather than deriving their layout.
@@ -35,10 +36,12 @@ Completion does **not** mean the device has consumed its mixed output.
 Keep several submissions outstanding to provide input ahead of the mixer.
 Mixing consumes a whole output period at once: input lookahead must exceed
 `outputPeriodFrames * sampleRate / outputRate` input frames, with extra room
-for packet boundaries, rate-conversion history, and producer scheduling. A queue
+for packet boundaries, rate-conversion history, and producer scheduling. Two periods are
+enough for a producer that answers each completion within one. A queue
 containing less than one period can underrun even if refills arrive promptly.
 Produce independently of rendering or other lengthy application work; short
-packets alone do not guarantee low latency or continuous playback.
+packets alone do not guarantee low latency or continuous playback. A thread that produces for an
+interactive stream should be in the [interactive latency class](../kernel/scheduling.md).
 Submission order on a connection is playback order. Other streams have independent
 input queues. `discard` returns an acquired lease without playback. Tokens never
 repeat on a connection, including across configurations. A valid `submit` consumes
@@ -57,9 +60,9 @@ gets a new pool, charged to the payer of the stream's connection, the program th
 
 The first configuration opens a session on the output the service plays through
 ([Choosing the output](#choosing-the-output)), at 48 kHz when its device supports it
-and otherwise at the device's first reported rate. Output is stereo S16. The service prebuffers up to four device periods of
-up to 1,024 frames within the device's reported period range, starts playback,
-then replenishes a period when the oldest
+and otherwise at the device's first reported rate. Output is stereo S16. The service mixes
+[as far ahead of the device as its streams allow](#latency), starts playback,
+then mixes more whenever the oldest
 consumption reply arrives. It continues emitting silence while any stream is
 configured, including when clients have no queued samples. This pacing runs on
 the service executor independently of display refreshes.
@@ -104,11 +107,33 @@ channel routing, or output per application. Recording is the
 
 ## Latency
 
+Sound is heard later by what the client has queued and by how far ahead of the device the service
+mixes. The first is the client's to keep short. The second follows what the streams ask for as
+they are configured (`Latency` in [playback.capnp](audio/playback.capnp)):
+
+| | Mixed at a time | Kept with the device | Wakes for it | |
+|---|---|---|---|---|
+| `playback` | 1,024 frames | 4,096 frames | 47 a second | Music and films, and any stream that does not say. |
+| `interactive` | 256 frames | 512 frames and the device's reserve | 188 a second | Games, calls and instruments, which answer what a person does. |
+
+These are at 48 kHz, where 1,024 frames are 21.3 ms and 256 are 5.3 ms. At other rates an interactive
+period lasts as long. The reserve is how near to being played a device takes what is submitted
+(`reserveFrames` in [AudioOutput](../drivers/audio.capnp)): 5.3 ms for HDA, 8 ms for USB. Through HDA
+an interactive stream's sound is heard 11 to 16 ms after it is mixed, and playback's 64 to 85 ms.
+A service or driver held up for longer than about 8 ms cuts interactive sound short.
+
+One stream that is `interactive` makes the output so for all of them, since they are mixed together.
+The change comes with the next period mixed and does not interrupt the device: as an interactive
+stream starts, what was mixed further ahead plays out first, up to 85 ms, and once none is left the
+queue grows back in less than 85 ms, by at most twice what is played and a period at a time, so that
+no stream is asked for more than it has ready. If a period comes late while one plays, the service keeps one more period ahead
+from then on, up to what it keeps for `playback`, until no stream is interactive.
+[pacing.h](audio/pacing.h) is the policy, tested on the build machine as `audio pacing`.
+
 Each `submit` answers how long from then the last of its frames takes to be heard, in
 microseconds, and `configure` how long a buffer submitted at once would. It is an
-estimate, made of the mixed periods the device still holds and what the device says it
-adds (`latencyFrames` in [AudioOutput](../drivers/audio.capnp)): up to four periods,
-about 85 ms, through a sound device, and through Bluetooth headphones also
+estimate, made of the mixed sound the device still holds and what the device says it
+adds (`latencyFrames`), which through Bluetooth headphones is
 [the time they take](../drivers/bluetooth.md#audio-devices) to play what reaches them,
 often 150 ms or more. It changes when streams move to another output.
 
@@ -259,7 +284,7 @@ turned off. Choosing another output while the headphones are connected pauses no
 
 Streams move as the wanted output changes. The pump checks after each period it hands
 the device, so within a period of the change it stops its session, which cancels the
-periods queued there (up to four, about 85 ms at 48 kHz, are not heard), configures the
+periods queued there (up to 85 ms at 48 kHz, which are not heard), configures the
 new output, prebuffers again and starts. Streams stay configured: their queued input,
 gain and drains carry on, and a canceled period counts as consumed, so a drain does not
 wait for one that will never play. Where the new device runs at another rate, each
@@ -338,10 +363,13 @@ Run `tools/run.py production aarch64 --audio coreaudio` (or `x86_64`) and launch
 `sound-tone` from Terminal. The [tone client](../apps/audio/sound-tone.cpp) generates
 a quiet 440 Hz stereo tone at 48 kHz through this service, waits for drain, then
 stops. `sound-tone 5` plays five seconds, rounded up to a complete input buffer.
+`sound-tone --interactive` asks for the least latency and queues no more than that needs. Either
+way it prints how long after it was made the tone was heard, by what the service answers.
 Multiple instances share the mixer. Host backend options and WAV capture are
 [documented with the device](../drivers/audio.md#trying-sound).
 
-`meson test -C build/aarch64 'audio interruptions'` checks what counts as an interruption, and
+`meson test -C build/aarch64 'audio interruptions'` checks what counts as an interruption,
+`meson test -C build/aarch64 'audio pacing'` how far ahead the service mixes, and
 `meson test -C build/aarch64 'audio mixing'` runs deterministic host checks for
 signed PCM decoding, summation and saturation, gain, mono duplication,
 filter quality, packet/period boundary independence, input reuse after completion,
@@ -352,14 +380,14 @@ design and allocation are excluded. Build with optimization when measuring, and
 do not infer device or target-architecture timing from this host check.
 `tools/run.py test aarch64 --headless --audio none` exercises the service with a
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
-interruptions, stream and master volume, mute, delayed persistence, settings updates, drain,
+interruptions, latency, stream and master volume, mute, delayed persistence, settings updates, drain,
 cancellation, and reconfiguration. The same command with `x86_64` exercises the
 PCI transport; adding `--audio-device hda` exercises the HDA driver, and `usb` the USB one. Naming two
 devices, as `--audio-device virtio,virtio`, also has the suite choose between their
 outputs: both listed and told apart, a playing stream moved to the second without
 ending, and the choice saved and followed from the setting. An explicit
 `--audio` run requires an output device to bind successfully. The same suite
-checks direct device leases, outputs, period limits, consumption, prebuffer
+checks direct device leases, outputs, submissions of several lengths, consumption, prebuffer
 cancellation, and reconfiguration before it opens application streams. Without `--audio`, the suite checks master controls and settings,
 invalid arguments, and unconfigured operations, then skips playback if no output
 device exists.

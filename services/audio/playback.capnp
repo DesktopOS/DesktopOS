@@ -5,7 +5,9 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # Application playback, reached through the "audio" service. One stream per connection.
 # Input is interleaved signed 16-bit little-endian PCM. See services/audio.md.
 interface Audio {
-  configure @0 (sampleRate :UInt32, channels :UInt32)
+  # `latency` says what the stream needs (Latency). `outputPeriodFrames` is the most the service mixes
+  # of it at a time, at `outputRate`.
+  configure @0 (sampleRate :UInt32, channels :UInt32, latency :Latency)
     -> (pages :UInt32 $Rpc.handle(pageset),
         maxFrames :UInt32, queueBuffers :UInt32, outputRate :UInt32,
         outputPeriodFrames :UInt32, latency :UInt32);
@@ -64,6 +66,16 @@ interface Audio {
   # gave input late. See services/audio.md#interruptions.
   state @14 () -> (output :Text, sampleRate :UInt32, periodFrames :UInt32, latency :UInt32,
                    streams :UInt32, late :UInt64, silence :UInt64, ranOut :UInt64);
+
+  # How long a stream's sound may take to be heard. The output plays as its most demanding stream
+  # asks, and wakes the machine about 47 times a second for playback and 188 for an interactive one.
+  # See services/audio.md#latency.
+  enum Latency {
+    # Sound that nothing done meanwhile changes, such as music and films.
+    playback @0;
+    # Sound that answers what a person does or says: a game's, a call's or an instrument's.
+    interactive @1;
+  }
 
   struct Output {
     # Names it across restarts, and names it to chooseOutput.

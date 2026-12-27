@@ -93,9 +93,9 @@ public:
 
   base::rpc::Handled info(InfoContext context) override {
     context.results().initSampleRates(1).set(0, avdtp::kRate);
-    context.results().setMinPeriodFrames(kMinFrames);
-    context.results().setMaxPeriodFrames(kMaxFrames);
-    context.results().setQueuePeriods(kSlots);
+    context.results().setPeriodFrames(1);
+    context.results().setBufferFrames(kMaxFrames);
+    context.results().setBuffers(kSlots);
     context.reply();
     co_return;
   }
@@ -114,9 +114,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    auto frames = context.params().getPeriodFrames();
-    if ((frames < kMinFrames) || (frames > kMaxFrames) ||
-        (context.params().getSampleRate() != avdtp::kRate)) {
+    if (context.params().getSampleRate() != avdtp::kRate) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -132,13 +130,14 @@ public:
       peer_.pages_ = std::move(pages);
       peer_.mapping_ = std::move(mapping);
       peer_.samples_ = reinterpret_cast<const uint8_t *>(samples);
-      context.results().setLatencyFrames(peer_.delay(frames));
+      peer_.departure_ = 0;
+      context.results().setLatencyFrames(peer_.delay());
+      context.results().setReserveFrames(kReserveFrames);
     } catch (const std::exception &error) {
       context.fail(base::errorOf(error));
       co_return;
     }
     peer_.owner_ = this;
-    peer_.periodFrames_ = frames;
     peer_.slots_ = {};
     // The last session's stream is not suspended under this one.
     ++peer_.run_;
@@ -164,7 +163,7 @@ public:
     context.results().setBuffer(index);
     context.results().setLease(free->lease);
     context.results().setOffset(uint64_t{index} * kStride);
-    context.results().setCapacityFrames(peer_.periodFrames_);
+    context.results().setCapacityFrames(kMaxFrames);
     if (context.reply() != SystemCallError::kSuccess) {
       free->leased = false;
     }
@@ -197,12 +196,14 @@ public:
       co_return;
     }
     slot->leased = false;
-    if (context.params().getFrames() != peer_.periodFrames_) {
+    auto frames = context.params().getFrames();
+    if (!frames || (frames > kMaxFrames)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
     slot->busy = true;
     slot->done = slot->canceled = false;
+    slot->frames = frames;
     peer_.queue_.push_back(index);
     peer_.submitted_.notify();
     while (!slot->done && !slot->canceled) {
@@ -213,7 +214,7 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    context.results().setLatencyFrames(peer_.latency());
+    context.results().setLatencyFrames(peer_.latency(slot->frames));
     context.results().setLateFrames(slot->late);
     context.reply();
   }
@@ -967,8 +968,12 @@ base::Task AudioPeer::pace(uint64_t run) {
     auto index = queue_.front();
     queue_.pop_front();
     std::atomic_thread_fence(std::memory_order_acquire);
-    encode(samples_ + size_t{index} * kStride, periodFrames_);
-    position += periodFrames_;
+    auto frames = slots_[index].frames;
+    if (encoder_ && (position < encoder_->packetFrames())) {
+      departure_ = static_cast<uint32_t>(position);
+    }
+    encode(samples_ + size_t{index} * kStride, frames);
+    position += frames;
     slots_[index].late = std::exchange(late, 0);
     slots_[index].done = true;
     completed_.notify();
@@ -1001,21 +1006,24 @@ void AudioPeer::sendMedia(const avdtp::Bytes &packet) {
 }
 
 // The period just taken has all of its time still to go.
-uint32_t AudioPeer::latency() const {
-  return static_cast<uint32_t>(queue_.size() + 1) * periodFrames_ + delay(periodFrames_);
+uint32_t AudioPeer::latency(uint32_t taken) const {
+  auto queued = taken;
+  for (auto index : queue_) {
+    queued += slots_[index].frames;
+  }
+  return queued + delay();
 }
 
 // The peer plays at a steady rate from when the first packet reaches it, so this does not depend on
 // how full the next one is. The first leaves with the period that fills it, each of which is
 // encoded whole as it falls due.
-uint32_t AudioPeer::delay(uint32_t period) const {
+uint32_t AudioPeer::delay() const {
   if (headset_.talking()) {
     return headset_.delay();
   }
   auto told = source_.delay();
   auto device = told ? *told * (avdtp::kRate / 1000) / 10 : kAssumedDelayFrames;
-  return encoder_ ? (encoder_->packetFrames() - 1) / period * period + encoder_->delay() + device
-                  : device;
+  return encoder_ ? departure_ + encoder_->delay() + device : device;
 }
 
 void AudioPeer::release() {

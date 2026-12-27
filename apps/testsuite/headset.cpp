@@ -156,7 +156,6 @@ base::Async<Listed> Test::inputs(rpc::Microphones::Client &microphones, uint32_t
 base::Task Test::play(rpc::AudioOutput::Client &output, bool &playing, bool &ended) {
   auto configure = output.configureRequest();
   configure.setSampleRate(kRate);
-  configure.setPeriodFrames(480);
   auto configured = co_await configure.send();
   if (!check(configured.status(), "the headphones were not configured")) {
     ended = true;
@@ -250,7 +249,6 @@ base::Async<bool> Test::useRecording(rpc::AudioInput::Client &input,
   // Both directions share the headset's clock.
   auto configure = output.configureRequest();
   configure.setSampleRate(96000);
-  configure.setPeriodFrames(480);
   check((co_await configure.send()).status() == SystemCallError::kBusy,
         "the headphones took another rate than the microphone's");
 
@@ -381,7 +379,6 @@ base::Async<bool> Test::exercise(rpc::Audio::Client &audio, rpc::Microphones::Cl
   // Taken away while it plays.
   auto configure = output.configureRequest();
   configure.setSampleRate(kRate);
-  configure.setPeriodFrames(480);
   check((co_await configure.send()).status(), "the headphones were not configured again");
   check((co_await output.startRequest().send()).status(), "the headphones did not start again");
   (void)ask("unplug");

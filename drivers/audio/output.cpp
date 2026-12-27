@@ -42,9 +42,9 @@ public:
     for (unsigned index = 0; index < rates.size(); ++index) {
       rates.set(index, limits.rates[index]);
     }
-    context.results().setMinPeriodFrames(limits.minFrames);
-    context.results().setMaxPeriodFrames(limits.maxFrames);
-    context.results().setQueuePeriods(kPeriods);
+    context.results().setPeriodFrames(1);
+    context.results().setBufferFrames(kPeriodFrames);
+    context.results().setBuffers(kPeriods);
     context.reply();
     co_return;
   }
@@ -52,8 +52,7 @@ public:
   base::rpc::Handled configure(ConfigureContext context) override {
     auto params = context.params();
     std::string output = params.getOutput().cStr();
-    auto status =
-        co_await device_.configure(*this, output, params.getSampleRate(), params.getPeriodFrames());
+    auto status = co_await device_.configure(*this, output, params.getSampleRate());
     if (status == SystemCallError::kSuccess) {
       try {
         context.handles.pages = device_.pages_.duplicate(
@@ -70,6 +69,9 @@ public:
       context.fail(status);
       co_return;
     }
+    auto reserve = static_cast<uint64_t>(device_.limits_.reserve.count());
+    context.results().setReserveFrames(
+        static_cast<uint32_t>((reserve * params.getSampleRate() + 999'999) / 1'000'000));
     if (context.reply() != SystemCallError::kSuccess) {
       (void)co_await device_.stop(*this);
     }
@@ -92,7 +94,7 @@ public:
     context.results().setBuffer(index);
     context.results().setLease(free->lease);
     context.results().setOffset(uint64_t{index} * kPlaceBytes);
-    context.results().setCapacityFrames(device_.frames_);
+    context.results().setCapacityFrames(kPeriodFrames);
     if (context.reply() != SystemCallError::kSuccess) {
       free->leased = false;
     }
@@ -123,14 +125,16 @@ public:
     if (period) {
       period->leased = false;
     }
-    if (!period || (context.params().getFrames() != device_.frames_)) {
+    auto frames = context.params().getFrames();
+    if (!period || !frames || (frames > kPeriodFrames)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
     period->busy = true;
     period->done = period->canceled = false;
-    device_.submitted_ += device_.frames_;
+    device_.submitted_ += frames;
     period->end = device_.submitted_;
+    period->frames = frames;
     period->late = std::exchange(device_.silence_, 0);
     device_.queue_.push_back(index);
     if (device_.running_) {
@@ -247,8 +251,7 @@ void OutputDevice::connect(base::Channel client) {
 }
 
 base::Async<SystemCallError> OutputDevice::configure(Connection &connection,
-                                                     const std::string &output, uint32_t rate,
-                                                     uint32_t frames) {
+                                                     const std::string &output, uint32_t rate) {
   auto held = co_await changes_.lock();
   if (dead_ || connection.isClosed()) {
     co_return SystemCallError::kCanceled;
@@ -261,8 +264,7 @@ base::Async<SystemCallError> OutputDevice::configure(Connection &connection,
   if (listed == outputs_.end()) {
     co_return SystemCallError::kNotFound;
   }
-  if ((frames < limits_.minFrames) || (frames > limits_.maxFrames) ||
-      (std::ranges::find(limits_.rates, rate) == limits_.rates.end())) {
+  if (std::ranges::find(limits_.rates, rate) == limits_.rates.end()) {
     co_return SystemCallError::kInvalid;
   }
   auto chosen = listed->identifier;
@@ -279,7 +281,6 @@ base::Async<SystemCallError> OutputDevice::configure(Connection &connection,
     retire();
     co_return base::errorOf(thrown);
   }
-  frames_ = frames;
   submitted_ = taken_ = played_ = 0;
   silence_ = 0;
   owner_ = &connection;
@@ -357,7 +358,8 @@ uint32_t OutputDevice::take(int16_t *into, uint32_t frames) {
     // Pairs with the fence a producer publishes its samples with.
     std::atomic_thread_fence(std::memory_order_acquire);
     memcpy(into + size_t{copied} * 2,
-           memory_ + size_t{index} * kPlaceBytes + size_t{frames_ - left} * kFrameBytes,
+           memory_ + size_t{index} * kPlaceBytes +
+               size_t{periods_[index].frames - left} * kFrameBytes,
            size_t{count} * kFrameBytes);
     copied += count;
     taken_ += count;

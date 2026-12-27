@@ -19,16 +19,17 @@ one. Other streams are not exposed.
 
 ## Shared PCM buffers
 
-`info` reports supported sample rates, `minPeriodFrames`, `maxPeriodFrames`, and
-`queuePeriods`. VirtioSound accepts 1–1024 stereo frames per period and has eight
-buffers. A frame is four bytes: left then right, each a signed 16-bit
+`info` reports supported sample rates, `periodFrames`, `bufferFrames` and `buffers`. A submission
+is any whole number of periods up to a buffer's frames, and each may be of another length than the
+last, so a producer chooses as it goes how much to queue. VirtioSound's period is one frame, and it
+has eight buffers of 1,024 frames. A frame is four bytes: left then right, each a signed 16-bit
 little-endian sample. PCM stays in a shared pageset; RPC carries handles once at
 configuration and buffer metadata during playback. The driver does not map or
 copy PCM: virtio descriptors point directly at the producer's shared storage.
 
-`configure(sampleRate, periodFrames, output)` claims exclusive ownership for its connection,
+`configure(sampleRate, output)` claims exclusive ownership for its connection,
 sends SET_PARAMS followed by PREPARE, and returns `pages`, whose size the pageset
-reports. Choose a rate from `info`, 1–1024 frames per period, and one of the
+reports. Choose a rate from `info` and one of the
 [outputs](#outputs) by its identifier, or none for the device's first. Map the returned
 pageset once with read/write permissions and write-back caching. Each configuration has a
 separate 32 KB allocation, one run of device addresses, containing eight page-aligned
@@ -41,8 +42,8 @@ The producer owns a writable range only while holding its lease:
 | Operation | Ownership |
 |---|---|
 | `acquire()` | Grants a free buffer's ID, fresh lease token, byte offset, and capacity in frames. |
-| Fill the range | Initialize the entire configured period through the shared mapping. |
-| `submit(buffer, lease, frames)` | Consumes the lease and queues exactly one configured period. Do not touch that range while the call is outstanding. |
+| Fill the range | Initialize what is to be submitted through the shared mapping. |
+| `submit(buffer, lease, frames)` | Consumes the lease and queues the buffer's first `frames` frames. Do not touch that range while the call is outstanding. |
 | Submission completion | Device consumption makes the buffer available for another acquisition. The old lease token remains invalid. |
 | `discard(buffer, lease)` | Returns an unsubmitted lease without queuing PCM. |
 
@@ -58,7 +59,9 @@ Prebuffer several submissions before calling `start`, without awaiting their
 consumption replies. Calls on a connection are delivered in order; awaiting
 consumption before START would leave playback waiting. After START, maintain
 several outstanding submissions and acquire replacement buffers as completions
-arrive. `latencyFrames` is the device's reported remaining latency in stereo frames,
+arrive. While the device plays, a submission follows the last one without a gap if it comes with at
+least `reserveFrames`, which `configure` answers, still to be played. VirtioSound's is 10 ms, as often
+as QEMU takes more. `latencyFrames` is the device's reported remaining latency in stereo frames,
 and `configure`'s what it adds to whatever is queued, as Bluetooth headphones do;
 consumption is not a guarantee that sound has reached the host speakers. `lateFrames` is how much
 silence the device played before a submission because it came too late to follow the last one, which
@@ -78,7 +81,7 @@ payload memory. Reset also stops device access before revocation.
 Only the owner can acquire, submit, discard, start, or stop. Another connection can
 query `info`. Controls are serialized; a submitted buffer remains reserved until
 its completion is handled. The pool's writable leases and outstanding submissions
-together are bounded by `queuePeriods`. A raw client still has a writable mapping
+together are bounded by `buffers`. A raw client still has a writable mapping
 while a range is queued: lease ownership is a protocol obligation, as with window
 buffers, rather than per-submission page protection. Writing then can corrupt its
 own playback. Clients receive read/write, observe, duplicate, and transfer rights;
@@ -115,7 +118,7 @@ driver for headphones that keep a volume, which play at that until it is set, an
 
 Pool exhaustion, an already configured stream, wrong owner, invalid start/stop
 state, or a second wait for outputs returns `kNotReady`. An output the device does not
-list returns `kNotFound` from `configure`. Invalid rates, period sizes, buffer IDs, frame counts,
+list returns `kNotFound` from `configure`. Invalid rates, buffer IDs, frame counts,
 or lease tokens return `kInvalid`. Once `submit` identifies a valid lease belonging
 to its caller, it consumes that lease even if the frame count is invalid or queuing
 fails. Acquire again after any submission result; never retry with the old token.

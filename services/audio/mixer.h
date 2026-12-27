@@ -38,12 +38,18 @@ public:
   uint32_t available() const;
   // Whether the last mix added anything but silence, after this source's gain.
   bool sounded() const { return sounded_; }
-  std::vector<uint32_t> completed;
+  // The packets the last mix finished with, and how many of its frames it had given by then.
+  struct Completed {
+    uint32_t buffer, frame;
+    bool operator==(const Completed &) const = default;
+  };
+  std::vector<Completed> completed;
 
 private:
   int32_t sample(const Packet &packet, uint32_t frame, uint32_t channel) const;
-  std::array<int32_t, 2> read();
-  void push();
+  // Both take which of the period's frames is being made.
+  std::array<int32_t, 2> read(uint32_t frame);
+  void push(uint32_t frame);
   std::deque<Packet> packets_;
   uint32_t rate_, channels_, outputRate_, gain_ = 65536;
   uint32_t cursor_ = 0;

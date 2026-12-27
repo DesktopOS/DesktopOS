@@ -21,6 +21,8 @@ namespace desktop::hda {
 class Recording {
 public:
   static constexpr uint32_t kFrameBytes = 4, kRate = 48000;
+  // The periods in its ring.
+  static constexpr uint32_t kPeriods = 16;
   static constexpr uint32_t kHeld = 32 * kFrameBytes;
   // The 24 MHz wall clock's ticks in a frame, and how long a stream may stand still.
   static constexpr uint32_t kTicksPerFrame = 500;
@@ -33,7 +35,7 @@ public:
     observedClock_ = clock;
     progressedAt_ = now;
     settled_ = soon_ = false;
-    ring_.reset(periodBytes);
+    ring_.reset(periodBytes, kPeriods);
   }
   uint32_t periodBytes() const { return periodBytes_; }
   // Whether a period waits only for what the FIFO holds.
@@ -44,7 +46,7 @@ public:
   // came too late. Returns null, or why the recording cannot go on.
   template <typename Take>
   const char *look(uint32_t position, uint32_t clock, uint64_t now, Take take) {
-    const auto length = periodBytes_ * Ring::kPeriods;
+    const auto length = periodBytes_ * kPeriods;
     if (position > length)
       return "its position is outside its ring";
     position %= length;
@@ -54,15 +56,15 @@ public:
       settled_ = true;
       position = (position + length - kHeld) % length;
     }
-    std::array<unsigned, Ring::kPeriods> periods;
+    std::array<unsigned, kPeriods> periods;
     uint64_t count = 0;
     auto elapsed = static_cast<uint32_t>(clock - observedClock_);
     ring_.advance(position, uint64_t{elapsed} / kTicksPerFrame * kFrameBytes,
-                  [&](unsigned index, int) { periods[count++ % periods.size()] = index; });
+                  [&](unsigned index) { periods[count++ % periods.size()] = index; });
     observedClock_ = clock;
     // The stream may be writing the oldest of a whole ring again, so that one is lost with those
     // before it.
-    auto lost = count > Ring::kPeriods - 1 ? count - (Ring::kPeriods - 1) : 0;
+    auto lost = count > kPeriods - 1 ? count - (kPeriods - 1) : 0;
     for (auto each = lost; each < count; ++each) {
       auto begin = (ring_.completed() - (count - each)) * periodBytes_;
       auto age = (ring_.total() + kHeld - begin) / kFrameBytes * 1000000 / kRate;

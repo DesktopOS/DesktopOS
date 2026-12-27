@@ -7,7 +7,7 @@ its audio DSP, a Cirrus Logic CS42L43 codec on SoundWire link 2, two Cirrus Logi
 CS35L56 amplifiers on the codec's SPI controller, and the display engine's codec on the
 controller's HD Audio link. It publishes `audio-output` and implements
 [AudioOutput](../audio.capnp) under the [PCM playback contract](../audio.md#shared-pcm-buffers):
-stereo signed 16-bit PCM at 48 kHz, 128 to 1024 frames a period, eight buffers. Its first
+stereo signed 16-bit PCM at 48 kHz, in whole periods of 128 frames, eight buffers of 1,024. Its first
 [output](../audio.md#outputs), `speakers`, is named `Speakers`, is the device's own, has
 an identity naming the controller, and takes its volume itself ([Volume](#the-codec)). Each lit
 monitor that takes sound is [another](#monitors). It
@@ -117,7 +117,7 @@ and then running, and runs the host side. Stopping pauses the pipelines from the
 stops the link side and the SoundWire stream and then the host side, resets the pipelines
 together, unbinds the mixer's halves, which are in different pipelines, and deletes the
 pipelines, which frees their modules; then it couples the stream again. Playback runs as
-[HDA's](../hda.md) does, through [the same ring](../hda/ring.h), from the host side's DMA
+[HDA's](../hda.md) does, through [the same ring](../hda/playback.h), from the host side's DMA
 position (`DPIB`), as SOF reads it, with the wall clock counting the wraps a late
 observation misses and a watchdog for a stream that stops.
 

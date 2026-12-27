@@ -60,7 +60,6 @@ constexpr uint8_t kSelect2 = 0x01;
 // What the driver offers of the rates a device takes, in the order it prefers them.
 constexpr uint32_t kRates[] = {48000, 44100, 96000, 88200, 192000, 176400,
                                32000, 24000, 22050, 16000, 11025,  8000};
-constexpr audio_output::Limits kPlayLimits{{}, 128, 1024};
 constexpr audio_input::Limits kRecordLimits{{}, 64, 1024};
 
 // Playback is sent in blocks of 4 ms, six ahead, so the bus has 24 ms to play while this driver is
@@ -69,6 +68,7 @@ constexpr audio_input::Limits kRecordLimits{{}, 64, 1024};
 constexpr uint32_t kBlocksPerSecond = 250;
 constexpr uint32_t kPlayBlocks = 6;
 constexpr int kLeastBlocks = 2;
+constexpr std::chrono::microseconds kPlayReserve{kLeastBlocks * 1'000'000 / kBlocksPerSecond};
 
 // Recording is read in blocks of the same length, of which the driver may be late by six.
 constexpr uint32_t kRecordBlocks = 8;
@@ -447,7 +447,7 @@ void Device::publish() {
   };
   auto headset =
       std::ranges::any_of(interfaces_, [](const auto &each) { return worn(each->path.terminal); });
-  auto play = kPlayLimits;
+  audio_output::Limits play{{}, kPlayReserve};
   auto capture = kRecordLimits;
   std::vector<audio_output::Output> outputs;
   std::vector<audio_input::Input> inputs;

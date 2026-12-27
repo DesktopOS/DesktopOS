@@ -44,8 +44,8 @@
 
 #include "../audio/input.h"
 #include "../firmware/firmware.h"
+#include "../hda/playback.h"
 #include "../hda/recording.h"
-#include "../hda/ring.h"
 #include "cirrusdsp.h"
 #include "common.h"
 #include "cs35l56.h"
@@ -61,19 +61,24 @@
 // the controller's audio DSP. See drivers/intelaudio/README.md.
 namespace desktop::intelaudio {
 namespace {
-using hda::Ring;
+using hda::Playback;
+using hda::Recording;
 constexpr size_t kPageSize = 4096, kSlots = 8;
 constexpr uint32_t kMaxFrames = 1024, kMinFrames = 128;
 constexpr size_t kPayloadSize = kSlots * kPageSize;
 // The descriptor lists of playback and of the recording share a page, and their samples follow.
 constexpr size_t kBdlOffset = 0, kInputBdlOffset = kPageSize / 2, kPcmOffset = kPageSize;
-constexpr size_t kInputPcmOffset = kPcmOffset + Ring::kPeriods * kPageSize;
+constexpr size_t kInputPcmOffset = kPcmOffset + Playback::kBytes;
 // The commands to the display engine's codec and its responses after them.
-constexpr size_t kCommandsOffset = kInputPcmOffset + Ring::kPeriods * kPageSize;
+constexpr size_t kCommandsOffset = kInputPcmOffset + Recording::kPeriods * kPageSize;
 constexpr size_t kDmaSize = kCommandsOffset + hda::CommandRings::kBytes;
+// Both have as many descriptors, and playback's are each a page, one after another.
+static_assert(Playback::kBytes == Recording::kPeriods * kPageSize);
 constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
 // The 24 MHz wall clock's ticks in one frame of that format.
 constexpr uint32_t kTicksPerFrame = 500;
+// As drivers/hda's: the longest the position goes unread, and how long past due it is looked for.
+constexpr uint64_t kLongestLook = 25000, kPastDue = 100;
 // The tag of the speakers' stream and of the recording's, which are counted apart, and of the link
 // side of each; and of the monitors'. A stream whose link side has gone to one kind of link does
 // not reach the other kind until the controller is reset, so the monitors have one of their own.
@@ -279,9 +284,9 @@ struct BoundDevice : audio_input::Recorder {
   // also carries the DSP's firmware.
   Stream speakerStream, monitorStream;
   const Stream *stream = &speakerStream;
-  uint32_t periodBytes = 0, observedClock = 0;
+  uint32_t observedClock = 0;
   uint64_t progressedAt = 0;
-  Ring ring;
+  Playback ring;
   std::array<Completion, kSlots> slots;
   void *owner = nullptr;
   bool dead = false, prepared = false, running = false, accepting = false;
@@ -953,8 +958,8 @@ struct BoundDevice : audio_input::Recorder {
   }
 
   // Decouples a stream from its link by the processing pipe, so it carries samples between memory
-  // and the DSP's host gateway with its tag, and gives it a ring of periods of `bytes`: its
-  // descriptors at `descriptors` and its samples, silent, at `pcm`, a page to a period.
+  // and the DSP's host gateway with its tag, and gives it a ring of kPeriods pages, `bytes` of each
+  // used: its descriptors at `descriptors` and its samples, silent, at `pcm`.
   base::Async<bool> layOut(const Stream &each, size_t descriptors, size_t pcm, uint32_t bytes) {
     auto offset = each.registers;
     writeAt<uint32_t>(processingPipe, kPipeControl,
@@ -965,15 +970,16 @@ struct BoundDevice : audio_input::Recorder {
     require(co_await wait<uint8_t>(offset, 1, 1), "HDA stream did not enter reset");
     write<uint8_t>(offset, 0);
     require(co_await wait<uint8_t>(offset, 1, 0), "HDA stream did not leave reset");
-    memset(pool + pcm, 0, Ring::kPeriods * kPageSize);
+    constexpr auto kPeriods = Recording::kPeriods;
+    memset(pool + pcm, 0, kPeriods * kPageSize);
     auto *bdl = reinterpret_cast<Descriptor *>(pool + descriptors);
-    for (unsigned period = 0; period < Ring::kPeriods; ++period)
+    for (unsigned period = 0; period < kPeriods; ++period)
       bdl[period] = {address + pcm + period * kPageSize, bytes, 1};
     std::atomic_thread_fence(std::memory_order_seq_cst);
     write<uint32_t>(offset + 0x18, static_cast<uint32_t>(address + descriptors));
     write<uint32_t>(offset + 0x1c, static_cast<uint32_t>((address + descriptors) >> 32));
-    write<uint32_t>(offset + 8, bytes * Ring::kPeriods);
-    write<uint16_t>(offset + 0x0c, Ring::kPeriods - 1);
+    write<uint32_t>(offset + 8, bytes * kPeriods);
+    write<uint16_t>(offset + 0x0c, kPeriods - 1);
     write<uint16_t>(offset + 0x12, kFormat);
     write<uint8_t>(offset + 2, static_cast<uint8_t>(each.tag << 4));
     write<uint8_t>(offset + 3, kStreamStatus);
@@ -1021,11 +1027,21 @@ struct BoundDevice : audio_input::Recorder {
     co_return true;
   }
 
-  // A session's stream, of periods of `frames`, set up to play to its monitor or to the speakers,
-  // which throws where the speakers fail; a monitor that does is given up on.
-  base::Async<bool> prepare(uint32_t frames) {
-    periodBytes = frames * 4;
-    ring.reset(periodBytes);
+  // Lays playback's stream out, with nothing queued.
+  base::Async<bool> layOutPlayback() {
+    co_await layOut(*stream, kBdlOffset, kPcmOffset, kPageSize);
+    // As drivers/hda's.
+    auto fifo = read<uint16_t>(stream->registers + 0x10) + 1u;
+    ring.start(pool + kPcmOffset, fifo);
+    base::logDebug("%s: the stream's FIFO is %u bytes, so %u frames stay ahead of it.",
+                   name.c_str(), fifo, ring.reserveFrames());
+    co_return true;
+  }
+
+  // A session's stream, set up to play to its monitor or to the speakers, which throws where the
+  // speakers fail; a monitor that does is given up on.
+  base::Async<bool> prepare() {
+    ring.start(pool + kPcmOffset, 0);
     discarding = false;
     stream = target ? &monitorStream : &speakerStream;
     if (!target) {
@@ -1055,7 +1071,7 @@ struct BoundDevice : audio_input::Recorder {
   // the tag's two channels. Then the pipelines are built. The DSP is booted already, so its loader
   // no longer needs the stream.
   base::Async<bool> configureStream() {
-    co_await layOut(*stream, kBdlOffset, kPcmOffset, periodBytes);
+    co_await layOutPlayback();
     co_await configureLinkStream(stream->link, stream->tag, kLinkFormat);
     writeAt<uint16_t>(multiLink, kLinkStreams,
                       readAt<uint16_t>(multiLink, kLinkStreams) | (1u << stream->tag));
@@ -1067,7 +1083,7 @@ struct BoundDevice : audio_input::Recorder {
   // And a monitor's, whose link side carries the samples from the DSP's HDA gateway to the display
   // codec's link, which takes its tag already.
   base::Async<bool> configureMonitorStream() {
-    co_await layOut(*stream, kBdlOffset, kPcmOffset, periodBytes);
+    co_await layOutPlayback();
     co_await configureLinkStream(stream->link, stream->tag, DisplayCodec::kFormat);
     built = true;
     co_await sendAll(monitorPath.setup);
@@ -1403,7 +1419,7 @@ struct BoundDevice : audio_input::Recorder {
     }
     auto clock = read<uint32_t>(kWallClock);
     auto elapsed = static_cast<uint32_t>(clock - observedClock);
-    if (elapsed >= periodBytes / 4 * Ring::kPeriods * kTicksPerFrame / 2)
+    if (elapsed >= Playback::kBytes / Playback::kFrameBytes * kTicksPerFrame / 2)
       base::logWarning("%s: %u ms passed between position reads; playback may have skipped.",
                        name.c_str(), elapsed / 24000);
     uint32_t position = 0;
@@ -1411,34 +1427,39 @@ struct BoundDevice : audio_input::Recorder {
       discardTicks += elapsed;
       auto frames = discardTicks / kTicksPerFrame;
       discardTicks %= kTicksPerFrame;
-      position =
-          static_cast<uint32_t>((ring.total() + frames * 4) % (periodBytes * Ring::kPeriods));
+      position = static_cast<uint32_t>((ring.total() + frames * 4) % Playback::kBytes);
     } else {
       position = read<uint32_t>(kDmaPosition + 0x20 * stream->index);
     }
-    bool moved = false;
-    auto played = [&](unsigned index, int slotIndex) {
-      moved = true;
-      memset(pool + kPcmOffset + index * kPageSize, 0, periodBytes);
-      if (slotIndex >= 0) {
-        auto &slot = slots[slotIndex];
-        slot.done = true;
-        wake(slot);
-      }
-    };
-    bool okay = ring.advance(position, uint64_t{elapsed} / kTicksPerFrame * 4, played);
-    if (!okay) {
+    auto moved = ring.look(position, uint64_t{elapsed} / kTicksPerFrame * 4, [this](int index) {
+      slots[index].done = true;
+      wake(slots[index]);
+    });
+    if (!moved) {
       base::logError("%s: the DMA position is %#x.", name.c_str(), position);
       return fail("the DMA position is outside its ring");
     }
     observedClock = clock;
-    if (moved)
+    if (*moved)
       progressedAt = now();
     if (now() - progressedAt >= 500000 && !discarding) {
       base::logError("%s: the DMA position stays at %#x.", name.c_str(), position);
       return fail("the DMA position stopped advancing");
     }
     return true;
+  }
+
+  // As drivers/hda's: reads the positions again as the next submission or recorded period is due to
+  // end, whether or not an interrupt says so.
+  void lookAgain() {
+    auto delay = kLongestLook;
+    if (auto frames = running ? ring.untilComplete() : std::nullopt)
+      delay = std::min(delay, uint64_t{*frames} * 1000000 / 48000 + kPastDue);
+    if (capture.recording) {
+      auto half = uint64_t{capture.periodBytes} * 1000000 / 4 / 48000 / 2;
+      delay = std::min(delay, capture.ring.soon() ? 1000 : std::clamp<uint64_t>(half, 1000, 10000));
+    }
+    timer.setAfter(std::chrono::microseconds(delay));
   }
 
   base::Async<SystemCallError> release() {
@@ -1537,7 +1558,7 @@ struct BoundDevice : audio_input::Recorder {
         co_await initialize();
         co_await bringUp();
         if (prepared)
-          co_await prepare(periodBytes / 4);
+          co_await prepare();
         if (resumeRunning)
           co_await startStream();
         if (resumeRecording && !co_await tryInput())
@@ -1607,12 +1628,7 @@ base::Task watchdog(BoundDevice &device) {
       co_await device.streamStarted;
       continue;
     }
-    auto bytes = std::min(device.running ? device.periodBytes : UINT32_MAX,
-                          recording ? device.capture.periodBytes : UINT32_MAX);
-    auto delay = std::clamp<uint32_t>(bytes * 1000000ull / 4 / 48000 / 2, 1000, 10000);
-    if (recording && device.capture.ring.soon())
-      delay = 1000;
-    device.timer.setAfter(std::chrono::microseconds(delay));
+    device.lookAgain();
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());
     if (device.dead)
       co_return;
@@ -1653,9 +1669,9 @@ public:
     }
     auto rates = context.results().initSampleRates(1);
     rates.set(0, 48000);
-    context.results().setMinPeriodFrames(kMinFrames);
-    context.results().setMaxPeriodFrames(kMaxFrames);
-    context.results().setQueuePeriods(kSlots);
+    context.results().setPeriodFrames(Playback::kPeriodFrames);
+    context.results().setBufferFrames(kMaxFrames);
+    context.results().setBuffers(kSlots);
     context.reply();
     co_return;
   }
@@ -1682,8 +1698,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    auto frames = context.params().getPeriodFrames();
-    if (frames < kMinFrames || frames > kMaxFrames || context.params().getSampleRate() != 48000) {
+    if (context.params().getSampleRate() != 48000) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -1708,7 +1723,7 @@ public:
                                          PagesetRights::kObserve | PagesetRights::kRead |
                                          PagesetRights::kWrite);
       device_.target = target;
-      co_await device_.prepare(frames);
+      co_await device_.prepare();
     } catch (const std::exception &error) {
       base::logError("%s: audio configuration failed: %s.", device_.name.c_str(), error.what());
       device_.shutdown();
@@ -1718,6 +1733,7 @@ public:
     device_.owner = this;
     device_.prepared = device_.accepting = true;
     context.handles.pages = std::move(shared);
+    context.results().setReserveFrames(device_.ring.reserveFrames());
     if (context.reply() != SystemCallError::kSuccess)
       co_await stopDevice();
     co_return;
@@ -1748,7 +1764,7 @@ public:
     context.results().setBuffer(index);
     context.results().setLease(slot.lease);
     context.results().setOffset(index * kPageSize);
-    context.results().setCapacityFrames(device_.periodBytes / 4);
+    context.results().setCapacityFrames(kMaxFrames);
     if (context.reply() != SystemCallError::kSuccess) {
       slot.leased = false;
       slot.lease = 0;
@@ -1796,7 +1812,8 @@ public:
     }
     slot.leased = false;
     slot.lease = 0;
-    if (context.params().getFrames() != device_.periodBytes / 4) {
+    auto frames = context.params().getFrames();
+    if (!frames || frames > kMaxFrames || frames % Playback::kPeriodFrames) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -1810,18 +1827,19 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    auto period = device_.ring.append(static_cast<int>(index), device_.running);
-    if (period < 0) {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (!device_.ring.submit(device_.samples + index * kPageSize, frames, static_cast<int>(index),
+                             device_.running)) {
       slot.busy = false;
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
     auto late = device_.ring.lateFrames();
     slot.done = slot.canceled = false;
-    std::atomic_thread_fence(std::memory_order_acquire);
-    memcpy(device_.pool + kPcmOffset + period * kPageSize, device_.samples + index * kPageSize,
-           device_.periodBytes);
     std::atomic_thread_fence(std::memory_order_seq_cst);
+    // This may be due before anything the timer is set for.
+    if (device_.running)
+      device_.lookAgain();
     co_await Completed(device_, slot);
     auto error =
         slot.canceled || device_.dead ? SystemCallError::kCanceled : SystemCallError::kSuccess;

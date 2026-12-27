@@ -61,6 +61,11 @@ constexpr unsigned kControlQueue = 0, kEventQueue = 1, kOutputQueue = 2, kInputQ
 constexpr uint16_t queueSize(unsigned queue) { return queue >= kOutputQueue ? 64 : 8; }
 // How long a recording may give nothing before it is given up on.
 constexpr uint64_t kInputPatience = 2000000;
+// How many times to release a stream for its buffers to come back. QEMU can carry a release out
+// ahead of taking the buffers queued just before it, which it then returns at the next.
+constexpr unsigned kReleases = 5;
+// How often QEMU takes what is to be played, unless its audio backend is told otherwise.
+constexpr uint32_t kTakesASecond = 100;
 uint64_t now() {
   timespec time{};
   clock_gettime(CLOCK_MONOTONIC, &time);
@@ -132,7 +137,7 @@ struct BoundDevice : audio_input::Recorder {
   uint64_t address = 0;
   Completion control;
   std::array<Completion, kSlots> slots;
-  uint32_t stream = 0, periodBytes = 0;
+  uint32_t stream = 0;
   uint64_t rates = 0;
   uint8_t rate = 0;
   void *owner = nullptr;
@@ -437,6 +442,27 @@ base::Async<bool> discover(BoundDevice &device) {
   }
   co_return plays;
 }
+// Takes back the playback buffers the device has returned, and answers whether it has none left. A
+// control completion can come before the interrupt pump reaches their queue.
+bool collectOutput(BoundDevice &device) {
+  uint16_t head;
+  uint32_t length;
+  while (!device.dead && device.queues[kOutputQueue].take(head, length)) {
+    auto completed = std::ranges::find_if(device.slots, [&](const Completion &slot) {
+      return slot.busy && !slot.done && slot.head == head;
+    });
+    if (completed == device.slots.end()) {
+      shutdown(device);
+      return false;
+    }
+    completed->done = true;
+    completed->length = length;
+    wake(device, *completed);
+  }
+  return std::ranges::none_of(device.slots,
+                              [](const Completion &slot) { return slot.busy && !slot.done; });
+}
+
 // Caller holds controls. RELEASE's response is the protocol fence that returns all outstanding
 // PCM descriptors, whereas STOP alone need not return them.
 base::Async<SystemCallError> release(BoundDevice &device) {
@@ -448,35 +474,17 @@ base::Async<SystemCallError> release(BoundDevice &device) {
   if (!device.dead && device.running)
     status = co_await command(device, kStop);
   device.running = false;
-  if (!device.dead && status == SystemCallError::kSuccess && device.prepared)
+  auto returned = !device.prepared;
+  for (unsigned turn = 0;
+       !returned && !device.dead && status == SystemCallError::kSuccess && turn < kReleases;
+       ++turn) {
     status = co_await command(device, kRelease);
-  if (status != SystemCallError::kSuccess)
+    returned = status == SystemCallError::kSuccess && collectOutput(device);
+  }
+  if (!returned || status != SystemCallError::kSuccess) {
+    if (!device.dead)
+      base::logError("%s did not stop playing.", device.name.c_str());
     shutdown(device);
-  // A control completion can resume us before the interrupt pump reaches the TX ring. Drain
-  // it here too, then verify RELEASE returned every pending buffer before allowing another owner.
-  if (!device.dead && device.prepared && status == SystemCallError::kSuccess) {
-    uint16_t head;
-    uint32_t length;
-    while (device.queues[kOutputQueue].take(head, length)) {
-      Completion *completed = nullptr;
-      for (auto &slot : device.slots)
-        if (slot.busy && !slot.done && slot.head == head) {
-          completed = &slot;
-          break;
-        }
-      if (!completed) {
-        shutdown(device);
-        break;
-      }
-      completed->done = true;
-      completed->length = length;
-      wake(device, *completed);
-    }
-    for (auto &slot : device.slots)
-      if (slot.busy && !slot.done) {
-        shutdown(device);
-        break;
-      }
   }
   retirePayload(device);
   // Reset or RELEASE makes DMA safe. Wake all canceled callers even on a failed device.
@@ -667,7 +675,7 @@ base::Async<bool> resume(BoundDevice &device) {
   if (!device.dead && configure(device)) {
     auto status = SystemCallError::kSuccess;
     if (device.prepared) {
-      status = co_await setParameters(device, device.stream, device.periodBytes, device.rate);
+      status = co_await setParameters(device, device.stream, kPayloadStride, device.rate);
       if (status == SystemCallError::kSuccess) {
         status = co_await command(device, kPrepare);
       }
@@ -722,9 +730,9 @@ public:
     for (unsigned rate = 0; rate < std::size(kRates); ++rate)
       if (device_.rates & (uint64_t{1} << rate))
         rates.set(index++, kRates[rate]);
-    context.results().setMinPeriodFrames(1);
-    context.results().setMaxPeriodFrames(kMaxFrames);
-    context.results().setQueuePeriods(kSlots);
+    context.results().setPeriodFrames(1);
+    context.results().setBufferFrames(kMaxFrames);
+    context.results().setBuffers(kSlots);
     context.reply();
     co_return;
   }
@@ -748,10 +756,8 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    auto frames = context.params().getPeriodFrames();
     auto rate = rateIndex(context.params().getSampleRate());
-    if (!frames || frames > kMaxFrames || rate == std::size(kRates) ||
-        !(device_.rates & (uint64_t{1} << rate))) {
+    if (rate == std::size(kRates) || !(device_.rates & (uint64_t{1} << rate))) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -769,10 +775,8 @@ public:
     device_.owner = this;
     device_.payload = std::move(payload);
     device_.payloadAddress = address;
-    device_.periodBytes = frames * 4;
     device_.rate = static_cast<uint8_t>(rate);
-    auto status =
-        co_await setParameters(device_, device_.stream, device_.periodBytes, device_.rate);
+    auto status = co_await setParameters(device_, device_.stream, kPayloadStride, device_.rate);
     if (status == SystemCallError::kSuccess)
       status = co_await command(device_, kPrepare);
     if (status != SystemCallError::kSuccess) {
@@ -783,6 +787,7 @@ public:
     }
     device_.prepared = device_.accepting = true;
     context.handles.pages = std::move(shared);
+    context.results().setReserveFrames(static_cast<uint32_t>(kRates[rate] / kTakesASecond));
     if (context.reply() != SystemCallError::kSuccess)
       co_await release(device_);
     co_return;
@@ -813,7 +818,7 @@ public:
     context.results().setBuffer(index);
     context.results().setLease(slot.lease);
     context.results().setOffset(index * kPayloadStride);
-    context.results().setCapacityFrames(device_.periodBytes / 4);
+    context.results().setCapacityFrames(kMaxFrames);
     if (context.reply() != SystemCallError::kSuccess) {
       slot.leased = false;
       slot.lease = 0;
@@ -863,7 +868,8 @@ public:
     // error never invites the producer to reuse a token that may have reached the device.
     slot.leased = false;
     slot.lease = 0;
-    if (context.params().getFrames() != device_.periodBytes / 4) {
+    auto frames = context.params().getFrames();
+    if (!frames || frames > kMaxFrames) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -881,7 +887,7 @@ public:
     status->latencyBytes = 0;
     virtio::Queue::Buffer buffers[] = {
         {device_.address + offset, 4, false},
-        {device_.payloadAddress + index * kPayloadStride, device_.periodBytes, false},
+        {device_.payloadAddress + index * kPayloadStride, frames * 4, false},
         {device_.address + offset + 8, sizeof(TransferStatus), true}};
     if (!device_.queues[kOutputQueue].offer(buffers, 3, slot.head)) {
       context.fail(SystemCallError::kNotReady);

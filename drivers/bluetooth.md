@@ -658,7 +658,7 @@ own, and so is [its microphone](#a-headsets-microphone).
   stays through disconnections, as a mouse's HID device does. It lists its output, by the name the
   device gives itself, only while the stream is set up and once its volume is known, which is how the
   [Audio service](../services/audio.md#choosing-the-output) follows it.
-- **Pacing.** The driver takes each period as it falls due by the computer's clock, encodes it and
+- **Pacing.** The driver takes each submission as it falls due by the computer's clock, encodes it and
   sends it, and the headphones follow with their own. When the radio falls behind, at most 14 packets
   wait and the oldest is dropped. A session goes on to nobody while the device is disconnected, until
   the Audio service moves it.
@@ -667,7 +667,7 @@ own, and so is [its microphone](#a-headsets-microphone).
   what its codec still holds sent after it, so the end of a sound is heard.
 - **Latency.** Headphones that say how long they take to play what arrives, through AVDTP's delay
   reporting, are believed, and others are taken to need 150 ms. A session's `latencyFrames` adds the
-  periods still queued, the codec's own delay, which is 33 ms for AAC and 1.5 ms for SBC, and the
+  frames still queued, the codec's own delay, which is 33 ms for AAC and 1.5 ms for SBC, and the
   wait for the first packet to fill. [Players](../services/audio.md#latency) time their pictures by
   it.
 

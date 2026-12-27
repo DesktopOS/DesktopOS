@@ -10,6 +10,7 @@
 #include "keeping.h"
 #include "levels.h"
 #include "mixer.h"
+#include "pacing.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -178,12 +179,14 @@ public:
   base::Executor &executor;
   base::AsyncMutex controls;
   Changed changed;
-  uint32_t rate = 0, frames = 0, depth = 0;
-  // How long the last period mixed takes to be heard, in microseconds, and how long one mixed now
-  // would, with as many ahead of it as the service keeps.
-  uint32_t latency() const { return microseconds(latencyFrames_); }
-  uint32_t latencyAtDepth() const {
-    return microseconds(std::max(latencyFrames_, deviceFrames_ + depth * frames));
+  // The session's rate, or 0 without one, and how much is mixed at a time and how far ahead.
+  uint32_t rate = 0;
+  Pacing pacing;
+  // Has `pacing` follow what the streams configured now need.
+  void rethinkPacing();
+  // How long a period mixed now would take to be heard, in microseconds.
+  uint32_t latency() const {
+    return microseconds(std::max(latencyFrames_, deviceFrames_ + pacing.ahead()));
   }
   uint64_t queued = 0, consumed = 0;
   bool pumping = false;
@@ -217,7 +220,8 @@ private:
   base::Async<SystemCallError> play(bool &failed);
   // Stops the session's device and awaits every period it was given.
   base::Async<bool> endSession();
-  base::Async<SystemCallError> enqueue();
+  // Mixes `frames` and gives them to the device.
+  base::Async<SystemCallError> enqueue(uint32_t frames);
   uint32_t microseconds(uint32_t count) const {
     return rate ? static_cast<uint32_t>(uint64_t{count} * 1'000'000 / rate) : 0;
   }
@@ -225,8 +229,8 @@ private:
   void mix(std::span<uint8_t> pcm);
   // The device played `count` frames of silence before a period, which came too late.
   void playedLate(uint32_t count);
-  // Tells callers which of their buffers the periods mixed so far have finished with.
-  void finishMixed();
+  // Tells callers which of their buffers the period of `frames` just mixed finished with.
+  void finishMixed(uint32_t frames);
   // Whether the session plays through headphones that disconnected.
   bool leftBehind() const;
   // Pauses what plays, for headphones that disconnected, and plays to nobody while it does, so
@@ -305,7 +309,18 @@ private:
   double givenVolume_ = NAN;
   bool givingVolume_ = false;
   base::Waiters volumeGiven_{executor};
-  std::deque<rpc::AudioOutput::SubmitSend> pending_;
+  struct Submitted {
+    rpc::AudioOutput::SubmitSend send;
+    uint32_t frames;
+  };
+  std::deque<Submitted> pending_;
+  // The frames of all of them.
+  uint32_t pendingFrames_ = 0;
+  // How many frames to mix now, or 0, after the last submission to end and what was mixed since.
+  uint32_t nextPeriod(uint32_t played, uint32_t mixed) const {
+    return pacing.next(pendingFrames_, pending_.empty() ? 0 : pending_.front().frames,
+                       pending_.size(), played, mixed);
+  }
   base::Pageset outputPages_;
   base::Vmar outputMapping_;
   uint8_t *pcm_ = nullptr;
@@ -325,6 +340,8 @@ public:
         volumeChanged(audio.executor), outputsChanged(audio.executor) {}
   struct Slot {
     uint64_t lease = 0;
+    // How long its last frame takes to be heard from when it was mixed, in microseconds.
+    uint32_t latency = 0;
     bool held = false, submitted = false, mixed = false;
   };
   SystemCallError ready() const {
@@ -340,6 +357,7 @@ public:
       mapping = {};
       pages = {};
       configured = false;
+      audio.rethinkPacing();
     }
     canceled = true;
     for (auto &slot : slots) {
@@ -365,6 +383,7 @@ public:
       co_return;
     }
     auto rate = context.params().getSampleRate(), channels = context.params().getChannels();
+    auto wanted = context.params().getLatency() == ::Audio::Latency::INTERACTIVE;
     if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -397,13 +416,15 @@ public:
       supply = {};
       configured = true;
       canceled = false;
+      interactive = wanted;
+      audio.rethinkPacing();
       lastMixed = 0;
       context.handles.pages = std::move(shared);
       context.results().setMaxFrames(kFrames);
       context.results().setQueueBuffers(kBuffers);
       context.results().setOutputRate(audio.rate);
-      context.results().setOutputPeriodFrames(audio.frames);
-      context.results().setLatency(audio.latencyAtDepth());
+      context.results().setOutputPeriodFrames(audio.pacing.period(interactive));
+      context.results().setLatency(audio.latency());
       if (context.reply() != SystemCallError::kSuccess) {
         cancel();
       }
@@ -487,7 +508,7 @@ public:
     if (!configured) {
       context.fail(SystemCallError::kCanceled);
     } else {
-      context.results().setLatency(audio.latency());
+      context.results().setLatency(slot.latency);
       context.reply();
     }
   }
@@ -614,8 +635,8 @@ public:
     if (audio.rate) {
       results.setOutput(audio.playingLabel().c_str());
       results.setSampleRate(audio.rate);
-      results.setPeriodFrames(audio.frames);
-      results.setLatency(audio.latencyAtDepth());
+      results.setPeriodFrames(audio.pacing.period());
+      results.setLatency(audio.latency());
     }
     results.setStreams(static_cast<uint32_t>(audio.streamCount()));
     results.setLate(audio.late.count());
@@ -670,6 +691,8 @@ public:
   uint64_t nextLease = 0, lastMixed = 0;
   unsigned submitting = 0;
   bool configured = false, ended = false, canceled = false, draining = false;
+  // Whether it asked for the least latency.
+  bool interactive = false;
 };
 
 Audio::Audio(base::Executor &executor, base::Channel registry)
@@ -1091,15 +1114,16 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
       selected = supported;
     }
   }
-  auto periodFrames = std::min(kFrames, info.results().getMaxPeriodFrames());
-  auto periods = std::min(4u, info.results().getQueuePeriods());
-  if (selected < 8000 || selected > 192000 || !info.results().getMinPeriodFrames() ||
-      periodFrames < info.results().getMinPeriodFrames() || !periods) {
+  Pacing::Device takes{selected, info.results().getPeriodFrames(),
+                       std::min(kFrames, info.results().getBufferFrames()),
+                       info.results().getBuffers(), 0};
+  // The queue is never let run down to one submission.
+  if (selected < 8000 || selected > 192000 || !takes.periodFrames ||
+      takes.bufferFrames < takes.periodFrames || takes.buffers < 2) {
     co_return SystemCallError::kInvalid;
   }
   auto configure = output.configureRequest();
   configure.setSampleRate(selected);
-  configure.setPeriodFrames(periodFrames);
   configure.setOutput(target.identifier.c_str());
   auto configured = co_await configure.send();
   if (!configured.ok()) {
@@ -1135,8 +1159,9 @@ base::Async<SystemCallError> Audio::openSession(const Offered &target) {
     }
   }
   rate = selected;
-  frames = periodFrames;
-  depth = periods;
+  takes.reserveFrames = configured.results().getReserveFrames();
+  pacing.begin(takes);
+  rethinkPacing();
   deviceFrames_ = latencyFrames_ = configured.results().getLatencyFrames();
   playing_ = device;
   playingOutput_ = target.identifier;
@@ -1216,7 +1241,7 @@ base::Task Audio::followLevel(std::shared_ptr<Device> device, uint32_t since) {
   }
   device->following = false;
 }
-base::Async<SystemCallError> Audio::enqueue() {
+base::Async<SystemCallError> Audio::enqueue(uint32_t frames) {
   auto &output = *playing_->client;
   auto acquired = co_await output.acquireRequest().send();
   if (!acquired.ok()) {
@@ -1237,13 +1262,15 @@ base::Async<SystemCallError> Audio::enqueue() {
   submit.setBuffer(lease.getBuffer());
   submit.setLease(lease.getLease());
   submit.setFrames(frames);
-  pending_.push_back(submit.send());
+  pending_.push_back({submit.send(), frames});
+  pendingFrames_ += frames;
   latencyFrames_ += frames;
-  finishMixed();
+  finishMixed(frames);
   co_return SystemCallError::kSuccess;
 }
 void Audio::mix(std::span<uint8_t> pcm) {
   auto now = audio::now();
+  auto frames = pcm.size() / 4;
   std::array<Source *, kStreams> sources{};
   size_t count = 0;
   for (auto &caller : callers_) {
@@ -1277,8 +1304,14 @@ void Audio::mix(std::span<uint8_t> pcm) {
   }
   ++queued;
 }
+void Audio::rethinkPacing() {
+  pacing.want(std::ranges::any_of(callers_, [](const auto &caller) {
+    return caller->stream->configured && caller->stream->interactive;
+  }));
+}
 void Audio::playedLate(uint32_t count) {
   base::traceInstant(TraceCategory::kAudio, "period late");
+  pacing.late();
   auto duration = microseconds(count);
   if (auto times = late.add(duration, now())) {
     base::logWarning("%s played %.1f ms of silence: a period came late (%llu since last logged).",
@@ -1298,14 +1331,15 @@ void Audio::streamRanOut(const Stream &stream, uint64_t without) {
                    caller == callers_.end() ? "A program" : (*caller)->application.c_str(),
                    static_cast<double>(without) / 1000.0, static_cast<unsigned long long>(times));
 }
-void Audio::finishMixed() {
+void Audio::finishMixed(uint32_t frames) {
   for (auto &caller : callers_) {
     auto &stream = *caller->stream;
     if (!stream.configured) {
       continue;
     }
-    for (auto buffer : stream.source->completed) {
+    for (auto [buffer, frame] : stream.source->completed) {
       stream.slots[buffer].mixed = true;
+      stream.slots[buffer].latency = microseconds(latencyFrames_ - (frames - frame));
     }
     stream.source->completed.clear();
     stream.changed.notify();
@@ -1319,6 +1353,8 @@ bool Audio::leftBehind() const {
 }
 base::Async<bool> Audio::hush() {
   executor.spawn(pausePlayers());
+  auto frames = pacing.period();
+  latencyFrames_ = frames;
   std::vector<uint8_t> nowhere(size_t{frames} * 4);
   auto period = std::chrono::nanoseconds(uint64_t{frames} * 1'000'000'000 / rate);
   auto timer = base::Timer::create();
@@ -1326,7 +1362,7 @@ base::Async<bool> Audio::hush() {
   for (auto at = start; (at < start + kHush) && streamCount(); at += period) {
     mix(nowhere);
     ++consumed;
-    finishMixed();
+    finishMixed(frames);
     timer.set(at + period);
     if (co_await base::Awaitable(executor, timer.handle()) != SystemCallError::kSuccess) {
       co_return false;
@@ -1362,8 +1398,8 @@ base::Async<SystemCallError> Audio::play(bool &failed) {
   };
   SystemCallError status = SystemCallError::kSuccess;
   try {
-    for (uint32_t period = 0; period < depth && streamCount(); ++period) {
-      status = co_await enqueue();
+    while (auto frames = streamCount() ? nextPeriod(0, 0) : 0) {
+      status = co_await enqueue(frames);
       if (status != SystemCallError::kSuccess) {
         failed = true;
         co_return status;
@@ -1377,7 +1413,9 @@ base::Async<SystemCallError> Audio::play(bool &failed) {
       }
     }
     while (streamCount() && !moved()) {
-      auto reply = co_await pending_.front();
+      auto reply = co_await pending_.front().send;
+      auto played = pending_.front().frames;
+      pendingFrames_ -= played;
       pending_.pop_front();
       ++consumed;
       for (auto &caller : callers_) {
@@ -1388,14 +1426,15 @@ base::Async<SystemCallError> Audio::play(bool &failed) {
         co_return reply.status();
       }
       // A device may count only what it has taken, so what is queued for it is the least it can be.
-      latencyFrames_ = std::max(reply.results().getLatencyFrames(),
-                                static_cast<uint32_t>(pending_.size()) * frames);
-      base::traceCounter(TraceCategory::kAudio, "latency (us)", latency());
+      latencyFrames_ = std::max(reply.results().getLatencyFrames(), pendingFrames_);
+      base::traceCounter(TraceCategory::kAudio, "latency (us)", microseconds(latencyFrames_));
       if (auto silence = reply.results().getLateFrames()) {
         playedLate(silence);
       }
-      if (streamCount() && !moved()) {
-        status = co_await enqueue();
+      uint32_t mixed = 0;
+      while (auto frames = streamCount() && !moved() ? nextPeriod(played, mixed) : 0) {
+        mixed += frames;
+        status = co_await enqueue(frames);
         if (status != SystemCallError::kSuccess) {
           failed = true;
           co_return status;
@@ -1413,10 +1452,11 @@ base::Async<bool> Audio::endSession() {
   // Canceled periods have left the device's queue as surely as played ones, and a drain waiting
   // for its last period must not wait for one that will never play.
   while (!pending_.empty()) {
-    co_await pending_.front();
+    co_await pending_.front().send;
     pending_.pop_front();
     ++consumed;
   }
+  pendingFrames_ = 0;
   for (auto &caller : callers_) {
     caller->stream->changed.notify();
   }

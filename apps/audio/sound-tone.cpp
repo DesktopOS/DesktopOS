@@ -15,7 +15,9 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/thread.h>
 #include <base/vmar.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,10 +26,11 @@
 #include <playback.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <string_view>
 
 namespace desktop::audio_diagnostic {
 base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry, unsigned seconds,
-                int &exitCode) {
+                bool interactive, int &exitCode) {
   auto finish = [&](const char *message) {
     fprintf(stderr, "sound-tone: %s\n", message);
     base::logWarning("sound-tone: %s", message);
@@ -48,13 +51,19 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   auto configure = audio.configureRequest();
   configure.setSampleRate(rate);
   configure.setChannels(2);
+  configure.setLatency(interactive ? ::Audio::Latency::INTERACTIVE : ::Audio::Latency::PLAYBACK);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
     finish("cannot configure playback; attach a sound device with tools/run.py --audio coreaudio");
     co_return;
   }
-  uint32_t frames = std::min<uint32_t>(1024, configured.results().getMaxFrames());
-  unsigned depth = std::min<unsigned>(4, configured.results().getQueueBuffers());
+  // Two of the service's periods stay queued, a buffer holding one where it is long enough.
+  auto results = configured.results();
+  auto period = (uint64_t{results.getOutputPeriodFrames()} * rate + results.getOutputRate() - 1) /
+                std::max(results.getOutputRate(), 1u);
+  auto frames =
+      static_cast<uint32_t>(std::clamp<uint64_t>(period, 1, std::max(results.getMaxFrames(), 1u)));
+  auto depth = std::min<uint64_t>((2 * period + frames - 1) / frames, results.getQueueBuffers());
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
   base::Pageset pages{configured.handles.pages.release()};
@@ -73,7 +82,11 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     finish("cannot map PCM pool");
     co_return;
   }
-  std::deque<rpc::Audio::SubmitSend> pending;
+  struct Submitted {
+    rpc::Audio::SubmitSend send;
+    base::MonotonicClock::time_point made;
+  };
+  std::deque<Submitted> pending;
   uint64_t sample = 0;
   auto enqueue = [&]() -> base::Async<bool> {
     auto acquired = co_await audio.acquireRequest().send();
@@ -83,6 +96,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     auto offset = lease.getOffset();
     if (lease.getCapacityFrames() < frames || offset > poolSize || frames * 4 > poolSize - offset)
       co_return false;
+    auto made = base::MonotonicClock::now();
     auto *pcm = pool + offset;
     for (uint32_t frame = 0; frame < frames; ++frame, ++sample) {
       int16_t value =
@@ -98,7 +112,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     submit.setBuffer(lease.getBuffer());
     submit.setLease(lease.getLease());
     submit.setFrames(frames);
-    pending.push_back(submit.send());
+    pending.push_back({submit.send(), made});
     // The writable lease is consumed here. No PCM pointer is kept across submission; only an
     // asynchronous mixer reply remains. A later acquire grants a fresh writable lease.
     co_return true;
@@ -112,13 +126,25 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     }
     ++submitted;
   }
-  // Several input buffers stay queued while the service independently paces the device.
+  // Several input buffers stay queued while the service independently paces the device. What was
+  // queued before it started waited for that too, so it is not counted.
+  std::chrono::duration<double, std::milli> total{}, longest{};
+  uint64_t completed = 0, counted = 0;
   while (!pending.empty()) {
-    auto played = co_await pending.front();
+    auto played = co_await pending.front().send;
+    auto made = pending.front().made;
     pending.pop_front();
     if (!played.ok()) {
       finish("PCM playback failed");
       co_return;
+    }
+    if (++completed > depth) {
+      std::chrono::duration<double, std::milli> heard =
+          base::MonotonicClock::now() - made +
+          std::chrono::microseconds(played.results().getLatency());
+      total += heard;
+      longest = std::max(longest, heard);
+      ++counted;
     }
     if (submitted < periods) {
       if (!co_await enqueue()) {
@@ -142,6 +168,10 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   pool = nullptr;
   mapping = {};
   pages = {};
+  if (counted) {
+    printf("Heard %.1f ms after it was made, %.1f ms at the longest.\n", total.count() / counted,
+           longest.count());
+  }
   printf("Playback complete: %llu PCM frames consumed.\n", static_cast<unsigned long long>(sample));
   base::logInfo("sound-tone: complete, %llu PCM frames consumed at %u Hz.",
                 static_cast<unsigned long long>(sample), rate);
@@ -152,18 +182,17 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
 
 int main(int argc, char *argv[], char *[]) {
   unsigned seconds = 2;
-  if (argc > 2) {
-    fprintf(stderr, "usage: sound-tone [seconds: 1..60]\n");
+  auto interactive = (argc > 1) && (std::string_view(argv[1]) == "--interactive");
+  auto given = argc - (interactive ? 2 : 1);
+  char *end = nullptr;
+  auto value = given ? strtoul(argv[argc - 1], &end, 10) : seconds;
+  if ((given > 1) || (given && (!argv[argc - 1][0] || *end)) || (value < 1) || (value > 60)) {
+    fprintf(stderr, "usage: sound-tone [--interactive] [seconds: 1..60]\n");
     return 1;
   }
-  if (argc == 2) {
-    char *end;
-    auto value = strtoul(argv[1], &end, 10);
-    if (!argv[1][0] || *end || value < 1 || value > 60) {
-      fprintf(stderr, "usage: sound-tone [seconds: 1..60]\n");
-      return 1;
-    }
-    seconds = static_cast<unsigned>(value);
+  seconds = static_cast<unsigned>(value);
+  if (interactive) {
+    (void)desktop::base::threadSetLatency(desktop::ThreadLatency::kInteractive);
   }
   auto registry = desktop::base::connectRegistry();
   if (!registry.valid()) {
@@ -178,7 +207,8 @@ int main(int argc, char *argv[], char *[]) {
   desktop::rpc::ServiceRegistry::Client services(transport);
   transport.start();
   int exitCode = 1;
-  executor.spawn(desktop::audio_diagnostic::play(executor, services, seconds, exitCode));
+  executor.spawn(
+      desktop::audio_diagnostic::play(executor, services, seconds, interactive, exitCode));
   executor.run();
   return exitCode;
 }

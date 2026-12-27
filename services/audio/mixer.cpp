@@ -82,20 +82,20 @@ void Source::clear() {
   head_ = 0;
   std::fill(history_.begin(), history_.end(), std::array<int32_t, 2>{});
 }
-std::array<int32_t, 2> Source::read() {
+std::array<int32_t, 2> Source::read(uint32_t frame) {
   auto &packet = packets_.front();
   std::array<int32_t, 2> value{sample(packet, cursor_, 0), sample(packet, cursor_, 1)};
   if (++cursor_ == packet.frames) {
-    completed.push_back(packet.buffer);
+    completed.push_back({packet.buffer, frame + 1});
     packets_.pop_front();
     cursor_ = 0;
   }
   return value;
 }
-void Source::push() {
+void Source::push(uint32_t frame) {
   std::array<int32_t, 2> value{};
   if (!packets_.empty()) {
-    value = read();
+    value = read(frame);
     remaining_ = static_cast<uint32_t>(taps_);
   } else if (remaining_) {
     --remaining_;
@@ -123,7 +123,7 @@ void Source::mix(std::span<int64_t> stereo) {
   sounded_ = false;
   for (size_t frame = 0; frame < stereo.size() / 2 && !empty(); ++frame) {
     if (!taps_) {
-      auto value = read();
+      auto value = read(static_cast<uint32_t>(frame));
       for (size_t channel = 0; channel < 2; ++channel) {
         auto scaled = int64_t(value[channel]) * gain_ / 65536;
         sounded_ |= scaled != 0;
@@ -132,7 +132,7 @@ void Source::mix(std::span<int64_t> stereo) {
       continue;
     }
     for (uint32_t step = 0; step < advance_; ++step)
-      push();
+      push(static_cast<uint32_t>(frame));
     if (empty())
       break;
     auto position = phase_ * phases_;
