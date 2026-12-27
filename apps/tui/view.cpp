@@ -562,6 +562,11 @@ std::vector<Request> View::press(const Key &key) {
     // the keyboard.
     if (key.text == "q") {
       leaving_ = Leaving::Window;
+    } else if (real() && (key.text == "h" || key.text == "v" || key.text == "x")) {
+      return {{.kind = key.text == "h"   ? Request::Kind::Hide
+                       : key.text == "v" ? Request::Kind::Visit
+                                         : Request::Kind::Close,
+               .path = focus_}};
     } else if (key.text == "s" && table && node->table->sorts) {
       auto sorted = std::ranges::find(node->table->columns, node->table->order.column,
                                       &description::Column::key);
@@ -647,13 +652,28 @@ std::string View::hint() const {
   return said;
 }
 
+const View::Real *View::real() const {
+  auto found = std::ranges::find_if(
+      real_, [this](const Real &real) { return real.on.empty() || real.on == focus_; });
+  return found == real_.end() ? nullptr : &*found;
+}
+
 // The keys the first line gives, the way out of the window last.
-std::string View::keys() const {
+std::vector<std::string> View::keys() const {
+  std::vector<std::string> keys = {"Tab moves", "Enter uses"};
   if (list_ || look_.typing) {
     // Letters are typed.
-    return "Ctrl+C quits";
+    keys.push_back("Ctrl+C quits");
+    return keys;
   }
-  return std::string(ways_.closes ? "Esc closes  " : "") + (ways_.quits ? "q quits" : "q leaves");
+  if (const auto *window = real()) {
+    keys.insert(keys.end(), {window->hidden ? "h unhides" : "h hides", "v views", "x closes"});
+  }
+  if (ways_.closes) {
+    keys.push_back("Esc cancels");
+  }
+  keys.push_back(ways_.quits ? "q quits" : "q leaves");
+  return keys;
 }
 
 // Draws the open list in a box below its combo box, or above it where there is more room.
@@ -732,9 +752,16 @@ View::Screen View::draw(int width, int height) {
     screen.caret = {top + laid.caret->first, laid.caret->second};
   }
   if (around) {
-    // The way out is there whatever the title is cut to.
-    const auto way = keys(), all = "Tab moves  Enter uses  " + way;
-    const auto &said = columnsOf(title_) + 2 + columnsOf(all) <= width ? all : way;
+    // As many keys as there is room for beside the title, and the way out whatever that is cut to.
+    std::string said;
+    auto all = keys();
+    for (auto key = all.rbegin(); key != all.rend(); ++key) {
+      auto more = said.empty() ? *key : *key + "  " + said;
+      if (!said.empty() && columnsOf(title_) + 2 + columnsOf(more) > width) {
+        break;
+      }
+      said = std::move(more);
+    }
     screen.canvas.put(0, 0, title_, {.bold = true}, std::max(0, width - columnsOf(said) - 2));
     screen.canvas.put(0, width - columnsOf(said), said, {.faint = true}, columnsOf(said));
     screen.canvas.put(height - 1, 0, hint(), {}, width);

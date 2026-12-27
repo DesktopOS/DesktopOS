@@ -23,8 +23,8 @@ entries applications [keep for themselves](../../services/open.md#kept-entries),
 applications.
 Enter opens one and shows its window; an application of a
 [single instance](../../services/open.md#single-instances) that is running shows the window it has.
-It opens behind the Terminal, which keeps the keyboard (`Open.application`'s `behind`). One that
-does not offer its controls is left open on the screen, and the last line says so.
+It opens [off screen](#the-window-itself), and the Terminal keeps the keyboard. One that does not
+offer its controls cannot be shown here, which the last line says, and `v` goes to it.
 
 Opening an application gives `tui` no more access than it has. The Open service starts only what is
 installed, as itself, bounded by its own manifest and by what a person approved on its
@@ -33,6 +33,26 @@ gives the entry, so `tui` can neither lend it access nor pass it a command. Bund
 [use it](../../library/loader.md#what-a-bundle-may-use) as well. What `tui` does with a window once
 it is open, it can do to every window through `windows:automate`, and it does that only for keys
 from its own terminal.
+
+## The window itself
+
+Windows opened from `tui` go to a workspace of their own, named Text UI, so nothing covers the
+Terminal. One that was open already stays where it is: `h` hides it in that workspace, and brings it
+back. `v` goes to the window, wherever it is, to use what `tui` cannot show;
+[the keys for workspaces](../../services/windows.md#workspaces) come back. `x` closes it, as its
+close button does. In the list of windows these keys are for the selected row's.
+
+A window that the one shown opens goes to that workspace too and is shown next, unless something is
+being typed, and so does that of a file opened from it. `q` goes back to the one that opened it.
+
+When `tui` ends, however it does, hidden windows go back where they were, those it opened join the
+workspace shown as tabs, and its own goes. That is an ordinary
+[workspace, lent to the program](../../services/windows.md#windows-used-off-screen), so the windows
+in it can be seen and moved like any others.
+
+While any window is in another workspace than the one shown, the list has them under the workspaces'
+names, and one can be used without going to it. Left and Right, or Enter on a name, close and open
+what is beneath it.
 
 ## Keys
 
@@ -52,12 +72,16 @@ typing reaches the window when it is finished.
 | Up, Down, Page Up, Page Down, Home, End, in a text of many lines | Scroll it |
 | Left, Right, on a slider, spin box or tabs | Step it |
 | Escape | Closes the dialog, popup or menu over the window without choosing anything |
+| h | Hides the window, or brings it back |
+| v | Goes to the window |
+| x | Closes the window |
 | Ctrl+L | Draws the screen again |
-| q | Leaves the window, for the lists if it was chosen there |
+| q | Leaves the window, for the one that opened it, or for the lists if it was chosen there |
 | Ctrl+C | Quits |
 
-The first line always says how to leave, and when Escape closes something. Letters are `tui`'s own
-until Enter starts typing, so `q` works wherever the keyboard is but while something is being typed.
+The first line always says how to leave, and as many of the other keys as fit beside the title.
+Letters are `tui`'s own until Enter starts typing, so `q` works wherever the keyboard is but while
+something is being typed.
 
 While typing, Enter gives the control what was typed and then runs a field's action, as Enter in the
 window does. Tab, Up and Down give it and move on, Ctrl+U clears it, and Escape leaves the control as
@@ -68,8 +92,9 @@ control's tooltip, and why the window refused something.
 
 When the window opens a dialog, popup or menu that offers its controls, `tui` shows that until it
 closes. One that does not, such as a [file dialog](../../services/open.md#the-powerbox), has to be
-answered on the screen, and the last line says so; Escape closes a context menu there. A popup that
-hangs from a control opens only in a window with the focus, which the Terminal `tui` runs in has.
+answered in the window itself, which the last line says and `v` goes to; Escape closes a context menu
+there. A popup that hangs from a control opens only in a window with the focus, which the Terminal
+`tui` runs in has until `v`.
 
 ## How a window is laid out
 

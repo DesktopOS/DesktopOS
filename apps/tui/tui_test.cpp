@@ -575,15 +575,42 @@ void pictures() {
         "a picture is only named where it is printed");
 }
 
+// The keys for the window itself, from the control the keyboard is on.
+void windowKeys() {
+  auto view = viewOf(form());
+  check(press(view, "\thvx").empty() && find(view.draw(100, 24).canvas, "h hides").row < 0,
+        "with no window for them, the keys for one do nothing");
+  auto on = view.focus();
+  view.has({{.on = on, .hidden = false}, {.on = "size", .hidden = true}});
+  check(press(view, "hvx") == std::vector{Request{.kind = Request::Kind::Hide, .path = on},
+                                          Request{.kind = Request::Kind::Visit, .path = on},
+                                          Request{.kind = Request::Kind::Close, .path = on}},
+        "h hides the window, v goes to it and x closes it");
+  check(find(view.draw(100, 24).canvas, "h hides  v views  x closes  q leaves").row == 0,
+        "which the first line says");
+  press(view, "\t");
+  check(press(view, "h").empty(), "but not from a control they are not for");
+  view.has({{.on = "", .hidden = true}});
+  check(press(view, "h").size() == 1 && find(view.draw(100, 24).canvas, "h unhides").row == 0,
+        "one hidden is brought back, from any control");
+  press(view, "\033[Z\r");
+  check(press(view, "hx").empty() && find(view.draw(100, 24).canvas, "h unhides").row < 0,
+        "and while something is typed they are letters");
+}
+
 void closing() {
   View view;
   view.open("Ask", {.closes = true});
   view.show(form());
-  check(find(view.draw(100, 24).canvas, "Esc closes  q leaves").row == 0,
+  check(find(view.draw(100, 24).canvas, "Esc cancels  q leaves").row == 0,
         "the first line says that Escape closes a dialog");
   check(press(view, "\t\r\033").empty() &&
             press(view, "\033") == std::vector{Request{.kind = Request::Kind::Dismiss}},
         "Escape stops typing, and then closes it");
+  view.has({{.on = "", .hidden = true}});
+  check(find(view.draw(100, 24).canvas, "x closes  Esc cancels  q leaves").row == 0 &&
+            find(view.draw(40, 24).canvas, "Esc cancels  q leaves").row == 0,
+        "beside the keys for the window, which give way first");
   view.closes(false);
   check(press(view, "\033").empty(), "there is nothing else for it to close");
   view.rename("Asked");
@@ -720,6 +747,7 @@ int main() {
   outlines();
   texts();
   pictures();
+  windowKeys();
   closing();
   anything();
   if (!failures) {

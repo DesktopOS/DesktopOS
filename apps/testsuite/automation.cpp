@@ -204,8 +204,11 @@ ui::Element crowd() {
 
 // What the checks reach and the executor's coroutines use, which are kept until it has drained.
 struct Reached {
-  explicit Reached(base::Executor &executor) : desktop(executor), trusted(executor) {}
+  explicit Reached(base::Executor &executor)
+      : desktop(executor), borrower(std::make_unique<automation::Desktop>(executor)),
+        trusted(executor) {}
   automation::Desktop desktop;
+  std::unique_ptr<automation::Desktop> borrower;
   std::unique_ptr<automation::Controls> controls, dialog;
   std::unique_ptr<base::rpc::Client> chooser;
   window::Window trusted;
@@ -295,7 +298,7 @@ base::Async<bool> tuiOnTerminal(Test &test, Model &model, ui::WindowHost &host,
   model.asking = true;
   model.dismissed = false;
   host.invalidate();
-  test.check(co_await test.until([&] { return tui.draws("[Agree]") && tui.draws("Esc closes"); }),
+  test.check(co_await test.until([&] { return tui.draws("[Agree]") && tui.draws("Esc cancels"); }),
              "tui shows a dialog the window opens");
   test.check(tui.type("\033") && co_await test.until([&] { return model.dismissed; }) &&
                  !model.agreed && co_await test.until([&] { return tui.draws("Order"); }),
@@ -304,28 +307,91 @@ base::Async<bool> tuiOnTerminal(Test &test, Model &model, ui::WindowHost &host,
   co_return true;
 }
 
-// Opens an application from tui's list, one of a single instance that is running already, so that
-// the suite can end it.
-base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop) {
-  const char *arguments[] = {"Settings"};
-  base::SpawnRequest request;
-  request.name = "Settings";
-  request.arguments = arguments;
-  request.argumentCount = 1;
-  uint64_t settings = 0;
-  auto running = !base::spawn(request, &settings);
-  auto shown = false;
-  for (int tries = 0; tries < 500 && running && !shown; ++tries) {
+// Waits for Settings' window to be, or not to be, as `held` wants it.
+base::Async<bool> settingsBecomes(Test &test, automation::Desktop &desktop,
+                                  std::function<bool(const automation::Window *)> held) {
+  for (int tries = 0; tries < 500; ++tries) {
     auto listed = co_await test.windows(desktop);
-    const auto *window = automation::findWindow(listed, "Settings");
-    shown = window && window->automatable;
+    if (held(automation::findWindow(listed, "Settings"))) {
+      co_return true;
+    }
     (void)co_await test.sleep(std::chrono::microseconds(10000));
   }
-  OnTerminal tui(test);
-  if (!shown || !tui.start({})) {
-    test.check(false, "Settings and tui could not be started");
+  co_return false;
+}
+
+// Has the compositor keep Settings' window off screen, for the connection `held`, which this
+// closes, and for tui.
+base::Async<bool> hides(Test &test, automation::Desktop &desktop,
+                        std::unique_ptr<automation::Desktop> &held, uint32_t own) {
+  auto &borrower = *held;
+  auto listed = co_await test.windows(desktop);
+  const auto *found = automation::findWindow(listed, "Settings");
+  if (!found || co_await borrower.open() != SystemCallError::kSuccess) {
+    test.check(false, "Settings' window and the compositor could not be reached");
     co_return false;
   }
+  const auto settings = *found;
+  auto hidden = [&](const automation::Window *window) {
+    return window && window->workspace != settings.workspace && !window->shown;
+  };
+  auto back = [&](const automation::Window *window) {
+    return window && window->workspace == settings.workspace && window->shown == settings.shown;
+  };
+  test.check(co_await borrower.setAside(settings.identifier, true) == SystemCallError::kNotReady,
+             "a window goes aside only for a program lent a workspace");
+  test.check(co_await borrower.lendWorkspace("") == SystemCallError::kInvalid &&
+                 co_await borrower.lendWorkspace("Aside") == SystemCallError::kSuccess,
+             "a workspace is lent, with a name");
+  test.check(co_await borrower.setAside(own, true) == SystemCallError::kInvalid,
+             "a program's own window does not go aside");
+  test.check(co_await borrower.setAside(UINT32_MAX, true) == SystemCallError::kNotFound,
+             "nor one no one has");
+  test.check(co_await borrower.setAside(settings.identifier, true) == SystemCallError::kSuccess &&
+                 co_await settingsBecomes(test, desktop, hidden),
+             "another program's window goes to a workspace not shown");
+  std::vector<automation::Workspace> workspaces;
+  test.check(co_await borrower.workspaces(workspaces) == SystemCallError::kSuccess &&
+                 std::ranges::contains(workspaces, "Aside", &automation::Workspace::name),
+             "which has the name it was lent with");
+  listed = co_await test.windows(borrower);
+  auto theirs = automation::findWindow(listed, "Settings");
+  auto aside = theirs && theirs->aside;
+  listed = co_await test.windows(desktop);
+  theirs = automation::findWindow(listed, "Settings");
+  test.check(aside && theirs && !theirs->aside, "and is that connection's alone");
+  test.check(co_await borrower.use(settings.identifier) == SystemCallError::kSuccess,
+             "a window aside can be said to be used");
+  held->stop();
+  if (co_await test.until([&] { return held->finished(); })) {
+    held.reset();
+  }
+  test.check(co_await settingsBecomes(test, desktop, back),
+             "the connection closing puts the window back");
+  test.check(co_await desktop.workspaces(workspaces) == SystemCallError::kSuccess &&
+                 !std::ranges::contains(workspaces, "Aside", &automation::Workspace::name),
+             "and the workspace goes");
+
+  OnTerminal tui(test);
+  if (!tui.start({"Settings"})) {
+    test.check(false, "tui could not be started");
+    co_return false;
+  }
+  test.check(co_await test.until([&] { return tui.draws("h hides"); }) && tui.type("h") &&
+                 co_await settingsBecomes(test, desktop, hidden) &&
+                 co_await test.until([&] { return tui.draws("h unhides"); }),
+             "tui hides the window it shows");
+  test.check(tui.type("h") && co_await settingsBecomes(test, desktop, back) &&
+                 co_await test.until([&] { return tui.draws("h hides"); }),
+             "and brings it back");
+  test.check(tui.type("h") && co_await settingsBecomes(test, desktop, hidden) &&
+                 co_await tui.ends("\003") && co_await settingsBecomes(test, desktop, back),
+             "as ending it does");
+  co_return true;
+}
+
+// Opens Settings from tui's list, running already or not.
+base::Async<bool> choosesSettings(Test &test, OnTerminal &tui) {
   test.check(co_await test.until([&] { return tui.draws("Window") && tui.draws("Application"); }),
              "tui lists the windows and the applications");
   // To the first application, and down to Settings.
@@ -333,8 +399,27 @@ base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop) {
   while (chosen && !tui.draws("\u203a Settings")) {
     chosen = tui.type("\033[B") && co_await test.until([&] { return tui.draws("\u203a "); });
   }
-  test.check(chosen && tui.type("\r") && co_await test.until([&] { return tui.draws("q leaves"); }),
-             "an application opened from tui is shown in it");
+  co_return chosen &&tui.type("\r") && co_await test.until([&] { return tui.draws("q leaves"); });
+}
+
+// Uses tui with Settings: running already, as the suite starts it, and then opened from the list.
+base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop,
+                           std::unique_ptr<automation::Desktop> &borrower, uint32_t own) {
+  const char *arguments[] = {"Settings"};
+  base::SpawnRequest request;
+  request.name = "Settings";
+  request.arguments = arguments;
+  request.argumentCount = 1;
+  uint64_t settings = 0;
+  auto running = !base::spawn(request, &settings);
+  auto automatable = [](const automation::Window *window) { return window && window->automatable; };
+  OnTerminal tui(test);
+  if (!running || !co_await settingsBecomes(test, desktop, automatable) ||
+      !co_await hides(test, desktop, borrower, own) || !tui.start({})) {
+    test.check(false, "Settings and tui could not be started");
+    co_return false;
+  }
+  test.check(co_await choosesSettings(test, tui), "an application running already is shown in tui");
   test.check(tui.type("q") && co_await test.until([&] { return tui.draws("q quits"); }),
              "q goes back to the lists");
   test.check(co_await tui.ends("q"), "and from them ends tui");
@@ -342,6 +427,46 @@ base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop) {
   uint64_t ended = 0;
   int status = 0;
   (void)base::waitFor(settings, true, &ended, &status);
+  auto gone = [](const automation::Window *window) { return !window; };
+  if (!co_await settingsBecomes(test, desktop, gone)) {
+    test.check(false, "Settings' window did not close");
+    co_return false;
+  }
+
+  // Not running, so its window opens in tui's workspace, and joins the one shown as tui ends.
+  uint32_t here = 0;
+  for (const auto &window : co_await test.windows(desktop)) {
+    here = window.identifier == own ? window.workspace : here;
+  }
+  for (auto closes : {false, true}) {
+    OnTerminal again(test);
+    if (!again.start({})) {
+      test.check(false, "tui could not be started again");
+      co_return false;
+    }
+    test.check(co_await choosesSettings(test, again), "an application opened from tui is shown");
+    if (!closes) {
+      test.check(co_await settingsBecomes(test, desktop,
+                                          [&](const automation::Window *window) {
+                                            return window && window->workspace != here &&
+                                                   !window->shown && !window->focused;
+                                          }),
+                 "it opens off screen");
+      test.check(co_await again.ends("\003") &&
+                     co_await settingsBecomes(test, desktop,
+                                              [&](const automation::Window *window) {
+                                                return window && window->workspace == here &&
+                                                       !window->focused;
+                                              }),
+                 "and joins the workspace shown as tui ends");
+      continue;
+    }
+    test.check(again.type("x") && co_await settingsBecomes(test, desktop, gone),
+               "x closes the window");
+    test.check(co_await test.until([&] { return again.draws("q quits"); }) &&
+                   co_await again.ends("q"),
+               "which leaves the lists");
+  }
   co_return true;
 }
 
@@ -684,7 +809,7 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
         "tui prints the window");
   check(co_await test.program("tui", {"no such window"}) == 1, "tui reports a refusal");
   (void)co_await tuiOnTerminal(test, model, host, identifier);
-  (void)co_await tuiOpens(test, desktop);
+  (void)co_await tuiOpens(test, desktop, reached.borrower, window.identifier);
 
   // The highlight an inspector shows, which the compositor draws; how it looks is checked by eye.
   check(co_await desktop.highlight(window.identifier, {4, 4, 40, 20}) == SystemCallError::kSuccess,
@@ -876,6 +1001,9 @@ int useAutomation() {
     reached.dialog->stop();
   }
   reached.desktop.stop();
+  if (reached.borrower) {
+    reached.borrower->stop();
+  }
   if (reached.chooser) {
     reached.chooser->stop();
   }

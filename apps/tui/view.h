@@ -22,9 +22,11 @@
 namespace desktop::tui {
 
 // What a key asks of the window: an action of a control's, some number of times; a value for it; an
-// order for a table; or closing what is open, which names no control.
+// order for a table; or closing what is open, which names no control. The last three are for the
+// window on the screen, or the one a row of the list is for: hiding it or bringing it back, going
+// to it, and closing it.
 struct Request {
-  enum class Kind : uint8_t { Execute, Set, Sort, Dismiss };
+  enum class Kind : uint8_t { Execute, Set, Sort, Dismiss, Hide, Visit, Close };
   Kind kind = Kind::Execute;
   std::string path = {};
   description::Action action = description::Action::Activate;
@@ -57,8 +59,19 @@ public:
   // The window shown took another title.
   void rename(std::string title) { title_ = std::move(title); }
 
+  // Whether keys are for something begun in the window, such as text being typed.
+  bool busy() const { return list_ || look_.typing || look_.column; }
+
   // Something opened over the window shown, or closed, that Escape closes.
   void closes(bool closes) { ways_.closes = closes; }
+
+  // The windows there are keys for: the control the keyboard is on for them to be for it, or any
+  // where that is empty, and whether it is hidden.
+  struct Real {
+    std::string on;
+    bool hidden = false;
+  };
+  void has(std::vector<Real> real) { real_ = std::move(real); }
 
   // The rows of a table, or lines of a text, to read for it to be drawn on a screen `height` rows
   // tall.
@@ -111,10 +124,12 @@ private:
   std::vector<Request> pressOutline(const description::Node &node, bool right) const;
   void drawList(Canvas &canvas, int top, int bottom) const;
   std::string hint() const;
-  std::string keys() const;
+  const Real *real() const;
+  std::vector<std::string> keys() const;
 
   std::string title_;
   Ways ways_;
+  std::vector<Real> real_;
   description::Node tree_;
   Look look_;
   std::vector<Place> places_;
