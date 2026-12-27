@@ -29,12 +29,16 @@ typing reaches the window when it is finished.
 | Enter, Space | Presses, toggles or selects; opens a combo box's list; starts typing in a field, slider, spin box or color picker, after what it holds |
 | A digit, in a spin box, or `#` in a color picker | Starts typing in place of what it holds |
 | Up, Down, Page Up, Page Down, Home, End, in a table | Move its selection; Enter opens the row |
+| s, in a table | Goes to its header: Left and Right choose a column, Enter sorts by it, and again the other way, and s or Escape goes back |
+| Right, Left, in an outline | Open and close the row; or go to the first row beneath it, and to the one it is beneath |
+| Up, Down, Page Up, Page Down, Home, End, in a text of many lines | Scroll it |
 | Left, Right, on a slider, spin box or tabs | Step it |
+| Escape | Closes the dialog, popup or menu over the window without choosing anything |
 | Ctrl+L | Draws the screen again |
 | q | Leaves the window, for the list if it was chosen there |
 | Ctrl+C | Quits |
 
-The first line always says how to leave. Letters are `tui`'s own until Enter starts typing, so `q` works
+The first line always says how to leave, and when Escape closes something. Letters are `tui`'s own until Enter starts typing, so `q` works
 wherever the keyboard is but while something is being typed.
 
 While typing, Enter gives the control what was typed and then runs a field's action, as Enter in the
@@ -46,7 +50,8 @@ control's tooltip, and why the window refused something.
 
 When the window opens a dialog, popup or menu that offers its controls, `tui` shows that until it
 closes. One that does not, such as a [file dialog](../../services/open.md#the-powerbox), has to be
-answered on the screen, and the last line says so.
+answered on the screen, and the last line says so; Escape closes a context menu there. A popup that
+hangs from a control opens only in a window with the focus, which the Terminal `tui` runs in has.
 
 ## How a window is laid out
 
@@ -63,9 +68,15 @@ over without the vocabulary having to describe it:
 - A table and a scroll region are laid out by themselves and take the rows left over, with `▴` and `▾`
   at a region's edge where there is more. A region shows all it holds as it is scrolled, whatever
   part of it the window has in view.
+- A text of many lines, as an editor has, takes the rows left over too, and starts where the
+  window's caret is. A line too long for it goes on below, and a tab reaches the next eighth column.
+- A picture is drawn in the middle of its place, two of its pixels to a cell, one above the other,
+  as `▀` in the color of the first on the color of the second. The window makes it that small
+  (`Automation.image`), so what is sent is what is shown. Where the window is printed rather than
+  shown, a picture is only named.
 - A window taller than the terminal scrolls as a whole.
 
-Colors are the terminal's own but for a color picker's. A control that cannot be used is gray, and
+Colors are the terminal's own but for a color picker's and a picture's. A control that cannot be used is gray, and
 the one with the keyboard is reversed.
 
 Where its input or output is not a terminal, `tui` prints the window once, 100 columns wide, or as
@@ -77,12 +88,10 @@ the screen whatever sizes and counts the window gives, which `tui_test.cpp` chec
 
 ## What it does not show
 
-- **What a program draws itself**: a [text editor](../../library/ui/editor.md)'s text, a picture, a
-  film, a graph's line. A graph shows its reading. The Terminal's window and the windows of programs
-  in Linux offer no controls at all.
-- **What automation does not reach**: context menus, and dismissing a menu or popup without choosing
-  from it. A table cannot be sorted by its header, nor an outline's row opened or closed.
-- **Text of several lines** is shown but not edited, since setting it takes one line.
+- **What a program draws itself**, such as a film or a graph's line. A graph shows its reading. The
+  Terminal's window, Chromium's and the windows of programs in Linux offer no controls at all.
+- **A context menu's items**, which automation does not reach.
+- **Text of several lines** is shown but not edited, and without its selection or colors.
 - Home and End in a table of more than 64 rows select the first row whose first cell reads as the
   one there does.
 

@@ -53,16 +53,30 @@ Area sane(const Area &area) {
           std::max(0.0f, within(area.height))};
 }
 
-int countOf(const description::Table &table) {
-  return static_cast<int>(std::min<uint64_t>(table.count, 1 << 20));
-}
+// Rows and lines are counted up to this many, and a picture's pixels across and down.
+constexpr uint64_t kMost = 1 << 20;
+
+int counted(uint64_t count) { return static_cast<int>(std::min(count, kMost)); }
+int countOf(const description::Table &table) { return counted(table.count); }
 
 int rowsFor(float height) {
   return std::max(1, static_cast<int>(std::lround(height / kUnitsToRow)));
 }
 
 // What a control is drawn as.
-enum class Kind : uint8_t { Text, Line, Field, Lines, Bar, Tabs, Rule, Table, Region, Space };
+enum class Kind : uint8_t {
+  Text,
+  Line,
+  Field,
+  Lines,
+  Bar,
+  Tabs,
+  Rule,
+  Table,
+  Region,
+  Picture,
+  Space,
+};
 
 // Something a window shows, and where it goes. It needs `least` columns and would have `natural`;
 // one that stretches takes the share of the width it has in the window. One that grows takes the
@@ -201,9 +215,29 @@ Table columnsIn(const description::Table &table, std::optional<int> width) {
   return result;
 }
 
+// Whether a control shows a picture there is something to draw of.
+bool pictured(const Node &node) {
+  return node.image && node.image->width > 0 && node.image->height > 0;
+}
+
+// The rows a picture takes drawn as large as it is in up to `width` columns, two pixels to a row.
+int rowsOf(const description::Image &image, int width) {
+  auto wide = static_cast<double>(std::min<uint64_t>(image.width, kMost));
+  auto tall = static_cast<double>(std::min<uint64_t>(image.height, kMost));
+  return std::max(1, static_cast<int>(std::ceil(std::min<double>(width, wide) * tall / wide / 2)));
+}
+
 // How much of its size a control needs, by what it is. False for one that shows nothing.
-bool measure(Item &item) {
+bool measure(Item &item, const Look &look) {
   const auto &node = *item.node;
+  if (look.pictures && pictured(node)) {
+    item.kind = Kind::Picture;
+    item.least = 4;
+    item.natural = std::clamp(static_cast<int>(item.box.width / kUnitsToColumn), 4, 2 * kWidest);
+    item.stretches = item.grows = true;
+    item.height = 1;
+    return true;
+  }
   auto text = [&](Kind kind, int least) {
     item.kind = kind;
     item.natural = std::max(1, columnsOf(wording(node)));
@@ -241,7 +275,7 @@ bool measure(Item &item) {
       item.least = item.natural = 12;
       item.stretches = item.grows = true;
       item.height = kLeastRows;
-      item.most = std::max(kLeastRows, static_cast<int>(wrapped(node.value, 1 << 20).size()));
+      item.most = std::max(kLeastRows, counted(node.lines->count));
       return true;
     }
     item.kind = Kind::Field;
@@ -305,7 +339,7 @@ bool measure(Item &item) {
 
 // Gathers what a window shows under a node, stopping at each scroll region, which is laid out by
 // itself, and at each table.
-void gather(const Node &node, const Node &from, std::vector<Item> &items) {
+void gather(const Node &node, const Node &from, const Look &look, std::vector<Item> &items) {
   auto bounds = sane(node.bounds);
   auto add = [&](Kind kind, Area box) -> Item & {
     Item item;
@@ -341,12 +375,12 @@ void gather(const Node &node, const Node &from, std::vector<Item> &items) {
     Item item;
     item.node = &node;
     item.box = bounds;
-    if (measure(item)) {
+    if (measure(item, look)) {
       items.push_back(std::move(item));
     }
   }
   for (const auto &child : node.children) {
-    gather(child, from, items);
+    gather(child, from, look, items);
   }
 }
 
@@ -597,6 +631,115 @@ std::pair<std::string, int> typed(const Typing &typing, int width) {
   return {before + after, columnsOf(before)};
 }
 
+// A line of a text with its tabs as the spaces to every eighth column, broken to a width.
+std::vector<std::string> brokenLine(std::string_view line, int width) {
+  std::string spread;
+  int column = 0;
+  for (size_t at = 0; at < line.size();) {
+    auto end = std::min(line.find('\t', at), line.size());
+    spread += line.substr(at, end - at);
+    column += columnsOf(line.substr(at, end - at));
+    if (end < line.size()) {
+      auto spaces = 8 - column % 8;
+      spread.append(static_cast<size_t>(spaces), ' ');
+      column += spaces;
+    }
+    at = end + 1;
+  }
+  return wrapped(spread, width);
+}
+
+// Draws a text from the line it is scrolled to, long lines going on below, with a bar at its right
+// that says there is more and shows it has the keyboard.
+void drawLines(const Item &item, const Look &look, Laid &laid) {
+  const auto &node = *item.node;
+  const auto &text = *node.lines;
+  auto width = std::max(1, item.width - 1), shown = item.height, count = counted(text.count);
+  auto given = [&](int line) -> const std::string * {
+    auto index = static_cast<uint64_t>(line);
+    return index >= text.first && index - text.first < text.lines.size()
+               ? &text.lines[index - text.first]
+               : nullptr;
+  };
+
+  // The last line it can start at has the end of the text at the bottom.
+  int last = 0;
+  for (int line = count, rows = 0; line-- > 0;) {
+    const auto *said = given(line);
+    rows += said ? static_cast<int>(brokenLine(*said, width).size()) : 1;
+    if (rows > shown) {
+      last = std::min(line + 1, count - 1);
+      break;
+    }
+  }
+  // At first, where the window's caret is.
+  auto found = look.scrolled.find(node.path);
+  auto caret = std::isfinite(node.current)
+                   ? static_cast<int>(std::clamp(node.current, 0.0f, static_cast<float>(count)))
+                   : 0;
+  auto offset = std::clamp(
+      found != look.scrolled.end() ? found->second : revealed(0, caret, 1, shown, count), 0, last);
+  laid.scrolled[node.path] = offset;
+  laid.rows[node.path] = shown;
+
+  Style style{.faint = !node.enabled};
+  auto line = offset, row = 0;
+  bool lacking = false;
+  for (; row < shown && line < count; ++line) {
+    const auto *said = given(line);
+    if (!said) {
+      lacking = true;
+      ++row;
+      continue;
+    }
+    for (const auto &part : brokenLine(*said, width)) {
+      if (row < shown) {
+        laid.canvas.put(item.row + row++, item.column, part, style, width);
+      }
+    }
+  }
+  if (lacking) {
+    auto screen = static_cast<uint64_t>(shown), from = static_cast<uint64_t>(offset);
+    laid.wants.push_back(
+        {.path = node.path, .first = from > screen ? from - screen : 0, .count = 3 * screen});
+  }
+  Style bar{.reverse = look.focus == node.path};
+  for (int each = 0; each < shown; ++each) {
+    auto more = (each == 0 && offset > 0) ? "▴" : (each == shown - 1 && offset < last) ? "▾" : " ";
+    laid.canvas.put(item.row + each, item.column + item.width - 1, more, bar, 1);
+  }
+}
+
+// Draws a picture in the middle of its place, or its name until it has been given.
+void drawPicture(const Item &item, const Look &look, Laid &laid) {
+  const auto &node = *item.node;
+  Want want{.path = node.path,
+            .identity = node.image->identity,
+            .width = static_cast<uint32_t>(std::max(1, item.width)),
+            .height = static_cast<uint32_t>(2 * item.height)};
+  auto found = look.given.find(node.path);
+  auto held = found != look.given.end();
+  if (!held || found->second.pixels.image.identity != want.identity ||
+      found->second.want.width != want.width || found->second.want.height != want.height) {
+    laid.wants.push_back(want);
+  }
+  // One given for before the picture or the terminal changed stands until the next comes.
+  if (held) {
+    const auto &image = found->second.pixels.image;
+    auto rows = static_cast<int>(std::min<uint64_t>((uint64_t{image.height} + 1) / 2, kMost));
+    auto columns = counted(image.width);
+    if (columns > 0 && columns <= item.width && rows <= item.height) {
+      laid.canvas.draw(item.row + (item.height - rows) / 2,
+                       item.column + (item.width - columns) / 2, found->second.pixels);
+      return;
+    }
+  }
+  auto name = "(" + (node.name.empty() ? "picture" : node.name) + ")";
+  auto columns = std::min(columnsOf(name), item.width);
+  laid.canvas.put(item.row + (item.height - 1) / 2, item.column + (item.width - columns) / 2, name,
+                  {.faint = true}, columns);
+}
+
 void drawTable(const Item &item, const Look &look, Laid &laid) {
   static const description::Table kNone;
   const auto &node = *item.node;
@@ -627,6 +770,16 @@ void drawTable(const Item &item, const Look &look, Laid &laid) {
     laid.canvas.style(item.row, item.column, item.width, {.underline = true});
     line(item.row, [&](size_t index) { return titleOf(table, index); },
          {.bold = focused, .underline = true});
+    // The one being chosen to sort by.
+    if (int column = item.column + kChosen; focused && look.column) {
+      for (size_t index = 0; index < columns.widths.size(); ++index) {
+        auto width = std::min(columns.widths[index], item.column + item.width - column);
+        if (index == *look.column) {
+          laid.canvas.style(item.row, column, width, {.bold = true, .reverse = true});
+        }
+        column += columns.widths[index] + kGap;
+      }
+    }
   }
   if (count == 0) {
     laid.canvas.put(item.row + columns.titles, item.column + kChosen, "(none)",
@@ -639,7 +792,7 @@ void drawTable(const Item &item, const Look &look, Laid &laid) {
     }
     const auto &row = table.rows[static_cast<size_t>(index)];
     auto at = item.row + columns.titles + each;
-    Style style{.reverse = focused && row.selected, .faint = !node.enabled};
+    Style style{.reverse = focused && !look.column && row.selected, .faint = !node.enabled};
     laid.canvas.style(at, item.column, item.width, style);
     laid.canvas.put(at, item.column, row.selected ? "›" : " ", style, 1);
     line(at, [&](size_t column) { return cellOf(row, column); }, style);
@@ -715,26 +868,12 @@ void drawItem(const Item &item, const Look &look, Laid &laid) {
     canvas.put(row, item.column + item.width - 1, mark, style, 1);
     return;
   }
-  case Kind::Lines: {
-    auto lines = wrapped(node.value, item.width);
-    auto offset = std::clamp(scrolledTo(look, node.path), 0,
-                             std::max(0, static_cast<int>(lines.size()) - item.height));
-    laid.scrolled[node.path] = offset;
-    laid.rows[node.path] = item.height;
-    if (node.value.empty() && !node.settable) {
-      canvas.put(item.row, item.column, "The text is shown only in the window.",
-                 {.reverse = focused, .faint = true}, item.width);
-      return;
-    }
-    for (int each = 0; each < item.height; ++each) {
-      canvas.style(item.row + each, item.column, item.width, {.underline = focused});
-      if (offset + each < static_cast<int>(lines.size())) {
-        canvas.put(item.row + each, item.column, lines[static_cast<size_t>(offset + each)],
-                   {.underline = focused}, item.width);
-      }
-    }
+  case Kind::Lines:
+    drawLines(item, look, laid);
     return;
-  }
+  case Kind::Picture:
+    drawPicture(item, look, laid);
+    return;
   case Kind::Bar: {
     auto share = (node.current - node.minimum) / (node.maximum - node.minimum);
     share = std::isfinite(share) ? std::clamp(share, 0.0f, 1.0f) : 0;
@@ -794,7 +933,7 @@ Laid layIn(const Node &root, int width, std::optional<int> height, const Look &l
   Laid laid;
   laid.scrolled = look.scrolled;
   std::vector<Item> items;
-  gather(root, root, items);
+  gather(root, root, look, items);
   if (items.empty() || width <= 0) {
     laid.canvas = Canvas(width, height.value_or(1));
     return laid;
@@ -822,6 +961,8 @@ Laid layIn(const Node &root, int width, std::optional<int> height, const Look &l
       item.inside = layIn(*item.node, item.width - 1, std::nullopt, look, item.node->path);
       item.most = std::max(1, item.inside->canvas.height());
       item.height = std::min(item.height, item.most);
+    } else if (item.kind == Kind::Picture) {
+      item.most = rowsOf(*item.node->image, item.width);
     }
   }
   grow(items, height);
@@ -840,6 +981,7 @@ Laid layIn(const Node &root, int width, std::optional<int> height, const Look &l
         }
       }
       laid.rows.insert(inside.rows.begin(), inside.rows.end());
+      laid.wants.insert(laid.wants.end(), inside.wants.begin(), inside.wants.end());
       for (auto place : inside.places) {
         // One in a region inside this one keeps its place in that.
         place.row += item.row - offset;
@@ -858,10 +1000,7 @@ Laid layIn(const Node &root, int width, std::optional<int> height, const Look &l
 }
 } // namespace
 
-bool multiline(const Node &node) {
-  return node.role == Role::TextField &&
-         (node.bounds.height > 3 * kUnitsToRow || node.value.contains('\n'));
-}
+bool multiline(const Node &node) { return node.role == Role::TextField && node.lines; }
 
 std::optional<int> selectedRow(const Node &table) {
   auto count = table.table ? countOf(*table.table) : 0;

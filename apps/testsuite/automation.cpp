@@ -210,56 +210,96 @@ struct Reached {
   window::Window trusted;
 };
 
-// Runs tui on a pseudoterminal, on the window, with the keyboard in its first field.
-base::Async<bool> tuiOnTerminal(Test &test, Model &model, std::string window) {
-  int master = -1, slave = -1;
-  winsize size = {.ws_row = 40, .ws_col = 100, .ws_xpixel = 0, .ws_ypixel = 0};
-  if (openpty(&master, &slave, nullptr, nullptr, &size)) {
-    test.check(false, "a pseudoterminal could not be made");
-    co_return false;
+// tui running on a pseudoterminal.
+class OnTerminal {
+public:
+  explicit OnTerminal(Test &test) : test_(test) {}
+  ~OnTerminal() { close(master_); }
+
+  bool start(std::vector<const char *> arguments) {
+    int slave = -1;
+    winsize size = {.ws_row = 70, .ws_col = 100, .ws_xpixel = 0, .ws_ypixel = 0};
+    if (openpty(&master_, &slave, nullptr, nullptr, &size)) {
+      return false;
+    }
+    (void)fcntl(master_, F_SETFL, O_NONBLOCK);
+    arguments.insert(arguments.begin(), "tui");
+    base::SpawnRequest request;
+    request.name = "tui";
+    request.arguments = arguments.data();
+    request.argumentCount = arguments.size();
+    request.input = request.output = request.error = slave;
+    auto started = !base::spawn(request, &id_) && !base::childProcess(id_, &child_);
+    close(slave);
+    return started;
   }
-  (void)fcntl(master, F_SETFL, O_NONBLOCK);
-  const char *arguments[] = {"tui", window.c_str()};
-  base::SpawnRequest request;
-  request.name = "tui";
-  request.arguments = arguments;
-  request.argumentCount = 2;
-  request.input = request.output = request.error = slave;
-  uint64_t id = 0;
-  ProcessHandle child;
-  auto started = !base::spawn(request, &id) && !base::childProcess(id, &child);
-  close(slave);
-  if (!started) {
-    close(master);
+
+  // Whether it has drawn `text` since keys were last typed.
+  bool draws(std::string_view text) {
+    char buffer[4096];
+    for (ssize_t count; (count = read(master_, buffer, sizeof buffer)) > 0;) {
+      drawn_.append(buffer, static_cast<size_t>(count));
+    }
+    return drawn_.contains(text);
+  }
+  bool type(std::string_view keys) {
+    drawn_.clear();
+    return write(master_, keys.data(), keys.size()) == static_cast<ssize_t>(keys.size());
+  }
+
+  // Whether `keys` have it end as it should, having given the terminal back.
+  base::Async<bool> ends(std::string_view keys) {
+    auto left = type(keys) && co_await test_.until([this] { return draws("\033[?1049l"); });
+    (void)co_await base::Awaitable(test_.executor, child_);
+    (void)base::handleClose(child_);
+    uint64_t ended = 0;
+    int status = -1;
+    co_return !base::waitFor(id_, true, &ended, &status) && ended == id_ && status == 0 && left;
+  }
+
+private:
+  Test &test_;
+  int master_ = -1;
+  uint64_t id_ = 0;
+  ProcessHandle child_;
+  std::string drawn_;
+};
+
+// Shows the window in tui, with the keyboard in its first field.
+base::Async<bool> tuiOnTerminal(Test &test, Model &model, ui::WindowHost &host,
+                                std::string window) {
+  OnTerminal tui(test);
+  if (!tui.start({window.c_str()})) {
     test.check(false, "tui could not be started");
     co_return false;
   }
-  std::string drawn;
-  auto draws = [&](std::string_view text) {
-    char buffer[4096];
-    for (ssize_t count; (count = read(master, buffer, sizeof buffer)) > 0;) {
-      drawn.append(buffer, static_cast<size_t>(count));
-    }
-    return drawn.contains(text);
-  };
-  auto type = [&](std::string_view keys) {
-    drawn.clear();
-    return write(master, keys.data(), keys.size()) == static_cast<ssize_t>(keys.size());
-  };
-  test.check(co_await test.until([&] { return draws("From hey"); }), "tui draws the window");
-  test.check(type("\r!\r") && co_await test.until([&] { return model.name.get() == "From hey!"; }),
+  test.check(co_await test.until([&] { return tui.draws("From hey"); }), "tui draws the window");
+  test.check(tui.type("\r!\r") &&
+                 co_await test.until([&] { return model.name.get() == "From hey!"; }),
              "a field typed in on a terminal is set");
-  test.check(type("\t\t ") && co_await test.until([&] { return !model.agree.get(); }),
+  test.check(tui.type("\t\t ") && co_await test.until([&] { return !model.agree.get(); }),
              "a check box is reached with Tab and cleared with Space");
-  test.check(co_await test.until([&] { return draws("[ ] Agree"); }), "tui draws what changed");
-  test.check(type("\003") && co_await test.until([&] { return draws("\033[?1049l"); }),
-             "Ctrl+C gives the terminal back");
-  (void)co_await base::Awaitable(test.executor, child);
-  (void)base::handleClose(child);
-  uint64_t ended = 0;
-  int status = -1;
-  test.check(!base::waitFor(id, true, &ended, &status) && ended == id && status == 0, "tui ends");
-  close(master);
+  test.check(co_await test.until([&] { return tui.draws("[ ] Agree"); }), "tui draws what changed");
+  // The text is the last control, and before it are the outline and the table.
+  test.check(tui.type("\033[F\f") &&
+                 co_await test.until([&] { return tui.draws("line 1") && tui.draws("\u2580"); }),
+             "tui draws a text and a picture");
+  test.check(tui.type("\033[Z\033[C") && co_await test.until([&] { return model.opened; }) &&
+                 co_await test.until([&] { return tui.draws("leaf"); }),
+             "Right opens an outline's row");
+  test.check(tui.type("\033[Zs\r") && co_await test.until([&] {
+    return model.sort.get() == ui::TableSort{"size", false};
+  }),
+             "a table is sorted from its header");
+  model.asking = true;
+  model.dismissed = false;
+  host.invalidate();
+  test.check(co_await test.until([&] { return tui.draws("[Agree]") && tui.draws("Esc closes"); }),
+             "tui shows a dialog the window opens");
+  test.check(tui.type("\033") && co_await test.until([&] { return model.dismissed; }) &&
+                 !model.agreed && co_await test.until([&] { return tui.draws("Order"); }),
+             "Escape closes the dialog");
+  test.check(co_await tui.ends("\003"), "Ctrl+C ends tui and gives the terminal back");
   co_return true;
 }
 
@@ -601,7 +641,7 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
             output.contains("[Apply]") && output.contains("file 3"),
         "tui prints the window");
   check(co_await test.program("tui", {"no such window"}) == 1, "tui reports a refusal");
-  (void)co_await tuiOnTerminal(test, model, identifier);
+  (void)co_await tuiOnTerminal(test, model, host, identifier);
 
   // The highlight an inspector shows, which the compositor draws; how it looks is checked by eye.
   check(co_await desktop.highlight(window.identifier, {4, 4, 40, 20}) == SystemCallError::kSuccess,
@@ -710,6 +750,8 @@ int useAutomation() {
   ui::WindowHost *shown = nullptr;
   auto view = [&] {
     auto token = model.lifetime.token();
+    auto text = ui::editor::view("text", model.document);
+    text.height = ui::fixed(80);
     auto root = ui::column(
         "root",
         {ui::label("heading", "Order", ui::LabelStyle::Heading),
@@ -757,8 +799,7 @@ int useAutomation() {
                             .selected = model.branch.bind(),
                             .outline = true,
                             .disclose = [&model](size_t, bool open) { model.opened = open; }}),
-         ui::editor::view("text", model.document),
-         ui::image("picture", model.picture, "Two colors")});
+         std::move(text), ui::image("picture", model.picture, "Two colors")});
     if (model.asking && !model.dismissed) {
       ui::Popup popup;
       popup.id = "ask";

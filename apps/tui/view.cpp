@@ -38,6 +38,13 @@ const Node *find(const Node &node, const std::string &path) {
   return nullptr;
 }
 
+Request execute(std::string path, Action action, int times = 1) {
+  return {.path = std::move(path), .action = action, .times = std::max(1, times)};
+}
+Request set(std::string path, std::string value) {
+  return {.kind = Request::Kind::Set, .path = std::move(path), .value = std::move(value)};
+}
+
 const Node *focusedIn(const Node &node) {
   if (node.focused && usable(node)) {
     return &node;
@@ -108,6 +115,7 @@ void View::open(std::string title, Ways ways) {
   *this = {};
   title_ = std::move(title);
   ways_ = ways;
+  look_.pictures = true;
   message_ = std::move(message);
 }
 
@@ -119,7 +127,16 @@ const Place *View::place() const {
 
 void View::show(Node tree) {
   tree_ = std::move(tree);
+  answered_.clear();
+  std::erase_if(look_.given, [this](const auto &each) {
+    const auto *node = find(tree_, each.first);
+    return !node || !node->image;
+  });
   const auto *node = focused();
+  if (look_.column && (!node || !node->table || !node->table->sorts ||
+                       *look_.column >= node->table->columns.size())) {
+    look_.column.reset();
+  }
   if (focus_.empty()) {
     // At first, what has the keyboard in the window.
     const auto *there = focusedIn(tree_);
@@ -145,18 +162,42 @@ void View::refocus() {
   focus_ = places_.empty() ? std::string() : places_[index_].path;
 }
 
-View::Rows View::wanted(const Node &table, int height) const {
-  auto count = table.table ? table.table->count : 0;
-  // What is shown is within a screen of the selected row, or of where the table is scrolled to.
+View::Rows View::wanted(const Node &node, int height) const {
+  auto count = node.table ? node.table->count : node.lines ? node.lines->count : 0;
+  // What is shown is within a screen of the selected row, or of where it is scrolled to, which for
+  // a text is at first where its caret is.
   auto screen = static_cast<uint64_t>(std::max(1, height));
   uint64_t from = 0;
-  if (auto selected = selectedRow(table)) {
+  if (auto selected = selectedRow(node)) {
     from = static_cast<uint64_t>(*selected);
-  } else if (auto found = look_.scrolled.find(table.path); found != look_.scrolled.end()) {
+  } else if (auto found = look_.scrolled.find(node.path); found != look_.scrolled.end()) {
     from = static_cast<uint64_t>(std::max(0, found->second));
+  } else if (node.lines && node.current > 0) {
+    from = static_cast<uint64_t>(std::min(node.current, 1e9f));
   }
   auto first = from > screen ? from - screen : 0;
   return {std::min(first, count), 3 * screen};
+}
+
+std::optional<Want> View::want() const {
+  auto lacks = [this](const Want &want) { return !std::ranges::contains(answered_, want); };
+  auto found = std::ranges::find_if(wants_, lacks);
+  return found == wants_.end() ? std::nullopt : std::optional(*found);
+}
+
+void View::give(const Want &want, description::Lines lines) {
+  answered_.push_back(want);
+  auto *node = const_cast<Node *>(find(tree_, want.path));
+  if (node && node->lines && !lines.lines.empty()) {
+    node->lines = std::move(lines);
+  }
+}
+
+void View::give(const Want &want, description::Pixels pixels) {
+  answered_.push_back(want);
+  if (!pixels.bytes.empty()) {
+    look_.given[want.path] = {want, std::move(pixels)};
+  }
 }
 
 void View::step(int by) {
@@ -233,10 +274,10 @@ std::vector<Request> View::activate(const Node &node) {
     return {};
   }
   if (node.takes(Action::Activate)) {
-    return {{.path = node.path, .action = Action::Activate, .value = {}}};
+    return {execute(node.path, Action::Activate)};
   }
   if (multiline(node)) {
-    say("Text of several lines can be edited only in the window.");
+    say("The text can be edited only in the window.");
   }
   return {};
 }
@@ -289,11 +330,11 @@ std::vector<Request> View::pressTyping(const Key &key) {
   std::vector<Request> requests;
   const auto *node = focused();
   if (node && (text != node->value || node->secret)) {
-    requests.push_back({.path = focus_, .action = {}, .value = text});
+    requests.push_back(set(focus_, text));
   }
   if (node && key.kind == Kind::Enter && node->role == Role::TextField &&
       node->takes(Action::Activate)) {
-    requests.push_back({.path = focus_, .action = Action::Activate, .value = {}});
+    requests.push_back(execute(focus_, Action::Activate));
   }
   look_.typing.reset();
   if (key.kind == Kind::Tab || key.kind == Kind::BackTab) {
@@ -356,7 +397,79 @@ std::vector<Request> View::pressList(const Key &key) {
   if (choice == node->value) {
     return {};
   }
-  return {{.path = focus_, .action = {}, .value = choice}};
+  return {set(focus_, choice)};
+}
+
+// Keys while a table's column is being chosen to sort by.
+std::vector<Request> View::pressHeader(const Key &key) {
+  const auto &table = *focused()->table;
+  auto &column = *look_.column;
+  auto last = table.columns.size() - 1;
+  switch (key.kind) {
+  case Kind::Left:
+    column = column > 0 ? column - 1 : 0;
+    return {};
+  case Kind::Right:
+    column = std::min(column + 1, last);
+    return {};
+  case Kind::Home:
+    column = 0;
+    return {};
+  case Kind::End:
+    column = last;
+    return {};
+  case Kind::Text:
+    if (key.text != " ") {
+      break;
+    }
+    [[fallthrough]];
+  case Kind::Enter: {
+    // As a press on the header does: the column it is sorted by turns around, and one of numbers
+    // begins with the largest.
+    const auto &chosen = table.columns[column];
+    auto again = table.order.column == chosen.key;
+    return {{.kind = Request::Kind::Sort,
+             .path = focus_,
+             .order = {chosen.key, again ? !table.order.descending : chosen.numeric}}};
+  }
+  default:
+    break;
+  }
+  // Any other key is done with it, and Escape and s are only that.
+  look_.column.reset();
+  auto done = key.kind == Kind::Escape || (key.kind == Kind::Text && key.text == "s");
+  return done ? std::vector<Request>{} : press(key);
+}
+
+// Right shows the rows beneath an outline's selected one, or goes to the first of them, and Left
+// hides them, or goes to the row it is beneath.
+std::vector<Request> View::pressOutline(const Node &node, bool right) const {
+  const auto &table = *node.table;
+  auto selected = selectedRow(node);
+  auto index = selected ? static_cast<uint64_t>(*selected) - table.first : table.rows.size();
+  if (index >= table.rows.size()) {
+    return {};
+  }
+  const auto &row = table.rows[index];
+  using description::Disclosure;
+  if (right) {
+    if (row.disclosure == Disclosure::Closed) {
+      return {execute(node.path, Action::Expand)};
+    }
+    if (index + 1 < table.rows.size() && table.rows[index + 1].depth > row.depth) {
+      return {execute(node.path, Action::Increment)};
+    }
+    return {};
+  }
+  if (row.disclosure == Disclosure::Open) {
+    return {execute(node.path, Action::Collapse)};
+  }
+  for (auto above = index; row.depth > 0 && above-- > 0;) {
+    if (table.rows[above].depth < row.depth) {
+      return {execute(node.path, Action::Decrement, static_cast<int>(index - above))};
+    }
+  }
+  return {};
 }
 
 std::vector<Request> View::press(const Key &key) {
@@ -371,11 +484,13 @@ std::vector<Request> View::press(const Key &key) {
   if (look_.typing) {
     return pressTyping(key);
   }
+  if (look_.column) {
+    return pressHeader(key);
+  }
 
   const auto *node = focused();
   auto ask = [&](Action action, int times = 1) {
-    return std::vector<Request>{
-        {.path = focus_, .action = action, .times = std::max(1, times), .value = {}}};
+    return std::vector<Request>{execute(focus_, action, times)};
   };
   auto rows = rows_.contains(focus_) ? std::max(1, rows_.at(focus_) - 1) : 10;
   auto table = node && node->role == Role::Table && node->table && node->table->count > 0;
@@ -432,6 +547,9 @@ std::vector<Request> View::press(const Key &key) {
     if (node && adjusted(*node)) {
       return ask(key.kind == Kind::Right ? Action::Increment : Action::Decrement);
     }
+    if (table && node->takes(Action::Expand)) {
+      return pressOutline(*node, key.kind == Kind::Right);
+    }
     move(key.kind);
     return {};
   case Kind::Enter:
@@ -444,6 +562,12 @@ std::vector<Request> View::press(const Key &key) {
     // the keyboard.
     if (key.text == "q") {
       leaving_ = Leaving::Window;
+    } else if (key.text == "s" && table && node->table->sorts) {
+      auto sorted = std::ranges::find(node->table->columns, node->table->order.column,
+                                      &description::Column::key);
+      look_.column = sorted == node->table->columns.end()
+                         ? 0
+                         : static_cast<size_t>(sorted - node->table->columns.begin());
     } else if (node && typed(*node)) {
       if (node->role != Role::TextField && numeric(key.text)) {
         // In place of the number it holds.
@@ -460,6 +584,9 @@ std::vector<Request> View::press(const Key &key) {
       return pressTyping(key);
     }
     return {};
+  case Kind::Escape:
+    return ways_.closes ? std::vector<Request>{{.kind = Request::Kind::Dismiss}}
+                        : std::vector<Request>{};
   default:
     return {};
   }
@@ -476,6 +603,9 @@ std::string View::hint() const {
   }
   if (look_.typing) {
     return "Enter sets it. Escape leaves it as it was.";
+  }
+  if (look_.column) {
+    return "Left and Right choose a column. Enter sorts by it. Escape goes back.";
   }
   const auto *node = focused();
   if (!node) {
@@ -497,6 +627,16 @@ std::string View::hint() const {
     } else if (node->table) {
       said = std::to_string(node->table->count) + (node->table->count == 1 ? " row" : " rows");
     }
+    if (node->table && node->table->sorts && node->table->count > 0) {
+      said += "  s sorts";
+    }
+    break;
+  case Role::TextField:
+    if (multiline(*node)) {
+      auto top = look_.scrolled.find(focus_);
+      said = "Line " + std::to_string(top == look_.scrolled.end() ? 1 : top->second + 1) + " of " +
+             std::to_string(node->lines->count);
+    }
     break;
   default:
     break;
@@ -513,7 +653,7 @@ std::string View::keys() const {
     // Letters are typed.
     return "Ctrl+C quits";
   }
-  return ways_.quits ? "q quits" : "q leaves";
+  return std::string(ways_.closes ? "Esc closes  " : "") + (ways_.quits ? "q quits" : "q leaves");
 }
 
 // Draws the open list in a box below its combo box, or above it where there is more room.
@@ -584,6 +724,7 @@ View::Screen View::draw(int width, int height) {
   }
   look_.scrolled = std::move(laid.scrolled);
   rows_ = std::move(laid.rows);
+  wants_ = std::move(laid.wants);
 
   Screen screen{Canvas(width, height), {}};
   screen.canvas.paint(laid.canvas, 0, inside, top, 0);

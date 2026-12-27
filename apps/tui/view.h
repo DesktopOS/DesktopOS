@@ -21,12 +21,16 @@
 
 namespace desktop::tui {
 
-// What a key asks of the window: an action, some number of times, or without one a value.
+// What a key asks of the window: an action of a control's, some number of times; a value for it; an
+// order for a table; or closing what is open, which names no control.
 struct Request {
-  std::string path;
-  std::optional<description::Action> action;
+  enum class Kind : uint8_t { Execute, Set, Sort, Dismiss };
+  Kind kind = Kind::Execute;
+  std::string path = {};
+  description::Action action = description::Action::Activate;
   int times = 1;
-  std::string value;
+  std::string value = {};
+  description::Order order = {};
   bool operator==(const Request &) const = default;
 };
 
@@ -35,24 +39,30 @@ struct Request {
 // of its controls. See apps/tui/README.md#keys.
 class View {
 public:
-  // Shows a window's controls as they are now, each table with the rows `wanted` says. What has the
-  // keyboard keeps it while it is still there.
+  // Shows a window's controls as they are now, each table and text with the rows `wanted` says.
+  // What has the keyboard keeps it while it is still there.
   void show(description::Node tree);
 
   // What the keys that go out of a window do, which the first line says: whether `q` ends the
-  // program rather than going back to the list of windows.
+  // program rather than going back to the list of windows, and whether Escape closes something, as
+  // it does a dialog.
   struct Ways {
     bool quits = false;
+    bool closes = false;
   };
 
   // Shows another window: nothing of the one before is kept.
   void open(std::string title, Ways ways);
 
-  // The rows of a table to read for it to be drawn on a screen `height` rows tall.
+  // Something opened over the window shown, or closed, that Escape closes.
+  void closes(bool closes) { ways_.closes = closes; }
+
+  // The rows of a table, or lines of a text, to read for it to be drawn on a screen `height` rows
+  // tall.
   struct Rows {
     uint64_t first = 0, count = 0;
   };
-  Rows wanted(const description::Node &table, int height) const;
+  Rows wanted(const description::Node &node, int height) const;
 
   // Takes a key, and gives what it asks of the window, in order.
   std::vector<Request> press(const Key &key);
@@ -69,6 +79,13 @@ public:
     std::optional<std::pair<int, int>> caret;
   };
   Screen draw(int width, int height);
+
+  // What the last drawing lacked, if there is anything that has not been answered since the window
+  // was last shown, and the answers to it, which the next drawing shows. One with nothing in it
+  // leaves what was drawn.
+  std::optional<Want> want() const;
+  void give(const Want &want, description::Lines lines);
+  void give(const Want &want, description::Pixels pixels);
 
   const std::string &focus() const { return focus_; }
 
@@ -87,6 +104,8 @@ private:
   std::vector<Request> activate(const description::Node &node);
   std::vector<Request> pressTyping(const Key &key);
   std::vector<Request> pressList(const Key &key);
+  std::vector<Request> pressHeader(const Key &key);
+  std::vector<Request> pressOutline(const description::Node &node, bool right) const;
   void drawList(Canvas &canvas, int top, int bottom) const;
   std::string hint() const;
   std::string keys() const;
@@ -97,6 +116,7 @@ private:
   Look look_;
   std::vector<Place> places_;
   std::map<std::string, int> rows_;
+  std::vector<Want> wants_, answered_;
   std::string focus_;
   size_t index_ = 0; // Of the control with the keyboard among `places_`.
   std::optional<List> list_;

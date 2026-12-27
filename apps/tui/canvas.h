@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <cstdint>
+#include <description/node.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,7 +18,7 @@ namespace desktop::tui {
 
 // How a cell is drawn. `field` is the underline of what takes text, which a row's plain text says
 // with underscores; `faint` is the terminal's gray, for what cannot be used; and `color` fills the
-// cell with one of its own, 0xRRGGBB.
+// cell with one of its own, 0xRRGGBB, and `ink` draws its character in one.
 struct Style {
   bool bold = false;
   bool underline = false;
@@ -25,6 +26,7 @@ struct Style {
   bool reverse = false;
   bool faint = false;
   std::optional<uint32_t> color = std::nullopt;
+  std::optional<uint32_t> ink = std::nullopt;
   bool operator==(const Style &) const = default;
 };
 
@@ -46,6 +48,9 @@ public:
   // A character that does not print, as an escape is, becomes a space, so nothing a window says of
   // itself reaches the terminal as anything but text. What is outside the canvas is left out.
   void put(int row, int column, std::string_view text, const Style &style, int limit);
+
+  // Draws a picture with its top left corner at a cell, a pixel to a column and two to a row.
+  void draw(int row, int column, const description::Pixels &pixels);
 
   // Restyles cells, keeping their text.
   void style(int row, int column, int width, const Style &style);

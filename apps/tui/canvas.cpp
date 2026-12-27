@@ -164,6 +164,27 @@ void Canvas::put(int row, int column, std::string_view text, const Style &style,
   }
 }
 
+void Canvas::draw(int row, int column, const description::Pixels &pixels) {
+  auto wide = size_t{pixels.image.width}, tall = size_t{pixels.image.height};
+  if (pixels.bytes.size() < wide * tall * 3) {
+    return;
+  }
+  auto pixel = [&](size_t x, size_t y) {
+    const auto *at = &pixels.bytes[(y * wide + x) * 3];
+    return uint32_t{at[0]} << 16 | uint32_t{at[1]} << 8 | at[2];
+  };
+  // The upper half of a cell in one color over a cell filled with the other.
+  for (size_t y = 0; y < tall; y += 2) {
+    for (size_t x = 0; x < wide; ++x) {
+      Style style{.ink = pixel(x, y)};
+      if (y + 1 < tall) {
+        style.color = pixel(x, y + 1);
+      }
+      put(row + static_cast<int>(y / 2), column + static_cast<int>(x), "▀", style, 1);
+    }
+  }
+}
+
 void Canvas::style(int row, int column, int width, const Style &style) {
   for (int each = column; each < column + width; ++each) {
     if (auto *cell = at(row, each)) {
@@ -226,12 +247,16 @@ std::string Canvas::drawn(int row) const {
       line += now.underline || now.field ? ";4" : "";
       line += now.reverse ? ";7" : "";
       line += now.faint ? ";90" : "";
-      if (now.color) {
-        char fill[32];
-        std::snprintf(fill, sizeof fill, ";48;2;%u;%u;%u", (*now.color >> 16) & 0xff,
-                      (*now.color >> 8) & 0xff, *now.color & 0xff);
-        line += fill;
-      }
+      auto colored = [&](const char *which, const std::optional<uint32_t> &color) {
+        if (color) {
+          char code[32];
+          std::snprintf(code, sizeof code, ";%s;2;%u;%u;%u", which, (*color >> 16) & 0xff,
+                        (*color >> 8) & 0xff, *color & 0xff);
+          line += code;
+        }
+      };
+      colored("48", now.color);
+      colored("38", now.ink);
       line += "m";
     }
     line += cell.text;

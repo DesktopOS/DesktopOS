@@ -281,13 +281,19 @@ private:
     finish();
   }
 
-  // Reads the rows each table is drawn with. `height` is the screen's, or none to draw a table as
-  // tall as it is in the window.
+  // Reads the rows each table is drawn with, and the lines each text is. `height` is the screen's,
+  // or none to draw each as tall as it is in the window.
   base::Async<bool> readRows(std::shared_ptr<automation::Controls> controls, Node &node,
                              int height) {
+    auto rows = view_.wanted(node, height ? height : static_cast<int>(node.bounds.height / 10) + 1);
+    if (node.lines) {
+      description::Lines lines;
+      if (co_await controls->lines(node.path, lines, rows.first, rows.count) ==
+          SystemCallError::kSuccess) {
+        node.lines = std::move(lines);
+      }
+    }
     if (node.table) {
-      auto rows =
-          view_.wanted(node, height ? height : static_cast<int>(node.bounds.height / 10) + 1);
       description::Table table;
       if (co_await controls->rows(node.path, table, rows.first, rows.count) ==
           SystemCallError::kSuccess) {
@@ -362,6 +368,7 @@ private:
       const auto *window = windowOf(wanted);
       // `q` goes back to the list, or from it, or from a window named on the command line, quits.
       view_.open(window ? titleOf(*window) : "Windows", {.quits = !wanted || !name_.empty()});
+      view_.closes(wanted != chosen_);
       if (wanted) {
         executor_.spawn(follow(wanted, ++inspection_));
       }
@@ -369,8 +376,15 @@ private:
     if (listing_) {
       view_.show(listing());
     }
-    if (const auto *waiting = dialogOver(shown_); waiting && !waiting->automatable) {
+    // What is open over the window that is not shown here, such as a context menu, Escape can still
+    // close.
+    const auto *waiting = dialogOver(shown_);
+    auto dialog = waiting && waiting->kind == automation::Kind::Dialog;
+    view_.closes(shown_ != chosen_ || (waiting && !dialog));
+    if (dialog) {
       view_.say("A dialog on the screen is waiting: " + titleOf(*waiting) + ".");
+    } else if (waiting) {
+      view_.say("A menu is open on the screen. Escape closes it.");
     }
     draw();
   }
@@ -475,6 +489,39 @@ private:
     }
   }
 
+  // Asks for what the last drawing lacked, pictures and lines that were not read with the window,
+  // until it lacks nothing.
+  base::Task fetch(uint64_t inspection) {
+    while (running_ && inspection == inspection_ && controls_) {
+      auto want = view_.want();
+      if (!want) {
+        break;
+      }
+      // One that is refused is given empty, which leaves what was drawn.
+      auto controls = controls_;
+      description::Lines lines;
+      description::Pixels pixels;
+      if (want->count) {
+        (void)co_await controls->lines(want->path, lines, want->first, want->count);
+      } else {
+        (void)co_await controls->image(want->path, want->width, want->height, pixels);
+      }
+      if (!running_ || inspection != inspection_) {
+        break;
+      }
+      if (want->count) {
+        view_.give(*want, std::move(lines));
+      } else {
+        view_.give(*want, std::move(pixels));
+      }
+      draw();
+    }
+    fetching_ = false;
+    if (running_ && inspection != inspection_) {
+      draw();
+    }
+  }
+
   // Asks the window for what keys asked, one after the other.
   base::Task carry(uint64_t inspection) {
     carrying_ = true;
@@ -483,14 +530,25 @@ private:
       requests_.pop_front();
       auto controls = controls_;
       auto status = SystemCallError::kSuccess;
-      if (!request.action) {
+      switch (request.kind) {
+      case tui::Request::Kind::Set:
         status = co_await controls->set(request.path, request.value);
-      } else if (request.times > kFarther) {
-        status = co_await jump(controls, request);
-      } else {
-        for (int time = 0; time < request.times && status == SystemCallError::kSuccess; ++time) {
-          status = co_await controls->execute(request.path, *request.action);
+        break;
+      case tui::Request::Kind::Sort:
+        status = co_await controls->sort(request.path, request.order);
+        break;
+      case tui::Request::Kind::Dismiss:
+        status = co_await controls->dismiss();
+        break;
+      case tui::Request::Kind::Execute:
+        if (request.times > kFarther) {
+          status = co_await jump(controls, request);
+          break;
         }
+        for (int time = 0; time < request.times && status == SystemCallError::kSuccess; ++time) {
+          status = co_await controls->execute(request.path, request.action);
+        }
+        break;
       }
       // One that closed the window, as a dialog's button does, did what it asked.
       auto closed = status == SystemCallError::kPeerClosed || status == SystemCallError::kCanceled;
@@ -640,6 +698,10 @@ private:
   void draw() {
     auto [rows, columns] = size();
     terminal_.draw(view_.draw(columns, rows));
+    if (!fetching_ && controls_ && view_.want()) {
+      fetching_ = true;
+      executor_.spawn(fetch(inspection_));
+    }
   }
 
   std::string name_; // The window asked for, or empty for the list.
@@ -670,6 +732,7 @@ private:
   uint64_t inspection_ = 0;
   std::deque<tui::Request> requests_;
   bool carrying_ = false;
+  bool fetching_ = false;
 
   std::thread keyboard_;
   int stop_[2] = {-1, -1};

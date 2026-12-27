@@ -29,6 +29,7 @@ using namespace desktop;
 using namespace desktop::tui;
 using description::Action;
 using description::Checked;
+using description::Disclosure;
 using description::Node;
 using description::Role;
 using Kind = Key::Kind;
@@ -279,10 +280,10 @@ std::vector<Request> press(View &view, std::string_view bytes) {
   return requests;
 }
 Request set(std::string path, std::string value) {
-  return {.path = std::move(path), .action = {}, .value = std::move(value)};
+  return {.kind = Request::Kind::Set, .path = std::move(path), .value = std::move(value)};
 }
 Request act(std::string path, Action action, int times = 1) {
-  return {.path = std::move(path), .action = action, .times = times, .value = {}};
+  return {.path = std::move(path), .action = action, .times = times};
 }
 
 void moving() {
@@ -403,6 +404,190 @@ void acting() {
         "Ctrl+C leaves the program");
 }
 
+// A table's order, chosen from its header.
+void sorting() {
+  auto window = form();
+  auto &table = *window.children[0].table;
+  table.columns = {{.key = "name", .title = "Name"},
+                   {.key = "size", .title = "Size", .numeric = true}};
+  table.order = {"name", false};
+  auto sort = [](std::string column, bool descending) {
+    return Request{
+        .kind = Request::Kind::Sort, .path = "pages", .order = {std::move(column), descending}};
+  };
+  auto view = viewOf(window);
+  check(press(view, "s\r") == std::vector{act("pages", Action::Activate)},
+        "a table that does not sort is not sorted");
+  table.sorts = true;
+  view = viewOf(window);
+  check(press(view, "s\033[C\r") == std::vector{sort("size", true)} &&
+            press(view, "\033[D ") == std::vector{sort("name", true)},
+        "s chooses a column, and Enter or Space sorts by it");
+  check(press(view, "s\033[B") == std::vector{act("pages", Action::Increment)},
+        "another s goes back to the rows");
+  check(press(view, "s\033").empty() &&
+            press(view, "\033[B") == std::vector{act("pages", Action::Increment)},
+        "and so does Escape");
+  check(press(view, "s\t").empty() && view.focus() == "image", "Tab goes on from the header");
+  press(view, "\033[Zsq");
+  check(view.leaving() == View::Leaving::Window, "q leaves from the header");
+}
+
+// An outline: two rows, each with rows beneath it, the first open.
+void outlines() {
+  auto at = [](int selected) {
+    using description::Disclosure;
+    auto window = form();
+    auto &made = window.children[0];
+    made.actions.push_back(Action::Expand);
+    made.actions.push_back(Action::Collapse);
+    made.current = static_cast<float>(selected);
+    auto &table = *made.table;
+    auto row = [](std::string name, uint32_t depth, Disclosure disclosure) {
+      description::Row made;
+      made.cells = {std::move(name)};
+      made.depth = depth;
+      made.disclosure = disclosure;
+      return made;
+    };
+    table.rows = {row("a", 0, Disclosure::Open), row("a1", 1, Disclosure::None),
+                  row("a2", 1, Disclosure::None), row("b", 0, Disclosure::Closed)};
+    table.count = 4;
+    table.rows[static_cast<size_t>(selected)].selected = true;
+    return viewOf(window);
+  };
+  auto view = at(3);
+  check(press(view, "\033[C") == std::vector{act("pages", Action::Expand)} &&
+            press(view, "\033[D").empty(),
+        "Right opens a closed row, and Left leaves it");
+  view = at(0);
+  check(press(view, "\033[D") == std::vector{act("pages", Action::Collapse)} &&
+            press(view, "\033[C") == std::vector{act("pages", Action::Increment)},
+        "Left closes an open row, and Right goes into it");
+  view = at(2);
+  check(press(view, "\033[D") == std::vector{act("pages", Action::Decrement, 2)} &&
+            press(view, "\033[C").empty(),
+        "Left goes out to the row it is beneath");
+}
+
+// A window of an editor alone, holding `given` of its `count` lines from `first` on.
+Node editor(uint64_t count, uint64_t first, std::vector<std::string> given, float caret = 0) {
+  auto text = node("text", Role::TextField, {0, 0, 740, 440});
+  text.focusable = true;
+  text.actions = {Action::Focus};
+  text.current = caret;
+  text.lines = {.count = count, .first = first, .lines = std::move(given)};
+  return container("window", Role::Column, {0, 0, 740, 440}, {std::move(text)});
+}
+std::vector<std::string> numbered(int from, int to) {
+  std::vector<std::string> lines;
+  for (int line = from; line < to; ++line) {
+    lines.push_back("line " + std::to_string(line));
+  }
+  return lines;
+}
+
+void texts() {
+  auto view = viewOf(editor(100, 0, numbered(0, 66)));
+  auto screen = view.draw(100, 24).canvas;
+  check(find(screen, "line 0").row == 1 && find(screen, "line 21").row == 22 && !view.want() &&
+            find(screen, "Line 1 of 100").row == 23,
+        "an editor's text fills the screen");
+  press(view, "\033[B");
+  check(find(view.draw(100, 24).canvas, "line 1").row == 1, "Down scrolls it");
+  press(view, "\033[6~");
+  screen = view.draw(100, 24).canvas;
+  check(find(screen, "line 22").row == 1, "and Page Down by a screen, less a line");
+
+  // The end was not read, so it is asked for, and shown once it is given.
+  press(view, "\033[F");
+  auto want = view.want();
+  check(want && want->path == "text" && want->first <= 78 && want->first + want->count >= 100,
+        "lines that were not read are asked for");
+  if (want) {
+    view.give(*want, description::Lines{.count = 100, .first = 50, .lines = numbered(50, 100)});
+  }
+  screen = view.draw(100, 24).canvas;
+  check(find(screen, "line 99").row == 22 && find(screen, "line 78").row == 1 && !view.want(),
+        "and shown once they are given, the last at the bottom");
+
+  auto refused = viewOf(editor(100, 0, {}));
+  want = refused.want();
+  if (want) {
+    refused.give(*want, description::Lines{});
+  }
+  (void)refused.draw(100, 24);
+  check(want && !refused.want(), "what is refused is not asked for again");
+  refused.show(editor(100, 0, {}));
+  (void)refused.draw(100, 24);
+  check(refused.want().has_value(), "until the window changes");
+
+  auto caret = viewOf(editor(100, 0, numbered(0, 100), 60)).draw(100, 24).canvas;
+  check(find(caret, "line 60").row > 0, "it starts where the caret is");
+
+  // Long lines go on below, and tabs reach their stops.
+  auto lines = numbered(0, 30);
+  lines[1] = "\tindented " + std::string(150, 'x');
+  auto broken = viewOf(editor(30, 0, lines)).draw(100, 24).canvas;
+  check(find(broken, "indented") == At{2, 8} && find(broken, "line 2").row == 5,
+        "a long line is broken, with its tabs as spaces");
+  check(press(view, "\r").empty() && press(view, "q").empty() &&
+            view.leaving() == View::Leaving::Window,
+        "q leaves an editor");
+}
+
+void pictures() {
+  auto window = [](uint64_t identity) {
+    auto picture = node("picture", Role::Icon, {0, 0, 740, 400}, "Hills.jpg");
+    picture.enabled = false;
+    picture.image = {.identity = identity, .width = 400, .height = 200};
+    return container("window", Role::Column, {0, 0, 740, 440},
+                     {std::move(picture), button("open", {0, 410, 72, 23}, "Open")});
+  };
+  auto view = viewOf(window(1));
+  auto want = view.want();
+  check(want && want->path == "picture" && !want->count && want->width == 100 &&
+            want->height <= 44 && want->height > 30,
+        "a picture is asked for at the size there is for it");
+  check(find(view.draw(100, 24).canvas, "(Hills.jpg)").row > 0, "and named until it comes");
+  description::Pixels pixels{.image = {.identity = 1, .width = 4, .height = 3}, .bytes = {}};
+  for (int pixel = 0; pixel < 12; ++pixel) {
+    pixels.bytes.insert(pixels.bytes.end(), {static_cast<uint8_t>(pixel), 0, 255});
+  }
+  if (want) {
+    view.give(*want, pixels);
+  }
+  auto screen = view.draw(100, 24).canvas;
+  auto drawn = find(screen, "▀▀▀▀");
+  check(!view.want() && drawn.column == 48 && find(screen, "[Open]").row > drawn.row + 1,
+        "it is drawn in the middle of its place");
+  check(screen.drawn(drawn.row).contains(";48;2;4;0;255;38;2;0;0;255m▀") &&
+            screen.drawn(drawn.row + 1).contains("\033[0;38;2;8;0;255m▀"),
+        "two pixels to a cell, the last row's alone");
+  view.show(window(1));
+  (void)view.draw(100, 24);
+  check(!view.want(), "the same picture is not asked for again");
+  view.show(window(2));
+  screen = view.draw(100, 24).canvas;
+  check(view.want().has_value() && find(screen, "▀▀▀▀") == drawn,
+        "another is, and the one before stands until it comes");
+  check(find(lay(window(1), 100, std::nullopt, {}).canvas, "Hills.jpg").row == 0,
+        "a picture is only named where it is printed");
+}
+
+void closing() {
+  View view;
+  view.open("Ask", {.closes = true});
+  view.show(form());
+  check(find(view.draw(100, 24).canvas, "Esc closes  q leaves").row == 0,
+        "the first line says that Escape closes a dialog");
+  check(press(view, "\t\r\033").empty() &&
+            press(view, "\033") == std::vector{Request{.kind = Request::Kind::Dismiss}},
+        "Escape stops typing, and then closes it");
+  view.closes(false);
+  check(press(view, "\033").empty(), "there is nothing else for it to close");
+}
+
 // Windows and terminals of every shape, which must neither fail nor draw outside the screen: a
 // window's program can say anything of it.
 void anything() {
@@ -455,14 +640,31 @@ void anything() {
       table.count = upTo(3) ? table.rows.size() : random();
       table.first = upTo(3) ? 0 : random();
     }
+    if (upTo(5) == 0) {
+      made.lines = {.count = upTo(2) ? static_cast<uint64_t>(upTo(50)) : random(),
+                    .first = upTo(3) ? 0 : random(),
+                    .lines = {text(), text(), text()}};
+    }
+    if (upTo(5) == 0) {
+      made.image = {.identity = random() % 3,
+                    .width = upTo(5) ? 90u : 0u,
+                    .height = static_cast<uint32_t>(random())};
+    }
+    if (made.table && upTo(1)) {
+      made.table->sorts = true;
+      for (auto &row : made.table->rows) {
+        row.depth = static_cast<uint32_t>(upTo(3));
+        row.disclosure = static_cast<Disclosure>(upTo(2));
+      }
+    }
     for (int left = depth > 0 ? upTo(6) : 0; left > 0; --left) {
       made.children.push_back(self(self, depth - 1));
     }
     return made;
   };
-  static constexpr std::string_view kKeys[] = {"\t",      "\033[Z", "\033[A", "\033[B", "\033[C",
-                                               "\033[D",  "\r",     " ",      "x",      "\033[5~",
-                                               "\033[6~", "\033[F", "\033[H", "\177",   "\033"};
+  static constexpr std::string_view kKeys[] = {
+      "\t", "\033[Z",  "\033[A",  "\033[B", "\033[C", "\033[D", "\r",   " ",
+      "x",  "\033[5~", "\033[6~", "\033[F", "\033[H", "\177",   "\033", "s"};
   bool inside = true, clean = true;
   for (int round = 0; round < 400; ++round) {
     View view;
@@ -473,6 +675,21 @@ void anything() {
       }
       auto width = 1 + upTo(120), height = 1 + upTo(40);
       auto screen = view.draw(width, height);
+      if (auto want = view.want(); want && upTo(2)) {
+        // An answer of any size, which may not be the one asked for.
+        auto wide = static_cast<uint32_t>(upTo(130)), tall = static_cast<uint32_t>(upTo(90));
+        if (want->count) {
+          view.give(*want, description::Lines{.count = random() % 80,
+                                              .first = want->first,
+                                              .lines = {text(), text(), text()}});
+        } else {
+          view.give(*want,
+                    description::Pixels{
+                        .image = {.identity = random() % 3, .width = wide, .height = tall},
+                        .bytes = std::vector<uint8_t>(upTo(5) ? size_t{wide} * tall * 3 : 5)});
+        }
+        screen = view.draw(width, height);
+      }
       inside = inside && screen.canvas.width() == width && screen.canvas.height() == height;
       for (int row = 0; row < height; ++row) {
         inside = inside && columnsOf(screen.canvas.text(row)) <= width;
@@ -497,6 +714,11 @@ int main() {
   layouts();
   moving();
   acting();
+  sorting();
+  outlines();
+  texts();
+  pictures();
+  closing();
   anything();
   if (!failures) {
     printf("Windows are laid out as text.\n");
