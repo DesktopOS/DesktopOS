@@ -44,6 +44,18 @@ struct Window {
   uint32_t owner = 0;
   std::string application, title;
   bool automatable = false, focused = false, current = false, shown = false;
+
+  // The workspace holding it, or zero for none, and whether that is the one lent to this program.
+  uint32_t workspace = 0;
+  bool aside = false;
+};
+
+// A workspace as Compositor.workspaces lists it: its identifier, its name, and whether it is the
+// one a person is working in.
+struct Workspace {
+  uint32_t identifier = 0;
+  std::string name;
+  bool current = false;
 };
 
 // The word hey and the README use, as the schema spells it: "dialog".
@@ -80,8 +92,20 @@ public:
   // listed.
   base::Async<SystemCallError> highlight(uint32_t window, description::Area area);
 
-  // Stops it, failing the calls waiting on it. It may be destroyed once finished(), or once its
-  // executor has drained.
+  // The workspaces in order, as windows() gives the windows.
+  base::Async<SystemCallError> workspaces(std::vector<Workspace> &into, uint32_t since = 0,
+                                          uint32_t *generation = nullptr);
+
+  // For a program that shows a person a window itself, through its controls, while the window is
+  // off screen: Compositor.lendWorkspace, useWindow, setAside, showWindow and closeWindow.
+  base::Async<SystemCallError> lendWorkspace(std::string name);
+  base::Async<SystemCallError> use(uint32_t window);
+  base::Async<SystemCallError> setAside(uint32_t window, bool aside);
+  base::Async<SystemCallError> show(uint32_t window);
+  base::Async<SystemCallError> close(uint32_t window);
+
+  // Stops it, closing the connection and failing the calls waiting on it. It may be destroyed once
+  // finished(), or once its executor has drained.
   void stop();
   bool finished() const;
 

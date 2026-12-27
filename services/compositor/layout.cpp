@@ -19,6 +19,25 @@ constexpr uint64_t kShare = 1ull << 32;
 
 } // namespace
 
+Layout::Layout(const Layout &other)
+    : width_(other.width_), height_(other.height_), arrivals_(other.arrivals_) {
+  auto copy = [](auto &&self, const Node &node) -> std::unique_ptr<Node> {
+    auto made = std::make_unique<Node>();
+    made->windows = node.windows;
+    made->selected = node.selected;
+    made->sequence = node.sequence;
+    made->kept = node.kept;
+    made->split = node.split;
+    made->ratio = node.ratio;
+    if (!node.leaf()) {
+      made->first = self(self, *node.first);
+      made->second = self(self, *node.second);
+    }
+    return made;
+  };
+  root_ = other.root_ ? copy(copy, *other.root_) : nullptr;
+}
+
 void Layout::halve(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second) {
   if (node.split == Split::kVertical) {
     auto width =
@@ -307,13 +326,13 @@ void Layout::arrive(uint32_t window, uint32_t beside) {
   cleave(*only, leafFor(window), side);
 }
 
-bool Layout::place(uint32_t window, uint32_t stack) {
+bool Layout::place(uint32_t window, uint32_t stack, uint32_t before) {
   auto *node = find(stack);
   if (window == 0 || node == nullptr || holds(window)) {
     return false;
   }
 
-  node->windows.push_back(window);
+  node->windows.insert(std::ranges::find(node->windows, before), window);
   node->selected = window;
   legalize(*root_, {0, 0, width_, height_});
   return true;

@@ -8,6 +8,8 @@
  **********************************************************/
 #include "workspaces.h"
 
+#include <algorithm>
+#include <optional>
 #include <settings/json.h>
 #include <stdio.h>
 #include <string>
@@ -34,6 +36,13 @@ std::vector<std::string> names(const Workspaces &workspaces) {
     names.push_back(workspace.name);
   }
   return names;
+}
+
+std::string text(const Workspaces &workspaces) {
+  std::string text;
+  desktop::settings::Diagnostic error;
+  check("what is saved is JSON", desktop::settings::formatJson(workspaces.save(), text, error));
+  return text;
 }
 } // namespace
 
@@ -1155,6 +1164,272 @@ int main() {
     check("the sets remembered are bounded", workspaces.sets() == Workspaces::kMaximumSets);
     check("an identity too long is refused",
           !workspaces.identify(0, std::string(Workspaces::kMaximumIdentity + 1, 'a')));
+  }
+
+  // A lent workspace takes a window aside and gives it back where it was.
+  {
+    using desktop::compositor::Side;
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    auto &home = workspaces.at(0);
+    home.layout.add(1);
+    home.layout.add(2, 1);
+    home.layout.add(3, 1);
+    home.layout.add(4, 1);
+    home.layout.split(4, Side::kRight);
+    home.layout.select(2);
+    home.floating.add(5, {70, 90, 300, 200});
+    auto tile = home.areaOf(4);
+    uint32_t successor = 0;
+    check("a workspace not lent takes nothing aside",
+          workspaces.create() == 1 && !workspaces.setAside(2, 1, successor));
+    workspaces.erase(1);
+    auto lent = workspaces.lend("Text UI");
+    check("a lent workspace goes last, named, and is not shown",
+          lent == 1 && workspaces.at(1).name == "Text UI" && workspaces.position() == 0);
+    check("a window goes aside", workspaces.setAside(2, lent, successor));
+    check("and its stack shows another", successor == 3 && workspaces.at(0).layout.shown(3));
+    check("a window alone in its stack does too", workspaces.setAside(4, lent, successor));
+    check("whose area its neighbor takes meanwhile",
+          workspaces.at(0).areaOf(3) == Rectangle{0, 0, 1000, 800});
+    check("a tab not shown and a floating one do too",
+          workspaces.setAside(1, lent, successor) && workspaces.setAside(5, lent, successor));
+    check("one already there does not", !workspaces.setAside(1, lent, successor));
+
+    check("the tab goes back in its place, still not shown",
+          workspaces.bringBack(1, successor) &&
+              workspaces.at(0).layout.tabs(3) == std::vector<uint32_t>{1, 3} &&
+              workspaces.at(0).layout.shown(3));
+    check("the one shown goes back shown",
+          workspaces.bringBack(2, successor) &&
+              workspaces.at(0).layout.tabs(3) == std::vector<uint32_t>{1, 2, 3} &&
+              workspaces.at(0).layout.shown(2));
+    check("the one alone gets its area back",
+          workspaces.bringBack(4, successor) && workspaces.at(0).areaOf(4) == tile);
+    check("and the floating one floats where it was",
+          workspaces.bringBack(5, successor) &&
+              workspaces.at(0).floating.areaOf(5) == Rectangle{70, 90, 300, 200});
+    check("a window not in a lent workspace is not brought back",
+          !workspaces.bringBack(5, successor));
+
+    workspaces.at(0).layout.remove(4);
+    check("a stack kept only for a window aside goes once it has been back",
+          workspaces.at(0).layout.stacks().size() == 1);
+  }
+
+  // Ending a lent workspace brings back all of it, and what opened there joins the workspace shown.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.create();
+    workspaces.at(0).layout.add(1);
+    workspaces.at(0).focus = 1;
+    workspaces.at(1).layout.add(2);
+    workspaces.at(1).layout.add(3, 2);
+    workspaces.at(1).fullScreen(3);
+    auto lent = workspaces.lend("Text UI");
+    uint32_t successor = 0;
+    workspaces.setAside(3, lent, successor);
+    workspaces.setAside(2, lent, successor);
+    using Request = Workspaces::Request;
+    check("a window opens there as a tab, though it asks to float",
+          workspaces.openAside(4, "Settings", lent, Request::kFloating) &&
+              workspaces.at(lent).layout.holds(4) &&
+              workspaces.at(lent).layout.stacks().size() == 1);
+    check("and only in a lent one", !workspaces.openAside(5, "Files", 0));
+    workspaces.openAside(5, "Files", lent);
+    workspaces.at(lent).floating.add(6, {10, 10, 300, 200});
+    check("its application's place there is not remembered",
+          workspaces.at(lent).remembered.empty());
+
+    check("it ends", workspaces.reclaim(lent) && workspaces.count() == 2);
+    check("only once", !workspaces.reclaim(1));
+    check("what was set aside is back in its order, the tab shown as before",
+          workspaces.at(1).layout.windows() == std::vector<uint32_t>{2, 3} &&
+              workspaces.at(1).layout.shown(3));
+    check("fullscreen again in a workspace not shown", workspaces.at(1).fullScreen() == 3);
+    check("what opened there is tabs behind what is shown",
+          workspaces.at(0).layout.windows() == std::vector<uint32_t>{1, 4, 5} &&
+              workspaces.at(0).layout.shown(1));
+    check("and what floated there floats", workspaces.at(0).floating.holds(6));
+  }
+
+  // Where a window was can go while it is aside.
+  {
+    using desktop::compositor::Side;
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.create();
+    workspaces.create();
+    workspaces.at(0).layout.add(1);
+    workspaces.at(1).layout.add(2);
+    workspaces.at(2).layout.add(3);
+    auto lent = workspaces.lend("Text UI");
+    uint32_t successor = 0;
+    workspaces.setAside(2, lent, successor);
+    workspaces.setAside(3, lent, successor);
+    workspaces.erase(1);
+    lent = 2;
+    check("one whose workspace was deleted joins the one shown",
+          workspaces.bringBack(2, successor) && workspaces.at(0).layout.holds(2) &&
+              workspaces.at(0).layout.shown(1));
+    check("resetting an arrangement keeps the stack of one aside",
+          workspaces.reset(1) && workspaces.at(1).layout.stacks().size() == 1);
+    workspaces.send(3, 0, successor);
+    check("until a person sends it elsewhere", workspaces.at(1).layout.stacks().empty());
+    check("which is then its place", !workspaces.bringBack(3, successor));
+
+    // With only lent workspaces there is nowhere to go, so the last becomes an ordinary one.
+    workspaces.show(lent);
+    workspaces.erase(0);
+    workspaces.erase(0);
+    check("a lent workspace left alone holds everything",
+          workspaces.count() == 1 && workspaces.at(0).lent && workspaces.at(0).holds(1));
+    check("and stays as any other when it ends",
+          workspaces.reclaim(0) && workspaces.count() == 1 && !workspaces.at(0).lent &&
+              workspaces.at(0).name == "Workspace 1" && workspaces.at(0).holds(3));
+  }
+
+  // Shown when it ends, it gives its place to the one before it, where its windows go. Of two, each
+  // gives back what was first taken from an ordinary workspace.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.create();
+    workspaces.at(0).layout.add(1);
+    workspaces.at(1).layout.add(2);
+    auto first = workspaces.lend("Text UI"), second = workspaces.lend("Text UI");
+    uint32_t successor = 0;
+    workspaces.setAside(1, first, successor);
+    workspaces.setAside(1, second, successor);
+    workspaces.openAside(3, "Files", second);
+    workspaces.show(second);
+    check("a workspace shown that is lent is not where windows land", workspaces.landing() == 1);
+    check("deleting it ends it", workspaces.erase(second) && workspaces.position() == first);
+    check("its windows landing in the nearest that is not", workspaces.at(1).layout.holds(3));
+    check("and one taken twice where it was first", workspaces.at(0).layout.holds(1));
+  }
+
+  // A window that closes aside is remembered where it was, and saving keeps what ending would.
+  {
+    using desktop::compositor::Sleeper;
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.create();
+    using Opened = Workspaces::Opened;
+    workspaces.open(1, "Terminal", 0, {});
+    workspaces.shown().focus = 1;
+    workspaces.open(2, "Files", 1, {});
+    auto tile = workspaces.at(0).areaOf(2);
+    auto lent = workspaces.lend("Text UI");
+    uint32_t successor = 0;
+    auto before = text(workspaces);
+    workspaces.setAside(2, lent, successor);
+    workspaces.show(lent);
+    workspaces.openAside(3, "Settings", lent, Workspaces::Request::kFloating);
+    std::vector<uint32_t> described;
+    auto saved = workspaces.save([&](uint32_t window) {
+      described.push_back(window);
+      return std::optional(Sleeper{"Application", "Title", std::to_string(window)});
+    });
+    check("every window is saved, what opened there as a tab where it lands",
+          described == std::vector<uint32_t>{1, 2, 3});
+    check("saving leaves the lent workspace", workspaces.count() == 3 && workspaces.at(lent).lent);
+    Workspaces again;
+    again.resize(0, 1000, 800);
+    std::string why;
+    check("what is saved restores", again.restore(saved, why));
+    check("without the lent workspace",
+          names(again) == std::vector<std::string>{"Workspace 1", "Workspace 2"});
+
+    workspaces.show(0);
+    workspaces.forget(3);
+    workspaces.forget(2);
+    check("nothing is remembered where a window was only aside",
+          workspaces.at(lent).remembered.empty());
+    check("its application goes back where it was taken from",
+          workspaces.open(4, "Files", 1, {}) == Opened::kTiled &&
+              workspaces.at(0).areaOf(4) == tile);
+    workspaces.reclaim(lent);
+    check("and what is saved reads as it did before any of it", text(workspaces) == before);
+  }
+
+  // Whatever is done in whatever order, no window is lost, each is in one workspace, and what is
+  // saved restores.
+  {
+    uint32_t seed = 1;
+    auto random = [&seed](uint32_t below) {
+      seed = seed * 1103515245 + 12345;
+      return (seed >> 16) % below;
+    };
+    auto lost = 0, refused = 0;
+    for (int round = 0; round < 300; ++round) {
+      Workspaces workspaces;
+      workspaces.resize(0, 1000, 800);
+      std::vector<uint32_t> open;
+      uint32_t next = 1, successor = 0;
+      const char *programs[] = {"Files", "Terminal", "Settings"};
+      for (int step = 0; step < 60; ++step) {
+        auto position = random(static_cast<uint32_t>(workspaces.count()));
+        auto window = open.empty() ? 0 : open[random(static_cast<uint32_t>(open.size()))];
+        switch (random(13)) {
+        case 0:
+          workspaces.create();
+          break;
+        case 1:
+          workspaces.lend("Text UI");
+          break;
+        case 2:
+          workspaces.show(position);
+          break;
+        case 3:
+          workspaces.erase(position);
+          break;
+        case 4:
+          workspaces.reclaim(position);
+          break;
+        case 5:
+          workspaces.send(window, position, successor);
+          break;
+        case 6:
+        case 7:
+          workspaces.setAside(window, position, successor);
+          break;
+        case 8:
+          workspaces.bringBack(window, successor);
+          break;
+        case 9:
+          workspaces.reset(position);
+          break;
+        case 10:
+          workspaces.forget(window);
+          std::erase(open, window);
+          break;
+        case 11:
+          if (workspaces.openAside(next, programs[random(3)], position)) {
+            open.push_back(next++);
+            break;
+          }
+          [[fallthrough]];
+        default:
+          workspaces.open(next, programs[random(3)], window, {100, 100, 300, 300},
+                          random(4) ? Workspaces::Request::kNormal
+                                    : Workspaces::Request::kFloating);
+          open.push_back(next++);
+        }
+      }
+      size_t held = 0;
+      for (const auto &workspace : workspaces.all()) {
+        held += workspace.layout.windows().size() + workspace.floating.order().size();
+      }
+      lost += held != open.size() ||
+              std::ranges::any_of(open, [&](auto each) { return !workspaces.holding(each); });
+      Workspaces again;
+      std::string why;
+      refused += !again.restore(workspaces.save(), why);
+    }
+    check("random changes lose no window", lost == 0);
+    check("and leave what can be restored", refused == 0);
   }
 
   if (failures) {

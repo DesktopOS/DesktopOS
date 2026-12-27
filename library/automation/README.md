@@ -39,14 +39,17 @@ sequenceDiagram
   waiting, and refuses more with `kBusy`.
 - **Listing.** `Compositor.windows` lists every window but the trusted window, tooltips and a
   drag's icon: its identifier, its kind (a window, dialog, panel, popup, menu, HUD surface or
-  overlay), the window it belongs to, its program and title, whether it offers its controls, and
-  whether it is focused, current and on screen. It waits for a change when asked with the
-  generation it last answered, as `Compositor.workspaces` does.
+  overlay), the window it belongs to, its program and title, whether it offers its controls,
+  whether it is focused, current and on screen, and the workspace holding it. It waits for a change
+  when asked with the generation it last answered, as `Compositor.workspaces` does.
 - **Asking.** `Compositor.automate` makes a channel, hands the window one end at its waiting
   `Window.automation` and the asker the other. Calls then go between the two programs directly.
   The window serves [`Automation`](automation.capnp) on its end.
 
-Both calls need `windows:automate`, which a manifest declares and a bundle may not
+A window need not be on screen to be used this way, and a program that shows windows to a person
+itself can [keep them off it](../../services/windows.md#windows-used-off-screen) while it does.
+
+These calls need `windows:automate`, which a manifest declares and a bundle may not
 ([what a bundle may use](../loader.md#what-a-bundle-may-use)). Like any scope it is bounded by the
 launcher's authority, so a program started by one without it does not have it
 ([bounded launches](../loader.md#bounded-launches)). `hey`, `tui`, the Inspector, the Shell and

@@ -60,6 +60,13 @@ struct Drop {
 // Workspaces. See services/windows.md.
 class Layout {
 public:
+  Layout() = default;
+  Layout(Layout &&) = default;
+  Layout &operator=(Layout &&) = default;
+
+  // A copy with the same windows in the same stacks, which changes on its own.
+  Layout(const Layout &other);
+
   // The tree without its windows, for saving an arrangement and restoring it later. A leaf names a
   // stack by its identifier and has no children; a split has both.
   struct Shape {
@@ -99,10 +106,10 @@ public:
   // add() adds it. Adding an existing window does nothing.
   void arrive(uint32_t window, uint32_t beside = 0);
 
-  // Adds a window as the last tab of a stack named by its identifier, and selects it. A collapsed
-  // stack takes back its space. False, changing nothing, for an unknown stack, a window already
-  // held, or zero.
-  bool place(uint32_t window, uint32_t stack);
+  // Adds a window to a stack named by its identifier, and selects it: before the tab `before`, or
+  // last when the stack does not hold that. A collapsed stack takes back its space. False, changing
+  // nothing, for an unknown stack, a window already held, or zero.
+  bool place(uint32_t window, uint32_t stack, uint32_t before = 0);
 
   // The identifier of the stack holding a window, or zero. A stack keeps it for its life, across
   // the splits and moves around it, and it is unique within the layout.

@@ -549,9 +549,22 @@ void Workspaces::receive(Workspace &to, uint32_t window, bool floating, const Re
   }
 }
 
+void Workspaces::drop(size_t position, size_t neighbor) {
+  const auto &going = workspaces_[position];
+  auto *area = areaFor(going.output);
+  if (area->shown == going.identifier) {
+    area->shown = workspaces_[neighbor].identifier;
+  }
+  workspaces_.erase(workspaces_.begin() + static_cast<ptrdiff_t>(position));
+  ++generation_;
+}
+
 bool Workspaces::erase(size_t position) {
   if (position >= workspaces_.size()) {
     return false;
+  }
+  if (workspaces_[position].lent) {
+    return reclaim(position);
   }
   auto neighbor = this->neighbor(position);
   if (neighbor == workspaces_.size()) {
@@ -567,13 +580,7 @@ bool Workspaces::erase(size_t position) {
   for (auto window : going.floating.order()) {
     receive(to, window, true, going.floating.areaOf(window));
   }
-
-  auto *area = areaFor(going.output);
-  if (area->shown == going.identifier) {
-    area->shown = to.identifier;
-  }
-  workspaces_.erase(workspaces_.begin() + static_cast<ptrdiff_t>(position));
-  ++generation_;
+  drop(position, neighbor);
   return true;
 }
 
@@ -584,6 +591,11 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
     return false;
   }
 
+  if (auto away = takeAway(window)) {
+    if (auto home = find(away->workspace); home < workspaces_.size()) {
+      release(workspaces_[home], away->place.stack);
+    }
+  }
   auto &to = workspaces_[position];
   auto floating = from->floating.holds(window);
   auto area = from->floating.areaOf(window);
@@ -600,10 +612,186 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
   }
   if (floating) {
     to.floating.add(window, area);
+  } else if (to.lent) {
+    to.layout.add(window, to.focus);
   } else {
     to.layout.arrive(window, to.focus);
   }
   to.focus = window;
+  return true;
+}
+
+size_t Workspaces::lend(std::string_view name) {
+  auto position = create(name);
+  if (position < workspaces_.size()) {
+    workspaces_[position].lent = true;
+  }
+  return position;
+}
+
+bool Workspaces::setAside(uint32_t window, size_t position, uint32_t &successor) {
+  successor = 0;
+  auto *from = holding(window);
+  if (from == nullptr || position >= workspaces_.size() || !workspaces_[position].lent ||
+      from == &workspaces_[position]) {
+    return false;
+  }
+
+  // One in another lent workspace still goes back to where it was before either.
+  auto away = takeAway(window);
+  if (!away) {
+    auto belonging = applications_.find(window);
+    auto used = belonging == applications_.end() ? 0 : belonging->second.place;
+    away = {window, from->identifier, placeOf(*from, window, used), from->layout.tabs(window),
+            from->layout.shown(window)};
+    if (auto stack = away->place.stack) {
+      away->after.erase(away->after.begin(), std::ranges::find(away->after, window) + 1);
+      from->layout.keep(stack, true);
+    }
+  }
+  send(window, position, successor);
+  away_.push_back(std::move(*away));
+  return true;
+}
+
+std::optional<Workspaces::Away> Workspaces::takeAway(uint32_t window) {
+  auto found = std::ranges::find(away_, window, &Away::window);
+  if (found == away_.end()) {
+    return std::nullopt;
+  }
+  auto away = std::move(*found);
+  away_.erase(found);
+  return away;
+}
+
+size_t Workspaces::landing() const {
+  auto here = position();
+  for (auto sameOutput : {true, false}) {
+    auto good = [&](size_t each) {
+      return !workspaces_[each].lent &&
+             (!sameOutput || workspaces_[each].output == workspaces_[here].output);
+    };
+    for (auto each = here + 1; each-- > 0;) {
+      if (good(each)) {
+        return each;
+      }
+    }
+    for (auto each = here + 1; each < workspaces_.size(); ++each) {
+      if (good(each)) {
+        return each;
+      }
+    }
+  }
+  return workspaces_.size();
+}
+
+bool Workspaces::bringBack(uint32_t window, uint32_t &successor) {
+  successor = 0;
+  auto *from = holding(window);
+  auto fallback = landing();
+  if (from == nullptr || !from->lent || fallback == workspaces_.size()) {
+    return false;
+  }
+
+  auto away = takeAway(window);
+  auto home = away ? find(away->workspace) : workspaces_.size();
+  auto floating = from->floating.holds(window);
+  auto area = from->floating.areaOf(window);
+  if (from->fullscreen == window) {
+    from->fullScreen(0);
+  }
+  if (floating) {
+    from->floating.remove(window);
+  } else {
+    successor = from->layout.remove(window);
+  }
+
+  if (home < workspaces_.size()) {
+    auto &to = workspaces_[home];
+    const auto &place = away->place;
+    auto placed = place.stack == 0;
+    if (placed) {
+      to.floating.add(window, place.area);
+    } else {
+      auto next = std::ranges::find_if(
+          away->after, [&](uint32_t tab) { return to.layout.stack(tab) == place.stack; });
+      auto before = next == away->after.end() ? 0 : *next;
+      auto showing = to.layout.order();
+      placed = to.layout.place(window, place.stack, before);
+      if (placed && !away->shown) {
+        for (auto tab : to.layout.tabs(window)) {
+          if (std::ranges::contains(showing, tab)) {
+            to.layout.select(tab);
+          }
+        }
+      }
+      release(to, place.stack);
+    }
+    if (placed) {
+      // It counts as gone back to the place it had, if no window has gone back there since.
+      if (auto found = applications_.find(window);
+          found != applications_.end() &&
+          std::ranges::none_of(applications_, [&place](const auto &entry) {
+            return entry.second.place == place.used;
+          })) {
+        found->second.place = place.used;
+      }
+      if (place.fullscreen && shownOn(to.output) != &to && to.fullScreen() == 0) {
+        to.fullScreen(window);
+      }
+      return true;
+    }
+  }
+
+  auto &to = workspaces_[fallback];
+  if (floating) {
+    to.floating.add(window, area);
+    return true;
+  }
+  auto showing = to.layout.order();
+  to.layout.add(window, to.focus);
+  for (auto tab : to.layout.tabs(window)) {
+    if (std::ranges::contains(showing, tab)) {
+      to.layout.select(tab);
+    }
+  }
+  return true;
+}
+
+bool Workspaces::reclaim(size_t position) {
+  if (position >= workspaces_.size() || !workspaces_[position].lent) {
+    return false;
+  }
+
+  // The last set aside first, so a stack shows again what it did before any was, then the others.
+  std::vector<uint32_t> windows;
+  for (auto away = away_.rbegin(); away != away_.rend(); ++away) {
+    if (workspaces_[position].holds(away->window)) {
+      windows.push_back(away->window);
+    }
+  }
+  auto tabs = workspaces_[position].layout.windows();
+  auto floating = workspaces_[position].floating.order();
+  windows.insert(windows.end(), tabs.begin(), tabs.end());
+  windows.insert(windows.end(), floating.begin(), floating.end());
+  uint32_t successor = 0;
+  for (auto window : windows) {
+    if (workspaces_[position].holds(window)) {
+      (void)bringBack(window, successor);
+    }
+  }
+
+  auto &ended = workspaces_[position];
+  auto neighbor = this->neighbor(position);
+  if (neighbor < workspaces_.size() && ended.layout.windows().empty() &&
+      ended.floating.order().empty()) {
+    drop(position, neighbor);
+    return true;
+  }
+  std::erase_if(away_, [&ended](const Away &away) { return ended.holds(away.window); });
+  ended.lent = false;
+  ended.name = defaultName();
+  ++generation_;
   return true;
 }
 
@@ -636,6 +824,20 @@ Workspaces::Opened Workspaces::open(uint32_t window, std::string_view applicatio
     shown().fullScreen(window);
   }
   return opened;
+}
+
+bool Workspaces::openAside(uint32_t window, std::string_view application, size_t position,
+                           Request request) {
+  if (position >= workspaces_.size() || !workspaces_[position].lent) {
+    return false;
+  }
+  auto &here = workspaces_[position];
+  if (request != Request::kFloating && !application.empty()) {
+    applications_[window] = {std::string(application), 0};
+  }
+  here.layout.add(window, here.focus);
+  here.focus = window;
+  return true;
 }
 
 Workspaces::Opened Workspaces::place(uint32_t window, std::string_view application, uint32_t beside,
@@ -696,12 +898,21 @@ Remembered *Workspaces::unclaimed(Workspace &workspace, std::string_view applica
 
 uint32_t Workspaces::forget(uint32_t window) {
   auto belonging = applications_.extract(window);
+  auto away = takeAway(window);
   auto *from = holding(window);
   if (from == nullptr) {
     return 0;
   }
-  if (!belonging.empty()) {
-    remember(*from, belonging.mapped().application, belonging.mapped().place, window);
+  if (away) {
+    if (auto home = find(away->workspace); home < workspaces_.size()) {
+      if (!belonging.empty() && !workspaces_[home].lent) {
+        remember(workspaces_[home], belonging.mapped().application, away->place.used, away->place);
+      }
+      release(workspaces_[home], away->place.stack);
+    }
+  } else if (!belonging.empty() && !from->lent) {
+    remember(*from, belonging.mapped().application, belonging.mapped().place,
+             placeOf(*from, window, 0));
   }
   if (from->fullscreen == window) {
     from->fullScreen(0);
@@ -733,8 +944,8 @@ void Workspaces::put(std::vector<Remembered> &places, const Remembered &place, u
 }
 
 void Workspaces::remember(Workspace &workspace, const std::string &application, uint64_t took,
-                          uint32_t window) {
-  auto place = placeOf(workspace, window, ++clock_);
+                          Remembered place) {
+  place.used = ++clock_;
   if (place.stack != 0) {
     workspace.layout.keep(place.stack, true);
   }
@@ -761,9 +972,14 @@ void Workspaces::remember(Workspace &workspace, const std::string &application, 
   }
 }
 
-void Workspaces::release(Workspace &workspace, uint32_t stack) {
+void Workspaces::release(Workspace &workspace, uint32_t stack) const {
   if (stack == 0 || std::ranges::any_of(workspace.remembered, [stack](const auto &entry) {
         return std::ranges::contains(entry.second, stack, &Remembered::stack);
+      })) {
+    return;
+  }
+  if (std::ranges::any_of(away_, [&](const Away &away) {
+        return away.workspace == workspace.identifier && away.place.stack == stack;
       })) {
     return;
   }
@@ -800,12 +1016,21 @@ bool Workspaces::reset(size_t position) {
   workspace.remembered.clear();
   workspace.floats.clear();
   for (auto stack : workspace.layout.stacks()) {
-    workspace.layout.keep(stack, false);
+    release(workspace, stack);
   }
   return true;
 }
 
 settings::Value Workspaces::save(const Describe &describe) const {
+  if (std::ranges::any_of(workspaces_, &Workspace::lent)) {
+    // What a lent workspace leaves as it is reclaimed, as it is when its program ends.
+    auto left = *this;
+    for (auto position = left.count(); position-- > 0;) {
+      (void)left.reclaim(position);
+    }
+    return left.save(describe);
+  }
+
   Value::Array workspaces;
   for (const auto &workspace : workspaces_) {
     // What is remembered, with every window still open counted as closed where it is. They close
@@ -1224,6 +1449,7 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why, const S
     identifiers.push_back(workspace.identifier);
   }
   workspaces_ = std::move(restored);
+  away_.clear();
   sets_ = std::move(sets);
   connections_ = sets_.size();
   auto &first = areas_.front();

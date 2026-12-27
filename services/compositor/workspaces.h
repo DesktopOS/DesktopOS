@@ -77,6 +77,9 @@ struct Workspace {
   // The output it is on, by the number the caller gave that output; see Workspaces::resize.
   uint32_t output = 0;
 
+  // Whether it is lent to a program for as long as it runs. See Workspaces::lend.
+  bool lent = false;
+
   Layout layout;
   Floating floating;
 
@@ -325,9 +328,37 @@ public:
 
   // Deletes a workspace. Its windows go to the one before it on its output, or after it for the
   // first there: tiled ones as tabs of that workspace's focused stack, and floating ones floating
-  // where they were. If it was shown, that workspace is shown instead. False, changing nothing, for
-  // an unknown position or the only workspace on its output.
+  // where they were. If it was shown, that workspace is shown instead. One lent is reclaimed.
+  // False, changing nothing, for an unknown position or the only workspace on its output.
   bool erase(size_t position);
+
+  // Adds a workspace as create() does, lent to a program that uses windows while they are off
+  // screen: setAside() puts windows there, and new ones open there as tabs (open). It is not
+  // saved: save() keeps what reclaiming it would leave.
+  size_t lend(std::string_view name);
+
+  // Moves a window to a lent workspace as send() does, remembering where it was: its stack, which
+  // is kept meanwhile, and its place among the tabs there, or its area, and whether it was
+  // fullscreen. False, changing nothing, as send() is, and for a workspace not lent.
+  bool setAside(uint32_t window, size_t position, uint32_t &successor);
+
+  // Moves a window from a lent workspace back to where setAside() took it from, shown by its stack
+  // if it was, and fullscreen again if its workspace is not on screen. One that was not set aside,
+  // or whose workspace or stack has gone, joins landing() instead, without hiding what is shown
+  // there: a tiled one as a tab of the stack focused there, and a floating one where it floats.
+  // False, changing nothing, for a window in no lent workspace, or with none but lent ones.
+  // `successor` is as send() sets it.
+  bool bringBack(uint32_t window, uint32_t &successor);
+
+  // Ends a lent workspace: every window there is brought back, and it is deleted. If it was shown,
+  // the workspace erase() would show is shown instead. One that is alone on its output, or with
+  // none but lent ones to give its windows to, stays as any other, with a default name. False,
+  // changing nothing, for one not lent.
+  bool reclaim(size_t position);
+
+  // Where a window in a lent workspace goes that was not set aside: the workspace shown, or if that
+  // is lent the nearest that is not, on its output first. count() when every one is lent.
+  size_t landing() const;
 
   // Moves a workspace to another output, keeping its position. One shown is shown there, and that
   // output becomes current; its own output then shows the workspace before it there, or after it
@@ -336,9 +367,9 @@ public:
   bool move(size_t position, uint32_t output);
 
   // Moves a window to another workspace: a tiled one as Layout::arrive places it beside the stack
-  // focused there, shown; a floating one floating where it was. It becomes that workspace's focus,
-  // and has gone back to no place there. False, changing nothing, for a window no workspace holds,
-  // an unknown position, or the workspace it is in.
+  // focused there, shown, or in a lent workspace as a tab; a floating one floating where it was. It
+  // becomes that workspace's focus, and has gone back to no place there. False, changing nothing,
+  // for a window no workspace holds, an unknown position, or the workspace it is in.
   //
   // `successor` is set to the window its old stack now shows, or zero, as Layout::remove returns.
   bool send(uint32_t window, size_t position, uint32_t &successor);
@@ -370,10 +401,17 @@ public:
   Opened open(uint32_t window, std::string_view application, uint32_t beside,
               const Rectangle &floating, Request request = Request::kNormal, bool behind = false);
 
+  // Places a new window in a lent workspace: as a tab, shown, of the stack focused there, whatever
+  // was asked or chosen for its application. A window that asked to float is kept apart from its
+  // application, as open() keeps it. False, changing nothing, for a workspace not lent.
+  bool openAside(uint32_t window, std::string_view application, size_t position,
+                 Request request = Request::kNormal);
+
   // Forgets a window wherever it is, remembering where it was for its application and whether it
   // was fullscreen: the place it went back to moves there and becomes the first, and one that went
-  // back to none adds a place first, the stalest going past kMaximumPlaces. Returns what
-  // Layout::remove does.
+  // back to none adds a place first, the stalest going past kMaximumPlaces. One set aside is
+  // remembered where it was taken from, and nothing is remembered in a lent workspace. Returns
+  // what Layout::remove does.
   uint32_t forget(uint32_t window);
 
   // Records that a person floated a window or put it in the tree, so its application's next window
@@ -528,13 +566,31 @@ private:
   // one, and dropping the stalest past kMaximumPlaces.
   static void put(std::vector<Remembered> &places, const Remembered &place, uint64_t took);
 
-  // Remembers where a window of `application` that went back to the place `took` is in `workspace`,
-  // forgetting the stalest application when there are too many.
+  // Remembers `place` in `workspace` for `application`, in place of the one it had whose `used` is
+  // `took`, forgetting the stalest application when there are too many.
   void remember(Workspace &workspace, const std::string &application, uint64_t took,
-                uint32_t window);
+                Remembered place);
 
-  // Stops keeping a stack nothing in the workspace remembers.
-  static void release(Workspace &workspace, uint32_t stack);
+  // Stops keeping a stack nothing in the workspace remembers and no window set aside was in.
+  void release(Workspace &workspace, uint32_t stack) const;
+
+  // A window setAside() moved, and where it was: the identifier of its workspace, its place there,
+  // whose `used` is that of the place it had gone back to, or zero, the tabs after it in its stack,
+  // and whether its stack showed it.
+  struct Away {
+    uint32_t window = 0;
+    uint32_t workspace = 0;
+    Remembered place;
+    std::vector<uint32_t> after;
+    bool shown = false;
+  };
+
+  // Takes a window's record from `away_`, or nothing for one not set aside. The caller releases its
+  // stack.
+  std::optional<Away> takeAway(uint32_t window);
+
+  // Deletes a workspace holding no windows, showing the one at `neighbor` if it was shown.
+  void drop(size_t position, size_t neighbor);
 
   std::string defaultName() const;
 
@@ -558,5 +614,8 @@ private:
 
   // Counts places remembered, for Remembered::used.
   uint64_t clock_ = 0;
+
+  // The windows set aside, in the order they were.
+  std::vector<Away> away_;
 };
 } // namespace desktop::compositor

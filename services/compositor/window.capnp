@@ -627,6 +627,11 @@ struct WindowListing {
   focused @6 :Bool;
   current @7 :Bool;
   shown @8 :Bool;
+
+  # The workspace holding it, as Compositor.workspaces lists it, or zero for the panel, a popup or
+  # an overlay; and whether that is the caller's own (Compositor.lendWorkspace).
+  workspace @9 :UInt32;
+  aside @10 :Bool;
 }
 
 # A workspace as Compositor.workspaces lists it.
@@ -1124,8 +1129,14 @@ interface Compositor {
   # the ten seconds before comes forward at once instead. Allowing it again replaces what it was
   # allowed. kAccessDenied without `windows:activate`, and kNotReady for an `asker` a person is not
   # using: one that neither has the focus nor had it within the ten seconds, which allows nothing.
+  #
+  # With `behind`, `session` is not to come forward, and nothing is allowed. Then, and for an
+  # `asker` without the focus whose window a borrower shows (useWindow), what `session` opens
+  # without the focus within the ten seconds before or after goes to the borrower's workspace
+  # (lendWorkspace), `asker` being the borrower or that window's program; kNotReady with `behind`
+  # where there is none.
   # See services/windows.md, Activation.
-  allowActivation @24 (session :UInt64, asker :UInt64) -> ();
+  allowActivation @24 (session :UInt64, asker :UInt64, behind :Bool) -> ();
 
   # Locks the session, as Super+L does: every window but the lock screen's (WindowRole.lock) is
   # hidden from every output, which shows its wallpaper, and the pointer and keyboard reach nothing
@@ -1316,6 +1327,43 @@ interface Compositor {
   # or as it closes. The caller's connection closing withdraws it. kAccessDenied without
   # `windows:trusted`. See services/status.md#what-the-desktop-asks.
   attend @53 (programs :List(UInt64), application :Text, line :Text) -> (window :Bool);
+
+  # Lends the caller a workspace named `name`, for windows it shows a person itself, through their
+  # controls, while they are off screen, until its connection closes. It is made after the last once
+  # there is a window for it, and deleted when it holds none and is not shown. When the connection
+  # closes, each window setAside put there goes back to where it was, and the others join the
+  # workspace shown. Lending again renames it. kInvalid for an empty or overlong name, and
+  # kAccessDenied without `windows:automate`. See services/windows.md, Windows used off screen.
+  lendWorkspace @54 (name :Text) -> ();
+
+  # Says which window the caller shows a person now, or zero for none, until it says otherwise or
+  # its connection closes. The window's program ranks as one showing a window (services/windows.md,
+  # Program bands), and a window it opens without the focus goes to the caller's workspace. kNotFound
+  # for a window windows does not list, kNotReady without lendWorkspace, and kAccessDenied without
+  # `windows:automate`.
+  useWindow @55 (window :UInt32) -> ();
+
+  # Puts `window`, with its dialogs or the window it is a dialog of, in the caller's workspace; or
+  # without `aside` takes it out of a workspace lent to any program, back to where it was. One that
+  # opened there, or whose place has gone, joins the workspace shown, behind what is shown there.
+  # The focus stays where it is, unless what had it moved. Nothing for one already where it is
+  # asked to be. kNotFound for a window there is not, kInvalid for one no workspace holds and for
+  # one of a program that launched the caller, as its terminal is, kNoMemory when there are as many
+  # workspaces as there may be, kNotReady without lendWorkspace, and kAccessDenied without
+  # `windows:automate`.
+  setAside @56 (window :UInt32, aside :Bool) -> ();
+
+  # Shows `window` and gives it the focus, as a person choosing it would, for a caller they are
+  # using: one with the focus, or had it within ten seconds, or launched by the program with it, as
+  # one in a terminal is. kNotReady for any other and while the session is locked, kNotFound for a
+  # window there is not, kInvalid for one no workspace holds, and kAccessDenied without
+  # `windows:automate`.
+  showWindow @57 (window :UInt32) -> ();
+
+  # Asks `window` to close, as its frame's close button does: its program decides, and may ask the
+  # person first. kNotFound for a window there is not, kInvalid for one no workspace holds, and
+  # kAccessDenied without `windows:automate`.
+  closeWindow @58 (window :UInt32) -> ();
 }
 
 # What Compositor.showStatus does.

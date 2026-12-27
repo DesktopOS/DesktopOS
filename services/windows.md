@@ -1295,17 +1295,18 @@ one output, and each output shows one of its own; the panel and overlays belong 
 always shown. The compositor starts with one, named "Workspace 1", on the first output, until it
 has read the ones it kept, and an output lit later shows a new one.
 
-One output is current, the one a person is working on: the output of whatever focus moved to
-last, or of the workspace shown last. A new window opens in the workspace it shows, and a dialog
-in its parent's, so a window in a hidden workspace can open one there without being seen. HUD
-surfaces such as the launcher open on it too. Workspaces are kept under `/User` across restarts,
-all on the primary output; see [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such
-as the power prompt, move to each workspace shown on the panel's output, since they are modal to
-the panel. A window in a hidden workspace is treated like a tab waiting behind another: it is not
-drawn, the pointer cannot reach it, and its commits are answered at most about once a second.
-Each workspace uses its output's layout bounds, below the panel on the primary, and a fullscreen
-window covers its own output and hides only the rest of it; [GPU workspace
-transitions](#workspace-transitions) animate its presentation.
+One output is current, the one a person is working on: the output of whatever focus moved to last,
+or of the workspace shown last. A new window opens in the workspace it shows, but for one [used off
+screen](#windows-used-off-screen), and a dialog in its parent's, so a window in a hidden workspace
+can open one there without being seen. HUD surfaces such as the launcher open on it too. Workspaces
+are kept under `/User` across restarts, all on the primary output; see [Keeping
+workspaces](#keeping-workspaces). The panel's dialogs, such as the power prompt, move to each
+workspace shown on the panel's output, since they are modal to the panel. A window in a hidden
+workspace is treated like a tab waiting behind another: it is not drawn, the pointer cannot reach
+it, and its commits are answered at most about once a second. Each workspace uses its output's
+layout bounds, below the panel on the primary, and a fullscreen window covers its own output and
+hides only the rest of it; [GPU workspace transitions](#workspace-transitions) animate its
+presentation.
 
 An output whose display has been away for two seconds gives its workspaces to the primary output,
 hidden and in their places, except that one holding no windows and still named as a new one is
@@ -1491,15 +1492,16 @@ the one last focused in its workspace closing last. The file is state the compos
 than a preference a schema describes, so it is not in the settings store; one small document
 read once and rewritten whole needs nothing more than this.
 
-The compositor reads the file once `/User` appears, which can be after it starts, and writes
-nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
-Restored workspaces keep their identifiers and start on the primary output, and the record of the
-displays connected then puts back what it names, as each later display arriving does. The windows
-that were in them are [asleep](restore.md) where they were, and the stacks with none are collapsed,
-where each window opens as its application goes back to it. Windows already open when
-the file is read are placed again in the workspace shown, and the one fullscreen there asks to
-be again. A file that cannot be read, is not
-JSON, or does not describe workspaces is logged and replaced at the next save.
+The compositor reads the file once `/User` appears, which can be after it starts, and writes nothing
+before then, so a saved arrangement is never replaced by the empty one it starts with. Restored
+workspaces keep their identifiers and start on the primary output, and the record of the displays
+connected then puts back what it names, as each later display arriving does. The windows that were
+in them are [asleep](restore.md) where they were, and the stacks with none are collapsed, where each
+window opens as its application goes back to it. A workspace [lent to a
+program](#windows-used-off-screen) is not kept: the file holds what that program ending would leave.
+Windows already open when the file is read are placed again in the workspace shown, and the one
+fullscreen there asks to be again. A file that cannot be read, is not JSON, or does not describe
+workspaces is logged and replaced at the next save.
 
 `Compositor.closeAll`, which is how a stop begins, saves at once and then stops saving until
 another window opens, so the file holds what was on screen rather than the empty screen the
@@ -1657,24 +1659,25 @@ tablet. Key repeats are forwarded from the device.
 
 `Window.activate` brings a window forward as a person choosing it would: the workspace it is on is
 shown, it becomes the tab its stack shows, it is raised if it floats, another window's fullscreen
-there ends, and it takes focus. A program may do it only just after a person has opened it: the
-Open service calls `Compositor.allowActivation`, which needs `windows:activate`, with the
-program's session as it starts a program or gives a running [single
+there ends, and it takes focus. `Compositor.showWindow` does the same for a program a person is
+[using windows through](#windows-used-off-screen). A program may do it only just after a person has
+opened it: the Open service calls `Compositor.allowActivation`, which needs `windows:activate`, with
+the program's session as it starts a program or gives a running [single
 instance](open.md#single-instances) an opening, naming the program that asked it, and the program
 may then activate one window, or open one that takes the focus, once, within ten seconds
 ([activation.h](compositor/activation.h), tested on the build machine as `window activation`). A
 window of the program that opened without focus in the ten seconds before comes forward at once
 instead, as when a program opens its window before the Open service has asked. The Shell calls it
 too, for an application whose [item on the bar](#items-on-the-bar) a person chose an action of, and
-VmManager for Linux's windows. The program that
-asked must be one a person is using, one that has focus or had it in the last ten seconds, as the
-launcher has as it closes, or one it launched, or one allowed to come forward itself, which passes
-that on; so a program cannot pull the screen to itself by asking the Open service
-to open itself; otherwise `allowActivation` allows nothing and fails with `kNotReady`. Without an
-allowance `Window.activate` fails with `kAccessDenied`; the panel, overlays and dialogs get
-`kNoCall`. The application decides which window an opening brings forward, or opens a new one
-instead, which takes focus as any new window does: [Settings](../apps/settings/README.md) shows the
-domain an opening names and brings its window forward.
+VmManager for Linux's windows. The program that asked must be one a person is using, one that has
+focus or had it in the last ten seconds, as the launcher has as it closes, or one it launched, or
+one allowed to come forward itself, which passes that on; so a program cannot pull the screen to
+itself by asking the Open service to open itself; otherwise `allowActivation` allows nothing and
+fails with `kNotReady`. Without an allowance `Window.activate` fails with `kAccessDenied`; the
+panel, overlays and dialogs get `kNoCall`. The application decides which window an opening brings
+forward, or opens a new one instead, which takes focus as any new window does:
+[Settings](../apps/settings/README.md) shows the domain an opening names and brings its window
+forward.
 
 The suite's `useActivation` starts a child of itself whose window is a tab hidden behind the suite's
 own and shows a new workspace: the child's activation is refused until the suite allows its session,
@@ -2693,6 +2696,39 @@ comes back. There is one at a time; a new one replaces it, and an empty rectangl
 going, or the connection that asked for it closing takes it away. The suite's `useAutomation`
 checks these calls; how the highlight looks is checked by eye.
 
+### Windows used off screen
+
+A program that shows a person other programs' windows itself, through their controls, as
+[`tui`](../apps/tui/README.md) does as text, can keep those windows off the screen meanwhile. There
+is no hidden state for a window: the program is lent a [workspace](#workspaces)
+(`Compositor.lendWorkspace`), an ordinary one but for three things. It is made after the last when
+the first window goes there, and goes when it holds none and is not shown. It is not
+[kept](#keeping-workspaces) across a restart. And it ends when the program's connection closes,
+however the program ended. So a person finds what is in it among their workspaces, and nothing is
+left behind.
+
+- **Windows put aside** (`setAside`) go there with their dialogs, and back when they are asked
+  for or the workspace ends: to their tab or area in the workspace they came from, whose stack is
+  kept, collapsed, if it was left empty, and fullscreen again if that workspace is hidden. One a
+  person has moved since stays where they put it. The focus stays where it was, as in the terminal
+  `tui` runs in, which the caller cannot put aside.
+- **Windows opened through the program** open there as tabs, whatever they asked for or their
+  application remembers, without the focus: those of an application opened with
+  [`behind`](open.md), those a program opens while the caller says it shows a window of it
+  (`useWindow`), and those of what that program has the Open service open, as Files does a file.
+  When the workspace ends they join the workspace shown, behind the tab shown there. One closed
+  there leaves nothing for its application to go back to.
+- **The window used** counts as shown for its [program's band](#program-bands).
+
+A person deleting the workspace ends it the same way, and the program is lent another when it next
+needs one. If there are already as many workspaces as there may be, windows open where they would
+have, behind. `Compositor.windows` says which workspace holds each window and which are in the
+caller's own.
+
+`Workspaces::lend`, `setAside`, `bringBack`, `openAside` and `reclaim` decide where windows go,
+tested on the build machine; the suite's `useAutomation` checks the calls, and that a connection
+closing and `tui` ending put a window back.
+
 ## Screenshots
 
 `Compositor.screenshot` answers with a picture of what the screen shows, for a program given
@@ -2861,16 +2897,16 @@ refusals.
 ## Program bands
 
 The compositor gives each program with a window a [band](../kernel/memory/memory.md#process-bands),
-which orders what the kernel takes memory from first ([bands.h](compositor/bands.h)): focused for the
-program whose window has the keyboard focus, visible for one showing a window, background for one
-whose windows are all hidden, and long hidden once none has shown for five minutes. A window shows
-when it is on a workspace a display in use shows, the tab its stack shows, and not behind a
-fullscreen window. While the session is locked only the lock screen shows, so every other program
-is background, and long hidden after five minutes. A program whose last window closes has its band
-taken back. The band goes to the process the program's windows are charged to, through
-`processSetBand` with the `rank-processes` system right. The policy is tested on the build machine
-as `program bands`, and the suite's `useProcessBands` checks that a focused window ranks its
-program focused.
+which orders what the kernel takes memory from first ([bands.h](compositor/bands.h)): focused for
+the program whose window has the keyboard focus, visible for one showing a window, background for
+one whose windows are all hidden, and long hidden once none has shown for five minutes. A window
+shows when it is on a workspace a display in use shows, the tab its stack shows, and not behind a
+fullscreen window, or when a program shows it to a person [itself](#windows-used-off-screen). While
+the session is locked only the lock screen shows, so every other program is background, and long
+hidden after five minutes. A program whose last window closes has its band taken back. The band goes
+to the process the program's windows are charged to, through `processSetBand` with the
+`rank-processes` system right. The policy is tested on the build machine as `program bands`, and the
+suite's `useProcessBands` checks that a focused window ranks its program focused.
 
 ## Limits
 

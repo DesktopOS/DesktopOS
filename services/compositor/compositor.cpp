@@ -1432,8 +1432,9 @@ public:
   // Lets the program `session` bring one of its windows forward, as Compositor.allowActivation
   // asks for the program `asker`, which must be one a person is using: it has the focus, or had it
   // within Activations::kLifetime. A window of `session`'s that opened without the focus just
-  // before comes forward at once. kNotReady for an asker not in use.
-  desktop::SystemCallError allowActivation(uint64_t session, uint64_t asker);
+  // before comes forward at once. kNotReady for an asker not in use. With `behind`, or for a
+  // program used through a borrower, its windows go to the borrower's workspace instead.
+  desktop::SystemCallError allowActivation(uint64_t session, uint64_t asker, bool behind);
 
   // Records the programs that launched `session`, nearest first, as its connections give them, so
   // a program the focused one launched counts as in use when it asks for another to come forward,
@@ -1682,6 +1683,20 @@ public:
   // Highlights a rectangle of `window`'s content in its logical units for `caller`, or takes the
   // highlight away for an empty one; false for a window not listed. See Compositor.highlight.
   bool highlight(uint32_t window, Rectangle area, const desktop::base::rpc::Server &caller);
+
+  // Compositor.lendWorkspace, useWindow, setAside, showWindow and closeWindow, for the program
+  // `session` on the connection `caller`. See services/windows.md, Windows used off screen.
+  desktop::SystemCallError lendWorkspace(std::string_view name, uint64_t session,
+                                         const desktop::base::rpc::Server &caller);
+  desktop::SystemCallError useWindow(uint32_t window, const desktop::base::rpc::Server &caller);
+  desktop::SystemCallError setAside(uint32_t window, bool aside,
+                                    const desktop::base::rpc::Server &caller);
+  desktop::SystemCallError showWindow(uint32_t window, uint64_t session);
+  desktop::SystemCallError askToClose(uint32_t window);
+
+  // Takes back what a connection given `windows:automate` had of the screen, as it ends: its
+  // highlight and its workspace.
+  void endAutomation(const desktop::base::rpc::Server &caller);
 
   // Answers `context` with the picture it asks for, held in memory charged to `payer`, or fails it:
   // at once, or for a selection once a person has drawn it or will not. See Compositor.screenshot
@@ -3160,6 +3175,7 @@ private:
     uint32_t owner = 0;
     const Entry *entry = nullptr;
     bool focused = false, current = false, shown = false;
+    uint32_t workspace = 0;
   };
   std::vector<Listed> listed();
   size_t listedHash_ = 0;
@@ -3278,6 +3294,52 @@ private:
   };
   std::optional<Highlight> highlight_;
   void placeHighlight();
+
+  // A program lent a workspace (Compositor.lendWorkspace): the connection it asked on and its
+  // session, what the workspace is named and which it is, or zero while it has none, the window it
+  // shows a person, and the programs whose windows open there, each until a time.
+  struct Borrower {
+    const desktop::base::rpc::Server *caller = nullptr;
+    uint64_t session = 0;
+    std::string name;
+    uint32_t workspace = 0;
+    uint32_t window = 0;
+    struct Opening {
+      uint64_t session;
+      uint64_t until;
+    };
+    std::vector<Opening> opening;
+  };
+  static constexpr size_t kMaximumOpenings = 64;
+  std::vector<Borrower> borrowers_;
+  Borrower *borrowerOn(const desktop::base::rpc::Server &caller);
+
+  // The borrower a program is, or that shows a window of it, not counting the panel.
+  Borrower *borrowerOf(uint64_t session);
+
+  // The borrower whose workspace a window `session` opens without the focus goes to, or null.
+  Borrower *borrowerFor(uint64_t session, uint64_t now);
+
+  // The identifier of a borrower's workspace, or zero while it has none, as once a person has
+  // deleted it; and its position, making it if it has none, or count() when there are as many as
+  // there may be.
+  uint32_t lentTo(const Borrower &borrower) const;
+  size_t workspaceOf(Borrower &borrower);
+
+  // Whether a borrower shows a window, or a dialog of it.
+  bool used(uint32_t window);
+
+  // Whether `session` was launched by the program `by`, directly or through others.
+  bool launchedBy(uint64_t session, uint64_t by) const;
+
+  // Sends each dialog to the workspace of the window it belongs to, after windows moved without
+  // them.
+  void gatherDialogs();
+
+  // Arranges the output `key` after windows left or joined its workspaces: the focused window
+  // stays focused and shown if it is still on screen, and otherwise `successor` takes the focus if
+  // it is, or what the output shows would.
+  void settleFocus(uint32_t key, uint32_t successor);
 
   // The screenshot whose selection a person is drawing, if one is. The pointer is withheld from
   // every window meanwhile (Seat::withholdPointer), and each output in use is shaded but for what
@@ -4268,14 +4330,19 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     auto request = presentation == ::Presentation::FULLSCREEN ? Request::kFullscreen
                    : presentation == ::Presentation::FLOATING ? Request::kFloating
                                                               : Request::kNormal;
-    // What each stack shows before it opens, so one that opens without the focus can leave its
-    // stack showing what it did.
-    auto shownBefore = workspaces_.shown().layout.order();
-    auto opened = workspaces_.open(identifier, placedAs.empty() ? application : placedAs,
-                                   seat_.focus(), middle, request, behind);
-    windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
-    if (behind) {
-      placeBehind(identifier, shownBefore);
+    // One opened through a borrower goes to its workspace, if there is one to give it.
+    const auto &placedFor = placedAs.empty() ? application : placedAs;
+    auto *borrower = behind ? borrowerFor(session, monotonicNow()) : nullptr;
+    if (!borrower ||
+        !workspaces_.openAside(identifier, placedFor, workspaceOf(*borrower), request)) {
+      // What each stack shows before it opens, so one that opens without the focus can leave its
+      // stack showing what it did.
+      auto shownBefore = workspaces_.shown().layout.order();
+      auto opened = workspaces_.open(identifier, placedFor, seat_.focus(), middle, request, behind);
+      windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
+      if (behind) {
+        placeBehind(identifier, shownBefore);
+      }
     }
 
     // Where a window this program carried was dropped outweighs everything else: a person put it
@@ -6597,6 +6664,8 @@ bool Screen::deleteWorkspace(size_t position) {
 
   auto &output = outputAt(key);
   output.scene.settleWorkspace();
+  // The windows a lent one gave back went by themselves.
+  gatherDialogs();
   // The windows that came over join the stack focused there as tabs. The one being typed at, if it
   // came, stays shown rather than hiding behind the newest of them.
   if (auto *home = workspaces_.holding(focused); home && home->layout.holds(focused)) {
@@ -6862,6 +6931,15 @@ void Screen::answerWorkspaces() {
 }
 
 void Screen::countWindows() {
+  // A lent workspace nothing is in goes, unless a person is looking at it.
+  for (auto position = workspaces_.count(); position-- > 0;) {
+    const auto &each = workspaces_.at(position);
+    if (each.lent && each.layout.windows().empty() && each.floating.order().empty() &&
+        workspaces_.shownOn(each.output) != &each) {
+      workspaces_.reclaim(position);
+    }
+  }
+
   std::vector<uint32_t> held;
   held.reserve(workspaces_.count());
   for (const auto &workspace : workspaces_.all()) {
@@ -7625,6 +7703,9 @@ std::vector<Screen::Listed> Screen::listed() {
     listing.focused = focused == listing.identifier;
     listing.current = current_ == listing.identifier;
     listing.shown = visible(listing.identifier);
+    if (const auto *workspace = workspaces_.holding(listing.identifier)) {
+      listing.workspace = workspace->identifier;
+    }
     list.push_back(listing);
   }
   return list;
@@ -7641,6 +7722,7 @@ void Screen::noticeWindows() {
     mix(std::hash<std::string>()(listing.entry->service->title()));
     mix(listing.entry->service->offersAutomation() | listing.focused << 1 | listing.current << 2 |
         listing.shown << 3);
+    mix(listing.workspace);
   }
   if (hash == listedHash_) {
     return;
@@ -7661,6 +7743,8 @@ void Screen::answerWindows() {
     if (wait.since == windowsGeneration_) {
       return false;
     }
+    const auto *borrower = borrowerOn(*wait.context.replyTarget().server);
+    auto own = borrower ? lentTo(*borrower) : 0;
     auto results = wait.context.results();
     auto windows = results.initWindows(static_cast<unsigned>(list.size()));
     for (unsigned index = 0; index < windows.size(); ++index) {
@@ -7675,6 +7759,8 @@ void Screen::answerWindows() {
       built.setFocused(listing.focused);
       built.setCurrent(listing.current);
       built.setShown(listing.shown);
+      built.setWorkspace(listing.workspace);
+      built.setAside(own && listing.workspace == own);
     }
     results.setGeneration(windowsGeneration_);
     wait.context.reply();
@@ -7728,6 +7814,210 @@ void Screen::placeHighlight() {
       wake();
     }
   }
+}
+
+desktop::SystemCallError Screen::lendWorkspace(std::string_view name, uint64_t session,
+                                               const desktop::base::rpc::Server &caller) {
+  if (!desktop::compositor::Workspaces::acceptable(name)) {
+    return desktop::SystemCallError::kInvalid;
+  }
+  auto *borrower = borrowerOn(caller);
+  if (!borrower) {
+    borrowers_.push_back({.caller = &caller, .session = session, .name = {}, .opening = {}});
+    borrower = &borrowers_.back();
+  }
+  borrower->name = name;
+  if (auto own = lentTo(*borrower)) {
+    renameWorkspace(workspaces_.find(own), name);
+  }
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::useWindow(uint32_t window,
+                                           const desktop::base::rpc::Server &caller) {
+  auto *borrower = borrowerOn(caller);
+  if (!borrower) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  auto list = listed();
+  if (window && std::ranges::find(list, window, &Listed::identifier) == list.end()) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  borrower->window = window;
+  rankPrograms();
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::setAside(uint32_t window, bool aside,
+                                          const desktop::base::rpc::Server &caller) {
+  auto *borrower = borrowerOn(caller);
+  if (!borrower) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  auto root = rootOf(window);
+  const auto *entry = entryFor(root);
+  if (!entry || entry->withdrawn) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  const auto *from = workspaces_.holding(root);
+  if (!from || entry->session == borrower->session ||
+      launchedBy(borrower->session, entry->session)) {
+    return desktop::SystemCallError::kInvalid;
+  }
+
+  auto key = from->output;
+  uint32_t successor = 0;
+  if (aside) {
+    if (from->identifier == lentTo(*borrower)) {
+      return desktop::SystemCallError::kSuccess;
+    }
+    if (!workspaces_.setAside(root, workspaceOf(*borrower), successor)) {
+      return desktop::SystemCallError::kNoMemory;
+    }
+  } else {
+    if (!from->lent) {
+      return desktop::SystemCallError::kSuccess;
+    }
+    if (!workspaces_.bringBack(root, successor)) {
+      return desktop::SystemCallError::kNotReady;
+    }
+  }
+  gatherDialogs();
+  settleFocus(key, successor);
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::showWindow(uint32_t window, uint64_t session) {
+  auto root = rootOf(window);
+  const auto *entry = entryFor(root);
+  if (!entry || entry->withdrawn) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (!workspaces_.holding(root)) {
+    return desktop::SystemCallError::kInvalid;
+  }
+  noteFocus();
+  if (locked_ || trusted_ ||
+      (!activations_.inUse(session, focusedSession_, monotonicNow()) &&
+       !launchedBy(session, focusedSession_))) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  bringForward(root);
+  return desktop::SystemCallError::kSuccess;
+}
+
+desktop::SystemCallError Screen::askToClose(uint32_t window) {
+  const auto *entry = entryFor(window);
+  if (!entry || entry->withdrawn) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (!workspaces_.holding(window)) {
+    return desktop::SystemCallError::kInvalid;
+  }
+  closeWindow(window);
+  return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::endAutomation(const desktop::base::rpc::Server &caller) {
+  if (highlight_ && highlight_->caller == &caller) {
+    highlight_.reset();
+    placeHighlight();
+  }
+  auto found = std::ranges::find(borrowers_, &caller, &Borrower::caller);
+  if (found == borrowers_.end()) {
+    return;
+  }
+  auto own = lentTo(*found);
+  borrowers_.erase(found);
+  if (own) {
+    deleteWorkspace(workspaces_.find(own));
+  }
+  rankPrograms();
+}
+
+Screen::Borrower *Screen::borrowerOn(const desktop::base::rpc::Server &caller) {
+  auto found = std::ranges::find(borrowers_, &caller, &Borrower::caller);
+  return found == borrowers_.end() ? nullptr : &*found;
+}
+
+Screen::Borrower *Screen::borrowerOf(uint64_t session) {
+  if (!session) {
+    return nullptr;
+  }
+  auto found = std::ranges::find_if(borrowers_, [&](const Borrower &borrower) {
+    const auto *window = entryFor(borrower.window);
+    return borrower.session == session ||
+           (window && window->session == session && workspaces_.holding(borrower.window));
+  });
+  return found == borrowers_.end() ? nullptr : &*found;
+}
+
+Screen::Borrower *Screen::borrowerFor(uint64_t session, uint64_t now) {
+  for (auto &borrower : borrowers_) {
+    std::erase_if(borrower.opening,
+                  [now](const Borrower::Opening &opening) { return opening.until <= now; });
+    if (std::ranges::contains(borrower.opening, session, &Borrower::Opening::session)) {
+      return &borrower;
+    }
+  }
+  auto *borrower = borrowerOf(session);
+  return borrower && borrower->session != session ? borrower : nullptr;
+}
+
+uint32_t Screen::lentTo(const Borrower &borrower) const {
+  auto position = workspaces_.find(borrower.workspace);
+  return position < workspaces_.count() && workspaces_.all()[position].lent ? borrower.workspace
+                                                                            : 0;
+}
+
+size_t Screen::workspaceOf(Borrower &borrower) {
+  if (auto own = lentTo(borrower)) {
+    return workspaces_.find(own);
+  }
+  auto position = workspaces_.lend(borrower.name);
+  borrower.workspace = position < workspaces_.count() ? workspaces_.at(position).identifier : 0;
+  return position;
+}
+
+bool Screen::used(uint32_t window) {
+  return std::ranges::any_of(borrowers_, [&](const Borrower &borrower) {
+    return borrower.window && (borrower.window == window || rootOf(borrower.window) == window);
+  });
+}
+
+bool Screen::launchedBy(uint64_t session, uint64_t by) const {
+  auto found = std::ranges::find_if(lineages_,
+                                    [&](const auto &lineage) { return lineage.first == session; });
+  return by && found != lineages_.end() && std::ranges::contains(found->second, by);
+}
+
+void Screen::gatherDialogs() {
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    auto root = rootOf(identifier);
+    const auto *there = root == identifier ? nullptr : workspaces_.holding(root);
+    if (there && workspaces_.holding(identifier)) {
+      uint32_t ignored = 0;
+      workspaces_.send(identifier, workspaces_.find(there->identifier), ignored);
+    }
+  }
+}
+
+void Screen::settleFocus(uint32_t key, uint32_t successor) {
+  auto focused = seat_.focus();
+  if (auto *home = workspaces_.holding(focused); home && home->layout.holds(focused)) {
+    home->layout.select(focused);
+  }
+  if (focused && visible(focused)) {
+    successor = focused;
+  } else if (!successor || !visible(successor)) {
+    successor = focusIn(*workspaces_.shownOn(key));
+  }
+  arrange(successor, Motion::kEase);
+  if (successor) {
+    focus(successor);
+  }
+  wake();
 }
 
 void Screen::listWindows(desktop::rpc::Compositor::WindowsContext context) {
@@ -8501,17 +8791,30 @@ void Screen::bringForward(uint32_t window) {
   wake();
 }
 
-desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t asker) {
+desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t asker, bool behind) {
   noteFocus();
   auto now = monotonicNow();
-  auto launchedByFocused = [&] {
-    auto found = std::ranges::find_if(lineages_,
-                                      [&](const auto &lineage) { return lineage.first == asker; });
-    return focusedSession_ && (found != lineages_.end()) &&
-           (std::ranges::find(found->second, focusedSession_) != found->second.end());
-  };
+
+  // What a borrower opens, or a program does whose window it shows, a person uses there; and one
+  // opened there may pass that on, as a second instance does that hands its opening to the first.
+  auto *borrower = borrowerOf(asker);
+  borrower = borrower ? borrower : borrowerFor(asker, now);
+  if (borrower && (behind || (borrower->session != asker && focusedSession_ != asker))) {
+    if (borrower->opening.size() >= kMaximumOpenings) {
+      borrower->opening.erase(borrower->opening.begin());
+    }
+    borrower->opening.push_back({session, now + desktop::compositor::Activations::kLifetime});
+    if (auto waiting = activations_.waitingFor(session, now)) {
+      (void)setAside(waiting, true, *borrower->caller);
+    }
+    return desktop::SystemCallError::kSuccess;
+  }
+  if (behind) {
+    return desktop::SystemCallError::kNotReady;
+  }
+
   // One allowed to come forward itself may pass that on.
-  if (!activations_.inUse(asker, focusedSession_, now) && !launchedByFocused() &&
+  if (!activations_.inUse(asker, focusedSession_, now) && !launchedBy(asker, focusedSession_) &&
       !activations_.take(asker, now)) {
     return desktop::SystemCallError::kNotReady;
   }
@@ -9662,7 +9965,7 @@ void Screen::rankPrograms() {
       found = programs.end() - 1;
     }
     found->focused |= identifier == active;
-    found->shown |= visible(identifier);
+    found->shown |= visible(identifier) || (!locked_ && used(identifier));
     if (auto &payer = entry.service->payer(); payer && !rankedPayers_.contains(entry.session)) {
       rankedPayers_.emplace(entry.session, payer);
     }
@@ -11275,10 +11578,7 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(clipboardHistoryWaits_, [&caller](const ClipboardHistoryWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
-  if (highlight_ && highlight_->caller == &caller) {
-    highlight_.reset();
-    placeHighlight();
-  }
+  endAutomation(caller);
   if (selecting_ && selecting_->context.replyTarget().server == &caller) {
     (void)stopSelecting();
   }
@@ -13208,6 +13508,45 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled lendWorkspace(LendWorkspaceContext context) override {
+    if (automating(context, "keep windows in a workspace of its own")) {
+      answer(context, screen_.lendWorkspace(context.params().getName().cStr(), session_,
+                                            *context.replyTarget().server));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled useWindow(UseWindowContext context) override {
+    if (automating(context, "use a window's controls")) {
+      answer(context,
+             screen_.useWindow(context.params().getWindow(), *context.replyTarget().server));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setAside(SetAsideContext context) override {
+    if (automating(context, "move a window")) {
+      auto params = context.params();
+      answer(context, screen_.setAside(params.getWindow(), params.getAside(),
+                                       *context.replyTarget().server));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled showWindow(ShowWindowContext context) override {
+    if (automating(context, "show a window")) {
+      answer(context, screen_.showWindow(context.params().getWindow(), session_));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    if (automating(context, "close a window")) {
+      answer(context, screen_.askToClose(context.params().getWindow()));
+    }
+    co_return;
+  }
+
   desktop::base::rpc::Handled screenshot(ScreenshotContext context) override {
     if (!screenshots_) {
       desktop::base::logWarning("%s may not take screenshots: it was not given "
@@ -13264,7 +13603,7 @@ public:
     }
     auto params = context.params();
     auto asker = params.getAsker() ? params.getAsker() : session_;
-    if (auto status = screen_.allowActivation(params.getSession(), asker);
+    if (auto status = screen_.allowActivation(params.getSession(), asker, params.getBehind());
         status != desktop::SystemCallError::kSuccess) {
       // Routine: the Open service asks for every program it opens, whoever asked it to.
       desktop::base::logDebug("Program %llu may not come forward: the program that asked for it, "
@@ -13374,10 +13713,12 @@ public:
     screen_.forget(caller.transport());
   }
 
-  // As its caller goes, which withdraws what it asks a person at once.
+  // As its caller goes, which withdraws what it asks a person and gives back the windows it kept
+  // off screen at once.
   void ended() {
     if (ending_) {
       screen_.withdraw(*ending_);
+      screen_.endAutomation(*ending_);
     }
   }
   void follow(desktop::rpc::Compositor::Server &caller) {
@@ -13399,6 +13740,16 @@ private:
                               application_.c_str(), what);
     context.fail(desktop::SystemCallError::kAccessDenied);
     return false;
+  }
+
+  // Replies, or fails the call with why not.
+  template <typename Context>
+  static void answer(Context &context, desktop::SystemCallError status) {
+    if (status == desktop::SystemCallError::kSuccess) {
+      context.reply();
+    } else {
+      context.fail(status);
+    }
   }
 
   // Whether this connection may read and change the clipboard's history, failing the call with
@@ -13469,7 +13820,8 @@ private:
   bool crashes_ = false;
   bool kept_ = false;
 
-  // The server this connection's calls arrive on, once a caller may ask what waits for a person.
+  // The server this connection's calls arrive on, for a caller that may ask what waits for a person
+  // or keep windows off screen.
   const desktop::base::rpc::Server *ending_ = nullptr;
 };
 
@@ -13572,7 +13924,7 @@ public:
         parameters.getKept());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
-    if (trusted) {
+    if (trusted || automate) {
       caller.service->follow(*caller.server);
     }
     caller.server->start();

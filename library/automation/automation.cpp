@@ -118,7 +118,7 @@ base::Async<SystemCallError> Desktop::windows(std::vector<Window> &into, uint32_
     into.push_back({listed.getIdentifier(), as<Kind>(listed.getKind()), listed.getOwner(),
                     listed.getApplication().cStr(), listed.getTitle().cStr(),
                     listed.getAutomatable(), listed.getFocused(), listed.getCurrent(),
-                    listed.getShown()});
+                    listed.getShown(), listed.getWorkspace(), listed.getAside()});
   }
   if (generation) {
     *generation = answered.results().getGeneration();
@@ -158,9 +158,77 @@ base::Async<SystemCallError> Desktop::highlight(uint32_t window, Area area) {
   co_return answered.ok() ? SystemCallError::kSuccess : answered.status();
 }
 
+base::Async<SystemCallError> Desktop::workspaces(std::vector<Workspace> &into, uint32_t since,
+                                                 uint32_t *generation) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.workspacesRequest();
+  request.setSince(since);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    co_return answered.status();
+  }
+  into.clear();
+  for (auto listed : answered.results().getWorkspaces()) {
+    into.push_back({listed.getIdentifier(), listed.getName().cStr(),
+                    listed.getIdentifier() == answered.results().getShown()});
+  }
+  if (generation) {
+    *generation = answered.results().getGeneration();
+  }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> Desktop::lendWorkspace(std::string name) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.lendWorkspaceRequest();
+  request.setName(name.c_str());
+  co_return (co_await request.send()).status();
+}
+
+base::Async<SystemCallError> Desktop::use(uint32_t window) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.useWindowRequest();
+  request.setWindow(window);
+  co_return (co_await request.send()).status();
+}
+
+base::Async<SystemCallError> Desktop::setAside(uint32_t window, bool aside) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.setAsideRequest();
+  request.setWindow(window);
+  request.setAside(aside);
+  co_return (co_await request.send()).status();
+}
+
+base::Async<SystemCallError> Desktop::show(uint32_t window) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.showWindowRequest();
+  request.setWindow(window);
+  co_return (co_await request.send()).status();
+}
+
+base::Async<SystemCallError> Desktop::close(uint32_t window) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.closeWindowRequest();
+  request.setWindow(window);
+  co_return (co_await request.send()).status();
+}
+
 void Desktop::stop() {
   if (state_) {
-    state_->transport.stop();
+    state_->transport.close();
   }
 }
 
@@ -439,7 +507,7 @@ base::Async<SystemCallError> Controls::settle(uint64_t *generation) {
   co_return SystemCallError::kSuccess;
 }
 
-void Controls::stop() { state_->transport.stop(); }
+void Controls::stop() { state_->transport.close(); }
 
 bool Controls::finished() const { return state_->transport.finished(); }
 } // namespace desktop::automation
