@@ -61,6 +61,11 @@ call `clockPageChanged`. The kernel writes them as a sequence lock: the sequence
 while it does, and a reader reads it before and after the figures and the counter and
 tries again if it was odd or changed.
 
+The kernel and the base library are built together, so the page has no version. It holds
+only what is the same for every program: a process asks for its own ID with `objectInfo`,
+as it does for another's, and the C library keeps each thread's ID in its control block,
+where `gettid()` reads it.
+
 `useClockPage` in the suite checks that the monotonic clock read this way never goes
 back, on one thread or between two, that the kernel's own reading falls between two of
 the program's, that a 20 ms sleep the kernel times takes at least 20 ms on it, and that

@@ -4,9 +4,6 @@ The kernel starts the statically linked Loader from the boot archive. The Loader
 then constructs other processes, resolves their libraries and starts their first
 thread. The kernel bootstrap loader does not perform user-space dynamic linking.
 
-The proposed kernel-owned data mapping and auxiliary-vector discovery are described
-in [the user-runtime proposal](../kernel/user-runtime-proposal.md).
-
 The boot archive supplies services needed to mount the system volume. After the
 installed catalog is available, the system's programs are resolved through the
 namespace under three directories, with shared libraries in `/Desktop/Libraries`:
