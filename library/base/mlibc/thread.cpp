@@ -479,7 +479,8 @@ void Sysdeps<ThreadExit>::operator()() {
 }
 
 // The calling thread's ID, from the kernel rather than the control block. mlibc only asks before a
-// control block exists and caches the answer there.
+// control block exists, and keeps the answer there, which is where gettid() then finds it: programs
+// such as Chromium call that as often as if it cost nothing.
 //
 // Without it every thread would report mlibc's fallback constant, and since mlibc's locks identify
 // holders by ID, every thread would appear to hold every lock.
@@ -494,5 +495,5 @@ pid_t currentThreadId() {
 
 pid_t Sysdeps<FutexTid>::operator()() { return currentThreadId(); }
 
-pid_t Sysdeps<GetTid>::operator()() { return currentThreadId(); }
+pid_t Sysdeps<GetTid>::operator()() { return static_cast<pid_t>(this_tid()); }
 } // namespace mlibc

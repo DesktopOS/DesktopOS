@@ -30664,6 +30664,22 @@ static int useThreads() {
   // sysdep.
   debugf("The main thread is %d.\n", gettid());
 
+  // Answered from the thread's control block: Chromium asks as often as if it cost nothing. A few
+  // system calls are the counting's own.
+  constexpr uint64_t kAsked = 1000;
+  auto callsBefore = desktop::base::threadSystemCalls();
+  bool same = true;
+  for (uint64_t i = 0; i < kAsked; ++i) {
+    same = (gettid() == gettid()) && same;
+  }
+  auto calls = desktop::base::threadSystemCalls() - callsBefore;
+  if (!same || (calls >= kAsked)) {
+    desktop::base::logError("Asking for the thread's ID %llu times made %llu system calls.",
+                            static_cast<unsigned long long>(2 * kAsked),
+                            static_cast<unsigned long long>(calls));
+    return 1;
+  }
+
   // mlibc's default guard is one page. A smaller request is rounded up by PrepareStack, while zero
   // opts out; both threads running shows the guarded and unguarded paths each leave a usable stack
   // above their guard.
