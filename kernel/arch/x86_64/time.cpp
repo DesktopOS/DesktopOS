@@ -25,7 +25,7 @@
 namespace desktop::kernel {
 
 std::atomic<uint64_t> RealtimeClockOffset;
-uint64_t TscCyclesInOneMicrosecond;
+CounterRate TscRate;
 
 // Programs this processor's comparator for nextLocalDeadline(), or stops it if there is nothing to
 // wait for. An initial count of zero stops the timer rather than firing it, so "nothing pending"
@@ -49,23 +49,23 @@ static void armLocalTimerAtTimerLevel() {
   setApicTimer((deadline < now) ? 0 : (deadline - now));
 }
 
-// Added to the counter's reading so the clock carries on from where it stopped across a suspend,
-// whose wake restarts the counter. Only changed while every other processor is stopped; see
-// resumeMonotonicClock.
-static uint64_t MonotonicOffset;
+// Added to the counter's reading, in its counts, so the clock carries on from where it stopped
+// across a suspend, whose wake restarts the counter. Only changed while every other processor is
+// stopped; see resumeMonotonicClock.
+static uint64_t CounterOffset;
 
 uint64_t getMonotonicTicks() {
-  return (readTimeStampCounter() / TscCyclesInOneMicrosecond) + MonotonicOffset;
+  return TscRate.microseconds(readTimeStampCounter() + CounterOffset);
 }
 
 void resumeMonotonicClock(uint64_t microseconds) {
   // Unsigned arithmetic wraps, so this is also right if the counter kept running through the sleep
   // and now reads ahead of `microseconds`.
-  MonotonicOffset = microseconds - (readTimeStampCounter() / TscCyclesInOneMicrosecond);
+  CounterOffset = TscRate.counts(microseconds) - readTimeStampCounter();
   clockPageChanged();
 }
 
-uint64_t monotonicCycleOffset() { return MonotonicOffset * TscCyclesInOneMicrosecond; }
+uint64_t monotonicCycleOffset() { return CounterOffset; }
 
 void rearmLocalTimer() {
   InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
@@ -84,8 +84,9 @@ void setRealtimeClock(uint64_t microseconds) {
 void clockFigures(ClockPage &into) {
   // rdtscp runs in user mode, since CR4.TSD is never set.
   into.source = static_cast<uint32_t>(ClockSource::kTimeStampCounter);
-  into.ticksPerMicrosecond = TscCyclesInOneMicrosecond;
-  into.monotonicOffset = MonotonicOffset;
+  into.frequency = TscRate.hertz();
+  into.multiplier = TscRate.multiplier();
+  into.counterOffset = CounterOffset;
   into.realtimeOffset = RealtimeClockOffset.load(std::memory_order_relaxed);
 }
 

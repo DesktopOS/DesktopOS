@@ -481,9 +481,9 @@ not a measure of computation in general.
 # Timers and preemption
 
 Both architectures arm their timers in microseconds:
-[`setApicTimer`](arch/x86_64/apic.cpp) scales by the calibrated APIC cycles per
-millisecond, and aarch64 [scales to counter ticks](arch/aarch64/time.cpp). The
-scheduler has no periodic tick; each timer is one-shot.
+[`setApicTimer`](arch/x86_64/apic.cpp) scales by the APIC timer's rate, and aarch64
+[scales to counter ticks](arch/aarch64/time.cpp), both rounding up
+([time.md](time.md#the-counters-rate)). The scheduler has no periodic tick; each timer is one-shot.
 
 Two deadlines are kept apart, both per processor:
 

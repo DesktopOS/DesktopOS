@@ -448,7 +448,7 @@ static void ipiCallOn(uint64_t targets, IpiFunction function, void *context) {
 #ifdef DBG
   // Poll the clock because this wait blocks dispatch-level timers.
   // A timeout must stop the system: outstanding CPUs may still reference the caller's context.
-  const bool watch = TscCyclesInOneMicrosecond != 0;
+  const bool watch = TscRate.known();
   const auto started = watch ? getMonotonicTicks() : 0;
   unsigned spins = 0;
 #endif

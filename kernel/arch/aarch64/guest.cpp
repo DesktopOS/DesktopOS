@@ -362,7 +362,7 @@ bool Processor::waitForInterrupt() {
     if ((hyp_.timerControl & kTimerEnable) && !(hyp_.timerControl & kTimerMask)) {
       auto remaining = hyp_.timerCompare - guestTime(now);
       if (remaining < (uint64_t{1} << 62)) {
-        timeout = static_cast<int64_t>(remaining / CounterTicksInOneMicrosecond) + 1;
+        timeout = static_cast<int64_t>(VirtualCounterRate.microseconds(remaining)) + 1;
       }
     }
     halt(timeout, [this] { return anyPending_.load(); });

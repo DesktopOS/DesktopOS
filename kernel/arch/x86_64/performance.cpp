@@ -331,8 +331,9 @@ void resumePerformanceState() {
 }
 
 uint32_t referenceCycleMegahertz() {
-  return currentPcb()->performance.countsCycles ? static_cast<uint32_t>(TscCyclesInOneMicrosecond)
-                                                : 0;
+  return currentPcb()->performance.countsCycles
+             ? static_cast<uint32_t>((TscRate.hertz() + 500000) / 1000000)
+             : 0;
 }
 
 SystemCallError setPerformancePreference(PerformancePreference preference) {

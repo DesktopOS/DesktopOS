@@ -8,6 +8,7 @@
  **********************************************************/
 #include <atomic>
 #include <kernel/clockpage.h>
+#include <kernel/counter_rate.h>
 #include <kernel/memory.h>
 #include <kernel/pageset.h>
 #include <kernel/processor.h>
@@ -17,6 +18,22 @@
 // common-include/base/system/time.h and kernel/time.md.
 namespace desktop::kernel {
 namespace {
+
+// The rate's conversions, at compile time: a whole rate reads its multiples exactly, a fractional
+// one keeps its fraction, as QEMU's 62.5 MHz counter does over a day, and the counts for a time are
+// the fewest that take it.
+static_assert(CounterRate(24000000).microseconds(24 * 1000000) == 1000000);
+static_assert(CounterRate(24000000).microseconds(24 * 1000000 - 1) == 999999);
+static_assert(CounterRate(62500000).microseconds(62500000 * uint64_t{86400}) == 86400000000);
+static_assert(CounterRate(2096061000).microseconds(2096061000 * uint64_t{86400}) == 86400000000);
+static_assert(CounterRate(62500000).counts(1) == 63);
+static_assert(CounterRate(62500000).microseconds(63) == 1);
+static_assert(CounterRate(62500000).microseconds(62) == 0);
+static_assert(CounterRate(2096061000).microseconds(CounterRate(2096061000).counts(86400000001)) ==
+              86400000001);
+static_assert(CounterRate(2096061000)
+                  .microseconds(CounterRate(2096061000).counts(86400000001) - 1) == 86400000000);
+static_assert(CounterRate().microseconds(1000) == 0);
 
 // Made by the first program to ask, and kept: every program maps the one page.
 PagesetRef Page;
@@ -37,8 +54,9 @@ void write(ClockPage &page) {
   __atomic_store_n(&page.sequence, sequence + 1, __ATOMIC_RELAXED);
   std::atomic_thread_fence(std::memory_order_release);
   __atomic_store_n(&page.source, figures.source, __ATOMIC_RELAXED);
-  __atomic_store_n(&page.ticksPerMicrosecond, figures.ticksPerMicrosecond, __ATOMIC_RELAXED);
-  __atomic_store_n(&page.monotonicOffset, figures.monotonicOffset, __ATOMIC_RELAXED);
+  __atomic_store_n(&page.frequency, figures.frequency, __ATOMIC_RELAXED);
+  __atomic_store_n(&page.multiplier, figures.multiplier, __ATOMIC_RELAXED);
+  __atomic_store_n(&page.counterOffset, figures.counterOffset, __ATOMIC_RELAXED);
   __atomic_store_n(&page.realtimeOffset, figures.realtimeOffset, __ATOMIC_RELAXED);
   __atomic_store_n(&page.sequence, sequence + 2, __ATOMIC_RELEASE);
 }

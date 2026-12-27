@@ -9,17 +9,17 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <kernel/counter_rate.h>
 #include <kernel/processor.h>
 
 // Boot-time wall clock and the counter-to-microseconds conversion, used by arch/aarch64/time.cpp to
 // implement getRealtimeClock() (declared in <kernel/processor.h>).
 //
-// Unlike x86-64 there is nothing to calibrate: CNTFRQ_EL0 gives the frequency, and the divisor is
-// only kept to avoid reading the register for every division.
+// Unlike x86-64 there is nothing to calibrate: CNTFRQ_EL0 gives the frequency.
 namespace desktop::kernel {
 // Atomic because clockSet replaces it while other processors read it.
 extern std::atomic<uint64_t> RealtimeClockOffset;
-extern uint64_t CounterTicksInOneMicrosecond;
+extern CounterRate VirtualCounterRate;
 
 // Starts the generic timer on the interrupt the devicetree specifies: the physical timer's if
 // `physical`, else the virtual timer's. The only timekeeping the machine layer supplies.

@@ -107,8 +107,8 @@ bool read(Clock clock, uint64_t &microseconds) {
     }
 
     auto source = __atomic_load_n(&at->source, __ATOMIC_RELAXED);
-    auto ticks = __atomic_load_n(&at->ticksPerMicrosecond, __ATOMIC_RELAXED);
-    auto monotonic = __atomic_load_n(&at->monotonicOffset, __ATOMIC_RELAXED);
+    auto multiplier = __atomic_load_n(&at->multiplier, __ATOMIC_RELAXED);
+    auto offset = __atomic_load_n(&at->counterOffset, __ATOMIC_RELAXED);
     auto realtime = __atomic_load_n(&at->realtimeOffset, __ATOMIC_RELAXED);
     auto count = counter();
     std::atomic_thread_fence(std::memory_order_acquire);
@@ -116,11 +116,11 @@ bool read(Clock clock, uint64_t &microseconds) {
       continue;
     }
 
-    if ((source != static_cast<uint32_t>(kSource)) || !ticks) {
+    if ((source != static_cast<uint32_t>(kSource)) || !multiplier) {
       return false;
     }
 
-    microseconds = (count / ticks) + monotonic;
+    microseconds = counterMicroseconds(count + offset, multiplier);
     if (clock == Clock::kRealtime) {
       microseconds += realtime;
     }

@@ -55,19 +55,30 @@ enum class ClockSource : uint32_t {
 
 // What the clocks are made of, which the kernel keeps in one page every program may map read-only
 // (clockPage), so that reading a clock costs no system call: the monotonic clock in microseconds is
-// the counter divided by `ticksPerMicrosecond`, plus `monotonicOffset`, and the real-time clock
-// that plus `realtimeOffset`, which is what the kernel computes too. The kernel makes `sequence`
-// odd while it changes the rest, as setting the time and waking from sleep do, so a reader reads it
-// before and after and tries again if it was odd or changed. See kernel/time.md.
+// counterMicroseconds of the counter plus `counterOffset`, and the real-time clock that plus
+// `realtimeOffset`, which is what the kernel computes too. The kernel makes `sequence` odd while it
+// changes the rest, as setting the time and waking from sleep do, so a reader reads it before and
+// after and tries again if it was odd or changed. See kernel/time.md.
 struct ClockPage {
   uint32_t sequence;
 
   // A ClockSource, as its integer, which atomic loads and stores take.
   uint32_t source;
-  uint64_t ticksPerMicrosecond;
-  uint64_t monotonicOffset;
+
+  // The counter's rate, in hertz, and as counterMicroseconds takes it.
+  uint64_t frequency;
+  uint64_t multiplier;
+
+  // In counts, and in microseconds.
+  uint64_t counterOffset;
   uint64_t realtimeOffset;
 };
+
+// The whole microseconds in `counts` of a counter, each of which takes `multiplier` 2^-64ths of
+// one. The one conversion, so that the kernel and a program read the same time from a count.
+constexpr uint64_t counterMicroseconds(uint64_t counts, uint64_t multiplier) {
+  return static_cast<uint64_t>((static_cast<unsigned __int128>(counts) * multiplier) >> 64);
+}
 } // namespace desktop
 
 namespace desktop::base {

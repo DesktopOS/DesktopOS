@@ -9,6 +9,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <kernel/counter_rate.h>
 #include <x86intrin.h>
 
 // What the CMOS clock read at boot, and how the TSC relates to wall time. getRealtimeClock() is
@@ -17,7 +18,9 @@
 namespace desktop::kernel {
 // Atomic because clockSet replaces it while other processors read it.
 extern std::atomic<uint64_t> RealtimeClockOffset;
-extern uint64_t TscCyclesInOneMicrosecond;
+
+// The time stamp counter's rate, unknown until it is calibrated.
+extern CounterRate TscRate;
 
 // The time stamp counter, once everything before has been done. rdtsc could be answered before the
 // loads that precede it, and so give a time earlier than one another processor had already stored.
@@ -34,9 +37,8 @@ inline uint64_t readTimeStampCounter() {
 void resumeMonotonicClock(uint64_t microseconds);
 
 // What to add to this processor's timestamp counter for a count that carries on across a suspend,
-// as the monotonic clock does: getMonotonicTicks() is that count divided by
-// TscCyclesInOneMicrosecond. Changes only in resumeMonotonicClock. What a guest's counter is kept
-// by; see kernel/guests.md#time.
+// as the monotonic clock does: getMonotonicTicks() is that count at TscRate. Changes only in
+// resumeMonotonicClock. What a guest's counter is kept by; see kernel/guests.md#time.
 uint64_t monotonicCycleOffset();
 
 // Finds whether this processor counts its cycles and, on the boot processor, whether the processors

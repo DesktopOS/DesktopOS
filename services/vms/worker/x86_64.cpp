@@ -123,7 +123,7 @@ uint64_t counterRate() {
     request.cache = MemoryCache::kWriteBack;
     request.pageset = page;
     if (base::vmarMap(&request, &start) == SystemCallError::kSuccess) {
-      rate = reinterpret_cast<const ClockPage *>(start)->ticksPerMicrosecond * 1000;
+      rate = (reinterpret_cast<const ClockPage *>(start)->frequency + 500) / 1000;
     }
     (void)base::handleClose(window);
   }

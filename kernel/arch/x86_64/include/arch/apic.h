@@ -175,6 +175,6 @@ void restoreIoApics();
 void maskIoApicsExcept(const uint32_t *keep, size_t count);
 
 extern volatile uint32_t *ApicBase;
-extern uint32_t ApicCyclesInOneMillisecond;
+extern uint64_t ApicTimerHertz;
 extern std::vector<IoApic> IoApics;
 } // namespace desktop::kernel

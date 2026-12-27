@@ -22,7 +22,7 @@ namespace desktop::kernel {
 enum class IpiShorthand { kNone, kSelf, kAll, kAllExcludingSelf };
 
 volatile uint32_t *ApicBase;
-uint32_t ApicCyclesInOneMillisecond;
+uint64_t ApicTimerHertz;
 bool X2ApicMode;
 static Spinlock IoApicLock("io apic", Irql::kHigh);
 std::vector<IoApic> IoApics;
@@ -125,15 +125,17 @@ void sendNmi() {
                                (static_cast<uint32_t>(ApicDeliveryMode::kNmi) << 8) | kLevelAssert);
 }
 
-// The count is in APIC cycles, so microseconds are scaled by the calibrated cycles per millisecond
-// rather than per microsecond: the divisor is a few thousand, and truncating it to a
-// per-microsecond integer would lose several percent.
+// The count is in APIC cycles, a few to a microsecond, and rounded up, so that a deadline has
+// passed when the interrupt comes rather than being a fraction of a microsecond ahead, which would
+// take another.
 //
 // A count of zero stops the timer rather than firing it, so the minimum is one cycle, the soonest
 // the timer can fire. The maximum is the 32-bit register's; a later deadline fires early and the
 // caller rearms for the remainder.
 void setApicTimer(uint64_t microseconds) {
-  auto cycles = (microseconds * ApicCyclesInOneMillisecond) / 1000;
+  // Over an hour is more than the register holds at any rate a processor has.
+  microseconds = std::min(microseconds, uint64_t{UINT32_MAX});
+  auto cycles = (microseconds * ApicTimerHertz + 999999) / 1000000;
 
   cycles = std::max(cycles, uint64_t{1});
   cycles = std::min(cycles, uint64_t{UINT32_MAX});

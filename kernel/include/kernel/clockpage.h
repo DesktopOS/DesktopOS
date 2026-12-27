@@ -14,8 +14,8 @@
 // common-include/base/system/time.h and kernel/time.md.
 namespace desktop::kernel {
 
-// What getMonotonicTicks and getRealtimeClock are made of: the counter, its ticks in a microsecond
-// and the two offsets. Each port's time.cpp fills it.
+// What getMonotonicTicks and getRealtimeClock are made of: the counter, its rate and the two
+// offsets. Each port's time.cpp fills it.
 void clockFigures(ClockPage &into);
 
 // Rewrites the clock page once its figures changed, as setting the time and waking from sleep do.

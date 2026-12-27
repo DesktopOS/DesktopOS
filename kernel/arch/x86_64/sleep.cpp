@@ -484,7 +484,7 @@ void reportDepth(SystemIdleWake &wake, const SystemPackageIdleState *before, siz
       wake.shallowestProcessor = number;
     }
   }
-  wake.shallowestMicroseconds = least / TscCyclesInOneMicrosecond;
+  wake.shallowestMicroseconds = TscRate.microseconds(least);
 }
 
 // On the boot processor, with every other processor parked and interrupts off: masks every wired
@@ -536,7 +536,7 @@ void freezeOnBootProcessor(const SleepRequest &request) {
     }
   }
 
-  auto slept = (__rdtsc() - started) / TscCyclesInOneMicrosecond;
+  auto slept = TscRate.microseconds(__rdtsc() - started);
   SystemPackageIdleState after[kMaxPackageIdleStates] = {};
   auto afterCount = readPackageIdleStates(after);
   deepest.reset();

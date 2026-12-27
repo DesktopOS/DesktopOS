@@ -4,7 +4,7 @@ The kernel keeps two clocks, in microseconds
 ([processor.h](include/kernel/processor.h)):
 
 - **Monotonic**, `getMonotonicTicks`: time since boot, not counting time asleep. It is
-  the machine's counter divided by its ticks in a microsecond: the time-stamp counter on
+  the machine's counter at [its rate](#the-counters-rate): the time-stamp counter on
   x86-64, plus an offset that waking from sleep sets
   ([suspend.md](suspend.md)), and the generic timer's virtual counter on aarch64. Every
   timer and deadline uses it.
@@ -19,12 +19,30 @@ precede it, and a thread could then read a time earlier than one another thread 
 already stored for it. The processors' time-stamp counters are taken to agree: the kernel
 does not compare them.
 
+## The counter's rate
+
+A counter need not run at a whole number of ticks a microsecond, and rounding one that
+does not to a whole number would lose up to 500 parts in a million at 2 GHz, over 40
+seconds a day. So a [`CounterRate`](include/kernel/counter_rate.h) keeps the rate in hertz
+and, as a 64-bit fraction, the microseconds a tick takes. `counterMicroseconds` in
+[time.h](../common-include/base/system/time.h) multiplies a count by that fraction and
+keeps the whole microseconds, and is the only conversion: the kernel's clocks, its
+timers and the programs that read [the clock page](#the-clock-page) all use it.
+
+aarch64 reads the rate from `CNTFRQ_EL0`. x86-64 takes it from CPUID leaf 0x15 where the
+processor reports it there, and otherwise measures the counter for 32 ms against the PIT
+as it boots (`calibrateTimer` in [init.cpp](arch/x86_64/init.cpp)). A measured rate is off by
+what the PIT's crystal is, and by up to half the time a read of the PIT's port takes at each
+end, a microsecond in 32 ms being 31 parts in a million. The hourly
+[SNTP round](../services/network.md#the-clock) corrects the real-time clock for what is
+left; the monotonic clock is never corrected.
+
 ## The clock page
 
 Most of what programs ask the kernel is the time, so programs read it without a system
 call. The kernel keeps one page, `ClockPage` in
 [time.h](../common-include/base/system/time.h), holding which counter the clocks are
-made of, its ticks in a microsecond and the two offsets
+made of, its rate and the two offsets
 ([clockpage.cpp](kernel/clockpage.cpp)). Each port fills them in `clockFigures`, in its
 `time.cpp`. `clockPage` gives a program a read-only handle to it, which needs no
 authority, and the page is made by the first program to ask.

@@ -29,6 +29,7 @@ void check(const char *what, bool passed) {
 
 // Two thousand host cycles a microsecond, so two for each of the timer's.
 constexpr uint64_t kCycles = 2000;
+constexpr uint64_t kCyclesPerMillisecond = 1000 * kCycles;
 constexpr uint32_t kTimerMasked = 1u << 16;
 constexpr uint32_t kTimerPeriodic = 1u << 17;
 constexpr uint32_t kTimerDeadline = 2u << 17;
@@ -44,7 +45,7 @@ uint64_t read(GuestApic &apic, uint32_t reg, uint64_t now = 0) {
 void turnOn(GuestApic &apic) { apic.write(GuestApic::kSpurious, 0x1ff, 0); }
 
 void priorities() {
-  GuestApic apic(3, kCycles);
+  GuestApic apic(3, kCyclesPerMillisecond);
   check("the ID is the processor's number", read(apic, GuestApic::kId) == 3);
   check("the logical ID is the cluster and bit", read(apic, GuestApic::kLogicalDestination) == 8);
 
@@ -86,7 +87,7 @@ void priorities() {
 
 // When the guest may end an interrupt in memory, where the controller hears of it later.
 void laterEnds() {
-  GuestApic apic(0, kCycles);
+  GuestApic apic(0, kCyclesPerMillisecond);
   turnOn(apic);
   check("there is nothing to end", !apic.endCanWait());
   apic.raise(0x50);
@@ -128,7 +129,7 @@ void lending() {
   std::atomic<uint32_t> posted[8] = {};
   alignas(16) uint8_t page[4096] = {};
   auto on = [&page](uint32_t reg) -> uint32_t & { return GuestApic::registerOn(page, reg); };
-  GuestApic apic(18, kCycles, posted);
+  GuestApic apic(18, kCyclesPerMillisecond, posted);
   turnOn(apic);
   check("there is nothing to lend", !apic.lend(page));
   check("the page has the registers that do not change",
@@ -165,7 +166,7 @@ void lending() {
 }
 
 void commands() {
-  GuestApic apic(0x12, kCycles);
+  GuestApic apic(0x12, kCyclesPerMillisecond);
   turnOn(apic);
 
   // Fixed, vector 0x40, to the processor with ID 0x12.
@@ -200,7 +201,7 @@ void commands() {
 }
 
 void oneShot() {
-  GuestApic apic(0, kCycles);
+  GuestApic apic(0, kCyclesPerMillisecond);
   turnOn(apic);
   apic.write(GuestApic::kLvtTimer, 0x40, 0);
 
@@ -223,7 +224,7 @@ void oneShot() {
 }
 
 void periodic() {
-  GuestApic apic(0, kCycles);
+  GuestApic apic(0, kCyclesPerMillisecond);
   turnOn(apic);
   apic.write(GuestApic::kDivide, 0xb, 0);
   apic.write(GuestApic::kLvtTimer, 0x40 | kTimerPeriodic, 0);
@@ -247,8 +248,29 @@ void periodic() {
   check("a short period is lengthened", apic.expiry() == GuestApic::kLeastPeriod * kCycles);
 }
 
+// A host whose clock is not a whole number of cycles a microsecond, and the longest count there is
+// on the fastest.
+void hostRates() {
+  GuestApic apic(0, 2096061);
+  turnOn(apic);
+  apic.write(GuestApic::kLvtTimer, 0x40, 0);
+  apic.write(GuestApic::kDivide, 0xb, 0);
+  apic.write(GuestApic::kInitialCount, 1000000000, 0);
+  check("a second is the host's rate", apic.expiry() == 2096061000);
+  check("and half of it half the count",
+        read(apic, GuestApic::kCurrentCount, 1048030500) == 500000000);
+
+  GuestApic fast(0, 32000000);
+  turnOn(fast);
+  fast.write(GuestApic::kLvtTimer, 0x40, 0);
+  fast.write(GuestApic::kDivide, 0xa, 0);
+  fast.write(GuestApic::kInitialCount, 0xffffffff, 0);
+  check("the longest count fits", fast.expiry() == uint64_t{0xffffffff} * 128 * 32);
+  check("and reads back", read(fast, GuestApic::kCurrentCount, 0) == 0xffffffff);
+}
+
 void deadline() {
-  GuestApic apic(0, kCycles);
+  GuestApic apic(0, kCyclesPerMillisecond);
   turnOn(apic);
   apic.setDeadline(5000, 1000, 100);
   check("outside its mode a deadline does nothing", !apic.deadline());
@@ -281,7 +303,8 @@ void deadline() {
 // between and the clock moving by anything from nothing to years.
 void anything(uint64_t seed) {
   std::mt19937_64 random(seed);
-  auto apic = std::make_unique<GuestApic>(static_cast<uint32_t>(random() % 64), kCycles);
+  auto apic =
+      std::make_unique<GuestApic>(static_cast<uint32_t>(random() % 64), kCyclesPerMillisecond);
   alignas(16) uint8_t page[4096] = {};
   turnOn(*apic);
 
@@ -378,6 +401,7 @@ int main() {
   commands();
   oneShot();
   periodic();
+  hostRates();
   deadline();
   for (uint64_t seed = 1; (seed <= 16) && !failures; ++seed) {
     anything(seed);

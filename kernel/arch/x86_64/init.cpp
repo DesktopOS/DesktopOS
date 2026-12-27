@@ -61,10 +61,11 @@ static void initializeRealtimeClock();
 // than its input clock.
 constexpr uint32_t kApicTimerDivisor = 16;
 
+// In hertz, the APIC timer's as it counts, after the divisor. Zero where unknown.
 struct TimerFrequencies {
-  bool known;
-  uint64_t tscCyclesInOneMicrosecond;
-  uint32_t apicCyclesInOneMillisecond;
+  uint64_t tsc;
+  uint64_t apic;
+  constexpr bool known() const { return tsc && apic; }
 };
 
 // The TSC's and the APIC timer's rates from what CPUID leaves 0x15 and 0x16 report, as Intel
@@ -84,46 +85,44 @@ constexpr TimerFrequencies timerFrequencies(uint32_t denominator, uint32_t numer
     crystal = uint64_t{nominalMegahertz} * 1000000 * denominator / numerator;
   }
 
-  TimerFrequencies frequencies = {
-      .known = true,
-      .tscCyclesInOneMicrosecond = crystal * numerator / denominator / 1000000,
-      .apicCyclesInOneMillisecond = static_cast<uint32_t>(crystal / kApicTimerDivisor / 1000),
-  };
-  if (!frequencies.tscCyclesInOneMicrosecond || !frequencies.apicCyclesInOneMillisecond) {
-    return {};
-  }
-
-  return frequencies;
+  return {.tsc = crystal * numerator / denominator, .apic = crystal / kApicTimerDivisor};
 }
 
 // The Core 5 320 in the Dell XPS 13 DX13260: a 38.4 MHz crystal and a TSC at 130/2 of it.
-static_assert(timerFrequencies(2, 0x82, 38400000, 0).tscCyclesInOneMicrosecond == 2496);
-static_assert(timerFrequencies(2, 0x82, 38400000, 0).apicCyclesInOneMillisecond == 2400);
+static_assert(timerFrequencies(2, 0x82, 38400000, 0).tsc == 2496000000);
+static_assert(timerFrequencies(2, 0x82, 38400000, 0).apic == 2400000);
 // A processor leaving the crystal out: 2.5 GHz nominal at the same ratio gives the same crystal.
-static_assert(timerFrequencies(2, 0x82, 0, 2496).apicCyclesInOneMillisecond == 2400);
-static_assert(!timerFrequencies(0, 0, 0, 0).known);
+static_assert(timerFrequencies(2, 0x82, 0, 2496).apic == 2400000);
+static_assert(!timerFrequencies(0, 0, 0, 0).known());
+
+// The time stamp counter halfway through `operation`, which it surrounds: when what the operation
+// did happened, to within half of what it took.
+template <typename Operation> static uint64_t timeOf(Operation operation) {
+  auto before = readTimeStampCounter();
+  operation();
+  return before + (readTimeStampCounter() - before) / 2;
+}
 
 static void calibrateTimer() {
-  assert(!ApicCyclesInOneMillisecond);
-  assert(!TscCyclesInOneMicrosecond);
+  assert(!ApicTimerHertz);
+  assert(!TscRate.known());
 
   auto highest = cpuid(0).eax;
   if (highest >= 0x15) {
     auto ratio = cpuid(0x15);
     auto nominal = (highest >= 0x16) ? (cpuid(0x16).eax & 0xffff) : 0;
     auto frequencies = timerFrequencies(ratio.eax, ratio.ebx, ratio.ecx, nominal);
-    if (frequencies.known) {
-      TscCyclesInOneMicrosecond = frequencies.tscCyclesInOneMicrosecond;
-      ApicCyclesInOneMillisecond = frequencies.apicCyclesInOneMillisecond;
-      DbgPrintf("1 ms: %u APIC cycles (divided by %u), from CPUID", ApicCyclesInOneMillisecond,
-                kApicTimerDivisor);
-      DbgPrintf("1 us: %lu TSC cycles, from CPUID", TscCyclesInOneMicrosecond);
+    if (frequencies.known()) {
+      TscRate = CounterRate(frequencies.tsc);
+      ApicTimerHertz = frequencies.apic;
+      DbgPrintf("The TSC runs at %lu Hz and the APIC timer at %lu Hz, from CPUID", TscRate.hertz(),
+                ApicTimerHertz);
       return;
     }
   }
 
-  // Otherwise both are measured against the PIT's channel 2, whose output port 0x61 shows. Disable
-  // the speaker and enable the channel's gate.
+  // Otherwise the TSC is measured against the PIT's channel 2, whose output port 0x61 shows, and
+  // the APIC timer against the TSC. Disable the speaker and enable the channel's gate.
   constexpr uint16_t kControlPortB = 0x61;
   writePort8(kControlPortB, (readPort8(kControlPortB) & ~2) | 1);
 
@@ -133,38 +132,48 @@ static void calibrateTimer() {
   constexpr uint16_t kPicControl = 0x43;
   writePort8(kPicControl, 0xb0);
 
-  // 32 ms is represented by 1193181.7 Hz/(1000 ms / 32 ms) = 38182. Setting this value starts the
-  // timer.
+  // The PIT counts at a third of 3.579545 MHz, so this is 32 ms. Setting the high byte starts the
+  // count.
+  constexpr uint64_t kThreePitHertz = 3579545;
+  constexpr uint16_t kPitCounts = 38182;
   constexpr uint16_t kCounter2 = 0x42;
-  writePort8(kCounter2, 0x26);
-  writePort8(kCounter2, 0x95);
+  writePort8(kCounter2, kPitCounts & 0xff);
+  auto start = timeOf([] { writePort8(kCounter2, kPitCounts >> 8); });
 
-  auto start = __rdtsc();
-
-  // Start the APIC timer.
-  writeApicRegister(ApicRegister::kInitialCount, 0xffffffff);
+  constexpr uint32_t kMostApicCounts = 0xffffffff;
+  auto apicStart = timeOf([] { writeApicRegister(ApicRegister::kInitialCount, kMostApicCounts); });
 
   // Loop until the PIT expires. A port read takes around a microsecond, so the 32 ms take some tens
   // of thousands of reads. Firmware can gate the PIT's clock, as recent Intel platforms allow, and
   // then it never expires; ten million reads end the wait with a panic that says so rather than a
-  // hang that says nothing.
+  // hang that says nothing. It expired between the read that shows it and the one before.
   constexpr unsigned kMostReads = 10000000;
   unsigned reads = 0;
-  while ((readPort8(kControlPortB) & 0x20) == 0) {
+  auto last = start;
+  auto end = start;
+  for (;;) {
+    bool expired = false;
+    auto read = timeOf([&] { expired = (readPort8(kControlPortB) & 0x20) != 0; });
+    if (expired) {
+      end = last + (read - last) / 2;
+      break;
+    }
+    last = read;
     if (++reads == kMostReads) {
       panic("The PIT's channel 2 never expired, so the timers cannot be calibrated: CPUID does not "
             "give their frequencies on this processor, and firmware may have gated the PIT");
     }
   }
 
-  TscCyclesInOneMicrosecond = __rdtsc() - start;
-  TscCyclesInOneMicrosecond /= 32000;
-
-  // Capture the current count and turn off the timer.
-  ApicCyclesInOneMillisecond = (0xffffffff - readApicRegister(ApicRegister::kCurrentCount)) / 32;
+  uint64_t apicCounts = 0;
+  auto apicEnd =
+      timeOf([&] { apicCounts = kMostApicCounts - readApicRegister(ApicRegister::kCurrentCount); });
   writeApicRegister(ApicRegister::kInitialCount, 0);
-  DbgPrintf("1 ms: %u APIC cycles (divided by %u)", ApicCyclesInOneMillisecond, kApicTimerDivisor);
-  DbgPrintf("1 us: %lu TSC cycles", TscCyclesInOneMicrosecond);
+
+  auto tscHertz = (end - start) * kThreePitHertz / (3 * kPitCounts);
+  TscRate = CounterRate(tscHertz);
+  ApicTimerHertz = apicCounts * tscHertz / (apicEnd - apicStart);
+  DbgPrintf("The TSC runs at %lu Hz and the APIC timer at %lu Hz", TscRate.hertz(), ApicTimerHertz);
 }
 
 void stopLegacyTimer() {

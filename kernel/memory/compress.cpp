@@ -118,8 +118,8 @@ std::atomic<uint64_t> QuickDecompressions;
 // Pages offered that did not compress to the largest class.
 std::atomic<uint64_t> Incompressible;
 
-// Whether the monotonic clock can be read. The store's self-test runs before the clock is
-// calibrated, and reading it then divides by zero.
+// Whether the monotonic clock runs. The store's self-test runs before the clock is calibrated, when
+// it reads zero.
 std::atomic_bool ClockRunning;
 
 // Seconds since boot, as the 16 bits a block keeps, or zero before the clock runs. Wraps every 18

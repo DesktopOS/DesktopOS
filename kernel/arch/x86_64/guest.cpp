@@ -72,7 +72,8 @@ template <typename Cpu> class Processor : public Vcpu {
 public:
   Processor(const GuestRef &guest, uint32_t number)
       : Vcpu(guest, number), cpu_(guest->memory().tables(), guest->monitorInterrupts()),
-        apic_(number, TscCyclesInOneMicrosecond, cpu_.posted() ? cpu_.posted()->raised : nullptr),
+        apic_(number, (TscRate.hertz() + 500) / 1000,
+              cpu_.posted() ? cpu_.posted()->raised : nullptr),
         timeStampOffset_(-cycles()) {}
 
   SystemCallError runGuest(VcpuExit &exit) override;
@@ -406,7 +407,7 @@ template <typename Cpu> bool Processor<Cpu>::waitForInterrupt() {
 
     int64_t timeout = -1;
     if (auto expiry = apic_.expiry(); expiry != GuestApic::kNever) {
-      timeout = static_cast<int64_t>((expiry - now) / TscCyclesInOneMicrosecond) + 1;
+      timeout = static_cast<int64_t>(TscRate.microseconds(expiry - now)) + 1;
     }
     betweenInstructions_ = false;
     halt(timeout, [this] { return apic_.deliverable() >= 0; });
@@ -447,7 +448,7 @@ template <typename Cpu> void Processor<Cpu>::prepareTimer() {
   }
 
   // Rounded up, so that the timer has expired when the interrupt comes.
-  auto due = expiry / TscCyclesInOneMicrosecond + 1;
+  auto due = TscRate.microseconds(expiry) + 1;
   if (due < currentPcb()->schedulerDeadline.load(std::memory_order_relaxed)) {
     requestPreemption(due);
   }

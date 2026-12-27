@@ -31,8 +31,8 @@ public:
   // The destination that names every processor.
   static constexpr uint32_t kEveryone = 0xffffffff;
 
-  // The rate the timer's counting modes run at before the guest's divisor, in cycles a microsecond.
-  static constexpr uint64_t kTimerCycles = 1000;
+  // The rate the timer's counting modes run at before the guest's divisor, in cycles a millisecond.
+  static constexpr uint64_t kTimerCycles = 1000000;
 
   // The shortest period a periodic timer runs at, in microseconds, whatever the guest asks for:
   // each expiry is an interrupt on the host's processor.
@@ -89,8 +89,8 @@ public:
 
   // `posted` is where interrupts raised are kept, eight words, for a processor that takes them from
   // there itself (lend). Without, they are kept here.
-  GuestApic(uint32_t id, uint64_t cyclesPerMicrosecond, std::atomic<uint32_t> *posted = nullptr)
-      : id_(id), cycles_(cyclesPerMicrosecond), request_(posted ? posted : kept_) {}
+  GuestApic(uint32_t id, uint64_t cyclesPerMillisecond, std::atomic<uint32_t> *posted = nullptr)
+      : id_(id), cycles_(cyclesPerMillisecond), request_(posted ? posted : kept_) {}
 
   // The three below may be called by any thread; everything else only by the one running the guest
   // processor. Raising an interrupt comes before reading whether the processor runs or waits, which
@@ -558,10 +558,12 @@ private:
   }
 
   // The host cycles from the initial count to zero. At most 2^39 timer cycles, so this fits for any
-  // host clock below 32 THz.
+  // host clock below 32 GHz.
   uint64_t countingCycles() const { return initialCount_ * divisor() * cycles_ / kTimerCycles; }
 
-  uint64_t countingPeriod() const { return std::max(countingCycles(), kLeastPeriod * cycles_); }
+  uint64_t countingPeriod() const {
+    return std::max(countingCycles(), kLeastPeriod * cycles_ / 1000);
+  }
 
   void startCounting(uint64_t now) {
     if (timerMode() == kDeadline) {

@@ -216,7 +216,7 @@ size_t readPackageIdleStates(SystemPackageIdleState *states) {
   for (const auto &state : kIdleStates) {
     uint64_t value = 0;
     if (readMsrSafe(state.reg, value) && value) {
-      states[count++] = {.state = state.state, .microseconds = value / TscCyclesInOneMicrosecond};
+      states[count++] = {.state = state.state, .microseconds = TscRate.microseconds(value)};
     }
   }
   return count;

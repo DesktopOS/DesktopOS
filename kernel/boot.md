@@ -118,9 +118,10 @@ table has any, and is skipped then; a table of x2APIC entries alone, as the Dell
 started, since a device interrupt cannot be sent to it without remapping. The local
 APICs run in x2APIC mode wherever the processor offers it, unless `x2apic=0` keeps
 the xAPIC register window firmware left; firmware that switched to x2APIC itself
-leaves no way back. The boot processor times its TSC and APIC timer from CPUID leaf
-0x15, where the processor reports the crystal clock both count from, and against the
-PIT's channel 2 otherwise, panicking if the PIT never expires.
+leaves no way back. The boot processor takes its TSC's and APIC timer's rates from CPUID
+leaf 0x15, where the processor reports the crystal clock both count from, and otherwise
+measures them against the PIT's channel 2, panicking if the PIT never expires
+([time.md](time.md#the-counters-rate)).
 
 [`arch/x86_64/boot.S`](arch/x86_64/boot.S) is entered in long mode with paging
 already on, so it replaces state rather than establishing it: its own GDT, its own

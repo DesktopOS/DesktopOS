@@ -35,7 +35,7 @@
 namespace desktop::kernel {
 
 std::atomic<uint64_t> RealtimeClockOffset;
-uint64_t CounterTicksInOneMicrosecond;
+CounterRate VirtualCounterRate;
 
 namespace {
 constexpr uint64_t kTimerEnable = 1 << 0;
@@ -100,7 +100,17 @@ void armLocalTimerAtTimerLevel() {
   }
 
   auto now = getMonotonicTicks();
-  setTimerTicks((deadline < now) ? 0 : (deadline - now) * CounterTicksInOneMicrosecond);
+  if (deadline <= now) {
+    setTimerTicks(0);
+    return;
+  }
+
+  // The register takes a signed 32-bit count, so a later deadline fires early and the handler arms
+  // for the rest. An hour is more than it holds at any rate, and keeps the conversion from
+  // overflowing.
+  constexpr uint64_t kHour = 3600000000;
+  auto ticks = VirtualCounterRate.counts(std::min(deadline - now, kHour));
+  setTimerTicks(std::min(ticks, uint64_t{INT32_MAX}));
 }
 
 // Each processor arms its own comparator, so this arrives on the processor that asked: for its
@@ -157,7 +167,7 @@ bool timerIsr(void *) {
 }
 } // namespace
 
-uint64_t getMonotonicTicks() { return readCounter() / CounterTicksInOneMicrosecond; }
+uint64_t getMonotonicTicks() { return VirtualCounterRate.microseconds(readCounter()); }
 
 uint64_t getRealtimeClock() {
   return getMonotonicTicks() + RealtimeClockOffset.load(std::memory_order_relaxed);
@@ -171,8 +181,9 @@ void setRealtimeClock(uint64_t microseconds) {
 void clockFigures(ClockPage &into) {
   // Programs may read CNTVCT_EL0, which CNTKCTL_EL1.EL0VCTEN allows; see initializeTimer.
   into.source = static_cast<uint32_t>(ClockSource::kVirtualCounter);
-  into.ticksPerMicrosecond = CounterTicksInOneMicrosecond;
-  into.monotonicOffset = 0;
+  into.frequency = VirtualCounterRate.hertz();
+  into.multiplier = VirtualCounterRate.multiplier();
+  into.counterOffset = 0;
   into.realtimeOffset = RealtimeClockOffset.load(std::memory_order_relaxed);
 }
 
@@ -191,10 +202,10 @@ void initializeTimer(unsigned interrupt, bool physical) {
     panic("The generic timer does not state its frequency");
   }
 
-  CounterTicksInOneMicrosecond = frequency / 1000000;
-  if (!CounterTicksInOneMicrosecond) {
+  if (frequency <= 1000000) {
     panic("The generic timer is too slow to measure microseconds");
   }
+  VirtualCounterRate = CounterRate(frequency);
 
   TimerInterrupt = interrupt;
   PhysicalTimer = physical;
