@@ -50,6 +50,7 @@ program_sources += {
   'Volumes': files('volumes/volumes.cpp', 'volumes/guidtable.cpp', 'volumes/bootentry.cpp'),
   'Terminal': files(
     'terminal/terminal.cpp',
+    'terminal/reflow.cpp',
     'terminal/screen.cpp',
     'terminal/table.cpp',
     'terminal/tables.cpp',

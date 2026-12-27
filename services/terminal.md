@@ -120,6 +120,9 @@ line leaves no stop, and neither does a prompt redrawn for a window change. A `D
 ignored for the same reason. The marks are kept for a command's prompt line: those on rows a
 program erases are forgotten, as are those on rows that expire from scrollback.
 
+A prompt marked at the first column begins a line of its own, though zsh fills the row above to its
+edge to reach it.
+
 **Control+Shift+Up** and **Control+Shift+Down** (**Previous Prompt** and **Next Prompt** in the
 [menu](#menu)) move to the prompt before or after the one last moved to, or from the view when none
 was: a bar at the left of the row marks it, and the view scrolls only if the prompt is out of view.
@@ -408,7 +411,7 @@ bytes; a write boundary does not finish it.
 Cells follow the C library's `wcwidth`, which the programs writing to the terminal count
 columns with ([text](../library/text.md#utf-8-in-the-c-library)). A wide character takes its
 cell and the next, and one that would straddle the right edge starts the next line, as in
-xterm. A character of width zero, such as a combining mark or a zero-width joiner, joins the
+xterm, leaving a blank cell that is not copied or found. A character of width zero, such as a combining mark or a zero-width joiner, joins the
 character before it and is drawn with it as one shaped cluster; with nothing before it on its
 line it is dropped. Writing or erasing over either half of a wide character blanks both.
 Other characters take one cell. A character the monospace font lacks is drawn from another
@@ -509,8 +512,7 @@ A program that ends without resetting its modes leaves them set; `reset` sets th
 
 Full-screen programs such as Vim draw on a screen of their own, which begins blank, and leave it when
 they end, which gives back the one before: its text, scrollback, marked commands and cursor. It is
-fitted to the window if that changed size meanwhile, as any [resize](#resizing-and-presentation)
-fits it.
+fitted to the window if that changed size meanwhile, as any [resize](#reflow) fits it.
 
 An alternate screen has no scrollback: what scrolls off it is gone, and the scrollbar and the view
 keys have nothing to move through. The wheel instead sends Up or Down, as many as the rows it would
@@ -532,8 +534,7 @@ shown only when output is presented after a pause; see
 ## Scrollback and view navigation
 
 Each Terminal retains up to `scrollback` rows (see [Settings](#settings)) that leave the top of
-the live grid, including
-rows displaced to keep the cursor visible during a height reduction. The oldest
+the live grid, including those a [resize](#reflow) leaves no room for. The oldest
 rows expire when the buffer fills. Saved rows retain their text and colors, and whether they
 wrapped onto the next.
 Screen erases affect the live grid and leave history intact.
@@ -560,10 +561,9 @@ expires. The cursor is hidden whenever the view is above the live grid. Ordinary
 typing returns to live output, including when a program has disabled echo;
 modifier presses and key releases leave the view alone.
 
-History survives changes to the window size, scale and terminal font. Saved rows
-keep their original column count: a narrower view clips them, and a wider view
-fills the extra columns with default blank cells. Neither history nor live rows
-are reflowed.
+History survives changes to the window size, scale and terminal font, its lines
+[wrapped again](#reflow) for the new width. A narrower window makes more rows of
+them, of which the oldest expire past `scrollback`. The view keeps the row at its top.
 
 ## After a restart
 
@@ -668,10 +668,32 @@ until it was dropped from Files, and then could.
 The screen stores cells and their attributes, then repaints them when its window
 changes size or scale, or when the `fonts.monospace` appearance setting changes the
 cell font or its size; the grid is laid out again for the new cell size, as for a resize,
-and the pseudoterminal's window size is set, which tells its readers. Shrinking keeps the cursor visible by
-moving rows above it into scrollback as needed. Growing adds blank cells. Live
-lines are not reflowed; narrowing truncates their ends. The final row and column
+and the pseudoterminal's window size is set, which tells its readers. The final row and column
 extend their background into leftover pixel strips.
+
+### Reflow
+
+A line of text is the rows it wrapped across, and when the number of columns changes the Terminal
+wraps every line again, on the screen and in the scrollback
+([reflow.cpp](terminal/reflow.cpp)). Lines a program ended stay apart. The cursor, the shell's
+[marks](#shell-integration), [links](#links), [tables](#tables) and the match last moved to go
+where their text does. The blanks that end a line do not wrap, and where a program colored a row to
+its edge the color reaches the new one.
+
+The screen then shows as many of the last rows in use as fit. The rest go from its top into
+scrollback, and come back from there when there is room for them again, for a taller window or for
+lines that take fewer rows. None come back from before the screen was last cleared. The cursor's row
+is always on the screen, and rows too far below it to fit are lost.
+
+Two things are cut at the new edge instead, or have blanks added, since what wrote them writes them
+again when told of the new size:
+
+- An [alternate screen](#the-alternate-screen). The screen beneath is wrapped when it comes back.
+- The prompt a shell waits at, as its marks tell, with what is typed there. A line editor moves up
+  by the rows it last drew before it draws again, so those rows have to stay as they were.
+
+A line editor that writes no marks, such as one at the other end of `ssh`, has its prompt wrapped
+with the rest, and can leave part of the old one above the new.
 
 Output changes only the cells. A program's write returns once its bytes are in the output ring,
 not when they reach the display: the compositor answers a commit when its frame is on screen, so
@@ -707,7 +729,6 @@ for another pass. Rows are cleared from the
 dirty set before sending, so later updates are not lost when the reply arrives. Failed
 commits restore dirty state for retry.
 
-There is no alternate screen, mouse reporting or wrapped-line reflow.
 Terminal instances have independent screens, scrollback and pseudoterminals; see
 [Terminal launches](../apps/shell/README.md#terminal-launches).
 zsh supplies persistent history and basic

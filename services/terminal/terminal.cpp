@@ -123,6 +123,10 @@ public:
   // Whether the program has ended, in a window kept open afterward.
   bool over() const { return ended_; }
 
+  // Draws what has been written before the screen changes size, which was written for the size it
+  // has.
+  void catchUp() { (void)drain(); }
+
   // Called when the screen changes size: the slave end's readers hear of it as a window change.
   desktop::base::Async<bool> resized() {
     terminal_.setWindowSize(static_cast<uint16_t>(screen_.columns()),
@@ -1019,6 +1023,7 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
       co_return;
     }
 
+    session.catchUp();
     if (!screen.resize()) {
       desktop::base::logDebug("Could not lay out the terminal in a %ux%u window.",
                               window.configuration().width, window.configuration().height);
@@ -1037,6 +1042,7 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
 // about it as they would a window resize.
 desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen, Session &session,
                             desktop::ui::Font font) {
+  session.catchUp();
   if (!screen.restyle(font)) {
     desktop::base::logError("Could not lay out the terminal in %s at %u units.",
                             font.family.c_str(), font.size);

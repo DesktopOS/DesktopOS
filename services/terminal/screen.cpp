@@ -211,7 +211,7 @@ std::string Screen::textOf(Point start, Point end) const {
     std::string segment;
     for (auto column = from; column < to; ++column) {
       const auto *cell = lineCell(line, column);
-      if (cell->tail) {
+      if (cell->tail || cell->spare) {
         continue;
       }
       desktop::text::append(segment, cell->character);
@@ -497,7 +497,7 @@ void Screen::searchFrom(uint64_t from) {
       }
       for (uint32_t column = 0; column < width; ++column) {
         const auto *cell = lineCell(line, column);
-        if (cell->tail) {
+        if (cell->tail || cell->spare) {
           continue;
         }
         text.push_back(ignoreCase_ ? desktop::text::fold(cell->character) : cell->character);
@@ -696,6 +696,13 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   case CommandMark::kPrompt:
     // The shell's prompt ends a link a program left open.
     link_ = 0;
+    // It begins a line, though zsh fills the row above to its edge to get to a new one.
+    if (!x_ && y_ && wrapped_[y_ - 1]) {
+      wrapped_[y_ - 1] = false;
+      dirty(y_ - 1);
+    } else if (!x_ && !y_ && !history_.empty()) {
+      history_.back().wrapped = false;
+    }
     // A prompt redrawn, or one left behind by a command never run, is not a command. Neither is
     // what the cursor moved back over, which the new prompt is writing on.
     while (!commands_.empty() && (!commands_.back().output || commands_.back().prompt >= here)) {
@@ -1130,6 +1137,16 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
     wrapped_[row] = false;
   }
   written(row);
+}
+
+void Screen::cleared() {
+  if (primary_) {
+    return;
+  }
+  cleared_ = retired_;
+  if (!history_.empty()) {
+    history_.back().wrapped = false;
+  }
 }
 
 void Screen::blankRows(uint32_t row, uint32_t count) {
@@ -1607,6 +1624,10 @@ void Screen::put(char32_t character) {
   // or takes the last two columns when lines do not wrap.
   if (columns == 2 && x_ + 1 >= columns_) {
     if (wrap_) {
+      unsplit(y_, x_);
+      cellAt(x_, y_) = blankCell();
+      cellAt(x_, y_).spare = true;
+      written(y_);
       wrapped_[y_] = true;
       newline();
     } else {
@@ -1687,6 +1708,7 @@ void Screen::insertCells(unsigned count) {
   auto inserted = std::min<uint32_t>(count, columns_ - x_);
   divide(y_, x_);
   auto *row = &cellAt(0, y_);
+  row[columns_ - 1].spare = false;
   __builtin_memmove(row + x_ + inserted, row + x_,
                     static_cast<size_t>(columns_ - x_ - inserted) * sizeof(Cell));
   // A wide character pushed half off the edge is gone.
@@ -1705,6 +1727,7 @@ void Screen::deleteCells(unsigned count) {
   divide(y_, x_);
   divide(y_, x_ + deleted);
   auto *row = &cellAt(0, y_);
+  row[columns_ - 1].spare = false;
   __builtin_memmove(row + x_, row + x_ + deleted,
                     static_cast<size_t>(columns_ - x_ - deleted) * sizeof(Cell));
   std::fill_n(row + columns_ - deleted, deleted, blankCell());
@@ -1798,6 +1821,9 @@ void Screen::eraseDisplay(desktop::terminal::Erase what) {
     dropCommands(here, last);
     blank(y_, x_, columns_);
     blankRows(y_ + 1, rows_ - y_ - 1);
+    if (here == first) {
+      cleared();
+    }
     return;
 
   case desktop::terminal::Erase::kToStart:
@@ -1809,6 +1835,7 @@ void Screen::eraseDisplay(desktop::terminal::Erase what) {
   case desktop::terminal::Erase::kAll:
     dropCommands(first, last);
     blankRows(0, rows_);
+    cleared();
     return;
   }
 }
@@ -1941,6 +1968,8 @@ void Screen::leaveAlternate() {
   x_ = primary.x;
   y_ = primary.y;
   saved_ = primary.saved;
+  marginTop_ = 0;
+  marginBottom_ = rows_;
   // The window, or how much is kept, may have changed while the program had its own screen.
   refit(columns, rows);
   setScrollback(scrollback_);
@@ -2253,70 +2282,6 @@ desktop::base::Async<bool> Screen::show(bool cursor) {
   co_return co_await flush();
 }
 
-void Screen::refit(uint32_t columns, uint32_t rows) {
-  // The previous contents are kept from the top down, except that the cursor's row is always kept.
-  // A screen that shrank past the prompt to keep scrolled-back output would leave nowhere to type.
-  //
-  // Lines are not reflowed: a narrower screen truncates long lines rather than folding them. Rows
-  // record whether they wrapped (wrapped_), which copying uses and reflow could. See
-  // services/terminal.md.
-  auto carried = std::min(rows, rows_);
-  auto across = std::min(columns, columns_);
-
-  // The old row that becomes the new top: the top itself, unless the cursor would not fit in what
-  // is carried, in which case exactly enough rows move into history to keep it.
-  //
-  // Carrying nothing is excluded regardless of the arithmetic. That is the first call, from
-  // attach(), with no old screen and the cursor at the top of a blank one; dropping a row to fit it
-  // would put the prompt on the last row of every fresh boot.
-  uint32_t first = 0;
-  if (carried && (y_ >= carried)) {
-    first = y_ - carried + 1;
-  }
-
-  // A program's own screen has no history; it draws itself again when told of the new size.
-  for (uint32_t row = 0; !primary_ && row < first; ++row) {
-    remember(row);
-  }
-
-  std::vector<Cell> kept(static_cast<size_t>(columns) * rows, blankCell());
-  std::vector<bool> keptWrapped(rows, false);
-  for (uint32_t row = 0; row < carried; ++row) {
-    for (uint32_t column = 0; column < across; ++column) {
-      kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
-    }
-    keptWrapped[row] = wrapped_[first + row];
-  }
-  cells_ = std::move(kept);
-  wrapped_ = std::move(keptWrapped);
-  columns_ = columns;
-  rows_ = rows;
-  marginTop_ = 0;
-  marginBottom_ = rows_;
-
-  // Commands below the rows kept are gone with them.
-  std::erase_if(commands_,
-                [&](const Command &command) { return command.prompt.line >= endLine(); });
-  if (jumped_ && *jumped_ >= endLine()) {
-    jumped_.reset();
-  }
-  while (!blocks_.empty() && blocks_.back().end() > endLine()) {
-    auto &block = blocks_.back();
-    if (block.first < endLine()) {
-      block.shown = static_cast<uint32_t>(endLine() - block.first);
-    } else {
-      blocks_.pop_back();
-    }
-  }
-
-  auto settle = [&](uint32_t &x, uint32_t &y) {
-    x = std::min(x, columns_ - 1);
-    y = std::min(y - std::min(y, first), rows_ - 1);
-  };
-  settle(x_, y_);
-  settle(saved_.x, saved_.y);
-}
-
 bool Screen::resize() {
   const auto configuration = window_->configuration();
   if (!window_->valid() || !configuration.pixelWidth() || !configuration.pixelHeight()) {
@@ -2392,17 +2357,15 @@ bool Screen::resize() {
   committed_.clear();
   ++layouts_;
 
-  // Not in the new image, and a pending line break referred to a line that no longer has that
-  // width.
+  // Not in the new image.
   cursorShown_ = false;
-  pending_ = false;
 
   // Layout changes end any press or drag measured against the previous scrollbar geometry, and
-  // any selection, whose rows may have been cut short. A link's tip is placed by the cell size.
+  // any selection, whose rows may have changed. A link's tip is placed by the cell size.
   cancelPointer();
   hovered_ = 0;
   removeOverlay(linkTarget_);
-  // Columns may have been cut, so what was found is searched for again, and the panel placed anew.
+  // Lines may have moved, so what was found is searched for again, and the panel placed anew.
   findFrom_ = needle_.empty() ? kNoLine : oldestLine();
   removeOverlay(panel_);
   anchored_ = false;

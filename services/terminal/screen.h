@@ -92,6 +92,10 @@ private:
     bool wide : 1 = false;
     bool tail : 1 = false;
 
+    // The last cell of a row whose text went on to the next because the wide character there did
+    // not fit. It is blank, and no part of the text.
+    bool spare : 1 = false;
+
     bool operator==(const Cell &) const = default;
   };
 
@@ -332,8 +336,8 @@ public:
   bool resize();
 
 private:
-  // A place in the screen's text: a line counted from the first ever retained, which history and
-  // the live grid share so a place keeps its text while output scrolls, and a column in that line.
+  // A place in the screen's text: a line, by a number history and the live grid share so that a
+  // place keeps its text while output scrolls, and a column in that line. reflow() moves places.
   // As a selection's end, the column is the boundary before that cell.
   struct Point {
     uint64_t line = 0;
@@ -569,6 +573,9 @@ private:
   // Blanks cells [from, to) of one row; every erase is built from this.
   void blank(uint32_t row, uint32_t from, uint32_t to);
 
+  // Notes that everything on the screen was erased, which what is in history does not go on to.
+  void cleared();
+
   // Blanks whole rows [row, row + count).
   void blankRows(uint32_t row, uint32_t count);
 
@@ -606,9 +613,23 @@ private:
   void enterAlternate();
   void leaveAlternate();
 
-  // Lays the cells out in a grid of another size, keeping them from the top down except that the
-  // cursor's row is always kept; rows above it move into history to make room.
+  // Lays the screen out in a grid of another size: a program's own screen by crop(), and otherwise
+  // by reflow(). The margins go, unless the size is what it was.
   void refit(uint32_t columns, uint32_t rows);
+
+  // Keeps rows from the top down, except that the cursor's is always kept, cutting their ends or
+  // adding blanks to them. For a program that draws its screen again when told of the new size.
+  void crop(uint32_t columns, uint32_t rows);
+
+  // Wraps the lines of the scrollback and the screen again for another width, and chooses which of
+  // the rows they come to are on the screen. See services/terminal.md#reflow.
+  void reflow(uint32_t columns, uint32_t rows);
+
+  // Wraps `lines`, the first of which is numbered `first`, for another width, moving `places` in
+  // them, which are in order, to where their text goes. Lines from `kept` on, and those tables are
+  // on, stay one row each. `cursor` is where the cursor is, up to which a line counts as written.
+  std::deque<Line> wrap(std::deque<Line> lines, uint64_t first, uint32_t columns, uint64_t kept,
+                        Point cursor, const std::vector<Point *> &places) const;
 
   // mark() takes a viewport row; dirty() maps a live-grid row into the viewport. Live rows below a
   // historical view need no paint.
@@ -690,15 +711,20 @@ private:
   std::vector<std::u32string> marks_ = {{}};
   std::unordered_map<std::u32string, uint16_t> markIndices_;
 
-  // Oldest first. Each saved row keeps its original width and attributes; resizing does not reflow
-  // it. viewOffset_ is measured backwards from the live grid's first row.
+  // Oldest first. A row can be shorter than the screen is wide, with blanks past its end.
+  // viewOffset_ is measured backwards from the live grid's first row.
   std::deque<Line> history_;
 
-  // Rows that have ever left the live grid, which is the number of its first row; see Point.
+  // The number of the live grid's first row; see Point. It goes up as rows leave the grid, and a
+  // reflow numbers the lines again from the oldest.
   uint64_t retired_ = 0;
 
+  // The line at the top of the screen when it was last cleared, before which a reflow brings
+  // nothing back from history.
+  uint64_t cleared_ = 0;
+
   // Whether each live row's text continues on the next because it reached the right edge, rather
-  // than a program moving to the next line. Copying joins such rows.
+  // than a program moving to the next line. Copying joins such rows, and a reflow wraps them again.
   std::vector<bool> wrapped_;
   uint32_t viewOffset_ = 0;
   uint32_t scrollback_ = kDefaultScrollback;

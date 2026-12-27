@@ -3056,6 +3056,18 @@ base::Task terminalTableTests(Harness &test) {
                "a transcript writes a table again");
   }
 
+  // Lines wrapped again around a table leave it whole, among the same ones.
+  auto widened = test.window.configuration().width;
+  for (uint32_t width : {300u, 200u, widened}) {
+    test.service.reconfigure(width, 400, 120);
+    test.check(co_await test.window.reconfigured() && screen.resize() &&
+                   screen.transcript() == kept && screen.jumpPrompt(true) &&
+                   screen.selectOutput() && screen.selection() == "beta file\nalpha\ngamma\nafter",
+               "a table stays whole as the lines around it wrap");
+    screen.clearJump();
+    screen.clearSelection();
+  }
+
   // What writes over a table's rows takes them, and the rest stays while any does.
   write("\33[4;1Hover");
   test.check(copied(0, 12).starts_with("\nbeta file\nalpha\ngamma\nover\n"),
@@ -3233,6 +3245,233 @@ base::Task terminalEditingTests(Harness &test) {
   screen.setScrollback(0);
   write("\33[H\33[2J");
   test.check(screen.leftNothing(), "a program with a screen of its own can leave nothing to read");
+  test.executor.stop();
+}
+
+// What a change of width makes of the text: lines wrapped again, and everything that refers to a
+// place in them. See services/terminal.md#reflow.
+base::Task terminalReflowTests(Harness &test) {
+  test.service.reconfigure(400, 100, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach reflow test window");
+  auto font = ui::Appearance{}.monospace;
+  font.size = 12;
+  terminal::Screen screen;
+  test.check(screen.attach(test.window, font), "allocate the reflow test grid");
+  if (!screen.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  terminal::Escape escape(screen);
+  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto sized = [&](uint32_t columns, uint32_t rows) -> base::Async<bool> {
+    test.service.reconfigure(
+        columns * screen.cellWidth() +
+            window::pixelsFor(static_cast<uint32_t>(ui::ScrollBar::kWidth), window::kUnitScale),
+        rows * screen.cellHeight(), window::kUnitScale);
+    auto changed = co_await test.window.reconfigured();
+    co_return changed &&screen.resize() && screen.columns() == columns &&screen.rows() == rows;
+  };
+  // The text of one row in view, and of them all with a bar between.
+  auto rowText = [&](uint32_t row) {
+    auto pointer = [&](window::Input kind, uint32_t column, uint8_t action) {
+      window::Event event;
+      event.kind = kind;
+      event.x = static_cast<int32_t>(column * screen.cellWidth());
+      event.y = static_cast<int32_t>(row * screen.cellHeight() + screen.cellHeight() / 2);
+      event.button = 1;
+      event.buttonAction = action;
+      screen.pointer(event, 0, false);
+    };
+    pointer(window::Input::kButton, 0, 1);
+    pointer(window::Input::kMotion, screen.columns(), 0);
+    pointer(window::Input::kButton, screen.columns(), 0);
+    auto text = screen.selection();
+    screen.clearSelection();
+    return text;
+  };
+  auto shows = [&](std::string_view expected, const char *what) {
+    std::string text;
+    for (uint32_t row = 0; row < screen.rows(); ++row) {
+      text += (row ? "|" : "") + rowText(row);
+    }
+    if (text != expected) {
+      base::logError("The Terminal showed \"%s\".", text.c_str());
+    }
+    test.check(text == expected, what);
+  };
+  auto cleared = [&] {
+    write("\33c");
+    screen.setScrollback(0);
+    screen.setScrollback(terminal::Screen::kDefaultScrollback);
+  };
+
+  test.check(co_await sized(20, 6), "lay out the reflow test grid");
+  write("abcdefghijklmnopqrstuvwxyz\r\nshort\r\n> ");
+  shows("abcdefghijklmnopqrst|uvwxyz|short|>||", "a long line wraps");
+  test.check(co_await screen.show(true), "present text before it is wrapped again");
+  auto before = test.pixels;
+  test.check(co_await sized(10, 6), "narrow the window");
+  shows("abcdefghij|klmnopqrst|uvwxyz|short|>|", "a narrower window wraps lines sooner");
+  test.check(co_await sized(40, 6), "widen the window");
+  shows("abcdefghijklmnopqrstuvwxyz|short|>|||", "a wider window joins what wrapped");
+  test.check(co_await sized(20, 6) && co_await screen.show(true) && test.pixels == before,
+             "the first width gives back every pixel, and the cursor");
+  test.check(co_await sized(5, 9), "narrow the window past the cursor's line");
+  write("abcd");
+  shows("abcde|fghij|klmno|pqrst|uvwxy|z|short|> abc|d", "writing goes on where it was");
+  test.check(co_await sized(6, 9), "make a line exactly fill its row");
+  write("e");
+  test.check(co_await sized(20, 6), "widen the window again");
+  shows("abcdefghijklmnopqrst|uvwxyz|short|> abcde||", "a line that filled its row goes on");
+
+  // A screen that was full stays so, to its end, and what it had no room for comes back.
+  cleared();
+  for (auto line : {"one", "two", "three", "four", "five", "six", "seven"}) {
+    write(std::string(line) + " and some more\r\n");
+  }
+  write("end");
+  test.check(screen.scrollbackRows() == 2 && co_await screen.show(true), "fill the screen");
+  before = test.pixels;
+  test.check(co_await sized(10, 6) && screen.scrollbackRows() == 9, "rows too many go to history");
+  shows("ome more|six and so|me more|seven and |some more|end", "a full screen keeps its end");
+  test.check(co_await sized(20, 6) && screen.scrollbackRows() == 2 && co_await screen.show(true) &&
+                 test.pixels == before,
+             "rows come back from history as there is room");
+  test.check(co_await sized(20, 3) && screen.scrollbackRows() == 5 && co_await sized(20, 6) &&
+                 screen.scrollbackRows() == 2 && co_await screen.show(true) &&
+                 test.pixels == before,
+             "and as the window grows taller");
+
+  // A cleared screen gets back what went from it, and nothing from before.
+  write("\33[H\33[2Janother line of text\r\nend");
+  test.check(co_await sized(8, 2) && co_await sized(20, 6), "make a cleared screen smaller");
+  shows("another line of text|end||||", "nothing from before the screen was cleared comes back");
+  for (auto line : {"one", "two", "three", "four", "five", "six", "seven"}) {
+    write((line == std::string_view("one") ? "\33c" : "") + std::string(line) +
+          " and some more\r\n");
+  }
+  write("end");
+
+  // A view of the scrollback keeps the row at its top.
+  test.check(co_await sized(20, 2), "make room for scrollback");
+  screen.scrollView(4);
+  test.check(rowText(0) == "three and some more", "view the scrollback");
+  test.check(co_await sized(12, 2) && rowText(0) == "three and so" && co_await sized(30, 2) &&
+                 rowText(0) == "three and some more",
+             "a view of the scrollback stays where it was");
+  screen.scrollView(INT64_MIN);
+  test.check(co_await sized(20, 6), "leave the scrollback");
+
+  // A wide character that does not fit at the end of a row leaves a cell that is not text.
+  cleared();
+  write("abc\xe6\x97\xa5\xe6\x97\xa5x\r\n");
+  test.check(co_await sized(4, 6), "narrow the window onto wide characters");
+  shows("abc|\xe6\x97\xa5\xe6\x97\xa5|x|||", "a wide character is not split");
+  screen.find("c\xe6\x97\xa5");
+  test.check(screen.findStatus() == "1 of 1", "text is found across where one did not fit");
+  screen.endFind();
+  screen.clearSelection();
+  test.check(co_await sized(20, 6), "widen the window from wide characters");
+  shows("abc\xe6\x97\xa5\xe6\x97\xa5x|||||", "the cell it left goes");
+  write("\33[1;18H\xe6\x97\xa5\xe6\x97\xa5");
+  test.check(co_await sized(30, 6), "widen the window from one written past the edge");
+  test.check(rowText(0).ends_with("\xe6\x97\xa5\xe6\x97\xa5"), "and as text is written");
+
+  // A row colored to its edge is one row at any width.
+  cleared();
+  write("\33[44mbar\33[K\33[0m\r\nnext");
+  test.check(co_await sized(12, 6), "narrow a row with a background");
+  shows("bar|next||||", "a background does not wrap");
+  test.check(co_await sized(24, 6) && co_await screen.show(false), "widen it");
+  before = test.pixels;
+  cleared();
+  write("\33[44mbar\33[K\33[0m\r\nnext");
+  test.check(co_await screen.show(false) && test.pixels == before, "a background reaches the edge");
+
+  // Whatever the widths on the way, the text is the same, with its colors and links.
+  cleared();
+  std::string mixed;
+  for (unsigned line = 0; line < 40; ++line) {
+    mixed += "\33[3" + std::to_string(line % 8) + "m" + std::to_string(line) + "\33[0m ";
+    for (unsigned word = 0; word < (line * 7) % 23; ++word) {
+      mixed += word % 5 == 3 ? "\xe6\x97\xa5\xe6\x9c\xac "
+               : word % 5 == 1
+                   ? "\33]8;;https://example/" + std::to_string(word) + "\7e\xcc\x81t\33]8;;\7 "
+                   : "word ";
+    }
+    mixed += "\r\n";
+  }
+  write(mixed);
+  auto text = screen.transcript();
+  auto laid = true;
+  for (uint32_t columns : {23u, 7u, 1u, 2u, 3u, 60u, 41u, 5u, 24u}) {
+    laid = co_await sized(columns, columns % 5 + 2) && laid;
+  }
+  test.check(laid && screen.transcript() == text, "text is the same through any widths");
+
+  // Commands stay where their text goes. The prompt waited at is left on its rows for the shell to
+  // write again, from as many rows up as it was: here one, as zsh does.
+  cleared();
+  test.check(co_await sized(20, 6), "lay out the grid for commands");
+  auto prompt = [&] { write("\33]133;A\7dir % \33]133;B\7"); };
+  prompt();
+  write("print some long words\r\n\33]133;C\7some long words, twice over\r\n\33]133;D;0\7");
+  prompt();
+  write("a command being typed");
+  test.check(co_await sized(12, 9), "narrow the window at a prompt");
+  test.check(rowText(6) == "dir % a comm" && rowText(7) == "g typed",
+             "the prompt waited at stays on its rows");
+  write("\33[A\r\33[J");
+  prompt();
+  write("a command being typed");
+  shows("dir % print |some long wo|rds|some long wo|rds, twice o|ver|dir % a comm|and being ty|ped",
+        "a shell writes its prompt again in place");
+  test.check(screen.jumpPrompt(true) && screen.selectOutput() &&
+                 screen.selection() == "some long words, twice over",
+             "a command's output is selected where it went");
+  screen.clearSelection();
+  screen.clearJump();
+  test.check(co_await sized(40, 9), "widen the window at a prompt");
+  write("\33[A\33[A\r\33[J");
+  prompt();
+  shows("dir % print some long words|some long words, twice over|dir %||||||",
+        "and again where it is wider");
+
+  // One that takes fewer rows when it is written again leaves room, which the next size fills.
+  cleared();
+  test.check(co_await sized(20, 6), "lay out the grid for a prompt at the end of the screen");
+  for (auto line : {"one", "two", "three", "four", "five"}) {
+    write(std::string(line) + "\r\n");
+  }
+  prompt();
+  write("a command being typed");
+  test.check(co_await sized(40, 6), "widen the window at the end of the screen");
+  write("\33[A\r\33[J");
+  prompt();
+  write("a command being typed");
+  shows("two|three|four|five|dir % a command being typed|", "a shorter prompt leaves a row");
+  test.check(co_await sized(41, 6), "widen the window once more");
+  shows("one|two|three|four|five|dir % a command being typed", "and a row comes back for it");
+
+  // zsh fills the row output left off on to get to a new one, which the prompt is no part of.
+  cleared();
+  test.check(co_await sized(20, 6), "lay out the grid for output that ends no line");
+  write("\33]133;A\7$ \33]133;B\7x\r\n\33]133;C\7part%" + std::string(18, ' ') +
+        "\r \r\33]133;D;0\7");
+  prompt();
+  write("\r\n\33]133;C\7");
+  test.check(co_await sized(80, 6), "widen the window after output that ended no line");
+  shows("$ x|part%|dir %|||", "a prompt is not joined to the row above");
+
+  // A program's own screen is cut, and the one beneath wraps when it is given back.
+  test.check(co_await sized(20, 6), "lay out the grid for a program's own screen");
+  cleared();
+  write("abcdefghijklmnopqrstuvwxyz\33[?1049h\33[Habcdefghijklmnop");
+  test.check(co_await sized(10, 6), "narrow a program's own screen");
+  shows("abcdefghij|||||", "a program's own screen is cut");
+  write("\33[?1049l!");
+  shows("abcdefghij|klmnopqrst|uvwxyz!|||", "the screen beneath wraps for the new width");
   test.executor.stop();
 }
 
@@ -3746,6 +3985,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(terminalEditingTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(terminalReflowTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

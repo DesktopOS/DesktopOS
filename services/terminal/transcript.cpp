@@ -149,7 +149,7 @@ std::string Screen::transcript() const {
         text += marks[next].second;
       }
       const auto &each = cell[column];
-      if (each.tail) {
+      if (each.tail || each.spare) {
         continue;
       }
       if (!alike(each, last)) {
