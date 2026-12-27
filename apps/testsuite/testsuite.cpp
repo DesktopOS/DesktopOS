@@ -214,6 +214,7 @@ int testSignals();
 int attentionChild(const char *scenario);
 int testAttention();
 int useStarvingThreads();
+int useLockOwners();
 int exceptionChild(const char *mode);
 int testExceptions();
 int crashChild();
@@ -36915,6 +36916,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStarvingThreads", desktop::useStarvingThreads)) {
+    return result;
+  }
+
+  if (auto result = runTest("useLockOwners", desktop::useLockOwners)) {
     return result;
   }
 

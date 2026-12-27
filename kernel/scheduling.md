@@ -60,7 +60,8 @@ higher level always runs before any at a lower one. Threads at one level share i
 scheduling](#fair-scheduling). A thread's level is its process's
 priority plus its own offset, clamped to 0-8
 ([`Thread::getAbsolutePriority`](process/thread.cpp)), or the level it is raised to for
-the moment if that is higher, as a [starving thread](#starving-threads) is.
+the moment if that is higher, as a [starving thread](#starving-threads) and a
+[lock's owner](#lock-owners) are.
 
 The kernel's own threads belong to the system process, at level 4. The reaper runs at
 7, so the memory a dead process held is returned before whatever ended it runs again;
@@ -227,6 +228,34 @@ raised level still starves normal ones.
 The suite's `useStarvingThreads` runs eight lowered threads beneath spinners on every
 processor and checks that each runs and what they take together.
 
+## Lock owners
+
+A thread that waits for a lock another holds is held up by whatever holds that one up.
+So [`futexWaitOwned`](../common-include/base/system/futex.h) names the thread holding
+the lock, and while the caller waits, the owner runs at the caller's level if its own is
+lower (`Thread::Donation`). If the owner is itself waiting this way, its new level
+reaches the thread it waits for, and so on for up to 16 owners. A wait that ends,
+however it ends, takes back what it gave, and an owner that is waited for by several
+threads keeps the highest level left. Raising an owner changes no more than its level
+and its slice, which is at most a normal one meanwhile: `threadList` still reports its
+own priority, beside the level it runs at.
+
+The C library names the owner for every mutex, its own locks and `pthread_mutex_t`,
+whose word holds the owner's thread ID while anyone waits
+([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)). Only a contended lock makes the
+call. Unlocking wakes every waiter, so none is left naming an owner that has let go.
+
+The owner has to be a thread of the caller's own process, so no program can raise
+another's threads. These have no owner to name, and rely on the [rule
+above](#starving-threads):
+
+- locks in memory shared between processes, as pipes and terminals have;
+- read-write locks, semaphores and condition variables;
+- the Go runtime's locks and others built on `futexWait` itself.
+
+The suite's `useLockOwners` reads a lowered owner's level while a normal thread waits
+for it, after the wait times out, and at the end of a chain of two.
+
 ## Inversions left
 
 Nothing passes a priority along with a request yet: a message is served at the
@@ -238,9 +267,9 @@ inversions left are bounded:
 - A raised process waiting on a normal service, such as a file pager for its own code
   pages, Settings, or the Loader, is delayed by fair sharing with everything else at
   level 4, such as a compile, but not starved by it.
-- A thread lowered within its own process can hold a lock its process's other threads
-  need, and be starved by work between the two levels. A futex owner boost would fix
-  that; there is none.
+- A lowered thread holding something with no owner to name can delay a thread above it by
+  the 100 ms and more it takes to be given a [slice](#starving-threads), for each slice
+  the work needs.
 
 # Fair scheduling
 

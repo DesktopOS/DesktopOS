@@ -12,6 +12,7 @@
 #include <kernel/process.h>
 #include <kernel/semaphore.h>
 #include <optional>
+#include <utility>
 
 namespace desktop::kernel {
 namespace {
@@ -87,11 +88,15 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
   return SystemCallError::kSuccess;
 }
 
-SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
+SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout, ThreadRef owner) {
   // A counting semaphore, per thread rather than per futex, because the waker signals after
   // releasing the bucket lock: a signal arriving before this thread waits is kept in the count and
   // the wait returns immediately. Port::send signals outside its lock for the same reason.
-  bool woken = waiter.thread->parking().wait(timeout);
+  bool woken;
+  {
+    Thread::Donation donation(std::move(owner));
+    woken = waiter.thread->parking().wait(timeout);
+  }
 
   auto &bucket = bucketOf(waiter.key);
 

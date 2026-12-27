@@ -19,9 +19,9 @@ namespace {
 // Bounded, since a page that keeps disappearing is being torn down as fast as it is restored, and
 // reporting a bad pointer is then correct. Same approach as AddressSpace::copyIn's retry.
 constexpr unsigned kResolveAttempts = 4;
-} // namespace
 
-SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
+// Both waits. `owner` is the ID of the thread holding what the word stands for, or zero.
+SystemCallError wait(int *address, int expected, uint64_t deadline, uint64_t owner) {
   auto timeout = timeoutFor(deadline);
 
   auto &space = currentProcess()->addressSpace();
@@ -56,7 +56,19 @@ SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
 
   // Parked with the region lock released: the page only matters until the word is read, and the key
   // identifies the word rather than its frame.
-  return futexPark(waiter, timeout);
+  //
+  // The owner is looked up once queued, so a word that has changed costs nothing more. It is only
+  // looked for in this process, whose threads already run at the levels its own can be raised to.
+  return futexPark(waiter, timeout, owner ? currentProcess()->findThread(owner) : ThreadRef());
+}
+} // namespace
+
+SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
+  return wait(address, expected, deadline, 0);
+}
+
+SystemCallError futexWaitOwned(int *address, int expected, uint64_t deadline, uint64_t owner) {
+  return wait(address, expected, deadline, owner);
 }
 
 SystemCallError futexWake(int *address, size_t count) {

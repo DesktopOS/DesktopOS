@@ -11,10 +11,9 @@
 #include <boost/intrusive/slist.hpp>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/process.h>
 
 namespace desktop::kernel {
-class Thread;
-
 // Identifies the queue a word belongs to by what backs its page and where the word is in it: a
 // pageset and byte offset for shareable memory, an address space and user address for private
 // memory. So every mapping of one shared word reaches one queue however each process placed it, and
@@ -61,7 +60,8 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
 // Blocks until woken or timed out, removing the waiter from the queue on the way out. Every waiter
 // futexEnqueue queued reaches this with nothing held, since it sleeps. kSuccess may be a spurious
 // wake: a wake that took this thread from an earlier wait just as that wait timed out signals late.
-SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout);
+// `owner`, if there is one, is raised to this thread's level meanwhile (Thread::Donation).
+SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout, ThreadRef owner);
 
 // Wakes up to `count` threads parked on `key`, of those queued when the call began.
 void futexWake(const FutexKey &key, size_t count);

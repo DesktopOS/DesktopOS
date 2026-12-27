@@ -37,6 +37,11 @@ constexpr int kNormalLevel = static_cast<int>(Process::Priority::kNormal);
 constexpr uint64_t kStarvingAfter = 100000;
 constexpr uint64_t kRescueSpacing = 20000;
 
+// How many owners a waiting thread's level is passed along, each waiting for a lock the next holds.
+// Bounds the time the scheduler lock is held; a longer chain leaves the threads past it as they
+// were.
+constexpr int kLongestChain = 16;
+
 ThreadQueue *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock{"scheduler"};
 
@@ -1285,6 +1290,7 @@ void Thread::rescueStarving() {
   thread->rescued_ = true;
   thread->updateBoost();
   relevel(*thread);
+  passOn(*thread);
 }
 
 // Without this a rescued thread could keep its processor well past its slice: schedule() preempts
@@ -1339,9 +1345,96 @@ void Thread::endRescue(Thread &thread) {
   thread.rescued_ = false;
   thread.updateBoost();
   relevel(thread);
+  passOn(thread);
 }
 
-void Thread::updateBoost() { boost_.store(rescued_ ? kNormalLevel : 0, std::memory_order_relaxed); }
+void Thread::updateBoost() {
+  auto level = rescued_ ? kNormalLevel : 0;
+  for (int donated = kMaxPriority; donated > level; --donated) {
+    if (donations_[donated]) {
+      level = donated;
+    }
+  }
+  boost_.store(level, std::memory_order_relaxed);
+}
+
+bool Thread::passOn(Thread &thread) {
+  static_assert(sizeof(donations_) / sizeof(donations_[0]) == kMaxPriority + 1);
+
+  bool moved = false;
+  auto *donor = &thread;
+  for (int passed = 0; donor->owner_ && (passed < kLongestChain); ++passed) {
+    auto &owner = *donor->owner_;
+    int level = donor->getAbsolutePriority();
+    if (level == donor->donated_) {
+      break;
+    }
+
+    if (donor->donated_ >= 0) {
+      --owner.donations_[donor->donated_];
+    }
+    ++owner.donations_[level];
+    donor->donated_ = level;
+
+    // Stops where a level does not change, which also ends a walk around a deadlock's circle.
+    auto before = owner.getAbsolutePriority();
+    owner.updateBoost();
+    moved |= relevel(owner);
+    if (owner.getAbsolutePriority() == before) {
+      break;
+    }
+    donor = &owner;
+  }
+  return moved;
+}
+
+Thread::Donation::Donation(ThreadRef owner) : owner_(std::move(owner)) {
+  auto *self = currentThread();
+  if (owner_.get() == self) {
+    owner_.reset();
+  }
+  if (!owner_) {
+    return;
+  }
+
+  bool moved;
+  {
+    Spinlock::Region lock(SchedulerLock);
+    self->owner_ = owner_.get();
+    moved = passOn(*self);
+  }
+
+  if (moved) {
+    schedule();
+  }
+}
+
+Thread::Donation::~Donation() {
+  if (!owner_) {
+    return;
+  }
+
+  auto *self = currentThread();
+  bool moved = false;
+  {
+    Spinlock::Region lock(SchedulerLock);
+    --owner_->donations_[self->donated_];
+    self->donated_ = -1;
+    self->owner_ = nullptr;
+
+    auto before = owner_->getAbsolutePriority();
+    owner_->updateBoost();
+    if (owner_->getAbsolutePriority() != before) {
+      moved = relevel(*owner_);
+      moved |= passOn(*owner_);
+    }
+  }
+
+  // Lowering a thread that is running may leave it below one that is queued.
+  if (moved) {
+    schedule();
+  }
+}
 
 uint64_t Thread::currentSlice() {
   return (getAbsolutePriority() > ownLevel()) ? std::min(slice_, uint64_t{kNormalSlice}) : slice_;
@@ -1406,6 +1499,7 @@ void Thread::setPriority(Priority priority) {
     Spinlock::Region lock(SchedulerLock);
     priority_.store(priority, std::memory_order_relaxed);
     moved = relevel(*this);
+    moved |= passOn(*this);
   }
 
   // A raised thread may now outrank a running one, or a lowered running thread a queued one.
@@ -1429,6 +1523,7 @@ void Thread::setProcessPriority(Process &process, Process::Priority priority) {
   for (const auto &thread : process.threads()) {
     Spinlock::Region lock(SchedulerLock);
     moved |= relevel(*thread);
+    moved |= passOn(*thread);
   }
 
   if (moved) {

@@ -593,6 +593,23 @@ public:
     Thread *thread_;
   };
 
+  // Raises `owner`, the thread holding a lock the calling thread is about to wait for, to the
+  // calling thread's level until this is destroyed, and whatever thread `owner` waits for this way
+  // in turn. Does nothing for a null owner or the calling thread itself. See
+  // kernel/scheduling.md#lock-owners.
+  class Donation {
+  public:
+    explicit Donation(ThreadRef owner);
+    ~Donation();
+
+    Donation(const Donation &) = delete;
+    Donation &operator=(const Donation &) = delete;
+
+  private:
+    // Kept for the wait, so that the thread it names outlives Thread::owner_.
+    ThreadRef owner_;
+  };
+
   // The frame the thread last entered the kernel from ring three with, recorded by the entry
   // stubs: where its ring-three state is while it is in the kernel. Null before it first runs, when
   // prepareKernelStack's frame is the state it will start with.
@@ -753,6 +770,12 @@ private:
   // Sets boost_ from what raises this thread. Its caller moves the thread with relevel().
   void updateBoost();
 
+  // Lock owners (kernel/scheduling.md#lock-owners), under the scheduler lock. After `thread`'s
+  // level changed, counts it at its new level among what its owner's waiters give, moves the owner
+  // if that changes the owner's level, and so on to the owner's own owner. Returns whether anything
+  // moved between queues.
+  static bool passOn(Thread &thread);
+
   // The slice this thread is given now: its latency class's, but no longer than a normal one while
   // it is raised above its own level, where it holds up threads it does not normally compete with.
   uint64_t currentSlice();
@@ -900,6 +923,16 @@ private:
 
   // Raised to the normal level for one slice, after starving below it.
   bool rescued_ = false;
+
+  // The thread holding the lock this one waits for, which the Donation in its wait keeps alive, and
+  // the level this thread is counted at in that one's donations_. Null and -1 when it waits for
+  // none.
+  Thread *owner_ = nullptr;
+  int donated_ = -1;
+
+  // How many threads wait for a lock this one holds, by the level each is counted at. Counts rather
+  // than a list, so that however many wait, each comes and goes at the same small cost.
+  uint32_t donations_[9] = {};
 
   // Set while a Handoff is in force. Only this thread writes it, and only the processor running
   // this thread reads it, from schedule(), which an interrupt can reach partway through a write.

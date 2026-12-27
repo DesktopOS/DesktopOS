@@ -3260,7 +3260,17 @@ int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct time
     }
   }
 
-  auto error = desktop::base::futexWait(pointer, expected, deadline);
+  // A lock's word is its owner's thread ID with this bit set while anyone waits, in mlibc's own
+  // locks and in a pthread_mutex_t, so the kernel can keep the owner running
+  // (kernel/scheduling.md#lock-owners). Every other word mlibc waits on is a count, a sequence or a
+  // flag. One of those with the bit set is taken for a lock's too: what is left is no thread's ID,
+  // or at worst that of another thread of this process, which is then raised to a level this one
+  // already runs at.
+  auto word = static_cast<uint32_t>(expected);
+  auto owner =
+      (word & __mlibc_mutex::mutex_waiters_bit) ? (word & __mlibc_mutex::mutex_owner_mask) : 0;
+  auto error = owner ? desktop::base::futexWaitOwned(pointer, expected, deadline, owner)
+                     : desktop::base::futexWait(pointer, expected, deadline);
   return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 
