@@ -1743,6 +1743,94 @@ void icons() {
         "the bolt and the plug take the percentage's place");
 }
 
+// The battery is on whole pixels at every scale, wherever on the bar it falls: drawn in no colors
+// but its own, the same from the top down as from the bottom up, with an outline of one width and
+// nothing between it and a full battery's fill.
+void batteryAlignment() {
+  const ui::Colors colors;
+  const auto ink = drawing::opaque(colors.text), paper = drawing::opaque(colors.window),
+             face = drawing::opaque(colors.face);
+  for (uint32_t scale : {90u, 120u, 144u, 150u, 180u, 200u, 210u, 240u, 300u}) {
+    constexpr uint32_t width = 40, height = 32;
+    const auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+    auto faces = ui::Faces::open(kFamily, 12, scale, false);
+    check(bool(faces), "battery faces opened");
+    if (!faces) {
+      continue;
+    }
+
+    // The battery without a percentage, cropped to what it marks.
+    auto drawn = [&](float level, ui::Supply supply) {
+      std::vector<uint32_t> pixels(size_t(pw) * ph);
+      auto surface = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
+      ui::Tree tree;
+      tree.update(
+          ui::row("bar", {ui::icon("battery", ui::Icon::Battery, "Battery", {}, level, supply)}));
+      tree.layout(width, height, 3);
+      surface->getCanvas()->translate(0.3f, 0.7f);
+      check(ui::paint(*surface->getCanvas(), tree, *faces, controlPictures(), colors),
+            "battery painted");
+
+      uint32_t left = pw, top = ph, right = 0, bottom = 0;
+      for (uint32_t y = 0; y < ph; ++y) {
+        for (uint32_t x = 0; x < pw; ++x) {
+          if (pixels[size_t(y) * pw + x] != face) {
+            left = std::min(left, x), right = std::max(right, x + 1);
+            top = std::min(top, y), bottom = std::max(bottom, y + 1);
+          }
+        }
+      }
+      std::vector<std::vector<uint32_t>> rows;
+      for (auto y = top; y < bottom; ++y) {
+        auto row = pixels.begin() + static_cast<ptrdiff_t>(size_t(y) * pw);
+        rows.emplace_back(row + left, row + right);
+      }
+      return rows;
+    };
+    auto count = [](const auto &rows, uint32_t color) {
+      ptrdiff_t found = 0;
+      for (const auto &row : rows) {
+        found += std::ranges::count(row, color);
+      }
+      return found;
+    };
+
+    for (auto supply : {ui::Supply::Battery, ui::Supply::Mains}) {
+      for (float level : {0.0f, 0.37f, 0.98f, 1.0f}) {
+        auto rows = drawn(level, supply);
+        ptrdiff_t all = 0;
+        for (const auto &row : rows) {
+          all += static_cast<ptrdiff_t>(row.size());
+        }
+        check(all > 0 && count(rows, ink) + count(rows, paper) + count(rows, face) == all,
+              "a battery's edges are on whole pixels");
+        check(std::equal(rows.begin(), rows.end(), rows.rbegin()),
+              "a battery is the same from the top as from the bottom");
+      }
+    }
+    check(count(drawn(1.0f, ui::Supply::Battery), paper) == 0 &&
+              count(drawn(0.98f, ui::Supply::Battery), paper) == 0,
+          "a full or nearly full battery's fill meets its outline");
+
+    // Down the middle of an empty one, and across it, the outline is as wide on every side.
+    auto empty = drawn(0.0f, ui::Supply::Battery);
+    if (!empty.empty()) {
+      const auto &across = empty.front();
+      auto edge = std::ranges::find(across, face) - across.begin();
+      auto middle = static_cast<size_t>(edge) / 2;
+      const auto &row = empty[empty.size() / 8 + 2];
+      auto stroke = std::lround(std::max(1.0f, std::round(scale / 120.0f)));
+      for (long i = 0; i <= stroke; ++i) {
+        auto wanted = i < stroke ? ink : paper;
+        auto at = static_cast<size_t>(i);
+        check(empty[at][middle] == wanted && row[at] == wanted &&
+                  row[static_cast<size_t>(edge) - 1 - at] == wanted,
+              "a battery's outline is as wide on every side");
+      }
+    }
+  }
+}
+
 // A tab control: its tabs along its top, the chosen one taller and wider and the page's content
 // inside its margin; a press, the arrows, Home and End, and Control with Tab or the page keys
 // choosing; one Tab stop before the page; and what an accessibility provider sees and sets.
@@ -7085,6 +7173,7 @@ int tests(const char *output) {
   appearance();
   check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");
   icons();
+  batteryAlignment();
   tabControls();
   graphsAndMeters();
   images();

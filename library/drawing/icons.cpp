@@ -7,6 +7,7 @@
  *   Desktop Drawing Library
  **********************************************************/
 #include <drawing/icons.h>
+#include <drawing/pixels.h>
 
 #include "include/core/SkData.h"
 #include "include/core/SkPathBuilder.h"
@@ -281,28 +282,65 @@ void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
   }
 
   for (const auto &layer : layers_) {
-    SkAutoCanvasRestore restore(&canvas, layer.clip.has_value());
-    if (layer.clip) {
-      canvas.clipPath(*layer.clip, SkClipOp::kIntersect, true);
+    draw(canvas, layer, palette);
+  }
+}
+
+void Icon::draw(SkCanvas &canvas, const Layer &layer, const Palette &palette) {
+  SkAutoCanvasRestore restore(&canvas, layer.clip.has_value());
+  if (layer.clip) {
+    canvas.clipPath(*layer.clip, SkClipOp::kIntersect, true);
+  }
+  canvas.drawPath(layer.path, layer.painted(palette));
+}
+
+// A role takes its color from the palette and its opacity from the icon, where the compiler stored
+// the SVG's opacity.
+SkPaint Icon::Layer::painted(const Palette &palette) const {
+  auto result = paint;
+  if (!role.empty()) {
+    if (auto chosen = palette.find(role)) {
+      result.setColor(
+          SkColorSetA(*chosen, SkColorGetA(*chosen) * SkColorGetA(paint.getColor()) / 255));
+    }
+  }
+  return result;
+}
+
+void Icon::drawAligned(SkCanvas &canvas, const Palette &palette) const {
+  PixelGrid grid(canvas);
+  if (!grid.aligned() || !pictures_.empty()) {
+    draw(canvas, palette);
+    return;
+  }
+
+  for (const auto &layer : layers_) {
+    SkRect area;
+    bool closed = false;
+    if (layer.clip || !layer.path.isRect(&area, &closed) || !closed) {
+      draw(canvas, layer, palette);
+      continue;
     }
 
-    // A role takes its color from the palette and its opacity from the icon, where the compiler
-    // stored the SVG's opacity.
-    auto color = layer.paint.getColor();
-    if (!layer.role.empty()) {
-      if (auto chosen = palette.find(layer.role)) {
-        auto alpha = SkColorGetA(*chosen) * SkColorGetA(color) / 255;
-        color = SkColorSetA(*chosen, alpha);
-      }
+    auto paint = layer.painted(palette);
+    paint.setAntiAlias(false);
+    if (paint.getStyle() == SkPaint::kFill_Style) {
+      canvas.drawRect(grid.within(size_, area), paint);
+      continue;
     }
 
-    if (color == layer.paint.getColor()) {
-      canvas.drawPath(layer.path, layer.paint);
-    } else {
-      auto paint = layer.paint;
-      paint.setColor(color);
-      canvas.drawPath(layer.path, paint);
+    // An outline is what lies between its outer edge and one a whole number of pixels inside it,
+    // the same number on every side.
+    auto width = paint.getStrokeWidth();
+    auto outer = grid.within(size_, area.makeOutset(width / 2, width / 2));
+    auto inner = outer.makeInset(grid.width(width), grid.height(width));
+    SkPathBuilder ring(SkPathFillType::kEvenOdd);
+    ring.addRect(outer);
+    if (!inner.isEmpty()) {
+      ring.addRect(inner);
     }
+    paint.setStyle(SkPaint::kFill_Style);
+    canvas.drawPath(ring.detach(), paint);
   }
 }
 

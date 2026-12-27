@@ -62,6 +62,11 @@ public:
   // or the largest, scaled to its size; a palette changes nothing in a picture.
   void draw(SkCanvas &canvas, const Palette &palette = {}) const;
 
+  // Draws as draw does, but with upright rectangles, and the outlines of them, on whole pixels, as
+  // PixelGrid::within places them, so their edges are sharp at a fractional scale. For an icon made
+  // of rectangles, drawn with its corner on a whole pixel: other shapes are not moved to match.
+  void drawAligned(SkCanvas &canvas, const Palette &palette = {}) const;
+
   // Everything the icon covers as one filled path, in the same units: each layer's fill or stroke
   // outline within its clip, unioned, or for an icon made of pictures its whole size. What a shadow
   // is cast from. It runs path operations on every call, so a caller that draws it repeatedly keeps
@@ -76,7 +81,11 @@ private:
     std::optional<SkPath> clip;
     SkPaint paint;
     std::string role; // empty for a color no role names
+
+    // The paint with the color `palette` gives the role.
+    SkPaint painted(const Palette &palette) const;
   };
+  static void draw(SkCanvas &canvas, const Layer &layer, const Palette &palette);
 
   SkSize size_ = SkSize::MakeEmpty();
   SkPoint hotspot_ = {0, 0};

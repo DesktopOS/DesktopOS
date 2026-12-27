@@ -105,6 +105,11 @@ and two at 200%. Window extents still round outward through `window::pixelsFor`;
 three-unit border is sized as one extent rather than a multiple of its rounded rule. Font sizes are
 not rounded at all: `window::emPixels` gives the em exactly.
 
+[`Icon::drawAligned`](../../user-include/drawing/icons.h) places an icon's upright rectangles and
+their outlines with `PixelGrid::within`, which rounds each edge from the nearer side of the icon, so
+a symmetric icon stays symmetric. It suits an icon made of rectangles, such as the
+[battery](../ui/README.md#icons-and-alignment); its other shapes keep their continuous geometry.
+
 Rotation, skew, perspective and nonpositive scales retain logical geometry. Alignment records
 ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep
 their continuous geometry. Controls use the same stroke width for carets and focus rules.

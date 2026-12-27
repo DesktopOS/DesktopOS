@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/skia.h>
+#include <utility>
 
 namespace desktop::drawing {
 // Decorative strokes use the nearest whole device-pixel width, with a minimum of one.
@@ -35,8 +36,31 @@ public:
   SkRect rect(SkRect value) const {
     return SkRect::MakeLTRB(x(value.left()), y(value.top()), x(value.right()), y(value.bottom()));
   }
+  // `value` within a picture `size` units big whose corner is at the origin. Each edge is rounded
+  // from the nearer side of the picture, so what is symmetric in it stays symmetric, and it comes
+  // out the same wherever the picture is. At least a pixel each way.
+  SkRect within(SkSize size, SkRect value) const {
+    if (!aligned_) {
+      return value;
+    }
+    auto [left, right] = span(value.left(), value.right(), size.width(), sx_, tx_);
+    auto [top, bottom] = span(value.top(), value.bottom(), size.height(), sy_, ty_);
+    return SkRect::MakeLTRB(left, top, right, bottom);
+  }
+  // Whether the canvas's transform is one this aligns to.
+  bool aligned() const { return aligned_; }
 
 private:
+  static std::pair<float, float> span(float from, float to, float size, float scale, float offset) {
+    auto pixel = [&](float at) {
+      return at * 2 <= size ? std::round(at * scale)
+                            : std::round(size * scale) - std::round((size - at) * scale);
+    };
+    auto first = pixel(from), last = std::max(pixel(to), first + 1);
+    auto origin = std::round(offset) - offset;
+    return {(origin + first) / scale, (origin + last) / scale};
+  }
+
   bool aligned_ = false;
   float sx_ = 1, sy_ = 1, tx_ = 0, ty_ = 0;
 };

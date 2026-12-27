@@ -171,7 +171,7 @@ void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
     const auto *glyph = p.pictures.find(shown == Supply::Charging ? icons::controls::kCharging
                                                                   : icons::controls::kPlug);
     if (glyph) {
-      glyph->draw(canvas, p.palette(ink));
+      glyph->drawAligned(canvas, p.palette(ink));
     }
     return;
   }
@@ -193,7 +193,8 @@ void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
 // A battery, filled in proportion to `level` across the rectangle its picture reserves, with
 // `shown` in its middle. A negative level leaves it empty: the firmware did not report a level,
 // which must not look like a flat battery. What is in the middle is drawn in the fill's color over
-// the empty part and the background's over the filled part, so it reads across both.
+// the empty part and the background's over the filled part, so it reads across both. Everything is
+// on whole pixels, so the fill meets the outline with no seam at a fractional scale.
 void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
   const auto *icon = p.pictures.find(icons::controls::kBattery);
   if (!icon) {
@@ -201,16 +202,31 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
   }
   auto &canvas = p.canvas;
   SkAutoCanvasRestore restore(&canvas, true);
-  canvas.translate(r.x + (r.width - icon->size().width()) / 2,
-                   r.y + (r.height - icon->size().height()) / 2);
-  icon->draw(canvas, p.palette(color));
+  drawing::PixelGrid cell(canvas);
+  canvas.translate(cell.x(r.x + (r.width - icon->size().width()) / 2),
+                   cell.y(r.y + (r.height - icon->size().height()) / 2));
+  icon->drawAligned(canvas, p.palette(color));
 
-  auto area = icon->anchor(icons::controls::anchors::kLevel);
-  if (!area) {
+  auto reserved = icon->anchor(icons::controls::anchors::kLevel);
+  if (!reserved) {
     return;
   }
-  auto filled = *area;
-  filled.fRight = filled.fLeft + std::clamp(level, 0.0f, 1.0f) * area->width();
+  // Inside the outline as it was drawn: its outer edge, a unit outside the rectangle, less its
+  // width in whole pixels.
+  drawing::PixelGrid grid(canvas);
+  auto area = grid.within(icon->size(), reserved->makeOutset(1, 1));
+  area.inset(grid.width(), grid.height());
+
+  // In whole pixels. An unfilled strip a pixel wide, or thinner than the outline, would look like a
+  // flaw in the outline, so it is filled.
+  float scale = p.scale();
+  auto across = std::lround(area.width() * scale);
+  auto full = std::lround(std::clamp(level, 0.0f, 1.0f) * static_cast<float>(across));
+  if (across - full < std::max<long>(2, std::lround(grid.width() * scale))) {
+    full = across;
+  }
+  auto filled = area;
+  filled.fRight = filled.fLeft + static_cast<float>(full) / scale;
   if (!filled.isEmpty()) {
     SkPaint paint;
     paint.setColor(drawing::opaque(color));
@@ -219,12 +235,12 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
   {
     SkAutoCanvasRestore empty(&canvas, true);
     canvas.clipRect(filled, SkClipOp::kDifference);
-    supply(p, *area, level, shown, color);
+    supply(p, area, level, shown, color);
   }
   if (!filled.isEmpty()) {
     SkAutoCanvasRestore full(&canvas, true);
     canvas.clipRect(filled);
-    supply(p, *area, level, shown, p.colors.window);
+    supply(p, area, level, shown, p.colors.window);
   }
 }
 
