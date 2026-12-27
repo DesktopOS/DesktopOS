@@ -16,7 +16,7 @@
 // There are five levels rather than forty values, and each is strictly above the ones below it
 // rather than a weight, so a value means the level whose own value is nearest, ties going toward
 // normal, and a level reports its own value: nice(1) changes nothing, and nice(10) makes a process
-// run only when nothing at normal can.
+// run when nothing at normal can, and otherwise only enough not to starve.
 namespace desktop::base {
 
 struct NiceLevel {

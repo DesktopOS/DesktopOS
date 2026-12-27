@@ -9,6 +9,7 @@
 #include "process_int.h"
 #include <arch/context.h>
 #include <base/system/system.h>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <kernel/energy.h>
@@ -25,6 +26,16 @@ namespace desktop::kernel {
 constexpr uint_fast64_t kInteractiveSlice = 1000;
 constexpr uint_fast64_t kNormalSlice = 3000;
 constexpr uint_fast64_t kBackgroundSlice = 9000;
+
+// The level programs run at unless something lowers or raises them.
+constexpr int kNormalLevel = static_cast<int>(Process::Priority::kNormal);
+
+// How long a user thread below the normal level is queued without running before it is given one
+// normal slice there, and the least time from one such slice to the next, whichever threads they
+// go to. The first is what a thread waiting for a lock such a thread holds can lose; the second
+// keeps any number of lowered threads to 3 ms in every 20, 15% of one processor.
+constexpr uint64_t kStarvingAfter = 100000;
+constexpr uint64_t kRescueSpacing = 20000;
 
 ThreadQueue *RunQueue[kMaxPriority + 1];
 static Spinlock SchedulerLock{"scheduler"};
@@ -52,6 +63,13 @@ struct FairLevel {
 };
 
 static FairLevel Fair[kMaxPriority + 1];
+
+// When the next starving thread may be given a slice, in monotonic microseconds. Under the
+// scheduler lock.
+static uint64_t NextRescue = 0;
+
+// How many threads are raised to the normal level for such a slice. Under the scheduler lock.
+static uint_fast32_t Rescued = 0;
 
 static uint_fast64_t sliceOf(Thread::Latency latency) {
   switch (latency) {
@@ -158,7 +176,6 @@ Placement Thread::placementAt(const PlacementTopology &topology, uint64_t now,
     return Placement::kBig;
   }
 
-  constexpr auto kNormalLevel = static_cast<int>(Process::Priority::kNormal);
   if ((latency_ == Latency::kBackground) || (levelOf(*this) < kNormalLevel)) {
     return Placement::kLittle;
   }
@@ -228,6 +245,10 @@ void Thread::schedule() {
   }
 
   Spinlock::Region lock(SchedulerLock);
+
+  // First, since they move threads to other levels.
+  endSpentRescues();
+  rescueStarving();
 
   // A thread about to block gives this processor up within microseconds, and the switch takes the
   // best thread queued. That thread needs no other processor, so everything below is decided for
@@ -310,6 +331,9 @@ void Thread::schedule() {
   }
 
   if (idleProcessors) {
+    if (static_cast<size_t>(std::popcount(idleProcessors)) < queued) {
+      armRescue();
+    }
     lock.release();
 
     for (; idleProcessors; idleProcessors &= idleProcessors - 1) {
@@ -318,6 +342,8 @@ void Thread::schedule() {
 
     return;
   }
+
+  armRescue();
 
   // Find the lowest level running on any processor. Processors are counted from allocation, before
   // they are started, so skip any that have not made their first switch. An idle processor is left
@@ -449,7 +475,7 @@ void Thread::joinFair(Thread &thread, int level) {
     // end.
     //
     // The lag is bounded to one slice so that sleeping cannot build an arbitrarily large claim.
-    auto behind = std::min(Fair[level].virtualTime, thread.slice_);
+    auto behind = std::min(Fair[level].virtualTime, thread.currentSlice());
     thread.virtualRuntime_ = std::max(thread.virtualRuntime_, Fair[level].virtualTime - behind);
   } else {
     // New level with no history: start at the clock.
@@ -460,7 +486,7 @@ void Thread::joinFair(Thread &thread, int level) {
   thread.competing_ = true;
   ++Fair[level].competitors;
 
-  thread.virtualDeadline_ = thread.virtualRuntime_ + thread.slice_;
+  thread.virtualDeadline_ = thread.virtualRuntime_ + thread.currentSlice();
 }
 
 // Removes a thread from fair share accounting when it blocks or exits. Its virtual runtime is kept
@@ -665,6 +691,10 @@ ThreadRef Thread::create(const ProcessRef &process, void *entryPoint, void *stac
 ThreadRef Thread::current() { return currentThread()->makeShared<Thread>(); }
 
 uint_fast8_t Thread::getAbsolutePriority() {
+  return std::max(ownLevel(), static_cast<uint_fast8_t>(boost_.load(std::memory_order_relaxed)));
+}
+
+uint_fast8_t Thread::ownLevel() {
   auto priority = static_cast<int_fast8_t>(process_->getPriority()) +
                   static_cast<int_fast8_t>(priority_.load(std::memory_order_relaxed));
 
@@ -731,7 +761,7 @@ void Thread::yield() {
     // As if the slice had run out, which is what makes a yield more than a reschedule: selection
     // at this level then prefers every thread whose deadline is earlier, while the virtual runtime,
     // and so the share this thread is owed, is unchanged.
-    self->virtualDeadline_ += self->slice_;
+    self->virtualDeadline_ += self->currentSlice();
   }
 
   // The scheduler takes a queued thread over the running one, so it switches; this thread is
@@ -899,7 +929,6 @@ void Thread::selectThread() {
   // busy threads stay where they are. A big one at a thread that never moves to one: a background
   // or below-normal thread, or, while busy threads stay where they are, any but an interactive one.
   auto planLook = [&](Thread *thread) {
-    constexpr auto kNormalLevel = static_cast<int>(Process::Priority::kNormal);
     uint64_t at = 0;
     if (topology && thread && (thread->latency_ != Latency::kInteractive)) {
       auto normal = (thread->latency_ == Latency::kNormal) && (levelOf(*thread) >= kNormalLevel);
@@ -991,6 +1020,14 @@ void Thread::selectThread() {
   auto wasIdle = !current || (current == currentPcb()->idleThread.get());
   auto toIdle = selected == currentPcb()->idleThread.get();
   auto interactive = !toIdle && (selected->latency_ == Latency::kInteractive);
+
+  // An idle processor has no reason to wake for a starving thread that has since run. One can still
+  // be queued on a hybrid machine, where a big processor leaves it to the little ones. Before the
+  // calls below, which ask for deadlines of their own that this one may have covered.
+  if (toIdle && currentPcb()->rescueAt.load(std::memory_order_relaxed) && !longestStarving()) {
+    withdrawPreemption(currentPcb()->rescueAt.exchange(0, std::memory_order_relaxed));
+  }
+
   if ((wasIdle != toIdle) || (interactive != currentPcb()->performance.interactive)) {
     performanceSwitch(toIdle, interactive, now);
   }
@@ -1012,7 +1049,7 @@ void Thread::selectThread() {
   //
   // The idle thread does not compete and has no deadline.
   if (selected->competing_ && (selected->virtualRuntime_ >= selected->virtualDeadline_)) {
-    selected->virtualDeadline_ = selected->virtualRuntime_ + selected->slice_;
+    selected->virtualDeadline_ = selected->virtualRuntime_ + selected->currentSlice();
   }
 
   // Do not transition special states (such as wait) to running.
@@ -1108,6 +1145,12 @@ void Thread::completeSwitch() {
   {
     Spinlock::Region lock(SchedulerLock);
 
+    // A rescued thread that has had its slice goes back to its own level. One preempted partway
+    // through keeps its place at the normal level until it has.
+    if (previous->rescued_ && (previous->virtualRuntime_ >= previous->virtualDeadline_)) {
+      endRescue(*previous);
+    }
+
     switch (previous->state_.load()) {
     case State::kRunning:
       // Preempted with work left, so requeue it.
@@ -1135,13 +1178,16 @@ void Thread::completeSwitch() {
         assert(expected == State::kWaitAborted);
         enqueue(*previous, levelOf(*previous));
       } else {
-        // Blocked, so it no longer competes.
+        // Blocked, so it no longer competes, and what it blocked on is not starvation.
         leaveFair(*previous);
+        endRescue(*previous);
       }
       break;
     }
 
     case State::kTerminating:
+      endRescue(*previous);
+
       // Hand the thread to the reaper now that this processor is off its stack. Handing it over
       // earlier would make the reaper wait for the thread to finish running, which on one processor
       // deadlocks: the reaper's own higher priority keeps the thread from being scheduled.
@@ -1159,6 +1205,10 @@ void Thread::completeSwitch() {
     // same level counts.
     auto *incoming = currentPcb()->currentThread;
     timerNeeded = preemptionPending(levelOf(*incoming));
+
+    // The outgoing thread may have been requeued below the one now running, which no slice timer
+    // covers.
+    armRescue();
 
     // The remainder of the incoming thread's slice (selectThread has already renewed it if it was
     // used up). The idle thread has no slice; if it was picked with work queued, the processor goes
@@ -1189,6 +1239,127 @@ void Thread::completeSwitch() {
   if (idleWithWork || moved) {
     schedule();
   }
+}
+
+// The queues are oldest first, so the first user thread on each is the one that joined it first. A
+// thread moved between two of these levels keeps the time it was first queued but joins the back,
+// and is found once those ahead of it have run.
+//
+// Only user threads: the reclaim sweep runs below them so that it cannot slow the faults it is
+// there to help.
+Thread *Thread::longestStarving() {
+  Thread *longest = nullptr;
+  for (int level = 0; level < kNormalLevel; ++level) {
+    for (auto &thread : *RunQueue[level]) {
+      if (thread.process_->isSystem()) {
+        continue;
+      }
+      if (!longest || (thread.readySince_ < longest->readySince_)) {
+        longest = &thread;
+      }
+      break;
+    }
+  }
+  return longest;
+}
+
+uint64_t Thread::rescueDue() {
+  auto *thread = longestStarving();
+  return thread ? std::max(thread->readySince_ + kStarvingAfter, NextRescue) : kNoDeadline;
+}
+
+void Thread::rescueStarving() {
+  auto due = rescueDue();
+  if (due == kNoDeadline) {
+    return;
+  }
+
+  auto now = getMonotonicTicks();
+  if (now < due) {
+    return;
+  }
+
+  auto *thread = longestStarving();
+  NextRescue = now + kRescueSpacing;
+  ++Rescued;
+  thread->rescued_ = true;
+  thread->updateBoost();
+  relevel(*thread);
+}
+
+// Without this a rescued thread could keep its processor well past its slice: schedule() preempts
+// the thread at a level that has had the most, which can be one on another processor. At its own
+// level again, the rescued one is below whatever waits at the normal level, and is preempted first.
+void Thread::endSpentRescues() {
+  if (!Rescued) {
+    return;
+  }
+
+  for (uint_fast32_t i = 0; i < processorCount(); ++i) {
+    auto *running = pcb(i)->currentThread;
+    if (!running || !running->rescued_) {
+      continue;
+    }
+
+    auto had = running->virtualRuntime_ + quantumOf(pcb(i));
+    if (had >= running->virtualDeadline_) {
+      endRescue(*running);
+    } else if (i == currentPcb()->number) {
+      // The timer armed for the end of the slice may have been given up for an earlier deadline,
+      // the one that led here.
+      requestPreemption(getMonotonicTicks() + (running->virtualDeadline_ - had));
+    }
+  }
+}
+
+void Thread::armRescue() {
+  auto due = rescueDue();
+  if (due == kNoDeadline) {
+    return;
+  }
+
+  // Asked for already, and still covered: withdrawing an earlier deadline leaves none.
+  auto &self = *currentPcb();
+  auto &armed = self.rescueAt;
+  if ((armed.load(std::memory_order_relaxed) == due) && (self.schedulerDeadline.load() <= due)) {
+    return;
+  }
+
+  // Stored first: the timer interrupt keeps asking for what is stored until it is due.
+  armed.store(due, std::memory_order_relaxed);
+  requestPreemption(due);
+}
+
+void Thread::endRescue(Thread &thread) {
+  if (!thread.rescued_) {
+    return;
+  }
+
+  --Rescued;
+  thread.rescued_ = false;
+  thread.updateBoost();
+  relevel(thread);
+}
+
+void Thread::updateBoost() { boost_.store(rescued_ ? kNormalLevel : 0, std::memory_order_relaxed); }
+
+uint64_t Thread::currentSlice() {
+  return (getAbsolutePriority() > ownLevel()) ? std::min(slice_, uint64_t{kNormalSlice}) : slice_;
+}
+
+uint64_t rescueTimer(uint64_t now) {
+  auto &armed = currentPcb()->rescueAt;
+  auto due = armed.load(std::memory_order_relaxed);
+  if (!due) {
+    return kNoDeadline;
+  }
+  if (now < due) {
+    return due;
+  }
+
+  // The interrupt goes on to ask for the scheduler, which gives the slice.
+  armed.store(0, std::memory_order_relaxed);
+  return kNoDeadline;
 }
 
 // Moves a thread to the level its priority now gives, if it is competing at another. A thread that

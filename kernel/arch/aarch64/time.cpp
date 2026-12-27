@@ -153,6 +153,12 @@ bool timerIsr(void *) {
     deadline.store(look);
   }
 
+  // And the scheduler's look for starving threads.
+  auto rescue = rescueTimer(now);
+  if (rescue < deadline.load()) {
+    deadline.store(rescue);
+  }
+
   // Likewise for the timer queue: a promise that has come due is taken over by the look this
   // queues, and one still in the future means the comparator fired early and arming requests the
   // remainder.

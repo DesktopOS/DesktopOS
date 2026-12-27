@@ -56,11 +56,11 @@ against writes on a channel with one binding kept throughout.
 # Priority
 
 There are nine levels, 0 to 8, strict between one another: a ready thread at a
-higher level always runs before any at a lower one, however long that starves the
-lower one. Threads at one level share it by [fair
+higher level always runs before any at a lower one. Threads at one level share it by [fair
 scheduling](#fair-scheduling). A thread's level is its process's
 priority plus its own offset, clamped to 0-8
-([`Thread::getAbsolutePriority`](process/thread.cpp)).
+([`Thread::getAbsolutePriority`](process/thread.cpp)), or the level it is raised to for
+the moment if that is higher, as a [starving thread](#starving-threads) is.
 
 The kernel's own threads belong to the system process, at level 4. The reaper runs at
 7, so the memory a dead process held is returned before whatever ended it runs again;
@@ -163,7 +163,8 @@ levels, and `ps -o nice` reports a process's level the same way
 A value means the level whose own value is nearest, ties going toward normal, and a
 level reports its own value, so `nice(1)` changes nothing and `nice(10)` returns 10.
 Unlike Unix niceness, which weights a share of the processor, each level is strictly
-above the ones below it, so a positive niceness runs only when nothing at normal can.
+above the ones below it, so a positive niceness runs when nothing at normal can, and
+otherwise only for the slices that keep it from [starving](#starving-threads).
 
 - They reach this process, and the children it started and has not collected. Each
   process is its own process group, so `PRIO_PGRP` names the same ones. Any other
@@ -198,7 +199,35 @@ A busy raised level starves every level below it, as strict priority always does
 level). That is why only trusted programs whose work comes in short bursts are
 raised, and why the levels are set by manifest rather than requested by programs.
 
-### Inversions left
+## Starving threads
+
+A thread below normal can hold something a thread above it waits for: a lock within its
+process, or one in memory it shares with another, as the two ends of a
+[pipe](../services/files.md#pipes) or a
+[terminal](../services/terminal.md#pseudoterminals) share theirs. If the levels between
+keep every processor busy, the holder never runs, and the wait lasts as long as they do.
+
+So a user thread below the normal level that has been queued for 100 ms without running
+is raised to the normal level for one slice of at most 3 ms, where it competes like any
+other thread, and then goes back. The longest-queued thread goes first, and slices start
+at least 20 ms apart whichever threads they go to, so any number of lowered threads take
+at most 15% of one processor from the rest. A thread that blocks before its slice is
+over goes back then. One preempted by a higher level keeps its place until it has had
+the slice.
+
+`schedule()` makes the look (`Thread::rescueStarving`), and each processor that leaves
+such a thread queued asks its own timer for the next one (`Thread::armRescue`). A
+processor going idle withdraws the request once no such thread is queued, so an idle
+machine is not woken for it.
+
+The kernel's own threads are left out: the reclaim sweep runs below normal so that it
+cannot slow the faults it is there to help. Levels above normal are too, so a busy
+raised level still starves normal ones.
+
+The suite's `useStarvingThreads` runs eight lowered threads beneath spinners on every
+processor and checks that each runs and what they take together.
+
+## Inversions left
 
 Nothing passes a priority along with a request yet: a message is served at the
 receiver's level, not the sender's. [Work contexts](scheduling-design.md#work-contexts)

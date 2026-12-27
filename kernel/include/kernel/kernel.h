@@ -135,6 +135,11 @@ struct ProcessorControlBlock {
   // it to tell whether the queue is covered. See kernel/time.md#the-timer-queue.
   std::atomic_uint_fast64_t timerQueueDue;
 
+  // When this processor looks at whether a starving thread is due a slice, or zero. Written by its
+  // scheduler, and cleared by its timer interrupt (rescueTimer) once the time comes. See
+  // kernel/scheduling.md#starving-threads.
+  std::atomic_uint_fast64_t rescueAt{0};
+
   // This processor's look at the timer queue, deferred from its timer interrupt. One per processor
   // for the reason sliceExpiredDpc is.
   Dpc timerQueueDpc;
@@ -313,6 +318,11 @@ void requestPreemption(uint64_t microseconds);
 // Takes back a requestPreemption deadline that is no longer wanted, if it is still the one armed,
 // so the processor can sleep past it. A later or earlier deadline someone else asked for stays.
 void withdrawPreemption(uint64_t microseconds);
+
+// Called by the timer interrupt, at timer level. Returns when this processor next looks for a
+// starving thread to run, or kNoDeadline once that has come, since the interrupt asks for the
+// scheduler, which makes the look.
+uint64_t rescueTimer(uint64_t now);
 
 // Slice expiry, which asks the scheduler to look again. Declared here because each processor's
 // control block holds the DPC that calls it.

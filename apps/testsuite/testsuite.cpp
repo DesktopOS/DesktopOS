@@ -213,6 +213,7 @@ int testDamagedImages();
 int testSignals();
 int attentionChild(const char *scenario);
 int testAttention();
+int useStarvingThreads();
 int exceptionChild(const char *mode);
 int testExceptions();
 int crashChild();
@@ -36910,6 +36911,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("setThreadPriority", setThreadPriority)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStarvingThreads", desktop::useStarvingThreads)) {
     return result;
   }
 

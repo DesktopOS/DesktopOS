@@ -537,6 +537,8 @@ public:
   // given the processor this way, so a thread waiting for one to make progress blocks instead.
   static void yield();
 
+  // The level the scheduler runs this thread at: its process's priority and its own, or the level
+  // it has been raised to if that is higher (boost_).
   uint_fast8_t getAbsolutePriority();
   // The thread's object ID (see Object::id).
   uint64_t getId() { return id(); }
@@ -731,6 +733,30 @@ private:
   static bool relevel(Thread &thread);
   static void setProcessPriority(Process &process, Process::Priority priority);
 
+  // Starving threads (kernel/scheduling.md#starving-threads), under the scheduler lock.
+  //
+  // longestStarving() is the user thread that has been queued longest below the normal level, or
+  // null. rescueDue() is when it may next be given a slice at the normal level, or kNoDeadline;
+  // rescueStarving() moves it there if that has come, and armRescue() has this processor look again
+  // when it does. endRescue() puts a rescued thread back at its own level, and endSpentRescues()
+  // every one that is running and has had its slice.
+  static Thread *longestStarving();
+  static uint64_t rescueDue();
+  static void rescueStarving();
+  static void armRescue();
+  static void endRescue(Thread &thread);
+  static void endSpentRescues();
+
+  // The level its process's priority and its own give this thread, before anything raises it.
+  uint_fast8_t ownLevel();
+
+  // Sets boost_ from what raises this thread. Its caller moves the thread with relevel().
+  void updateBoost();
+
+  // The slice this thread is given now: its latency class's, but no longer than a normal one while
+  // it is raised above its own level, where it holds up threads it does not normally compete with.
+  uint64_t currentSlice();
+
 #ifdef DBG
   // Read under the scheduler lock for process/priority_test.cpp: a level's competitor count, and
   // the level a thread is counted against (-1 if it is not competing).
@@ -867,6 +893,13 @@ private:
   // one. -1 if it has never competed.
   int fairLevel_ = -1;
   bool competing_ = false;
+
+  // The level this thread is raised to for now, or zero, which raises nothing. Written under the
+  // scheduler lock, by updateBoost(); atomic because getAbsolutePriority is also read without it.
+  std::atomic<uint8_t> boost_ = 0;
+
+  // Raised to the normal level for one slice, after starving below it.
+  bool rescued_ = false;
 
   // Set while a Handoff is in force. Only this thread writes it, and only the processor running
   // this thread reads it, from schedule(), which an interrupt can reach partway through a write.

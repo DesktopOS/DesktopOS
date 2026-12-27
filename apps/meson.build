@@ -329,6 +329,7 @@ program_sources += {
     'testsuite/handles.cpp',
     'testsuite/reservations.cpp',
     'testsuite/imageprotection.cpp',
+    'testsuite/inversion.cpp',
     'testsuite/placement.cpp',
     'testsuite/signals.cpp',
     'testsuite/crashreporter.cpp',
