@@ -9,6 +9,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <x86intrin.h>
 
 // What the CMOS clock read at boot, and how the TSC relates to wall time. getRealtimeClock() is
 // declared with the rest of the processor's services, in <kernel/processor.h>; these are the state
@@ -17,6 +18,14 @@ namespace desktop::kernel {
 // Atomic because clockSet replaces it while other processors read it.
 extern std::atomic<uint64_t> RealtimeClockOffset;
 extern uint64_t TscCyclesInOneMicrosecond;
+
+// The time stamp counter, once everything before has been done. rdtsc could be answered before the
+// loads that precede it, and so give a time earlier than one another processor had already stored.
+// Every processor of the x86-64-v3 baseline has rdtscp.
+inline uint64_t readTimeStampCounter() {
+  unsigned processor = 0;
+  return __rdtscp(&processor);
+}
 
 // Makes the monotonic clock read `microseconds` now and advance from there. Waking from suspend
 // restarts the timestamp counter, and the clock carries on from the reading taken before it

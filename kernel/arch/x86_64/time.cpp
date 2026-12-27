@@ -54,12 +54,14 @@ static void armLocalTimerAtTimerLevel() {
 // resumeMonotonicClock.
 static uint64_t MonotonicOffset;
 
-uint64_t getMonotonicTicks() { return (__rdtsc() / TscCyclesInOneMicrosecond) + MonotonicOffset; }
+uint64_t getMonotonicTicks() {
+  return (readTimeStampCounter() / TscCyclesInOneMicrosecond) + MonotonicOffset;
+}
 
 void resumeMonotonicClock(uint64_t microseconds) {
   // Unsigned arithmetic wraps, so this is also right if the counter kept running through the sleep
   // and now reads ahead of `microseconds`.
-  MonotonicOffset = microseconds - (__rdtsc() / TscCyclesInOneMicrosecond);
+  MonotonicOffset = microseconds - (readTimeStampCounter() / TscCyclesInOneMicrosecond);
   clockPageChanged();
 }
 
@@ -80,7 +82,7 @@ void setRealtimeClock(uint64_t microseconds) {
 }
 
 void clockFigures(ClockPage &into) {
-  // rdtsc runs in user mode, since CR4.TSD is never set.
+  // rdtscp runs in user mode, since CR4.TSD is never set.
   into.source = static_cast<uint32_t>(ClockSource::kTimeStampCounter);
   into.ticksPerMicrosecond = TscCyclesInOneMicrosecond;
   into.monotonicOffset = MonotonicOffset;

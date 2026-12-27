@@ -30,7 +30,12 @@ const auto *const Unavailable = reinterpret_cast<const ClockPage *>(1);
 // The counter this machine's clocks are made of, if the page names the one this program can read.
 #if defined(__x86_64__)
 constexpr auto kSource = ClockSource::kTimeStampCounter;
-uint64_t counter() { return __rdtsc(); }
+uint64_t counter() {
+  // As the kernel reads it: rdtsc could be answered before the loads that precede it, and so give a
+  // time earlier than one another thread had already handed this one.
+  unsigned processor = 0;
+  return __rdtscp(&processor);
+}
 #elif defined(__aarch64__)
 constexpr auto kSource = ClockSource::kVirtualCounter;
 uint64_t counter() {

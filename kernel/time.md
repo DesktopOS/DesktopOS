@@ -13,6 +13,12 @@ The kernel keeps two clocks, in microseconds
 
 `clockGet` reads either in nanoseconds, at microsecond precision.
 
+The counter is read once everything before the read has been done, with `rdtscp` on x86-64
+and after an `isb` on aarch64. A processor may answer a plain `rdtsc` before the loads that
+precede it, and a thread could then read a time earlier than one another thread had
+already stored for it. The processors' time-stamp counters are taken to agree: the kernel
+does not compare them.
+
 ## The clock page
 
 Most of what programs ask the kernel is the time, so programs read it without a system
@@ -38,8 +44,9 @@ while it does, and a reader reads it before and after the figures and the counte
 tries again if it was odd or changed.
 
 `useClockPage` in the suite checks that the monotonic clock read this way never goes
-back, that a 20 ms sleep the kernel times takes at least 20 ms on it, and that the
-real-time clock stays the same distance ahead. It logs what a read costs: 15 ns on
+back, on one thread or between two, that the kernel's own reading falls between two of
+the program's, that a 20 ms sleep the kernel times takes at least 20 ms on it, and that
+the real-time clock stays the same distance ahead. It logs what a read costs: 15 ns on
 2026-11-10, aarch64 under Hypervisor.framework on an Apple M4 Mac mini.
 
 # Timers

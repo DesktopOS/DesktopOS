@@ -22,16 +22,17 @@ namespace {
 PagesetRef Page;
 std::atomic<ClockPage *> Published{nullptr};
 
-// Writers take turns, so two changes cannot leave the sequence even with half of each written.
+// Held from reading the figures until they are written, so that of two changes the page ends with
+// the later, and while the page is published, so that no change falls between its first figures and
+// that.
 Spinlock Writing{"clock page"};
 
 // A seqlock's writer: the sequence odd while the figures change, and even, one more, once they
-// have.
+// have. The caller holds Writing.
 void write(ClockPage &page) {
   ClockPage figures{};
   clockFigures(figures);
 
-  Spinlock::Region lock(Writing);
   auto sequence = __atomic_load_n(&page.sequence, __ATOMIC_RELAXED);
   __atomic_store_n(&page.sequence, sequence + 1, __ATOMIC_RELAXED);
   std::atomic_thread_fence(std::memory_order_release);
@@ -44,6 +45,7 @@ void write(ClockPage &page) {
 } // namespace
 
 void clockPageChanged() {
+  Spinlock::Region lock(Writing);
   if (auto *page = Published.load(std::memory_order_acquire)) {
     write(*page);
   }
@@ -59,10 +61,10 @@ PagesetRef clockPage() {
   auto made = Pageset::createContiguous(kPageSize, kNoAddressLimit);
   auto *page = static_cast<ClockPage *>(physicalAddressToVirtual(made->address()));
   *page = {};
-  write(*page);
 
   Spinlock::Region lock(Writing);
   if (!Published.load(std::memory_order_relaxed)) {
+    write(*page);
     Page = made;
     Published.store(page, std::memory_order_release);
   }

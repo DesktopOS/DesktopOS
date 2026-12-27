@@ -46,7 +46,7 @@ enum class ClockSource : uint32_t {
   // None a program can read: clockGet traps.
   kNone = 0,
 
-  // x86-64's time-stamp counter, rdtsc.
+  // x86-64's time-stamp counter, rdtscp.
   kTimeStampCounter = 1,
 
   // aarch64's virtual counter, CNTVCT_EL0, after an isb.

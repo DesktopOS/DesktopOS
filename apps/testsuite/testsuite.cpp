@@ -30400,9 +30400,10 @@ static int useFutexes() {
 }
 
 // The clocks as a program reads them, which the base library answers from the kernel's clock page
-// rather than by trapping (kernel/time.md): the monotonic clock never goes back, a sleep the kernel
-// times takes at least as long on it, and the real-time clock stays the same distance ahead of it.
-// Logs what a read costs, which a trap would make several microseconds.
+// rather than by trapping (kernel/time.md): the monotonic clock never goes back, on one thread or
+// from one to another, it agrees with the kernel's, a sleep the kernel times takes at least as long
+// on it, and the real-time clock stays the same distance ahead of it. Logs what a read costs, which
+// a trap would make several microseconds.
 static int useClockPage() {
   int failures = 0;
   auto read = [](desktop::Clock clock) {
@@ -30427,6 +30428,55 @@ static int useClockPage() {
   }
   desktop::base::logInfo("Reading the monotonic clock took %llu ns a read.",
                          static_cast<unsigned long long>((previous - first) / kReads));
+
+  // Two threads hand the latest reading back and forth, and neither may then read an earlier one,
+  // as it would if the processor took the counter's reading before the load that came first.
+  std::atomic<uint64_t> latest = previous;
+  std::atomic<uint64_t> wentBack = 0;
+  auto deadline = previous + 300000000;
+  auto exchange = [&] {
+    uint64_t now = 0;
+    while (now < deadline) {
+      auto seen = latest.load(std::memory_order_acquire);
+      now = read(desktop::Clock::kMonotonic);
+      if (now < seen) {
+        wentBack.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        latest.compare_exchange_strong(seen, now);
+      }
+    }
+  };
+  std::thread other(exchange);
+  exchange();
+  other.join();
+  if (wentBack) {
+    desktop::base::logError("The monotonic clock went back between two threads %llu times.",
+                            static_cast<unsigned long long>(wentBack.load()));
+    ++failures;
+  }
+
+  // The kernel's own reading falls between two taken here.
+  for (int at = 0; at < 100; ++at) {
+    desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+    size_t count = std::size(processors);
+    uint64_t uptime = 0;
+    auto earlier = read(desktop::Clock::kMonotonic) / 1000;
+    if (desktop::base::systemProcessorInfo(processors, &count, &uptime) !=
+        desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("The kernel's uptime could not be read.");
+      ++failures;
+      break;
+    }
+    auto later = read(desktop::Clock::kMonotonic) / 1000;
+    if ((uptime < earlier) || (uptime > later)) {
+      desktop::base::logError("The kernel's clock read %llu us between readings of %llu and %llu.",
+                              static_cast<unsigned long long>(uptime),
+                              static_cast<unsigned long long>(earlier),
+                              static_cast<unsigned long long>(later));
+      ++failures;
+      break;
+    }
+  }
 
   auto before = read(desktop::Clock::kMonotonic);
   timespec pause = {0, 20000000};
