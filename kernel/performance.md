@@ -181,11 +181,15 @@ without a switch reports its counts as of its last one.
   maximum 50 and 52 on the performance cores and 34 on the efficient ones,
   preference 192. Under load from busy threads `top` showed the performance cores
   at about 4450 MHz and the efficient cores at about 3394 MHz, their highest.
-- The guaranteed performance can change at run time, which the processor reports by
-  an interrupt the kernel does not take (P5 in
-  [drivers/xps13-proposal.md](../drivers/xps13-proposal.md#processor-power)), so
-  an interactive thread's floor is the guaranteed level read at boot, and
-  placement's capacities are the highest levels read then.
+- A processor's highest and guaranteed performance can change at run time, which it
+  reports by an interrupt the kernel does not take, so an interactive thread's floor
+  is the guaranteed level read at boot, and placement's capacities are the highest
+  levels read then. On the XPS 13 DX13260 neither moved (2026-12-27): `sysctl cpu`
+  and `sysctl package.limited`, read 50 times about 2 s apart while six `timeout 120
+  yes > /dev/null` ran, gave highest levels of 50, 52 and 34 and guaranteed ones of 17
+  and 14 every time. The sustained power limit held the package back in one of those
+  readings and the highest turbo in 45. An earlier minute of the same load reached
+  74 °C.
 - HWP is not offered without its energy/performance preference, which every
   processor with HWP since Skylake has; `IA32_ENERGY_PERF_BIAS` is not used.
 - `_PSD` (which processors share a frequency) is not read. On the HP laptop it
