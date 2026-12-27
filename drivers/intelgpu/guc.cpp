@@ -50,7 +50,8 @@ constexpr uint32_t kInvalidateTypePageSelective = 0x1;
 constexpr uint32_t kInvalidateTypeGuc = 0x3;
 constexpr uint32_t kInvalidateFlushCaches = 1u << 31;
 
-// When an invalidation's answer is overdue, and when the GuC is taken not to answer it at all.
+// How long an invalidation waits for its answer before it is sent again, and when the GuC is taken
+// not to answer it at all.
 constexpr auto kInvalidationOverdue = 100ms;
 constexpr auto kInvalidationLimit = 1000ms;
 
@@ -704,7 +705,7 @@ void Guc::fail(const char *what) {
 
 void Guc::stop() {
   submissionEnabled_ = false;
-  invalidationsDone_ = invalidationsSent_;
+  invalidating_.clear();
   invalidated_.notify();
   if (transport_) {
     transport_->setEnabled(false);
@@ -723,15 +724,6 @@ void Guc::interrupt(uint16_t bits) {
   }
 }
 
-// The GuC answers invalidations in order, each with its sequence number, which is never 0.
-uint32_t Guc::nextInvalidation() {
-  auto seqno = ++invalidationsSent_;
-  if (!seqno) {
-    seqno = ++invalidationsSent_;
-  }
-  return seqno;
-}
-
 base::Task Guc::wakeAt(base::MonotonicClock::time_point when) {
   auto timer = base::Timer::create();
   timer.set(when);
@@ -739,14 +731,96 @@ base::Task Guc::wakeAt(base::MonotonicClock::time_point when) {
   invalidated_.notify();
 }
 
+// Its sequence number, which its answer repeats, is never 0.
+std::optional<uint32_t> Guc::sendInvalidation(std::vector<uint32_t> &action) {
+  if (!++invalidationsSent_) {
+    ++invalidationsSent_;
+  }
+  auto seqno = action[1] = invalidationsSent_;
+  if (!transport_->post(action)) {
+    return std::nullopt;
+  }
+  invalidating_.insert(seqno);
+  return seqno;
+}
+
+// The GuC gives the hardware about a millisecond for an invalidation, and drops one that takes
+// longer without a word (i915's guc_send_invalidate_tlb), though the hardware may do the next one
+// at once. So one without its own answer is sent again. A later one's answer says nothing of it.
+base::Async<bool> Guc::finishInvalidation(std::vector<uint32_t> action, uint32_t seqno) {
+  auto started = base::MonotonicClock::now();
+  auto deadline = started + kInvalidationLimit;
+  auto first = seqno;
+  std::vector<uint32_t> sent{seqno};
+  // Any of them answered will do, or none awaited any more, after a reset.
+  auto done = [&] {
+    return std::ranges::any_of(sent, [this](auto each) { return !invalidating_.contains(each); });
+  };
+  while (true) {
+    auto overdue = std::min(base::MonotonicClock::now() + kInvalidationOverdue, deadline);
+    executor_.spawn(wakeAt(overdue));
+    while (!done() && (base::MonotonicClock::now() < overdue)) {
+      co_await invalidated_;
+    }
+    if (done()) {
+      break;
+    }
+    // The answer may be in the ring with no interrupt having said so.
+    transport_->receive();
+    if (done()) {
+      base::logWarning("%s: the GuC finished invalidation %u, but no interrupt said so (%llu "
+                       "interrupts so far).",
+                       gt_.name(), first,
+                       static_cast<unsigned long long>(transport_->interruptsSeen()));
+      break;
+    }
+    if (base::MonotonicClock::now() >= deadline) {
+      break;
+    }
+    if (auto again = sendInvalidation(action)) {
+      sent.push_back(*again);
+    }
+  }
+
+  auto finished = done();
+  for (auto each : sent) {
+    invalidating_.erase(each);
+  }
+  auto took = static_cast<long long>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(base::MonotonicClock::now() - started)
+          .count());
+  if (!finished) {
+    auto [head, tail] = transport_->requestsRead();
+    base::logError(
+        "%s: the GuC did not finish invalidation %u (type %x, VM %u) in %lld ms, sent %zu "
+        "times (its request ring is read to %u of %u).",
+        gt_.name(), first, action[2] & 0xff, action.size() > 3 ? action[3] : 0, took, sent.size(),
+        head, tail);
+  } else if (sent.size() > 1) {
+    base::logWarning("%s: the GuC dropped invalidation %u (type %x, VM %u) and finished it after "
+                     "%lld ms, sent %zu times.",
+                     gt_.name(), first, action[2] & 0xff, action.size() > 3 ? action[3] : 0, took,
+                     sent.size());
+  }
+  co_return finished;
+}
+
+base::Task Guc::followInvalidation(std::vector<uint32_t> action, uint32_t seqno) {
+  (void)co_await finishInvalidation(std::move(action), seqno);
+}
+
 bool Guc::invalidateGgtt() {
   if (!submissionEnabled_) {
     return false;
   }
   // Type GuC (the GGTT), heavy mode, flushing the caches with the translations.
-  constexpr uint32_t kInvalidateGgtt = kInvalidateTypeGuc | kInvalidateFlushCaches;
-  uint32_t action[] = {kActionTlbInvalidation, nextInvalidation(), kInvalidateGgtt};
-  return transport_->post(action);
+  std::vector<uint32_t> action{kActionTlbInvalidation, 0,
+                               kInvalidateTypeGuc | kInvalidateFlushCaches};
+  auto seqno = sendInvalidation(action);
+  if (seqno) {
+    executor_.spawn(followInvalidation(std::move(action), *seqno));
+  }
+  return seqno.has_value();
 }
 
 base::Async<bool> Guc::invalidateVm(uint32_t asid, uint64_t start, uint64_t end) {
@@ -756,66 +830,20 @@ base::Async<bool> Guc::invalidateVm(uint32_t asid, uint64_t start, uint64_t end)
     co_return false;
   }
   auto range = ppgtt::invalidationRange(start, end);
-  auto seqno = nextInvalidation();
-  uint32_t action[] = {kActionTlbInvalidation,
-                       seqno,
-                       kInvalidateTypePageSelective | kInvalidateFlushCaches,
-                       asid,
-                       static_cast<uint32_t>(range.start),
-                       static_cast<uint32_t>(range.start >> 32),
-                       static_cast<uint32_t>(std::countr_zero(range.length) - 12)};
-  if (!transport_->post(action)) {
+  std::vector<uint32_t> action{kActionTlbInvalidation,
+                               0,
+                               kInvalidateTypePageSelective | kInvalidateFlushCaches,
+                               asid,
+                               static_cast<uint32_t>(range.start),
+                               static_cast<uint32_t>(range.start >> 32),
+                               static_cast<uint32_t>(std::countr_zero(range.length) - 12)};
+  auto seqno = sendInvalidation(action);
+  if (!seqno) {
     base::logError("%s: could not ask the GuC to invalidate VM %u's translations.", gt_.name(),
                    asid);
     co_return false;
   }
-  auto sent = base::MonotonicClock::now();
-  auto done = [&] { return static_cast<int32_t>(invalidationsDone_ - seqno) >= 0; };
-  auto overdue = sent + kInvalidationOverdue;
-  executor_.spawn(wakeAt(overdue));
-  while (!done() && (base::MonotonicClock::now() < overdue)) {
-    co_await invalidated_;
-  }
-
-  // Overdue: the answer may be in the ring with no interrupt having said so, or the GuC may have
-  // missed being told of the request, so the ring is read and then the GuC told again.
-  if (!done()) {
-    auto [head, tail] = transport_->requestsRead();
-    auto interrupts = transport_->interruptsSeen();
-    transport_->receive();
-    if (done()) {
-      base::logWarning("%s: the GuC finished invalidation %u, but no interrupt said so (%llu "
-                       "interrupts so far).",
-                       gt_.name(), seqno, static_cast<unsigned long long>(interrupts));
-    } else {
-      transport_->remind();
-      auto deadline = sent + kInvalidationLimit;
-      executor_.spawn(wakeAt(deadline));
-      while (!done() && (base::MonotonicClock::now() < deadline)) {
-        co_await invalidated_;
-      }
-      if (!done()) {
-        transport_->receive();
-      }
-      if (done()) {
-        auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        base::MonotonicClock::now() - sent)
-                        .count();
-        base::logWarning("%s: the GuC finished invalidation %u after %lld ms, having been told of "
-                         "it again at %lld ms (its request ring was read to %u of %u then).",
-                         gt_.name(), seqno, static_cast<long long>(took),
-                         static_cast<long long>(kInvalidationOverdue.count()), head, tail);
-      }
-    }
-  }
-  if (!done()) {
-    base::logError("%s: the GuC did not finish invalidating VM %u's translations of %llx (%llu KB) "
-                   "in time (%u sent, %u done).",
-                   gt_.name(), asid, static_cast<unsigned long long>(range.start),
-                   static_cast<unsigned long long>(range.length >> 10), seqno, invalidationsDone_);
-    co_return false;
-  }
-  co_return true;
+  co_return co_await finishInvalidation(std::move(action), *seqno);
 }
 
 bool Guc::writeGoldenContext(unsigned engineClass, std::span<const uint8_t> image) {
@@ -846,8 +874,7 @@ void Guc::handleMessage(std::span<const uint32_t> message) {
   }
   auto action = guc::hxgAction(message[0]);
   if (action == kNoticeTlbInvalidationDone) {
-    if (message.size() >= 2) {
-      invalidationsDone_ = message[1];
+    if ((message.size() >= 2) && invalidating_.erase(message[1])) {
       invalidated_.notify();
     }
     return;

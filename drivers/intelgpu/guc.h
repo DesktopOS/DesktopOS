@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -96,8 +97,9 @@ public:
   void interrupt(uint16_t bits);
 
   // send_tlb_inval_ggtt once submission is enabled (after configure): the GuC asked to invalidate
-  // its own and the engines' GGTT translations, in order with what is sent to it after. False
-  // before then, or where the request could not be sent, for the GT's registers to do it instead.
+  // its own and the engines' GGTT translations, in order with what is sent to it after, and again
+  // where it drops the request. False before then, or where the request could not be sent, for the
+  // GT's registers to do it instead.
   bool invalidateGgtt();
 
   // send_tlb_inval_asid_ppgtt: the GuC asked to invalidate the engines' translations of
@@ -161,7 +163,13 @@ private:
   const char *engineName(unsigned captureClass, unsigned instance) const;
   base::Async<bool> slpcState(uint32_t state, std::chrono::milliseconds limit);
   bool slpcParameter(uint32_t id, uint32_t value);
-  uint32_t nextInvalidation();
+  // Sends the invalidation `action` with the next sequence number, and awaits its answer. Its
+  // number, or nothing where it could not be sent.
+  std::optional<uint32_t> sendInvalidation(std::vector<uint32_t> &action);
+  // Waits for the answer to `action`, sent as `seqno`, sending it again as long as there is none.
+  // False after logging.
+  base::Async<bool> finishInvalidation(std::vector<uint32_t> action, uint32_t seqno);
+  base::Task followInvalidation(std::vector<uint32_t> action, uint32_t seqno);
   base::Task wakeAt(base::MonotonicClock::time_point when);
 
   base::Executor &executor_;
@@ -190,11 +198,11 @@ private:
   std::deque<capture::Group> captures_;
   uint32_t captureFullCount_ = 0;
   bool logDumped_ = false;
-  // Whether the GuC schedules contexts (xe_guc_submit_enable), and the GGTT invalidations sent to
-  // it and answered.
+  // Whether the GuC schedules contexts (xe_guc_submit_enable), the last sequence number an
+  // invalidation was sent with, and those awaiting an answer.
   bool submissionEnabled_ = false;
   uint32_t invalidationsSent_ = 0;
-  uint32_t invalidationsDone_ = 0;
+  std::set<uint32_t> invalidating_;
   base::Waiters invalidated_;
 };
 

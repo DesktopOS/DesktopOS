@@ -198,6 +198,7 @@ base::Async<bool> Gpu::start() {
   base::logInfo("GPU: both GTs are set up and their GuCs manage their power (%llu interrupts).",
                 static_cast<unsigned long long>(interrupts_.interrupts()));
   if (!(co_await checkVm())) {
+    base::logError("GPU: not serving clients, since the check of its page tables failed.");
     co_return false;
   }
   (void)co_await startCompression();
@@ -575,7 +576,9 @@ base::Async<bool> Gpu::checkVm() {
       batch.push_back(lrc::kBatchBufferEnd);
       bool ran = co_await submissions_[gt]->runInVm(*vm, engine, batch, kBatches + index * 0x10000);
       auto found = target->read32(index * 8);
-      if (!ran || (found != value)) {
+      if (!ran) {
+        passed = false; // Which runInVm logged.
+      } else if (found != value) {
         base::logError("GPU: %s did not write through VM %u's page tables (found %08x, not %08x).",
                        engine.name, vm->asid(), found, value);
         passed = false;
@@ -599,8 +602,10 @@ base::Async<bool> Gpu::checkVm() {
   lrc::storeThroughVm(batch, kMoved + 0x1000, 0x600d0000);
   batch.push_back(lrc::kBatchBufferEnd);
   const auto &rcs0 = setups_[0].engines.front();
-  bool ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000);
-  if (!ran || (target->read32(0) != before) || (target->read32(0x1000) != 0x600d0000)) {
+  if (!(co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000))) {
+    co_return false;
+  }
+  if ((target->read32(0) != before) || (target->read32(0x1000) != 0x600d0000)) {
     base::logError("GPU: after VM %u's buffer moved, its old address wrote %08x (was %08x) and "
                    "its new one %08x.",
                    vm->asid(), target->read32(0), before, target->read32(0x1000));
@@ -629,8 +634,10 @@ base::Async<bool> Gpu::checkVm() {
     lrc::storeThroughVm(batch, kLarge, 0x1a560000);
     lrc::storeThroughVm(batch, kLarge + kLargeSize - 4, 0x1a560001);
     batch.push_back(lrc::kBatchBufferEnd);
-    ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index++ * 0x10000);
-    if (!ran || (large->read32(0) != 0x1a560000) || (large->read32(kLargeSize - 4) != 0x1a560001)) {
+    if (!(co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index++ * 0x10000))) {
+      co_return false;
+    }
+    if ((large->read32(0) != 0x1a560000) || (large->read32(kLargeSize - 4) != 0x1a560001)) {
       base::logError("GPU: VM %u's 2 MB page took %08x and %08x at its ends.", vm->asid(),
                      large->read32(0), large->read32(kLargeSize - 4));
       co_return false;
@@ -643,8 +650,10 @@ base::Async<bool> Gpu::checkVm() {
     lrc::storeThroughVm(batch, kLarge + kMiddle + ppgtt::kPage, 0x1a560003);
     lrc::storeThroughVm(batch, kLarge + kMiddle - ppgtt::kPage, 0x1a560004);
     batch.push_back(lrc::kBatchBufferEnd);
-    ran = co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000);
-    if (!ran || large->read32(kMiddle) || (large->read32(kMiddle + ppgtt::kPage) != 0x1a560003) ||
+    if (!(co_await submissions_[0]->runInVm(*vm, rcs0, batch, kBatches + index * 0x10000))) {
+      co_return false;
+    }
+    if (large->read32(kMiddle) || (large->read32(kMiddle + ppgtt::kPage) != 0x1a560003) ||
         (large->read32(kMiddle - ppgtt::kPage) != 0x1a560004)) {
       base::logError("GPU: after a page was unmapped from VM %u's 2 MB page, it took %08x, and "
                      "its neighbors %08x and %08x.",

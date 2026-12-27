@@ -728,12 +728,16 @@ GuC's busy and retry answers. Requests over the command transport carry a fence 
 repeats; the GuC's interrupt has its messages read, and a request whose answer is overdue (a
 second) has them read anyway, logging whether the answer had arrived without an interrupt.
 
-An invalidation of a VM's translations is answered by a message of its own. One not answered in
-100 ms has the messages read anyway, and then the GuC told again of its requests; it fails after a
-second. The log says which of the two brought the answer. On the laptop the GuC once left one
-unanswered for a second while the driver checked its page tables (2026-12-06), and answered the
-next ones, so an interrupt or a notification was lost (*inferred*), and which is not known.
-Without the second try that boot had no GPU.
+An invalidation, of a VM's translations or the GGTT's, is answered by a message of its own that
+repeats its sequence number. The GuC gives the hardware about a millisecond to finish one, and drops
+one that takes longer without telling the driver (a comment in i915's `guc_send_invalidate_tlb` says
+so), then goes on with the next. So the driver waits for each one's own answer, never taking a later
+one's for it. After 100 ms without it, the driver reads the messages in case an interrupt was lost,
+and then sends the invalidation again, up to ten times in a second. The log says "the GuC dropped
+invalidation ..." with how long it took in the end. On the laptop the GuC left one unanswered while
+the driver checked its page tables at start, on 2026-12-06 and 2026-12-27, though it was told of its
+requests again. A check that fails leaves that boot without a GPU
+([when the GPU does not start](../../services/windows.md#backends)).
 
 ### The xe native context
 

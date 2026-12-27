@@ -61,8 +61,6 @@ public:
   // Takes every message the GuC has written, after its interrupt.
   void receive();
 
-  // Tells the GuC again that the ring holds requests, in case it missed being told.
-  void remind() { notify(); }
   // Where in the request ring the GuC has read to, and where the driver has written to: the same
   // once it has taken every request.
   std::pair<uint32_t, uint32_t> requestsRead() const;
