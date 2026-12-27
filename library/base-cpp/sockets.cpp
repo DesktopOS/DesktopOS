@@ -262,7 +262,7 @@ bool SocketData::waitForNotify(uint32_t sequence) {
   header_->notifyWaiters.fetch_add(1, std::memory_order_seq_cst);
   auto deadline = static_cast<uint64_t>(now() + kNotifyCheckMicroseconds) * 1000;
   auto waited = base::futexWait(reinterpret_cast<int *>(&header_->notifying),
-                                static_cast<int>(sequence), deadline);
+                                static_cast<int>(sequence), deadline, kNoFutexOwner);
   header_->notifyWaiters.fetch_sub(1, std::memory_order_relaxed);
   if (waited != SystemCallError::kTimedOut) {
     return true;

@@ -3267,10 +3267,9 @@ int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct time
   // or at worst that of another thread of this process, which is then raised to a level this one
   // already runs at.
   auto word = static_cast<uint32_t>(expected);
-  auto owner =
-      (word & __mlibc_mutex::mutex_waiters_bit) ? (word & __mlibc_mutex::mutex_owner_mask) : 0;
-  auto error = owner ? desktop::base::futexWaitOwned(pointer, expected, deadline, owner)
-                     : desktop::base::futexWait(pointer, expected, deadline);
+  auto owner = (word & __mlibc_mutex::mutex_waiters_bit) ? (word & __mlibc_mutex::mutex_owner_mask)
+                                                         : desktop::kNoFutexOwner;
+  auto error = desktop::base::futexWait(pointer, expected, deadline, owner);
   return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 

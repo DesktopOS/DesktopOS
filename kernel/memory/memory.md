@@ -776,8 +776,8 @@ counted ([futex.cpp](../sync/futex.cpp)). Finding a waker's key holds the addres
 space's region lock shared. A mutex unlock that had a waiter at some point calls a wake
 whether or not one is still queued, so most of those find the bucket empty.
 
-`futexWaitOwned` is the same wait with the thread that holds the lock named, which the
-scheduler [keeps running](../scheduling.md#lock-owners) meanwhile.
+A wait on a lock's word names the thread that holds the lock, which the scheduler [keeps
+running](../scheduling.md#lock-owners) meanwhile.
 
 Two cases leave a waiter to its timeout: unmapping the word while a thread waits on it,
 and `vmarAlloc` over a pageset mapping, which turns a shared word into a private one.

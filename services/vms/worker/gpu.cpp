@@ -956,8 +956,9 @@ void Gpu::watch(const std::shared_ptr<Context> &shared) {
     auto transport = context.transport;
     held.unlock();
     auto *word = const_cast<int *>(reinterpret_cast<const int *>(&context.progress->generation));
-    auto waited = base::futexWait(word, static_cast<int>(generation),
-                                  base::systemDeadline(base::deadlineAfter(kWatchSlice)));
+    auto waited =
+        base::futexWait(word, static_cast<int>(generation),
+                        base::systemDeadline(base::deadlineAfter(kWatchSlice)), kNoFutexOwner);
     auto gone = (waited == SystemCallError::kTimedOut) && base::connectionLost(*transport);
     held.lock();
     if (gone) {

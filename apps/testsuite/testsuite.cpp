@@ -30329,11 +30329,12 @@ static int useFutexes() {
   // between losing the exchange and arriving here, the holder may have released the word and woken
   // a queue this thread had not joined yet. kNotReady is EAGAIN, 11.
   debugf("Parking on a word that changed: %ld.\n",
-         static_cast<long>(desktop::base::futexWait(&word, 2, desktop::kDeadlineNever)));
+         static_cast<long>(
+             desktop::base::futexWait(&word, 2, desktop::kDeadlineNever, desktop::kNoFutexOwner)));
 
   // Matching, but with a deadline already passed, which checks rather than waits.
   debugf("Parking with no time to wait: %ld.\n",
-         static_cast<long>(desktop::base::futexWait(&word, 1, 0)));
+         static_cast<long>(desktop::base::futexWait(&word, 1, 0, desktop::kNoFutexOwner)));
 
   // Matching, with a deadline. Nothing will wake it, so it returns kTimedOut at the deadline and
   // not before: the deadline is the time the call ends, however the wait got there. Spurious
@@ -30341,7 +30342,8 @@ static int useFutexes() {
   auto deadline = desktop::base::deadlineAfter(std::chrono::microseconds(50000));
   auto parked = desktop::SystemCallError::kSuccess;
   while (parked == desktop::SystemCallError::kSuccess) {
-    parked = desktop::base::futexWait(&word, 1, desktop::base::systemDeadline(deadline));
+    parked = desktop::base::futexWait(&word, 1, desktop::base::systemDeadline(deadline),
+                                      desktop::kNoFutexOwner);
   }
   auto early = desktop::base::MonotonicClock::now() < deadline;
   debugf("Parking until a deadline 50000 microseconds away: %ld.\n", static_cast<long>(parked));
@@ -30360,7 +30362,7 @@ static int useFutexes() {
   // is EFAULT, 14.
   auto *misaligned = reinterpret_cast<int *>(reinterpret_cast<char *>(&word) + 1);
   debugf("Parking on an unaligned word: %ld.\n",
-         static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
+         static_cast<long>(desktop::base::futexWait(misaligned, 0, 0, desktop::kNoFutexOwner)));
 
   // A word in a read-only mapping of a pageset, woken through a writable mapping of the same page,
   // as a GPU context's progress page is waited on: the wait parks rather than failing, and the
@@ -30388,7 +30390,8 @@ static int useFutexes() {
   auto readOnly = desktop::SystemCallError::kSuccess;
   while ((readOnly == desktop::SystemCallError::kSuccess) &&
          !__atomic_load_n(reading, __ATOMIC_ACQUIRE)) {
-    readOnly = desktop::base::futexWait(reading, 0, desktop::base::systemDeadline(until));
+    readOnly = desktop::base::futexWait(reading, 0, desktop::base::systemDeadline(until),
+                                        desktop::kNoFutexOwner);
   }
   waker.join();
   if ((readOnly != desktop::SystemCallError::kSuccess) &&
@@ -30543,7 +30546,8 @@ static int useFutexWakeTimeoutRace() {
         auto deadline =
             desktop::base::deadlineAfter(std::chrono::microseconds((round + i * 7) % 61));
         auto parked = desktop::base::futexWait(reinterpret_cast<int *>(&word), 0,
-                                               desktop::base::systemDeadline(deadline));
+                                               desktop::base::systemDeadline(deadline),
+                                               desktop::kNoFutexOwner);
         auto ended = desktop::base::MonotonicClock::now();
         if (parked == desktop::SystemCallError::kSuccess) {
           ++woken;
@@ -30668,6 +30672,7 @@ static int useExtendedState() {
     int word = 0;
     for (unsigned iteration = 0; iteration != 16; ++iteration) {
       long result = kSystemCallFutexWait;
+      register uint64_t owner asm("r10") = desktop::kNoFutexOwner;
       asm volatile(
           "fnstcw 2(%[control])\n"
           "stmxcsr 12(%[control])\n"
@@ -30688,8 +30693,8 @@ static int useExtendedState() {
           "fldcw 2(%[control])\n"
           "ldmxcsr 12(%[control])\n"
           : "+a"(result)
-          : "D"(&word), "S"(0),
-            "d"(1000), [expected] "r"(expected), [actual] "r"(actual), [control] "r"(&control)
+          : "D"(&word), "S"(0), "d"(1000),
+            "r"(owner), [expected] "r"(expected), [actual] "r"(actual), [control] "r"(&control)
           : "rcx", "r11", "memory", "cc", "st", "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5",
             "ymm6", "ymm7", "ymm8", "ymm9", "ymm10", "ymm11", "ymm12", "ymm13", "ymm14", "ymm15");
       if (result != static_cast<long>(desktop::SystemCallError::kTimedOut) ||

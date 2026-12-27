@@ -116,7 +116,7 @@ int Counter::write(const void *from, size_t count, long *transferred) {
     }
 
     // Too much to add yet: wait for a read to take some, which changes reads_ from what was seen.
-    (void)base::futexWait(reinterpret_cast<int *>(&reads_), seen, kDeadlineNever);
+    (void)base::futexWait(reinterpret_cast<int *>(&reads_), seen, kDeadlineNever, kNoFutexOwner);
   }
 }
 } // namespace desktop::files

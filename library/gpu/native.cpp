@@ -738,7 +738,7 @@ void call(desktop_gpu &gpu, const std::function<desktop::base::Task(Completion &
       }
     }
 
-    desktop::base::futexWait(&gpu.epoch, epoch, desktop::kDeadlineNever);
+    desktop::base::futexWait(&gpu.epoch, epoch, desktop::kDeadlineNever, desktop::kNoFutexOwner);
   }
 
   drive(gpu, done);
@@ -1172,8 +1172,9 @@ int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation,
         std::chrono::nanoseconds(timeout > INT64_MAX ? INT64_MAX : timeout)));
   }
 
-  auto status = desktop::base::futexWait(reinterpret_cast<int *>(&context->progress->generation),
-                                         static_cast<int>(generation), deadline);
+  auto status =
+      desktop::base::futexWait(reinterpret_cast<int *>(&context->progress->generation),
+                               static_cast<int>(generation), deadline, desktop::kNoFutexOwner);
   return status == desktop::SystemCallError::kTimedOut ? 1 : 0;
 }
 

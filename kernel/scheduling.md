@@ -231,10 +231,10 @@ processor and checks that each runs and what they take together.
 ## Lock owners
 
 A thread that waits for a lock another holds is held up by whatever holds that one up.
-So [`futexWaitOwned`](../common-include/base/system/futex.h) names the thread holding
-the lock, and while the caller waits, the owner runs at the caller's level if its own is
-lower (`Thread::Donation`). If the owner is itself waiting this way, its new level
-reaches the thread it waits for, and so on for up to 16 owners. A wait that ends,
+So [`futexWait`](../common-include/base/system/futex.h) takes the ID of the thread
+holding the lock, and while the caller waits, the owner runs at the caller's level if
+its own is lower (`Thread::Donation`). If the owner is itself waiting this way, its new
+level reaches the thread it waits for, and so on for up to 16 owners. A wait that ends,
 however it ends, takes back what it gave, and an owner that is waited for by several
 threads keeps the highest level left. Raising an owner changes no more than its level
 and its slice, which is at most a normal one meanwhile: `threadList` still reports its
@@ -246,12 +246,12 @@ whose word holds the owner's thread ID while anyone waits
 call. Unlocking wakes every waiter, so none is left naming an owner that has let go.
 
 The owner has to be a thread of the caller's own process, so no program can raise
-another's threads. These have no owner to name, and rely on the [rule
+another's threads. These have no owner a wait can raise, and rely on the [rule
 above](#starving-threads):
 
 - locks in memory shared between processes, as pipes and terminals have;
 - read-write locks, semaphores and condition variables;
-- the Go runtime's locks and others built on `futexWait` itself.
+- locks whose word does not say who holds them, as the Go runtime's and Mesa's do not.
 
 The suite's `useLockOwners` reads a lowered owner's level while a normal thread waits
 for it, after the wait times out, and at the end of a chain of two.

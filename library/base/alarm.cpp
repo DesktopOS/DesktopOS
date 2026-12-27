@@ -61,7 +61,7 @@ void *serve(void *) {
     // Ends at the deadline or when the setting changes, either way to look again.
     auto reached = now();
     if (!deadline || (reached < deadline)) {
-      (void)futexWait(word(), seen, deadline ? deadline : kDeadlineNever);
+      (void)futexWait(word(), seen, deadline ? deadline : kDeadlineNever, kNoFutexOwner);
       continue;
     }
 

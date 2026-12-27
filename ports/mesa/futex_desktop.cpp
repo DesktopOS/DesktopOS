@@ -37,7 +37,8 @@ int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout) {
                                            static_cast<uint64_t>(timeout->tv_nsec);
   }
 
-  auto status = desktop::base::futexWait(reinterpret_cast<int *>(addr), value, deadline);
+  auto status = desktop::base::futexWait(reinterpret_cast<int *>(addr), value, deadline,
+                                         desktop::kNoFutexOwner);
   switch (status) {
   case desktop::SystemCallError::kSuccess:
     return 0;

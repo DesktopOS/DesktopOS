@@ -33,7 +33,7 @@ thread's stack bounds from pthread_getattr_np.
  src/runtime/mmap.go                     |   2 +-
  src/runtime/nbpipe_pipe2.go             |   2 +-
  src/runtime/netpoll_desktopos.go        | 190 +++++++
- src/runtime/os_desktopos.go             | 319 +++++++++++
+ src/runtime/os_desktopos.go             | 323 +++++++++++
  src/runtime/os_desktopos_amd64.go       |  29 +
  src/runtime/os_desktopos_arm64.go       |  50 ++
  src/runtime/preempt_desktopos.go        | 157 +++++
@@ -50,15 +50,15 @@ thread's stack bounds from pthread_getattr_np.
  src/runtime/stubs2.go                   |   2 +-
  src/runtime/stubs3.go                   |   2 +-
  src/runtime/sys_desktopos.go            | 594 +++++++++++++++++++
- src/runtime/sys_desktopos_amd64.s       | 727 ++++++++++++++++++++++++
- src/runtime/sys_desktopos_arm64.s       | 710 +++++++++++++++++++++++
+ src/runtime/sys_desktopos_amd64.s       | 728 ++++++++++++++++++++++++
+ src/runtime/sys_desktopos_arm64.s       | 711 +++++++++++++++++++++++
  src/runtime/sys_libc.go                 |   2 +-
  src/runtime/timestub2.go                |   2 +-
  src/runtime/tls_arm64.h                 |   4 +
  src/runtime/tls_arm64.s                 |   4 +
  src/runtime/write_err.go                |   2 +-
  src/runtime/write_err_desktopos.go      |  35 ++
- 39 files changed, 3932 insertions(+), 17 deletions(-)
+ 39 files changed, 3938 insertions(+), 17 deletions(-)
  create mode 100644 src/internal/cpu/cpu_arm64_desktopos.go
  create mode 100644 src/runtime/attention_desktopos.go
  create mode 100644 src/runtime/defs_desktopos.go
@@ -1188,10 +1188,10 @@ index 000000000..dc423421e
 +}
 diff --git a/src/runtime/os_desktopos.go b/src/runtime/os_desktopos.go
 new file mode 100644
-index 000000000..779fd9afe
+index 000000000..04f0755d9
 --- /dev/null
 +++ b/src/runtime/os_desktopos.go
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,323 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -1262,6 +1262,10 @@ index 000000000..779fd9afe
 +// A kernel wait's deadline that never passes.
 +const futexForever = ^uint64(0)
 +
++// A kernel wait's owner when the word does not say which thread holds the
++// lock, as the runtime's locks do not.
++const futexNoOwner = 0
++
 +// futexsleep waits while *addr == val, for at most ns nanoseconds if ns is
 +// not negative. The kernel's wait takes a deadline on the monotonic clock,
 +// which is the one nanotime reads.
@@ -1272,7 +1276,7 @@ index 000000000..779fd9afe
 +	if ns >= 0 {
 +		deadline = uint64(nanotime1() + ns)
 +	}
-+	futexWait(addr, val, deadline)
++	futexWait(addr, val, deadline, futexNoOwner)
 +}
 +
 +// futexwakeup wakes up to cnt threads waiting on addr.
@@ -2232,7 +2236,7 @@ index c3749f34e..0fe76ff02 100644
  
 diff --git a/src/runtime/sys_desktopos.go b/src/runtime/sys_desktopos.go
 new file mode 100644
-index 000000000..d23230e07
+index 000000000..031645dfa
 --- /dev/null
 +++ b/src/runtime/sys_desktopos.go
 @@ -0,0 +1,594 @@
@@ -2676,7 +2680,7 @@ index 000000000..d23230e07
 +//
 +//go:nosplit
 +//go:cgo_unsafe_args
-+func futexWait(addr *uint32, val uint32, deadline uint64) (ret int64) {
++func futexWait(addr *uint32, val uint32, deadline, owner uint64) (ret int64) {
 +	libcCall(unsafe.Pointer(abi.FuncPCABI0(futexwait_trampoline)), unsafe.Pointer(&addr))
 +	return
 +}
@@ -2832,10 +2836,10 @@ index 000000000..d23230e07
 +//go:cgo_import_dynamic _ _ "libbase.so"
 diff --git a/src/runtime/sys_desktopos_amd64.s b/src/runtime/sys_desktopos_amd64.s
 new file mode 100644
-index 000000000..6cce87954
+index 000000000..9f9909f4a
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_amd64.s
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,728 @@
 +// Copyright 2009 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -3455,8 +3459,9 @@ index 000000000..6cce87954
 +	MOVQ	0(BX), DI		// arg 1 - address
 +	MOVL	8(BX), SI		// arg 2 - expected
 +	MOVQ	16(BX), DX		// arg 3 - deadline
++	MOVQ	24(BX), CX		// arg 4 - owner
 +	CALL	libc___desktop_futexWait(SB)
-+	MOVQ	AX, 24(BX)		// result
++	MOVQ	AX, 32(BX)		// result
 +	RET
 +
 +TEXT runtime·futexwake_trampoline(SB),NOSPLIT,$0
@@ -3565,10 +3570,10 @@ index 000000000..6cce87954
 +	JMP	libc___desktop_debugWrite(SB)
 diff --git a/src/runtime/sys_desktopos_arm64.s b/src/runtime/sys_desktopos_arm64.s
 new file mode 100644
-index 000000000..5d356bcf0
+index 000000000..c06bb558d
 --- /dev/null
 +++ b/src/runtime/sys_desktopos_arm64.s
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,711 @@
 +// Copyright 2019 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -4171,8 +4176,9 @@ index 000000000..5d356bcf0
 +	MOVD	0(R19), R0		// arg 1 - address
 +	MOVW	8(R19), R1		// arg 2 - expected
 +	MOVD	16(R19), R2		// arg 3 - deadline
++	MOVD	24(R19), R3		// arg 4 - owner
 +	CALL	libc___desktop_futexWait(SB)
-+	MOVD	R0, 24(R19)		// result
++	MOVD	R0, 32(R19)		// result
 +	RET
 +
 +TEXT runtime·futexwake_trampoline(SB),NOSPLIT,$0

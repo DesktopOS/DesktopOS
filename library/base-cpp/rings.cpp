@@ -36,7 +36,7 @@ SharedLock::SharedLock(std::atomic<int> &word) : word_(word) {
     expected = word_.exchange(2, std::memory_order_acquire);
   }
   while (expected) {
-    (void)base::futexWait(reinterpret_cast<int *>(&word_), 2, kDeadlineNever);
+    (void)base::futexWait(reinterpret_cast<int *>(&word_), 2, kDeadlineNever, kNoFutexOwner);
     expected = word_.exchange(2, std::memory_order_acquire);
   }
 }
@@ -82,8 +82,8 @@ bool waitForSetters(base::EventRef event, base::PipeSetting &setting, uint32_t s
                   static_cast<uint64_t>(now.tv_nsec) + kSetterCheckNanoseconds;
 
   setting.waiters.fetch_add(1, std::memory_order_seq_cst);
-  auto waited =
-      base::futexWait(reinterpret_cast<int *>(&setting.word), static_cast<int>(seen), deadline);
+  auto waited = base::futexWait(reinterpret_cast<int *>(&setting.word), static_cast<int>(seen),
+                                deadline, kNoFutexOwner);
   setting.waiters.fetch_sub(1, std::memory_order_relaxed);
 
   // A set takes one system call, so one this long is a holder that has stopped or ended. Only

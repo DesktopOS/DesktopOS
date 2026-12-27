@@ -108,7 +108,8 @@ void Keeper::loop() {
     }
 
     if (answering.empty()) {
-      base::futexWait(&requests_, seen, base::systemDeadline(base::deadlineAfter(kInterval)));
+      base::futexWait(&requests_, seen, base::systemDeadline(base::deadlineAfter(kInterval)),
+                      kNoFutexOwner);
     }
   }
 }
