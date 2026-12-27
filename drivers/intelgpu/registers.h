@@ -187,7 +187,8 @@ inline constexpr uint32_t kLut3dControl = 0x490a4;            // LUT_3D_CTL
 inline constexpr uint32_t kScalerControl = 0x68180;           // PS_CTRL(A, 0)
 inline constexpr uint32_t kScalerPosition = 0x68170;
 inline constexpr uint32_t kScalerSize = 0x68174;
-inline constexpr uint32_t kScanline = 0x70000;   // PIPEDSL
+inline constexpr uint32_t kScanline = 0x70000; // PIPEDSL
+inline constexpr uint32_t kScanlineMask = 0xfffff;
 inline constexpr uint32_t kFrameCount = 0x70040; // PIPE_FRMCOUNT
 // Pipe A's interrupts (GEN8_DE_PIPE_IRQ_REGS): what is raised now, what may latch into the
 // identity register, what latched, and what of that interrupts. In the pipe's power well.

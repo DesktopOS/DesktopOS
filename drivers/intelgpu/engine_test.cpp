@@ -396,6 +396,51 @@ void slowerLinks() {
   machine.expect("two lanes of four", kPanelSurface, surfaceOf(0), surfaceOf(1), 2);
 }
 
+// A flip that changes the pipe's color and the cursor: all three in one frame, wherever in one it
+// begins, and right after another change of color.
+void colorWithAFlip(bool variable) {
+  Machine machine(variable ? "color with a flip, at variable refresh" : "color with a flip");
+  machine.lightPanel();
+  auto &pipe = machine.engine.panel();
+  auto &state = machine.device->pipes[0];
+  auto &plan = machine.plan;
+  machine.engine.setVariable(plan, variable);
+  constexpr uint32_t kCursor = 200u << 20;
+
+  auto colorOf = [](float gain) {
+    color::Curve curve{color::Curve::Kind::kTable, {}};
+    for (int point = 0; point < 3 * 1024; ++point) {
+      curve.table.push_back(static_cast<uint16_t>((point % 1024) * 64 * gain));
+    }
+    return color::pipeColor({}, {}, curve).value();
+  };
+  const color::PipeColor colors[] = {colorOf(1), colorOf(0.5f)};
+  // What arms them is written this long after a flip begins, at most.
+  constexpr auto kWriting = std::chrono::microseconds(900);
+  auto split = 0;
+  auto step = 0;
+  for (auto before = kWriting; before.count() >= 0; before -= std::chrono::microseconds(1)) {
+    ++step;
+    machine.executor.pass(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        machine.device->nextFrame() + simulation::Display::kFrame - before -
+        base::MonotonicClock::peek()));
+    if (!(step % 100)) {
+      pipe.setColor(colorOf(0.25f), true);
+    }
+    Surface surface{.address = kPanelSurface * (1 + step % 2), .stride = plan.stride};
+    machine.run(pipe.flip(
+        plan, surface,
+        Pipe::Change{colors[step % 2], Pipe::Cursor{kCursor + 0x10000 * (step % 2), 5, 5, true}}));
+    check(machine.scene, "the flip lands",
+          machine.run(pipe.landed(surface.address, std::chrono::milliseconds(100))));
+    split += (state.gammaFrame != state.surfaceFrame) ||
+             (state.matrixFrame != state.surfaceFrame) || (state.cursorFrame != state.surfaceFrame);
+  }
+  check(machine.scene, std::to_string(split) + " flips were split between frames", !split);
+  pipe.placeCursor(plan, {});
+  machine.expect("after them", kPanelSurface * (1 + step % 2), 0, 0);
+}
+
 // Monitors that take sound, and the codec's power with and without anything lit.
 void sound() {
   Machine machine("sound");
@@ -488,6 +533,8 @@ int main() {
   withoutThePanel();
   slowerLinks();
   sound();
+  colorWithAFlip(false);
+  colorWithAFlip(true);
   attention();
   afterFirmware(true);
   afterFirmware(false);

@@ -134,10 +134,24 @@ base::Async<bool> PipeOutput::setVariable(bool variable) {
   co_return true;
 }
 
-base::Async<bool> PipeOutput::convert(color::PipeColor color) {
+base::Async<bool> PipeOutput::convert(color::PipeColor color, bool withPicture) {
   auto held = co_await lock_.lock();
-  lighting_.pipe().setColor(std::move(color), shows());
+  if (withPicture || heldColor_) {
+    heldColor_ = std::move(color);
+  } else {
+    lighting_.pipe().setColor(std::move(color), shows());
+  }
   co_return true;
+}
+
+std::optional<Pipe::Change> PipeOutput::takeHeld() {
+  if (!heldColor_) {
+    return std::nullopt;
+  }
+  Pipe::Change change{std::move(*heldColor_), cursor()};
+  heldColor_.reset();
+  cursorHeld_ = false;
+  return change;
 }
 
 base::Async<bool> PipeOutput::suspend() {
@@ -157,6 +171,9 @@ base::Async<bool> PipeOutput::resume() {
   // display lights with it, or at once where it stays dark.
   std::function<void()> landed;
   if (waiting_) {
+    if (auto change = takeHeld()) {
+      lighting_.pipe().setColor(std::move(change->color), false);
+    }
     shown_ = std::move(waiting_->image);
     landed = std::move(waiting_->done);
     waiting_.reset();
@@ -200,7 +217,7 @@ base::rpc::Handled PipeOutput::flush(FlushContext context) {
       if (shows()) {
         auto back = (front_ + 1) % surfaces();
         copyPending(back);
-        co_await flipTo(back);
+        co_await flipTo(back, takeHeld());
         front_ = back;
       }
       shown_.reset();
@@ -255,6 +272,7 @@ base::rpc::Handled PipeOutput::brightness(BrightnessContext context) {
     co_return;
   }
   context.results().setLevel(*level);
+  context.results().setDimmest(lighting_.dimmest());
   context.reply();
   co_return;
 }
@@ -292,10 +310,10 @@ base::rpc::Handled PipeOutput::setCursor(SetCursorContext context) {
   }
 
   // Into the picture the cursor is not scanning out: the other one, once the last change has
-  // landed, so the change does not tear.
+  // landed, so the change does not tear. One held for the next picture is not scanned out yet.
   auto &pipe = lighting_.pipe();
   const auto &addresses = lighting_.plan().cursors;
-  auto next = 1 - cursorSlot_;
+  auto next = cursorHeld_ ? cursorSlot_ : 1 - cursorSlot_;
   if (pipe.cursorOn() && pipe.cursorShows(addresses[next])) {
     (void)co_await pipe.cursorLanded(addresses[cursorSlot_], kFlipLimit);
   }
@@ -314,6 +332,7 @@ base::rpc::Handled PipeOutput::setCursor(SetCursorContext context) {
   }
   firmwarefb::completeWrites();
   cursorSlot_ = next;
+  cursorHeld_ = heldColor_.has_value();
   cursorImage_ = true;
   hotspotX_ = hotspotX;
   hotspotY_ = hotspotY;
@@ -334,15 +353,16 @@ base::rpc::Handled PipeOutput::moveCursor(MoveCursorContext context) {
   context.reply();
 }
 
-// The pipe's color blocks convert the picture and the cursor: from the next frame while lit, and
-// at every lighting after. kInvalid for a transform they cannot hold (color::pipeColor).
+// The pipe's color blocks convert the picture and the cursor: from the next frame while lit, or the
+// next picture's, and at every lighting after. kInvalid for a transform they cannot hold
+// (color::pipeColor).
 base::rpc::Handled PipeOutput::setColor(SetColorContext context) {
   auto color = pipeColorOf(context.params().getTransform());
   if (!color) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
-  co_await convert(std::move(*color));
+  co_await convert(std::move(*color), context.params().getWithPicture());
   context.reply();
 }
 
@@ -374,7 +394,7 @@ base::Async<SystemCallError> PipeOutput::present(Image image, std::function<void
     co_return SystemCallError::kSuccess;
   }
   auto address = image.surface.address;
-  co_await lighting_.pipe().flip(lighting_.plan(), image.surface);
+  co_await lighting_.pipe().flip(lighting_.plan(), image.surface, takeHeld());
   inFlight_.emplace(InFlight{std::move(image), std::move(done)});
   executor_.spawn(watchFlip(address));
   co_return SystemCallError::kSuccess;
@@ -436,15 +456,19 @@ base::Async<bool> PipeOutput::settle() {
   co_return true;
 }
 
-base::Async<bool> PipeOutput::flipTo(unsigned index) {
+base::Async<bool> PipeOutput::flipTo(unsigned index, std::optional<Pipe::Change> change) {
   auto &pipe = lighting_.pipe();
   // Copied into while it is on the screen: the frame after shows it.
   if (!shown_ && (index == front_)) {
+    if (change) {
+      pipe.setColor(std::move(change->color), true);
+      placeCursor();
+    }
     co_await pipe.waitFrame();
     co_return true;
   }
   auto surface = own(index);
-  co_await pipe.flip(lighting_.plan(), surface);
+  co_await pipe.flip(lighting_.plan(), surface, std::move(change));
   if (!co_await pipe.landed(surface.address, kFlipLimit)) {
     late();
   }
@@ -452,20 +476,27 @@ base::Async<bool> PipeOutput::flipTo(unsigned index) {
 }
 
 // The cursor as last set and moved, on the screen while the display is lit: lighting leaves it off.
-// Its picture's hot spot is at the position moveCursor gave. Not called while the display darkens,
-// which lit_ already says it is.
+// Its picture's hot spot is at the position moveCursor gave. Held while a color is, for the picture
+// both go with. Not called while the display darkens, which lit_ already says it is.
 void PipeOutput::placeCursor() {
-  if (!canvas_.cursors[0] || !shows()) {
+  auto placed = cursor();
+  if (!placed || !shows() || heldColor_) {
     return;
   }
-  auto shown = cursorImage_ && cursorVisible_;
-  const auto &plan = lighting_.plan();
-  lighting_.pipe().placeCursor(plan, plan.cursors[cursorSlot_],
-                               cursorX_ - static_cast<int32_t>(hotspotX_),
-                               cursorY_ - static_cast<int32_t>(hotspotY_), shown);
-  if (shown && !std::exchange(cursorAnnounced_, true)) {
+  lighting_.pipe().placeCursor(lighting_.plan(), *placed);
+  if (placed->shown && !std::exchange(cursorAnnounced_, true)) {
     base::logInfo("%s's cursor plane shows the cursor.", name_.c_str());
   }
+}
+
+std::optional<Pipe::Cursor> PipeOutput::cursor() const {
+  if (!canvas_.cursors[0]) {
+    return std::nullopt;
+  }
+  return Pipe::Cursor{.address = lighting_.plan().cursors[cursorSlot_],
+                      .x = cursorX_ - static_cast<int32_t>(hotspotX_),
+                      .y = cursorY_ - static_cast<int32_t>(hotspotY_),
+                      .shown = cursorImage_ && cursorVisible_};
 }
 
 void PipeOutput::late() {

@@ -73,11 +73,28 @@ public:
   // Whether the transcoder is on.
   bool running() const;
 
-  // Shows `surface` from the next frame, and with variable refresh starts that frame now. The
-  // plane takes its stride, format and layout with its address, and the watermarks for its layout.
-  // Where the plane is compressed and `surface` cannot be compressed alike, compression stops a
-  // frame before the plane changes. Always true.
-  base::Async<bool> flip(const Plan &plan, const Surface &surface);
+  // The cursor's 256-pixel picture at GGTT `address`, its top left at (x, y) on the pipe, which may
+  // lie partly off it; off where `shown` is false or none of it would be on the pipe.
+  struct Cursor {
+    uint32_t address = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+    bool shown = false;
+  };
+
+  // What changes in the frame a flip shows its surface from: how the pipe converts it, and the
+  // cursor, where the plan has one.
+  struct Change {
+    color::PipeColor color;
+    std::optional<Cursor> cursor;
+  };
+
+  // Shows `surface` from the next frame, with `change` if there is one, and with variable refresh
+  // starts that frame now. The plane takes its stride, format and layout with its address, and the
+  // watermarks for its layout. Where the plane is compressed and `surface` cannot be compressed
+  // alike, compression stops a frame before the plane changes. Always true.
+  base::Async<bool> flip(const Plan &plan, const Surface &surface,
+                         std::optional<Change> change = std::nullopt);
 
   // Waits until the plane scans out `address`, at most `limit`. False if it did not by then. With
   // the pipe's interrupts taken it looks when one arrives; otherwise it polls every millisecond.
@@ -85,11 +102,9 @@ public:
   // once it lands.
   base::Async<bool> landed(uint32_t address, std::chrono::milliseconds limit);
 
-  // The cursor showing the 256-pixel picture at GGTT `address`, its top left at (x, y) on the pipe,
-  // which may lie partly off it; off where `shown` is false or none of it would be on the pipe.
-  // Taken with its watermarks at the next vertical blank, as a flip is, and pushed with variable
-  // refresh. Lighting turns it off.
-  void placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown);
+  // The cursor as `cursor` says, taken with its watermarks at the next vertical blank, as a flip
+  // is, and pushed with variable refresh. Lighting turns it off.
+  void placeCursor(const Plan &plan, const Cursor &cursor);
   bool cursorOn() const { return cursorOn_; }
   // Whether the cursor scans out the picture at `address` now.
   bool cursorShows(uint32_t address) const;
@@ -128,9 +143,15 @@ private:
   void push();
 
   void programPlane(const Plan &plan, const Surface &surface);
-  // The pipe's color registers as color_ says, the LUTs and CSC first and GAMMA_MODE and
-  // PIPE_CSC_MODE last, which arm them all for the next frame.
-  void programColor();
+  // The pipe's color registers as color_ says: the LUTs and CSC, and then GAMMA_MODE and
+  // PIPE_CSC_MODE, which arm them all for the next frame.
+  void writeColor();
+  void armColor();
+  void logColor() const;
+  void writeCursor(const Plan &plan, const Cursor &cursor);
+  // Waits, for less than a tenth of a millisecond and only where they are close, until the
+  // registers armed so far have latched, so that those armed next all latch together.
+  void avoidLatch(const Plan &plan) const;
   void programMarks(const watermarks::Values &marks);
   void programCursorMarks(const watermarks::Values &marks);
   const watermarks::Values &marks() const { return tiled_ ? marks_.tiled : marks_.linear; }
@@ -189,6 +210,8 @@ private:
   uint32_t cursorAddress_ = 0;
   bool variable_ = false;
   color::PipeColor color_;
+  // The frame in which the color registers were last armed on a lit pipe.
+  std::optional<uint32_t> colorFrame_;
   // Whether the plane's watermarks are those for a tiled surface.
   bool tiled_ = false;
   // Whether the cursor is on, with its watermarks.

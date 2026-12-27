@@ -1039,7 +1039,8 @@ base::rpc::Handled PanelOutput::moveCursor(MoveCursorContext context) {
 
 base::rpc::Handled PanelOutput::setColor(SetColorContext context) {
   auto blocks = blocksOf(context.params().getTransform());
-  if (!blocks) {
+  // The presenter changes the color and the picture in frames of their own.
+  if (!blocks || context.params().getWithPicture()) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
@@ -1247,7 +1248,7 @@ base::rpc::Handled ConnectorOutput::moveCursor(MoveCursorContext context) {
 // Kept while dark, and given to the pipe that lights it (show).
 base::rpc::Handled ConnectorOutput::setColor(SetColorContext context) {
   auto blocks = blocksOf(context.params().getTransform());
-  if (!blocks) {
+  if (!blocks || context.params().getWithPicture()) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }

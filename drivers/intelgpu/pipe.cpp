@@ -165,7 +165,13 @@ bool Pipe::setMarks(const Marks &marks) {
 // skl_write_cursor_wm where the cursor turns on or off, then i9xx_cursor_update_arm's order:
 // CUR_CTL before CUR_POS, and CUR_BASE always, last, which arms them all, or CUR_CTL itself where
 // it turns the cursor on.
-void Pipe::placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y, bool shown) {
+void Pipe::placeCursor(const Plan &plan, const Cursor &cursor) {
+  writeCursor(plan, cursor);
+  push();
+}
+
+void Pipe::writeCursor(const Plan &plan, const Cursor &cursor) {
+  auto [address, x, y, shown] = cursor;
   auto side = static_cast<int32_t>(kCursorSide);
   shown = shown && address && (x > -side) && (y > -side) &&
           (x < static_cast<int32_t>(plan.timing.width)) &&
@@ -190,7 +196,6 @@ void Pipe::placeCursor(const Plan &plan, uint32_t address, int32_t x, int32_t y,
   }
   write(kCursorPosition, position);
   armCursor(shown ? address : 0);
-  push();
 }
 
 bool Pipe::cursorShows(uint32_t address) const {
@@ -225,7 +230,9 @@ void Pipe::configure(const Plan &plan, uint32_t function, bool variable) {
   write(kTranscoderMultiplier, 0);
   write(kTranscoderConfiguration, 0);
   write(kBottomColor, 0);
-  programColor();
+  writeColor();
+  armColor();
+  colorFrame_.reset();
   write(kLinetime, marks_.linear.linetime);
   modify(kPipeChicken, 0, kPipeChickenBits);
   write(kDdiFunction2, 0);
@@ -274,7 +281,7 @@ base::Async<bool> Pipe::hide(const Plan &plan) {
   disable();
 
   // The cursor and plane off with their watermarks and buffer.
-  placeCursor(plan, 0, 0, 0, false);
+  placeCursor(plan, {});
   programMarks(watermarks::Values{});
   write(kPlaneControl, 0);
   armPlane(0);
@@ -311,7 +318,15 @@ base::Async<bool> Pipe::stop(const Plan &plan) {
 // driver does not know which lines of a client's buffer changed, so it names the whole plane, as
 // Linux does without damage. Any other flip turns compression off first, as intel_fbc_pre_update
 // does, and landed turns it on again where the surface can be compressed.
-base::Async<bool> Pipe::flip(const Plan &plan, const Surface &surface) {
+//
+// A change of color goes with the flip: its LUTs and CSC are written once an earlier change has
+// latched, which writing them sooner would alter, and what arms them, the cursor and the plane is
+// written together, away from the line the registers latch at.
+base::Async<bool> Pipe::flip(const Plan &plan, const Surface &surface,
+                             std::optional<Change> change) {
+  if (change && (colorFrame_ == read(kFrameCount))) {
+    co_await waitVblank(100ms);
+  }
   auto compression = compressible(plan, surface);
   auto nuke = compressing_ && (compression == compression_);
   compressAfter_.reset();
@@ -336,6 +351,16 @@ base::Async<bool> Pipe::flip(const Plan &plan, const Surface &surface) {
                     mmio_.read(kFbcStatus2) & kFbcCompressedSegments);
     }
     markDirty(plan.timing.height);
+  }
+  if (change) {
+    color_ = std::move(change->color);
+    logColor();
+    writeColor();
+    avoidLatch(plan);
+    armColor();
+    if (change->cursor) {
+      writeCursor(plan, *change->cursor);
+    }
   }
   armPlane(surface.address);
   push();
@@ -600,11 +625,40 @@ void Pipe::setVariable(const Plan &plan, bool variable) {
   write(kPush, kPushEnable | kPushPsr | (variable ? kPushSend : 0));
 }
 
+// intel_vblank_evade: what is armed latches at the vertical blank less the guardband, which is that
+// of the longest frame until a push is sent and then of the shortest. The scanline counter reads a
+// line behind (intel_crtc_scanline_offset).
+void Pipe::avoidLatch(const Plan &plan) const {
+  constexpr uint64_t kEvasionMicroseconds = 100;
+  auto variable = variable_ && plan.variable && !(read(kPush) & kPushSend);
+  const auto &refresh = variable ? *plan.variable : plan.fixed;
+  auto latch = refresh.vmax + 1 - refresh.guardband;
+  auto close = static_cast<uint32_t>(kEvasionMicroseconds * plan.timing.pixelClockKhz /
+                                     (uint64_t{plan.timing.horizontalTotal} * 1000)) +
+               1;
+  auto deadline = base::MonotonicClock::now() + 1ms;
+  for (;;) {
+    auto line = (read(kScanline) & kScanlineMask) + 1;
+    if ((line >= latch) || (line + close < latch) || (base::MonotonicClock::now() >= deadline)) {
+      return;
+    }
+  }
+}
+
 void Pipe::setColor(color::PipeColor color, bool lit) {
   if (color == color_) {
     return;
   }
   color_ = std::move(color);
+  logColor();
+  if (lit) {
+    writeColor();
+    armColor();
+    push();
+  }
+}
+
+void Pipe::logColor() const {
   if (!color_.converts()) {
     base::logDebug("The pipe converts nothing of what it shows.");
   } else {
@@ -614,17 +668,13 @@ void Pipe::setColor(color::PipeColor color, bool lit) {
                    color_.degamma.empty() ? "off" : "on", color_.csc ? "on" : "off", c[0], c[1],
                    c[2], c[3], c[4], c[5], c[6], c[7], c[8], color_.gamma.empty() ? "off" : "on");
   }
-  if (lit) {
-    programColor();
-    push();
-  }
 }
 
 // intel_color_load_luts, then intel_color_commit_noarm's CSC and commit_arm's modes, as xe wrote
 // them for Hyprland's matrix on the XPS 13. From display 30 the LUTs are double-buffered as the
 // CSC is (HAS_DOUBLE_BUFFERED_LUT), so all of it may be written while the pipe scans out and
 // changes together at the frame after the modes are written. A LUT bypassed is not written.
-void Pipe::programColor() {
+void Pipe::writeColor() {
   constexpr uint32_t kRegister = 4;
   if (!color_.degamma.empty()) {
     // The index is written alone first: with auto-increment set, the hardware seems to ignore it.
@@ -662,7 +712,11 @@ void Pipe::programColor() {
       write(kPaletteExtended2Maximum + channel * kRegister, color::kGammaMaximum);
     }
   }
+}
+
+void Pipe::armColor() {
   write(kGammaMode, color_.gammaMode());
   write(kCscMode, color_.cscMode());
+  colorFrame_ = read(kFrameCount);
 }
 } // namespace desktop::intel_gpu

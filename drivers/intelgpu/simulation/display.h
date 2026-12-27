@@ -74,6 +74,10 @@ struct Pipe {
   uint32_t buffer = 0, bufferLive = 0;
   bool cursorArmed = false;
   uint32_t cursor = 0, cursorLive = 0;
+  // Which of pipe A's color registers' two arming writes, GAMMA_MODE's and PIPE_CSC_MODE's, the
+  // next frame latches, and the frames that last latched each, the plane and the cursor.
+  bool gammaArmed = false, matrixArmed = false;
+  uint32_t surfaceFrame = 0, cursorFrame = 0, gammaFrame = 0, matrixFrame = 0;
 };
 
 class Display {
@@ -266,6 +270,12 @@ private:
         return 0;
       case 0x70008:
         return (held & ~(1u << 30)) | (pipes[pipe].running ? 1u << 30 : 0);
+      case 0x70000: { // a line behind, and a frame's registers latch as it starts
+        auto total = values_[0x60424 + 0x1000 * pipe] + 1;
+        auto latch = total - (values_[0x60420 + 0x1000 * pipe] & 0xffff);
+        auto since = (Clock::peek() - pipes[pipe].started) % kFrame;
+        return static_cast<uint32_t>((latch - 1 + since * int64_t{total} / kFrame) % total);
+      }
       case 0x70040:
         return pipes[pipe].frames;
       case 0x701ac:
@@ -327,6 +337,15 @@ private:
         breaks("pipe %c's register %x was written with its power well off", 'A' + pipe, offset);
       }
     }
+    // The LUTs' data, and the CSC's offsets and coefficients.
+    if (((offset == 0x4a404) || (offset == 0x4a488) ||
+         ((offset >= 0x49010) && (offset < 0x49028)) ||
+         ((offset >= 0x49030) && (offset < 0x4904c))) &&
+        (pipes[0].gammaArmed || pipes[0].matrixArmed)) {
+      breaks("pipe A's color register %x was written before the last change latched", offset);
+    }
+    pipes[0].gammaArmed |= pipes[0].running && (offset == 0x4a480);
+    pipes[0].matrixArmed |= pipes[0].running && (offset == 0x49028);
     values_[offset] = written;
 
     for (auto &port : ports) {
@@ -404,12 +423,17 @@ private:
       if (std::exchange(state.armed, false)) {
         state.surfaceLive = state.surface;
         state.bufferLive = state.buffer;
+        state.surfaceFrame = frames;
         raised |= 1u << 3;
         checkBuffers();
       }
       if (std::exchange(state.cursorArmed, false)) {
         state.cursorLive = state.cursor;
+        state.cursorFrame = frames;
       }
+      state.gammaFrame = std::exchange(state.gammaArmed, false) ? frames : state.gammaFrame;
+      state.matrixFrame = std::exchange(state.matrixArmed, false) ? frames : state.matrixFrame;
+      values_[0x60a70 + 0x1000 * pipe] &= ~(1u << 30); // the push that began it
       raise(0x44400 + 0x10 * pipe, raised);
     }
   }

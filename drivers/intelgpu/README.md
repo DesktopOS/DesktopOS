@@ -213,7 +213,18 @@ the driver writes them while the pipe scans out, then GAMMA_MODE and PIPE_CSC_MO
 all for the next frame; with variable refresh it pushes a frame, as a flip does, so that frame
 starts at once. The registers are in pipe A's power well, so the driver keeps the transform and
 lighting programs it again: it lasts across blanking and suspending, and one given while the panel
-is dark is shown when it lights. Firmware's lighting, kept by the fallback, answers `kNoCall`
+is dark is shown when it lights.
+
+A transform given `withPicture` waits in `Output` until the next `flush` or `present`, and
+`Pipe::flip` then writes it, the cursor if that was set or moved meanwhile, and the plane together,
+so that all three are latched at one vertical update. The LUTs cannot be written while an earlier
+transform is still armed, so the flip first waits for that one's frame, and
+none of the registers may be written across the line where they are latched: `Pipe::avoidLatch` reads
+the scanline and, within 100 µs of that line, waits until it has passed, as Linux does.
+`colorWithAFlip` in `engine_test.cpp` checks this against a simulated display that latches each
+register as the hardware does, at a fixed refresh and a variable one.
+
+Firmware's lighting, kept by the fallback, answers `kNoCall`
 instead and reports no color transform, so the compositor converts as it composes. At debug level
 the log shows each new transform's stages and coefficients ("The pipe converts what it shows:
 ...").

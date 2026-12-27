@@ -51,6 +51,8 @@ public:
   // The backlight's level (Output.setBrightness), shown at once with `lit`, or nothing where the
   // display has none this driver controls.
   virtual std::optional<uint16_t> brightness() const { return std::nullopt; }
+  // The backlight's light at level 0 as a share of its brightest.
+  virtual float dimmest() const { return 0; }
   virtual void setBrightness(uint16_t, bool) {}
 };
 
@@ -102,8 +104,9 @@ public:
   base::Async<bool> setVariable(bool variable);
   bool variable() const { return variable_; }
 
-  // How the pipe converts what it shows (Output.setColor). Always true.
-  base::Async<bool> convert(color::PipeColor color);
+  // How the pipe converts what it shows (Output.setColor), from the next frame or `withPicture`
+  // from the next picture flushed or presented. Always true.
+  base::Async<bool> convert(color::PipeColor color, bool withPicture = false);
 
   // Around a suspend to idle: the display dark, as blanking leaves it, so the engine reads no
   // memory until the machine wakes, and then lit again unless it was blanked. Meanwhile flushes
@@ -165,8 +168,12 @@ private:
   void letWaitingGo();
   // Waits for a client's buffer in flight to land, under the lock, so nothing flips over it.
   base::Async<bool> settle();
-  // Flips to one of the display's own surfaces and waits for it to be scanned out.
-  base::Async<bool> flipTo(unsigned index);
+  // Flips to one of the display's own surfaces, with `change`, and waits for it to be scanned out.
+  base::Async<bool> flipTo(unsigned index, std::optional<Pipe::Change> change = std::nullopt);
+  // The color and cursor held for the next picture, which it takes, or nothing where none is held.
+  std::optional<Pipe::Change> takeHeld();
+  // Where the cursor is on the pipe, or nothing where there is no memory for its pictures.
+  std::optional<Pipe::Cursor> cursor() const;
   void placeCursor();
   void late();
   base::Task watchFlip(uint32_t address);
@@ -202,6 +209,10 @@ private:
   bool blanked_ = false;
   bool suspended_ = false;
   bool variable_ = false;
+  // The pipe's color held for the next picture, and whether the cursor was given a picture since,
+  // which is held with it.
+  std::optional<color::PipeColor> heldColor_;
+  bool cursorHeld_ = false;
   unsigned lateFlips_ = 0;
   // The cursor: the picture last set, in canvas_.cursors[cursorSlot_], its hot spot, and where
   // moveCursor last put it.

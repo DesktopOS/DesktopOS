@@ -85,6 +85,12 @@ public:
   base::Async<bool> darken() override { return engine_.darken(plan_); }
   void setVariable(bool variable) override { engine_.setVariable(plan_, variable); }
   std::optional<uint16_t> brightness() const override { return level_; }
+  // The panel's light follows its duty cycle.
+  float dimmest() const override {
+    return plan_.pwmPeriod
+               ? static_cast<float>(plan_.pwmFloor) / static_cast<float>(plan_.pwmPeriod)
+               : 0;
+  }
   void setBrightness(uint16_t level, bool lit) override;
 
 private:

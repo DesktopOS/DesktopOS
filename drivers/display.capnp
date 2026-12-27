@@ -262,7 +262,11 @@ interface Output {
   #
   # Like blanking, the brightness is the device's, and the last caller to set it wins. An output
   # with no backlight its display controls answers kNoCall to both.
-  brightness @6 () -> (level :UInt16);
+  #
+  # `dimmest` is the light at level 0 as a share of the light at 65535, where the light rises evenly
+  # with the level between them, so a caller can work out the level that gives any light: above zero
+  # and less than one. Zero where the driver does not know that of the panel.
+  brightness @6 () -> (level :UInt16, dimmest :Float32);
 
   # Sets the brightness, shown at once unless the output is blanked, when it is shown on
   # unblanking. The compositor owns the brightness and is what sets it; other programs go through
@@ -294,5 +298,11 @@ interface Output {
   # kNoCall where the output's engine converts nothing (OutputInfo.colorTransform), and kInvalid
   # for a matrix of other than twelve numbers or none, or with a number out of range, or for a curve
   # the engine does not take where it is given.
-  setColor @10 (transform :ColorTransform) -> ();
+  #
+  # With `withPicture` the transform is held until the next picture is flushed to the output or
+  # presented on it, and shown from the same vertical update, so that picture's numbers may mean
+  # something else than the last one's. A cursor set or moved meanwhile is held with it, and another
+  # transform takes its place, whether that asks to be held or not. An output that gives a
+  # `dimmest` brightness takes it; another may answer kInvalid.
+  setColor @10 (transform :ColorTransform, withPicture :Bool) -> ();
 }
