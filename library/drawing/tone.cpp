@@ -24,7 +24,8 @@ float encodePq(float light) {
 }
 
 // BT.2390's EETF, in PQ codes as shares of the peak's: the code itself up to the knee, and from
-// there a Hermite spline that reaches the display's brightest at the peak. Black is not raised,
+// there a Hermite spline that reaches the display's brightest at the peak, or before it from a knee
+// raised to keep white, and is held there. Black is not raised,
 // since what the display's black is is not known. The filter works in linear BT.2020, one being the
 // reference white, which the display's white shows.
 constexpr char kEffect[] = R"(
@@ -55,12 +56,13 @@ half4 main(half4 color) {
   float t3 = t2 * t;
   float mapped = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) +
                  (3.0 * t2 - 2.0 * t3) * brightestCode;
+  mapped = min(mapped, brightestCode);
   return half4(half3(light * (decode(mapped * peakCode) / (white * most))), color.a);
 }
 )";
 } // namespace
 
-sk_sp<SkColorFilter> toneMap(float peak, float headroom) {
+sk_sp<SkColorFilter> toneMap(float peak, float headroom, bool keepsWhite) {
   headroom = std::max(headroom, 1.0f);
   if (!(peak > headroom)) {
     return nullptr;
@@ -77,6 +79,9 @@ sk_sp<SkColorFilter> toneMap(float peak, float headroom) {
   uniforms.peakCode = encodePq(uniforms.white * peak);
   uniforms.brightestCode = encodePq(uniforms.white * headroom) / uniforms.peakCode;
   uniforms.knee = 1.5f * uniforms.brightestCode - 0.5f;
+  if (keepsWhite) {
+    uniforms.knee = std::max(uniforms.knee, encodePq(uniforms.white) / uniforms.peakCode);
+  }
   auto filter = effect->makeColorFilter(SkData::MakeWithCopy(&uniforms, sizeof(uniforms)));
   return filter ? filter->makeWithWorkingColorSpace(
                       SkColorSpace::MakeRGB(SkNamedTransferFn::kLinear, SkNamedGamut::kRec2020))

@@ -128,6 +128,36 @@ int main() {
   check("and a peak of 4000 cd/m² at its own brightest", std::abs(brighter(4000) - 1000) < 20);
   check("with what is between them below it", brighter(1000) > 500 && brighter(1000) < 900);
 
+  // Keeping white, with no more room than white, some and nearly all: what is up to white keeps its
+  // light, and what is past it gets brighter up to the display's brightest and no further.
+  for (auto room : {1.0f, 1.5f, 3.0f, 3.9f}) {
+    auto kept = [&](float light) {
+      float texel[4] = {light, light, light, 1};
+      auto linear = bt2020(SkNamedTransferFn::kLinear);
+      auto info = SkImageInfo::Make(1, 1, kRGBA_F32_SkColorType, kOpaque_SkAlphaType, linear);
+      float into[4] = {};
+      auto surface = SkSurfaces::WrapPixels(info, into, sizeof(into));
+      SkPaint paint;
+      paint.setBlendMode(SkBlendMode::kSrc);
+      paint.setColorFilter(toneMap(4, room, true));
+      surface->getCanvas()->drawImage(
+          SkImages::RasterFromPixmapCopy(SkPixmap(info, texel, sizeof(texel))), 0, 0,
+          SkSamplingOptions(), &paint);
+      return into[1];
+    };
+    for (auto light : {0.01f, 0.2f, 0.5f, 0.9f, 1.0f}) {
+      check("what is up to white is kept", std::abs(kept(light) - light) < 0.002f);
+    }
+    auto before = 1.0f;
+    for (auto light = 1.0f; light <= 4; light += 0.125f) {
+      auto now = kept(light);
+      check("what is past it never gets darker", now >= before - 0.002f);
+      check("nor brighter than the display or than it was", now <= std::min(light, room) + 0.01f);
+      before = now;
+    }
+    check("and the peak is the display's brightest", std::abs(before - room) < 0.01f);
+  }
+
   // HLG's 0.75 is the reference white on the 1000 cd/m² display it is graded for, and its 1 the
   // peak.
   auto hlg = bt2020(SkNamedTransferFn::kHLG);

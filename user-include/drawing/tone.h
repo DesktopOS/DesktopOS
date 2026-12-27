@@ -46,6 +46,10 @@ inline skcms_TransferFunction hlgCurve(float peak = kUsualPeak, float white = kR
 // the peak becomes the brightest the display gets. It is worked out from the largest of a color's
 // BT.2020 components and scales all three alike, so a color keeps its hue.
 //
+// With `keepsWhite`, everything up to the reference white keeps its light and only what is brighter
+// is rolled off, however little room is left for it: for a picture that has ordinary colors in it
+// beside brighter ones, as a page with a film on it does.
+//
 // Null for a peak no brighter than the display's, which needs nothing. See services/color.md, HDR.
-Export sk_sp<SkColorFilter> toneMap(float peak, float headroom = 1);
+Export sk_sp<SkColorFilter> toneMap(float peak, float headroom = 1, bool keepsWhite = false);
 } // namespace desktop::drawing
