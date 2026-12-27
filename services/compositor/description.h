@@ -197,13 +197,14 @@ inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &descri
 
 // The color space an output composes in when nothing converts what it shows, so composition
 // converts to the display itself: its primaries, or its profile's matrix, taken as responding as
-// sRGB does, warmed by the night light's `gains` in its linear RGB. Null for a display taken as
-// sRGB with the night light off, which needs nothing.
+// sRGB does, warmed by the night light's `gains` in its linear RGB; and on extendedCurve where it
+// composes with room above white, `headroom` times it. Null for a display taken as sRGB with the
+// night light off, which needs nothing.
 inline sk_sp<SkColorSpace> displaySpaceOf(const display::color::Characterization &color,
-                                          const std::array<double, 3> &gains) {
+                                          const std::array<double, 3> &gains, double headroom = 1) {
   using namespace display::color;
   auto warm = (gains[0] != 1) || (gains[1] != 1) || (gains[2] != 1);
-  if ((color.primaries == kSrgb) && !color.toXyzD50 && !warm) {
+  if ((color.primaries == kSrgb) && !color.toXyzD50 && !warm && !(headroom > 1)) {
     return nullptr;
   }
   auto matrix = color.toXyzD50 ? color.toXyzD50 : toXyzD50(color.primaries);
@@ -217,7 +218,8 @@ inline sk_sp<SkColorSpace> displaySpaceOf(const display::color::Characterization
       matrix->rows[row][column] /= gain;
     }
   }
-  return SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, skcmsOf(*matrix));
+  return SkColorSpace::MakeRGB(headroom > 1 ? extendedCurve(headroom) : SkNamedTransferFn::kSRGB,
+                               skcmsOf(*matrix));
 }
 
 // The color space an output lit in HDR composes in: `primaries` on extendedCurve. Null for

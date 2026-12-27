@@ -276,8 +276,8 @@ struct DragIcon {
 // pixels drawn in it and described as Color::kPreferred (Window::setColor) are shown as they are,
 // and others are converted into it. sRGB's where the output composes in sRGB.
 //
-// `headroom` is how many times brighter than ordinary white the window's output gets, one unless it
-// is lit in HDR.
+// `headroom` is how many times brighter than ordinary white the window's output gets for a window
+// that asks, one unless it shows HDR. A built-in panel's changes with its brightness.
 //
 // `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
 // output refreshes, in thousandths of a hertz: equal at a fixed rate, apart with variable refresh,

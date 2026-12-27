@@ -717,7 +717,8 @@ struct OutputUse {
 
 # An output's HDR: whether its display offers it at its mode, and whether it is lit in it; then what
 # it shows ordinary white at and the brightest it is sent, in cd/m², as they would be where it is not
-# lit in it. Both zero where it does not offer it.
+# lit in it. Both zero where it does not offer it, and for a built-in panel that shows HDR by raising
+# its backlight, whose white follows its brightness.
 struct OutputHdr {
   offered @0 :Bool;
   on @1 :Bool;
@@ -811,8 +812,9 @@ struct ColorDescription {
         pq @8 :Luminances;
         hlg @9 :Luminances;
         # sRGB's curve carried on past white to this many times it, all divided by one number so
-        # that the brightest is one: what an output lit in HDR composes in, at its headroom. From 1
-        # to 125.
+        # that the brightest is one: what an output showing HDR composes in. From 1 to 125. What is
+        # up to white is shown at its own light wherever the window is, and what is brighter rolled
+        # off to what the output gets.
         extendedSrgb @11 :Float32;
       }
     }
@@ -1466,9 +1468,10 @@ interface Window {
   # window drawing in it is shown in without conversion (see setColor). An output lit in HDR prefers
   # the primaries it composes in, and gives what is drawn in them its place in its range.
   #
-  # `headroom` is how many times brighter than ordinary white the output gets: one unless it is lit
-  # in HDR. A window with anything brighter to show draws it in the preferred primaries on the
-  # extendedSrgb curve at this headroom, which is then shown without conversion.
+  # `headroom` is how many times brighter than ordinary white the output gets for a window that asks:
+  # one unless it is lit in HDR or is a panel whose backlight can rise, whose headroom changes with
+  # its brightness. A window with anything brighter to show draws it in the preferred primaries on
+  # the extendedSrgb curve at this headroom, which an output lit in HDR shows without conversion.
   #
   # `refreshMillihertz` and `slowestRefreshMillihertz` are the fastest and slowest the window's
   # output refreshes, in thousandths of a hertz: equal where it refreshes at a fixed rate, and

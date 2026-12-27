@@ -5,7 +5,8 @@ Each display is characterized
 engine converts what the compositor composes to it ([The display engine](#the-display-engine))
 and warms it for the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; a display that takes HDR10 can be lit in it
-([HDR displays](#hdr-displays)); and a window may say what its pixels are
+([HDR displays](#hdr-displays)); the XPS 13's panel shows HDR by raising its backlight
+([HDR on the built-in panel](#hdr-on-the-built-in-panel)); and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
 [ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
 in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)).
@@ -205,7 +206,13 @@ lighting.
 - `Output.setColor` with a `ColorTransform`: a degamma curve, a 3x4 matrix and a regamma curve, as
   KMS's `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` are. Each curve is the identity or sRGB's. The
   transform is shown from the next vertical update and lasts across blanking, putting the output
-  out and sleeping. Drivers without an engine answer `kNoCall`.
+  out and sleeping. Drivers without an engine answer `kNoCall`. With `withPicture` it is held until
+  the next picture and shown in the same update, which the Intel driver does ([The pipe's color in
+  the Intel README](../drivers/intelgpu/README.md#the-pipes-color)) and the AMD driver answers with
+  `kInvalid`.
+- `Output.brightness`'s `dimmest`: how much light level 0 gives, as a share of the brightest, for a
+  panel whose light rises evenly with the level. The Intel driver answers the least duty cycle of the
+  backlight's, which the VBT gives, and the AMD driver zero, for unknown.
 
 A curve may also be a table, per channel, which the AMD driver takes for the regamma alone and
 turns into its RAM's form, and the Intel driver samples into its LUTs, for the degamma only where
@@ -218,13 +225,6 @@ displays that have an engine are AMD's and Intel's, which both take ten bits.
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common.
-
-`headroom` ([headroom.cpp](../apps/displays/headroom.cpp)), run from the launcher, raises the built-in
-panel's backlight while the engine's matrix darkens the picture by the same factor, and back. It
-shows by eye whether the panel's light follows `setBrightness`'s levels, and how well a change of one
-hides a change of the other, which are separate calls and need not reach the same frame. Its keys set
-the factor, the ramp, which of the two goes first and a correction to the picture. It takes the
-backlight's floor to be the XPS 13's.
 
 ### HDR displays
 
@@ -281,6 +281,48 @@ HDR, where the display converts from BT.2020 to its own colors itself.
 the peak, and `displays` which modes offer it. `hdrpattern`
 ([hdrpattern.cpp](../apps/displays/hdrpattern.cpp)) shows grays of known light, every light up to a
 peak, and the primaries of three spaces, in a window described as HDR.
+
+### HDR on the built-in panel
+
+The XPS 13's panel is an ordinary LCD whose backlight usually has brightness to spare. While an HDR
+window is visible on it, the compositor raises the backlight and has the display engine darken the
+picture by the same factor, so ordinary windows look as they did and the HDR one may be that much
+brighter than white. Nothing else changes, so unlike a monitor's HDR it is on unless
+`system.display.displays.<identity>.hdr` is off, and while no HDR window is visible the panel is
+composed and lit as without it.
+
+`PanelHeadroom` ([headroom.h](compositor/headroom.h)) decides how far the backlight has risen, and
+`Screen::moveHeadroom` carries it out:
+
+- **How much is offered** is the panel's brightest over the light white has at the brightness set, by
+  `dimmest`: on mains at most 4.9 times white, what a film graded to 1000 cd/m² needs, and on battery
+  at most 2, since a raised backlight lights the whole panel. It is offered in steps of an eighth, and
+  below 1.25 not at all, so from about 90% brightness up HDR is tone mapped to white [as on an
+  ordinary display](#hdr). Windows are told the headroom offered, whether or not the backlight has risen.
+- **Composition** changes first: to the panel's own primaries on the extended curve of an [HDR
+  display](#hdr-displays), its range always 4.9 times white so that brightness changes do not change
+  it, and with it the engine's conversion, `withPicture`, so that no frame is shown through the wrong
+  one. White is still white, at about half of the ten bits' range.
+- **The backlight** then rises, at most threefold a second in steps of 1/120 s, each with the engine
+  given the table for that step. The two are separate calls that need not reach the same frame, and a
+  step is about 1% of the light. HDR windows are tone mapped to what the backlight gives at each step,
+  so they brighten as it rises.
+- **The conversion** is one regamma table of 1024 points a channel, one for each value of the ten
+  bits, with the degamma and the matrix bypassed: the panel composes in its own primaries, so its
+  channels do not mix, and a point for each value loses nothing in dark shades. The table carries the
+  night light's gains and a profile's curves (`panelTable`). What is brighter than the backlight gives
+  is held at its brightest.
+- **It falls** again 3 s after the last HDR window has gone or been covered, at the same rate, and then
+  the output composes in ordinary range again.
+
+A change of brightness moves white at once and the backlight's rise with it. Brightness as a
+person, Settings and `Compositor.brightness` see it stays the one set.
+
+It takes a built-in panel composed on the GPU in ten bits in its own primaries, a display engine, and
+a backlight that reports `dimmest`, which the XPS 13 has; the laptop's panel is neither wide nor
+reports it. `Compositor.outputs` reports its HDR as offered and on with a white and peak of zero.
+The `panel headroom` host test checks the offers, the ramp, and that ordinary colors come out of the
+table and the backlight within a level of what they were.
 
 ### Night light
 
@@ -389,8 +431,9 @@ do, is not converted, and its buffer too can be shown as it is.
 protocol does, and a window starts as sRGB. `configure` carries the preferred description with
 the size and scale: the display's primaries, by name or as chromaticities, with sRGB's curve, on an
 output composing in them, and sRGB otherwise; and the output's headroom, one unless it is lit in
-HDR. They change with a new generation, as when the window moves to another output or the person
-chooses another profile or SDR brightness, and a window that described its pixels in the preferred
+HDR or is a [panel whose backlight can rise](#hdr-on-the-built-in-panel). They change with a new
+generation, as when the window moves to another output or the person
+chooses another profile, SDR brightness or panel brightness, and a window that described its pixels in the preferred
 primaries is drawn in the new ones.
 
 Descriptions are parametric only. A program with an ICC profile converts with skcms in its own
@@ -407,7 +450,8 @@ The suite's window test checks that.
 A window brighter than its white, one whose pixels are PQ's, HLG's or on the extended curve, is shown
 within the range of its display: its reference white is the display's white, as an ordinary window's is, and what is brighter is rolled off to fit. On an
 output lit in HDR the display's range goes past its white, to the output's
-[headroom](#hdr-displays). The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
+[headroom](#hdr-displays), and on the [built-in panel](#hdr-on-the-built-in-panel) to what its
+backlight gives at the time. The white is 203 cd/m² and the peak 1000 where the description does not say, BT.2408's
 white and what most content is mastered to.
 
 Skia converts both curves, and HLG with the system gamma BT.2100 gives a display of the
@@ -420,6 +464,11 @@ knee is near 90, and the reference white is shown at 79% of the display's light,
 room for highlights. The curve is worked out from the largest of a color's linear BT.2020 components
 and scales the three alike, so a color keeps its hue. A peak no brighter than the display's is only
 converted.
+
+A window on the extended curve has ordinary colors beside its brighter ones, as Chromium's have the
+page around a film, so everything up to white keeps its light and only what is past it is rolled off
+(`keepsWhite`). The page then looks the same in a screenshot, on a display with less range than the
+window was drawn for, and while the built-in panel's backlight is still rising.
 
 Viewer describes a film's surface so, with the curve, primaries and peak its container or stream
 gives ([media](../library/media/README.md#what-a-pictures-colors-are)), and converts the film's
@@ -537,6 +586,10 @@ half-float layer it needs for a window in PQ. Viz tone maps the content to the h
 203 cd/m² as white, and to an ordinary display's range elsewhere. The EGL surface is made again as HDR
 content comes and goes and as the headroom changes.
 
+On the [built-in panel](#hdr-on-the-built-in-panel) pages see the same wherever its brightness leaves
+room, and the backlight rises while a window has HDR content on it. The output's range is then more
+than the window's headroom, so the compositor converts the window, its ordinary content still exact.
+
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
 converted by the compositor wherever the composition space is wide.
 
@@ -572,7 +625,8 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 - `system.display.displays.<identity>.color`: automatic, sRGB, Display P3, Adobe RGB, or a
   profile's path.
 - `system.display.displays.<identity>.hdr` and `hdrWhite`: whether the display is lit in
-  [HDR](#hdr-displays) where it offers it, and the light of ordinary white in it.
+  [HDR](#hdr-displays) where it offers it, and the light of ordinary white in it; for the [built-in
+  panel](#hdr-on-the-built-in-panel), `hdr` is whether its backlight rises for HDR.
 - `system.display.nightLight`, `nightFrom`, `nightTo` and `nightTemperature`: the night light.
 - Settings' Display page has a color choice for each display, Automatic, the standard spaces and
   the profiles in `/User/Color` and `/Desktop/Color`, with what the compositor took it to show; HDR
@@ -604,8 +658,8 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 - **HDR displays.** Only the AMD driver lights a display in HDR, and only one on a connector. What is
   shown in HDR is a film in Viewer, Chromium where it composites on the GPU, and a program that
   describes its window so, through the window library or a Vulkan swapchain. A window in linear light
-  brighter than white, as Vulkan's extended sRGB is, cannot be described. The XPS 13's panel takes
-  PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is not read.
+  brighter than white, as Vulkan's extended sRGB is, cannot be described. The XPS 13's panel also
+  takes PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is not read.
 - **Half-float window buffers,** which linear spaces and wide translucent windows would need
   ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
 - **Links in 10 bits** from the AMD display engine, and saying a link's range explicitly, out of HDR

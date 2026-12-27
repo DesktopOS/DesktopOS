@@ -1418,6 +1418,20 @@ description_test = executable(
 )
 test('Window color descriptions', description_test)
 
+# HDR on the built-in panel: how far its backlight rises and when, and the table that keeps ordinary
+# colors as they were meanwhile.
+headroom_test = executable(
+  'headroom-test',
+  files('compositor/headroom_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('panel headroom', headroom_test)
+
 # When composition goes back to the GPU after falling back to the CPU, with the clock passed in.
 recovery_test = executable(
   'recovery-test',

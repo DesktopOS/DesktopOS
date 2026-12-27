@@ -59,8 +59,9 @@ struct ShownDisplay {
   uint16_t srgbCoverage = 0;
   uint16_t displayP3Coverage = 0;
   std::string colorChosen;
-  // Its HDR, as Compositor.outputs reports it (OutputHdr): whether its mode offers it and it is lit
-  // in it, and the light of ordinary white in it and the brightest it shows, in cd/m².
+  // Its HDR, as Compositor.outputs reports it (OutputHdr): whether its mode offers it and whether
+  // it is on, and the light of ordinary white in it and the brightest it shows, in cd/m², zero for
+  // a panel that shows HDR by raising its backlight.
   bool hdrOffered = false;
   bool hdrOn = false;
   float hdrWhite = 0;
@@ -70,6 +71,9 @@ struct ShownDisplay {
   uint32_t widthMillimeters = 0;
   uint32_t heightMillimeters = 0;
   std::vector<uint32_t> scales;
+
+  // Whether it is sent HDR, as a monitor is and such a panel is not.
+  bool litInHdr() const { return hdrOn && (hdrWhite > 0); }
 
   // What the page calls it: its EDID's name, "Built-in display" for one without, and otherwise
   // its connector's name.

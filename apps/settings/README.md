@@ -226,7 +226,9 @@ took the display to show and how much of sRGB and Display P3 that covers (`Displ
 with a mode that offers HDR has an HDR check box, which is off at a mode that does not, and while it
 is lit in HDR an SDR brightness slider in place of the Color drop-down, in cd/m²; they write its
 `hdr` and `hdrWhite` there ([HDR displays](../../services/color.md#hdr-displays)). One that will not
-light in HDR has its `hdr` turned off again. The
+light in HDR has its `hdr` turned off again. A built-in panel that shows HDR by raising its backlight
+([HDR on the built-in panel](../../services/color.md#hdr-on-the-built-in-panel)) has the check box
+alone, on unless turned off, and keeps its Color drop-down. The
 built-in display also has a Brightness slider, which writes `system.display.brightness` as it
 moves. Last, the Night light section: when (off, sunset to sunrise, or between two times chosen by
 the half hour) and a Warmth slider with its color temperature beside it, which write

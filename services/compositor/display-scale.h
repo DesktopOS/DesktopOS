@@ -188,9 +188,9 @@ inline std::optional<size_t> modeFor(std::span<const DisplayMode> offered,
 }
 
 // What a person chose of a display's HDR in system.display.displays: whether it is used, and the
-// light of ordinary white in it, in cd/m², where they chose one.
+// light of ordinary white in it, in cd/m², where they chose either.
 struct ChosenHdr {
-  bool on = false;
+  std::optional<bool> on;
   std::optional<double> white;
 };
 

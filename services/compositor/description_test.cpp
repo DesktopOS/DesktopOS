@@ -201,6 +201,10 @@ int main() {
         within(drawn(192, 192, 192, *pqSpace, hdr), {255, 255, 255}, 2));
   check("no headroom leaves the display's own space",
         similar(hdrSpaceOf(kDisplayP3, 1).get(), p3Space->get()));
+  Characterization panel;
+  panel.primaries = kDisplayP3;
+  check("a panel with room above white composes as an output in HDR of its primaries does",
+        similar(displaySpaceOf(panel, {1, 1, 1}, headroom).get(), hdr.get()));
 
   // A window drawn for that output describes itself as what it composes in, and one drawn for
   // another headroom keeps its light.

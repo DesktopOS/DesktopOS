@@ -360,8 +360,8 @@ std::vector<ui::Element> DisplaysPage::view() {
         parts.push_back(std::move(part));
       }
     }
-    // In HDR a display is sent colors in a standard of its own, whatever it is taken to show.
-    if (display.inUse && !display.hdrOn) {
+    // A display lit in HDR is sent colors in a standard of its own, whatever it is taken to show.
+    if (display.inUse && !display.litInHdr()) {
       auto shown = display.colorChosen.empty() || (display.colorChosen == "automatic")
                        ? std::string(kAutomatic)
                        : display.colorChosen;
@@ -408,7 +408,7 @@ std::vector<ui::Element> DisplaysPage::hdrView(const ShownDisplay &display,
                                                const std::string &key) {
   using namespace ui;
   std::vector<Element> parts;
-  if (!std::ranges::any_of(display.modes, &ShownMode::hdr)) {
+  if (!display.hdrOffered && !std::ranges::any_of(display.modes, &ShownMode::hdr)) {
     return parts;
   }
   auto &on = hdr_.try_emplace(display.identity, display.hdrOn).first->second;
@@ -423,9 +423,11 @@ std::vector<ui::Element> DisplaysPage::hdrView(const ShownDisplay &display,
   if (!display.hdrOffered) {
     box.enabled = false;
     box.tooltip = "Not available at this resolution.";
+  } else if (display.hdrWhite <= 0) {
+    box.tooltip = "HDR uses the backlight's range above the set brightness.";
   }
   parts.push_back(std::move(box));
-  if (!display.hdrOn) {
+  if (!display.litInHdr()) {
     return parts;
   }
 

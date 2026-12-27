@@ -593,13 +593,6 @@ program_schemas += {'displays': ['device', 'display', 'service_registry', 'logge
 tool_programs += ['displays']
 package_manifests += files('displays/displays.json')
 
-# Raises the panel's backlight while its picture darkens to match; see services/color.md, The
-# display engine.
-program_sources += {'headroom': files('displays/headroom.cpp')}
-program_schemas += {'headroom': ['device', 'display', 'service_registry', 'terminal', 'logger']}
-tool_programs += ['headroom']
-package_manifests += files('displays/headroom.json')
-
 # A window of known light in HDR; see services/color.md, HDR displays.
 program_sources += {'hdrpattern': files('displays/hdrpattern.cpp')}
 program_schemas += {'hdrpattern': ['service_registry', 'terminal', 'logger']}

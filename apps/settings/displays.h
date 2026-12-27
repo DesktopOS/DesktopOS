@@ -70,8 +70,8 @@ private:
   };
 
   std::vector<ui::Element> view();
-  // The HDR controls of `display`, whose elements' keys start with `key`; none where no mode of its
-  // offers HDR.
+  // The HDR controls of `display`, whose elements' keys start with `key`; none where it offers HDR
+  // at no mode.
   std::vector<ui::Element> hdrView(const ShownDisplay &display, const std::string &key);
   void perform(Request request);
   base::Async<bool> run(Request request);

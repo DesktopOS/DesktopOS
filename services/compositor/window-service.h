@@ -673,14 +673,19 @@ public:
 
   // What the window's output composes in, null for sRGB; what configure prefers, null for sRGB,
   // which is its display's own space unwarmed where it composes in another, and how configure names
-  // it; and how many times brighter than ordinary white the output gets, one unless it is lit in
-  // HDR. See services/color.md, Composition and HDR displays.
+  // it; and how many times brighter than ordinary white the output gets for a window that asks, one
+  // unless it shows HDR. See services/color.md, Composition and HDR displays.
   struct Composition {
     sk_sp<SkColorSpace> space;
     sk_sp<SkColorSpace> preferred;
     std::optional<desktop::display::color::Named> named = desktop::display::color::Named::kSrgb;
     desktop::display::color::Primaries primaries = desktop::display::color::kSrgb;
     float headroom = 1;
+    // How many times ordinary white the brightest of `space` is, and how bright the output gets at
+    // this moment, which windows are tone mapped to: both `headroom` on an output lit in HDR, and
+    // apart on a panel whose backlight rises only while an HDR window is on the screen.
+    float range = 1;
+    float room = 1;
     // The fastest and slowest the output refreshes, in thousandths of a hertz, as configure reports
     // them.
     uint32_t refreshMillihertz = 0;
@@ -689,11 +694,13 @@ public:
 
   using Description = description::Description;
 
-  // What a window's pixels are: their color space, null for sRGB, and how many times its white the
-  // brightest gets.
+  // What a window's pixels are: their color space, null for sRGB, how many times its white the
+  // brightest gets, and whether they are on the extended curve, so that ordinary colors are among
+  // them and have to stay as they are whatever room there is for the rest.
   struct Colors {
     sk_sp<SkColorSpace> space;
     float brightest = 1;
+    bool keepsWhite = false;
   };
 
   // What an output composing as `composition` says prefers, by name or chromaticities, with sRGB's
@@ -730,32 +737,37 @@ public:
   }
 
   // What a window described as `description` is, its output composing as it does now. On the
-  // extended curve at the output's headroom, in the primaries it prefers, that is what it composes
-  // in: within a thousandth, since a client may work the headroom out of a color space it was given
-  // it in.
+  // extended curve as far as the output's own range goes, in the primaries it prefers, that is what
+  // it composes in: within a thousandth, since a client may work the headroom out of a color space
+  // it was given it in.
   Colors resolve(const Description &description) const {
-    if (description.preferred && (description.transfer == Description::Transfer::kExtendedSrgb) &&
-        (composition_.headroom > 1) &&
-        (std::abs(description.headroom - composition_.headroom) * 1000 < composition_.headroom)) {
-      return {composition_.space, composition_.headroom};
+    auto extended = description.transfer == Description::Transfer::kExtendedSrgb;
+    if (description.preferred && extended && (composition_.range > 1) &&
+        (std::abs(description.headroom - composition_.range) * 1000 < composition_.range)) {
+      return {composition_.space, composition_.range, extended};
     }
     auto space = description::colorSpaceOf(description, composition_.preferred);
-    return {space ? std::move(*space) : nullptr, description::brightestOf(description)};
+    return {space ? std::move(*space) : nullptr, description::brightestOf(description), extended};
   }
 
   // The window's output composes as `composition` says. A change of what it prefers, how bright it
-  // gets or how fast it refreshes is a new configuration, and a window drawing in the preferred
-  // primaries is drawn in the new ones.
+  // gets for a window that asks or how fast it refreshes is a new configuration, and a window
+  // drawing in the preferred primaries is drawn in the new ones. One brighter than white is drawn
+  // again as the room for it changes.
   void compose(Composition composition) {
     auto preferredChanged = !sameSpace(composition.preferred, composition_.preferred) ||
                             (composition.named != composition_.named) ||
                             (composition.primaries != composition_.primaries);
     auto spaceChanged = !sameSpace(composition.space, composition_.space);
     auto brightnessChanged = composition.headroom != composition_.headroom;
+    auto roomChanged = (composition.room != composition_.room) && (colors_.brightest > 1);
     auto refreshChanged =
         (composition.refreshMillihertz != composition_.refreshMillihertz) ||
         (composition.slowestRefreshMillihertz != composition_.slowestRefreshMillihertz);
-    if (!preferredChanged && !spaceChanged && !brightnessChanged && !refreshChanged) {
+    if (!preferredChanged && !spaceChanged && !brightnessChanged && !roomChanged &&
+        !refreshChanged) {
+      composition_.range = composition.range;
+      composition_.room = composition.room;
       return;
     }
     composition_ = std::move(composition);
@@ -763,7 +775,7 @@ public:
       colors_ = resolve(description_);
     }
     if (const auto *buffer = find(showing_);
-        buffer && (preferredChanged || spaceChanged || brightnessChanged)) {
+        buffer && (preferredChanged || spaceChanged || roomChanged)) {
       scene_->show(identifier_, sceneBuffer(buffer->memory));
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
       wake_();
@@ -806,8 +818,8 @@ public:
         space = composition_.space;
         toneMap = nullptr;
         // Converted, the pixels get no brighter than the output does.
-        stillToneMap =
-            desktop::drawing::toneMap(std::min(colors_.brightest, composition_.headroom));
+        stillToneMap = desktop::drawing::toneMap(std::min(colors_.brightest, composition_.room), 1,
+                                                 colors_.keepsWhite);
       }
     }
     if (space && image) {
@@ -829,20 +841,22 @@ public:
     return buffer;
   }
 
-  // What brings the window's brightest down to what its output gets, and to ordinary white for a
-  // still, each null where it is no brighter; kept, since the same ones serve every frame.
+  // What brings the window's brightest down to what its output gets now, and to ordinary white for
+  // a still, each null where it is no brighter; kept, since the same ones serve every frame.
   struct ToneMaps {
     float brightest = 1;
-    float headroom = 1;
+    float room = 1;
+    bool keepsWhite = false;
     sk_sp<SkColorFilter> output;
     sk_sp<SkColorFilter> still;
   };
   const ToneMaps &toneMaps() const {
-    if ((toneMaps_.brightest != colors_.brightest) ||
-        (toneMaps_.headroom != composition_.headroom)) {
-      toneMaps_ = {colors_.brightest, composition_.headroom,
-                   desktop::drawing::toneMap(colors_.brightest, composition_.headroom),
-                   desktop::drawing::toneMap(colors_.brightest)};
+    if ((toneMaps_.brightest != colors_.brightest) || (toneMaps_.room != composition_.room) ||
+        (toneMaps_.keepsWhite != colors_.keepsWhite)) {
+      toneMaps_ = {
+          colors_.brightest, composition_.room, colors_.keepsWhite,
+          desktop::drawing::toneMap(colors_.brightest, composition_.room, colors_.keepsWhite),
+          desktop::drawing::toneMap(colors_.brightest, 1, colors_.keepsWhite)};
     }
     return toneMaps_;
   }
@@ -886,8 +900,10 @@ public:
     }
   }
 
-  // Whether the scene has a buffer of this window's to draw.
+  // Whether the scene has a buffer of this window's to draw, and whether that gets brighter than
+  // ordinary white.
   bool drawn() const { return showing_ != 0; }
+  bool bright() const { return drawn() && (colors_.brightest > 1); }
 
   // The newest input time a frame of this window's has been measured showing; see presented().
   uint64_t measured() const { return measured_; }

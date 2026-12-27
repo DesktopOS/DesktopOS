@@ -20,6 +20,7 @@
 #include "frame.h"
 #include "gestures.h"
 #include "gpu-backend.h"
+#include "headroom.h"
 #include "idle.h"
 #include "include/core/SkBitmap.h"
 #include "layout.h"
@@ -219,12 +220,14 @@ public:
     return color && color->isString() ? std::string(color->asString()) : std::string();
   }
 
-  // What a person chose of that display's HDR, which is off unless they turned it on.
+  // What a person chose of that display's HDR, if they chose.
   desktop::compositor::ChosenHdr displayHdr(const std::string &identity) const {
     const auto *on = displayValue(identity, "hdr");
     const auto *white = displayValue(identity, "hdrWhite");
     desktop::compositor::ChosenHdr chosen;
-    chosen.on = on && on->isBoolean() && on->asBoolean();
+    if (on && on->isBoolean()) {
+      chosen.on = on->asBoolean();
+    }
     if (white && white->isNumber() && std::isfinite(white->asNumber())) {
       chosen.white = white->asNumber();
     }
@@ -1917,6 +1920,9 @@ public:
   // display refuses, brightness is left alone. See Compositor.brightness.
   void brighten(double percent);
 
+  // Whether the machine runs on its battery, on which HDR raises the panel's backlight less.
+  void powered(bool onBattery);
+
   // The night light's settings, and the system's time zone, which places its sunset. Either has
   // the night light work out again whether it is on (followNight). See services/color.md,
   // Night light.
@@ -2119,6 +2125,8 @@ private:
   // Asks the display for its brightness, then sends the brightness waiting to be sent until none
   // is.
   desktop::base::Task sendBrightness();
+  // Has the brightness set, with what the panel's headroom adds to it, sent.
+  void sendBacklight();
 
   // Answers the brightness waits that are behind, or fails them all once there is no backlight.
   void answerBrightness();
@@ -2612,14 +2620,19 @@ private:
   // What the output's colors are taken to be: its display's own, or in HDR the ones it is sent.
   static desktop::display::color::Characterization shownAs(const Output &output);
 
-  // What a display engine converts for: what the display shows, how it is lit in HDR if it is, and
-  // the night light's temperature.
+  // What a display engine converts for: what the display shows, how it is lit in HDR if it is, the
+  // night light's temperature, and for a panel composed with room above white (PanelHeadroom), how
+  // many times ordinary white its backlight gives.
   struct Conversion {
     desktop::display::color::Characterization color;
     std::optional<Hdr> hdr;
     double kelvin = desktop::display::color::kNeutralKelvin;
+    std::optional<double> room;
     bool operator==(const Conversion &) const = default;
   };
+  Conversion conversionOf(const Output &output) const;
+  static std::optional<desktop::display::color::Matrix>
+  fillConversion(::ColorTransform::Builder transform, const Conversion &conversion);
   // Gives the output's display engine the conversion from what the output composes in to its
   // display, warmed by the night light, unless it was given it already, converts nothing or is
   // being given it with a new mode (light). See services/color.md, The display engine.
@@ -2630,11 +2643,41 @@ private:
   // the engine's conversion or composes in a new space, redrawn whole.
   sk_sp<SkColorSpace> compositionSpaceOf(const Output &output) const;
   void recolor(Output &output);
+  // Composes the output in `space`, which its swapchain or CPU surface already takes, redrawn
+  // whole.
+  void composeIn(Output &output, sk_sp<SkColorSpace> space);
+
+  // HDR on the built-in panel, by raising its backlight while an HDR window is on the screen
+  // (headroom.h). See services/color.md, HDR on the built-in panel.
+  //
+  // Whether the output is a panel that can: one whose backlight's light is known, composing in its
+  // own primaries on the GPU in ten bits, with an engine that converts. What it is now; and whether
+  // an HDR window is on it.
+  bool takesHeadroom(const Output &output) const;
+  desktop::compositor::PanelHeadroom::Panel panelOf(const Output &output) const;
+  bool showsBright(const Output &output);
+  // Something the panel's headroom depends on may have changed: the windows, the brightness, the
+  // battery or the settings.
+  void followHeadroom(Output &output);
+  // Moves the backlight and the engine's conversion as the headroom says, and the output into the
+  // range that has room above white and out of it, until nothing is due.
+  desktop::base::Task moveHeadroom(Output &output);
+  // Composes in that range, or no longer, from the next picture on, which the engine converts
+  // accordingly from the same frame. With nothing drawn or queued. Always true.
+  desktop::base::Async<bool> switchRange(Output &output);
+  // Back to ordinary range at once, from the next picture on, which the caller has composed in it.
+  // Whether the output was out of it.
+  bool dropHeadroom(Output &output);
+  // Whether the output draws nothing for now: it is being lit another way, or is about to compose
+  // in another range.
+  static bool held(const Output &output) { return output.relighting || output.switching; }
   // What the output's windows are told of its composition (WindowService::compose), and telling
   // them.
   desktop::compositor::WindowService::Composition compositionOf(const Output &output) const;
   void composeWindows(Output &output);
-  desktop::base::Task convertColor(uint32_t identifier, Conversion conversion, bool announce);
+  // With `withPicture`, from the next picture on.
+  desktop::base::Task convertColor(uint32_t identifier, Conversion conversion, bool announce,
+                                   bool withPicture = false);
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
@@ -3117,6 +3160,9 @@ private:
   // generation, counted from 1.
   std::optional<double> brightnessPercent_;
   uint32_t brightnessGeneration_ = 1;
+  // The display's light at level 0 as a share of its brightest, zero where it does not say.
+  double dimmest_ = 0;
+  bool onBattery_ = false;
 
   // The level to send next, and whether sendBrightness is running.
   std::optional<uint16_t> brightness_;
@@ -3532,6 +3578,19 @@ private:
     bool relighting = false;
     bool colorTransform = false;
     std::optional<Conversion> colorSent;
+    // The panel's HDR: how far its backlight has risen; whether the output composes in the range
+    // with room for it, the first pass that did until it is on the screen, and whether it is about
+    // to change; whether an HDR window was on it when last looked; whether the engine or swapchain
+    // refused; and moveHeadroom's timer, whether it runs and whether it has to look again.
+    desktop::compositor::PanelHeadroom headroom;
+    bool extended = false;
+    uint64_t extendedPass = 0;
+    bool switching = false;
+    bool bright = false;
+    bool headroomRefused = false;
+    bool movingHeadroom = false;
+    bool headroomDue = false;
+    desktop::base::Timer headroomTimer;
     // The space the CPU surface composes in (compositionSpaceOf).
     sk_sp<SkColorSpace> composing;
     // The picture's size its EDID gives, zero where none is known (sizeOf), which gives its scale
@@ -6883,18 +6942,20 @@ void Screen::noticeOutputs() {
     const auto &size = output.scene.output();
     auto offered = output.mode;
     offered.hdr = true;
-    auto hdrOffered = used && std::ranges::count(output.modes, offered) != 0;
-    auto range = output.hdr   ? output.hdr->range
-                 : hdrOffered ? hdrFor(factsOf(output)).range
-                              : desktop::display::color::HdrRange{0, 0};
-    uses.push_back({output.identifier, output.connector, output.identity, output.name,
-                    output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
-                    used ? size.width : 0, used ? size.height : 0,
-                    used ? output.mode.refreshMillihertz : 0, output.modes, shownAs(output),
-                    output.widthMillimeters, output.heightMillimeters,
-                    used ? desktop::compositor::offeredScales(size.width, size.height)
-                         : std::vector<uint32_t>{},
-                    hdrOffered, output.hdr && !output.relighting, range});
+    auto lights = used && std::ranges::count(output.modes, offered) != 0;
+    auto raises = used && takesHeadroom(output);
+    auto range = output.hdr ? output.hdr->range
+                 : lights   ? hdrFor(factsOf(output)).range
+                            : desktop::display::color::HdrRange{0, 0};
+    uses.push_back(
+        {output.identifier, output.connector, output.identity, output.name, output.builtIn, used,
+         used ? logicalArea(key) : Rectangle{}, output.scale, used ? size.width : 0,
+         used ? size.height : 0, used ? output.mode.refreshMillihertz : 0, output.modes,
+         shownAs(output), output.widthMillimeters, output.heightMillimeters,
+         used ? desktop::compositor::offeredScales(size.width, size.height)
+              : std::vector<uint32_t>{},
+         lights || raises,
+         (output.hdr && !output.relighting) || (raises && panelOf(output).allowed), range});
   }
   if (uses == outputUses_) {
     return;
@@ -10520,6 +10581,12 @@ sk_sp<SkColorSpace> Screen::compositionSpaceOf(const Output &output) const {
       return space;
     }
   }
+  if (output.extended) {
+    if (auto space = displaySpaceOf(output.color, {1, 1, 1},
+                                    desktop::compositor::PanelHeadroom::kRange.headroom())) {
+      return space;
+    }
+  }
   if (output.colorTransform) {
     if (wide(output.color)) {
       if (auto space = displaySpaceOf(output.color, {1, 1, 1})) {
@@ -10552,6 +10619,14 @@ desktop::compositor::WindowService::Composition Screen::compositionOf(const Outp
   }
   if (output.hdr) {
     composition.headroom = static_cast<float>(output.hdr->range.headroom());
+    composition.range = composition.room = composition.headroom;
+  } else {
+    using desktop::compositor::PanelHeadroom;
+    composition.headroom = static_cast<float>(PanelHeadroom::offered(panelOf(output)));
+    if (output.extended) {
+      composition.range = static_cast<float>(PanelHeadroom::kRange.headroom());
+      composition.room = static_cast<float>(output.headroom.now());
+    }
   }
   // A mode reports its slowest rate only where it is lit with variable refresh.
   composition.refreshMillihertz = output.mode.refreshMillihertz;
@@ -10580,17 +10655,22 @@ void Screen::recolor(Output &output) {
   if (SkColorSpace::Equals(space.get(), output.composing.get())) {
     return;
   }
-  const auto &area = output.scene.output();
   // A swapchain is opened for a space and the depth it needs, so another is opened for a new one,
   // as for a new size, except where HDR goes on at another range, as while its white is being
   // chosen.
   if (onGpu(output) && !(output.hdr && output.gpu->setSpace(space))) {
+    const auto &area = output.scene.output();
     stopGpu(output, "it composes in another color space now", Leaving::kReopening);
     resize(output, area.width, area.height, output.stride);
     composeWindows(output);
     cursorChanged(true);
     return;
   }
+  composeIn(output, std::move(space));
+}
+
+void Screen::composeIn(Output &output, sk_sp<SkColorSpace> space) {
+  const auto &area = output.scene.output();
   auto surface =
       desktop::drawing::wrapRaster({output.pixels, area.width, area.height, output.stride}, space);
   if (!surface) {
@@ -10605,10 +10685,14 @@ void Screen::recolor(Output &output) {
   wake(output);
 }
 
+Screen::Conversion Screen::conversionOf(const Output &output) const {
+  return {output.color, output.hdr, nightKelvin_,
+          output.extended ? std::optional(output.headroom.now()) : std::nullopt};
+}
+
 void Screen::sendColor(Output &output) {
-  Conversion wanted{output.color, output.hdr, nightKelvin_};
-  if (!output.colorTransform || !output.display || output.relighting ||
-      (output.colorSent == wanted)) {
+  auto wanted = conversionOf(output);
+  if (!output.colorTransform || !output.display || held(output) || (output.colorSent == wanted)) {
     return;
   }
   output.colorSent = wanted;
@@ -10695,17 +10779,40 @@ fillConversion(::ColorTransform::Builder transform,
 }
 } // namespace
 
-desktop::base::Task Screen::convertColor(uint32_t identifier, Conversion conversion,
-                                         bool announce) {
+std::optional<desktop::display::color::Matrix>
+Screen::fillConversion(::ColorTransform::Builder transform, const Conversion &conversion) {
+  using namespace desktop::display::color;
+  const auto &[color, hdr, kelvin, room] = conversion;
+  if (hdr) {
+    return ::fillConversion(transform, hdr->display, hdr->range, kelvin);
+  }
+  if (!room) {
+    return ::fillConversion(transform, color, kelvin);
+  }
+  // The panel composes in its own primaries, so each channel is converted apart, by one table that
+  // has a point for each of its values.
+  auto gains = kelvin != kNeutralKelvin ? nightGains(color.primaries, kelvin)
+                                        : std::array<double, 3>{1, 1, 1};
+  auto points = desktop::compositor::panelTable(
+      *room, gains,
+      color.curve ? std::span<const uint16_t>(*color.curve) : std::span<const uint16_t>());
+  auto table = transform.initRegamma().initTable(static_cast<unsigned>(points.size()));
+  for (unsigned index = 0; index < table.size(); ++index) {
+    table.set(index, points[index]);
+  }
+  return std::nullopt;
+}
+
+desktop::base::Task Screen::convertColor(uint32_t identifier, Conversion conversion, bool announce,
+                                         bool withPicture) {
   auto *output = outputFor(identifier);
   if (!output || !output->display) {
     co_return;
   }
-  const auto &[color, hdr, kelvin] = conversion;
+  const auto &[color, hdr, kelvin, room] = conversion;
   auto request = output->display->setColorRequest();
-  auto transform = request.initTransform();
-  auto matrix = hdr ? fillConversion(transform, hdr->display, hdr->range, kelvin)
-                    : fillConversion(transform, color, kelvin);
+  auto matrix = fillConversion(request.initTransform(), conversion);
+  request.setWithPicture(withPicture);
   auto answer = co_await request.send();
   if (!answer.ok()) {
     desktop::base::logWarning("Output %u's display engine did not take its conversion (%ld).",
@@ -10728,6 +10835,164 @@ desktop::base::Task Screen::convertColor(uint32_t identifier, Conversion convers
                            warm ? ", warmed" : "", rows[0][0], rows[0][1], rows[0][2], rows[1][0],
                            rows[1][1], rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
   }
+}
+
+bool Screen::takesHeadroom(const Output &output) const {
+  return primary(output) && output.builtIn && output.colorTransform && !output.hdr &&
+         !output.headroomRefused && (backlight_ == Backlight::kPresent) && (dimmest_ > 0) &&
+         onGpu(output) && output.gpu->tenBits() && desktop::display::color::wide(output.color);
+}
+
+desktop::compositor::PanelHeadroom::Panel Screen::panelOf(const Output &output) const {
+  desktop::compositor::PanelHeadroom::Panel panel;
+  if (brightnessPercent_) {
+    auto level = desktop::compositor::brightnessLevel(*brightnessPercent_);
+    panel.light = dimmest_ + (1 - dimmest_) * level / 0xffff;
+  }
+  panel.onBattery = onBattery_;
+  // Unlike a monitor lit in HDR, a panel looks the same in it, so it is on until turned off.
+  panel.allowed =
+      takesHeadroom(output) && brightnessPercent_ &&
+      (!chosenHdr_ || output.identity.empty() || chosenHdr_(output.identity).on.value_or(true));
+  return panel;
+}
+
+bool Screen::showsBright(const Output &output) {
+  if (!primary(output) || !output.builtIn) {
+    return false;
+  }
+  auto key = keyOf(output);
+  return std::ranges::any_of(windows_, [&](Entry &entry) {
+    auto bright = false;
+    services(entry, [&bright](WindowService &service) { bright |= service.bright(); });
+    return bright && (entry.placedOn == key) && visible(entry.service->identifier());
+  });
+}
+
+void Screen::followHeadroom(Output &output) {
+  using desktop::compositor::PanelHeadroom;
+  if (output.movingHeadroom) {
+    output.headroomDue = true;
+    if (output.headroomTimer.valid()) {
+      output.headroomTimer.set(desktop::base::Deadline(std::chrono::microseconds(monotonicNow())));
+    }
+    return;
+  }
+  if (!output.extended && !output.headroom.extended() &&
+      !(output.bright && (PanelHeadroom::offered(panelOf(output)) > 1))) {
+    return;
+  }
+  output.movingHeadroom = true;
+  executor_.spawn(moveHeadroom(output));
+}
+
+desktop::base::Task Screen::moveHeadroom(Output &output) {
+  // How often to look again whether what is queued has reached the screen.
+  constexpr uint64_t kSettling = 1000;
+  for (;;) {
+    output.headroomDue = false;
+    auto now = monotonicNow();
+    auto was = output.headroom.now();
+    auto due = output.headroom.advance(now, panelOf(output), showsBright(output),
+                                       output.extended && !output.extendedPass);
+    if (output.headroom.now() != was) {
+      sendColor(output);
+      sendBacklight();
+      composeWindows(output);
+    }
+
+    if (output.headroom.extended() != output.extended) {
+      output.switching = true;
+      if (!output.presentsQueued.empty() || output.presenting) {
+        due = now + kSettling;
+      } else {
+        co_await switchRange(output);
+        due.reset();
+      }
+    } else if (std::exchange(output.switching, false)) {
+      wake(output);
+    }
+
+    if (output.headroomDue) {
+      continue;
+    }
+    if (!due) {
+      break;
+    }
+    if (!output.headroomTimer.valid()) {
+      try {
+        output.headroomTimer = desktop::base::Timer::create();
+      } catch (const std::exception &thrown) {
+        desktop::base::logWarning("Could not make the backlight's timer (%s); HDR is shown in "
+                                  "ordinary range.",
+                                  thrown.what());
+        output.headroomRefused = true;
+        dropHeadroom(output);
+        recolor(output);
+        wake(output);
+        break;
+      }
+    }
+    output.headroomTimer.set(desktop::base::Deadline(std::chrono::microseconds(*due)));
+    (void)co_await desktop::base::Awaitable(executor_, output.headroomTimer.handle());
+  }
+  output.movingHeadroom = false;
+}
+
+desktop::base::Async<bool> Screen::switchRange(Output &output) {
+  output.extended = output.headroom.extended();
+  auto conversion = conversionOf(output);
+  auto request = output.display->setColorRequest();
+  (void)fillConversion(request.initTransform(), conversion);
+  request.setWithPicture(true);
+  auto answer = co_await request.send();
+  if (!output.switching) {
+    // Dropped meanwhile, and the engine told so since.
+    co_return true;
+  }
+
+  auto space = compositionSpaceOf(output);
+  if (!answer.ok() || (onGpu(output) && !output.gpu->setSpace(space))) {
+    desktop::base::logWarning("Output %u cannot change its range (%ld); HDR is shown in ordinary "
+                              "range.",
+                              output.identifier, static_cast<long>(answer.status()));
+    output.headroomRefused = true;
+    dropHeadroom(output);
+    recolor(output);
+    wake(output);
+    noticeOutputs();
+    co_return true;
+  }
+  output.colorSent = std::move(conversion);
+  output.extendedPass = output.extended ? output.nextPass : 0;
+  if (output.extended) {
+    desktop::base::logInfo("Output %u makes room for HDR, up to %.3g times ordinary white.",
+                           output.identifier,
+                           desktop::compositor::PanelHeadroom::offered(panelOf(output)));
+  } else {
+    desktop::base::logInfo("Output %u is back in ordinary range.", output.identifier);
+  }
+  output.switching = false;
+  composeIn(output, std::move(space));
+  // The night light or the display's color may have changed since the engine was told.
+  sendColor(output);
+  co_return true;
+}
+
+bool Screen::dropHeadroom(Output &output) {
+  auto risen = output.headroom.now() > 1;
+  output.headroom = {};
+  output.switching = false;
+  output.extendedPass = 0;
+  if (!std::exchange(output.extended, false)) {
+    return false;
+  }
+  output.colorSent = conversionOf(output);
+  executor_.spawn(convertColor(output.identifier, *output.colorSent, false, true));
+  if (risen) {
+    sendBacklight();
+  }
+  return true;
 }
 
 void Screen::applyScale(Output &output, uint32_t scale) {
@@ -10759,6 +11024,8 @@ void Screen::redisplay() {
       output->hdr = hdrFor(display);
     }
     applyColor(*output, colorFor(display));
+    composeWindows(*output);
+    followHeadroom(*output);
   }
   noticeOutputs();
   executor_.spawn(relight());
@@ -10768,8 +11035,8 @@ std::optional<desktop::compositor::DisplayMode>
 Screen::wantedMode(const std::string &identity,
                    const std::vector<desktop::compositor::DisplayMode> &modes) const {
   auto chosen = chosenMode_ && !identity.empty() ? chosenMode_(identity) : std::nullopt;
-  auto hdr =
-      chosenHdr_ && !identity.empty() && chosenHdr_(identity).on && !hdrRefused_.contains(identity);
+  auto hdr = chosenHdr_ && !identity.empty() && chosenHdr_(identity).on.value_or(false) &&
+             !hdrRefused_.contains(identity);
   return desktop::compositor::lightingFor(modes, chosen, hdr);
 }
 
@@ -10817,7 +11084,7 @@ desktop::base::Async<bool> Screen::light(uint32_t identifier, DisplayFacts displ
     // The output composes for how it is about to be lit from here on, and draws nothing until it
     // is. What its framebuffer holds is shown as it lights, so that is black, which is the same in
     // both.
-    Conversion conversion{color, hdr, nightKelvin_};
+    Conversion conversion{color, hdr, nightKelvin_, std::nullopt};
     if (output) {
       output->relighting = true;
       if (onGpu(*output)) {
@@ -10831,14 +11098,10 @@ desktop::base::Async<bool> Screen::light(uint32_t identifier, DisplayFacts displ
         memset(output->pixels, 0, output->extent);
       }
     }
-    auto lit = co_await lightOutput(
-        *engine_, identifier, mode, [&conversion](::ColorTransform::Builder transform) {
-          if (const auto &to = conversion.hdr) {
-            (void)fillConversion(transform, to->display, to->range, conversion.kelvin);
-          } else {
-            (void)fillConversion(transform, conversion.color, conversion.kelvin);
-          }
-        });
+    auto lit = co_await lightOutput(*engine_, identifier, mode,
+                                    [&conversion](::ColorTransform::Builder transform) {
+                                      (void)fillConversion(transform, conversion);
+                                    });
     if (hdr && lit) {
       desktop::base::logInfo("Output %u is lit in HDR: ordinary white at %.0f cd/m², up to %.0f.",
                              identifier, hdr->range.white, hdr->range.peak);
@@ -11168,6 +11431,10 @@ void Screen::stopGpu(Output &output, const std::string &why, Leaving leaving) {
   }
   stopCursorPlane(output);
   output.gpu->close();
+  if (dropHeadroom(output)) {
+    output.composing = compositionSpaceOf(output);
+    composeWindows(output);
+  }
   output.mirrors.clear();
   output.scene.setEffects(false);
   output.scene.setSmoothResampling(false);
@@ -11281,7 +11548,7 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
 
 bool Screen::joinsGpu(const Output &output) const {
   return gpuWanted_ && !onGpu(output) && !output.returning && !output.recovery.abandoned() &&
-         !output.dark && !output.relighting;
+         !output.dark && !held(output);
 }
 
 bool Screen::rejoinGpu(Output &output) {
@@ -11305,8 +11572,13 @@ void Screen::wake() {
 void Screen::wake(Output &output) {
   // Set here rather than inside the pass, since a Task is queued and does not start before this
   // returns; otherwise two calls before it started would run two passes. An output being lit in HDR
-  // or out of it draws nothing until it is, and is woken then (light).
-  if (output.presenting || output.display == nullptr || output.relighting) {
+  // or out of it, or about to compose with room for it or without, draws nothing until it is, and
+  // is woken then (light, moveHeadroom).
+  if (auto bright = showsBright(output); bright != output.bright) {
+    output.bright = bright;
+    followHeadroom(output);
+  }
+  if (output.presenting || output.display == nullptr || held(output)) {
     return;
   }
 
@@ -11350,7 +11622,7 @@ desktop::base::Task Screen::paceTo(Output &output, uint64_t start) {
   }
 
   // Not wake(), which at or after `start` would place the pass a refresh later.
-  if (!output.presenting && output.display != nullptr && !output.relighting) {
+  if (!output.presenting && output.display != nullptr && !held(output)) {
     output.presenting = true;
     executor_.spawn(present(output));
   }
@@ -11605,7 +11877,7 @@ desktop::base::Task Screen::present(Output &output) {
 
   // Repeat for anything committed while a flush was in flight, until a pass finds nothing marked.
   // Not at all where lighting the output another way began after this was woken (light).
-  for (auto again = !output.relighting; again;) {
+  for (auto again = !held(output); again;) {
     again = false;
 
     // Composited and collected before anything is awaited: these commits' damage is in the
@@ -11795,7 +12067,7 @@ desktop::base::Task Screen::present(Output &output) {
     }
     answer(output, pass.sequence, idle_.blank() ? 0 : flushed);
 
-    again = drew && !output.relighting;
+    again = drew && !held(output);
   }
 
   reap();
@@ -11979,6 +12251,11 @@ void Screen::answer(Output &output, uint64_t pass, uint64_t presented) {
     services(entry, [&](WindowService &service) {
       service.presented(key, pass, shown ? presented : 0, shown ? deadline : 0);
     });
+  }
+  // What the panel's backlight waited to rise for is on the screen.
+  if (output.extendedPass && (pass >= output.extendedPass) && presented) {
+    output.extendedPass = 0;
+    followHeadroom(output);
   }
   std::erase_if(output.redrawing, [pass](Redraw &redraw) {
     auto due = redraw.carried && (redraw.carried <= pass);
@@ -12378,10 +12655,28 @@ void Screen::probeBacklight() {
   }
   ++backlightProbes_;
   backlight_ = Backlight::kUnknown;
-  if (brightnessPercent_) {
-    brightness_ = desktop::compositor::brightnessLevel(*brightnessPercent_);
-  }
+  dimmest_ = 0;
+  sendBacklight();
   if (!brightening_) {
+    brightening_ = true;
+    executor_.spawn(sendBrightness());
+  }
+}
+
+void Screen::sendBacklight() {
+  if (!brightnessPercent_) {
+    return;
+  }
+  auto level = desktop::compositor::brightnessLevel(*brightnessPercent_);
+  if (auto room = out().headroom.now(); (room > 1) && (dimmest_ > 0)) {
+    auto light = panelOf(out()).light * room;
+    level = static_cast<uint16_t>(
+        std::lround(std::clamp((light - dimmest_) / (1 - dimmest_), 0.0, 1.0) * 0xffff));
+  }
+  brightness_ = level;
+
+  // Before the probe has answered, its task sends this once it has.
+  if ((backlight_ == Backlight::kPresent) && !brightening_) {
     brightening_ = true;
     executor_.spawn(sendBrightness());
   }
@@ -12542,16 +12837,19 @@ void Screen::brighten(double percent) {
   }
   brightnessPercent_ = percent;
   ++brightnessGeneration_;
-  brightness_ = desktop::compositor::brightnessLevel(percent);
-
-  // Before the probe has answered, its task sends this once it has.
+  sendBacklight();
   if (backlight_ == Backlight::kPresent) {
     answerBrightness();
-    if (!brightening_) {
-      brightening_ = true;
-      executor_.spawn(sendBrightness());
-    }
+    // How far the backlight can still rise is another amount.
+    composeWindows(out());
+    followHeadroom(out());
   }
+}
+
+void Screen::powered(bool onBattery) {
+  onBattery_ = onBattery;
+  composeWindows(out());
+  followHeadroom(out());
 }
 
 void Screen::lockSession() {
@@ -12869,6 +13167,8 @@ desktop::base::Task Screen::sendBrightness() {
       }
       if (answered.ok()) {
         backlight_ = Backlight::kPresent;
+        double dimmest = answered.results().getDimmest();
+        dimmest_ = (dimmest > 0) && (dimmest < 1) ? dimmest : 0;
         // Without a saved brightness, the one firmware left.
         if (!brightnessPercent_) {
           brightnessPercent_ =
@@ -12886,6 +13186,9 @@ desktop::base::Task Screen::sendBrightness() {
         }
       }
       answerBrightness();
+      composeWindows(out());
+      followHeadroom(out());
+      noticeOutputs();
     }
 
     while ((backlight_ == Backlight::kPresent) && brightness_) {
@@ -15264,11 +15567,12 @@ int main(int, char *argv[], char *[]) {
     executor.spawn(watchFirmware(
         *firmwareClient, screen, stepBrightness,
         [&soundKeys] { soundKeys.press(SoundKey::kMicrophoneMute); },
-        [&onBattery, &retime](bool battery) {
+        [&onBattery, &retime, &screen](bool battery) {
           if (battery != onBattery) {
             onBattery = battery;
             desktop::base::logInfo("Running on %s.", battery ? "battery" : "mains power");
             retime();
+            screen.powered(battery);
           }
         }));
   }

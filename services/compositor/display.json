@@ -55,7 +55,7 @@
             "type": "boolean",
             "title": "HDR",
             "x-proposable": false,
-            "description": "Applies only to a display that takes HDR10. Off by default."
+            "description": "Applies to a display that takes HDR10, off by default, and to a built-in display that offers HDR, on by default."
           },
           "hdrWhite": {
             "type": "number",
