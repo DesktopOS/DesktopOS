@@ -55,6 +55,12 @@
       "description": "Saves what is on the screen and above it to disk while a Terminal is open.",
       "default": true
     },
+    "keepOpen": {
+      "type": "boolean",
+      "title": "Stay open after a program succeeds",
+      "description": "Applies to programs opened from the launcher or Files. One that fails always stays open.",
+      "default": true
+    },
     "tables": {
       "type": "boolean",
       "title": "Show tables",

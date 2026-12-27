@@ -33,6 +33,7 @@ kept in `/User/State/Terminal/Settings.json`.
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
 | `keepScrollback` | Whether what a Terminal shows is written to disk while it is open, to come back [after a restart](#after-a-restart). On by default. |
+| `keepOpen` | Whether a window opened for one program, as from the launcher, stays open once the program succeeds ([`--hold`](../apps/shell/README.md#terminal-launches)). One that fails always stays. On by default. |
 | `tables` | Whether what commands describe as tables is [drawn as tables](#tables) rather than text. On by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 | `shortcuts` | Keys for the [commands](#menu) in place of their own, by id; see [rebinding](../library/ui/commands.md#rebinding). |

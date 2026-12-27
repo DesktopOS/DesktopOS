@@ -1201,7 +1201,7 @@ void describeLaunch(Request &request, const char *program,
 
 // Starts the program this terminal runs, `program` with `arguments` (the first is the name it is
 // told it was started as), under `profile`, and waits for it to end. Without `hold`, the terminal
-// ends with it.
+// ends with it. `keepsOpen` is asked, once it has succeeded, whether `hold` keeps the window open.
 //
 // A profile launch: the program has what the profile gives within what this Terminal was started
 // with, not within the little the Terminal uses itself. See library/loader.md#profile-launches.
@@ -1209,7 +1209,8 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
                              desktop::base::Pseudoterminal &terminal, Session &session,
                              const char *program, std::vector<const char *> arguments, char **envp,
                              const desktop::settings::sandbox::Profile &profile, bool hold,
-                             desktop::base::Process &child, int &result, const bool &stopping) {
+                             std::function<bool()> keepsOpen, desktop::base::Process &child,
+                             int &result, const bool &stopping) {
   using namespace desktop;
   auto opened = co_await base::openService(executor, "loader");
   if (stopping) {
@@ -1275,7 +1276,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
   long code = 1;
   child.tryExitCode(&code);
   result = static_cast<int>(code);
-  if (hold && !stopping && (code != 0 || !session.leftNothing())) {
+  if (hold && !stopping && (code != 0 || (keepsOpen() && !session.leftNothing()))) {
     auto signal = desktop::exitSignal(code);
     session.ended(name, signal ? 128 + signal : static_cast<int>(code));
     co_return;
@@ -1510,8 +1511,8 @@ int settingsWindow(bool smoke) {
 // the sandbox profile named or the one its settings name (full access unless changed). Opened with
 // a file and no program, it runs the editor its settings name (Vim unless changed) on the file. The
 // terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
-// program's last output can still be read. One that drew on a screen of its own, succeeded and left
-// nothing to read closes it all the same.
+// program's last output can still be read. One that succeeded closes it all the same if it drew on
+// a screen of its own and left nothing to read, or if the `keepOpen` setting is off.
 int main(int argc, char *argv[], char *envp[]) {
   if ((argc > 1) && (std::strcmp(argv[1], "--settings") == 0)) {
     return settingsWindow((argc > 2) && (std::strcmp(argv[2], "--smoke") == 0));
@@ -1717,9 +1718,13 @@ int main(int argc, char *argv[], char *envp[]) {
     environment.push_back(workingDirectory.data());
   }
   environment.push_back(nullptr);
+  auto keepsOpen = [&settings] {
+    const auto *wanted = settings ? settings->get("keepOpen") : nullptr;
+    return !wanted || !wanted->isBoolean() || wanted->asBoolean();
+  };
   if (profileError.empty()) {
     executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments),
-                            environment.data(), profile, hold, child, result, stopping));
+                            environment.data(), profile, hold, keepsOpen, child, result, stopping));
   } else {
     session.refuse("The sandbox profile cannot be used: " + profileError + ".\n");
   }

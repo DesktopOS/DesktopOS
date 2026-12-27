@@ -3756,14 +3756,26 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.service.post(event);
 }
 
+// Runs the Settings command on the Terminal's `keepOpen`, and whether it succeeded.
+bool changeKeepOpen(std::initializer_list<const char *> change) {
+  std::vector<const char *> arguments{"Settings"};
+  arguments.insert(arguments.end(), change.begin(), change.end());
+  base::SpawnRequest request;
+  request.name = "Settings";
+  request.arguments = arguments.data();
+  request.argumentCount = arguments.size();
+  uint64_t id = 0, ended = 0;
+  int status = -1;
+  return !base::spawn(request, &id) && !base::waitFor(id, true, &ended, &status) && ended == id &&
+         status == 0;
+}
+
 // Launches a command-line program the way the bar does, with Loader.launch's `terminal`, and checks
 // that it runs in a Terminal of its own: the process the Loader answers with is not zsh, which
-// reports its own ID from inside, and it stays open after zsh exits, since the bar's launches hold
-// the window. Returns failures.
+// reports its own ID from inside. It stays open after zsh exits, since the bar's launches hold the
+// window, unless the `keepOpen` setting is off and zsh succeeded. Returns failures.
 int terminalLaunchTests() {
   constexpr const char *kReport = "/tmp/terminal-launch-test";
-  (void)::unlink(kReport);
-
   auto opened = base::openService("loader");
   if (!opened.ok()) {
     base::logError("The Loader could not be reached to test a terminal launch.");
@@ -3771,62 +3783,92 @@ int terminalLaunchTests() {
   }
   base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
   rpc::Loader::Client loader(transport);
-  auto request = loader.launchRequest();
-  request.setName("zsh");
-  auto arguments = request.initArguments(4);
-  arguments.set(0, "zsh");
-  arguments.set(1, "-f");
-  arguments.set(2, "-c");
-  arguments.set(3, std::string("print -n $$ > ") + kReport);
-  request.setTerminal(true);
-  auto launched = request.send().wait();
-  if (!launched.ok()) {
-    base::logError("zsh could not be launched in a terminal (%ld).",
-                   static_cast<long>(launched.status()));
-    return 1;
-  }
-  base::Process terminal = launched.handles.process.take();
-  ObjectInfo described{};
-  if (base::objectInfo(terminal.handle(), &described) != SystemCallError::kSuccess) {
-    base::logError("The launched terminal could not be described.");
-    terminal.terminate(1);
-    return 1;
-  }
-
-  // Polled, since nothing signals the file being written. Ten seconds is far beyond a slow TCG run.
-  std::string reported;
-  for (int tries = 0; tries < 1000 && reported.empty(); ++tries) {
-    if (int descriptor = ::open(kReport, O_RDONLY); descriptor >= 0) {
-      char buffer[32] = {};
-      auto count = ::read(descriptor, buffer, sizeof(buffer) - 1);
-      ::close(descriptor);
-      reported.assign(buffer, count > 0 ? static_cast<size_t>(count) : 0);
-    }
-    if (reported.empty()) {
-      ::usleep(10000);
-    }
-  }
-  (void)::unlink(kReport);
 
   int failures = 0;
-  long code = 0;
-  if (reported.empty()) {
-    base::logError("zsh launched in a terminal never ran.");
-    ++failures;
-  } else if (reported == std::to_string(described.id)) {
-    base::logError("A command-line program launched with a terminal was started by itself.");
-    ++failures;
-  } else if (terminal.tryExitCode(&code)) {
-    base::logError("The terminal a launch asked for closed when its program exited (%ld).", code);
-    ++failures;
-  }
+  // Runs zsh, which exits with `status`, and checks whether its Terminal stays.
+  auto launch = [&](int status, bool stays) {
+    (void)::unlink(kReport);
+    auto request = loader.launchRequest();
+    request.setName("zsh");
+    auto arguments = request.initArguments(4);
+    arguments.set(0, "zsh");
+    arguments.set(1, "-f");
+    arguments.set(2, "-c");
+    arguments.set(3, std::string("print -n $$ > ") + kReport + "; exit " + std::to_string(status));
+    request.setTerminal(true);
+    auto launched = request.send().wait();
+    if (!launched.ok()) {
+      base::logError("zsh could not be launched in a terminal (%ld).",
+                     static_cast<long>(launched.status()));
+      ++failures;
+      return;
+    }
+    base::Process terminal = launched.handles.process.take();
+    ObjectInfo described{};
+    if (base::objectInfo(terminal.handle(), &described) != SystemCallError::kSuccess) {
+      base::logError("The launched terminal could not be described.");
+      terminal.terminate(1);
+      ++failures;
+      return;
+    }
 
-  terminal.terminate(0);
-  for (int tries = 0; tries < 1000 && !terminal.tryExitCode(&code); ++tries) {
-    ::usleep(10000);
+    // Polled, since nothing signals the file being written. Ten seconds is far beyond a slow TCG
+    // run.
+    std::string reported;
+    for (int tries = 0; tries < 1000 && reported.empty(); ++tries) {
+      if (int descriptor = ::open(kReport, O_RDONLY); descriptor >= 0) {
+        char buffer[32] = {};
+        auto count = ::read(descriptor, buffer, sizeof(buffer) - 1);
+        ::close(descriptor);
+        reported.assign(buffer, count > 0 ? static_cast<size_t>(count) : 0);
+      }
+      if (reported.empty()) {
+        ::usleep(10000);
+      }
+    }
+    (void)::unlink(kReport);
+
+    // One that is to close is given as long, and one that is not a moment to do so wrongly.
+    long code = 0;
+    auto closed = terminal.tryExitCode(&code);
+    for (int tries = 0; tries < (stays ? 20 : 1000) && !closed; ++tries) {
+      ::usleep(10000);
+      closed = terminal.tryExitCode(&code);
+    }
+    if (reported.empty()) {
+      base::logError("zsh launched in a terminal never ran.");
+      ++failures;
+    } else if (reported == std::to_string(described.id)) {
+      base::logError("A command-line program launched with a terminal was started by itself.");
+      ++failures;
+    } else if (closed == stays) {
+      base::logError("The terminal a launch asked for %s when its program exited with %d.",
+                     closed ? "closed" : "stayed open", status);
+      ++failures;
+    }
+
+    terminal.terminate(0);
+    for (int tries = 0; tries < 1000 && !terminal.tryExitCode(&code); ++tries) {
+      ::usleep(10000);
+    }
+    if (!terminal.tryExitCode(&code)) {
+      base::logError("The launched terminal did not end when terminated.");
+      ++failures;
+    }
+  };
+
+  // Reset first as well, for a run that ended before it could.
+  (void)changeKeepOpen({"reset", "apps.terminal.keepOpen"});
+  launch(0, true);
+  if (changeKeepOpen({"set", "apps.terminal.keepOpen", "false"})) {
+    launch(0, false);
+    launch(3, true);
+  } else {
+    base::logError("The Terminal's keepOpen setting could not be turned off.");
+    ++failures;
   }
-  if (!terminal.tryExitCode(&code)) {
-    base::logError("The launched terminal did not end when terminated.");
+  if (!changeKeepOpen({"reset", "apps.terminal.keepOpen"})) {
+    base::logError("The Terminal's keepOpen setting could not be reset.");
     ++failures;
   }
   transport.close();
