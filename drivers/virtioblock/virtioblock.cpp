@@ -731,10 +731,9 @@ private:
 
     auto &slot = device_.slots[index];
 
-    // The device cannot use the buffer directly: devices address memory physically, neither
-    // architecture has an IOMMU, and the buffer is scattered pages whose addresses are unknown
-    // here. So transfers go through the Device Manager's pool, and the buffer is the other end of
-    // the copy.
+    // The device cannot use the buffer directly: only memory allocated for a device
+    // (deviceAllocate) has device addresses, and the buffer is ordinary memory. So transfers go
+    // through the Device Manager's pool, and the buffer is the other end of the copy.
     if (writing) {
       memcpy(slot.payload, buffer->base() + offset, length);
     }

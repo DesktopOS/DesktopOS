@@ -294,8 +294,9 @@ public:
   // stack.
   static PagesetRef createView(Pageset &source, size_t offset, size_t size, MemoryCache cache);
 
-  // One physically contiguous allocator block, for a device that needs one run of addresses. With
-  // no IOMMU on either architecture, that means one run of physical memory.
+  // One physically contiguous allocator block, as for a device that needs one run of addresses and
+  // has no IOMMU translating them. A translated device's run can be of scattered pages
+  // (Device::allocate).
   //
   // `limit` is the end of the physical addresses the pages may occupy, or kNoAddressLimit.
   static PagesetRef createContiguous(size_t size, physaddr_t limit);
