@@ -62,10 +62,19 @@ public:
   // or the largest, scaled to its size; a palette changes nothing in a picture.
   void draw(SkCanvas &canvas, const Palette &palette = {}) const;
 
-  // Draws as draw does, but with upright rectangles, and the outlines of them, on whole pixels, as
-  // PixelGrid::within places them, so their edges are sharp at a fractional scale. For an icon made
-  // of rectangles, drawn with its corner on a whole pixel: other shapes are not moved to match.
-  void drawAligned(SkCanvas &canvas, const Palette &palette = {}) const;
+  // This icon with its straight edges and lines on whole pixels when it is drawn at `scale` pixels
+  // to a unit with its corner on a whole pixel, so they are sharp at a fractional scale. Lines of
+  // one width stay one width, and what is symmetric stays symmetric. Its size, hotspot and anchors
+  // move to match, the size to a whole number of pixels within one of the icon's own. An icon made
+  // of pictures is returned as it is. With `pixels`, the size is that, a pixel or so from the
+  // icon's own, so that icons drawn over one another keep the same middle. See
+  // library/drawing/README.md#fitted-icons.
+  Icon fitted(float scale, std::optional<SkISize> pixels = std::nullopt) const;
+
+  // Draws in the middle of `cell`, fitted to the canvas's scale and placed on a whole pixel. How a
+  // picture in a user interface is drawn: something that turns or glides, as the pointer does, uses
+  // draw. Under a transform that is not one scale and a move, it is drawn unfitted.
+  void drawIn(SkCanvas &canvas, SkRect cell, const Palette &palette = {}) const;
 
   // Everything the icon covers as one filled path, in the same units: each layer's fill or stroke
   // outline within its clip, unioned, or for an icon made of pictures its whole size. What a shadow
@@ -81,11 +90,7 @@ private:
     std::optional<SkPath> clip;
     SkPaint paint;
     std::string role; // empty for a color no role names
-
-    // The paint with the color `palette` gives the role.
-    SkPaint painted(const Palette &palette) const;
   };
-  static void draw(SkCanvas &canvas, const Layer &layer, const Palette &palette);
 
   SkSize size_ = SkSize::MakeEmpty();
   SkPoint hotspot_ = {0, 0};

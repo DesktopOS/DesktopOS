@@ -880,6 +880,7 @@ drawing_host_library = static_library(
   files(
     'library/drawing/text.cpp',
     'library/drawing/icons.cpp',
+    'library/drawing/fit.cpp',
     'library/drawing/tone.cpp',
     'library/drawing/cube.cpp',
     'library/drawing/status.cpp',

@@ -105,14 +105,35 @@ and two at 200%. Window extents still round outward through `window::pixelsFor`;
 three-unit border is sized as one extent rather than a multiple of its rounded rule. Font sizes are
 not rounded at all: `window::emPixels` gives the em exactly.
 
-[`Icon::drawAligned`](../../user-include/drawing/icons.h) places an icon's upright rectangles and
-their outlines with `PixelGrid::within`, which rounds each edge from the nearer side of the icon, so
-a symmetric icon stays symmetric. It suits an icon made of rectangles, such as the
-[battery](../ui/README.md#icons-and-alignment); its other shapes keep their continuous geometry.
-
 Rotation, skew, perspective and nonpositive scales retain logical geometry. Alignment records
-ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep
-their continuous geometry. Controls use the same stroke width for carets and focus rules.
+ordinary canvas drawing commands and requires no CPU mapping. Icons are aligned as a whole, by
+[fitting](#fitted-icons) them. Controls use the same stroke width for carets and focus rules.
+
+## Fitted icons
+
+At a fractional scale an icon's edges fall between pixels, and are drawn as gray fringes.
+[`Icon::fitted`](../../user-include/drawing/icons.h) gives the icon with its straight edges moved to
+whole pixels for one scale, as hinting does for a letter ([fit.cpp](fit.cpp)). `Icon::drawIn` fits an
+icon to the canvas's scale and draws it in the middle of a cell with its corner on a whole pixel,
+which is how the UI framework draws every picture and the compositor the glyphs and icons on window
+frames. The pointer is drawn with `Icon::draw`, unfitted, because it moves.
+
+The two axes are fitted separately. The places to move on each are the upright edges of filled
+shapes and both sides of straight strokes. They get whole pixels together, by the cheapest choice of
+all: first, lines of one width in units are one width in pixels; then, gaps are as even as they can
+be; then, every edge is near where it was. The rest of each shape moves in proportion between the
+places on either side of it, so a slope still meets the edge it met. A few rules follow from what
+looks wrong otherwise:
+
+- A symmetric icon stays symmetric. It is fitted by its first half, at whichever whole number of
+  pixels, just above or below its size, lets the lines in its middle be in the middle.
+- A contour without a straight edge, such as a circle, keeps its shape and is moved whole. Only
+  straight strokes get a whole width; a curve or a slope keeps its own.
+- A shape of right angles alone is drawn without antialiasing, which could only blur its corners.
+
+Fitting cannot make a pattern even that has no even answer: teeth 1 unit wide and 1 apart are 1.67
+pixels each at 167%. [Drawing an icon](../../icons/README.md#drawing-for-every-scale) says what to
+draw instead.
 
 ## Status marks
 

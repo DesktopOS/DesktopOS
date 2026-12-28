@@ -752,10 +752,10 @@ or by glyph with `of`; nothing in its layout names an icon, so adding one to the
 neither it nor programs built against it. A new glyph is the picture in the set, a value at the
 end of `ui::Icon`, and its name in `of`, and in `large` where it has a larger picture. The battery's level is filled by
 code across the `level` anchor its picture declares, which reaches the outline, and the
-middle is centered on it. The battery is drawn on
-[whole pixels](../drawing/README.md#pixel-alignment). An unfilled strip a pixel wide, or thinner
-than the outline, is filled, so a battery nearly full looks full. A picture missing from the set is
-not drawn, and without a figures face the battery shows no percentage.
+middle is centered on it. An unfilled strip a pixel wide, or thinner than the outline, is filled,
+so a battery nearly full looks full. Every picture is
+[fitted](../drawing/README.md#fitted-icons) to whole pixels at the scale it is drawn at. A picture
+missing from the set is not drawn, and without a figures face the battery shows no percentage.
 
 An icon with an action is a control: nothing at rest, a raise under the pointer and a sink
 while held. One without is a status display: no edge, and the normal color rather than the

@@ -56,18 +56,6 @@ drawing::Palette palette(uint32_t ink, const Colors &colors) {
       .set("accent", drawing::opaque(colors.selection));
 }
 
-// Translates the canvas so an icon at its logical size is centered in `r`.
-void centre(SkCanvas &canvas, const drawing::Icon &icon, Rect r) {
-  canvas.translate(r.x + (r.width - icon.size().width()) / 2,
-                   r.y + (r.height - icon.size().height()) / 2);
-}
-
-void picture(SkCanvas &canvas, const drawing::Icon &icon, Rect r, const drawing::Palette &colors) {
-  SkAutoCanvasRestore restore(&canvas, true);
-  centre(canvas, icon, r);
-  icon.draw(canvas, colors);
-}
-
 // Fills a polygon given in units from `x`, `y`, anti-aliased so its slopes are smooth at every
 // scale. With `flip`, it is mirrored top to bottom within `height`, so one outline serves for an
 // arrow pointing either way.
@@ -183,7 +171,7 @@ void Painter::styled(std::string_view value, float x, float top, float height, u
 }
 drawing::Palette Painter::palette(uint32_t ink) const { return ui::palette(ink, colors); }
 void Painter::picture(const drawing::Icon &icon, Rect r, uint32_t ink) {
-  ui::picture(canvas, icon, r, ui::palette(ink, colors));
+  icon.drawIn(canvas, rect(r), ui::palette(ink, colors));
 }
 void Painter::dropArrow(float x, float y, uint32_t color) { ui::dropArrow(canvas, x, y, color); }
 void Painter::riseArrow(float x, float y, uint32_t color) {

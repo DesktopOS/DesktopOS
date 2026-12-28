@@ -52,6 +52,20 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
 ([icons_test.cpp](../library/drawing/icons_test.cpp)) draws every installed icon at scales 1, 1.5 and
 2, checking that each draws more ink at a larger scale and none outside its size.
 
+### Drawing for every scale
+
+Icons other than cursors are [fitted](../library/drawing/README.md#fitted-icons) to whole pixels at
+the scale they are drawn at. What helps them come out well at 125%, 150% and 167% as well as at 100%:
+
+- Put the edges of filled shapes on whole units, and the middles of 1-unit strokes on half units.
+- Use strokes 1 unit wide for an outline and at least 1.4 for a bolder line. A width such as 1.2
+  rounds up to 2 pixels at 125%, where everything else is 1.
+- Make repeated details, such as teeth and chips, at least 2 units wide, and give shapes above one
+  another the same sides. Rows of single units come out uneven.
+- Make the icon symmetric about the middle of its viewBox where the subject is.
+- Draw curves and slopes as contours of their own, apart from the straight strokes, so that they
+  keep their weight.
+
 ## Manifest
 
 ```json

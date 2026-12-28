@@ -437,7 +437,7 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, boo
   canvas.clipRect(drawing::rectangle(where.meet(clip)));
   canvas.translate(left, top);
   canvas.scale(unit, unit);
-  glyph->draw(canvas, palette());
+  glyph->drawIn(canvas, SkRect::MakeSize(glyph->size()), palette());
 }
 
 void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip,
@@ -454,7 +454,7 @@ void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle 
   canvas.clipRect(drawing::rectangle(within));
   canvas.translate(where.x, where.y);
   canvas.scale(where.width / icon->size().width(), where.height / icon->size().height());
-  icon->draw(canvas, palette());
+  icon->drawIn(canvas, SkRect::MakeSize(icon->size()), palette());
 }
 
 void Frame::paintCaption(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome,

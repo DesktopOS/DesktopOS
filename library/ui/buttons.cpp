@@ -164,14 +164,14 @@ private:
 
 // What a battery shows in its middle, centred on the rectangle its picture reserves for the level:
 // the percentage in the figures face, or a bolt or a plug drawn in the battery's own cell. Nothing
-// for a percentage when there is no reading or no figures face.
-void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
+// for a percentage when there is no reading or no figures face. The cell is `cell` pixels.
+void supply(Painter &p, SkISize cell, SkRect area, float level, Supply shown, uint32_t ink) {
   auto &canvas = p.canvas;
   if (shown == Supply::Charging || shown == Supply::Mains) {
     const auto *glyph = p.pictures.find(shown == Supply::Charging ? icons::controls::kCharging
                                                                   : icons::controls::kPlug);
     if (glyph) {
-      glyph->drawAligned(canvas, p.palette(ink));
+      glyph->fitted(p.scale(), cell).draw(canvas, p.palette(ink));
     }
     return;
   }
@@ -196,30 +196,33 @@ void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
 // the empty part and the background's over the filled part, so it reads across both. Everything is
 // on whole pixels, so the fill meets the outline with no seam at a fractional scale.
 void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
-  const auto *icon = p.pictures.find(icons::controls::kBattery);
-  if (!icon) {
+  const auto *picture = p.pictures.find(icons::controls::kBattery);
+  if (!picture) {
     return;
   }
+  // The size that suits the plug, whose cord and prongs are across the middle, whatever is shown,
+  // so the battery stays the same when it is plugged in.
+  float scale = p.scale();
+  const auto *plug = p.pictures.find(icons::controls::kPlug);
+  auto size = (plug ? plug : picture)->fitted(scale).size();
+  SkISize cell{static_cast<int32_t>(std::lround(size.width() * scale)),
+               static_cast<int32_t>(std::lround(size.height() * scale))};
+  auto icon = picture->fitted(scale, cell);
   auto &canvas = p.canvas;
   SkAutoCanvasRestore restore(&canvas, true);
-  drawing::PixelGrid cell(canvas);
-  canvas.translate(cell.x(r.x + (r.width - icon->size().width()) / 2),
-                   cell.y(r.y + (r.height - icon->size().height()) / 2));
-  icon->drawAligned(canvas, p.palette(color));
+  drawing::PixelGrid grid(canvas);
+  canvas.translate(grid.x(r.x + (r.width - icon.size().width()) / 2),
+                   grid.y(r.y + (r.height - icon.size().height()) / 2));
+  icon.draw(canvas, p.palette(color));
 
-  auto reserved = icon->anchor(icons::controls::anchors::kLevel);
+  auto reserved = icon.anchor(icons::controls::anchors::kLevel);
   if (!reserved) {
     return;
   }
-  // Inside the outline as it was drawn: its outer edge, a unit outside the rectangle, less its
-  // width in whole pixels.
-  drawing::PixelGrid grid(canvas);
-  auto area = grid.within(icon->size(), reserved->makeOutset(1, 1));
-  area.inset(grid.width(), grid.height());
+  auto area = *reserved;
 
   // In whole pixels. An unfilled strip a pixel wide, or thinner than the outline, would look like a
   // flaw in the outline, so it is filled.
-  float scale = p.scale();
   auto across = std::lround(area.width() * scale);
   auto full = std::lround(std::clamp(level, 0.0f, 1.0f) * static_cast<float>(across));
   if (across - full < std::max<long>(2, std::lround(grid.width() * scale))) {
@@ -235,12 +238,12 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
   {
     SkAutoCanvasRestore empty(&canvas, true);
     canvas.clipRect(filled, SkClipOp::kDifference);
-    supply(p, area, level, shown, color);
+    supply(p, cell, area, level, shown, color);
   }
   if (!filled.isEmpty()) {
     SkAutoCanvasRestore full(&canvas, true);
     canvas.clipRect(filled);
-    supply(p, area, level, shown, p.colors.window);
+    supply(p, cell, area, level, shown, p.colors.window);
   }
 }
 

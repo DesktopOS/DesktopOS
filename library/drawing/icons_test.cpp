@@ -8,10 +8,13 @@
  **********************************************************/
 #include <drawing/icons.h>
 #include <drawing/raster.h>
+#include <icons/apps.h>
 #include <icons/controls.h>
 #include <icons/cursors.h>
 #include <icons/window.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdio.h>
 #include <string>
@@ -256,6 +259,122 @@ void anchors() {
              .has_value());
 }
 
+// Fitted icons, at the scales a display can have.
+void fitting() {
+  constexpr float kScales[] = {0.75f, 1, 1.2f, 1.25f, 160 / 120.0f, 1.5f, 1.6f, 200 / 120.0f,
+                               1.75f, 2, 2.5f, 3};
+  for (auto name :
+       {desktop::icons::apps::kSet, desktop::icons::controls::kSet, desktop::icons::window::kSet}) {
+    auto set = Icons::copy(readSet(name));
+    check(std::string(name) + " opens to be fitted", set != nullptr);
+    for (size_t index = 0; set && index < set->count(); ++index) {
+      auto icon = *set->find(set->name(index));
+      for (auto scale : kScales) {
+        auto label = std::string(set->name(index)) + " fitted to " + std::to_string(scale);
+        auto size = icon.fitted(scale).size();
+        auto width = size.width() * scale, height = size.height() * scale;
+        check(label + " is whole pixels", std::abs(width - std::round(width)) < 0.001f &&
+                                              std::abs(height - std::round(height)) < 0.001f);
+        check(label + " is its own size to a pixel",
+              std::abs(width - icon.size().width() * scale) < 1.02f &&
+                  std::abs(height - icon.size().height() * scale) < 1.02f);
+        auto drawn = draw(icon.fitted(scale), scale);
+        check(label + " draws something", drawn.ink() > 0);
+      }
+    }
+  }
+
+  auto controls = Icons::copy(readSet(desktop::icons::controls::kSet));
+  auto window = Icons::copy(readSet(desktop::icons::window::kSet));
+  if (!controls || !window) {
+    return;
+  }
+
+  // An icon of right angles covers whole pixels, so there is nothing in it but its own colors.
+  auto sharp = [&](const Icons &set, std::string_view name) {
+    auto icon = *set.find(name);
+    for (auto scale : kScales) {
+      auto drawn = draw(icon.fitted(scale), scale);
+      auto own = drawn.count(kPaper) + drawn.count(0xff000000) + drawn.count(0xffffffff);
+      check(std::string(name) + " is sharp at " + std::to_string(scale),
+            own == drawn.pixels.size());
+    }
+  };
+  for (auto name : {desktop::icons::controls::kApplication, desktop::icons::controls::kBattery,
+                    desktop::icons::controls::kMemory, desktop::icons::controls::kProcessor,
+                    desktop::icons::controls::kLauncher, desktop::icons::controls::kWorkspaces}) {
+    sharp(*controls, name);
+  }
+  sharp(*window, desktop::icons::window::kFloat);
+
+  // Icons drawn over one another can be fitted to one size.
+  auto plug = *controls->find(desktop::icons::controls::kPlug);
+  check("an icon is fitted to the size it is given",
+        plug.fitted(1.25f, SkISize{35, 20}).size() == SkSize{35 / 1.25f, 20 / 1.25f} &&
+            plug.fitted(1.25f, SkISize{35, 19}).size() == SkSize{35 / 1.25f, 19 / 1.25f});
+
+  // Lines of one width stay one width, and a symmetric icon symmetric. The memory module's contacts
+  // are the last row of it.
+  auto memory = *controls->find(desktop::icons::controls::kMemory);
+  for (auto scale : kScales) {
+    auto drawn = draw(memory.fitted(scale), scale);
+    std::vector<uint32_t> last;
+    for (uint32_t y = 0; y < drawn.height; ++y) {
+      std::vector<uint32_t> row(drawn.pixels.begin() + y * drawn.width,
+                                drawn.pixels.begin() + (y + 1) * drawn.width);
+      row.resize(kMargin +
+                 static_cast<size_t>(std::lround(memory.fitted(scale).size().width() * scale)));
+      row.erase(row.begin(), row.begin() + kMargin);
+      check("the memory module is symmetric", std::equal(row.begin(), row.end(), row.rbegin()));
+      if (std::ranges::count(row, kPaper) != static_cast<ptrdiff_t>(row.size())) {
+        last = std::move(row);
+      }
+    }
+    std::vector<int> contacts;
+    for (size_t x = 0; x < last.size(); ++x) {
+      if (last[x] != kPaper) {
+        if (x == 0 || last[x - 1] == kPaper) {
+          contacts.push_back(0);
+        }
+        ++contacts.back();
+      }
+    }
+    check("the memory module has four contacts of one width",
+          contacts.size() == 4 && std::ranges::count(contacts, contacts[0]) == 4);
+  }
+
+  // The battery's level reaches the outline drawn around it, on whole pixels.
+  auto battery = *controls->find(desktop::icons::controls::kBattery);
+  for (auto scale : kScales) {
+    auto fitted = battery.fitted(scale);
+    auto level = *fitted.anchor(desktop::icons::controls::anchors::kLevel);
+    auto drawn = draw(fitted, scale);
+    auto left = std::lround(level.left() * scale), top = std::lround(level.top() * scale);
+    check("a fitted anchor is on whole pixels",
+          std::abs(level.left() * scale - static_cast<float>(left)) < 0.001f &&
+              std::abs(level.top() * scale - static_cast<float>(top)) < 0.001f);
+    auto x = static_cast<uint32_t>(kMargin + left), y = static_cast<uint32_t>(kMargin + top);
+    check("the battery's level begins where its outline ends",
+          drawn.at(x, y) == 0xffffffff && drawn.at(x - 1, y) == 0xff000000 &&
+              drawn.at(x, y - 1) == 0xff000000);
+  }
+
+  // Drawn in a cell, an icon looks the same wherever between two pixels the cell begins.
+  auto placed = [&](float by) {
+    Drawn result{std::vector<uint32_t>(40 * 40, kPaper), 40, 40};
+    auto surface = desktop::drawing::wrapRaster({result.pixels.data(), 40, 40, 40 * 4});
+    auto &canvas = *surface->getCanvas();
+    canvas.translate(by, by);
+    canvas.scale(200 / 120.0f, 200 / 120.0f);
+    memory.drawIn(canvas, SkRect::MakeXYWH(2, 2, 16, 16));
+    return result;
+  };
+  auto still = placed(0);
+  check("an icon in a cell is drawn", still.ink() > 0);
+  check("and is on whole pixels", still.pixels == placed(0.1f).pixels &&
+                                      still.count(kPaper) + still.count(0xff000000) == 40 * 40);
+}
+
 void refusals() {
   auto good = readSet(desktop::icons::window::kSet);
   if (good.empty()) {
@@ -416,6 +535,7 @@ int main() {
   arrow();
   palettes();
   anchors();
+  fitting();
   refusals();
   pictures();
 

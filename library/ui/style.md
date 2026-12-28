@@ -24,7 +24,9 @@ holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
 - **Crisp edges, smooth glyphs.** Axis-aligned fills and outlines snap to device pixels.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
   frames. Every side of an outline uses that width; see
-  [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
+  [pixel alignment](../drawing/README.md#pixel-alignment). The straight edges of icons are
+  [fitted](../drawing/README.md#fitted-icons) to pixels too; their curves and slopes, and arrows, are
+  antialiased.
 - **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
   and 8 for margins and between groups. These are the metrics for Noto Sans at 12 units; the
