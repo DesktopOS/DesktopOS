@@ -15889,6 +15889,21 @@ static int keepsRemovedFiles() {
   return failures;
 }
 
+namespace desktop::contended_test {
+int contendsForNames(const std::string &root);
+}
+
+// Threads making, renaming and removing one name at once, on the build's data volume, in /tmp and
+// on the boot disk's FAT volume when there is one. See contended.cpp.
+static int contendsForNames() {
+  auto failures = desktop::contended_test::contendsForNames(testDataRoot);
+  failures += desktop::contended_test::contendsForNames("/tmp");
+  if (auto boot = bootVolumeMount(); !boot.empty()) {
+    failures += desktop::contended_test::contendsForNames(boot);
+  }
+  return failures;
+}
+
 namespace desktop::heldwriters_test {
 int holdsWritersBack(const std::string &path);
 }
@@ -37723,6 +37738,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("contendsForNames", contendsForNames)) {
     return result;
   }
 

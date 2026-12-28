@@ -288,6 +288,7 @@ program_sources += {
     'testsuite/libc.cpp',
     'testsuite/heldwriters.cpp',
     'testsuite/removed.cpp',
+    'testsuite/contended.cpp',
     'testsuite/moves.cpp',
     'testsuite/sharedfiles.cpp',
     'testsuite/sqlite.cpp',

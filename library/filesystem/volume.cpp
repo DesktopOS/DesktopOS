@@ -35,6 +35,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string.h>
 #include <text/utf8.h>
@@ -395,9 +396,57 @@ struct Volume::State {
 
     // Change history for Directory.watch.
     Changes changes;
+
+    // The names here being changed, or waiting to be; see claim(). Names differing only in case are
+    // one, as they are to create().
+    struct Turn {
+      explicit Turn(base::Executor &executor) : taken(executor) {}
+      base::AsyncMutex taken;
+      unsigned claims = 0;
+    };
+    struct NameOrder {
+      bool operator()(const std::string &left, const std::string &right) const {
+        return filesystem::compareNames(left, right) < 0;
+      }
+    };
+    std::map<std::string, Turn, NameOrder> turns;
   };
 
   std::vector<std::unique_ptr<Directory>> directories;
+
+  // A name in a directory, held while it is changed. Move-only; a moved-from one holds nothing.
+  class Claim {
+  public:
+    Claim() = default;
+    Claim(Directory &directory, const std::string &name, base::AsyncMutex::Guard held)
+        : directory_(&directory), name_(name), held_(std::move(held)) {}
+    Claim(Claim &&other) noexcept
+        : directory_(std::exchange(other.directory_, nullptr)), name_(std::move(other.name_)),
+          held_(std::move(other.held_)) {}
+    Claim &operator=(Claim &&other) noexcept {
+      if (this != &other) {
+        std::destroy_at(this);
+        std::construct_at(this, std::move(other));
+      }
+      return *this;
+    }
+    ~Claim();
+
+  private:
+    Directory *directory_ = nullptr;
+    std::string name_;
+    std::optional<base::AsyncMutex::Guard> held_;
+  };
+
+  // Waits until no other change is being made to a name, and keeps others from starting until the
+  // claim goes. Whether the name exists is looked up in the directory's entries, and the format
+  // then suspends, so without this two callers making one name would both find it missing, and the
+  // second would hear that the format failed rather than that the name exists. Opening a name does
+  // not wait. See services/files.md#changing-one-name-at-once.
+  //
+  // A caller claiming two names claims them in order, by directory and then by name, so that no two
+  // callers each wait for what the other has; and claims before it takes a file's write lock.
+  base::Async<Claim> claim(Directory &directory, const std::string &name);
 
   // One served channel and the service answering it. The server is declared after its service so
   // it is destroyed first.
@@ -505,19 +554,22 @@ struct Volume::State {
   // Gives a file that is not stale a new directory, name or inode.
   void placeFile(size_t index, Inode parent, std::string name, Inode inode);
 
-  // Removes a name from a directory. A regular file becomes an orphan the format keeps until
-  // nothing uses it, which for a file nothing has open is at once; anything else is removed
+  // Removes a claimed name from a directory. A regular file becomes an orphan the format keeps
+  // until nothing uses it, which for a file nothing has open is at once; anything else is removed
   // outright. False if the format refused.
+  //
+  // The directory's entry goes as soon as the format has removed the name, before this suspends
+  // again: opening the name by it would serve an inode that means nothing any more, or by then
+  // another file.
   base::Async<bool> unlink(Directory &directory, const Entry &entry);
 
   // What follows a regular file's name being removed with its storage kept (Format::orphan, or a
-  // rename that replaced it): the cached copy, if one is open, goes on as an orphan, and otherwise
-  // the storage is freed at once. `cached` is findFile's answer for the name once the format has
-  // removed it, and `held` the cached copy's write lock, if the caller took it. Everything up to
-  // freeing the storage is done before this first suspends. Always true; a failure to free the
-  // storage is logged, since the name is gone either way.
-  base::Async<bool> orphaned(std::optional<size_t> cached, const std::string &name, Inode orphan,
-                             std::optional<base::AsyncMutex::Guard> held);
+  // rename that replaced it): the cached copy, if one is open, goes on as an orphan. `cached` is
+  // findFile's answer for the name once the format has removed it. freeOrphan then frees the
+  // storage at once if nothing has the file. Always true; a failure to free the storage is logged,
+  // since the name is gone either way.
+  void orphaned(std::optional<size_t> cached, Inode orphan);
+  base::Async<bool> freeOrphan(std::optional<size_t> cached, const std::string &name, Inode orphan);
 
   // Whether nothing can reach a file's pages any more: no File channel to it has a caller, since
   // one could map them, and the kernel reports no handle or mapping holds them (kSignalUnused). A
@@ -913,6 +965,11 @@ public:
       co_return;
     }
 
+    auto claim = co_await volume_.claim(directory_, name);
+    if (!available(context)) {
+      co_return;
+    }
+
     if (findEntry(directory_.entries, name.c_str(), false) ||
         findEntry(directory_.entries, name.c_str(), true)) {
       context.fail(SystemCallError::kExists);
@@ -998,6 +1055,11 @@ public:
       co_return;
     }
 
+    auto claim = co_await volume_.claim(directory_, name);
+    if (!available(context)) {
+      co_return;
+    }
+
     if (findEntry(directory_.entries, name.c_str(), false) ||
         findEntry(directory_.entries, name.c_str(), true)) {
       context.fail(SystemCallError::kExists);
@@ -1050,10 +1112,6 @@ public:
         context.fail(SystemCallError::kBadFile);
         co_return;
       }
-      if (into->stale) {
-        context.fail(SystemCallError::kNotFound);
-        co_return;
-      }
     }
     auto moving = into != &directory_;
 
@@ -1078,6 +1136,22 @@ public:
     std::optional<base::AsyncMutex::Guard> movingGuard;
     if (moving) {
       movingGuard.emplace(co_await volume_.moving.lock());
+    }
+
+    // Both names, in the order claim() asks for, or the one they are if they differ only in case.
+    auto order =
+        moving ? ((directory_.inode < into->inode) ? -1 : 1) : filesystem::compareNames(name, to);
+    auto first =
+        (order <= 0) ? co_await volume_.claim(directory_, name) : co_await volume_.claim(*into, to);
+    auto second = !order        ? Volume::State::Claim()
+                  : (order < 0) ? co_await volume_.claim(*into, to)
+                                : co_await volume_.claim(directory_, name);
+    if (!available(context)) {
+      co_return;
+    }
+    if (into->stale) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
     }
 
     const auto *source = findEntry(directory_.entries, name.c_str(), false);
@@ -1154,10 +1228,17 @@ public:
 
     volume_.startFlushing();
 
-    // Found before the renamed file takes the destination's place, which may be spelled the same.
+    // From here to the entries changing nothing suspends where the format replaces, so nobody opens
+    // what the destination was by the entry it had. What it was makes way first, since the renamed
+    // file may be spelled the same.
+    auto displacedFile = replacing && (displaced.kind == Kind::kFile);
     std::optional<size_t> displacedCached;
-    if (replacing && (displaced.kind == Kind::kFile)) {
+    if (displacedFile) {
       displacedCached = volume_.findFile(into->inode, displaced.name);
+      volume_.orphaned(displacedCached, orphan);
+      displacedGuard.reset();
+    } else if (replacing && displaced.directory()) {
+      volume_.forget(displaced.inode);
     }
 
     // A file's own state includes its directory and name, since that is how its record is found. A
@@ -1175,19 +1256,15 @@ public:
       }
     }
 
-    if (replacing && (displaced.kind == Kind::kFile)) {
-      (void)co_await volume_.orphaned(displacedCached, displaced.name, orphan,
-                                      std::move(displacedGuard));
-    } else if (replacing && displaced.directory()) {
-      volume_.forget(displaced.inode);
-    }
-
     auto refreshed = co_await volume_.changeEntries(directory_, &from, moving ? nullptr : &renamed);
     if (moving) {
       refreshed = co_await volume_.changeEntries(*into, nullptr, &renamed) && refreshed;
     }
     directory_.changes.record(from, ::ChangeKind::REMOVED);
     into->changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
+    if (displacedFile) {
+      (void)co_await volume_.freeOrphan(displacedCached, displaced.name, orphan);
+    }
     if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -1215,6 +1292,11 @@ public:
       if (!file.stale && filesystem::sameName(file.name, name)) {
         (void)co_await volume_.writeBack(index);
       }
+    }
+
+    auto claim = co_await volume_.claim(directory_, name);
+    if (!available(context)) {
+      co_return;
     }
 
     const auto *found = findEntry(directory_.entries, name.c_str(), false);
@@ -1281,6 +1363,11 @@ public:
       co_return;
     }
 
+    auto claim = co_await volume_.claim(directory_, name);
+    if (!available(context)) {
+      co_return;
+    }
+
     const auto *found = findEntry(directory_.entries, name.c_str(), false);
     if (!found) {
       found = findEntry(directory_.entries, name.c_str(), true);
@@ -1340,6 +1427,11 @@ public:
 
     if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    auto claim = co_await volume_.claim(directory_, name);
+    if (!available(context)) {
       co_return;
     }
 
@@ -2282,12 +2374,37 @@ void Volume::State::placeFile(size_t index, Inode parent, std::string name, Inod
   indexFile(index);
 }
 
+Volume::State::Claim::~Claim() {
+  if (!directory_) {
+    return;
+  }
+
+  // Handed to the next in line first, which holds a claim of its own.
+  held_.reset();
+  auto turn = directory_->turns.find(name_);
+  if (!--turn->second.claims) {
+    directory_->turns.erase(turn);
+  }
+}
+
+base::Async<Volume::State::Claim> Volume::State::claim(Directory &directory,
+                                                       const std::string &name) {
+  auto &turn = directory.turns.try_emplace(name, executor).first->second;
+  ++turn.claims;
+  co_return Claim(directory, name, co_await turn.taken.lock());
+}
+
 base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry) {
+  auto drop = [&] {
+    std::erase_if(directory.entries, [&](const Entry &held) { return held.name == entry.name; });
+  };
+
   if (entry.kind != Kind::kFile) {
     if (!co_await format->remove(*reader, directory.inode, entry.name)) {
       co_return false;
     }
 
+    drop();
     forget(entry.inode);
     co_return true;
   }
@@ -2306,18 +2423,16 @@ base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry
 
   // Looked for again: a caller may have opened the name while the format worked, and then has the
   // file as surely as one that opened it before.
-  co_return co_await orphaned(findFile(directory.inode, entry.name), entry.name, orphan,
-                              std::move(held));
+  auto cached = findFile(directory.inode, entry.name);
+  drop();
+  orphaned(cached, orphan);
+  held.reset();
+  co_return co_await freeOrphan(cached, entry.name, orphan);
 }
 
-base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const std::string &name,
-                                          Inode orphan,
-                                          std::optional<base::AsyncMutex::Guard> held) {
+void Volume::State::orphaned(std::optional<size_t> cached, Inode orphan) {
   if (!cached) {
-    if (!co_await format->release(*reader, orphan)) {
-      desktop::base::logError("Freeing the removed file %s failed.", name.c_str());
-    }
-    co_return true;
+    return;
   }
 
   auto &file = *files[*cached];
@@ -2325,11 +2440,21 @@ base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const st
   file.inode = orphan;
   file.orphaned = true;
   file.stale = true;
-  held.reset();
+}
+
+base::Async<bool> Volume::State::freeOrphan(std::optional<size_t> cached, const std::string &name,
+                                            Inode orphan) {
+  if (!cached) {
+    if (!co_await format->release(*reader, orphan)) {
+      desktop::base::logError("Freeing the removed file %s failed.", name.c_str());
+    }
+    co_return true;
+  }
 
   // Freed before answering when nothing has the file, as a file closed and then removed usually is,
   // so the caller finds the space back as it would for a file never opened.
-  if (unreachable(*cached)) {
+  auto &file = *files[*cached];
+  if (!file.watching && !file.releasing && !file.released && unreachable(*cached)) {
     file.releasing = true;
     (void)co_await releaseOrphan(*cached);
   } else {

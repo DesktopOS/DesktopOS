@@ -994,6 +994,27 @@ released has no trace of the name; what becomes of its storage depends on the fo
 (see [storage.md](storage.md#removed-open-files)). A withdrawn volume releases
 nothing, since its device has gone.
 
+## Changing one name at once
+
+Callers that make, rename or remove the same name in a directory at once take turns, so
+each sees what the one before it left. Of several opening one name with
+`O_CREAT | O_EXCL`, one gets the file and the others fail with `EEXIST`, which is what a
+program using a lock file relies on; `mkdir` and `symlink` do the same. Of several
+removing a name one succeeds and the others fail with `ENOENT`, and several renaming files
+to one name all succeed, the last one's file keeping it.
+
+On a volume, a change looks the name up in the directory's entries and then waits for the
+format, so [library/filesystem](../library/filesystem/volume.cpp) has it claim the name
+first (`Volume::State::claim`) and keep it until it answers. A rename claims both its
+names. Changes to different names do not wait for each other there, though a format may
+make them one at a time. Opening a name claims nothing: it finds the entry until the
+format has removed the name, and from then on does not. TmpFs changes a name without
+suspending, so it needs no claims.
+
+Claims are between callers of one volume. A share's server decides between them and other
+machines, and making a name another machine made first fails with `EIO` until the
+directory is listed again.
+
 ## Reverse mappings and lock order
 
 Pagesets track mapping reservations separately from their page slots. Registrations
