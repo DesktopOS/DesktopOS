@@ -877,6 +877,34 @@ class UpdateTest(unittest.TestCase):
                 numbers += [obj for _, obj, _, _ in volume.entries(number)]
         self.assertEqual(len(numbers), 5)
 
+    def test_sharing_the_compression_changes_nothing(self) -> None:
+        # Files of part of a chunk, of several batches and of exactly one, some of whose chunks do not compress.
+        pieces = random.Random(3)
+        words = b"".join(pieces.randbytes(40) * pieces.randint(1, 30) for _ in range(9000))
+        noise = pieces.randbytes(3 * desktopfs.CHUNK_SIZE)
+        large = self.source("large", words[: len(words) // 2] + noise + words[len(words) // 2 :])
+        even = self.source("even", (words + noise)[-writer.BATCH_SIZE :])
+        self.assertGreater(large.stat().st_size, max(writer.LEAST_SHARED, 2 * writer.BATCH_SIZE))
+        options = [
+            "--seal", "--compress", "--entry", "/Large", str(large), "--entry", "/Even", str(even),
+            "--entry", "/Small", str(self.source("small", b"small" * 3000)),
+            "--entry", "/Empty", str(self.source("empty", b"")),
+        ]  # fmt: skip
+
+        shared = self.root / "Shared.img"
+        self.run_tool("--output", str(shared), *options)
+        alone = self.root / "Alone.img"
+        with (
+            mock.patch.object(writer, "LEAST_SHARED", sys.maxsize),
+            mock.patch.object(sys, "argv", ["mkdesktopfs.py", "--output", str(alone), *options]),
+        ):
+            self.assertEqual(writer.main(), 0)
+        self.assertTrue(shared.read_bytes() == alone.read_bytes(), "the images differ")
+
+        volume = writer.Volume(shared.read_bytes())
+        self.assertEqual(volume.check(), [])
+        self.assertTrue(volume.file("/Large") == large.read_bytes(), "/Large does not read back")
+
     def test_a_sealed_disk_is_as_large_as_its_volume(self) -> None:
         sealed = self.root / "Desktop.img"
         self.run_tool(

@@ -16,6 +16,8 @@ See services/storage.md and tools/desktopfs.py for the format."""
 from __future__ import annotations
 
 import argparse
+import collections
+import concurrent.futures
 import os
 import re
 import stat
@@ -27,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lz4
+import parallelism
 from desktopfs import (
     ALGORITHM_LZ4,
     BLOCK_SIZE,
@@ -134,6 +137,11 @@ DEFAULT_PARTITION_OFFSET = 1024 * 1024
 # change the surrounding bytes.
 FIXED_TIMESTAMP = 946684800
 
+# How much of a file compress_files hands a process at a time, a whole number of chunks, and how much there has to be to
+# compress before it starts any.
+BATCH_SIZE = 16 * CHUNK_SIZE
+LEAST_SHARED = 4 * 1024 * 1024
+
 # The generation of the one checkpoint a volume is written with, which is every block's birth.
 GENERATION = 1
 
@@ -178,7 +186,8 @@ class Entry:
         self.created: int | None = None
         # The object number of the directory naming it.
         self.parent = OBJECT_ROOT
-        # Each chunk of `data` as compress_chunks stores it, once asked for: every layout pass stores the same chunks.
+        # Each chunk of `data` as compress_chunks stores it, once compress_files has: every layout pass stores the same
+        # chunks.
         self.chunks: list[bytes | None] | None = None
 
 
@@ -583,6 +592,38 @@ def compress_chunks(data: bytes) -> list[bytes | None]:
     return chunks
 
 
+def compress_files(entries: list[Entry]) -> None:
+    """Fills in the chunks of every file in `entries` that lacks them, on every processor where there is enough to do.
+
+    A chunk's compressed bytes depend on nothing but the chunk, so the image is the same however the work is shared.
+    """
+    files = [entry for entry in entries if entry.kind == TYPE_FILE and entry.data and entry.chunks is None]
+    files = [entry for entry in files if not isinstance(entry.data, Sparse)]
+    workers = parallelism.processors()
+    if workers == 1 or sum(len(entry.data) for entry in files) < LEAST_SHARED:
+        for entry in files:
+            entry.chunks = compress_chunks(entry.data)
+        return
+
+    # Collected in the order they were handed out, which is the order of each file's chunks. Only so many wait at once,
+    # since each holds a copy of its part of the file.
+    waiting: collections.deque[tuple[Entry, concurrent.futures.Future]] = collections.deque()
+
+    def collect() -> None:
+        entry, batch = waiting.popleft()
+        entry.chunks += batch.result()
+
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        for entry in files:
+            entry.chunks = []
+            for at in range(0, len(entry.data), BATCH_SIZE):
+                if len(waiting) == 4 * workers:
+                    collect()
+                waiting.append((entry, pool.submit(compress_chunks, entry.data[at : at + BATCH_SIZE])))
+        while waiting:
+            collect()
+
+
 def directory_bytes(entry: Entry, order: list[str]) -> bytes:
     """A directory's records, packed into blocks with none straddling one."""
     blocks: list[bytearray] = []
@@ -658,6 +699,8 @@ def build(
     mirror = 0 if sealed or not bounded else mirror_distance(blocks)
     builder = Builder(blocks, occupancy, bounded, sealed, cipher, key, mirror)
     objects = number_objects(root)
+    if compress:
+        compress_files(objects)
     moment = when * NANOSECONDS
 
     headers: dict[int, bytes] = {}
@@ -694,9 +737,6 @@ def build(
                 held = sum(1 for index in entry.data.blocks if index < blocks_of(entry.data.size))
                 headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), held)
                 continue
-
-            if compress and (entry.kind == TYPE_FILE) and entry.data and entry.chunks is None:
-                entry.chunks = compress_chunks(entry.data)
 
             if compress and entry.chunks and any(chunk is not None for chunk in entry.chunks):
                 levels, pointer = builder.store_chunks(entry.data, entry.chunks)
