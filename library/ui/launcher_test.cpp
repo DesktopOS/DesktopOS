@@ -321,6 +321,32 @@ int run() {
   launcher.setRoot(std::move(replaced));
   check(launcher.path() == std::vector<std::string>{"Power"}, "a new tree keeps the open menu");
 
+  // Once the selected row is gone, as one Shift+Delete forgot, the one that took its place is
+  // selected, or the last, past a separator, and one still shown wherever it went.
+  {
+    auto rows = [](std::vector<std::string> names) {
+      std::vector<Item> items;
+      for (auto &name : names) {
+        items.push_back(name.empty() ? Item::separator() : action(name, "row/" + name));
+      }
+      return menu("Top", "", std::move(items));
+    };
+    auto selected = [](const Launcher &list) { return list.rows()[list.selected()].name; };
+    Launcher list(rows({"a", "b", "c", "", "d"}));
+    list.key(Key::kDown, 0);
+    list.setRoot(rows({"a", "c", "", "d"}));
+    check(selected(list) == "c", "a row gone leaves the one after it selected");
+    list.setRoot(rows({"a", "", "d"}));
+    check(selected(list) == "a", "and never a separator");
+    list.key(Key::kEnd, 0);
+    list.setRoot(rows({"a", "b"}));
+    check(selected(list) == "b", "and the last row the one before it");
+    list.setRoot(rows({"b", "a"}));
+    check(selected(list) == "b" && list.selected() == 0, "a row that moved stays selected");
+    list.setRoot(rows({}));
+    check(list.rows().empty() && list.selected() == 0, "an empty tree selects nothing");
+  }
+
   // A menu kept out of search from elsewhere, as the clipboard's history: found by its own name,
   // searched alone while open, in its own order, choosing in it remembering nothing, and its rows'
   // Ctrl+Shift+P and Shift+Delete.

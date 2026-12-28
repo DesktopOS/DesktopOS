@@ -32,7 +32,7 @@ within each tier.
 | Left, Backspace or Ctrl+H with an empty field | Go up a level |
 | Escape with something typed | Clear the field, staying in the open menu |
 | Escape with an empty field | Close, from any level |
-| Ctrl+Shift+P, Shift+Delete | What the selected row's `Item::pin` and `Item::forget` do, staying open; the field's for a row without them |
+| Ctrl+Shift+P, Shift+Delete | What the selected row's `Item::pin` and `Item::forget` do, staying open; the field's for a row without them. The row that takes a forgotten one's place is selected |
 
 Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. Rows
 never take keyboard focus from the field. While browsing, a row shows the keys that choose it

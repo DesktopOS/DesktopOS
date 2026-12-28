@@ -317,13 +317,15 @@ public:
   explicit Launcher(Item root = {}) : root_(std::move(root)) { refresh(); }
 
   // Replaces the tree, as when an application is installed, keeping the open menus that still
-  // exist and the selected row if it is still shown.
+  // exist and the selected row if it is still shown. Where it is not, as once it is forgotten, the
+  // row that took its place is selected, so that the selection does not jump away.
   void setRoot(Item root) {
     std::vector<std::string> open;
     for (const auto *menu : path_) {
       open.push_back(menu->identity);
     }
     auto selected = selectedIdentity();
+    auto place = selected_;
     root_ = std::move(root);
     path_.clear();
     const Item *at = &root_;
@@ -339,6 +341,9 @@ public:
     }
     refresh();
     select(selected);
+    if (!selected.empty() && (path_.size() == open.size()) && (selectedIdentity() != selected)) {
+      settle(place);
+    }
   }
 
   // Offers what is typed as a command to run, in a Run row, and finds commands run before. Off
@@ -563,6 +568,14 @@ private:
     auto found = std::ranges::find_if(
         rows_, [&](const Row &row) { return !identity.empty() && row.identity == identity; });
     selected_ = found == rows_.end() ? 0 : static_cast<size_t>(found - rows_.begin());
+  }
+
+  // Selects the row at `index`, or the last before it that can be selected.
+  void settle(size_t index) {
+    selected_ = rows_.empty() ? 0 : std::min(index, rows_.size() - 1);
+    while (selected_ > 0 && rows_[selected_].kind == Row::Kind::kSeparator) {
+      --selected_;
+    }
   }
 
   static Row rowOf(const Item &item, std::string path) {
