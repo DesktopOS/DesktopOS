@@ -131,7 +131,8 @@ person, or is ended by the kernel [for want of memory](../kernel/memory/memory.m
 
 The suite's `crashedWindows` opens a program that crashes with a window that comes back and one that
 does not, and checks that the first is listed asleep with its crash and the second goes; then a program
-that comes back to the window, whose identifier has to stay, and that closing it is for good.
+that comes back to the window, whose identifier has to stay, that the window keeps the focus through a
+lock, and that closing it is for good.
 `linuxRestarted` checks [Linux's windows](vms/bridge.md#windows-that-come-back) across a restart. What
 the arrangement and the records hold is tested on the build machine, as `workspaces` and `policy
 restore records`.

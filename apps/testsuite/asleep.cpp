@@ -110,6 +110,20 @@ bool has(rpc::Compositor::Client &compositor, int wanted, std::string_view title
   return false;
 }
 
+// Whether `window` has the keyboard focus.
+bool focused(rpc::Compositor::Client &compositor, uint32_t window) {
+  auto listed = compositor.windowsRequest().send().wait();
+  if (!listed.ok()) {
+    return false;
+  }
+  for (auto each : listed.results().getWindows()) {
+    if (each.getIdentifier() == window) {
+      return each.getFocused();
+    }
+  }
+  return false;
+}
+
 // Whether the crash reporter gave the crash of `process` the number `crash`.
 bool isCrashOf(rpc::CrashReporter::Client &reporter, uint64_t crash, ProcessHandle process) {
   ObjectInfo info{};
@@ -205,6 +219,15 @@ int testCrashedWindows() {
   if ((second->window != first->window) || (second->title != kBack) || !second->waits ||
       !has(compositor, 0, kKept) || !has(compositor, 1, kBack)) {
     failures += report("the program did not come back to its window");
+  }
+
+  // It keeps the focus through a lock, with no program and, as no Shell runs, nothing drawing it.
+  if (!focused(compositor, second->window)) {
+    failures += report("the window does not have the focus");
+  }
+  if (!compositor.lockRequest().send().wait().ok() ||
+      !compositor.unlockRequest().send().wait().ok() || !focused(compositor, second->window)) {
+    failures += report("unlocking the session did not give the window the focus back");
   }
 
   auto closing = compositor.closeAsleepRequest();

@@ -4611,8 +4611,7 @@ bool Screen::showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint3
 Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
   if (hud.place == desktop::compositor::HudPlace::kOver) {
     const auto *over = entryFor(hud.over);
-    if (!over || over->server->finished() || over->trusted || !visible(hud.over) ||
-        over->content.empty()) {
+    if (!over || over->gone() || over->trusted || !visible(hud.over) || over->content.empty()) {
       return {};
     }
     using desktop::compositor::logicalAt;
@@ -8760,7 +8759,7 @@ uint32_t Screen::successorOf(uint32_t popup) {
   }
   // Every popup between has gone, as when a whole menu closes at once.
   const auto *window = entryFor(root);
-  return window && !window->server->finished() && visible(root) ? root : 0;
+  return window && !window->gone() && visible(root) ? root : 0;
 }
 
 void Screen::present(uint32_t window, bool fullscreen) {
@@ -12976,8 +12975,8 @@ void Screen::unlockSession() {
   ++lockedGeneration_;
   idle_.lock(false, monotonicNow());
   countDown(true);
-  auto *had = entryFor(lockedFocus_);
-  arrange((had && !had->server->finished()) ? lockedFocus_ : 0);
+  const auto *had = entryFor(lockedFocus_);
+  arrange((had && !had->gone()) ? lockedFocus_ : 0);
   answerLocked();
   desktop::base::logInfo("The session is unlocked.");
   wake();
