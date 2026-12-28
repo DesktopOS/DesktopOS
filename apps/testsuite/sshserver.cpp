@@ -48,6 +48,11 @@ constexpr const char *kFile = "/User/State/Policy/RemoteLogin.json";
 constexpr const char *kOther =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
 
+// What zsh prints, as JSON has it, once it reads the line typed at its prompt. A step waits for
+// that, or for what the line typed does not hold itself, since a terminal echoes what is typed too
+// early.
+const std::string kPrompt = R"(\u001b[?2004h)";
+
 struct Answer {
   int status = -1;
   std::string text;
@@ -340,9 +345,12 @@ int useSshServer() {
 
   // A login shell on a terminal of the other computer's size, which Ctrl-C reaches.
   said = suite.login(
-      R"("kind": "terminal", "rows": 31, "columns": 97, "steps": [["% ", "stty size; print $TERM; print $((6 * 7)); [[ -o login ]] && print as login\n"], ["as login\r", "sleep 100\n"], ["sleep 100", "\u0003"], ["% ", "print interrupted $?\n"], ["interrupted 130", "exit 5\n"]])");
+      R"("kind": "terminal", "rows": 31, "columns": 97, "steps": [[")" + kPrompt +
+      R"(", "stty size; print $TERM; [[ -o login ]] && print login $((6 * 7))\n"], [")" + kPrompt +
+      R"(", "print waiting $((6 * 7)); sleep 100\n"], ["waiting 42", "\u0003"], [")" + kPrompt +
+      R"(", "print interrupted $?\n"], [")" + kPrompt + R"(", "exit 5\n"]])");
   suite.expect((said.status == 5) && contains(said, "31 97") && contains(said, "xterm-256color") &&
-                   contains(said, "42") && contains(said, "interrupted 130"),
+                   contains(said, "login 42") && contains(said, "interrupted 130"),
                "a shell on a terminal", said);
   said = suite.login(R"("kind": "terminal", "command": "tty; print on a terminal", "steps": [])");
   suite.expect(!said.status && contains(said, "on a terminal"), "a command on a terminal", said);
@@ -351,7 +359,9 @@ int useSshServer() {
   // had the terminal answer is dropped, as is what was typed as it opened, and the shell goes on
   // when it ends.
   said = suite.login(
-      R"("kind": "terminal", "steps": [["% ", "print -n '\\e[5;5H\\e[6n'; tui; print back $?\n"], ["Application", "print typed early\n"], ["", "\u0003", 2], ["back 0", "exit 4\n"]])");
+      R"("kind": "terminal", "steps": [[")" + kPrompt +
+      R"(", "print -n '\\e[5;5H\\e[6n'; tui; print back $?\n"], ["Application", "print typed early\n"], ["", "\u0003", 2], ["back 0", ""], [")" +
+      kPrompt + R"(", "exit 4\n"]])");
   suite.expect((said.status == 4) && !contains(said, "typed early"), "Text UI in a session", said);
 
   // `run`: a program as itself on the session's terminal, told of its size and of Ctrl-C, whose
