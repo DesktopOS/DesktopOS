@@ -11,8 +11,13 @@ tui Settings     # Settings' window
 ```
 
 The launcher lists it as Text UI, which opens it on its lists in a Terminal of its own; the
-launcher's Run row takes a window's name after it. It declares `windows:automate`, which a shell
-cannot start it with ([full access](../../library/loader.md#bounded-launches)).
+launcher's Run row takes a window's name after it, as [`run`](../../services/ssh.md#run) does over SSH.
+
+It declares `windows:automate`, which a shell cannot start it with
+([full access](../../library/loader.md#bounded-launches)). Typed at a prompt it has the Open service
+open its launcher entry instead, on its lists whatever window was named: in a Terminal of its own on
+the desktop, and over SSH [on the same terminal](../../services/ssh.md#a-second-terminal), where it
+waits and ends with the entry's status. The entry passes `--here`, with which it never does.
 
 **The window** is named as [`hey`](../hey/README.md) names it.
 

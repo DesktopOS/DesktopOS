@@ -37,10 +37,6 @@
 #include "monitor_wrap.h"
 
 #include "server.h"
-#include "../../../services/ssh/protocol.h"
-
-/* How often SshServer hears that the client sent something, in seconds. */
-#define INPUT_INTERVAL 10
 /* clang-format on */
 
 extern ServerOptions options;
@@ -65,28 +61,10 @@ int mm_pty_allocate(int *ptyfd, int *ttyfd, char *namebuf, size_t namebuflen) {
 void mm_session_pty_cleanup2(Session *s) {
   if (s->ttyfd == -1)
     return;
+  session_released(s->chanid);
   if (s->ptymaster != -1)
     close(s->ptymaster);
   s->ttyfd = -1;
-}
-
-/*
- * What the client typed, or sent a program or a forwarded port. SshServer keeps the computer awake
- * for a session in use, and cannot itself tell this from the rest of what a client sends.
- */
-int session_input_data(int type, uint32_t sequence, struct ssh *ssh) {
-  static time_t said;
-  struct sshbuf *m;
-  time_t now = monotime();
-
-  if (said == 0 || now >= said + INPUT_INTERVAL) {
-    said = now;
-    if ((m = sshbuf_new()) == NULL)
-      fatal_f("sshbuf_new failed");
-    server_send(SSH_MESSAGE_INPUT, m);
-    sshbuf_free(m);
-  }
-  return channel_input_data(type, sequence, ssh);
 }
 
 int main(void) {

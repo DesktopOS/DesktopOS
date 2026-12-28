@@ -218,12 +218,13 @@ bool stayAwake(bool awake) {
          store->save(error);
 }
 
-bool keep(const std::string &key, bool enabled, bool tunnels, const char *profile) {
+bool keep(const std::string &key, bool enabled, bool tunnels, const char *profile,
+          bool run = false) {
   std::ofstream out(kFile, std::ios::trunc);
   out << R"({"enabled": )" << (enabled ? "true" : "false") << R"(, "tunnels": )"
       << (tunnels ? "true" : "false") << R"(, "keys": [{"key": ")" << key
-      << R"(", "name": "Build machine", "profile": ")" << profile
-      << R"(", "run": false}, {"key": ")" << kOther
+      << R"(", "name": "Build machine", "profile": ")" << profile << R"(", "run": )"
+      << (run ? "true" : "false") << R"(}, {"key": ")" << kOther
       << R"(", "name": "Other", "profile": "Full access", "run": false}]})";
   return out.good();
 }
@@ -281,7 +282,7 @@ int useSshServer() {
   (void)mkdir("/User/State", 0700);
   (void)mkdir("/User/State/Policy", 0700);
   std::string fingerprint;
-  if (!keep(key, true, false, "Full access") || !heard() || !follow([&](auto login) {
+  if (!keep(key, true, false, "Full access", true) || !heard() || !follow([&](auto login) {
         fingerprint = login.getFingerprint().cStr();
         return !fingerprint.empty();
       })) {
@@ -345,6 +346,39 @@ int useSshServer() {
                "a shell on a terminal", said);
   said = suite.login(R"("kind": "terminal", "command": "tty; print on a terminal", "steps": [])");
   suite.expect(!said.status && contains(said, "on a terminal"), "a command on a terminal", said);
+
+  // Text UI on a second terminal, since the shell cannot start it with the windows: what the shell
+  // had the terminal answer is dropped, as is what was typed as it opened, and the shell goes on
+  // when it ends.
+  said = suite.login(
+      R"("kind": "terminal", "steps": [["% ", "print -n '\\e[5;5H\\e[6n'; tui; print back $?\n"], ["Application", "print typed early\n"], ["", "\u0003", 2], ["back 0", "exit 4\n"]])");
+  suite.expect((said.status == 4) && !contains(said, "typed early"), "Text UI in a session", said);
+
+  // `run`: a program as itself on the session's terminal, told of its size and of Ctrl-C, whose
+  // status is the login's.
+  said = suite.login(
+      R"("kind": "terminal", "command": "run tui", "steps": [["Application", "\u0003"]])");
+  suite.expect(!said.status && contains(said, "Application"), "run", said);
+  said = suite.login(
+      R"("kind": "terminal", "rows": 31, "columns": 97, "command": "run zsh -c \"stty size; print $TERM; exit 7\"")");
+  suite.expect((said.status == 7) && contains(said, "31 97") && contains(said, "xterm-256color"),
+               "a command line that run splits", said);
+  said = suite.login(
+      R"("kind": "terminal", "command": "run zsh -c \"print there; sleep 100\"", "steps": [["there", "\u0003", 1]])");
+  suite.expect((said.status == 255) && contains(said, "there\r\n^C"), "interrupting run", said);
+  said = suite.login(R"("kind": "terminal", "command": "run nothing-of-the-kind")");
+  suite.expect((said.status == 127) && contains(said, "not found"), "running nothing", said);
+  said = suite.command("run tui");
+  suite.expect((said.status == 1) && contains(said, "needs a terminal"), "run on no terminal",
+               said);
+  auto less = policy.keepRemoteKeyRequest();
+  less.setLine(key);
+  less.setName("Build machine");
+  less.setProfile("Full access");
+  auto taken = less.send().wait().ok();
+  said = suite.login(R"("kind": "terminal", "command": "run tui")");
+  suite.expect(taken && (said.status == 126) && contains(said, "cannot start system programs"),
+               "run by a key that may not", said);
 
   // A session is listed while it lasts, and ends when it is ended.
   auto none = [](auto login) { return login.getSessions().size() == 0; };

@@ -53,7 +53,8 @@ endforeach
 openssh_c_args = openssh_flags + user_program_flags + user_visibility_flags + user_include
 
 # scp.c and sftp.c, starting ssh with posix_spawn rather than fork, session.c, starting shells and
-# commands with it, and serverloop.c, giving SshSession what the client sends first.
+# commands with it, and serverloop.c, giving SshSession what the client sends first and waiting for
+# what else it serves.
 openssh_generated = custom_target(
   'openssh-port-generated',
   input: [
@@ -144,13 +145,16 @@ openssh_server = static_library(
   c_args: openssh_c_args + ['-I' + meson.current_source_dir() / 'server'],
   pic: false,
 )
-foreach name, main : {'SshLogin': 'sshlogin.c', 'SshSession': 'sshsession.c'}
-  program_sources += {name: []}
+foreach name, sources : {
+  'SshLogin': files('server/sshlogin.c'),
+  'SshSession': files('server/sshsession.c', 'server/terminals.c'),
+}
+  program_sources += {name: (name == 'SshSession') ? files('server/second.cpp') : []}
   program_archives += {
     name: [
       static_library(
         'openssh-' + name,
-        files('server' / main),
+        sources,
         sources: system_call_generated_headers,
         c_args: openssh_c_args,
         pic: false,

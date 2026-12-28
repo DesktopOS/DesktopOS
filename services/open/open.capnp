@@ -33,8 +33,15 @@ interface Open {
   # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled
   # when the person declined to open it on its review sheet; kBusy when a running instance has
   # left the openings it was given unread.
+  #
+  # For a caller in a remote session, a program that runs in a terminal is given a second one in the
+  # session instead of a Terminal's window, and `attached` is set: the caller's own terminal is
+  # given over to it until it ends, so the caller waits for the process
+  # (services/ssh.md#a-second-terminal). kNotReady when the session has no terminal; kBusy while
+  # another program has it; kTimedOut when it does not answer; and kRemote for an application that
+  # would have to be reviewed first.
   application @0 (path :Text, entry :Text, intent :Intent, kept :Text, behind :Bool)
-      -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
+      -> (process :UInt32 $Rpc.handle(process), delivered :Bool, attached :Bool);
 
   # Runs a command line as a person typing it in the launcher would: `arguments` name the program,
   # as a bare name or an absolute path, and what it is given, without expansion. With `terminal`, a
@@ -248,6 +255,20 @@ interface Open {
   # The process handle can also end it. kAccessDenied unless the caller was given `open:linux`,
   # which only VmManager declares; kInvalid for another `guest`.
   linux @18 (guest :Text) -> (process :UInt32 $Rpc.handle(process));
+
+  # Runs a command line as `command` does with `terminal`, in the remote session `session` and on its
+  # terminal, as the SSH server does for a client's `run` (services/ssh.md#run). `pages` and `event`
+  # are the end of the terminal programs have, as Ssh.terminal gives one, `type` and `color` its TERM
+  # and COLORTERM. A program that opens windows is started as well, with the terminal for its
+  # output.
+  #
+  # The process handle can also tell the program of what happens at its terminal. kAccessDenied
+  # unless the caller was given `open:remote`, which only the SSH server declares; kInvalid for no
+  # session; kRemote for a program that would have to be reviewed first; and otherwise as `command`
+  # fails.
+  remoteCommand @19 (arguments :List(Text), session :UInt64, pages :UInt32 $Rpc.handle(pageset),
+                     event :UInt32 $Rpc.handle(event), type :Text, color :Text)
+      -> (process :UInt32 $Rpc.handle(process));
 }
 
 # A launch entry an application keeps for itself (Open.keepEntry). The bounds are

@@ -14,7 +14,8 @@
  * services/ssh.md#the-programs.
  *
  * Each message is a 32-bit length, then a byte naming it and what follows it, in SSH's own
- * encoding: 32-bit numbers most significant byte first, and strings after their length. */
+ * encoding: 32-bit numbers most significant byte first, and strings after their length. The
+ * descriptors some carry come with the message's first byte. */
 
 /* The descriptors each is started with. */
 #define SSH_CONNECTION_DESCRIPTOR 0
@@ -51,6 +52,28 @@ enum ssh_message {
 
   /* From SshSession: the client typed or sent something. Said at most once in ten seconds. */
   SSH_MESSAGE_INPUT = 9,
+
+  /* To SshSession: open a second terminal over the one the client last typed at. Not said again
+   * until it has answered with SSH_MESSAGE_OPENED: an enum ssh_opened, a number SshSession knows
+   * the terminal by, and TERM and COLORTERM as the client has them. With SSH_OPENED it carries two
+   * descriptors holding the end programs have, its pages and its event. */
+  SSH_MESSAGE_TERMINAL = 10,
+  SSH_MESSAGE_OPENED = 11,
+
+  /* To SshSession: a terminal's number, with a descriptor holding the program that has it, which is
+   * told of Ctrl-C, of the terminal's size and of its going away. */
+  SSH_MESSAGE_PROGRAM = 12,
+
+  /* From SshSession: run a command as itself on a session's terminal: a number as above, the
+   * command, TERM and COLORTERM, with the descriptors above. It is answered once the command has
+   * ended or could not be started: the number, its status as waitpid gives one, and what to say of
+   * it. */
+  SSH_MESSAGE_RUN = 13,
+  SSH_MESSAGE_ENDED = 14,
 };
+
+/* What became of a second terminal: there is one, the client has no terminal to have one over, that
+ * already has one, or it answered nothing. */
+enum ssh_opened { SSH_OPENED = 0, SSH_NO_TERMINAL = 1, SSH_IN_USE = 2, SSH_SILENT = 3 };
 
 #endif

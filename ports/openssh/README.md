@@ -70,16 +70,22 @@ those of `sshd` and the monitor.
 - **Handing over.** SshLogin sends the connection's state with `ssh_packet_get_state`, as upstream's
   does when it re-executes itself, and SshSession takes it up with `ssh_packet_set_state`.
 - **Configuration.** It is text in `server.c`, in the language of `sshd_config`: public keys alone,
-  ports forwarded, and nothing else: no agent, X11 or tunnel devices. No file is read. Diffie-Hellman groups of the server's choosing are off, since
-  they come from a file of them.
+  ports forwarded, and nothing else: no agent, X11 or tunnel devices. No file is read. Diffie-Hellman
+  groups of the server's choosing are off, since they come from a file of them.
 - **Starting programs.** `openssh-port.py` rewrites the end of `session.c`. A command or shell
   starts with `posix_spawn`, on pipes or on a terminal of [its
   own](../../services/terminal.md#pseudoterminals) that it owns from the start. Its environment
   begins with SshSession's, and `PATH` has the applications' folders. There is no mail spool, login
   record, `~/.ssh/rc` or `~/.ssh/environment`.
 - **Terminal output** has a carriage return put before each line feed, by a filter on the channel.
-- **Input.** `openssh-port.py` has `serverloop.c` give SshSession what the client sends a channel
-  before upstream's `channel_input_data` has it, so SshServer can be told a session is in use.
+- **Terminals of others' programs.** [terminals.c](server/terminals.c) has SshServer start programs
+  on [a second terminal](../../services/ssh.md#a-second-terminal), which
+  [second.cpp](server/second.cpp) holds, and on a session's own for
+  [`run`](../../services/ssh.md#run). `openssh-port.py` has `serverloop.c` wait for SshServer and those
+  terminals beside the connection, and give what the client sends a channel to `terminals.c` before
+  upstream's `channel_input_data` has it. While a second terminal is open the channel is without the
+  descriptor it reads the shell's from.
+- **Input.** The same call tells SshServer that a session is in use.
 
 ## Configuration
 

@@ -345,6 +345,7 @@ program_sources += {'Opener': files('open/open.cpp', 'open/chooser.cpp')}
 program_schemas += {
   'Opener': [
     'open',
+    'ssh',
     'crashreporter',
     'vms',
     'loader',
@@ -463,6 +464,7 @@ program_sources += {
 program_schemas += {
   'SshServer': [
     'ssh',
+    'open',
     'keys',
     'policy',
     'power',

@@ -29,6 +29,8 @@
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
+#include <open.rpc.h>
+#include <open/command.h>
 #include <policy.rpc.h>
 #include <poll.h>
 #include <power.rpc.h>
@@ -64,6 +66,9 @@ constexpr size_t kMostSessions = 32;
 // Whether the machine stays awake for other computers to log in while it is plugged in.
 constexpr const char *kPower = "system.power";
 constexpr const char *kAwake = "awakeForRemoteLogin";
+
+// The scope of `ssh` that lets the Open service have terminals in sessions.
+constexpr std::string_view kTerminalScope = "terminal";
 
 // How long to wait before asking a service that failed again.
 constexpr auto kRetry = std::chrono::seconds(2);
@@ -266,6 +271,49 @@ public:
       }
     }
     executor_.post([this] { awakeChanged_.notify(); });
+  }
+
+  void run(Connection &connection, std::string command, SessionTerminal terminal) override {
+    base::logInfo("%s runs %s.", connection.loggedIn()->name.c_str(), logged(command).c_str());
+    executor_.post([this, session = connection.session(), command = std::move(command),
+                    held = std::make_shared<SessionTerminal>(std::move(terminal))] {
+      executor_.spawn(runCommand(session, command, std::move(*held)));
+    });
+  }
+
+  // A second terminal in a session, for the Open service.
+  base::Async<SessionTerminal> openTerminal(uint64_t session) {
+    struct Answer {
+      explicit Answer(base::Executor &executor) : given(executor) {}
+      std::optional<SessionTerminal> terminal;
+      base::Waiters given;
+    };
+    auto answer = std::make_shared<Answer>(executor_);
+    {
+      std::lock_guard held(lock_);
+      auto *served = find(session);
+      if (!served) {
+        co_return SessionTerminal();
+      }
+      served->connection->openTerminal([this, answer](SessionTerminal terminal) {
+        auto held = std::make_shared<SessionTerminal>(std::move(terminal));
+        executor_.post([answer, held] {
+          answer->terminal = std::move(*held);
+          answer->given.notify();
+        });
+      });
+    }
+    while (!answer->terminal) {
+      co_await answer->given;
+    }
+    co_return std::move(*answer->terminal);
+  }
+
+  void started(uint64_t session, uint32_t terminal, base::Process program) {
+    std::lock_guard held(lock_);
+    if (auto *served = find(session)) {
+      served->connection->started(terminal, std::move(program));
+    }
   }
 
   void ended(Connection &connection) override {
@@ -490,6 +538,72 @@ private:
           })) {
         return session;
       }
+    }
+  }
+
+  void finish(uint64_t session, uint32_t terminal, int status, std::string text) {
+    std::lock_guard held(lock_);
+    if (auto *served = find(session)) {
+      served->connection->finished(terminal, status, std::move(text));
+    }
+  }
+
+  // Has the Open service start a client's `run` as itself on the session's terminal, and tells the
+  // connection when it has ended. See services/ssh.md#run.
+  base::Task runCommand(uint64_t session, std::string command, SessionTerminal terminal) {
+    auto number = terminal.number;
+    auto words = open::splitCommand(command);
+    if (words.empty()) {
+      finish(session, number, kExitNotRun << 8, "usage: run <program> [<argument>]...\n");
+      co_return;
+    }
+    auto opened = co_await base::openService(executor_, "open");
+    if (!opened.ok()) {
+      finish(session, number, kExitNotRun << 8,
+             "run: could not reach the Open service: error " +
+                 std::to_string(static_cast<long>(opened.status())) + "\n");
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.remoteCommandRequest();
+    auto arguments = request.initArguments(static_cast<unsigned>(words.size()));
+    for (unsigned index = 0; index < arguments.size(); ++index) {
+      arguments.set(index, words[index].c_str());
+    }
+    request.setSession(session);
+    request.setType(terminal.type.c_str());
+    request.setColor(terminal.color.c_str());
+    request.handles.pages = std::move(terminal.pages);
+    request.handles.event = std::move(terminal.event);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      auto missing = answer.status() == SystemCallError::kNotFound;
+      finish(session, number, (missing ? kExitNotFound : kExitNotRun) << 8,
+             "run: " + why(words.front(), answer.status()) + "\n");
+      co_return;
+    }
+
+    auto process = answer.handles.process.take();
+    started(session, number, process.duplicate());
+    (void)co_await base::Awaitable(executor_, process.handle());
+    auto code = 0l;
+    (void)process.tryExitCode(&code);
+    auto signal = exitSignal(code);
+    finish(session, number, signal ? signal : static_cast<int>((code & 0xff) << 8), {});
+  }
+
+  // Why `run` could not start `program`.
+  static std::string why(const std::string &program, SystemCallError status) {
+    switch (status) {
+    case SystemCallError::kNotFound:
+      return program + ": not found";
+    case SystemCallError::kRemote:
+      return "Answer this at the computer.";
+    default:
+      return program + " could not be started: error " + std::to_string(static_cast<long>(status));
     }
   }
 
@@ -750,30 +864,83 @@ private:
 
 class Connected final : public rpc::Ssh::Service {
 public:
+  Connected(Server &server, bool mayTerminal) : server_(server), mayTerminal_(mayTerminal) {}
+
   base::rpc::Handled started(StartedContext context) override {
     context.reply();
     co_return;
   }
-};
 
-class Provided final : public rpc::Provider::Service {
-public:
-  explicit Provided(base::Executor &executor) : executor_(executor) {}
+  base::rpc::Handled terminal(TerminalContext context) override {
+    if (!mayTerminal_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto opened = co_await server_.openTerminal(context.params().getSession());
+    if (opened.opened != SSH_OPENED) {
+      context.fail((opened.opened == SSH_IN_USE)   ? SystemCallError::kBusy
+                   : (opened.opened == SSH_SILENT) ? SystemCallError::kTimedOut
+                                                   : SystemCallError::kNotReady);
+      co_return;
+    }
+    auto results = context.results();
+    results.setTerminal(opened.number);
+    results.setType(opened.type.c_str());
+    results.setColor(opened.color.c_str());
+    context.handles.pages = std::move(opened.pages);
+    context.handles.event = std::move(opened.event);
+    context.reply();
+    co_return;
+  }
 
-  base::rpc::Handled connect(ConnectContext context) override {
-    std::erase_if(callers_,
-                  [](const auto &caller) { return caller->finished() && caller->idle(); });
-    callers_.push_back(std::make_unique<rpc::Ssh::Server>(
-        executor_, context.paramHandles.client.take(), service_));
-    callers_.back()->start();
+  base::rpc::Handled program(ProgramContext context) override {
+    if (!mayTerminal_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    server_.started(context.params().getSession(), context.params().getTerminal(),
+                    context.paramHandles.process.take());
     context.reply();
     co_return;
   }
 
 private:
+  Server &server_;
+  bool mayTerminal_;
+};
+
+class Provided final : public rpc::Provider::Service {
+public:
+  Provided(base::Executor &executor, Server &server) : executor_(executor), served_(server) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    std::erase_if(callers_, [](const Caller &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
+    auto mayTerminal = false;
+    for (auto scope : context.params().getScopes()) {
+      mayTerminal = mayTerminal || (std::string_view(scope.cStr()) == kTerminalScope);
+    }
+    Caller caller;
+    caller.connected = std::make_unique<Connected>(served_, mayTerminal);
+    caller.server = std::make_unique<rpc::Ssh::Server>(
+        executor_, context.paramHandles.client.take(), *caller.connected);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
+private:
+  // The server is declared after what it answers through, so it is destroyed first.
+  struct Caller {
+    std::unique_ptr<Connected> connected;
+    std::unique_ptr<rpc::Ssh::Server> server;
+  };
+
   base::Executor &executor_;
-  Connected service_;
-  std::vector<std::unique_ptr<rpc::Ssh::Server>> callers_;
+  Server &served_;
+  std::vector<Caller> callers_;
 };
 } // namespace
 } // namespace desktop::ssh
@@ -792,7 +959,7 @@ int main(int, char *[], char *[]) {
 
   try {
     desktop::ssh::Server served(executor);
-    desktop::ssh::Provided provided(executor);
+    desktop::ssh::Provided provided(executor, served);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(served.run());

@@ -19,7 +19,8 @@ a bundle's, and `entry` names one of that program's [launch entries](../apps/she
 whose arguments it starts with, or is empty for none. A path the catalog does not list, or an entry
 the program does not have, is `kNotFound`, so a caller can start only what is installed, with only
 the arguments its own manifest gives it. A program that opens no windows runs in a Terminal of its
-own, unless it is given an intent, which a Terminal could not pass on. An application declaring a
+own, unless it is given an intent, which a Terminal could not pass on, or for a caller in a remote
+session on [a second terminal there](ssh.md#a-second-terminal). An application declaring a
 [single instance](#single-instances) that is already running is given the opening there instead. A
 [Linux tool](vms.md#linux-tools) has no program of its own to start, so `linux` is started for it, in
 a Terminal.
@@ -64,6 +65,10 @@ before it starts it again.
 `Open.linux` starts `linux --serve` for a Linux guest, which runs the [host's commands that its
 applications ask for](vms.md#desktop-commands-of-applications), as itself and in the background. Only a
 caller given `open:linux` may ask, which only VmManager declares, and it chooses nothing but the guest.
+
+`Open.remoteCommand` runs a command line as `Open.command` does, in a remote session and on a terminal
+it is given, for [`run`](ssh.md#run) in a login over SSH. Only a caller given `open:remote` may ask,
+which only the SSH server declares and no bundle may. Its process can also be told of Ctrl-C.
 
 ## Intents
 

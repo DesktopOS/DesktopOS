@@ -77,9 +77,10 @@ constexpr int kFarther = 64;
 
 int usage(int status) {
   fprintf(status ? stderr : stdout,
-          "usage: tui [<window>]\n"
+          "usage: tui [--here] [<window>]\n"
           "  show a window as text, or list the windows and applications to choose from\n"
           "  <window>  its number, application or title\n"
+          "  --here    fail where the windows are out of reach, instead of opening Text UI\n"
           "\n"
           "  Tab and the arrows move, Enter uses a control, q leaves a window, Ctrl+C quits.\n"
           "  h hides the window, v goes to it, x closes it.\n"
@@ -97,6 +98,8 @@ std::string why(SystemCallError status) {
     return "it does not do that";
   case SystemCallError::kNotReady:
     return "it is disabled";
+  case SystemCallError::kBusy:
+    return "another program has the terminal";
   case SystemCallError::kInvalid:
     return "it does not take that value";
   case SystemCallError::kNoMemory:
@@ -203,7 +206,7 @@ void signaled(int signal) { (signal == SIGWINCH ? resized : ended) = true; }
 
 class Program {
 public:
-  explicit Program(std::string name) : name_(std::move(name)), desktop_(executor_) {}
+  Program(std::string name, bool here) : name_(std::move(name)), here_(here), desktop_(executor_) {}
 
   int run(bool interactive) {
     if (!executor_.valid()) {
@@ -243,6 +246,10 @@ private:
     if (status == SystemCallError::kSuccess) {
       status = co_await desktop_.workspaces(workspaces_, 0, &arranged_);
     }
+    if (status == SystemCallError::kAccessDenied && interactive_ && !here_) {
+      co_await openItself();
+      co_return;
+    }
     if (status != SystemCallError::kSuccess) {
       finish("the windows could not be listed: " + why(status));
       co_return;
@@ -274,6 +281,48 @@ private:
   }
 
   // Ends the program, saying why once the terminal is as it was.
+  // Has the Open service open this as itself, with the windows whoever started it could not lend:
+  // in a remote session on a second terminal there, whose end this waits for, and on the desktop in
+  // a Terminal of its own. See services/ssh.md#a-second-terminal.
+  base::Async<bool> openItself() {
+    (void)catalog_.read();
+    auto entries = catalog_.entries();
+    auto entry = std::ranges::find_if(entries, [](const applications::Entry &each) {
+      return each.bundle.empty() && each.kept.empty() && (each.program == "tui");
+    });
+    auto opened = co_await base::openService(executor_, "open");
+    auto status = opened.status();
+    if (opened.ok() && (entry != entries.end())) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Open::kInterfaceId);
+      transport.start();
+      auto request = rpc::Open::Client(transport).applicationRequest();
+      request.setPath(entry->path.c_str());
+      request.setEntry(entry->name.c_str());
+      auto answer = co_await request.send();
+      transport.stop();
+      if (answer.ok()) {
+        auto ended = 0l;
+        if (answer.results().getAttached()) {
+          auto process = answer.handles.process.take();
+          (void)co_await base::Awaitable(executor_, process.handle());
+          (void)process.tryExitCode(&ended);
+        }
+        finish();
+        auto signal = exitSignal(ended);
+        result_ = signal ? 128 + signal : static_cast<int>(ended & 0xff);
+        co_return true;
+      }
+      status = answer.status();
+    }
+    finish(status == SystemCallError::kNotReady ? "this needs a terminal: ssh -t"
+           : status == SystemCallError::kBusy   ? "another program has this terminal"
+           : status == SystemCallError::kTimedOut
+               ? "the terminal did not answer"
+               : "the windows could not be listed: " + why(SystemCallError::kAccessDenied));
+    co_return false;
+  }
+
   void finish(std::string said = {}) {
     result_ = said.empty() ? 0 : 1;
     said_ = std::move(said);
@@ -1084,6 +1133,7 @@ private:
   }
 
   std::string name_; // The window asked for, or empty for the list.
+  bool here_;        // Whether it may not open itself instead.
   bool interactive_ = false;
   bool running_ = true;
   int result_ = 0;
@@ -1151,16 +1201,18 @@ private:
 
 int main(int argc, char **argv, char **) {
   std::string name;
-  if (argc > 2) {
-    return usage(2);
-  }
-  if (argc == 2) {
-    name = argv[1];
-    if (name == "-h" || name == "--help") {
+  bool here = false;
+  for (int index = 1; index < argc; ++index) {
+    std::string argument = argv[index];
+    if (argument == "-h" || argument == "--help") {
       return usage(0);
     }
-    if (name.empty() || name.front() == '-') {
+    if (argument == "--here" && !here) {
+      here = true;
+    } else if (argument.empty() || argument.front() == '-' || !name.empty()) {
       return usage(2);
+    } else {
+      name = std::move(argument);
     }
   }
   struct sigaction action = {};
@@ -1168,5 +1220,5 @@ int main(int argc, char **argv, char **) {
   for (auto signal : {SIGWINCH, SIGTERM, SIGHUP, SIGINT}) {
     sigaction(signal, &action, nullptr);
   }
-  return Program(std::move(name)).run(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));
+  return Program(std::move(name), here).run(isatty(STDIN_FILENO) && isatty(STDOUT_FILENO));
 }

@@ -219,6 +219,39 @@ SESSION_DO_EXEC_NO_PTY = r"""
 start_program(struct ssh *ssh, Session *s, const char *command, int in,
     int out, int err);
 
+/* What follows `run` in a command SshServer is to run, not a shell, or NULL. */
+static const char *
+command_to_run(const char *command)
+{
+    if (command == NULL || strncmp(command, "run", 3) != 0 ||
+        (command[3] != ' ' && command[3] != '\0'))
+        return NULL;
+    return command + 3 + strspn(command + 3, " ");
+}
+
+static Session *session_by_channel(int id);
+
+/* What a client's terminal is, for a channel whose session has one. */
+int
+session_terminal(int channel, unsigned *rows, unsigned *columns,
+    const char **type, const char **color)
+{
+    Session *s = session_by_channel(channel);
+    u_int i;
+
+    if (s == NULL || s->ttyfd == -1)
+        return 0;
+    *rows = s->row;
+    *columns = s->col;
+    *type = s->term;
+    *color = NULL;
+    for (i = 0; i < s->num_env; i++) {
+        if (strcmp(s->env[i].name, "COLORTERM") == 0)
+            *color = s->env[i].val;
+    }
+    return 1;
+}
+
 static void
 inherit_environment(char ***env, u_int *envsize)
 {
@@ -266,6 +299,8 @@ do_exec_no_pty(struct ssh *ssh, Session *s, const char *command)
 
     if (s == NULL)
         fatal("do_exec_no_pty: no session");
+    if (command_to_run(command) != NULL)
+        command = "print -u2 'run needs a terminal: ssh -t'; exit 1";
     if (pipe(pin) == -1) {
         error_f("pipe in: %.100s", strerror(errno));
         return -1;
@@ -324,6 +359,7 @@ terminal_output(struct ssh *ssh, struct Channel *c, char *text, int length)
 int
 do_exec_pty(struct ssh *ssh, Session *s, const char *command)
 {
+    const char *run = command_to_run(command);
     int fdout, ptymaster, started;
 
     if (s == NULL)
@@ -338,9 +374,16 @@ do_exec_pty(struct ssh *ssh, Session *s, const char *command)
         close(s->ptyfd);
         return -1;
     }
-    started = start_program(ssh, s, command, s->ttyfd, s->ttyfd, s->ttyfd);
-    close(s->ttyfd);
+    /* SshServer's to start, which then has the ends of the terminal, or a shell's. */
+    if (run != NULL) {
+        s->pid = session_run(s->chanid, run, dup(ptymaster), s->ttyfd);
+        started = s->pid == -1 ? -1 : 0;
+    } else {
+        started = start_program(ssh, s, command, s->ttyfd, s->ttyfd, s->ttyfd);
+        close(s->ttyfd);
+    }
     if (started == -1) {
+        s->pid = 0;
         close(fdout);
         close(ptymaster);
         close(s->ptyfd);
@@ -348,7 +391,7 @@ do_exec_pty(struct ssh *ssh, Session *s, const char *command)
     }
 
     /* What hears of Ctrl-C and of the window's size. */
-    if (tcsetpgrp(ptymaster, s->pid) == -1)
+    if (run == NULL && tcsetpgrp(ptymaster, s->pid) == -1)
         error_f("tcsetpgrp: %s", strerror(errno));
 
     s->ptymaster = ptymaster;
@@ -417,7 +460,7 @@ def rewrite_session(source: str) -> str:
     source = replace_function(
         source,
         "int\ndo_exec_pty(struct ssh *ssh, Session *s, const char *command)",
-        "static int" + SESSION_DO_EXEC_PTY,
+        "int" + SESSION_DO_EXEC_PTY,
     )
     source = replace_once(source, "void\tdo_child(struct ssh *, Session *, const char *);\n", "")
     source = replace_function(
@@ -432,6 +475,13 @@ def rewrite_session(source: str) -> str:
         source,
         '\t\tchild_set_env(&env, &envsize, "PATH",\n\t\t    s->pw->pw_uid == 0 ?  SUPERUSER_PATH : _PATH_STDPATH);\n',
         "\t\tadd_applications(&env, &envsize);\n",
+    )
+    source = replace_once(source, '#include "session.h"\n', '#include "session.h"\n#include "server.h"\n')
+    source = replace_once(
+        source,
+        "\tpty_change_window_size(s->ptyfd, s->row, s->col, s->xpixel, s->ypixel);\n\treturn 1;\n",
+        "\tpty_change_window_size(s->ptyfd, s->row, s->col, s->xpixel, s->ypixel);\n"
+        "\tsession_resized(s->chanid, s->row, s->col);\n\treturn 1;\n",
     )
     # There is no mail spool, which a shell would go on looking at.
     source = replace_once(
@@ -452,10 +502,22 @@ def rewrite_session(source: str) -> str:
 
 
 def rewrite_server_loop(source: str) -> str:
-    # sshsession.c's, which passes it on to channel_input_data.
+    # terminals.c's, which passes on what is not a second terminal's to channel_input_data, and waits
+    # for SshServer and those terminals beside the connection and the channels.
     source = replace_once(source, '#include "serverloop.h"\n', '#include "serverloop.h"\n#include "server.h"\n')
-    return replace_once(
+    source = replace_once(
         source, "SSH2_MSG_CHANNEL_DATA, &channel_input_data);", "SSH2_MSG_CHANNEL_DATA, &session_input_data);"
+    )
+    source = replace_once(
+        source,
+        "\tchannel_prepare_poll(ssh, pfdp, npfd_allocp, npfd_activep, 2, &timeout);\n",
+        "\tchannel_prepare_poll(ssh, pfdp, npfd_allocp, npfd_activep,\n\t    2 + SESSION_WAITS, &timeout);\n"
+        "\tsession_prepare_wait(ssh, *pfdp + 2, &timeout);\n",
+    )
+    return replace_once(
+        source,
+        "\t\tchannel_after_poll(ssh, pfd, npfd_active);\n",
+        "\t\tchannel_after_poll(ssh, pfd, npfd_active);\n\t\tsession_after_wait(ssh, pfd + 2);\n",
     )
 
 

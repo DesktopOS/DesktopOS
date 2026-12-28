@@ -1,5 +1,5 @@
 {
   "program": "Opener",
   "services": ["open"],
-  "uses": ["windows", "windows:activate", "loader:open", "policy:open", "audio", "devices:gpu", "media", "vms:open", "crashreporter"]
+  "uses": ["windows", "windows:activate", "loader:open", "policy:open", "audio", "devices:gpu", "media", "vms:open", "crashreporter", "ssh:terminal"]
 }

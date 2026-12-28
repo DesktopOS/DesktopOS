@@ -364,6 +364,9 @@ well. A service that is running already, or that the Loader starts to answer the
   showing nothing: nobody at the computer knows what is asked or why. An answer already kept
   stands, so an application reviewed at the computer opens. What refuses this way is listed in
   [policy.md](../services/policy.md#remote-sessions).
+- **A Terminal's window.** A launch with `terminal`, of a program that would run in one, fails with
+  `kRemote`, and the Open service then gives the program
+  [a terminal in the session](../services/ssh.md#a-second-terminal).
 
 Its windows open behind what is on the screen, as those of any program a person is not using do
 ([input](../services/windows.md#input)). `useRemoteSessions` in

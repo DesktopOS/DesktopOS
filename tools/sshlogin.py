@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import struct
@@ -21,6 +22,9 @@ from pathlib import Path
 
 # How long any one login may take.
 LIMIT = 60
+
+# What moves a terminal's cursor to a place, and what asks it where the cursor is.
+PLACES = re.compile(rb"\x1b\[(?:(\d+;\d+)H|6n)")
 
 
 class Logins:
@@ -109,7 +113,8 @@ class Logins:
 
     def terminal(self, request: dict) -> dict:
         """Logs in on a terminal of `rows` by `columns`, or runs `command` on one, and for each of `steps` waits for its
-        first text and then types its second. Everything the terminal was sent is the output."""
+        first text and then types its second, after as many seconds as its third says. Everything the terminal was sent
+        is the output. It answers where its cursor is as a terminal does, as far as the last place it was sent to."""
         master, slave = pty.openpty()
         size = struct.pack("HHHH", request.get("rows", 24), request.get("columns", 80), 0, 0)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
@@ -123,7 +128,9 @@ class Logins:
         os.close(slave)
         printed = b""
         seen = 0
-        steps = [(wait.encode(), text.encode()) for wait, text in request.get("steps", [])]
+        asked = 0
+        place = b"1;1"
+        steps = [(step[0].encode(), step[1].encode(), *step[2:]) for step in request.get("steps", [])]
         deadline = time.monotonic() + LIMIT
         while time.monotonic() < deadline:
             ready, _, _ = select.select([master], [], [], 0.2)
@@ -135,8 +142,15 @@ class Logins:
                 if not read:
                     break
                 printed += read
+            for found in PLACES.finditer(printed, asked):
+                asked = found.end()
+                if found[1]:
+                    place = found[1]
+                else:
+                    os.write(master, b"\x1b[" + place + b"R")
             while steps and (at := printed.find(steps[0][0], seen)) >= 0:
                 seen = at + len(steps[0][0])
+                time.sleep(sum(steps[0][2:]))
                 os.write(master, steps[0][1])
                 steps.pop(0)
             if not ready and started.poll() is not None:

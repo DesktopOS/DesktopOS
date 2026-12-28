@@ -10,8 +10,10 @@
 #include "includes.h"
 
 #include <sys/types.h>
+#include <sys/socket.h>
 
 #include <errno.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -84,7 +86,48 @@ u_int utmp_len = HOST_NAME_MAX + 1;
 /* This computer's public key. SshServer has the key agent sign with the private one. */
 static struct sshkey *host_key;
 
-void server_send(int type, struct sshbuf *m) {
+/* A message SshServer sent without being asked, read while an answer was waited for. */
+struct unasked {
+  TAILQ_ENTRY(unasked) entry;
+  struct sshbuf *content;
+  int type;
+  int descriptor;
+};
+static TAILQ_HEAD(, unasked) unasked = TAILQ_HEAD_INITIALIZER(unasked);
+
+void server_send(int type, struct sshbuf *m) { server_send_with(type, m, NULL, 0); }
+
+/* Sends the first bytes of `whole` with the descriptors, and returns how many went. */
+static size_t send_descriptors(struct sshbuf *whole, const int *descriptors, size_t count) {
+  union {
+    struct cmsghdr header;
+    char bytes[CMSG_SPACE(2 * sizeof(int))];
+  } control;
+  struct iovec bytes = {sshbuf_mutable_ptr(whole), sshbuf_len(whole)};
+  struct msghdr message = {0};
+  struct cmsghdr *header;
+  ssize_t sent;
+
+  if (count > 2)
+    fatal_f("%zu descriptors", count);
+  memset(&control, 0, sizeof(control));
+  message.msg_iov = &bytes;
+  message.msg_iovlen = 1;
+  message.msg_control = control.bytes;
+  message.msg_controllen = CMSG_SPACE(count * sizeof(int));
+  header = CMSG_FIRSTHDR(&message);
+  header->cmsg_level = SOL_SOCKET;
+  header->cmsg_type = SCM_RIGHTS;
+  header->cmsg_len = CMSG_LEN(count * sizeof(int));
+  memcpy(CMSG_DATA(header), descriptors, count * sizeof(int));
+  while ((sent = sendmsg(SSH_SERVER_DESCRIPTOR, &message, 0)) == -1 && errno == EINTR)
+    ;
+  if (sent <= 0)
+    _exit(255);
+  return sent;
+}
+
+void server_send_with(int type, struct sshbuf *m, const int *descriptors, size_t count) {
   struct sshbuf *whole;
   int r;
 
@@ -93,6 +136,8 @@ void server_send(int type, struct sshbuf *m) {
   if ((r = sshbuf_put_u32(whole, sshbuf_len(m) + 1)) != 0 ||
       (r = sshbuf_put_u8(whole, type)) != 0 || (r = sshbuf_putb(whole, m)) != 0)
     fatal_fr(r, "assemble");
+  if (count != 0 && (r = sshbuf_consume(whole, send_descriptors(whole, descriptors, count))) != 0)
+    fatal_fr(r, "consume");
   /* Without the server there is nobody to serve, and no log to say so in. */
   if (atomicio(vwrite, SSH_SERVER_DESCRIPTOR, sshbuf_mutable_ptr(whole), sshbuf_len(whole)) !=
       sshbuf_len(whole))
@@ -101,14 +146,36 @@ void server_send(int type, struct sshbuf *m) {
   sshbuf_reset(m);
 }
 
-/* Reads the server's next message into `m`, which has to be of `type`. */
-static void server_receive(int type, struct sshbuf *m) {
+/* Reads the server's next message into `m`, and what descriptor it carries, and returns its type.
+ */
+static int read_message(struct sshbuf *m, int *descriptor) {
+  union {
+    struct cmsghdr header;
+    char bytes[CMSG_SPACE(sizeof(int))];
+  } control;
   u_char length[4], *p, got;
+  struct iovec bytes = {length, sizeof(length)};
+  struct msghdr message = {0};
+  struct cmsghdr *header;
+  ssize_t first;
   u_int size;
   int r;
 
-  if (atomicio(read, SSH_SERVER_DESCRIPTOR, length, sizeof(length)) != sizeof(length))
+  message.msg_iov = &bytes;
+  message.msg_iovlen = 1;
+  message.msg_control = control.bytes;
+  message.msg_controllen = sizeof(control.bytes);
+  while ((first = recvmsg(SSH_SERVER_DESCRIPTOR, &message, MSG_CMSG_CLOEXEC)) == -1 &&
+         errno == EINTR)
+    ;
+  if (first <= 0 || atomicio(read, SSH_SERVER_DESCRIPTOR, length + first, sizeof(length) - first) !=
+                        sizeof(length) - first)
     _exit(255);
+  *descriptor = -1;
+  if ((header = CMSG_FIRSTHDR(&message)) != NULL && header->cmsg_level == SOL_SOCKET &&
+      header->cmsg_type == SCM_RIGHTS && header->cmsg_len == CMSG_LEN(sizeof(int)))
+    memcpy(descriptor, CMSG_DATA(header), sizeof(int));
+
   size = PEEK_U32(length);
   if (size < 1 || size > SSH_LONGEST_MESSAGE)
     fatal_f("bad length %u", size);
@@ -119,8 +186,50 @@ static void server_receive(int type, struct sshbuf *m) {
     _exit(255);
   if ((r = sshbuf_get_u8(m, &got)) != 0)
     fatal_fr(r, "parse");
-  if (got != type)
-    fatal_f("got message %d, expected %d", got, type);
+  return got;
+}
+
+/* Reads the server's next message into `m`, which has to be of `type` but for those it sends
+ * without being asked. */
+static void server_receive(int type, struct sshbuf *m) {
+  struct unasked *early;
+  int got, r, descriptor;
+
+  while ((got = read_message(m, &descriptor)) != type) {
+    if (got != SSH_MESSAGE_TERMINAL && got != SSH_MESSAGE_PROGRAM && got != SSH_MESSAGE_ENDED)
+      fatal_f("got message %d, expected %d", got, type);
+    early = xcalloc(1, sizeof(*early));
+    if ((early->content = sshbuf_new()) == NULL)
+      fatal_f("sshbuf_new failed");
+    if ((r = sshbuf_putb(early->content, m)) != 0)
+      fatal_fr(r, "assemble");
+    early->type = got;
+    early->descriptor = descriptor;
+    TAILQ_INSERT_TAIL(&unasked, early, entry);
+  }
+  if (descriptor != -1)
+    close(descriptor);
+}
+
+int server_waiting(void) { return !TAILQ_EMPTY(&unasked); }
+
+int server_next(struct sshbuf *m, int *descriptor) {
+  struct pollfd ready = {SSH_SERVER_DESCRIPTOR, POLLIN, 0};
+  struct unasked *early;
+  int r, type;
+
+  if ((early = TAILQ_FIRST(&unasked)) != NULL) {
+    TAILQ_REMOVE(&unasked, early, entry);
+    sshbuf_reset(m);
+    if ((r = sshbuf_putb(m, early->content)) != 0)
+      fatal_fr(r, "assemble");
+    type = early->type;
+    *descriptor = early->descriptor;
+    sshbuf_free(early->content);
+    free(early);
+    return type;
+  }
+  return poll(&ready, 1, 0) > 0 ? read_message(m, descriptor) : 0;
 }
 
 /* Whether the server answers yes to the message `m`. */

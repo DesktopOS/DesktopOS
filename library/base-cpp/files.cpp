@@ -481,7 +481,7 @@ public:
   int readinessEvent(int descriptor, EventHandle *event);
   int readinessSource(int descriptor, Handle *source);
   int streamIndex(int descriptor, int *stream);
-  int setTerminalSession(int descriptor, uint64_t process);
+  int setTerminalSession(int descriptor, ProcessHandle process);
   int space(int descriptor, const char *path, base::FileSpace *into);
 
   int makeSocket(int family, int type, int protocol, int *descriptor);
@@ -5234,24 +5234,12 @@ bool Files::terminalDescribes(int descriptor) {
   return terminal && !terminal->master() && terminal->describes();
 }
 
-int Files::setTerminalSession(int descriptor, uint64_t process) {
+int Files::setTerminalSession(int descriptor, ProcessHandle process) {
   auto terminal = terminalFor(descriptor);
   if (!terminal || !terminal->master()) {
     return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  // A process ID names nothing to post to by itself: only this process and its own children are
-  // reachable, through handles it holds.
-  if (process == static_cast<uint64_t>(getpid())) {
-    return terminal->setSession(kCurrentProcess);
-  }
-  ProcessHandle child;
-  if (auto error = base::childProcess(process, &child)) {
-    return error;
-  }
-  auto result = terminal->setSession(child);
-  (void)base::handleClose(child);
-  return result;
+  return process.isValid() ? terminal->setSession(process) : ESRCH;
 }
 
 int Files::streamReadiness(int stream, base::EventRef &source) {
@@ -5718,7 +5706,7 @@ int watchSetControl(int set, int operation, int descriptor, const epoll_event *e
 int watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count) {
   return files().watchSetWait(set, events, capacity, deadline, count);
 }
-int setTerminalSession(int descriptor, uint64_t process) {
+int setTerminalSession(int descriptor, ProcessHandle process) {
   return files().setTerminalSession(descriptor, process);
 }
 

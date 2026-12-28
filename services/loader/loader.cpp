@@ -890,6 +890,16 @@ struct StartOptions {
     return terminal && !any() && handles.empty() && !loader::opensWindows(declared);
   }
 
+  // Refuses such a program in a remote session, whose Terminal would open where nobody asked for
+  // it. The Open service then gives it a terminal in the session. See
+  // services/ssh.md#a-second-terminal.
+  bool refuseTerminal() const {
+    if (remote && refusal) {
+      *refusal = desktop::SystemCallError::kRemote;
+    }
+    return remote != 0;
+  }
+
   // How the Terminal that a program `declared` as it is runs in is started: under the same
   // launcher. The Terminal starts the program with a profile launch, so for an opened program it is
   // started under the program's declaration, what was approved of it for an installed application,
@@ -1653,6 +1663,9 @@ public:
     grants.memory = bounds.permissions.memory;
 
     if (!service && options.needTerminal(declared)) {
+      if (options.refuseTerminal()) {
+        return nullptr;
+      }
       return startBoot(kTerminalProgram.data(), false, {}, options.forTerminal(declared),
                        terminalArguments(name, arguments), std::move(environment));
     }
@@ -1731,10 +1744,6 @@ public:
           }
           if (!options.opened) {
             session->guest = starter->guest;
-          }
-          // What a program in a remote session starts stays in it, whichever it asks for.
-          if (starter->remote) {
-            session->remote = starter->remote;
           }
         }
       }
@@ -2344,6 +2353,9 @@ public:
 
     // Started again inside a Terminal, which launches it by the path just found.
     if (!asService && options.needTerminal(declared)) {
+      if (options.refuseTerminal()) {
+        co_return nullptr;
+      }
       co_return co_await startNamed(std::string(kTerminalProgram), false, {},
                                     options.forTerminal(declared),
                                     terminalArguments(path, arguments), std::move(environment));
@@ -2638,7 +2650,7 @@ public:
       options.opened = true;
       options.ownView = true;
       options.ceiling.reset();
-      environment = initialEnvironment_;
+      environment = openedEnvironment(environment);
 
       if (auto approval = context.params().getApproval(); approval.getGiven()) {
         loader::Approval approved;
@@ -2717,6 +2729,10 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
+    // What a program in a remote session starts stays in it, whichever it asks for.
+    if (starter->remote) {
+      options.remote = starter->remote;
+    }
 
     auto refusal = desktop::SystemCallError::kNotFound;
     options.refusal = &refusal;
@@ -2768,6 +2784,26 @@ public:
     context.results().setSession(session->id);
     context.reply();
     co_return;
+  }
+
+  // An opened program's environment: the initial program's, with the kind of terminal it is given
+  // from what the Open service asked for, whose value could name nothing but one.
+  std::vector<std::string> openedEnvironment(const std::vector<std::string> &asked) const {
+    auto environment = initialEnvironment_;
+    for (const auto &entry : asked) {
+      for (std::string_view name : {"TERM=", "COLORTERM="}) {
+        auto value = std::string_view(entry).substr(std::min(name.size(), entry.size()));
+        if (!entry.starts_with(name) || value.empty() || (value.size() > 64) ||
+            !std::ranges::all_of(value, [](unsigned char character) {
+              return std::isalnum(character) || std::strchr("-_.+", character);
+            })) {
+          continue;
+        }
+        std::erase_if(environment, [&](const std::string &held) { return held.starts_with(name); });
+        environment.push_back(entry);
+      }
+    }
+    return environment;
   }
 
   // Whether `linux` may name a Linux guest. VmManager knows which installed bundles are Linux

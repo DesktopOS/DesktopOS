@@ -2757,9 +2757,20 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
   // its terminal to a job, it is accepted and changes nothing.
   if (request == TIOCSPGRP) {
     const auto *files = desktop::base::fileOperations();
-    if (files && files->setTerminalSession) {
-      auto error = files->setTerminalSession(
-          fd, static_cast<uint64_t>(*static_cast<const pid_t *>(argument)));
+    const auto *spawn = desktop::base::spawnOperations();
+    if (files && files->setTerminalSession && spawn && spawn->child) {
+      // A process ID names nothing to post to by itself: only this process and the children it
+      // started are reachable, through handles it holds.
+      auto id = *static_cast<const pid_t *>(argument);
+      desktop::ProcessHandle child;
+      auto self = id == sysdep<GetPid>();
+      if (!self) {
+        (void)spawn->child(static_cast<uint64_t>(id), &child);
+      }
+      auto error = files->setTerminalSession(fd, self ? desktop::kCurrentProcess : child);
+      if (child.isValid()) {
+        (void)desktop::base::handleClose(child);
+      }
       if (error && (error != ENOTTY)) {
         return error;
       }

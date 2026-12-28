@@ -9,6 +9,7 @@
 #include "../keys/wire.h"
 #include "awake.h"
 #include "guard.h"
+#include "settling.h"
 #include <arpa/inet.h>
 #include <cstdio>
 #include <string>
@@ -218,9 +219,65 @@ void testAwake() {
   check(awakeFor(false, false, now - std::chrono::minutes(15), now) == Awake::No,
         "and not for one left alone");
 }
+
+// What a terminal types when it is sent `text`: the place it was last told to go to, each time it
+// is asked.
+std::string answers(const std::string &text) {
+  std::string typed;
+  std::string place = "1;1";
+  for (size_t at = 0; (at = text.find("\33[", at)) != std::string::npos;) {
+    at += 2;
+    auto end = text.find_first_not_of("0123456789;", at);
+    if (end == std::string::npos) {
+      break;
+    }
+    auto numbers = text.substr(at, end - at);
+    if (text[end] == 'H') {
+      place = numbers;
+    } else if ((text[end] == 'n') && (numbers == "6")) {
+      typed += "\33[" + place + "R";
+    }
+  }
+  return typed;
+}
+
+void testSettling() {
+  uint32_t last = 7;
+  auto random = [&] { return last = last * 1103515245 + 12345; };
+  desktop::ssh::Settling settling(24, 80, random);
+  check(settling.possible() && !desktop::ssh::Settling(2, 3, random).possible(),
+        "a terminal large enough is asked");
+
+  auto asked = settling.ask();
+  auto expected = answers(asked);
+  check(!settling.hear(answers("\33[5;5H\33[6n") + "typed") &&
+            !settling.hear(answers(asked + "x").substr(1)),
+        "neither what was typed nor most of an answer settles it");
+  check(!settling.hear(expected.substr(0, 9)) && settling.hear(expected.substr(9)),
+        "an answer in parts does, after whatever came before");
+
+  // The answers to one ask do not stand for another's, but a late one still counts.
+  desktop::ssh::Settling again(24, 80, random);
+  auto first = again.ask();
+  auto second = again.ask();
+  check((first != second) && !again.hear(expected) && again.hear(answers(first)),
+        "a late answer counts, and one to another ask does not");
+
+  // Whatever it cannot have been asked is not enough, however much there is.
+  desktop::ssh::Settling flooded(24, 80, random);
+  (void)flooded.ask();
+  std::string flood;
+  for (unsigned row = 1; row <= 24; ++row) {
+    for (unsigned column = 1; column <= 80; ++column) {
+      flood += "\33[" + std::to_string(row) + ";" + std::to_string(column) + "R";
+    }
+  }
+  check(!flooded.hear(flood), "an answer for every place does not settle it");
+}
 } // namespace
 
 int main() {
+  testSettling();
   testAddresses();
   testRefusals();
   testFailures();

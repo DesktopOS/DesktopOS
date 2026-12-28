@@ -11,6 +11,8 @@ ssh laptop make -C project      # one command
 scp notes.txt laptop:           # and what runs one there: scp, sftp, rsync, Git
 git clone laptop:project
 ssh -L 8000:localhost:8000 laptop   # a port of the laptop's
+ssh -t laptop tui               # its windows, as text
+ssh -t laptop run sysinstall    # a system program, for a key that may start them
 ```
 
 The client's user name is not looked at: the computer has one person. A login runs under the sandbox
@@ -64,12 +66,70 @@ starts a command, so they reach the files the key's profile shows.
 the ports `ssh -R` does, so they reach what the key's profile reaches. A port `-R` opens is on this
 computer's loopback alone.
 
+## A second terminal
+
+A session is bounded by its key's profile, and some programs do what no profile gives. `tui` drives
+other applications' windows, which a program may do only when it is
+[opened as itself](open.md#opening-an-application), and a program opened from a shell on the desktop
+gets a Terminal's window of its own. Someone logged in would not see that window, so in a remote
+session the Open service gives the program a second terminal over the connection instead. This is
+what `tui` typed at a session's prompt does, and it works for every program the launcher starts in
+a Terminal.
+
+1. The Loader refuses the launch with `kRemote`, since the program would need a Terminal's window.
+2. The Open service asks SshServer for a terminal (`Ssh.terminal`, for a caller given
+   `ssh:terminal`), and SshServer asks SshSession, which opens one over the terminal the client last
+   typed at.
+3. The program starts on it as itself, bounded by its own declaration, and hears of Ctrl-C, the
+   terminal's size and a lost connection. The caller is told it runs there (`attached`) and waits.
+4. When every program on it has ended, the client's terminal is the shell's again.
+
+The program that asked chooses nothing but which application opens. It cannot type into the second
+terminal, read it or pass arguments. What it could do is have the client's terminal type for it, since
+a terminal answers questions written to it in what looks like typing, so
+[settling.h](ssh/settling.h) and [second.cpp](../ports/openssh/server/second.cpp) keep that apart:
+
+- **What the shell writes is held back** from the moment the terminal is asked for until it is given
+  back.
+- **Everything asked earlier is answered first.** SshSession turns off the modes that make a terminal
+  report something, moves the cursor to places chosen at random and asks where it is. A terminal
+  answers in order, so once those places come back nothing older is on its way. All it sent until
+  then is dropped.
+- **Typing meant for the shell is dropped**, for half a second after the program first shows
+  something.
+
+A client's terminal that does not answer within 10 seconds gets no program, and neither does a login
+without a terminal: `ssh laptop tui` needs `-t`. One terminal has one second terminal at a time.
+
+A [profile](../library/loader.md#sandbox-profiles) without `open`, such as `Agent`, opens nothing.
+
+## Run
+
+`run`, as the whole command given to `ssh -t`, starts a program as itself on the session's terminal, as
+the [launcher's](../apps/shell/launcher.md) Run row does on the desktop:
+
+```sh
+ssh -t laptop run sysinstall
+```
+
+It gives the program its arguments, which `tui` and the launcher's entries never take from anyone, so
+it is for a key that **can start system programs**, which is off for a new key and confirmed on the
+[trusted path](windows.md#the-trusted-path). SshSession passes the command to SshServer in place of
+starting a shell, and SshServer looks at what the key may do and has the Open service start it
+(`Open.remoteCommand`, for a caller given `open:remote`). Nothing that runs in the session has a say in
+it: `run` is not a program there.
+
+The words are split as the Run row splits them: at spaces, with double quotes and backslashes, and
+nothing else expanded. The login ends with the program's status, 126 for a key that may not or a
+program that could not be started, and 127 for one that is not there. An installed application that has
+not been [reviewed](policy.md#the-review-sheet) has to be opened at the computer first.
+
 ## Who may connect
 
-SshServer declares `network:local`, so the [network service](network.md#reach) gives it no connection from
-the internet, whatever a router passes on. The local network and [VPNs](network.md#tunnels) may
-connect, or with **From VPNs only**, VPNs alone. Turning that on ends the sessions that came another
-way.
+SshServer declares `network:local`, so the [network service](network.md#reach) gives it no
+connection from the internet, whatever a router passes on. The local network and
+[VPNs](network.md#tunnels) may connect, or with **From VPNs only**, VPNs alone. Turning that on ends
+the sessions that came another way.
 
 - **This computer cannot log in to itself.** A connection from one of its own addresses is refused,
   Linux's included. Whatever may reach a port here and use a key could otherwise get everything the
@@ -120,9 +180,10 @@ The screen goes dark on its own time, and closing the lid still sleeps.
 `useSshServer` in [sshserver.cpp](../apps/testsuite/sshserver.cpp) has the build machine log in to
 the guest. `tools/run.py test` forwards a port to the guest's port 22 and serves a throwaway key,
 and [sshlogin.py](../tools/sshlogin.py) does what the suite asks for with the build machine's `ssh`.
-The suite writes what the sheets would keep. A build machine without `ssh` skips it, and one without
-`rsync` skips that part. The `ssh guard` host test checks
-who is refused, the waits, what a client has to sign and when the computer is held awake.
+The suite writes what the sheets would keep. For a login on a terminal that script answers where its
+cursor is, as a terminal does. A build machine without `ssh` skips it, and one without
+`rsync` skips that part. The `ssh guard` host test checks who is refused, the waits, what a client has
+to sign, when the computer is held awake and what shows that a terminal has answered.
 
 `head -c 500000000 /dev/zero` over a login from the build machine came at 132 MB/s and went the
 other way at 175 MB/s, and plain HTTP into the same guest at 237 MB/s: a production x86_64 build

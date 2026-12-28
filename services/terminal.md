@@ -375,9 +375,10 @@ Ctrl-C, a request to stop (`SIGTSTP`) for Ctrl-Z, a window change (`SIGWINCH`) w
 [`base::Pseudoterminal`](../user-include/base/pseudoterminal.h) is given its session with
 `setSession`, and the Terminal gives it the program it starts, so the program hears of these
 whether or not it is reading its terminal. A master held as a descriptor is given one with
-`tcsetpgrp` on the master end, naming this process or a child it started with `posix_spawn`
-([files.h](../user-include/base/files.h)). Without a session the interrupt character only
-discards input. A window size set from the slave end tells nobody.
+`tcsetpgrp` on the master end, naming this process or a child it started with `posix_spawn`, or with
+`setTerminalSession` ([files.h](../user-include/base/files.h)), which takes any process's handle.
+Without a session the interrupt character only discards input. A window size set from the slave end
+tells nobody.
 
 What the session asked for with `sigaction` decides what follows, as for any other post: by
 default an interrupt ends it as `SIGINT` does, which a shell reports as 130, and a hang-up as

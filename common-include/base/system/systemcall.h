@@ -121,9 +121,8 @@ enum class SystemCallError : long {
   // count the caller passed now holds the size needed.
   kBufferTooSmall = 75,
 
-  // EREMOTE: only the person at the computer can answer what the call would ask, and the caller is
-  // in
-  // a remote session (library/loader.md#remote-sessions).
+  // EREMOTE: only the person at the computer can answer what the call would ask, or see what it
+  // would show, and the caller is in a remote session (library/loader.md#remote-sessions).
   kRemote = 66,
 
   // EALREADY: what the call would undo has already happened: a binding's packet is already on its

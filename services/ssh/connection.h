@@ -8,11 +8,17 @@
  **********************************************************/
 #pragma once
 #include "guard.h"
+#include "protocol.h"
 #include <atomic>
+#include <base/event.h>
+#include <base/pageset.h>
+#include <base/process.h>
 #include <base/spawn.h>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,6 +27,11 @@
 namespace desktop::ssh {
 
 using Bytes = std::vector<uint8_t>;
+
+// The exit codes of a client's `run` that started nothing, as a shell gives them: for a program
+// that may not be run, and for one that is not there.
+inline constexpr int kExitNotRun = 126;
+inline constexpr int kExitNotFound = 127;
 
 // What a key that may log in may do, as the Policy service keeps it.
 struct AdmittedKey {
@@ -31,6 +42,18 @@ struct AdmittedKey {
   // The sandbox profile its session runs under, and whether it may start programs as themselves.
   std::string profile;
   bool run = false;
+};
+
+// A terminal in a session for a program SshServer starts there, or has the Open service start: the
+// number SshSession knows it by, the end programs have, and TERM and COLORTERM as the client has
+// them. See services/ssh.md#a-second-terminal.
+struct SessionTerminal {
+  ssh_opened opened = SSH_NO_TERMINAL;
+  uint32_t number = 0;
+  base::Pageset pages;
+  base::Event event;
+  std::string type;
+  std::string color;
 };
 
 class Connection;
@@ -58,6 +81,10 @@ public:
   // thing its thread does.
   virtual void began(Connection &connection) = 0;
   virtual void used(Connection &connection) = 0;
+
+  // Has `command` run as itself on `terminal`, for a key that may (AdmittedKey::run), and the
+  // connection told of its program and of its end.
+  virtual void run(Connection &connection, std::string command, SessionTerminal terminal) = 0;
   virtual void ended(Connection &connection) = 0;
 };
 
@@ -79,6 +106,15 @@ public:
 
   // Has it end, from any thread. What it had running is told that its terminal is gone.
   void end();
+
+  // From any thread, each of which only leaves word for the connection's own. Opens a second
+  // terminal over the one the client last typed at, and gives `opened` it, or why there is none, on
+  // whichever thread that is found out; says which program has a terminal of the session; and says
+  // that a command it was to run has ended, with its status as waitpid gives one, or could not be
+  // started, with what to say of that.
+  void openTerminal(std::function<void(SessionTerminal)> opened);
+  void started(uint32_t terminal, base::Process program);
+  void finished(uint32_t terminal, int status, std::string text);
 
   const Address &peer() const { return peer_; }
   const Address &local() const { return local_; }
@@ -135,7 +171,16 @@ private:
   bool verifies(std::span<const uint8_t> content);
   bool signs(std::span<const uint8_t> content);
   void note(std::span<const uint8_t> content);
-  bool say(uint8_t type, std::span<const uint8_t> content);
+  bool say(uint8_t type, std::span<const uint8_t> content, int descriptor = -1);
+  bool opens(std::span<const uint8_t> content);
+  bool runs(std::span<const uint8_t> content);
+
+  // The end of a terminal the two descriptors received longest ago hold, which this closes.
+  bool takeEnds(SessionTerminal &terminal);
+
+  // Leaves `task` for the connection's thread, and does what was left for it.
+  void leave(std::function<void()> task);
+  void work();
 
   static bool take(int from, Passing &passing);
   static bool give(int to, Passing &passing);
@@ -159,7 +204,10 @@ private:
   Program program_;
   Passing in_;
   Passing out_;
+
+  // What it has said that is not a whole message yet, and the descriptors that came with it.
   Bytes heard_;
+  std::vector<int> passed_;
 
   // What SshLogin has asked: the hash that names the connection, which this computer signed, the
   // keys that may log in, and the user name given with the one that did.
@@ -172,5 +220,12 @@ private:
 
   // Whether SshSession serves it now.
   bool begun_ = false;
+
+  // Who waits for a second terminal. SshSession opens one at a time.
+  std::function<void(SessionTerminal)> opening_;
+
+  // What other threads left for this one, until it has ended.
+  std::mutex tasksLock_;
+  std::vector<std::function<void()>> tasks_;
 };
 } // namespace desktop::ssh

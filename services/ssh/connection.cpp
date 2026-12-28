@@ -9,9 +9,10 @@
 #include "connection.h"
 #include "../../ports/openssh/server/verify.h"
 #include "../keys/wire.h"
-#include "protocol.h"
 #include <algorithm>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/system/object.h>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
 namespace desktop::ssh {
 namespace {
@@ -51,6 +53,13 @@ constexpr uint64_t kLoginMemory = 64 * 1024 * 1024;
 constexpr size_t kLongestQuestion = 256 * 1024;
 constexpr unsigned kMostQuestions = 128;
 constexpr unsigned kMostLines = 16;
+
+// The most descriptors that come with one message, and what is kept of any sent without one.
+constexpr size_t kMostPassed = 2;
+
+// The longest command a client may have run, and the longest TERM and COLORTERM kept.
+constexpr size_t kLongestCommand = 32 * 1024;
+constexpr size_t kLongestType = 64;
 
 // OpenSSH's level for an error, below which are worse ones.
 constexpr uint32_t kErrorLevel = 2;
@@ -104,7 +113,75 @@ void Connection::run() {
   discard(relay_);
   discard(served_);
   discard(client_);
+
+  // Whoever still waits for a terminal is told there is none.
+  begun_ = false;
+  work();
+  if (auto opened = std::exchange(opening_, nullptr)) {
+    opened({});
+  }
   host_.ended(*this);
+}
+
+void Connection::leave(std::function<void()> task) {
+  {
+    std::lock_guard held(tasksLock_);
+    tasks_.push_back(std::move(task));
+  }
+  uint64_t one = 1;
+  (void)!write(wake_, &one, sizeof(one));
+}
+
+void Connection::work() {
+  std::vector<std::function<void()>> tasks;
+  {
+    std::lock_guard held(tasksLock_);
+    tasks.swap(tasks_);
+  }
+  for (auto &task : tasks) {
+    task();
+  }
+}
+
+void Connection::openTerminal(std::function<void(SessionTerminal)> opened) {
+  leave([this, opened = std::move(opened)]() mutable {
+    if (!begun_) {
+      opened({});
+    } else if (opening_) {
+      opened({.opened = SSH_IN_USE});
+    } else {
+      opening_ = std::move(opened);
+      (void)say(SSH_MESSAGE_TERMINAL, {});
+    }
+  });
+}
+
+void Connection::started(uint32_t terminal, base::Process program) {
+  auto shared = std::make_shared<base::Process>(std::move(program));
+  leave([this, terminal, shared] {
+    ObjectInfo about{};
+    int descriptor = -1;
+    if (!begun_ || (base::objectInfo(shared->handle(), &about) != SystemCallError::kSuccess) ||
+        base::fileOperations()->wrapHandle(shared->release(), about.rights, &descriptor)) {
+      return;
+    }
+    keys::Writer message;
+    message.u32(terminal);
+    (void)say(SSH_MESSAGE_PROGRAM, message.bytes, descriptor);
+    ::close(descriptor);
+  });
+}
+
+void Connection::finished(uint32_t terminal, int status, std::string text) {
+  leave([this, terminal, status, text = std::move(text)] {
+    if (begun_) {
+      keys::Writer message;
+      message.u32(terminal);
+      message.u32(static_cast<uint32_t>(status));
+      message.text(text);
+      (void)say(SSH_MESSAGE_ENDED, message.bytes);
+    }
+  });
 }
 
 bool Connection::pause(std::chrono::seconds time) {
@@ -236,12 +313,16 @@ bool Connection::start(const char *name, const Launch &launch, const Bytes &mess
   }
   program_.control = control[0];
   (void)fcntl(program_.control, F_SETFL, O_NONBLOCK);
-  heard_.clear();
   return say(SSH_MESSAGE_START, message);
 }
 
 void Connection::stopProgram() {
   discard(program_.control);
+  heard_.clear();
+  for (auto &descriptor : passed_) {
+    discard(descriptor);
+  }
+  passed_.clear();
   if (!program_.process) {
     return;
   }
@@ -318,6 +399,12 @@ void Connection::serve() {
       return;
     }
 
+    if (waits[3].revents) {
+      uint64_t count = 0;
+      (void)!read(wake_, &count, sizeof(count));
+      work();
+    }
+
     // The client's end is passed on once all it sent is, and the program then has a moment to end.
     if (in_.ended && !in_.waiting() && !in_.told) {
       in_.told = true;
@@ -364,14 +451,27 @@ void Connection::drain() {
   }
 }
 
-bool Connection::say(uint8_t type, std::span<const uint8_t> content) {
+bool Connection::say(uint8_t type, std::span<const uint8_t> content, int descriptor) {
   keys::Writer message;
   message.u32(static_cast<uint32_t>(content.size() + 1));
   message.byte(type);
   message.bytes.insert(message.bytes.end(), content.begin(), content.end());
+  alignas(cmsghdr) uint8_t control[CMSG_SPACE(sizeof(int))] = {};
   for (size_t at = 0; at < message.bytes.size();) {
-    auto count =
-        send(program_.control, message.bytes.data() + at, message.bytes.size() - at, MSG_NOSIGNAL);
+    iovec bytes{message.bytes.data() + at, message.bytes.size() - at};
+    msghdr part{};
+    part.msg_iov = &bytes;
+    part.msg_iovlen = 1;
+    if (!at && (descriptor >= 0)) {
+      part.msg_control = control;
+      part.msg_controllen = sizeof(control);
+      auto *header = CMSG_FIRSTHDR(&part);
+      header->cmsg_level = SOL_SOCKET;
+      header->cmsg_type = SCM_RIGHTS;
+      header->cmsg_len = CMSG_LEN(sizeof(int));
+      std::memcpy(CMSG_DATA(header), &descriptor, sizeof(int));
+    }
+    auto count = sendmsg(program_.control, &part, MSG_NOSIGNAL);
     if (count >= 0) {
       at += static_cast<size_t>(count);
       continue;
@@ -386,9 +486,30 @@ bool Connection::say(uint8_t type, std::span<const uint8_t> content) {
 
 bool Connection::hear() {
   uint8_t bytes[16 * 1024];
-  auto count = recv(program_.control, bytes, sizeof(bytes), 0);
+  alignas(cmsghdr) uint8_t control[CMSG_SPACE(kMostPassed * sizeof(int))];
+  iovec into{bytes, sizeof(bytes)};
+  msghdr part{};
+  part.msg_iov = &into;
+  part.msg_iovlen = 1;
+  part.msg_control = control;
+  part.msg_controllen = sizeof(control);
+  auto count = recvmsg(program_.control, &part, MSG_CMSG_CLOEXEC);
   if (count <= 0) {
     return (count < 0) && ((errno == EAGAIN) || (errno == EINTR));
+  }
+  for (auto *header = CMSG_FIRSTHDR(&part); header; header = CMSG_NXTHDR(&part, header)) {
+    if ((header->cmsg_level == SOL_SOCKET) && (header->cmsg_type == SCM_RIGHTS)) {
+      for (size_t at = 0; at + sizeof(int) <= header->cmsg_len - CMSG_LEN(0); at += sizeof(int)) {
+        int descriptor = -1;
+        std::memcpy(&descriptor, CMSG_DATA(header) + at, sizeof(int));
+        passed_.push_back(descriptor);
+      }
+    }
+  }
+  // Only a session has any to pass, with a message that takes them.
+  if (!passed_.empty() && (!begun_ || (passed_.size() > kMostPassed))) {
+    base::logWarning("A connection's program sent descriptors it was not asked for.");
+    return false;
   }
   heard_.insert(heard_.end(), bytes, bytes + count);
 
@@ -423,6 +544,12 @@ bool Connection::answer(uint8_t type, std::span<const uint8_t> content) {
   if (begun_ && (type == SSH_MESSAGE_INPUT)) {
     host_.used(*this);
     return true;
+  }
+  if (begun_ && (type == SSH_MESSAGE_OPENED)) {
+    return opens(content);
+  }
+  if (begun_ && (type == SSH_MESSAGE_RUN)) {
+    return runs(content);
   }
   // The rest is SshLogin's, until it has logged someone in, and then the state is all it has left
   // to say.
@@ -509,6 +636,71 @@ bool Connection::signs(std::span<const uint8_t> content) {
   keys::Writer message;
   message.string(signature);
   return say(SSH_MESSAGE_SIGNED, message.bytes);
+}
+
+bool Connection::takeEnds(SessionTerminal &terminal) {
+  auto passed = std::exchange(passed_, {});
+  const auto *files = base::fileOperations();
+  Handle pages{};
+  Handle event{};
+  HandleRights rights;
+  if (passed.size() == kMostPassed) {
+    if (!files->readHandle(passed[0], &pages, &rights)) {
+      terminal.pages = base::Pageset(PagesetHandle(static_cast<uint64_t>(pages)));
+    }
+    if (!files->readHandle(passed[1], &event, &rights)) {
+      terminal.event = base::Event(EventHandle(static_cast<uint64_t>(event)));
+    }
+  }
+  for (auto &descriptor : passed) {
+    discard(descriptor);
+  }
+  return terminal.pages.valid() && terminal.event.valid();
+}
+
+bool Connection::opens(std::span<const uint8_t> content) {
+  keys::Reader reader(content);
+  uint32_t opened = 0;
+  SessionTerminal terminal;
+  std::string_view type;
+  std::string_view color;
+  if (!opening_ || !reader.u32(opened) || (opened > SSH_SILENT) || !reader.u32(terminal.number) ||
+      !reader.text(type) || !reader.text(color)) {
+    return false;
+  }
+  terminal.opened = static_cast<ssh_opened>(opened);
+  terminal.type = type.substr(0, kLongestType);
+  terminal.color = color.substr(0, kLongestType);
+  if ((terminal.opened == SSH_OPENED) && !takeEnds(terminal)) {
+    return false;
+  }
+  std::exchange(opening_, nullptr)(std::move(terminal));
+  return true;
+}
+
+bool Connection::runs(std::span<const uint8_t> content) {
+  keys::Reader reader(content);
+  SessionTerminal terminal;
+  std::string_view command;
+  std::string_view type;
+  std::string_view color;
+  if (!reader.u32(terminal.number) || !reader.text(command) || !reader.text(type) ||
+      !reader.text(color) || !takeEnds(terminal)) {
+    return false;
+  }
+  terminal.opened = SSH_OPENED;
+  terminal.type = type.substr(0, kLongestType);
+  terminal.color = color.substr(0, kLongestType);
+  if (!loggedIn_->run) {
+    base::logInfo("%s may not start programs as themselves.", loggedIn_->name.c_str());
+    finished(terminal.number, kExitNotRun << 8,
+             "run: this key cannot start system programs. Remote Login in Settings allows it.\n");
+  } else if (command.size() > kLongestCommand) {
+    finished(terminal.number, kExitNotRun << 8, "run: the command is too long.\n");
+  } else {
+    host_.run(*this, std::string(command), std::move(terminal));
+  }
+  return true;
 }
 
 void Connection::note(std::span<const uint8_t> content) {

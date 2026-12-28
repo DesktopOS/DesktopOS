@@ -48,6 +48,7 @@
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/opening.h>
+#include <ssh.rpc.h>
 #include <string>
 #include <ui/files/browser.h>
 #include <unistd.h>
@@ -90,6 +91,10 @@ constexpr const char *kRestoreScope = "restore";
 // The scope of `open` that lets a caller start what runs the host's commands for Linux's
 // applications, which only VmManager holds. See services/vms.md#desktop-commands-of-applications.
 constexpr const char *kLinuxScope = "linux";
+
+// The scope of `open` that lets the SSH server run a remote client's command as itself, on a
+// terminal of the session (Open.remoteCommand).
+constexpr const char *kRemoteScope = "remote";
 
 // Where the system's applications are, each named by its catalog name.
 constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
@@ -299,6 +304,16 @@ std::string folderNote(const std::string &application, bool kept, bool write) {
                      : ", until it quits.");
 }
 
+// The end programs have of a terminal in a remote session, with the number Ssh knows it by and its
+// TERM and COLORTERM. See services/ssh.md#a-second-terminal.
+struct SessionTerminal {
+  uint32_t number = 0;
+  base::Pageset pages;
+  base::Event event;
+  std::string type;
+  std::string color;
+};
+
 // What a launch through the Loader asks for, beyond the program and its arguments.
 struct Asked {
   std::string name;
@@ -321,8 +336,12 @@ struct Asked {
   // opens then belongs to as well, or zero. See library/loader.md#remote-sessions.
   uint64_t remote = 0;
 
-  // Whether a program that opens no windows runs in a Terminal of its own.
+  // Whether a program that opens no windows runs in a Terminal of its own, or in a remote session
+  // on a second terminal there.
   bool terminal = true;
+
+  // The terminal it runs on instead, for a remote client's `run`.
+  std::shared_ptr<SessionTerminal> given;
 
   // For an installed application, what the person approved of what it declares.
   std::optional<Approval> approval;
@@ -911,9 +930,10 @@ public:
 
   // Starts a program as itself and returns its process, or an invalid process with `status` saying
   // why not. An application declaring a single instance that is running is given the opening
-  // instead, which sets `delivered` and returns no process (services/open.md#single-instances).
-  base::Async<base::Process> open(Asked opening, SystemCallError &status,
-                                  bool *delivered = nullptr) {
+  // instead, which sets `delivered` and returns no process (services/open.md#single-instances). One
+  // given a second terminal in the remote session it was asked for from sets `attached`.
+  base::Async<base::Process> open(Asked opening, SystemCallError &status, bool *delivered = nullptr,
+                                  bool *attached = nullptr) {
     if (delivered) {
       *delivered = false;
     }
@@ -1002,38 +1022,14 @@ public:
     }
 
     auto request = loader.launchRequest();
-    request.setName(opening.name.c_str());
-    if (!kept.empty()) {
-      auto folders = request.initKept(static_cast<unsigned>(kept.size()));
-      for (unsigned index = 0; index < folders.size(); ++index) {
-        folders[index].setPath(kept[index].first.c_str());
-        folders[index].setWrite(kept[index].second);
-      }
-    }
-    auto arguments = request.initArguments(static_cast<unsigned>(opening.arguments.size()));
-    for (unsigned index = 0; index < arguments.size(); ++index) {
-      arguments.set(index, opening.arguments[index].c_str());
-    }
-    request.setOpen(true);
-    if (opening.approval) {
-      auto approval = request.initApproval();
-      approval.setGiven(true);
-      auto uses = approval.initUses(static_cast<unsigned>(opening.approval->uses.size()));
-      for (unsigned index = 0; index < uses.size(); ++index) {
-        uses.set(index, opening.approval->uses[index].c_str());
-      }
-      auto folders = approval.initFiles(static_cast<unsigned>(opening.approval->files.size()));
-      for (unsigned index = 0; index < folders.size(); ++index) {
-        folders[index].setPath(opening.approval->files[index].path.c_str());
-        folders[index].setWrite(opening.approval->files[index].write);
-      }
-    }
+    describe(request, opening, kept);
 
     // A program that opens no windows runs in a Terminal, as a person starting it expects, unless
     // it has openings to take, which a Terminal could not pass on.
-    request.setTerminal(opening.terminal && opening.intent.empty() && !single);
-    request.setBackground(opening.background);
-    request.setRemote(opening.remote);
+    request.setTerminal(opening.terminal && !opening.given && opening.intent.empty() && !single);
+    if (opening.given) {
+      giveTerminal(request, *opening.given);
+    }
     if (!opening.intent.empty() && opening.restore.empty()) {
       auto grants = request.initGrants(static_cast<unsigned>(opening.intent.files.size()));
       for (unsigned index = 0; index < grants.size(); ++index) {
@@ -1085,6 +1081,22 @@ public:
     }
 
     auto launched = co_await request.send();
+    // One in a remote session has a second terminal there in place of a Terminal's window, which
+    // whoever is at the other end could not see.
+    std::optional<SessionTerminal> second;
+    if ((launched.status() == SystemCallError::kRemote) && attached) {
+      auto asked = SystemCallError::kSuccess;
+      second = co_await sessionTerminal(opening.remote, asked);
+      if (!second) {
+        transport.stop();
+        status = asked;
+        co_return base::Process();
+      }
+      auto again = loader.launchRequest();
+      describe(again, opening, kept);
+      giveTerminal(again, *second);
+      launched = co_await again.send();
+    }
     transport.stop();
     if (!launched.ok()) {
       status = launched.status();
@@ -1104,6 +1116,10 @@ public:
     // A program a person asked for comes forward as its window opens, or at once if it opened one
     // already. Asked before anything else is waited for, so the window seldom opens first.
     auto process = launched.handles.process.take();
+    if (second) {
+      *attached = true;
+      (void)co_await tellTerminal(opening.remote, second->number, process);
+    }
     (void)co_await allowActivation(application.empty() ? opening.name : application, session,
                                    opening.requesters, opening.behind);
     if (!opening.intent.files.empty() && opening.restore.empty()) {
@@ -1111,6 +1127,114 @@ public:
     }
     status = SystemCallError::kSuccess;
     co_return process;
+  }
+
+  // What a launch is asked for with whatever terminal the program gets.
+  template <typename Request>
+  static void describe(Request &request, const Asked &opening,
+                       const std::vector<std::pair<std::string, bool>> &kept) {
+    request.setName(opening.name.c_str());
+    if (!kept.empty()) {
+      auto folders = request.initKept(static_cast<unsigned>(kept.size()));
+      for (unsigned index = 0; index < folders.size(); ++index) {
+        folders[index].setPath(kept[index].first.c_str());
+        folders[index].setWrite(kept[index].second);
+      }
+    }
+    auto arguments = request.initArguments(static_cast<unsigned>(opening.arguments.size()));
+    for (unsigned index = 0; index < arguments.size(); ++index) {
+      arguments.set(index, opening.arguments[index].c_str());
+    }
+    request.setOpen(true);
+    if (opening.approval) {
+      auto approval = request.initApproval();
+      approval.setGiven(true);
+      auto uses = approval.initUses(static_cast<unsigned>(opening.approval->uses.size()));
+      for (unsigned index = 0; index < uses.size(); ++index) {
+        uses.set(index, opening.approval->uses[index].c_str());
+      }
+      auto folders = approval.initFiles(static_cast<unsigned>(opening.approval->files.size()));
+      for (unsigned index = 0; index < folders.size(); ++index) {
+        folders[index].setPath(opening.approval->files[index].path.c_str());
+        folders[index].setWrite(opening.approval->files[index].write);
+      }
+    }
+    request.setBackground(opening.background);
+    request.setRemote(opening.remote);
+  }
+
+  // Has a program started with a terminal for its three streams, whose kind its environment says.
+  template <typename Request>
+  static void giveTerminal(Request &request, const SessionTerminal &terminal) {
+    auto &handles = request.handles;
+    handles.standardInRing = terminal.pages.duplicate();
+    handles.standardInRingEvent = terminal.event.duplicate();
+    handles.standardOutRing = terminal.pages.duplicate();
+    handles.standardOutRingEvent = terminal.event.duplicate();
+    handles.standardErrorRing = terminal.pages.duplicate();
+    handles.standardErrorRingEvent = terminal.event.duplicate();
+    std::vector<std::string> environment;
+    if (!terminal.type.empty()) {
+      environment.push_back("TERM=" + terminal.type);
+    }
+    if (!terminal.color.empty()) {
+      environment.push_back("COLORTERM=" + terminal.color);
+    }
+    auto entries = request.initEnvironment(static_cast<unsigned>(environment.size()));
+    for (unsigned index = 0; index < entries.size(); ++index) {
+      entries.set(index, environment[index].c_str());
+    }
+  }
+
+  // A second terminal in the remote session `session` from the SSH server, or nothing with `status`
+  // saying why.
+  base::Async<std::optional<SessionTerminal>> sessionTerminal(uint64_t session,
+                                                              SystemCallError &status) {
+    auto opened = co_await base::openService(executor_, "ssh");
+    if (!opened.ok()) {
+      status = opened.status();
+      co_return std::nullopt;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Ssh::kInterfaceId);
+    rpc::Ssh::Client ssh(transport);
+    transport.start();
+    auto request = ssh.terminalRequest();
+    request.setSession(session);
+    auto answer = co_await request.send();
+    transport.stop();
+    status = answer.status();
+    if (!answer.ok()) {
+      co_return std::nullopt;
+    }
+    auto results = answer.results();
+    co_return SessionTerminal{.number = results.getTerminal(),
+                              .pages = answer.handles.pages.take(),
+                              .event = answer.handles.event.take(),
+                              .type = results.getType().cStr(),
+                              .color = results.getColor().cStr()};
+  }
+
+  // Says which program has that terminal. A failure leaves it without Ctrl-C, no more.
+  base::Async<bool> tellTerminal(uint64_t session, uint32_t terminal,
+                                 const base::Process &process) {
+    auto opened = co_await base::openService(executor_, "ssh");
+    if (!opened.ok()) {
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Ssh::kInterfaceId);
+    rpc::Ssh::Client ssh(transport);
+    transport.start();
+    auto request = ssh.programRequest();
+    request.setSession(session);
+    request.setTerminal(terminal);
+    request.handles.process = process.duplicate();
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      base::logWarning("A session was not told which program has its terminal: %ld.",
+                       static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
   }
 
   // Has Linux open the application the first of `opening`'s arguments after the program names, with
@@ -1640,11 +1764,12 @@ public:
   // `requesters` are the session's own and those of the programs that launched it, nearest first.
   Connection(Broker &broker, uint64_t session, std::vector<uint64_t> requesters,
              std::string application, bool kept, bool mayCommand, bool mayGive, bool mayFolders,
-             bool mayEntries, bool mayTunnel, bool mayRestore, bool mayLinux, uint64_t remote)
+             bool mayEntries, bool mayTunnel, bool mayRestore, bool mayLinux, bool mayRemote,
+             uint64_t remote)
       : broker_(broker), session_(session), requesters_(std::move(requesters)),
         application_(std::move(application)), kept_(kept), mayCommand_(mayCommand),
         mayGive_(mayGive), mayFolders_(mayFolders), mayEntries_(mayEntries), mayTunnel_(mayTunnel),
-        mayRestore_(mayRestore), mayLinux_(mayLinux), remote_(remote) {}
+        mayRestore_(mayRestore), mayLinux_(mayLinux), mayRemote_(mayRemote), remote_(remote) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -1691,11 +1816,13 @@ public:
 
     auto status = SystemCallError::kSuccess;
     auto delivered = false;
-    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    auto attached = false;
+    auto process = co_await broker_.open(std::move(opening), status, &delivered, &attached);
     if (!process.valid() && !delivered) {
       context.fail(status);
       co_return;
     }
+    context.results().setAttached(attached);
     reply(context, process, delivered);
     co_return;
   }
@@ -1992,6 +2119,48 @@ public:
       handlers[index].setChosen(ranked[index].chosen);
     }
     context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled remoteCommand(RemoteCommandContext context) override {
+    if (!mayRemote_) {
+      base::logWarning("%s asked to run a remote client's command without open:remote.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    Asked opening;
+    opening.requesters = requesters_;
+    opening.remote = context.params().getSession();
+    for (auto argument : context.params().getArguments()) {
+      opening.arguments.emplace_back(argument.cStr());
+    }
+    if (!opening.remote || opening.arguments.empty() || opening.arguments.front().empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    opening.name = opening.arguments.front();
+    opening.given = std::make_shared<SessionTerminal>(
+        SessionTerminal{.pages = context.paramHandles.pages.take(),
+                        .event = context.paramHandles.event.take(),
+                        .type = context.params().getType().cStr(),
+                        .color = context.params().getColor().cStr()});
+    // As for `command`.
+    opening.instance = false;
+    broker_.refresh();
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto process = co_await broker_.open(std::move(opening), status);
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    reply(context, process, ProcessRights::kAttention | ProcessRights::kDuplicate);
     co_return;
   }
 
@@ -2830,6 +2999,7 @@ private:
   const bool mayTunnel_;
   const bool mayRestore_;
   const bool mayLinux_;
+  const bool mayRemote_;
 
   // The remote session the caller belongs to, or zero.
   const uint64_t remote_;
@@ -2848,7 +3018,7 @@ public:
     });
 
     auto mayCommand = false, mayGive = false, mayFolders = false, mayEntries = false,
-         mayTunnel = false, mayRestore = false, mayLinux = false;
+         mayTunnel = false, mayRestore = false, mayLinux = false, mayRemote = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
@@ -2857,6 +3027,7 @@ public:
       mayTunnel = mayTunnel || (std::string_view(scope.cStr()) == kTunnelScope);
       mayRestore = mayRestore || (std::string_view(scope.cStr()) == kRestoreScope);
       mayLinux = mayLinux || (std::string_view(scope.cStr()) == kLinuxScope);
+      mayRemote = mayRemote || (std::string_view(scope.cStr()) == kRemoteScope);
     }
 
     std::vector<uint64_t> requesters{context.params().getSession()};
@@ -2868,7 +3039,8 @@ public:
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), std::move(requesters),
         context.params().getApplication().cStr(), context.params().getKept(), mayCommand, mayGive,
-        mayFolders, mayEntries, mayTunnel, mayRestore, mayLinux, context.params().getRemote());
+        mayFolders, mayEntries, mayTunnel, mayRestore, mayLinux, mayRemote,
+        context.params().getRemote());
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

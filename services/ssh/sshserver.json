@@ -1,6 +1,6 @@
 {
   "program": "SshServer",
   "services": ["ssh"],
-  "uses": ["network:local", "loader:remote", "loader:profile", "policy:ssh", "keys:own", "power.status", "power.hold"],
+  "uses": ["network:local", "loader:remote", "loader:profile", "open:remote", "policy:ssh", "keys:own", "power.status", "power.hold"],
   "start": "boot"
 }
