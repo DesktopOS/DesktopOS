@@ -30902,7 +30902,10 @@ static int useThreads() {
     pthread_condattr_destroy(&attributes);
     pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 
+    // Timed from before the deadline is worked out, so a thread preempted between the two has
+    // waited longer rather than less.
     constexpr long kWait = 50'000'000; // Nanoseconds.
+    auto started = std::chrono::steady_clock::now();
     struct timespec deadline = {};
     clock_gettime(clock, &deadline);
     deadline.tv_nsec += kWait;
@@ -30910,7 +30913,6 @@ static int useThreads() {
       deadline.tv_nsec -= 1'000'000'000;
       ++deadline.tv_sec;
     }
-    auto started = std::chrono::steady_clock::now();
     pthread_mutex_lock(&mutex);
     auto result = pthread_cond_timedwait(&condition, &mutex, &deadline);
     pthread_mutex_unlock(&mutex);
