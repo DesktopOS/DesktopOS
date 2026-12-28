@@ -36,25 +36,28 @@ call into the format has finished when it returns. `DesktopFormat::onMains`, the
 format that asks another service, is in [power.cpp](services/desktopfs/power.cpp), and the harness
 answers it instead.
 
-Each workload makes a fresh volume of 2048 blocks and takes a short random sequence of what
-programs ask of one: making files and directories, writing, changing lengths, punching holes,
-writing back, renaming over others, removing files that something may hold open and letting them go later, fsync of files
-and directories, the volume-wide flush, telling the device which free blocks it need not keep, and
-scrubbing. The harness turns each into format calls as
-[volume.cpp](library/filesystem/volume.cpp) does: `allocate` before a write, `place`, the transfer
-and `wrote` a page at a time at writeback, writing back before shrinking, `orphan` and `release` for
-a removed file. Its model keeps two things for every file: what the program wrote, and what the
-format holds, which only writeback and length changes bring up to date.
+Each workload makes a fresh volume of 2048 blocks and takes a short random sequence of what programs
+ask of one: making files and directories, writing, changing lengths, punching holes, writing back,
+renaming over others, removing files that something may hold open and letting them go later, fsync
+of files and directories, the volume-wide flush, telling the device which free blocks it need not
+keep, scrubbing, and stopping with nothing committed and mounting again. The harness turns each into
+format calls as [volume.cpp](library/filesystem/volume.cpp) does: `allocate` before a write,
+`place`, the transfer and `wrote` a page at a time at writeback, writing back before shrinking,
+`orphan` and `release` for a removed file. Its model keeps two things for every file: what the
+program wrote, and what the format holds, which only writeback and length changes bring up to date.
 
 After each call the model records what the volume may hold if it stopped once the call returned:
 
 - a commit makes durable what the format held;
 - a call that wrote a checkpoint slot committed, and published what the format held before the call
-  or after it;
+  or after it, and an fsync of a directory may have written a record before that, which holds only
+  until the call returns;
 - an fsync that wrote a record adds what the format holds of that file, and the names as far as
   records say them: up to the first directory made, removed or renamed since the last commit;
 - an fsync that wrote nothing found the file durable already, and promises only its contents;
-- any other call that flushed may have made the names durable as far as records say them.
+- any other call that flushed may have made the names durable as far as records say them;
+- a stop and a mount leave one of the volumes the call before them could have, and the workload goes
+  on from that one, so the stops after it cover a log that was replayed and then written on.
 
 ### Stops
 
@@ -79,7 +82,7 @@ those of a call it may have stopped part way through. Each stop is checked four 
 ### Running
 
 `meson test -C build/aarch64 'desktopfs crash points'` runs 32 workloads of 40 steps, seeds 1 to
-32, in about ten seconds. For longer runs, call it directly:
+32. For longer runs, call it directly:
 
 ```bash
 build/aarch64/services/desktopfs-crashpoints --random --workloads 1000 --operations 80

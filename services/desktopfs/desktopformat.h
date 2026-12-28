@@ -914,8 +914,14 @@ private:
   // then until the next commit makes a sync that would have to record journal_ commit instead.
   bool journalBroken_ = false;
 
-  // Adds a record of a change to journal_, or for one no record can say, breaks it.
-  void journal(desktopfs::LogRecord record) { journal_.push_back(std::move(record)); }
+  // Adds a record of a change to journal_, or for one no record can say, breaks it. A change replay
+  // makes is in the log already: written there again, it would be one the next mount's replay finds
+  // made, and stops at.
+  void journal(desktopfs::LogRecord record) {
+    if (!replaying_) {
+      journal_.push_back(std::move(record));
+    }
+  }
   void breakJournal() { journalBroken_ = true; }
 
   // The objects no checkpoint holds as they are that a mount replaying its log meets anyway: those

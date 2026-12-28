@@ -32,7 +32,8 @@
 // every subset of the writes since the last flush, which a device may make durable in any order.
 // Each is mounted, read whole, and held against what the workload's commits and fsyncs promised;
 // mounted again with nothing committed, as a stop during the first mount leaves it; committed and
-// mounted again; and repaired, which must find nothing to do.
+// mounted again; and repaired, which must find nothing to do. A workload stops and mounts its own
+// volume again too, and goes on.
 //
 //   desktopfs-crashpoints [--seed N | --random] [--workloads N] [--operations N] [--subsets N]
 //                         [--only STATE] [--keep DIRECTORY] [--verbose] [--send | --grow]
@@ -268,15 +269,70 @@ struct Call {
   // Every state the volume may hold once the call returns, whichever way the format kept its
   // promises: usually one.
   std::vector<State> durable;
+
+  // States it may hold as well while the call has yet to return.
+  std::vector<State> during;
 };
+
+std::string describeDifference(const Walked &walked, const std::vector<State> &states) {
+  std::string text;
+  for (const auto &state : states) {
+    std::set<std::string> expected, found;
+    for (const auto &[path, named] : state.names) {
+      expected.insert(path + (named.second ? "/" : ""));
+    }
+    for (const auto &[path, named] : walked.names) {
+      found.insert(path + (named.second ? "/" : ""));
+    }
+    text += "    expected:";
+    for (const auto &path : expected) {
+      auto object = state.names.at(path.back() == '/' ? path.substr(0, path.size() - 1) : path);
+      text += " " + path;
+      if (!object.second) {
+        text += "(" + std::to_string(state.contents.at(object.first)->size()) + ")";
+        auto read = walked.contents.find(path);
+        if ((read != walked.contents.end()) && (read->second != *state.contents.at(object.first))) {
+          text += "[differs]";
+        }
+      }
+    }
+    text += "\n";
+  }
+  text += "    found:   ";
+  for (const auto &[path, named] : walked.names) {
+    text += " " + path + (named.second ? "/" : "");
+    if (!named.second) {
+      text += "(" + std::to_string(walked.contents.at(path).size()) + ")";
+    }
+  }
+  return text + "\n";
+}
+
+bool matches(const Walked &walked, const State &state) {
+  if (walked.names.size() != state.names.size()) {
+    return false;
+  }
+  for (const auto &[path, named] : state.names) {
+    auto found = walked.names.find(path);
+    if ((found == walked.names.end()) || (found->second.second != named.second)) {
+      return false;
+    }
+    if (!named.second && (walked.contents.at(path) != *state.contents.at(named.first))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // A program's use of a volume, as the library turns it into format calls, with the model of what
 // the format holds and what it has made durable.
 class Workload {
 public:
-  Workload(Mounted &mounted, MemoryDevice &device, uint64_t seed)
-      : mounted_(mounted), device_(device), random_(seed) {
-    objects_[0] = Object{.directory = true, .inode = mounted.format.root()};
+  // `mounted` is the volume over `device`, which a restart replaces, unless `restarts` is false.
+  Workload(std::unique_ptr<Mounted> &mounted, MemoryDevice &device, uint64_t seed,
+           bool restarts = true)
+      : mounted_(mounted), device_(device), random_(seed), restarts_(restarts) {
+    objects_[0] = Object{.directory = true, .inode = mounted->format.root()};
     Call start;
     start.what = "the empty volume";
     start.durable.push_back(visible());
@@ -304,6 +360,7 @@ public:
                   : pick < 91 ? discard()
                   : pick < 93 ? scrub()
                   : pick < 96 ? punch()
+                  : pick < 98 ? restart()
                               : write();
       if (done != kSkipped) {
         return done == kDone;
@@ -435,6 +492,7 @@ private:
     auto now = visible();
     const auto &last = calls_.back().durable;
     std::vector<State> durable;
+    std::vector<State> during;
 
     auto flushed = std::any_of(
         device_.events().begin() + static_cast<ptrdiff_t>(first), device_.events().end(),
@@ -448,6 +506,13 @@ private:
       // call, or part way through.
       addState(durable, before);
       addState(durable, now);
+      if (kind == Kind::kSyncDirectory) {
+        // A directory's fsync commits after writing a record if that did not say every change to
+        // the directory, as it does not say what replay made of it.
+        for (const auto &state : last) {
+          addState(during, renamed(state, recordable(now), now, 0));
+        }
+      }
       broken_ = false;
     } else if ((kind == Kind::kSyncFile) && (first == end)) {
       // A file the format found durable already, which promises its contents and nothing of
@@ -479,7 +544,7 @@ private:
       }
     }
 
-    calls_.push_back(Call{std::move(what), first, end, std::move(durable)});
+    calls_.push_back(Call{std::move(what), first, end, std::move(durable), std::move(during)});
   }
 
   // Runs `body`, a run of format calls, and records it as one call. False and a failure if it
@@ -489,7 +554,7 @@ private:
     auto first = device_.events().size();
     auto before = visible();
     auto ok = body();
-    mounted_.executor.drain();
+    mounted_->executor.drain();
     settle(what, kind, object, first, before);
     if (!ok) {
       failure_ = what + " failed";
@@ -500,7 +565,7 @@ private:
   uint64_t now() { return ++clock_; }
 
   template <typename T> T run(base::Async<T> &&async) {
-    return finish(mounted_.executor, std::move(async));
+    return finish(mounted_->executor, std::move(async));
   }
 
   std::vector<uint64_t> pick(bool directories, bool files, bool held = false) const {
@@ -550,8 +615,8 @@ private:
     }
     return done(call(what, Kind::kOther, 0, [&] {
       Entry entry;
-      if (!run(mounted_.format.create(mounted_.reader, objects_[parent].inode, name, directory,
-                                      directory ? kDirectoryMode : kFileMode, now(), entry))) {
+      if (!run(mounted_->format.create(mounted_->reader, objects_[parent].inode, name, directory,
+                                       directory ? kDirectoryMode : kFileMode, now(), entry))) {
         return false;
       }
       objects_[id] =
@@ -572,7 +637,7 @@ private:
     auto what = "truncate " + describe(id) + " to " + std::to_string(size);
     return call(what, Kind::kOther, 0, [&] {
       Entry entry;
-      if (!run(mounted_.format.truncate(mounted_.reader, placeOf(id), size, now(), entry))) {
+      if (!run(mounted_->format.truncate(mounted_->reader, placeOf(id), size, now(), entry))) {
         return false;
       }
       auto kept = (size >= before) ? (before + kPage - 1) / kPage
@@ -617,8 +682,8 @@ private:
                   std::to_string(count);
       auto ok = call(what, Kind::kOther, 0, [&] {
         Entry entry;
-        return run(mounted_.format.allocate(mounted_.reader, placeOf(id), first * kPage,
-                                            count * kPage, now(), entry));
+        return run(mounted_->format.allocate(mounted_->reader, placeOf(id), first * kPage,
+                                             count * kPage, now(), entry));
       });
       if (!ok) {
         return false;
@@ -663,30 +728,30 @@ private:
         }
 
         for (uint64_t moved = 0; ok && (moved < plain.size());) {
-          auto where = run(mounted_.format.place(mounted_.reader, file.inode, from + moved,
-                                                 plain.size() - moved));
+          auto where = run(mounted_->format.place(mounted_->reader, file.inode, from + moved,
+                                                  plain.size() - moved));
           if (!where.length) {
             ok = from + moved >= size;
             break;
           }
           auto chunk = std::min(where.length, plain.size() - moved);
           auto blocks = static_cast<uint32_t>(chunk / kBlock);
-          auto buffer = run(mounted_.reader.claim());
+          auto buffer = run(mounted_->reader.claim());
           if (!where.block || !blocks || !buffer || (chunk > buffer.size())) {
             ok = false;
             break;
           }
           memcpy(buffer.data(), plain.data() + moved, chunk);
-          if (where.key && !run(mounted_.format.sending(mounted_.reader, file.inode, where.block,
-                                                        buffer.data(), chunk, where.key))) {
+          if (where.key && !run(mounted_->format.sending(mounted_->reader, file.inode, where.block,
+                                                         buffer.data(), chunk, where.key))) {
             ok = false;
             break;
           }
-          ok = run(mounted_.reader.writeFrom(where.block, blocks, buffer, 0));
+          ok = run(mounted_->reader.writeFrom(where.block, blocks, buffer, 0));
           for (uint64_t told = 0; ok && (told < chunk); told += kPage) {
-            ok = run(mounted_.format.wrote(mounted_.reader, file.inode, from + moved + told,
-                                           plain.data() + moved + told,
-                                           std::min<uint64_t>(kPage, chunk - told)));
+            ok = run(mounted_->format.wrote(mounted_->reader, file.inode, from + moved + told,
+                                            plain.data() + moved + told,
+                                            std::min<uint64_t>(kPage, chunk - told)));
           }
           moved += chunk;
         }
@@ -760,8 +825,8 @@ private:
     steps_.push_back(what);
     return done(call(what, Kind::kOther, 0, [&] {
       Entry entry;
-      if (!run(mounted_.format.punch(mounted_.reader, placeOf(id), first * kPage, count * kPage,
-                                     now(), entry))) {
+      if (!run(mounted_->format.punch(mounted_->reader, placeOf(id), first * kPage, count * kPage,
+                                      now(), entry))) {
         return false;
       }
       auto last = first + count;
@@ -796,7 +861,7 @@ private:
   bool release(uint64_t id) {
     auto inode = objects_[id].inode;
     return call("release " + describe(id), Kind::kOther, 0, [&] {
-      if (!run(mounted_.format.release(mounted_.reader, inode))) {
+      if (!run(mounted_->format.release(mounted_->reader, inode))) {
         return false;
       }
       objects_.erase(id);
@@ -853,9 +918,9 @@ private:
     auto ok = call(what, Kind::kOther, 0, [&] {
       Entry renamed;
       auto &object = objects_[id];
-      if (!run(mounted_.format.rename(mounted_.reader, objects_[object.parent].inode, object.name,
-                                      objects_[into].inode, to, existing.has_value(), renamed,
-                                      displaced))) {
+      if (!run(mounted_->format.rename(mounted_->reader, objects_[object.parent].inode, object.name,
+                                       objects_[into].inode, to, existing.has_value(), renamed,
+                                       displaced))) {
         return false;
       }
       if (existing) {
@@ -899,7 +964,7 @@ private:
     if (object.directory) {
       breaking();
       return done(call(what, Kind::kOther, 0, [&] {
-        if (!run(mounted_.format.remove(mounted_.reader, directory, name))) {
+        if (!run(mounted_->format.remove(mounted_->reader, directory, name))) {
           return false;
         }
         objects_.erase(id);
@@ -909,7 +974,7 @@ private:
 
     auto ok = call(what, Kind::kOther, 0, [&] {
       Inode orphan = 0;
-      if (!run(mounted_.format.orphan(mounted_.reader, directory, name, orphan))) {
+      if (!run(mounted_->format.orphan(mounted_->reader, directory, name, orphan))) {
         return false;
       }
       objects_[id].inode = orphan;
@@ -942,7 +1007,7 @@ private:
       return kFailed;
     }
     return done(call(what, Kind::kSyncFile, id, [&] {
-      return run(mounted_.format.sync(mounted_.reader, objects_[id].inode));
+      return run(mounted_->format.sync(mounted_->reader, objects_[id].inode));
     }));
   }
 
@@ -951,7 +1016,7 @@ private:
     auto what = "fsync directory " + (id ? pathOf(id) : std::string("/"));
     steps_.push_back(what);
     return done(call(what, Kind::kSyncDirectory, 0, [&] {
-      return run(mounted_.format.sync(mounted_.reader, objects_[id].inode));
+      return run(mounted_->format.sync(mounted_->reader, objects_[id].inode));
     }));
   }
 
@@ -964,7 +1029,7 @@ private:
       }
     }
     return done(call("commit", Kind::kCommit, 0, [&] {
-      return run(mounted_.format.commit(mounted_.reader)) && run(mounted_.reader.flush());
+      return run(mounted_->format.commit(mounted_->reader)) && run(mounted_->reader.flush());
     }));
   }
 
@@ -972,7 +1037,7 @@ private:
   Outcome discard() {
     steps_.push_back("discard free blocks");
     return done(call("discard free blocks", Kind::kOther, 0,
-                     [&] { return run(mounted_.format.discardFree(mounted_.reader)); }));
+                     [&] { return run(mounted_->format.discardFree(mounted_->reader)); }));
   }
 
   // Goes over every block the volume names, as one asked for does, which commits what it records.
@@ -980,13 +1045,71 @@ private:
     steps_.push_back("scrub");
     return done(call("scrub", Kind::kOther, 0, [&] {
       ScrubReport report;
-      return run(mounted_.format.scrub(mounted_.reader, true, true, report)) && !report.damaged;
+      return run(mounted_->format.scrub(mounted_->reader, true, true, report)) && !report.damaged;
     }));
   }
 
-  Mounted &mounted_;
+  // Stops the volume with nothing committed and mounts it again, so what follows goes on from what
+  // the intent log gave back, on the same checkpoint and in the same log.
+  Outcome restart() {
+    if (!restarts_) {
+      return kSkipped;
+    }
+    steps_.push_back("stop and mount again");
+    auto first = device_.events().size();
+
+    // Everything written reached the device: a stop that loses some of it is one of those checked.
+    if (!run(mounted_->reader.flush())) {
+      failure_ = "flushing the device failed";
+      return kFailed;
+    }
+    mounted_ = std::make_unique<Mounted>(device_);
+    Walked walked;
+    std::string why;
+    if (!mounted_->mount()) {
+      failure_ = "the volume did not mount again";
+      return kFailed;
+    }
+    if (!mounted_->walk(mounted_->format.root(), "", walked, why)) {
+      failure_ = "mounted again: " + why;
+      return kFailed;
+    }
+
+    const auto &last = calls_.back().durable;
+    auto held =
+        std::ranges::find_if(last, [&](const State &state) { return matches(walked, state); });
+    if (held == last.end()) {
+      failure_ = "mounted again, the volume holds what no fsync or commit left it:\n" +
+                 describeDifference(walked, last);
+      return kFailed;
+    }
+
+    // Whatever was not durable is gone, and so is every file only a program had.
+    auto state = *held;
+    objects_.clear();
+    objects_[0] = Object{.directory = true, .inode = mounted_->format.root()};
+    for (const auto &[path, named] : state.names) {
+      auto slash = path.rfind('/');
+      Object object{.directory = named.second,
+                    .inode = walked.names.at(path).first,
+                    .parent = slash ? state.names.at(path.substr(0, slash)).first : 0,
+                    .name = path.substr(slash + 1)};
+      if (!named.second) {
+        object.volume = state.contents.at(named.first);
+        object.cache = *object.volume;
+      }
+      objects_[named.first] = std::move(object);
+    }
+    broken_ = false;
+    calls_.push_back(
+        Call{"stop and mount again", first, device_.events().size(), {std::move(state)}, {}});
+    return kDone;
+  }
+
+  std::unique_ptr<Mounted> &mounted_;
   MemoryDevice &device_;
   std::mt19937_64 random_;
+  bool restarts_;
   std::map<uint64_t, Object> objects_;
   uint64_t nextId_ = 1;
   uint64_t clock_ = 1700000000;
@@ -1121,58 +1244,11 @@ std::vector<State> acceptable(const std::vector<Call> &calls,
     for (const auto &state : calls[index].durable) {
       addState(states, state);
     }
+    for (const auto &state : calls[index].during) {
+      addState(states, state);
+    }
   }
   return states;
-}
-
-std::string describeDifference(const Walked &walked, const std::vector<State> &states) {
-  std::string text;
-  for (const auto &state : states) {
-    std::set<std::string> expected, found;
-    for (const auto &[path, named] : state.names) {
-      expected.insert(path + (named.second ? "/" : ""));
-    }
-    for (const auto &[path, named] : walked.names) {
-      found.insert(path + (named.second ? "/" : ""));
-    }
-    text += "    expected:";
-    for (const auto &path : expected) {
-      auto object = state.names.at(path.back() == '/' ? path.substr(0, path.size() - 1) : path);
-      text += " " + path;
-      if (!object.second) {
-        text += "(" + std::to_string(state.contents.at(object.first)->size()) + ")";
-        auto read = walked.contents.find(path);
-        if ((read != walked.contents.end()) && (read->second != *state.contents.at(object.first))) {
-          text += "[differs]";
-        }
-      }
-    }
-    text += "\n";
-  }
-  text += "    found:   ";
-  for (const auto &[path, named] : walked.names) {
-    text += " " + path + (named.second ? "/" : "");
-    if (!named.second) {
-      text += "(" + std::to_string(walked.contents.at(path).size()) + ")";
-    }
-  }
-  return text + "\n";
-}
-
-bool matches(const Walked &walked, const State &state) {
-  if (walked.names.size() != state.names.size()) {
-    return false;
-  }
-  for (const auto &[path, named] : state.names) {
-    auto found = walked.names.find(path);
-    if ((found == walked.names.end()) || (found->second.second != named.second)) {
-      return false;
-    }
-    if (!named.second && (walked.contents.at(path) != *state.contents.at(named.first))) {
-      return false;
-    }
-  }
-  return true;
 }
 
 // Mounts a stopped volume and holds it to what its workload promised. Empty if it passes, or what
@@ -1342,8 +1418,8 @@ bool runWorkload(const Options &options, uint64_t seed) {
   MemoryDevice device(kBlock, start);
 
   TheLog.lines.clear();
-  Mounted mounted(device);
-  if (!mounted.mount()) {
+  auto mounted = std::make_unique<Mounted>(device);
+  if (!mounted->mount()) {
     fprintf(stderr, "Workload %llu: the empty volume did not mount.\n",
             static_cast<unsigned long long>(seed));
     return false;
@@ -1452,8 +1528,8 @@ bool runGrowing(const Options &options, uint64_t seed) {
   {
     MemoryDevice device(kBlock, emptyVolume());
     TheLog.lines.clear();
-    Mounted mounted(device);
-    if (!mounted.mount()) {
+    auto mounted = std::make_unique<Mounted>(device);
+    if (!mounted->mount()) {
       fprintf(stderr, "Growing %llu: the empty volume did not mount.\n",
               static_cast<unsigned long long>(seed));
       return false;
@@ -1474,8 +1550,8 @@ bool runGrowing(const Options &options, uint64_t seed) {
         return false;
       }
     }
-    if (!finish(mounted.executor, mounted.format.commit(mounted.reader)) ||
-        !mounted.walk(mounted.format.root(), "", expected, why)) {
+    if (!finish(mounted->executor, mounted->format.commit(mounted->reader)) ||
+        !mounted->walk(mounted->format.root(), "", expected, why)) {
       fprintf(stderr, "Growing %llu: the workload's volume did not commit and read: %s\n",
               static_cast<unsigned long long>(seed), why.c_str());
       return false;
@@ -1812,16 +1888,17 @@ bool runSending(const Options &options, uint64_t seed) {
 
   TheLog.lines.clear();
   MemoryDevice sourceDevice(kBlock, emptyVolume(1));
-  Mounted source(sourceDevice);
-  if (!source.mount()) {
+  auto source = std::make_unique<Mounted>(sourceDevice);
+  if (!source->mount()) {
     return fail("the empty volume did not mount");
   }
   std::mt19937_64 random(seed ^ 0x5e4d);
   uint64_t clock = 1800000000;
 
   // Each phase: half the operations, changes outside the model, a snapshot, and the volume read
-  // whole as the snapshot keeps it.
-  Workload workload(source, sourceDevice, seed);
+  // whole as the snapshot keeps it. The workload stops nothing, since its model has none of those
+  // changes.
+  Workload workload(source, sourceDevice, seed, false);
   auto phase = [&](const std::string &name, bool first, Walked &into) {
     for (uint64_t step = 0; step < (options.operations + 1) / 2; ++step) {
       auto ok = false;
@@ -1834,14 +1911,14 @@ bool runSending(const Options &options, uint64_t seed) {
       }
     }
     std::string why;
-    if (!changeOutside(source, random, ++clock, first)) {
+    if (!changeOutside(*source, random, ++clock, first)) {
       return fail("changing the source failed");
     }
-    if (finish(source.executor, source.format.snapshot(source.reader, name, ++clock)) !=
+    if (finish(source->executor, source->format.snapshot(source->reader, name, ++clock)) !=
         SystemCallError::kSuccess) {
       return fail("taking \"" + name + "\" failed");
     }
-    if (!source.walk(source.format.root(), "", into, why)) {
+    if (!source->walk(source->format.root(), "", into, why)) {
       return fail("reading the source: " + why);
     }
     return true;
@@ -1852,7 +1929,7 @@ bool runSending(const Options &options, uint64_t seed) {
     return false;
   }
   MemoryDevice replica(kBlock, emptyVolume(2));
-  auto status = sendTo(source, "one", "", replica);
+  auto status = sendTo(*source, "one", "", replica);
   if (status != SystemCallError::kSuccess) {
     return fail("receiving \"one\" failed with " + std::to_string(static_cast<long>(status)));
   }
@@ -1868,9 +1945,9 @@ bool runSending(const Options &options, uint64_t seed) {
   // Refused, with nothing changed: a full stream to a volume holding something, and a stream
   // from a snapshot the volume does not have.
   MemoryDevice empty(kBlock, emptyVolume(3));
-  if ((sendTo(source, "one", "", replica) != SystemCallError::kExists) ||
-      (sendTo(source, "one", "", empty) != SystemCallError::kSuccess) ||
-      (sendTo(source, "one", "", empty) != SystemCallError::kExists)) {
+  if ((sendTo(*source, "one", "", replica) != SystemCallError::kExists) ||
+      (sendTo(*source, "one", "", empty) != SystemCallError::kSuccess) ||
+      (sendTo(*source, "one", "", empty) != SystemCallError::kExists)) {
     return fail("a stream the replica should refuse was not refused");
   }
 
@@ -1879,13 +1956,13 @@ bool runSending(const Options &options, uint64_t seed) {
     return false;
   }
   MemoryDevice fresh(kBlock, emptyVolume(4));
-  if (sendTo(source, "two", "one", fresh) != SystemCallError::kNotFound) {
+  if (sendTo(*source, "two", "one", fresh) != SystemCallError::kNotFound) {
     return fail("a stream from a snapshot an empty volume lacks was not refused");
   }
 
   auto before = replica.contents();
   replica.record(true);
-  status = sendTo(source, "two", "one", replica);
+  status = sendTo(*source, "two", "one", replica);
   if (status != SystemCallError::kSuccess) {
     return fail("receiving \"two\" failed with " + std::to_string(static_cast<long>(status)));
   }
@@ -1910,7 +1987,7 @@ bool runSending(const Options &options, uint64_t seed) {
     ++stops;
     TheLog.lines.clear();
     MemoryDevice halted(kBlock, stopped(before, events, Stop{.prefix = prefix}));
-    auto again = sendTo(source, "two", "one", halted);
+    auto again = sendTo(*source, "two", "one", halted);
     if ((again != SystemCallError::kSuccess) && (again != SystemCallError::kExists)) {
       return fail("receiving \"two\" again after a stop at request " + std::to_string(prefix) +
                   " failed with " + std::to_string(static_cast<long>(again)));
@@ -1928,12 +2005,12 @@ bool runSending(const Options &options, uint64_t seed) {
   // Cut short, which is refused once it is found out, and then received whole.
   std::unique_ptr<Sending> sending;
   size_t length = 0;
-  if (finish(source.executor, source.format.send(source.reader, "two", "one", sending)) !=
+  if (finish(source->executor, source->format.send(source->reader, "two", "one", sending)) !=
       SystemCallError::kSuccess) {
     return fail("sending \"two\" failed");
   }
   for (std::vector<uint8_t> piece;; piece.clear()) {
-    if (!finish(source.executor, sending->next(piece))) {
+    if (!finish(source->executor, sending->next(piece))) {
       return fail("sending \"two\" failed part way");
     }
     if (piece.empty()) {
@@ -1945,11 +2022,11 @@ bool runSending(const Options &options, uint64_t seed) {
   MemoryDevice cut(kBlock, before);
   auto at = std::uniform_int_distribution<size_t>(1, length - 1)(random);
   // Cut inside its first record, it is no stream, and nothing changes.
-  auto refused = sendTo(source, "two", "one", cut, at);
+  auto refused = sendTo(*source, "two", "one", cut, at);
   if ((refused != SystemCallError::kBadFormat) && (refused != SystemCallError::kInvalid)) {
     return fail("a stream cut short after " + std::to_string(at) + " bytes was not refused");
   }
-  if (sendTo(source, "two", "one", cut) != SystemCallError::kSuccess) {
+  if (sendTo(*source, "two", "one", cut) != SystemCallError::kSuccess) {
     return fail("receiving a stream cut short again failed");
   }
   received = {};

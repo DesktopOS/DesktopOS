@@ -605,11 +605,12 @@ its pointer's check and stops at the first that does not match: that fsync never
 returned. It also stops at a record that what came before does not allow, such as data for
 anything but a file or a name its directory does not hold,
 and says so. What it applied stays in memory, marked changed, until the next commit
-publishes it, and a mount before then applies it again. The blocks after the first,
-and the data the records name, are free in the checkpoint's map, so replay reads the
-whole log and takes all of them before it applies the first record: the directories'
-new blocks come from what that map has free too, and must not land on anything a
-record names.
+publishes it, and a mount before then applies it again. Until then the log goes on where
+replay reached its end, and what replay made is not journaled, since the log holds it
+already. The blocks after the first, and the data the records name, are free in the
+checkpoint's map, so replay reads the whole log and takes all of them before it applies
+the first record: the directories' new blocks come from what that map has free too, and
+must not land on anything a record names.
 
 [mkdesktopfs.py](../tools/mkdesktopfs.py) counts a log's first block among the
 volume's own structures, `--check` notes records, and `--update` refuses a volume
