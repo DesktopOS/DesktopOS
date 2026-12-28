@@ -121,7 +121,9 @@ library tells the kernel to catch it, whatever `sigaction` says, so it waits
 instead of taking its default; whoever takes it then runs the handler or, for
 `SIG_DFL`, ends the program as the kernel would. `sigpending` reports what is
 waiting, `sigtimedwait` and `sigwait` take it without running a handler, and
-the masks of `pselect`, `ppoll` and `epoll_pwait` are held for the wait.
+the masks of `pselect`, `ppoll` and `epoll_pwait` are held for the wait. One of
+those whose mask releases a signal that is already waiting runs its handler and
+returns `EINTR`, as `sigsuspend` does.
 
 A language runtime that takes attention events itself, on a thread of its own waiting on the
 object as Go's does, claims them with `__desktop_claimAttention` ([`<base/signal.h>`](../user-include/base/signal.h)).

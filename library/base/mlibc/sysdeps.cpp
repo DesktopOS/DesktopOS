@@ -806,19 +806,27 @@ int pollFor(struct pollfd *fds, nfds_t count, uint64_t nanoseconds, int *numEven
   }
 }
 
-// pollFor() with `mask`, if there is one, as the calling thread's held signals for the wait (see
-// <base/signal.h>). Nothing is delivered asynchronously, so there is no window between unblocking
-// and waiting to close, but the mask still decides which attention signals end the wait.
+// Runs `wait`, which returns an errno, with `mask` as the calling thread's held signals (see
+// <base/signal.h>). Setting it runs the handler of a caught signal it releases that was already
+// waiting, and that ends the call with EINTR as one caught while it waits does: what the handler
+// noted would otherwise not be looked at until something else ended the wait.
+template <typename Wait> int holding(const sigset_t *mask, Wait wait) {
+  auto mark = desktop::base::attentionMark();
+  sigset_t held{};
+  (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
+  auto handled = desktop::base::attentionMark().handled != mark.handled;
+  auto error = handled ? EINTR : wait();
+  (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
+  return error;
+}
+
+// pollFor() with `mask`, if there is one, held for the wait.
 int pollHolding(struct pollfd *fds, nfds_t count, uint64_t nanoseconds, const sigset_t *mask,
                 int *numEvents) {
   if (!mask) {
     return pollFor(fds, count, nanoseconds, numEvents);
   }
-  sigset_t held{};
-  (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
-  auto error = pollFor(fds, count, nanoseconds, numEvents);
-  (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
-  return error;
+  return holding(mask, [&] { return pollFor(fds, count, nanoseconds, numEvents); });
 }
 } // namespace
 
@@ -994,16 +1002,11 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
     }
   }
 
-  sigset_t held{};
-  if (mask) {
-    (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
-  }
-  auto error = desktop::base::interruptible(
-      false, [&] { return files->watchSetWait(epfd, ev, n, deadline, raised); });
-  if (mask) {
-    (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
-  }
-  return error;
+  auto wait = [&] {
+    return desktop::base::interruptible(
+        false, [&] { return files->watchSetWait(epfd, ev, n, deadline, raised); });
+  };
+  return mask ? holding(mask, wait) : wait();
 }
 
 // sysconf() values the system knows better than mlibc's table.

@@ -6,6 +6,10 @@
  *   Attention objects
  *   Desktop Test Suite
  **********************************************************/
+// For ppoll().
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "children.h"
 #include <atomic>
 #include <base/clock.h>
@@ -19,17 +23,21 @@
 #include <base/system/port.h>
 #include <chrono>
 #include <errno.h>
+#include <functional>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/select.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern char **environ;
@@ -509,6 +517,27 @@ int maskChild() {
   failures += expectErrno(sigsuspend(&none), EINTR, "sigsuspend releasing a waiting hang-up");
   failures += expectHandled(3, "sigsuspend releasing a waiting hang-up");
   (void)HeldItsMask.exchange(false);
+
+  // As do the waits for descriptors that take a mask, which a server learns that a child has ended
+  // by. Each would time out otherwise.
+  auto set = epoll_create1(0);
+  epoll_event event{};
+  constexpr timespec kLimit{5, 0};
+  const std::pair<const char *, std::function<int()>> waits[] = {
+      {"ppoll releasing a waiting hang-up", [&] { return ppoll(nullptr, 0, &kLimit, &none); }},
+      {"pselect releasing a waiting hang-up",
+       [&] { return pselect(0, nullptr, nullptr, nullptr, &kLimit, &none); }},
+      {"epoll_pwait releasing a waiting hang-up",
+       [&] { return epoll_pwait(set, &event, 1, 5000, &none); }},
+  };
+  auto handled = 3;
+  for (const auto &[what, wait] : waits) {
+    (void)base::attentionPost(kCurrentProcess, kSignalHangUp);
+    failures += expectErrno(wait(), EINTR, what);
+    failures += expectHandled(++handled, what);
+    (void)HeldItsMask.exchange(false);
+  }
+  close(set);
   sigprocmask(SIG_UNBLOCK, &hangUp, nullptr);
   return failures;
 }
