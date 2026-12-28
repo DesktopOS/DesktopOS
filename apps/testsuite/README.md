@@ -111,6 +111,10 @@ without a restriction, get no more than it has. See
 microphones, that a program without the scope starts none, and that what a person would be asked is
 refused.
 
+[SSH server tests](sshserver.cpp) have the build machine log in to the guest.
+`useSshServer` runs commands and a shell on a terminal under two profiles, copies with rsync, ends
+a session, and checks who is refused ([testing](../../services/ssh.md#testing)).
+
 [View tests](views.cpp) check [file views](../../services/files.md#file-views).
 `useRestrictedDirectories` restricts a directory channel on the data volume and on `/tmp` and
 checks that nothing can be changed through it or what it opens. `useFileViews` starts AccessProbe

@@ -120,6 +120,15 @@ struct SpawnRequest {
   // library/loader.md#bounded-launches), or what it may do instead.
   const SpawnRestriction *restriction = nullptr;
 
+  // Whether what bounds the child is where this process was started rather than its own authority,
+  // as Loader.launch's `profile` says, for a program given `loader:profile`
+  // (library/loader.md#profile-launches).
+  bool profile = false;
+
+  // The remote session the child belongs to, or zero for this process's own, for a program given
+  // `loader:remote` (library/loader.md#remote-sessions).
+  uint64_t remote = 0;
+
   // Non-null to start the child for a debugger, as Loader.launch's `debug` does: `*debugProcess`
   // receives a handle to it with every right, and `*debugSuspension` the suspension that keeps its
   // threads from running until the caller closes it (see kernel/exceptions.md). Both or neither.

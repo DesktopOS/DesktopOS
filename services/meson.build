@@ -390,6 +390,7 @@ program_sources += {
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
     'policy/proposals.cpp',
+    'policy/remoteitem.cpp',
     'policy/remotelogin.cpp',
     'policy/sheet.cpp',
     'policy/stamp.cpp',
@@ -402,7 +403,9 @@ program_sources += {
 program_schemas += {
   'Policy': [
     'policy',
+    'baritem',
     'keys',
+    'ssh',
     'open',
     'loader',
     'window',
@@ -414,7 +417,7 @@ program_schemas += {
     'logger',
   ],
 }
-program_libraries += {'Policy': ['settings', 'ui', 'window', 'skia', 'drawing', 'libcrypto']}
+program_libraries += {'Policy': ['bar', 'settings', 'ui', 'window', 'skia', 'drawing', 'libcrypto']}
 program_extra_flags += {'Policy': skia_public_flags + boost_include + openssl_include}
 service_programs += ['Policy']
 package_manifests += files('policy/policy.json')
@@ -446,6 +449,24 @@ service_programs += ['LockScreen']
 package_manifests += files('lock/lockscreen.json')
 capnp_schemas += {'lock': 'services/lock/lock.capnp'}
 capnp_schemas += {'policy': 'services/policy/policy.capnp'}
+
+# Lets other computers log in while Remote Login is on; see ssh.md. What speaks SSH is OpenSSH's, in
+# programs of its own and in the check of a signature, which ports/openssh builds.
+program_sources += {
+  'SshServer': files(
+    'keys/wire.cpp',
+    'ssh/connection.cpp',
+    'ssh/guard.cpp',
+    'ssh/server.cpp',
+  ),
+}
+program_schemas += {
+  'SshServer': ['ssh', 'keys', 'policy', 'loader', 'vfs', 'filesystem', 'service_registry', 'logger'],
+}
+program_libraries += {'SshServer': ['settings', 'libcrypto', 'zlib']}
+service_programs += ['SshServer']
+package_manifests += files('ssh/sshserver.json')
+capnp_schemas += {'ssh': 'services/ssh/ssh.capnp'}
 
 # Keeps the person's keys and uses them for programs, speaking the ssh-agent protocol on
 # /dev/ssh-agent and the Keys interface for the rest; see keys.md. libcrypto signs.
@@ -972,12 +993,28 @@ proposals_test = executable(
 )
 test('policy proposed settings', proposals_test)
 
+# Whose connections the SSH server answers and what logs a client in, tested the same way.
+ssh_guard_test = executable(
+  'ssh-guard-test',
+  files('keys/wire.cpp', 'ssh/guard.cpp', 'ssh/guard_test.cpp'),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('ssh guard', ssh_guard_test)
+
 # Who may log in from another computer, kept by the Policy service, and the public keys a person
 # gives it, tested the same way.
 remote_login_test = executable(
   'remote-login-test',
   files(
     'policy/remotelogin_test.cpp',
+    'policy/remoteitem.cpp',
     'policy/remotelogin.cpp',
     'ssh/publickey.cpp',
     'keys/wire.cpp',

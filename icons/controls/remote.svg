@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A screen on a stand with a prompt on it: this computer, used from another. The ink runs from
+       1.5 to 14.5 across and 2 to 14 down, so it centres on the 16-unit cell. -->
+  <path d="M2.2 2.7 H13.8 V11 H2.2 Z" fill="none" stroke="#000000" stroke-width="1.4"
+        stroke-linejoin="round"/>
+  <path d="M5 13.5 H11" fill="none" stroke="#000000" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M4.8 5.2 L6.6 6.9 L4.8 8.6 M8.3 8.6 H10.8" fill="none" stroke="#000000"
+        stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

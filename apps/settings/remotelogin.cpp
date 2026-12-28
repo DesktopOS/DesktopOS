@@ -8,9 +8,11 @@
  **********************************************************/
 #include "remotelogin.h"
 #include <algorithm>
+#include <arpa/inet.h>
 #include <base/registry.h>
 #include <fstream>
 #include <locale/locale.h>
+#include <network.rpc.h>
 #include <settings/pages.h>
 #include <settings/sandbox.h>
 #include <ui/host.h>
@@ -53,6 +55,10 @@ Form::Page RemoteLoginPage::page() {
                   following_ = true;
                   executor_.spawn(follow());
                 }
+                if (!followingAddresses_ && !stopped_) {
+                  followingAddresses_ = true;
+                  executor_.spawn(followAddresses());
+                }
               },
           .status = [this] { return status_; }};
 }
@@ -67,8 +73,10 @@ void RemoteLoginPage::stop() {
   if (dialog_) {
     dialog_->cancel();
   }
-  if (policy_) {
-    policy_->close();
+  for (const auto &connection : {policy_, network_}) {
+    if (connection) {
+      connection->close();
+    }
   }
 }
 
@@ -214,9 +222,57 @@ base::Task RemoteLoginPage::follow() {
   following_ = false;
 }
 
+base::Task RemoteLoginPage::followAddresses() {
+  auto opened = co_await base::openService(executor_, "network");
+  if (opened.ok() && !stopped_) {
+    network_ = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                   rpc::Network::kInterfaceId);
+    auto transport = network_;
+    rpc::Network::Client client(*transport);
+    transport->start();
+    for (uint64_t seen = 0; !stopped_;) {
+      auto request = client.configurationRequest();
+      request.setSince(seen);
+      auto answer = co_await request.send();
+      if (!answer.ok() || stopped_) {
+        break;
+      }
+      seen = answer.results().getGeneration();
+      addresses_.clear();
+      for (auto interface : answer.results().getInterfaces()) {
+        for (auto each : interface.getAddresses()) {
+          // A link-local address is no use without naming an interface of the other computer's.
+          if ((each.getOrigin() == ::Network::Origin::LOOPBACK) ||
+              (each.getOrigin() == ::Network::Origin::LINK_LOCAL)) {
+            continue;
+          }
+          auto address = each.getAddress();
+          auto six = address.isIpv6();
+          auto bytes = six ? address.getIpv6() : address.getIpv4();
+          char text[INET6_ADDRSTRLEN];
+          if ((bytes.size() == (six ? 16 : 4)) &&
+              inet_ntop(six ? AF_INET6 : AF_INET, bytes.begin(), text, sizeof(text))) {
+            addresses_.emplace_back(text);
+          }
+        }
+      }
+      host_->invalidate();
+    }
+    transport->close();
+    network_.reset();
+  }
+  followingAddresses_ = false;
+}
+
 void RemoteLoginPage::show(::RemoteLogin::Reader login) {
   enabled_ = login.getEnabled();
   tunnels_ = login.getTunnels();
+  fingerprint_ = login.getFingerprint().cStr();
+  sessions_.clear();
+  for (auto each : login.getSessions()) {
+    sessions_.push_back(
+        {each.getSession(), each.getName().cStr(), each.getAddress().cStr(), each.getBegan()});
+  }
   kept_.clear();
   auto before = std::move(keys_);
   keys_.clear();
@@ -262,6 +318,9 @@ std::vector<ui::Element> RemoteLoginPage::view() {
     return sections;
   }
   sections.push_back(access());
+  if (!sessions_.empty()) {
+    sections.push_back(connected());
+  }
 
   std::vector<Element> keys;
   keys.push_back(label("remote-keys", "Keys", LabelStyle::Heading));
@@ -302,7 +361,63 @@ ui::Element RemoteLoginPage::access() {
          });
        }});
   limited.tooltip = "Refuses connections from the local network.";
-  return column("remote-access", {std::move(on), std::move(limited)});
+  std::vector<Element> parts;
+  parts.push_back(std::move(on));
+  parts.push_back(std::move(limited));
+
+  // What the other computer needs to reach this one and to know it by.
+  if (enabled_) {
+    std::string addresses;
+    for (const auto &address : addresses_) {
+      addresses += (addresses.empty() ? "" : ", ") + address;
+    }
+    auto shown = [](const char *key, std::string text) {
+      auto made = label(key, std::move(text));
+      made.width = ui::fill();
+      return made;
+    };
+    std::vector<Element> rows;
+    rows.push_back(
+        labelled("remote-address", label("remote-address-label", "Address"),
+                 {shown("remote-address-text", addresses.empty() ? "Not connected" : addresses)}));
+    if (!fingerprint_.empty()) {
+      auto key = shown("remote-fingerprint-text", fingerprint_);
+      key.tooltip = "ssh shows this the first time it connects.";
+      rows.push_back(labelled("remote-fingerprint",
+                              label("remote-fingerprint-label", "Fingerprint"), {std::move(key)}));
+    }
+    parts.push_back(grid("remote-reached", std::move(rows)));
+  }
+  return column("remote-access", std::move(parts));
+}
+
+ui::Element RemoteLoginPage::connected() {
+  using namespace ui;
+  std::vector<Element> parts;
+  parts.push_back(label("remote-sessions", "Logged in", LabelStyle::Heading));
+  for (const auto &session : sessions_) {
+    auto id = "remote-session" + std::to_string(session.session);
+    auto who = label(id + "-who", session.name + " from " + session.address + " since " +
+                                      locale::Locale().dateTime(session.began));
+    who.width = ui::fill();
+    auto end = button(id + "-end", "End",
+                      {lifetime_.token(),
+                       [this, ended = session.session] {
+                         perform([ended](rpc::Policy::Client &policy,
+                                         std::string &) -> base::Async<SystemCallError> {
+                           auto request = policy.endRemoteSessionRequest();
+                           request.setSession(ended);
+                           auto status = (co_await request.send()).status();
+                           // It ended by itself first.
+                           co_return (status == SystemCallError::kNotFound)
+                               ? SystemCallError::kSuccess
+                               : status;
+                         });
+                       }},
+                      !busy_);
+    parts.push_back(row(id, {std::move(who), std::move(end)}));
+  }
+  return column("remote-sessions-list", std::move(parts));
 }
 
 ui::Element RemoteLoginPage::listed(const Key &key, size_t index) {

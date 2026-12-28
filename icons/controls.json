@@ -35,6 +35,7 @@
     "workspaces": { "source": "controls/workspaces.svg" },
     "clipboard": { "source": "controls/clipboard.svg" },
     "warning": { "source": "controls/warning.svg" },
+    "remote": { "source": "controls/remote.svg" },
     "play": { "source": "controls/play.svg" },
     "pause": { "source": "controls/pause.svg" },
     "skip-back": { "source": "controls/skip-back.svg" },

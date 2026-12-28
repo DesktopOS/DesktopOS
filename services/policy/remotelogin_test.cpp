@@ -5,6 +5,7 @@
  *
  *   Who may log in from another computer: tests
  **********************************************************/
+#include "remoteitem.h"
 #include "remotelogin.h"
 
 #include "../keys/wire.h"
@@ -172,6 +173,16 @@ int run() {
     check(login.keep({ed25519(static_cast<uint8_t>(index)), "Key", "Agent"}), "a key was not kept");
   }
   check(!login.keep({ed25519(200), "Key", "Agent"}), "more keys than the most were kept");
+
+  check(!remoteItem({}).shown, "the bar had an item with nobody logged in");
+  auto item = remoteItem({{7, {}, "Mac", "10.0.0.2", 0}, {9, {}, "Phone", "10.0.0.3", 0}});
+  check(item.shown && (item.menus.size() == 1) && (item.menus.front().entries.size() == 4) &&
+            (item.menus.front().entries[2].label == "Phone") &&
+            (item.menus.front().entries[2].detail == "10.0.0.3") &&
+            (sessionOf(item.menus.front().entries[3].identifier) == 9),
+        "the bar did not list who is logged in, each with a way to end it");
+  check(!sessionOf("session-7") && !sessionOf("end-") && !sessionOf("end-7x"),
+        "another entry ended a session");
   return failures;
 }
 } // namespace

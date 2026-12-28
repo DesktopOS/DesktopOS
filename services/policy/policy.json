@@ -1,5 +1,5 @@
 {
   "program": "Policy",
-  "services": ["policy"],
-  "uses": ["windows:trusted", "vfs:policy", "keys:ssh"]
+  "services": ["policy", "bar.remotelogin"],
+  "uses": ["windows:trusted", "vfs:policy", "keys:ssh", "ssh"]
 }

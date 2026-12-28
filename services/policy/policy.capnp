@@ -267,8 +267,18 @@ interface Policy {
   # The SSH server's.
   admitRemoteKey @34 (key :Data) -> (key :RemoteKey);
 
-  # Notes that `key` logged in from `address`. kNotFound if it is no longer kept. The SSH server's.
-  usedRemoteKey @35 (key :Text, address :Text) -> ();
+  # Notes that `key` logged in from `address`, and answers once its session is to end: the person ended
+  # it, took the key away or turned Remote Login off. The session is listed until then, or until the
+  # caller closes the connection it made this call on, which it does when the session ends by itself.
+  # kNotFound at once if the key is no longer kept. The SSH server's.
+  remoteSession @35 (key :Text, address :Text) -> ();
+
+  # Names the key this computer proves itself with to those who log in, as SSH sends keys, for as
+  # long as the caller keeps the connection it made this call on. The SSH server's.
+  serveRemoteLogin @36 (key :Data) -> ();
+
+  # Ends the session `session`, as RemoteSession numbers it. kNotFound if it has ended. Settings'.
+  endRemoteSession @37 (session :UInt64) -> ();
 }
 
 # Who may log in to this computer from another. See services/policy.md#remote-login.
@@ -278,6 +288,24 @@ struct RemoteLogin {
   # Whether only what comes through a VPN may.
   tunnels @1 :Bool;
   keys @2 :List(RemoteKey);
+
+  # The fingerprint of this computer's own key, for a person to compare with what the other computer
+  # shows, or empty while the server is not running.
+  fingerprint @3 :Text;
+
+  # Who is logged in, oldest first.
+  sessions @4 :List(RemoteSession);
+}
+
+struct RemoteSession {
+  session @0 :UInt64;
+
+  # The key it logged in with and that key's name, the address it came from, and when it began, in
+  # seconds since 1970.
+  key @1 :Text;
+  name @2 :Text;
+  address @3 :Text;
+  began @4 :Int64;
 }
 
 struct RemoteKey {

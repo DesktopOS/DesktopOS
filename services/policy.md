@@ -21,8 +21,8 @@ take back what is kept, for [the Privacy page](#the-privacy-page), and say who m
 another computer ([Remote Login](#remote-login)); `policy:propose`, which programs
 with [full access](../library/loader.md#declared-use) and the `Inspect` and `Diagnose` [sandbox
 profiles](../library/loader.md#sandbox-profiles) have, lets it ask the person to change settings
-([proposed settings](#proposed-settings)); and `policy:ssh`, which only the SSH server declares, lets
-it ask whether a key may log in. No bundle can reach it, so it is not attack surface for
+([proposed settings](#proposed-settings)); and `policy:ssh`, which only the [SSH server](ssh.md) declares, lets
+it ask whether a key may log in and say who has. No bundle can reach it, so it is not attack surface for
 one.
 
 ## The review sheet
@@ -372,13 +372,27 @@ Allow, Escape and the sheet closing change nothing and fail the call with `kCanc
 - **A key the [key agent](keys.md) holds** cannot be added, and cannot log in if the agent is given
   it later: every program here that may use the agent could log in with it and have all the key is
   allowed. `keepRemoteKey` and `admitRemoteKey` ask the agent, and refuse when it does not answer.
-- **`admitRemoteKey`** is the SSH server's question about a key a client offers. The key is compared
-  as bytes with those kept, so nothing reads what a stranger sent.
+- **`admitRemoteKey`** is the [SSH server's](ssh.md) question about a key a client offers. The key is
+  compared as bytes with those kept, so nothing reads what a stranger sent.
+- **The server** starts with the machine and ends at once while Remote Login is off. The service
+  opens `ssh` when it is turned on, which starts the server again.
 
 The record is `/User/State/Policy/RemoteLogin.json`, read for each use as the approvals are, so the
 test suite writes it in place of the sheets, as `useRemoteLogin` does
 ([remote.cpp](../apps/testsuite/remote.cpp)). [remotelogin.h](policy/remotelogin.h) holds the rules,
 which the `policy remote login` host test checks.
+
+### Who is logged in
+
+The SSH server calls `remoteSession` for each login on a connection of its own, and the session is
+listed until the connection closes. The call answers when the session is to end: when
+`endRemoteSession` names it, its key is removed, or Remote Login is turned off. `RemoteLogin` in
+`Policy.remoteLogin` lists the sessions, with the fingerprint of the key the server gave
+`serveRemoteLogin`.
+
+While anyone is logged in, the service publishes the
+[bar item](../library/bar/README.md) `bar.remotelogin` ([remoteitem.h](policy/remoteitem.h)). Its
+menu has each session's key by name, the address it came from and End.
 
 ## The Privacy page
 

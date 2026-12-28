@@ -1,0 +1,308 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Logging in from another computer
+ *   Desktop Test Suite
+ **********************************************************/
+#include <base/commandline.h>
+#include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <keys.capnp.h>
+#include <policy.capnp.h>
+#include <policy.rpc.h>
+#include <spawn.h>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+extern char **environ;
+
+// The SSH server, which the build machine logs in to when the suite asks its HTTP fixture to: what
+// tools/sshlogin.py does for each request here. The suite cannot answer the Policy service's
+// sheets, so it writes what they would keep. See services/ssh.md#testing.
+namespace desktop::ssh_test {
+namespace {
+
+// Remote Login as the Policy service keeps it.
+constexpr const char *kFile = "/User/State/Policy/RemoteLogin.json";
+
+// A key nobody holds the other half of, which the suite gives less access to so that the Policy
+// service, whose file it wrote, has something to hear of.
+constexpr const char *kOther =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+
+struct Answer {
+  int status = -1;
+  std::string text;
+};
+
+// What a program here prints, given `input`.
+Answer run(const std::vector<std::string> &command, const std::string &input = {}) {
+  std::vector<char *> words;
+  for (const auto &word : command) {
+    words.push_back(const_cast<char *>(word.c_str()));
+  }
+  words.push_back(nullptr);
+  int in[2];
+  int out[2];
+  if (pipe(in) || pipe(out)) {
+    return {};
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, out[1], STDERR_FILENO);
+  pid_t child = 0;
+  auto error = posix_spawnp(&child, words[0], &actions, nullptr, words.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  ::close(in[0]);
+  ::close(out[1]);
+  Answer answer;
+  if (!error) {
+    (void)!write(in[1], input.data(), input.size());
+  }
+  ::close(in[1]);
+  char bytes[4096];
+  for (ssize_t count = 0; !error && ((count = read(out[0], bytes, sizeof(bytes))) > 0);) {
+    answer.text.append(bytes, static_cast<size_t>(count));
+  }
+  ::close(out[0]);
+  int status = 0;
+  if (!error && (waitpid(child, &status, 0) == child) && WIFEXITED(status)) {
+    answer.status = WEXITSTATUS(status);
+  }
+  return answer;
+}
+
+// `text` as a JSON string.
+std::string inJson(std::string_view text) {
+  std::string made = "\"";
+  for (auto character : text) {
+    if (character == '\n') {
+      made += "\\n";
+    } else if ((character == '"') || (character == '\\')) {
+      made += '\\';
+      made += character;
+    } else {
+      made += character;
+    }
+  }
+  return made + "\"";
+}
+
+class Suite {
+public:
+  explicit Suite(std::string fixture) : fixture_(std::move(fixture)) {}
+
+  int failures = 0;
+
+  void expect(bool good, const char *what, const Answer &answer) {
+    if (!good) {
+      base::logError("SSH server: %s came to %d: %s", what, answer.status, answer.text.c_str());
+      ++failures;
+    }
+  }
+
+  // Has the build machine log in as `request`, the members of a JSON object, says.
+  Answer login(const std::string &request) {
+    auto answered = run({"curl", "-sS", "--max-time", "90", "--data-binary", "@-", fixture_},
+                        "{" + request + "}");
+    auto line = answered.text.find('\n');
+    if (answered.status || (line == std::string::npos)) {
+      return answered;
+    }
+    return {atoi(answered.text.c_str()), answered.text.substr(line + 1)};
+  }
+
+  Answer command(const std::string &command, const std::string &more = {}) {
+    return login(R"("kind": "command", "command": )" + inJson(command) + more);
+  }
+
+private:
+  std::string fixture_;
+};
+
+bool contains(const Answer &answer, std::string_view text) { return answer.text.contains(text); }
+
+bool keep(const std::string &key, bool enabled, bool tunnels, const char *profile) {
+  std::ofstream out(kFile, std::ios::trunc);
+  out << R"({"enabled": )" << (enabled ? "true" : "false") << R"(, "tunnels": )"
+      << (tunnels ? "true" : "false") << R"(, "keys": [{"key": ")" << key
+      << R"(", "name": "Build machine", "profile": ")" << profile
+      << R"(", "run": false}, {"key": ")" << kOther
+      << R"(", "name": "Other", "profile": "Full access", "run": false}]})";
+  return out.good();
+}
+} // namespace
+} // namespace desktop::ssh_test
+
+int useSshServer() {
+  using namespace desktop;
+  using namespace desktop::ssh_test;
+  using namespace std::chrono_literals;
+
+  auto port = base::commandLineOption("nethttp");
+  const auto fixture = "http://10.0.2.2:" + port.value_or("") + "/login";
+  auto offered = port && !port->empty() ? run({"curl", "-sSf", fixture + "/key"}) : Answer{};
+  if (offered.status) {
+    base::logInfo("Nothing here can log in; skipping the SSH server's checks.");
+    return 0;
+  }
+  auto key = offered.text.substr(0, offered.text.find(' ', offered.text.find(' ') + 1));
+  Suite suite(fixture);
+
+  auto opened = base::openService("policy");
+  if (!opened.ok()) {
+    base::logError("SSH server: the Policy service could not be opened.");
+    return 1;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+
+  // Has the Policy service hear of what was written, by giving the key nobody uses less access.
+  auto heard = [&] {
+    auto request = policy.keepRemoteKeyRequest();
+    request.setLine(kOther);
+    request.setName("Other");
+    request.setProfile("Agent");
+    return request.send().wait().ok();
+  };
+
+  // Follows Remote Login until `done` with it, for at most a while.
+  auto follow = [&](auto done) {
+    auto until = std::chrono::steady_clock::now() + 20s;
+    while (std::chrono::steady_clock::now() < until) {
+      auto answer = policy.remoteLoginRequest().send().wait();
+      if (!answer.ok()) {
+        return false;
+      }
+      if (done(answer.results().getLogin())) {
+        return true;
+      }
+      std::this_thread::sleep_for(50ms);
+    }
+    return false;
+  };
+
+  (void)mkdir("/User/State", 0700);
+  (void)mkdir("/User/State/Policy", 0700);
+  std::string fingerprint;
+  if (!keep(key, true, false, "Full access") || !heard() || !follow([&](auto login) {
+        fingerprint = login.getFingerprint().cStr();
+        return !fingerprint.empty();
+      })) {
+    base::logError("SSH server: it did not start.");
+    (void)unlink(kFile);
+    return 1;
+  }
+
+  // Commands: their streams, their status, and the environment they start in.
+  auto said = suite.command("cat; print -u2 aside; exit 3", R"(, "input": "over there\n")");
+  suite.expect((said.status == 3) && contains(said, "over there") && contains(said, "aside"),
+               "a command", said);
+  said =
+      suite.command("print $HOME $SHELL; print ${SSH_CONNECTION%% *}; print ${TERM:-no terminal}");
+  suite.expect(!said.status && contains(said, "/Home /Desktop/Tools/zsh") &&
+                   contains(said, "10.0.2.2") && contains(said, "no terminal"),
+               "a command's environment", said);
+  said = suite.login(R"("kind": "fingerprint")");
+  suite.expect(!said.status && contains(said, fingerprint),
+               "the key the other computer learned this one by", said);
+  said = suite.command("head -c 3000000 /dev/zero | wc -c; cat | wc -c",
+                       R"(, "input": ")" + std::string(200000, 'x') + R"(")");
+  suite.expect(!said.status && contains(said, "3000000") && contains(said, "200000"),
+               "a command with much to read", said);
+
+  // rsync, which runs the other half of itself here, both ways.
+  const std::string folder = "/User/ssh-suite";
+  (void)mkdir(folder.c_str(), 0755);
+  std::ofstream(folder + "/text", std::ios::trunc) << "copied by rsync";
+  said = suite.login(R"("kind": "rsync", "path": "/User/ssh-suite", "file": "text")");
+  std::ifstream back(folder + ".back/text");
+  const std::string returned(std::istreambuf_iterator<char>(back), {});
+  suite.expect((said.status == 127) ||
+                   (contains(said, "copied by rsync") && (returned == "copied by rsync")),
+               "rsync", said);
+  for (const auto &each : {folder, folder + ".back"}) {
+    (void)unlink((each + "/text").c_str());
+    (void)rmdir(each.c_str());
+  }
+
+  // A login shell on a terminal of the other computer's size, which Ctrl-C reaches.
+  said = suite.login(
+      R"("kind": "terminal", "rows": 31, "columns": 97, "steps": [["% ", "stty size; print $TERM; print $((6 * 7)); [[ -o login ]] && print as login\n"], ["as login\r", "sleep 100\n"], ["sleep 100", "\u0003"], ["% ", "print interrupted $?\n"], ["interrupted 130", "exit 5\n"]])");
+  suite.expect((said.status == 5) && contains(said, "31 97") && contains(said, "xterm-256color") &&
+                   contains(said, "42") && contains(said, "interrupted 130"),
+               "a shell on a terminal", said);
+  said = suite.login(R"("kind": "terminal", "command": "tty; print on a terminal", "steps": [])");
+  suite.expect(!said.status && contains(said, "on a terminal"), "a command on a terminal", said);
+
+  // A session is listed while it lasts, and ends when it is ended.
+  auto none = [](auto login) { return login.getSessions().size() == 0; };
+  suite.expect(follow(none), "the sessions so far", said);
+  std::thread waiting([&] { said = suite.command("print here; sleep 60"); });
+  uint64_t session = 0;
+  auto listed = follow([&](auto login) {
+    for (auto each : login.getSessions()) {
+      session = each.getSession();
+      return (std::string_view(each.getName().cStr()) == "Build machine") &&
+             (std::string_view(each.getAddress().cStr()) == "10.0.2.2");
+    }
+    return false;
+  });
+  auto finish = policy.endRemoteSessionRequest();
+  finish.setSession(session);
+  auto ended = finish.send().wait().ok();
+  waiting.join();
+  suite.expect(listed && ended && (said.status == 255), "ending a session", said);
+  suite.expect(follow(none), "a session that ended", said);
+
+  // Under a narrower profile, which may not write in the home folder.
+  (void)keep(key, true, false, "Agent");
+  said = suite.command("print confined; print no > /Home/confined || print refused");
+  suite.expect(contains(said, "confined") && contains(said, "refused") &&
+                   access("/Home/confined", F_OK),
+               "a session under a profile", said);
+
+  // This computer may not log in to itself, by any address.
+  for (const char *address : {"127.0.0.1", "10.0.2.15"}) {
+    said = run({"ssh", "-n", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null", address, "print in"});
+    suite.expect((said.status == 255) && !contains(said, "Permission denied"), address, said);
+  }
+
+  // Another key is refused, as is this one where only VPNs may log in, once the server hears so,
+  // and then once Remote Login is off.
+  said = suite.command("print in", R"(, "key": "stranger")");
+  suite.expect((said.status == 255) && contains(said, "Permission denied"), "a stranger", said);
+  auto refused = [&](const char *what) {
+    auto until = std::chrono::steady_clock::now() + 20s;
+    do {
+      said = suite.command("print in");
+    } while (!said.status && (std::chrono::steady_clock::now() < until));
+    suite.expect(said.status == 255, what, said);
+  };
+  auto limit = policy.limitRemoteLoginRequest();
+  limit.setTunnels(true);
+  (void)limit.send().wait();
+  refused("logging in where only VPNs may");
+  auto enable = policy.enableRemoteLoginRequest();
+  enable.setEnabled(false);
+  (void)enable.send().wait();
+  refused("logging in with Remote Login off");
+  (void)unlink(kFile);
+  return suite.failures;
+}

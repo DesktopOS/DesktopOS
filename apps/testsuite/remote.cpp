@@ -8,6 +8,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <keys.capnp.h>
 #include <keys.rpc.h>
@@ -134,6 +135,7 @@ int useRemoteLogin() {
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
   const auto blob = blobOf(key);
   const std::string file = "/User/State/Policy/RemoteLogin.json";
+  (void)mkdir("/User/State", 0700);
   (void)mkdir("/User/State/Policy", 0700);
   auto kept = [&](bool enabled, const std::string &who) {
     return write(file, std::string(R"({"enabled": )") + (enabled ? "true" : "false") +
@@ -199,10 +201,35 @@ int useRemoteLogin() {
           (second.results().getLogin().getKeys().size() == 1) &&
           (std::string(second.results().getLogin().getKeys()[0].getProfile().cStr()) == "Agent"),
       true, "a change heard by whoever waits for one");
-  auto used = policy.usedRemoteKeyRequest();
-  used.setKey(key.c_str());
-  used.setAddress("10.0.2.2");
-  expect(used.send().wait().status(), kSuccess, "noting a login");
+
+  // A session is listed until it is ended, which whoever began it hears.
+  auto session = std::async(std::launch::async, [&] {
+    auto begin = policy.remoteSessionRequest();
+    begin.setKey(key.c_str());
+    begin.setAddress("10.0.2.2");
+    return begin.send().wait().status();
+  });
+  uint64_t listed = 0;
+  while (!listed &&
+         (session.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout)) {
+    auto answer = policy.remoteLoginRequest().send().wait();
+    if (!answer.ok()) {
+      break;
+    }
+    for (auto each : answer.results().getLogin().getSessions()) {
+      if ((std::string(each.getName().cStr()) == "Suite") &&
+          (std::string(each.getAddress().cStr()) == "10.0.2.2")) {
+        listed = each.getSession();
+      }
+    }
+  }
+  auto finish = policy.endRemoteSessionRequest();
+  finish.setSession(listed);
+  expect(finish.send().wait().status(), kSuccess, "ending a session");
+  expect(session.get(), kSuccess, "a session that was ended");
+  auto twice = policy.endRemoteSessionRequest();
+  twice.setSession(listed);
+  expect(twice.send().wait().status(), SystemCallError::kNotFound, "ending a session again");
 
   // What cannot be kept says why, without asking either.
   expect(keep("not a key", "Agent", problem), kSuccess, "a key that is none");

@@ -12,7 +12,7 @@
 #define _PATH_SFTP_SERVER "/Desktop/Apps/sftp-server"
 #define _PATH_SSH_ASKPASS_DEFAULT "/Desktop/Apps/ssh-askpass"
 #define _PATH_BSHELL "/Desktop/Tools/zsh"
-#define _PATH_STDPATH "/Desktop/Apps"
+#define _PATH_STDPATH "/Desktop/Tools:/Desktop/Apps"
 #define _PATH_PRIVSEP_CHROOT_DIR "/Desktop/Data/ssh/empty"
 #define SSH_PRIVSEP_USER "user"
 
@@ -32,6 +32,7 @@
 #define BROKEN_STRNVIS 1
 #define DISABLE_LASTLOG 1
 #define DISABLE_UTMP 1
+#define DISABLE_UTMPX 1
 #define DISABLE_WTMP 1
 #define DISABLE_WTMPX 1
 #define GETPGRP_VOID 1
@@ -89,6 +90,7 @@
 #define HAVE_LOCALE_H 1
 #define HAVE_NETDB_H 1
 #define HAVE_POLL_H 1
+#define HAVE_PTY_H 1
 #define HAVE_STDDEF_H 1
 #define HAVE_STDINT_H 1
 #define HAVE_STDIO_H 1
@@ -237,6 +239,7 @@
 #define HAVE_MMAP 1
 #define HAVE_NANOSLEEP 1
 #define HAVE_NL_LANGINFO 1
+#define HAVE_OPENPTY 1
 #define HAVE_POLL 1
 #define HAVE_PPOLL 1
 #define HAVE_PSELECT 1

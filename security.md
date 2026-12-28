@@ -442,8 +442,9 @@ their own phases.
   choosing it in a save dialog that says what reads it, for that run only
   ([the powerbox](services/open.md#the-powerbox)); no grant reaches the settings or `/User/Apps`.
 - **SSH sessions** run under a profile like any other terminal, without the cameras and microphones
-  and with nothing asked at the screen. **Built** as
-  [remote sessions](library/loader.md#remote-sessions); the server is not.
+  and with nothing asked at the screen. **Built**: the
+  [SSH server](services/ssh.md) starts each as a
+  [remote session](library/loader.md#remote-sessions) under the profile kept for its key.
 
 ## Policy and the trusted path
 

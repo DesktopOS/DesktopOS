@@ -52,8 +52,16 @@ private:
     ui::State<bool> run;
   };
 
+  // Who is logged in.
+  struct Session {
+    uint64_t session = 0;
+    std::string name, address;
+    int64_t began = 0;
+  };
+
   std::vector<ui::Element> view();
   ui::Element access();
+  ui::Element connected();
   ui::Element listed(const Key &key, size_t index);
   ui::Element adding();
 
@@ -71,8 +79,10 @@ private:
   void keep(std::string line, std::string name, std::string profile, bool run,
             std::function<void()> made);
 
-  // Shows each change to what the Policy service keeps, until stopped.
+  // Shows each change to what the Policy service keeps, and to this computer's addresses, until
+  // stopped.
   base::Task follow();
+  base::Task followAddresses();
   void show(::RemoteLogin::Reader login);
   // Sets what the controls are bound to from what is kept.
   void settle();
@@ -90,6 +100,9 @@ private:
     bool run = false;
   };
   std::vector<Kept> kept_;
+  std::string fingerprint_;
+  std::vector<Session> sessions_;
+  std::vector<std::string> addresses_;
   ui::State<bool> on_{false}, limited_{false};
   std::vector<std::unique_ptr<Key>> keys_;
   std::vector<std::string> profiles_;
@@ -98,8 +111,8 @@ private:
   ui::State<std::string> line_{{}}, name_{{}}, profile_{{}};
   ui::State<bool> run_{false};
 
-  // The connection follow waits on.
-  std::shared_ptr<base::rpc::Client> policy_;
-  bool busy_ = false, following_ = false, stopped_ = false;
+  // The connections follow and followAddresses wait on.
+  std::shared_ptr<base::rpc::Client> policy_, network_;
+  bool busy_ = false, following_ = false, followingAddresses_ = false, stopped_ = false;
 };
 } // namespace desktop::settings

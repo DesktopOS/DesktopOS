@@ -349,7 +349,7 @@ checks opened programs and widening, and the host test checks `openedView`.
 
 A program started for someone who logged in over the network belongs to a **remote session**, which
 `remote` in `Loader.launch` names by a number of the server's choosing. Only a caller given
-`loader:remote`, the SSH server, or `loader:open`, the Open service, may name one; from any other it
+`loader:remote`, the [SSH server](../services/ssh.md), or `loader:open`, the Open service, may name one; from any other it
 fails with `kAccessDenied`. Everything the program starts belongs to the session too, whatever it
 asks for, and the Open service passes on its caller's, so what it [opens](#opened-programs) does as
 well. A service that is running already, or that the Loader starts to answer the program, does not.

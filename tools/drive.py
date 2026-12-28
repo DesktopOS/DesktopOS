@@ -1057,8 +1057,8 @@ def start(arguments) -> int:
         command += ["--relative-pointer"]
     if arguments.memory:
         command += ["--memory", arguments.memory]
-    for port in arguments.forward:
-        command += ["--forward", str(port)]
+    for here, there in arguments.forward:
+        command += ["--forward", f"{here}:{there}"]
     if arguments.private_network:
         command += ["--private-network", os.path.abspath(arguments.private_network)]
     if arguments.command_line:
@@ -1136,10 +1136,10 @@ def main() -> int:
         )
         command.add_argument(
             "--forward",
-            type=int,
+            type=run.forwarded_port,
             action="append",
             default=[],
-            metavar="PORT",
+            metavar="PORT[:GUEST]",
             help="connect TCP PORT on this machine's loopback to the guest's, as tools/run.py --forward does",
         )
         command.add_argument(

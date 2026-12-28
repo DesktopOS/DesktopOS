@@ -79,7 +79,7 @@ the world on the off chance anyone finds it to be interesting.
 | Boot | UEFI loader on the PC, booting from disk, USB or the network; Setup, which prepares a disk and installs into A/B system slots | [kernel/boot.md](kernel/boot.md), [apps/setup](apps/setup/README.md) |
 | Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, touchpads and touchscreens over I2C, game controllers, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
 | Storage | desktopfs, a copy-on-write file system with snapshots, encryption and a sealed, read-only system volume; FAT; tmpfs; SMB shares | [services/storage.md](services/storage.md), [services/smb.md](services/smb.md) |
-| Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL, VPN clients as installed applications | [services/network.md](services/network.md) |
+| Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL, SSH in both directions, VPN clients as installed applications | [services/network.md](services/network.md), [services/ssh.md](services/ssh.md) |
 | Graphics and UI | A compositor that draws on the GPU where there is a driver for it, a native UI framework that draws with Skia, and text through HarfBuzz and ICU | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
 | Linux | Debian and other distributions' images in a virtual machine, with shared folders, windows, sound, the GPU and Docker's engine; isolated machines with a folder and a list of hosts each | [services/vms.md](services/vms.md) |
 | Media | A media engine for pictures, audio and video, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
@@ -568,6 +568,7 @@ Documentation lives next to the code it describes. Good places to start:
 - [services/storage.md](services/storage.md): desktopfs and the system and user volumes
 - [services/windows.md](services/windows.md): the compositor, the window layout and input
 - [services/network.md](services/network.md): the network service, tunnels and what programs reach
+- [services/ssh.md](services/ssh.md): logging in from another computer
 - [services/vms.md](services/vms.md): running Linux, and [kernel/guests.md](kernel/guests.md): the
   kernel's part of a virtual machine
 - [library/ui.md](library/ui.md): the UI framework, and [library/ui/style.md](library/ui/style.md)

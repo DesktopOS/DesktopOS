@@ -326,6 +326,8 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   auto message = loader.launchRequest();
   message.setName(request.name);
   message.setDebug(request.debugProcess != nullptr);
+  message.setProfile(request.profile);
+  message.setRemote(request.remote);
   message.setPriority(launchPriority());
 
   auto arguments = message.initArguments(static_cast<unsigned>(request.argumentCount));

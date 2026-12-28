@@ -36566,6 +36566,7 @@ int useSandboxProfiles(const std::string &root);
 int useOpening(const std::string &root);
 int useRemoteSessions();
 int useRemoteLogin();
+int useSshServer();
 int fuzzServices(const std::string &seed, const std::string &calls, const std::string &services);
 int fuzzSystemCalls(const std::string &seed, const std::string &children, const std::string &calls);
 int useAutomation();
@@ -37837,6 +37838,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useRemoteLogin", useRemoteLogin)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSshServer", useSshServer)) {
     return result;
   }
 

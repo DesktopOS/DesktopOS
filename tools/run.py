@@ -56,6 +56,7 @@ import hosttools
 import linux_runtime
 import mkfatimage
 import netboot
+import sshlogin
 import utm_runtime
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
 
@@ -829,6 +830,9 @@ def start_ntp_server(refuse: bool = False) -> int:
 # The SSH fixture's keys, by name, which FixtureHandler serves under /ssh/. Set by start_ssh_server.
 ssh_fixture_keys: dict[str, bytes] = {}
 
+# What logs in to the guest when the suite asks, for its useSshServer. Set by add_logins.
+login_fixture: sshlogin.Logins | None = None
+
 # The SMB fixture's directory, whose plain/changing.txt FixtureHandler's /smb/change rewrites as SMB_FIXTURE_CHANGED
 # through Samba, as another machine would change a file on a share, for the suite's useSmbMount. Set by
 # start_smb_server.
@@ -852,7 +856,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
     FIXTURE_LOGIN), POST /echo, /v2/, what the suite put there by PUT, with the type it gave, as a registry of images
-    serves it, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change and /smb/flip, which
+    serves it, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /login/key, the key this machine logs in to the
+    guest with, POST /login, which logs in as the JSON it is given says and answers with the exit status on a line and
+    then what was printed (tools/sshlogin.py), /smb/change and /smb/flip, which
     change a file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which
     restarts its server, /smb/connections, how many connections its server has, /display/unplug/N and
     /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
@@ -918,6 +924,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(500, b"smbclient could not change the file\n")
         elif self.path.startswith("/display/") and self.display(self.path[len("/display/") :]):
             pass
+        elif self.path == "/login/key" and login_fixture:
+            self.reply(200, login_fixture.public_key())
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
         elif self.path in self.registry:
@@ -957,6 +965,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path == "/login" and login_fixture:
+            answer = login_fixture.answer(json.loads(body))
+            self.reply(200, f"{answer['status']}\n{answer['output']}{answer['error']}".encode())
+            return
         self.reply(200 if self.path == "/echo" else 404, body)
 
     def do_PUT(self) -> None:
@@ -1059,6 +1071,20 @@ def start_ssh_server() -> str:
 
     threading.Thread(target=serve, daemon=True).start()
     return f"netssh={listener.getsockname()[1]} netsshuser={getpass.getuser()} netsshdir={files}"
+
+
+def add_logins(command: list[str]) -> list[str]:
+    """Has the suite's useSshServer able to have this machine log in to the guest: a port of its loopback that reaches
+    the guest's port 22, and keys made for the run. Without this machine's ssh the suite skips that."""
+    global login_fixture
+    if not sshlogin.Logins.available():
+        print("No ssh on this machine; the suite's logins will be skipped.", file=sys.stderr)
+        return command
+    directory = tempfile.mkdtemp(prefix="dlogin-", dir="/tmp")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    port = free_port()
+    login_fixture = sshlogin.Logins(directory, port)
+    return forward_ports(command, [(port, 22)])
 
 
 # The password the SMB fixture's user logs on with, which the suite's useSmb keeps in the key agent.
@@ -2077,12 +2103,13 @@ def main() -> int:
     )
     parser.add_argument(
         "--forward",
-        type=int,
+        type=forwarded_port,
         action="append",
         default=[],
-        metavar="PORT",
-        help="connect TCP PORT on this machine's loopback to PORT on the guest's virtio network, as a"
-        " debugger on this machine reaches lldb-server listening there. Repeatable. See ports/lldb/README.md",
+        metavar="PORT[:GUEST]",
+        help="connect TCP PORT on this machine's loopback to PORT, or to GUEST, on the guest's virtio network, as a"
+        " debugger on this machine reaches lldb-server listening there, or ssh the guest's port 22. Repeatable. See"
+        " ports/lldb/README.md and services/ssh.md",
     )
     parser.add_argument(
         "--relative-pointer",
@@ -2416,7 +2443,7 @@ def main() -> int:
             ).strip()
             if has_ipv6_resolver():
                 line += " netdns6=required"
-            command = add_wireless_uplink(command)
+            command = add_wireless_uplink(add_logins(command))
             software.append("wirelesssim")
             line = (line + f" wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
             # The USB adapter is plugged in over QMP, which only a headless run has.
@@ -2681,11 +2708,18 @@ def add_usb_network(command: list[str]) -> list[str]:
     return [*command, "-netdev", f"user,id=usbnet0,net={USB_NETWORK},ipv6-net={USB_NETWORK_IPV6}"]
 
 
-def forward_ports(command: list[str], ports: list[int]) -> list[str]:
-    """Adds each port to the user network the first virtio network device is on, from this machine's loopback."""
+def forwarded_port(text: str) -> tuple[int, int]:
+    """What --forward names: a port of this machine's, and the guest's it reaches, the same one unless it says."""
+    here, _, there = text.partition(":")
+    return int(here), int(there or here)
+
+
+def forward_ports(command: list[str], ports: list[tuple[int, int]]) -> list[str]:
+    """Has each port of this machine's loopback reach the port of the guest's beside it, through the user network the
+    first virtio network device is on."""
     for index in range(1, len(command)):
         if command[index - 1] == "-netdev" and command[index].startswith("user,id=net0"):
-            forwards = "".join(f",hostfwd=tcp:127.0.0.1:{port}-:{port}" for port in ports)
+            forwards = "".join(f",hostfwd=tcp:127.0.0.1:{here}-:{there}" for here, there in ports)
             return [*command[:index], command[index] + forwards, *command[index + 1 :]]
     raise SystemExit("--forward needs the virtio network, which --hardware and --network do not attach")
 

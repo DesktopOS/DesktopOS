@@ -1,4 +1,5 @@
-# OpenSSH's client programs from the unmodified submodule, configured by config.h beside this file
+# OpenSSH's client programs from the unmodified submodule, and the programs of the SSH server
+# (services/ssh.md) that speak SSH, made from its sources, configured by config.h beside this file
 # rather than by upstream's configure. See README.md.
 openssh_root = src_root / 'external' / 'openssh'
 openssh_port_tool = files('../../tools/openssh-port.py')
@@ -24,7 +25,7 @@ openssh_flags = [
 ] + port_warning_flags + openssl_include + zlib_include
 
 openssh_sources = {}
-foreach part : ['compat', 'libssh', 'ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
+foreach part : ['compat', 'libssh', 'server', 'ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
   openssh_sources += {
     part: files(
       run_command(libc_python, openssh_port_tool, openssh_root, '--sources', part, check: true).stdout().strip().split(
@@ -40,11 +41,12 @@ endforeach
 # puts this tree's include path first.
 openssh_c_args = openssh_flags + user_program_flags + user_visibility_flags + user_include
 
-# scp.c and sftp.c, starting ssh with posix_spawn rather than fork.
+# scp.c and sftp.c, starting ssh with posix_spawn rather than fork, and session.c, starting shells
+# and commands with it.
 openssh_generated = custom_target(
   'openssh-port-generated',
-  input: [openssh_root / 'scp.c', openssh_root / 'sftp.c'],
-  output: ['scp.c', 'sftp.c'],
+  input: [openssh_root / 'scp.c', openssh_root / 'sftp.c', openssh_root / 'session.c'],
+  output: ['scp.c', 'sftp.c', 'session.c'],
   depend_files: openssh_port_tool,
   command: [libc_python, openssh_port_tool, openssh_root, '@OUTPUT@'],
 )
@@ -114,3 +116,44 @@ foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
     )
   endif
 endforeach
+
+# The SSH server's own: SshLogin and SshSession, which speak SSH for SshServer (services/ssh.md), and
+# the check of a signature SshServer makes itself. Neither program has a manifest: SshServer names
+# exactly what each may do as it starts it. Upstream's server sources are an archive, so each program
+# holds only what it uses.
+openssh_server = static_library(
+  'openssh-server',
+  openssh_sources['server'] + [openssh_generated[2]] + files('server/server.c'),
+  sources: system_call_generated_headers,
+  c_args: openssh_c_args,
+  pic: false,
+)
+foreach name, main : {'SshLogin': 'sshlogin.c', 'SshSession': 'sshsession.c'}
+  program_sources += {name: []}
+  program_archives += {
+    name: [
+      static_library(
+        'openssh-' + name,
+        files('server' / main),
+        sources: system_call_generated_headers,
+        c_args: openssh_c_args,
+        pic: false,
+      ),
+    ],
+  }
+  program_link_archives += {name: [openssh_server] + openssh_libraries}
+  program_libraries += {name: ['libcrypto', 'zlib']}
+  tool_programs += [name]
+endforeach
+
+program_link_archives += {
+  'SshServer': [
+    static_library(
+      'openssh-verify',
+      files('server/verify.c'),
+      sources: system_call_generated_headers,
+      c_args: openssh_c_args,
+      pic: false,
+    ),
+  ] + openssh_libraries,
+}

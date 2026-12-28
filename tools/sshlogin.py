@@ -1,0 +1,162 @@
+"""This machine's side of the suite's logins to the guest's SSH server (services/ssh.md#testing).
+
+tools/run.py makes one Logins for a test run, forwards a port of this machine's loopback to the guest's port 22, and has
+its HTTP fixture answer the suite's requests with what the login it asks for printed. The suite names what the guest is
+to run and never what this machine does: each kind of request below runs one of this machine's SSH programs with fixed
+options, against that port, with keys made for the run.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import pty
+import select
+import shutil
+import struct
+import subprocess
+import termios
+import time
+from pathlib import Path
+
+# How long any one login may take.
+LIMIT = 60
+
+
+class Logins:
+    """`directory` holds the run's keys, `login`, which the suite lets in, and `stranger`, which it does not, and what
+    is learned of the guest's own key. `port` is the port of this machine's that reaches the guest's server."""
+
+    def __init__(self, directory: str, port: int):
+        self.directory = Path(directory)
+        self.port = port
+        self.known = self.directory / "known_hosts"
+        for name in ("login", "stranger"):
+            subprocess.run(
+                [
+                    "ssh-keygen",
+                    "-q",
+                    "-t",
+                    "ed25519",
+                    "-N",
+                    "",
+                    "-C",
+                    f"desktop-test-{name}",
+                    "-f",
+                    self.directory / name,
+                ],
+                check=True,
+            )
+
+    @staticmethod
+    def available() -> bool:
+        return all(shutil.which(program) for program in ("ssh", "ssh-keygen"))
+
+    def public_key(self) -> bytes:
+        return (self.directory / "login.pub").read_bytes()
+
+    def options(self, key: str) -> list[str]:
+        settings = (
+            "BatchMode=yes",
+            "IdentitiesOnly=yes",
+            "IdentityAgent=none",
+            "StrictHostKeyChecking=accept-new",
+            f"UserKnownHostsFile={self.known}",
+            "ConnectTimeout=20",
+        )
+        words = ["-F", "none", "-i", str(self.directory / key)]
+        for setting in settings:
+            words += ["-o", setting]
+        return words
+
+    def ssh(self, key: str, *more: str) -> list[str]:
+        return ["ssh", *self.options(key), "-p", str(self.port), *more, "suite@127.0.0.1"]
+
+    def answer(self, request: dict) -> dict:
+        """What `request` comes to: the exit `status` and the `output` and `error` printed."""
+        kinds = {
+            "command": self.command,
+            "terminal": self.terminal,
+            "fingerprint": self.fingerprint,
+            "rsync": self.rsync,
+        }
+        try:
+            return kinds[request["kind"]](request)
+        except subprocess.TimeoutExpired as expired:
+            return {"status": -1, "output": (expired.stdout or b"").decode(errors="replace"), "error": "timed out"}
+
+    def run(self, words: list[str], sent: str = "", **more: object) -> dict:
+        ran = subprocess.run(words, input=sent.encode(), capture_output=True, timeout=LIMIT, check=False, **more)
+        return {
+            "status": ran.returncode,
+            "output": ran.stdout.decode(errors="replace"),
+            "error": ran.stderr.decode(errors="replace"),
+        }
+
+    def command(self, request: dict) -> dict:
+        """Runs `command` in the guest, giving it `input`, logging in with the key `key` names."""
+        return self.run([*self.ssh(request.get("key", "login")), request["command"]], request.get("input", ""))
+
+    def terminal(self, request: dict) -> dict:
+        """Logs in on a terminal of `rows` by `columns`, or runs `command` on one, and for each of `steps` waits for its
+        first text and then types its second. Everything the terminal was sent is the output."""
+        master, slave = pty.openpty()
+        size = struct.pack("HHHH", request.get("rows", 24), request.get("columns", 80), 0, 0)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
+        words = self.ssh(request.get("key", "login"), "-tt")
+        if "command" in request:
+            words.append(request["command"])
+        environment = dict(os.environ, TERM="xterm-256color")
+        started = subprocess.Popen(
+            words, stdin=slave, stdout=slave, stderr=slave, env=environment, start_new_session=True
+        )
+        os.close(slave)
+        printed = b""
+        seen = 0
+        steps = [(wait.encode(), text.encode()) for wait, text in request.get("steps", [])]
+        deadline = time.monotonic() + LIMIT
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if ready:
+                try:
+                    read = os.read(master, 65536)
+                except OSError:
+                    break
+                if not read:
+                    break
+                printed += read
+            while steps and (at := printed.find(steps[0][0], seen)) >= 0:
+                seen = at + len(steps[0][0])
+                os.write(master, steps[0][1])
+                steps.pop(0)
+            if not ready and started.poll() is not None:
+                break
+        os.close(master)
+        try:
+            status = started.wait(5)
+        except subprocess.TimeoutExpired:
+            started.kill()
+            status = -1
+        return {"status": status, "output": printed.decode(errors="replace"), "error": ""}
+
+    def fingerprint(self, request: dict) -> dict:
+        """The fingerprint of the key the guest's server was learned by."""
+        return self.run(["ssh-keygen", "-l", "-f", str(self.known)])
+
+    def tunnel(self) -> str:
+        """The ssh command rsync reaches the guest with."""
+        return " ".join(["ssh", *self.options("login"), "-p", str(self.port)])
+
+    def rsync(self, request: dict) -> dict:
+        """Copies the guest's `path` here and back to `path`.back, and prints what one of its files holds. The status is
+        127 without an rsync here."""
+        if not shutil.which("rsync"):
+            return {"status": 127, "output": "", "error": "no rsync here"}
+        copy = self.directory / "copy"
+        shutil.rmtree(copy, ignore_errors=True)
+        there = f"suite@127.0.0.1:{request['path']}"
+        for source, destination in ((f"{there}/", f"{copy}/"), (f"{copy}/", f"{there}.back/")):
+            copied = self.run(["rsync", "-a", "-e", self.tunnel(), source, destination])
+            if copied["status"]:
+                return copied
+        return {"status": 0, "output": (copy / request["file"]).read_text(errors="replace"), "error": ""}

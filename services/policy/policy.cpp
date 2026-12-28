@@ -19,6 +19,7 @@
 #include "pairingsheet.h"
 #include "proposals.h"
 #include "recents.h"
+#include "remoteitem.h"
 #include "remotelogin.h"
 #include "restores.h"
 #include "sheet.h"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <applications/catalog.h>
 #include <applications/identity.h>
+#include <bar/publisher.h>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -34,6 +36,7 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
@@ -52,6 +55,7 @@
 #include <set>
 #include <settings/sandbox.h>
 #include <settings/state.h>
+#include <ssh.rpc.h>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -103,6 +107,12 @@ constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
 constexpr const char *kWindowsFile = "Windows.json";
 constexpr const char *kRemoteLoginFile = "RemoteLogin.json";
+
+// The name its bar item is served under, and how often and how long apart the SSH server is started
+// before it is given up on.
+constexpr const char *kItemService = "bar.remotelogin";
+constexpr int kServerStarts = 5;
+constexpr auto kServerRetry = std::chrono::milliseconds(500);
 
 // The most windows one retainWindows names.
 constexpr size_t kMostWindows = 1024;
@@ -362,10 +372,10 @@ void fillRemoteKey(::RemoteKey::Builder into, const RemoteKey &key) {
 
 // Keeps the answers and the files given to programs, and shows one sheet at a time, for every
 // caller.
-class Keeper {
+class Keeper : public bar::Actions {
 public:
   explicit Keeper(base::Executor &executor)
-      : executor_(executor), turn_(executor), remoteChanged_(executor) {}
+      : executor_(executor), turn_(executor), remoteChanged_(executor), item_(executor, *this) {}
 
   // What `program` may have of what it declares, asking the person first if anything is
   // unanswered; kSuccess with `approved` set, or why not. For a `remote` session, which nobody at
@@ -1273,12 +1283,52 @@ public:
     co_return SystemCallError::kSuccess;
   }
 
-  SystemCallError usedRemoteKey(const std::string &key, std::string address) {
+  // Lists a session of `key` from `address` and gives its number, or zero if the key is not kept.
+  uint64_t beginRemoteSession(const std::string &key, const std::string &address) {
     auto login = remoteLogin();
-    if (!login.used(key, std::move(address), now())) {
-      return SystemCallError::kNotFound;
+    const auto *kept = login.find(key);
+    if (!login.enabled || !kept) {
+      return 0;
     }
-    return keepRemoteLogin(login);
+    sessions_.push_back({++lastSession_, key, kept->name, address, now()});
+    login.used(key, address, now());
+    (void)keepRemoteLogin(login);
+    return lastSession_;
+  }
+
+  // Whether the session goes on, which it does until the person ends it or takes its key away.
+  bool remoteSessionGoesOn(uint64_t session) const {
+    return std::ranges::contains(sessions_, session, &RemoteSession::session);
+  }
+
+  // Lists the session no more, which its server hears of; false if it was not listed.
+  bool endRemoteSession(uint64_t session) {
+    auto ended =
+        std::erase_if(sessions_, [&](const auto &each) { return each.session == session; });
+    if (ended) {
+      changeRemoteLogin();
+    }
+    return ended;
+  }
+
+  const std::vector<RemoteSession> &remoteSessions() const { return sessions_; }
+
+  // The key the server that is running proves this computer with, as SSH sends it, or empty.
+  const std::vector<uint8_t> &remoteHost() const { return remoteHost_; }
+  void setRemoteHost(std::vector<uint8_t> key) {
+    remoteHost_ = std::move(key);
+    changeRemoteLogin();
+  }
+
+  // Serves the Shell's bar the item that shows who is logged in.
+  void connectItem(base::Channel client) { item_.connect(std::move(client)); }
+
+  // The item's, whose one action ends the session it names.
+  base::Async<bar::Form> activate(std::string entry) override {
+    if (auto session = sessionOf(entry)) {
+      (void)endRemoteSession(*session);
+    }
+    co_return bar::Form{};
   }
 
 private:
@@ -1335,9 +1385,49 @@ private:
       base::logWarning("Who may log in could not be kept: %s.", error.format().c_str());
       return SystemCallError::kUnexpected;
     }
+    std::erase_if(sessions_,
+                  [&](const auto &each) { return !login.enabled || !login.find(each.key); });
+    changeRemoteLogin();
+    if (login.enabled) {
+      executor_.spawn(startServer());
+    }
+    return SystemCallError::kSuccess;
+  }
+
+  // Has those following Remote Login, and the bar, hear what it is now.
+  void changeRemoteLogin() {
     ++remoteGeneration_;
     remoteChanged_.notify();
-    return SystemCallError::kSuccess;
+    item_.publish(remoteItem(sessions_));
+  }
+
+  // Has the SSH server run, which one does until it hears that Remote Login is off. One told so
+  // just now may be on its way out, and the next open starts another.
+  base::Task startServer() {
+    if (starting_) {
+      co_return;
+    }
+    starting_ = true;
+    for (auto attempt = 0; attempt < kServerStarts; ++attempt) {
+      auto opened = co_await base::openService(executor_, "ssh");
+      if (opened.ok()) {
+        base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                    rpc::Ssh::kInterfaceId);
+        rpc::Ssh::Client server(transport);
+        transport.start();
+        auto started = (co_await server.startedRequest().send()).ok();
+        transport.stop();
+        if (started) {
+          starting_ = false;
+          co_return;
+        }
+      }
+      auto timer = base::Timer::create();
+      timer.setAfter(kServerRetry);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+    starting_ = false;
+    base::logWarning("The SSH server could not be started.");
   }
 
   // Whether a kept answer decides `use`, setting `allowed` if so: one for its sandbox, unless the
@@ -1652,6 +1742,14 @@ private:
   // The generation of what remoteLogin gives, never zero, which a caller has seen nothing at.
   base::Waiters remoteChanged_;
   uint32_t remoteGeneration_ = 1;
+
+  // Who is logged in, and the number the last of them was given; the key the server proves this
+  // computer with; whether the server is being started; and what the bar shows of it.
+  std::vector<RemoteSession> sessions_;
+  uint64_t lastSession_ = 0;
+  std::vector<uint8_t> remoteHost_;
+  bool starting_ = false;
+  bar::Publisher item_;
 };
 
 // Who a caller is, as Provider.connect gives it.
@@ -1690,6 +1788,9 @@ public:
   void ended() {
     ended_ = true;
     keeper_.remoteChanged().notify();
+    if (serves_) {
+      keeper_.setRemoteHost({});
+    }
     if (proposal_) {
       proposal_->end();
       keeper_.nudge();
@@ -2298,6 +2399,18 @@ public:
     for (unsigned index = 0; index < keys.size(); ++index) {
       fillRemoteKey(keys[index], login.keys()[index]);
     }
+    if (const auto &host = keeper_.remoteHost(); !host.empty()) {
+      into.setFingerprint(fingerprintOf(host).c_str());
+    }
+    const auto &listed = keeper_.remoteSessions();
+    auto sessions = into.initSessions(static_cast<unsigned>(listed.size()));
+    for (unsigned index = 0; index < sessions.size(); ++index) {
+      sessions[index].setSession(listed[index].session);
+      sessions[index].setKey(listed[index].key.c_str());
+      sessions[index].setName(listed[index].name.c_str());
+      sessions[index].setAddress(listed[index].address.c_str());
+      sessions[index].setBegan(listed[index].began);
+    }
     context.reply();
     co_return;
   }
@@ -2356,12 +2469,42 @@ public:
     co_return;
   }
 
-  base::rpc::Handled usedRemoteKey(UsedRemoteKeyContext context) override {
+  base::rpc::Handled remoteSession(RemoteSessionContext context) override {
     if (!maySsh(context)) {
       co_return;
     }
-    answer(context, keeper_.usedRemoteKey(context.params().getKey().cStr(),
-                                          context.params().getAddress().cStr()));
+    auto session = keeper_.beginRemoteSession(context.params().getKey().cStr(),
+                                              context.params().getAddress().cStr());
+    if (!session) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    while (!ended_ && keeper_.remoteSessionGoesOn(session)) {
+      co_await keeper_.remoteChanged();
+    }
+    (void)keeper_.endRemoteSession(session);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled serveRemoteLogin(ServeRemoteLoginContext context) override {
+    if (!maySsh(context)) {
+      co_return;
+    }
+    auto key = context.params().getKey();
+    serves_ = true;
+    keeper_.setRemoteHost({key.begin(), key.end()});
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled endRemoteSession(EndRemoteSessionContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    answer(context, keeper_.endRemoteSession(context.params().getSession())
+                        ? SystemCallError::kSuccess
+                        : SystemCallError::kNotFound);
     co_return;
   }
 
@@ -2468,6 +2611,9 @@ private:
   // The caller has gone, which a wait for a change to Remote Login ends at.
   bool ended_ = false;
 
+  // Whether it is the SSH server, which named this computer's key.
+  bool serves_ = false;
+
   // What it proposed and waits for an answer to.
   std::shared_ptr<ProposalAsk> proposal_;
 
@@ -2484,6 +2630,12 @@ public:
     std::erase_if(callers_, [](const Caller &caller) {
       return caller.server->finished() && caller.server->idle();
     });
+
+    if (context.params().getService() == kItemService) {
+      keeper_.connectItem(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
 
     Scopes may;
     for (auto each : context.params().getScopes()) {
