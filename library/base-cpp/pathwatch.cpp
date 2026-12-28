@@ -64,6 +64,10 @@ struct PathWatch::State {
   // or from inside `changed`.
   bool stopped = false;
 
+  // Whether to call back at the next directory found to watch, even one above the path's own: at
+  // the start, and after losing the path's own directory.
+  bool owed = true;
+
   // The root paths are walked from, open while following.
   uint64_t rootDevice = 0;
   std::unique_ptr<base::rpc::Client> rootTransport;
@@ -83,6 +87,7 @@ struct PathWatch::State {
 
   // Calls back and returns whether to keep following. The callback may destroy the watch.
   bool notify() {
+    owed = false;
     changed();
     return !stopped;
   }
@@ -215,7 +220,11 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
     if (reached) {
       co_return Outcome::kWalk;
     }
-  } else if (!state.notify()) {
+  }
+
+  // Called back after the count, so whatever the caller then reads, a later change is reported. A
+  // path that is not there is reported once, since it may have gone after the caller last read it.
+  if ((last || state.owed) && !state.notify()) {
     co_return Outcome::kStop;
   }
 
@@ -236,11 +245,15 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
         co_return Outcome::kStop;
       }
 
+      // Changes to the path's target are no longer reported, so the caller hears once they are
+      // again, or once the target is found to be gone.
+      state.owed = state.owed || last;
+
       // The directory or its volume was removed, and the path's target with it. Walking again finds
       // where to wait for it to return.
       if ((status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled) ||
           (status == SystemCallError::kPeerClosed)) {
-        co_return (last && !state.notify()) ? Outcome::kStop : Outcome::kWalk;
+        co_return Outcome::kWalk;
       }
 
       co_return Outcome::kRetry;

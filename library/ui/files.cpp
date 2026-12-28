@@ -374,11 +374,14 @@ void Browser::refresh(std::string_view folder) {
     }
     return;
   }
-  // A navigation under way is newer than the folder shown, so it is left to finish. The listing
+  // A listing under way is left to finish: a navigation is newer than the folder shown, and a
+  // refresh may have read the folder before what changed, so it is followed by another. The listing
   // keeps the selection by path as it rebuilds the rows.
-  if (!pending_) {
-    request(folder_, {}, false, true);
+  if (pending_) {
+    missed_ = true;
+    return;
   }
+  request(folder_, {}, false, true);
 }
 
 void Browser::viewAs(View view) {
@@ -543,6 +546,8 @@ void Browser::close(std::string_view path) {
 }
 
 void Browser::request(std::string path, std::string select, bool visit, bool refresh) {
+  // A navigation that overtakes a refresh may yet leave the folder shown.
+  missed_ = missed_ || (pending_ && pendingRefresh_);
   pending_ = ++requests_;
   pendingPath_ = std::move(path);
   pendingSelect_ = std::move(select);
@@ -589,6 +594,9 @@ void Browser::listed(uint64_t request, Listing listing) {
     }
     message_ = pendingPath_ + (listing.status == Listing::Status::NotFound ? " does not exist."
                                                                            : " could not be read.");
+    if (std::exchange(missed_, false)) {
+      refresh(folder_);
+    }
     return;
   }
   const bool same = folder_ == pendingPath_;
@@ -622,8 +630,12 @@ void Browser::listed(uint64_t request, Listing listing) {
   if (!refreshed) {
     face(panes_.size() - 1);
   }
+  const bool missed = std::exchange(missed_, false);
   if (options_.selected) {
     options_.selected();
+  }
+  if (missed && same) {
+    refresh(folder_);
   }
 }
 
@@ -813,6 +825,7 @@ void Browser::enter(size_t index) {
     return;
   }
   pending_ = 0;
+  missed_ = false;
   message_.clear();
   auto entries = std::move(*listing->second.entries);
   settle(std::move(path), std::move(entries));

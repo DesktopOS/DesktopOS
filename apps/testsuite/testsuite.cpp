@@ -25991,7 +25991,7 @@ static int watchesDirectories() {
 }
 
 // Follows a path whose directories do not exist yet through each way the file at its end can
-// change. The watch settles, so each step below should produce exactly one call.
+// change. The watch settles, so each step below should produce exactly one call, as does the start.
 static desktop::base::Task followCaller(desktop::base::Executor &executor, int &failures) {
   const std::string top = "/Home/follow-test";
   const std::string parent = top + "/a/b";
@@ -26032,41 +26032,41 @@ static desktop::base::Task followCaller(desktop::base::Executor &executor, int &
   auto watch =
       std::make_unique<desktop::vfs::PathWatch>(executor, leaf, [&calls] { ++calls; }, 100000);
 
-  (void)co_await expect(0, "starting with no directories");
+  (void)co_await expect(1, "starting with no directories");
 
   ::mkdir(top.c_str(), 0700);
   ::mkdir((top + "/a").c_str(), 0700);
   ::mkdir(parent.c_str(), 0700);
-  (void)co_await expect(1, "making its directories");
+  (void)co_await expect(2, "making its directories");
 
   write(leaf, "scale = 1.5\n");
-  (void)co_await expect(2, "writing the file");
+  (void)co_await expect(3, "writing the file");
 
   write(leaf + ".new", "scale = 1.25\n");
   if (::rename((leaf + ".new").c_str(), leaf.c_str())) {
     ++failures;
   }
-  (void)co_await expect(3, "renaming a new file over it");
+  (void)co_await expect(4, "renaming a new file over it");
 
   write(leaf, "scale = 1.0\n");
-  (void)co_await expect(4, "truncating and writing it");
+  (void)co_await expect(5, "truncating and writing it");
 
   write(parent + "/other.txt", "unrelated");
-  (void)co_await expect(4, "writing another file beside it");
+  (void)co_await expect(5, "writing another file beside it");
 
   (void)std::remove(leaf.c_str());
-  (void)co_await expect(5, "removing it");
+  (void)co_await expect(6, "removing it");
 
   (void)std::remove((parent + "/other.txt").c_str());
   (void)std::remove(parent.c_str());
-  (void)co_await expect(6, "removing its directory");
+  (void)co_await expect(7, "removing its directory");
 
   ::mkdir(parent.c_str(), 0700);
-  (void)co_await expect(7, "making its directory again");
+  (void)co_await expect(8, "making its directory again");
 
   watch.reset();
   write(leaf, "scale = 2.0\n");
-  (void)co_await expect(7, "destroying the watch");
+  (void)co_await expect(8, "destroying the watch");
 
   for (const auto &made : {leaf, parent, top + "/a", top}) {
     (void)std::remove(made.c_str());
@@ -26110,36 +26110,36 @@ static desktop::base::Task followContentsCaller(desktop::base::Executor &executo
 
   auto watch = std::make_unique<desktop::vfs::PathWatch>(
       executor, folder, [&calls] { ++calls; }, 100000, desktop::vfs::PathWatch::Scope::kContents);
-  (void)co_await expect(0, "starting with no directory");
+  (void)co_await expect(1, "starting with no directory");
 
   ::mkdir(folder.c_str(), 0700);
-  (void)co_await expect(1, "making the directory");
+  (void)co_await expect(2, "making the directory");
 
   write(folder + "/one.txt", "one");
-  (void)co_await expect(2, "writing a file in it");
+  (void)co_await expect(3, "writing a file in it");
 
   if (::rename((folder + "/one.txt").c_str(), (folder + "/two.txt").c_str())) {
     ++failures;
   }
-  (void)co_await expect(3, "renaming that file");
+  (void)co_await expect(4, "renaming that file");
 
   ::mkdir((folder + "/inner").c_str(), 0700);
-  (void)co_await expect(4, "making a directory in it");
+  (void)co_await expect(5, "making a directory in it");
 
   write(folder + "/inner/deep.txt", "deep");
-  (void)co_await expect(4, "writing a file a level down");
+  (void)co_await expect(5, "writing a file a level down");
 
   (void)std::remove((folder + "/inner/deep.txt").c_str());
   (void)std::remove((folder + "/inner").c_str());
   (void)std::remove((folder + "/two.txt").c_str());
-  (void)co_await expect(5, "emptying it");
+  (void)co_await expect(6, "emptying it");
 
   (void)std::remove(folder.c_str());
-  (void)co_await expect(6, "removing it");
+  (void)co_await expect(7, "removing it");
 
   watch.reset();
   ::mkdir(folder.c_str(), 0700);
-  (void)co_await expect(6, "destroying the watch");
+  (void)co_await expect(7, "destroying the watch");
   (void)std::remove(folder.c_str());
   executor.stop();
 }

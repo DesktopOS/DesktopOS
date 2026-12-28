@@ -245,8 +245,9 @@ public:
   // Shows the folder holding this one, with this one selected.
   void up();
   // Lists the folder shown again, and each other folder whose contents are shown, keeping the
-  // selection and the scroll, unless another folder is being listed. The folder shown having been
-  // removed shows the nearest folder above it instead.
+  // selection and the scroll. The folder shown waits for a listing of it or a navigation already
+  // under way, and is then listed again unless another folder is shown. The folder shown having
+  // been removed shows the nearest folder above it instead.
   void refresh();
   // Lists one of those folders again: the folder shown, as refresh() does, or another, which closes
   // in the outline if it can no longer be listed.
@@ -464,5 +465,7 @@ private:
   bool pendingGone_ = false;
   // The request lists the folder shown again rather than going to one.
   bool pendingRefresh_ = false;
+  // The folder shown may have changed since it was last asked for, while a listing was under way.
+  bool missed_ = false;
 };
 } // namespace desktop::ui::files

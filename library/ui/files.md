@@ -140,12 +140,14 @@ after the write; see [directory watching](../../services/files.md). Only the fol
 count: a change inside a folder within it does not list it again, though a folder's modified time
 can change with it.
 
-Listing again keeps the selection, by path, the folders opened and the scroll, and waits for a
-navigation under way rather than replacing it. When the folder shown has been removed, the Browser
-shows the nearest folder above it that is still there; a folder opened beneath it in an outline that
-can no longer be listed closes, and the status line says so unless the folder is gone. Each new watch also calls back as it starts, which lists the
-folder a second time just after it arrived; that keeps a change made between the listing and the
-start of the watch from being missed.
+Listing again keeps the selection, by path, the folders opened and the scroll. The folder shown
+waits for a listing of it or a navigation already under way, and is then listed once more unless
+another folder is shown. When the folder shown has been removed, the Browser shows the nearest
+folder above it that is still there; a folder opened beneath it in an outline that can no longer be
+listed closes, and the status line says so unless the folder is gone. Each new watch also calls back
+as it starts, whether or not the folder is still there, which lists the folder a second time just
+after it arrived; that keeps a change made between the listing and the start of the watch from being
+missed, the folder's own removal included.
 
 ### Hidden files
 

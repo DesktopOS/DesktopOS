@@ -228,7 +228,8 @@ bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event)
 
 void FolderWatch::follow(Browser &browser, const std::string &folder) {
   // The watch calls back once as it starts, which lists the folder a second time: harmless, and
-  // what keeps a change made between the listing and the start of the watch from being missed.
+  // what keeps a change made between the listing and the start of the watch, such as the folder's
+  // removal, from being missed.
   watch_.reset();
   watch_ = std::make_unique<vfs::PathWatch>(
       executor_, folder, [&browser, folder] { browser.refresh(folder); }, kSettle,

@@ -5325,6 +5325,29 @@ void browsing() {
             followed.status() == "0 items" && shownFolders.back() == "/a",
         "a removed folder gives way to the nearest folder above it");
 
+  // A change during a listing of the folder shown may have come after it was read.
+  followed.refresh();
+  requests = asked.size();
+  followed.refresh();
+  followed.refresh();
+  check(asked.size() == requests, "a refresh waits for one under way");
+  respond(files::Listing::Status::Listed, {{"one", false, 1, 1}});
+  check(asked.size() == requests + 1 && asked.back().first == "/a",
+        "refreshes asked for during another list the folder once more after it");
+  respond(files::Listing::Status::Listed, {});
+  check(asked.size() == requests + 1 && !followed.loading(), "and no more than once");
+  followed.go("/missing");
+  followed.refresh();
+  respond(files::Listing::Status::NotFound);
+  check(asked.back().first == "/a" && followed.loading(),
+        "a navigation that fails is followed by the refresh that waited for it");
+  respond(files::Listing::Status::Listed, {});
+  followed.refresh();
+  followed.go("/missing");
+  respond(files::Listing::Status::NotFound);
+  check(asked.back().first == "/a" && followed.loading(), "and by the refresh it overtook");
+  respond(files::Listing::Status::Listed, {});
+
   // An outline: a folder opened shows its contents beneath it, listed through the owner, and stays
   // open through a refresh; closing it moves a selection within it to the folder.
   std::vector<std::string> outlined;

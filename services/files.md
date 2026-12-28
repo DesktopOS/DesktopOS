@@ -794,16 +794,18 @@ because the boot archive never changes.
 path from the process's root. It watches the directory holding the path's last
 component and calls back for changes that name it. When that directory or one above
 it is missing, it watches the deepest directory that exists for the next component,
-and walks again when that appears. It calls back once each time it starts watching
-the last component's directory, including the first time, so a caller that reads
-the path in the callback cannot miss an earlier change. A removed directory sends it
-back up the path to wait. It gets its own root channel from `vfs::openRoot` and runs
-on the caller's executor.
+and walks again when that appears. It calls back once as it starts, whether or not
+the path is there, and once each time it starts watching the last component's
+directory after that, so a caller that reads the path in the callback cannot miss an
+earlier change, its removal included. A removed directory sends it back up the path
+to wait, and it calls back once it is waiting there. It gets its own root channel
+from `vfs::openRoot` and runs on the caller's executor.
 
 `PathWatch::Scope::kContents` follows the directory a path names rather than one name: it watches
-that directory itself and calls back for a change to any name in it, when it starts watching it,
-and when it is removed, after which it waits for the path to come back as above. The file browser
-uses it to follow the folder it shows; see [library/ui/files.md](../library/ui/files.md#following-the-folder).
+that directory itself and calls back as it starts, for a change to any name in it, when it starts
+watching it, and when it is removed, after which it waits for the path to come back as above. The
+file browser uses it to follow the folder it shows; see
+[library/ui/files.md](../library/ui/files.md#following-the-folder).
 
 A `settle` delay makes one callback out of a change made in several steps, such as
 a truncation followed by a write. After the delay it reads the directory's count

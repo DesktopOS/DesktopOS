@@ -35,19 +35,20 @@ public:
 
   // Follows `path`, which is absolute, from this process's root (see openRoot).
   //
-  // `changed` runs on `executor`. It runs once whenever following the path's own directory begins,
-  // which includes the start, so a caller that reads the path there cannot miss a change made
-  // before following began. After that it runs once for each report that the last component was
-  // added, removed, changed or replaced, and when its directory is removed. It can run when nothing
-  // a caller can see changed, so a caller compares what it reads with what it had.
+  // `changed` runs on `executor`. It runs once at the start, whether or not the path is there, and
+  // once whenever following the path's own directory begins later, so a caller that reads the path
+  // there cannot miss a change made before following began. After that it runs once for each report
+  // that the last component was added, removed, changed or replaced, and when its directory is
+  // removed. It can run when nothing a caller can see changed, so a caller compares what it reads
+  // with what it had.
   //
   // `settle` delays each call after a change by that many microseconds, so that a file changed in
   // several steps -- truncated, then written -- produces one call after the last step instead of
   // one that reads the file between them.
   //
   // With Scope::kContents the path names a directory, and following it watches that directory
-  // itself: `changed` runs when following it begins, after any change to a name in it, and when it
-  // is removed.
+  // itself: `changed` runs at the start, when following it begins, after any change to a name in
+  // it, and when it is removed.
   PathWatch(base::Executor &executor, std::string path, Changed changed, uint64_t settle = 0,
             Scope scope = Scope::kName);
 
