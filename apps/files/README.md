@@ -7,8 +7,8 @@ unset; a relative folder is taken from the working directory, and a file it is o
 selected in its folder. It opens as a tiled window titled with the folder's name.
 
 The window is a [Browser](../../library/ui/files.md): Back, Forward and Up beside an address bar
-showing the folder's path, the folder's contents in a table with Name, Size, Type and Modified
-columns, and a status line counting them. Each folder in the table has a triangle that shows its contents
+showing the folder's path, [the sidebar](#the-sidebar) left of the folder's contents in a table with
+Name, Size, Type and Modified columns, and a status line counting them. Each folder in the table has a triangle that shows its contents
 beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
 the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),
@@ -21,9 +21,39 @@ delete that takes more than a couple of seconds shows its progress in a notice u
 where what failed is listed too, and closing the window meanwhile asks first
 ([progress and errors](../../library/ui/files.md#progress-and-errors)).
 
-The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
-for every Files window, by column key, and read as a window opens. After a restart each window
+How the window is laid out is the same for every folder, kept in the program's
+[state](../../library/settings.md#program-state) as it changes and read as a window opens: the
+columns' widths, by column key, in `/User/State/Files/Columns.json` once a divider has been dragged,
+the column the entries are sorted by and which way in `Sort.json`, and the sidebar's width in
+`Sidebar.json`. After a restart each window
 [comes back](../../services/restore.md) with the folder it showed.
+
+## The sidebar
+
+The sidebar ([sidebar.h](sidebar.h)) lists the folders a person keeps as **Favorites**, at first
+`/Home`, `/` and `/User`, and then the **Volumes** mounted under `/Volumes`, by name, a share drawn
+as a network drive and any other as a disk. A click on one shows it and gives the table the
+keyboard. In the list, Up and Down move the selection and Enter shows the one selected. The folder
+shown is the one selected, where it is in the list. The splitter beside the sidebar makes it wider or
+narrower, and in a narrow window it gives way to the table.
+
+- **Adding.** Folders dragged from this window or another onto the sidebar go where the line shows
+  between the favorites, or after the last from below them, and stay where they are on the volume.
+  **Add to Favorites** in the table's context menu adds the folders selected after the last
+  favorite, and with nothing selected **Add This Folder to Favorites** adds the folder shown. A
+  volume's context menu in the sidebar has it too. Only folders can be favorites.
+- **Removing.** **Remove from Favorites** in a favorite's context menu, and in the table's when every
+  folder selected is a favorite.
+- **Moving.** A favorite dragged within the list goes where the line shows. It carries only its place
+  in the list, so dropped anywhere else it does nothing.
+
+A favorite is a path. It stays when its folder is moved, renamed or on a volume that is not there,
+and the status line says so when it is clicked. The favorites are the setting `apps.files.favorites`
+([settings.json](settings.json)), a list of paths that every Files window follows.
+
+The volumes are the namespace's mounts (`Vfs.mounts`) directly under `/Volumes`, learned as the
+window opens and again whenever a name in `/Volumes` changes. **Disconnect** in a share's context
+menu disconnects it ([Shares](#shares)).
 
 ## Commands
 
@@ -49,15 +79,16 @@ Open service shows.
 
 Super+A in the table selects every entry shown, and in the address bar selects its text. In the
 address bar, Super+X, C and V, Delete and Space edit its text instead, and the table's context
-menu offers the same as Preview, Cut, Copy, Paste, Rename, Delete and New Folder with their keys. Escape closes the
+menu offers the same as Preview, Cut, Copy, Paste, Rename, Delete and New Folder with their keys,
+and adding to and removing from [the favorites](#the-sidebar). Escape closes the
 preview window, which never has the keyboard itself. The Settings window shows the
 hidden files setting under Files.
 
-The application's own domain, `apps.files` ([settings.json](settings.json)), holds only
-`shortcuts`, keys for these commands in place of their own, by id (see
-[rebinding](../../library/ui/commands.md#rebinding)), kept in `/User/State/Files/Settings.json`. Files
-has no settings window of its own, so the `Settings` command changes them:
-`Settings set apps.files.shortcuts.refresh Ctrl+R`.
+The application's own domain, `apps.files` ([settings.json](settings.json)), holds
+[`favorites`](#the-sidebar) and `shortcuts`, keys for these commands in place of their own, by id
+(see [rebinding](../../library/ui/commands.md#rebinding)), kept in
+`/User/State/Files/Settings.json`. Files has no settings window of its own, so the `Settings` command
+changes the keys: `Settings set apps.files.shortcuts.refresh Ctrl+R`.
 
 ## Shares
 
@@ -84,10 +115,10 @@ Whatever stops a step is said in the dialog in a person's terms, such as a serve
 reached or a share it does not have.
 
 The namespace's mounts (`Vfs.mounts`) say which folders are shares: those whose sources are
-`smb://` URLs, learned again whenever the window lists `/Volumes` or a folder below it, as it
-does again when a name there changes, so a share connected at startup after the window opened is
-drawn as one. A share's mount point shows a network drive rather than a folder. **Disconnect**, in the window's menu and,
-for a share selected, the table's context menu, has SmbFs write the share back and unmount it, and
+`smb://` URLs, learned with [the volumes](#the-sidebar), so a share connected at startup after the
+window opened is drawn as one. A share's mount point shows a network drive rather than a folder, in
+the table as in the sidebar. **Disconnect**, in the window's menu and, for a share, its context menu
+in either, has SmbFs write the share back and unmount it, and
 the window leaves it for `/Volumes`. SmbFs is opened only to connect, log on or disconnect, so a
 window that does none of those starts nothing. Files declares `smb` to open it
 ([files.json](files.json)).

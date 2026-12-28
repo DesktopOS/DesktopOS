@@ -2022,7 +2022,7 @@ private:
   void fileControl(Field &field, const std::string &id, const Value &schema,
                    std::vector<ui::Element> &into) {
     using namespace ui;
-    std::vector<files::Filter> types;
+    std::vector<ui::files::Filter> types;
     if (const auto *listed = schema.find("x-ui-file-types"); listed && listed->isArray()) {
       for (const auto &type : listed->asArray()) {
         const auto *name = type.isObject() ? type.find("name") : nullptr;
@@ -2030,7 +2030,7 @@ private:
         if (!name || !name->isString() || !extensions || !extensions->isArray()) {
           continue;
         }
-        files::Filter filter{name->asString(), {}};
+        ui::files::Filter filter{name->asString(), {}};
         for (const auto &extension : extensions->asArray()) {
           if (extension.isString()) {
             filter.extensions.push_back(extension.asString());

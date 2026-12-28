@@ -34,6 +34,9 @@ Alt+Up and F5, each enabled while the browser can do it. Alt+Left and Alt+Right 
 too ([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word. Backspace when focus is not in a text field
 goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
 
+An owner can put parts of its own left of the table (`Options::beside`), as the Files application puts
+its [sidebar](../../apps/files/README.md#the-sidebar).
+
 The table has Name, Size, Type and Modified columns, whose dividers can be dragged to resize them
 (see [tables](README.md#tables)). In a narrow window the others shrink to leave Name some room. Each
 row shows a folder or a page, or the picture `Options::icon` gives it, as Files gives a share's mount
@@ -44,7 +47,9 @@ the locale's collation, with runs of digits by their value (`file2` before `file
 their bytes, so the order is the same every time, and ties in size, type or time go by name;
 descending turns all of that around. The table starts sorted by name, A to Z, and pressing a column's
 header sorts by it or turns the order around.
-Sorting keeps the selected entry selected. Sizes are in units of 1024 with one decimal below ten
+Sorting keeps the selected entry selected. The sort is the browser's, whichever folder it shows:
+`sorting` gives it, `sortBy` takes it back, so an owner can keep it, and `Options::sorted` says when
+a press on a header changed it. Sizes are in units of 1024 with one decimal below ten
 (`1.5 KB`, `12 KB`), and times are the locale's short local date and time, both in the locale's
 numbers. The locale is `Options::locale`, en-US unless the owner gives another, and
 `conventions` changes it: the Files window follows the [region settings](../locale.md), and the Open
@@ -235,7 +240,7 @@ a `file:` URI a line, each line ending in CR LF, with every byte but a letter, d
 `-._~` percent-encoded, for programs that take URIs; and plain text with the paths. It hands over the
 entries too ([drag and drop](../../services/windows.md#drag-and-drop)), to change as far as the
 dragging program may, so a confined program they are dropped on can open them. The drag offers a
-move or a copy. What a drag carries, the paths it hands over included, fits in the clipboard's 32
+move, a copy or a link, which [Files' sidebar](../../apps/files/README.md#the-sidebar) takes. What a drag carries, the paths it hands over included, fits in the clipboard's 32
 KB: the plain text and then the URIs are left out when they would not, more than
 `window::kMaximumDragFiles` (64) entries are not handed over, so only a program that sees them
 already, such as another Files window, can take them, and entries whose paths alone do not fit are

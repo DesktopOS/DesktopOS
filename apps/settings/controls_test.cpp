@@ -1,3 +1,4 @@
+#include "../files/sidebar.h"
 #include "../shell/model.h"
 #include "../shell/toasts.h"
 #include "arrangement.h"
@@ -4014,6 +4015,162 @@ void tablePlaces() {
         "one below the rows goes after the last");
 }
 
+// Files' sidebar: favorites and then volumes, opened by a press, with folders dropped or added
+// among the favorites, which can be moved and removed.
+void sidebar() {
+  using namespace desktop::window;
+  using desktop::files::Sidebar;
+  namespace files = ui::files;
+  std::vector<std::string> opened;
+  std::vector<std::pair<std::vector<std::string>, size_t>> dropped;
+  int changes = 0, resizes = 0;
+  Sidebar places({.opened = [&](const std::string &path) { opened.push_back(path); },
+                  .changed = [&] { ++changes; },
+                  .dropped = [&](std::vector<std::string> paths,
+                                 size_t at) { dropped.emplace_back(std::move(paths), at); },
+                  .folder = [](const std::string &path) { return !path.ends_with(".txt"); },
+                  .volumeMenu =
+                      [](const Sidebar::Volume &volume) {
+                        return volume.share ? std::vector<ui::Element>{ui::menuItem(
+                                                  "disconnect", "Disconnect", {})}
+                                            : std::vector<ui::Element>{};
+                      },
+                  .resized = [&] { ++resizes; }});
+  using Paths = std::vector<std::string>;
+  places.favorites({"/Home", "/", "relative", "/User/", "/home"});
+  check(places.favorites() == Paths{"/Home", "/", "/User"} && changes == 0,
+        "favorites are absolute folders, each once");
+  places.volumes({{"/Volumes/Work"}, {"/Volumes/Media", true}}, {});
+
+  ui::Lifetime owner;
+  ui::Tree tree;
+  std::string shown = "/Home";
+  bool focused = false;
+  auto show = [&] {
+    auto parts = places.view(shown, focused, 600, owner);
+    auto rest = ui::column("rest", {});
+    rest.width = ui::fill();
+    parts.push_back(std::move(rest));
+    check(tree.update(ui::row("body", std::move(parts), {.gap = 0})), "the sidebar declares");
+    tree.layout(600, 300, 0);
+  };
+  show();
+  // Favorites, Home, /, User, Volumes, Media, Work.
+  auto names = [&] {
+    std::string result;
+    const auto &list = *tree.find("places");
+    for (const auto &row : list.element.control->rows(tree, list, 0, 100)) {
+      result += row.cells[0] + (row.selected ? "*," : ",");
+    }
+    return result;
+  };
+  check(names() == "Favorites,Home*,/,User,Volumes,Media,Work,",
+        "favorites come first, then volumes by name, with the folder shown selected");
+  auto y = [&](size_t index) {
+    return ui::TableGeometry::of(*tree.find("places")).row(index).y + 9;
+  };
+  click(tree, 40, y(6));
+  check(opened == Paths{"/Volumes/Work"}, "a press on a volume opens it");
+  shown = "/Volumes/Work";
+  show();
+  check(names() == "Favorites,Home,/,User,Volumes,Media,Work*,", "which is then selected");
+  focused = true;
+  tree.key(ui::Key::Up);
+  show();
+  check(names().find("Media*") != std::string::npos,
+        "the selection stays where the keys move it while the list is focused");
+  shown = "/Home/Pictures";
+  show();
+  check(names().find('*') == std::string::npos, "a folder that is no place selects nothing");
+  focused = false;
+
+  // Adding, moving and removing.
+  places.add({"/Home/Pictures", "/user"});
+  check(places.favorites() == Paths{"/Home", "/", "/Home/Pictures", "/user"} && changes == 1,
+        "folders are added after the last, a favorite among them moving there");
+  places.favorites({"/Home", "/", "/User", "/Home/Pictures"});
+  check(changes == 1 && places.holds("/home/pictures"), "the owner's own changes are not told");
+  places.add({"/Home/Pictures"}, 1);
+  check(places.favorites() == Paths{"/Home", "/Home/Pictures", "/", "/User"} && changes == 2,
+        "one is moved up");
+  places.add({"/Home/Pictures"}, 1);
+  places.add({"/Home/Pictures"}, 2);
+  check(changes == 2, "and left where it is on either side of itself");
+  places.add({"/Home"}, 3);
+  check(places.favorites() == Paths{"/Home/Pictures", "/", "/Home", "/User"}, "or moved down");
+  places.remove({"/Home/Pictures", "/Elsewhere"});
+  check(places.favorites() == Paths{"/", "/Home", "/User"}, "a favorite is removed");
+
+  // The context menus.
+  show();
+  tree.context(40, y(2));
+  tree.key(ui::Key::End);
+  tree.key(ui::Key::Enter);
+  check(places.favorites() == Paths{"/", "/User"}, "a favorite's menu removes it");
+  show();
+  check(!tree.context(40, y(0)) || tree.overlay().empty(), "a heading has no menu");
+  tree.context(40, y(5));
+  tree.key(ui::Key::End);
+  tree.key(ui::Key::Enter);
+  check(places.favorites() == Paths{"/", "/User", "/Volumes/Work"}, "a volume's adds it");
+
+  // Dropping files, linked to among the favorites, and refused where they change nothing.
+  show();
+  ui::DragOffer offer{{std::string(files::kClipboardFiles)}, kDragCopy | kDragMove | kDragLink};
+  bool changed = false;
+  check(tree.dragOver(40, y(1) - 6, offer, changed) == kDragLink, "a favorite is a link");
+  tree.drop(40, y(1) - 6, kDragLink, files::dragItems({"/Home/Music", "/Home/a.txt"}));
+  check(dropped.size() == 1 && dropped[0].first == Paths{"/Home/Music", "/Home/a.txt"} &&
+            dropped[0].second == 0,
+        "files dropped above the first are given to be added there");
+  tree.dragOver(40, y(5), offer, changed);
+  tree.drop(40, y(5), kDragLink, files::dragItems({"/Home/Music"}));
+  check(dropped.size() == 2 && dropped[1].second == 3,
+        "and those dropped among the volumes after the last favorite");
+  auto own = files::dragItems({"/Home/a.txt"});
+  offer.own = &own;
+  check(tree.dragOver(40, y(1), offer, changed) == kDragNone, "a file is no favorite");
+  own = files::dragItems({"/User"});
+  check(tree.dragOver(40, y(2) + 4, offer, changed) == kDragNone &&
+            tree.dragOver(40, y(1) - 6, offer, changed) == kDragLink,
+        "a folder already there is only moved");
+  tree.dragLeave();
+
+  // Dragging a favorite moves it in the list, and carries nothing another control takes.
+  tree.press(40, y(2));
+  tree.hover(40, y(1));
+  auto out = tree.takeDrag();
+  check(out && out->label == "User" && out->files.empty() && out->items.size() == 1 &&
+            out->items[0].format == Sidebar::kFavorite && out->actions == kDragMove,
+        "a favorite dragged carries only itself");
+  if (out) {
+    ui::DragOffer moving{{std::string(Sidebar::kFavorite)}, kDragMove, &out->items};
+    check(tree.dragOver(40, y(2), moving, changed) == kDragNone &&
+              tree.dragOver(40, y(1) - 6, moving, changed) == kDragMove,
+          "to anywhere but beside itself");
+    tree.drop(40, y(1) - 6, kDragMove, out->items);
+    tree.dragEnded();
+    check(places.favorites() == Paths{"/User", "/", "/Volumes/Work"}, "and goes where dropped");
+  }
+  show();
+  tree.press(40, y(6));
+  tree.hover(40, y(5));
+  check(!tree.takeDrag(), "a volume is not dragged");
+  tree.release(40, y(5));
+
+  // The splitter, and a window too narrow for the width kept.
+  auto bar = tree.find("split")->bounds;
+  check(bar.x == Sidebar::kWidth, "the splitter is beside the list");
+  tree.press(bar.x + 1, 100);
+  tree.hover(bar.x + 31, 100);
+  tree.release(bar.x + 31, 100);
+  check(places.width() == Sidebar::kWidth + 30 && resizes == 1, "a drag of it is kept");
+  auto narrow = places.view(shown, false, 300, owner);
+  check(narrow[0].width == ui::fixed(300 - ui::kSplitterWidth - Sidebar::kLeastBeside) &&
+            places.width() == Sidebar::kWidth + 30,
+        "a narrow window shows it narrower and keeps the width");
+}
+
 // A table that selects more than one row: Control with a press adds a row or takes it away,
 // Shift with a press or an arrow selects from the anchor, Super+A selects every row, and a press on
 // a row among several selected keeps them until its release, so they can be dragged together.
@@ -5878,6 +6035,7 @@ int tests(const char *output) {
   splitters();
   tableDrags();
   tablePlaces();
+  sidebar();
   tableSelections();
   browsing();
   notices();

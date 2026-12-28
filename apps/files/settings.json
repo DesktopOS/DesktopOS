@@ -1,10 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Files",
-  "description": "Keyboard shortcuts in Files.",
+  "description": "Favorites and keyboard shortcuts in Files.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "favorites": {
+      "type": "array",
+      "title": "Favorites",
+      "description": "Folders in the sidebar, by path, in order.",
+      "default": ["/Home", "/", "/User"],
+      "items": {
+        "type": "string",
+        "title": "Folder",
+        "minLength": 1
+      }
+    },
     "shortcuts": {
       "type": "object",
       "title": "Keyboard shortcuts",

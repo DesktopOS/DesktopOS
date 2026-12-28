@@ -1,0 +1,302 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   The sidebar of favorites and volumes in Files
+ *   Desktop Files
+ **********************************************************/
+#include "sidebar.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <ui/files/browser.h>
+#include <utility>
+
+namespace desktop::files {
+namespace {
+// Whether two paths name the same folder, comparing names as volumes do.
+bool same(std::string_view a, std::string_view b) {
+  return ui::files::within(a, b) && ui::files::within(b, a);
+}
+
+std::string nameOf(std::string_view path) {
+  auto name = ui::files::leaf(path);
+  return name.empty() ? std::string(path) : name;
+}
+
+// The paths what a drag carries names, as a favorite or as files.
+std::vector<std::string> carried(const std::vector<window::ClipboardItem> &items,
+                                 std::string_view format) {
+  for (const auto &item : items) {
+    if (item.format != format) {
+      continue;
+    }
+    if (format == Sidebar::kFavorite) {
+      return {item.data};
+    }
+    auto files = ui::files::parseClipboard(item.data);
+    return files ? files->paths : std::vector<std::string>{};
+  }
+  return {};
+}
+} // namespace
+
+void Sidebar::favorites(const std::vector<std::string> &paths) {
+  auto before = std::exchange(favorites_, {});
+  favorites_ = with(paths, 0);
+  if (favorites_ != before) {
+    shown_.clear();
+  }
+}
+
+void Sidebar::volumes(std::vector<Volume> volumes, const locale::Locale &locale) {
+  std::ranges::sort(volumes, [&](const Volume &a, const Volume &b) {
+    auto order = locale.compare(nameOf(a.path), nameOf(b.path), true);
+    return order ? order < 0 : a.path < b.path;
+  });
+  if (volumes != volumes_) {
+    volumes_ = std::move(volumes);
+    shown_.clear();
+  }
+}
+
+bool Sidebar::holds(std::string_view path) const {
+  return std::ranges::any_of(favorites_,
+                             [&](const std::string &favorite) { return same(favorite, path); });
+}
+
+std::vector<std::string> Sidebar::with(const std::vector<std::string> &paths, size_t at) const {
+  auto result = favorites_;
+  at = std::min(at, result.size());
+  std::vector<std::string> added;
+  for (const auto &path : paths) {
+    if (!path.starts_with('/')) {
+      continue;
+    }
+    auto folder = ui::files::normalize(path);
+    if (std::ranges::any_of(added, [&](const auto &other) { return same(other, folder); })) {
+      continue;
+    }
+    auto held =
+        std::ranges::find_if(result, [&](const auto &other) { return same(other, folder); });
+    if (held != result.end()) {
+      if (held - result.begin() < static_cast<std::ptrdiff_t>(at)) {
+        --at;
+      }
+      result.erase(held);
+    }
+    added.push_back(std::move(folder));
+  }
+  result.insert(result.begin() + static_cast<std::ptrdiff_t>(at),
+                std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+  return result;
+}
+
+void Sidebar::add(const std::vector<std::string> &paths, size_t at) { change(with(paths, at)); }
+
+void Sidebar::remove(const std::vector<std::string> &paths) {
+  auto left = favorites_;
+  std::erase_if(left, [&](const std::string &favorite) {
+    return std::ranges::any_of(paths, [&](const auto &path) { return same(favorite, path); });
+  });
+  change(std::move(left));
+}
+
+void Sidebar::change(std::vector<std::string> favorites) {
+  if (favorites == favorites_) {
+    return;
+  }
+  favorites_ = std::move(favorites);
+  shown_.clear();
+  if (options_.changed) {
+    options_.changed();
+  }
+}
+
+void Sidebar::width(float width) { width_.set(std::clamp(std::round(width), kNarrowest, kWidest)); }
+
+// The rows: Favorites, each of them, and then Volumes and each of those, where there are any.
+size_t Sidebar::count() const {
+  return 1 + favorites_.size() + (volumes_.empty() ? 0 : 1 + volumes_.size());
+}
+Sidebar::Place Sidebar::place(size_t row) const {
+  auto volumes = 1 + favorites_.size();
+  if (row == 0 || row == volumes) {
+    return {};
+  }
+  return row < volumes ? Place{Place::Kind::Favorite, row - 1}
+                       : Place{Place::Kind::Volume, row - volumes - 1};
+}
+
+std::string Sidebar::pathOf(size_t row) const {
+  if (row >= count()) {
+    return {};
+  }
+  auto at = place(row);
+  return at.kind == Place::Kind::Favorite ? favorites_[at.index]
+         : at.kind == Place::Kind::Volume ? volumes_[at.index].path
+                                          : std::string();
+}
+
+std::optional<size_t> Sidebar::rowOf(std::string_view path) const {
+  for (size_t row = 0; row < count(); ++row) {
+    if (place(row).kind != Place::Kind::Heading && same(pathOf(row), path)) {
+      return row;
+    }
+  }
+  return std::nullopt;
+}
+
+ui::Icon Sidebar::iconOf(std::string_view path) const {
+  auto volume =
+      std::ranges::find_if(volumes_, [&](const auto &one) { return same(one.path, path); });
+  return volume == volumes_.end() ? ui::Icon::Folder
+         : volume->share          ? ui::Icon::Share
+                                  : ui::Icon::Disk;
+}
+
+ui::TableRow Sidebar::row(size_t index) const {
+  if (index >= count()) {
+    return {};
+  }
+  auto at = place(index);
+  if (at.kind == Place::Kind::Heading) {
+    auto title = index == 0 ? "Favorites" : "Volumes";
+    return {.cells = {title}, .identity = title, .heading = true};
+  }
+  // A folder can be both a favorite and a volume. Each is beneath its heading, as a window read as
+  // text indents it.
+  auto path = pathOf(index);
+  auto kind = at.kind == Place::Kind::Favorite ? "favorite " : "volume ";
+  return {.icon = iconOf(path), .cells = {nameOf(path)}, .depth = 1, .identity = kind + path};
+}
+
+std::vector<ui::Element> Sidebar::menu(std::optional<size_t> row, const ui::Lifetime &owner) {
+  if (!row || *row >= count() || place(*row).kind == Place::Kind::Heading) {
+    return {};
+  }
+  auto at = place(*row);
+  auto path = pathOf(*row);
+  std::vector<ui::Element> items;
+  items.push_back(ui::menuItem("open", "Open", {owner.token(), [this, path] {
+                                                  if (options_.opened) {
+                                                    options_.opened(path);
+                                                  }
+                                                }}));
+  items.push_back(ui::separator("opening"));
+  if (holds(path)) {
+    items.push_back(ui::menuItem("remove-favorite", "Remove from Favorites",
+                                 {owner.token(), [this, path] { remove({path}); }}));
+  } else {
+    items.push_back(ui::menuItem("add-favorite", "Add to Favorites",
+                                 {owner.token(), [this, path] { add({path}); }}));
+  }
+  if (at.kind == Place::Kind::Volume && options_.volumeMenu) {
+    auto more = options_.volumeMenu(volumes_[at.index]);
+    if (!more.empty()) {
+      items.push_back(ui::separator("volume"));
+      std::ranges::move(more, std::back_inserter(items));
+    }
+  }
+  return items;
+}
+
+std::optional<ui::DragOut> Sidebar::drag(size_t row) const {
+  if (row >= count() || place(row).kind != Place::Kind::Favorite) {
+    return std::nullopt;
+  }
+  auto path = pathOf(row);
+  return ui::DragOut{.items = {{std::string(kFavorite), path}},
+                     .actions = window::kDragMove,
+                     .icon = iconOf(path),
+                     .label = nameOf(path)};
+}
+
+size_t Sidebar::landing(size_t gap) const {
+  return std::min(gap > 0 ? gap - 1 : 0, favorites_.size());
+}
+
+// A favorite moves among the favorites, and files are linked to, or copied where the drag offers
+// no link: either way they stay where they are. A drop anywhere in the list adds to the favorites,
+// after the last from below them.
+ui::TableDrop Sidebar::dropping(const ui::TableSpot &at, const ui::DragOffer &offer) const {
+  auto to = landing(at.gap);
+  uint8_t action = window::kDragNone;
+  if (offer.holds(kFavorite)) {
+    action = offer.actions & window::kDragMove;
+  } else if (offer.holds(ui::files::kClipboardFiles)) {
+    action =
+        offer.actions & window::kDragLink ? window::kDragLink : offer.actions & window::kDragCopy;
+  }
+  if (action == window::kDragNone) {
+    return {};
+  }
+  // A drag from this window shows what it carries, so one that would change nothing is refused.
+  if (offer.own) {
+    bool files = !offer.holds(kFavorite);
+    auto paths = carried(*offer.own, files ? ui::files::kClipboardFiles : kFavorite);
+    if (files && options_.folder) {
+      std::erase_if(paths, [&](const std::string &path) { return !options_.folder(path); });
+    }
+    if (with(paths, to) == favorites_) {
+      return {};
+    }
+  }
+  return {.action = action, .gap = to + 1};
+}
+
+void Sidebar::drop(const ui::TableSpot &at, std::vector<window::ClipboardItem> items) {
+  auto to = landing(at.gap);
+  if (auto favorite = carried(items, kFavorite); !favorite.empty()) {
+    add(favorite, to);
+  } else if (auto files = carried(items, ui::files::kClipboardFiles);
+             !files.empty() && options_.dropped) {
+    options_.dropped(std::move(files), to);
+  }
+}
+
+std::vector<ui::Element> Sidebar::view(const std::string &folder, bool focused, float room,
+                                       const ui::Lifetime &owner) {
+  if (!focused || folder != shown_) {
+    selected_.set(rowOf(folder));
+    shown_ = folder;
+  }
+  ui::Table table;
+  table.columns = {{"name", {}, ui::fill()}};
+  table.count = count();
+  table.row = [this](size_t index) { return row(index); };
+  table.selected = selected_.bind();
+  table.header = false;
+  table.openOnPress = true;
+  table.menu = [this, &owner](std::optional<size_t> row) { return menu(row, owner); };
+  table.drag = [this](size_t row) { return drag(row); };
+  table.dropping = [this](const ui::TableSpot &at, const ui::DragOffer &offer) {
+    return dropping(at, offer);
+  };
+  table.dropped = [this](const ui::TableSpot &at, uint8_t,
+                         std::vector<window::ClipboardItem> items) { drop(at, std::move(items)); };
+  auto list = ui::table("places", std::move(table), {owner.token(), [this] {
+                                                       auto chosen = selected_.get();
+                                                       auto path = chosen ? pathOf(*chosen) : "";
+                                                       if (!path.empty() && options_.opened) {
+                                                         options_.opened(path);
+                                                       }
+                                                     }});
+  list.label = "Places";
+  auto most = std::clamp(std::floor(room - ui::kSplitterWidth - kLeastBeside), kNarrowest, kWidest);
+  list.width = std::min(width_.get(), most);
+  list.height = ui::fill();
+  auto splitter = ui::splitter("split", "Sidebar width", width_.bind(),
+                               {.least = kNarrowest, .most = most}, {owner.token(), [this] {
+                                                                       if (options_.resized) {
+                                                                         options_.resized();
+                                                                       }
+                                                                     }});
+  std::vector<ui::Element> result;
+  result.push_back(std::move(list));
+  result.push_back(std::move(splitter));
+  return result;
+}
+} // namespace desktop::files

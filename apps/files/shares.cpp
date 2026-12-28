@@ -423,13 +423,18 @@ base::Async<bool> Shares::listMounts() {
   if (!alive(token) || !answered.ok()) {
     co_return false;
   }
-  std::vector<std::string> mounted;
+  std::vector<std::string> volumes, mounted;
   for (auto mount : answered.results().getMounts()) {
+    std::string target = mount.getTarget().cStr();
     if (std::string_view(mount.getSource().cStr()).starts_with("smb://")) {
-      mounted.emplace_back(mount.getTarget().cStr());
+      mounted.push_back(target);
+    }
+    if (ui::files::parent(target) == "/Volumes") {
+      volumes.push_back(std::move(target));
     }
   }
-  if (mounted != mounted_) {
+  if (volumes != volumes_ || mounted != mounted_) {
+    volumes_ = std::move(volumes);
     mounted_ = std::move(mounted);
     changed();
   }

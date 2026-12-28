@@ -1,13 +1,17 @@
 #include "shares.h"
+#include "sidebar.h"
 #include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pathwatch.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/vfs.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem.rpc.h>
 #include <iterator>
 #include <locale/locale.h>
 #include <open.rpc.h>
@@ -46,12 +50,6 @@ public:
       : executor_(executor), start_(std::move(start)), smoke_(smoke),
         browser_({.load =
                       [this](std::string path, uint64_t request) {
-                        // Which folders are shares matters in /Volumes and below, and is learned
-                        // again with each listing there, so a share mounted while /Volumes is
-                        // shown gets its picture when the watch lists the folder again.
-                        if (ui::files::within(path, "/Volumes")) {
-                          shares_.refresh();
-                        }
                         ui::files::load(executor_, host, browser_, lifetime_, std::move(path),
                                         request);
                       },
@@ -67,6 +65,7 @@ public:
                   .outlined = [this] { folders_.outline(browser_); },
                   .menu = [this] { return contextMenu(); },
                   .resized = [this] { saveWidths(); },
+                  .sorted = [this] { saveSort(); },
                   .drag = true,
                   .dropped =
                       [this](ui::files::FileList files, std::string folder) {
@@ -76,7 +75,8 @@ public:
                       [this](const ui::files::Item &item) {
                         return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
                       },
-                  .notice = [this] { return organizer_.notice(); }}),
+                  .notice = [this] { return organizer_.notice(); },
+                  .beside = [this] { return sidebar(); }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
@@ -108,7 +108,7 @@ public:
         host.invalidate();
       }
     });
-    followShortcuts();
+    followOwnSettings();
     browser_.showHidden(settings_.showHidden());
     settings_.follow(executor_, [this] {
       if (running_) {
@@ -121,12 +121,12 @@ public:
       if (running_) {
         browser_.conventions(region_->locale());
         preview_.conventions(region_->locale());
-        host.invalidate();
+        placeVolumes();
       }
     });
     browser_.conventions(region_->locale());
     preview_.conventions(region_->locale());
-    loadWidths();
+    loadLayout();
     if (!host.start()) {
       co_return;
     }
@@ -135,6 +135,11 @@ public:
     }
     browser_.go(start_);
     organizer_.readClipboard();
+    // Which volumes there are, and which are shares, is learned now and again each time a name in
+    // /Volumes changes.
+    volumes_ = std::make_unique<vfs::PathWatch>(
+        executor_, "/Volumes", [this] { shares_.refresh(); }, ui::files::FolderWatch::kSettle,
+        vfs::PathWatch::Scope::kContents);
   }
 
   void stop() {
@@ -144,6 +149,7 @@ public:
     previewer_.stop();
     media_.stop();
     folders_.stop();
+    volumes_.reset();
     menu_.stop();
     // Following the settings keeps a directory watch waiting.
     region_.reset();
@@ -155,10 +161,15 @@ public:
   bool drained() const { return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy(); }
 
 private:
+  // Around the window's contents.
+  static constexpr float kPadding = 4;
+  // The favorites in the application's own settings, apps.files.
+  static constexpr const char *kFavorites = "favorites";
+
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;
     options.name = "Files";
-    options.padding = 4;
+    options.padding = kPadding;
     options.tooltips = true;
     // The window's menu, Escape for the preview window, which never has the keyboard, and the key
     // the browser answers that is no command's.
@@ -252,9 +263,9 @@ private:
     return commands;
   }
 
-  // The keys the application's own settings give its commands (apps/files/README.md#commands),
-  // followed while the window is open.
-  void followShortcuts() {
+  // The keys the application's own settings give its commands (apps/files/README.md#commands), and
+  // the sidebar's favorites, followed while the window is open.
+  void followOwnSettings() {
     settings::Diagnostic error;
     own_ = settings::domain::openApplication(error);
     if (!own_) {
@@ -262,9 +273,11 @@ private:
       return;
     }
     ui::rebind(commands_, own_.get(), "Files");
+    readFavorites();
     own_->subscribe("", [this](std::string_view, const settings::Value *, const settings::Value *) {
       if (running_) {
         ui::rebind(commands_, own_.get(), "Files");
+        readFavorites();
         host.invalidate();
       }
     });
@@ -272,6 +285,31 @@ private:
         executor_, *own_, settings::Roots{}, "apps.files", [](const settings::Diagnostic &failure) {
           base::logWarning("Files' settings were not reloaded: %s.", failure.format().c_str());
         });
+  }
+
+  void readFavorites() {
+    std::vector<std::string> paths;
+    if (const auto *value = own_->get(kFavorites); value && value->isArray()) {
+      for (const auto &path : value->asArray()) {
+        paths.push_back(path.asString());
+      }
+    }
+    sidebar_.favorites(paths);
+  }
+  void saveFavorites() {
+    host.invalidate();
+    if (!own_) {
+      return;
+    }
+    settings::Value::Array paths;
+    for (const auto &path : sidebar_.favorites()) {
+      paths.emplace_back(path);
+    }
+    settings::Diagnostic error;
+    if (!own_->set(kFavorites, settings::Value(std::move(paths)), error) || !own_->save(error)) {
+      base::logError("The favorites were not saved: %s", error.format().c_str());
+      browser_.report("Could not save the favorites.");
+    }
   }
 
   // The keys a command has now, as a context menu row shows them.
@@ -302,10 +340,69 @@ private:
     return root;
   }
 
+  // The sidebar and its splitter, left of the table.
+  std::vector<ui::Element> sidebar() {
+    // Inside the window's padding (hostOptions()).
+    auto room = static_cast<float>(host.window().configuration().width) - 2 * kPadding;
+    // The folder on its way takes the selection once it is listed, or gives it back.
+    bool chosen = browser_.loading() || ui::names(host.tree().focus(), "places");
+    return sidebar_.view(browser_.folder(), chosen, room, lifetime_);
+  }
+  void placeVolumes() {
+    std::vector<files::Sidebar::Volume> volumes;
+    for (const auto &path : shares_.volumes()) {
+      volumes.push_back({path, shares_.isShare(path)});
+    }
+    sidebar_.volumes(std::move(volumes), browser_.conventions());
+    host.invalidate();
+  }
+  // Shows a place opened from the sidebar, with the keyboard in its contents.
+  void visit(const std::string &path) {
+    browser_.go(path);
+    if (const auto *table = host.tree().find("files")) {
+      host.tree().focusOn(table->id);
+    }
+    host.invalidate();
+  }
+  // Adds the folders among files dropped on the sidebar to the favorites.
+  base::Async<bool> addDropped(std::vector<std::string> paths, size_t at) {
+    base::Channel rootChannel;
+    uint64_t device = 0;
+    if (vfs::openRoot(rootChannel, device) != SystemCallError::kSuccess) {
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, std::move(rootChannel), rpc::Directory::kInterfaceId);
+    rpc::Directory::Client root(transport);
+    transport.start();
+    std::vector<std::string> folders;
+    for (auto &path : paths) {
+      // A walk to the root itself has no path to follow.
+      auto folder = path == "/";
+      if (!folder) {
+        auto walked = co_await vfs::openPath(executor_, root, path, device);
+        folder = walked.ok() && walked.directory.valid();
+      }
+      if (folder) {
+        folders.push_back(std::move(path));
+      }
+    }
+    transport.close();
+    if (!running_) {
+      co_return false;
+    }
+    if (folders.empty()) {
+      browser_.report("Only folders can be favorites.");
+      co_return true;
+    }
+    sidebar_.add(folders, at);
+    co_return true;
+  }
+
   // The table's context menu: opening the selected entry, with the application chosen for it or
   // another, previewing it, then cutting, copying and deleting it and pasting beside it, or into it
-  // when it is a folder, as the organizer offers. With several selected, it offers only previewing
-  // the one pressed, and cutting, copying, pasting and deleting them all.
+  // when it is a folder, as the organizer offers, and keeping the folders selected, or with nothing
+  // selected the folder shown, as favorites. With several selected, it offers only previewing the
+  // one pressed, and cutting, copying, pasting, deleting and keeping them all.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
     bool many = browser_.selectedItems().size() > 1;
@@ -338,12 +435,37 @@ private:
       items.push_back(ui::separator("opening"));
     }
     std::ranges::move(organizer_.menu(commands_), std::back_inserter(items));
+    std::vector<std::string> folders;
+    for (const auto *selected : browser_.selectedItems()) {
+      if (selected->folder) {
+        folders.push_back(selected->path);
+      }
+    }
+    if (!item && !browser_.folder().empty()) {
+      folders.push_back(browser_.folder());
+    }
+    if (!folders.empty()) {
+      bool held =
+          std::ranges::all_of(folders, [this](const auto &path) { return sidebar_.holds(path); });
+      std::string what = item ? "" : "This Folder ";
+      items.push_back(ui::separator("keeping"));
+      items.push_back(held ? ui::menuItem("remove-favorite", "Remove " + what + "from Favorites",
+                                          act([this, folders] { sidebar_.remove(folders); }))
+                           : ui::menuItem("add-favorite", "Add " + what + "to Favorites",
+                                          act([this, folders] { keep(folders); })));
+    }
     if (item && !many && shares_.isShare(item->path)) {
       items.push_back(ui::separator("share"));
       items.push_back(ui::menuItem("disconnect", "Disconnect",
                                    act([this, path = item->path] { shares_.disconnect(path); })));
     }
     return items;
+  }
+
+  // Adds folders after the last favorite, leaving those already kept where they are.
+  void keep(std::vector<std::string> folders) {
+    std::erase_if(folders, [this](const std::string &path) { return sidebar_.holds(path); });
+    sidebar_.add(folders);
   }
 
   // The share Disconnect disconnects: the one selected, or the one the folder shown is on.
@@ -499,40 +621,88 @@ private:
     openFile(choosing->path, application);
   }
 
-  // The columns' widths are kept between runs in the program's state.
-  static std::string widthsFile() { return settings::state::file("Files", "Columns.json"); }
-  void loadWidths() {
+  // How the window is laid out is kept between runs in the program's state, for every folder and
+  // every window opened after: the columns' widths, what the entries are sorted by, and the
+  // sidebar's width.
+  static constexpr const char *kWidthsFile = "Columns.json";
+  static constexpr const char *kSortFile = "Sort.json";
+  static constexpr const char *kSidebarFile = "Sidebar.json";
+
+  // An object kept in one of those files, or an empty one.
+  static settings::Value recall(const char *leaf) {
     settings::Value value;
     bool missing = false;
     settings::Diagnostic error;
-    if (!settings::state::read(widthsFile(), value, missing, error)) {
+    if (!settings::state::read(settings::state::file("Files", leaf), value, missing, error)) {
       if (!missing) {
-        base::logError("The column widths were not read: %s", error.format().c_str());
+        base::logError("%s was not read: %s", leaf, error.format().c_str());
       }
-      return;
+      return settings::Value(settings::Value::Object{});
     }
-    if (!value.isObject()) {
-      return;
+    return value.isObject() ? value : settings::Value(settings::Value::Object{});
+  }
+  static void remember(const char *leaf, settings::Value::Object object) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file("Files", leaf),
+                                settings::Value(std::move(object)), error)) {
+      base::logError("%s was not saved: %s", leaf, error.format().c_str());
     }
+  }
+  static std::optional<float> number(const settings::Value &value) {
+    return value.isInteger()  ? std::optional(static_cast<float>(value.asInteger()))
+           : value.isNumber() ? std::optional(static_cast<float>(value.asNumber()))
+                              : std::nullopt;
+  }
+
+  void loadLayout() {
     ui::TableWidths widths;
-    for (const auto &[key, width] : value.asObject()) {
-      if (width.isInteger()) {
-        widths[key] = static_cast<float>(width.asInteger());
-      } else if (width.isNumber()) {
-        widths[key] = static_cast<float>(width.asNumber());
+    auto columns = recall(kWidthsFile);
+    for (const auto &[key, width] : columns.asObject()) {
+      if (auto units = number(width)) {
+        widths[key] = *units;
       }
     }
-    browser_.columnWidths(std::move(widths));
+    if (!widths.empty()) {
+      browser_.columnWidths(std::move(widths));
+    }
+
+    auto sort = recall(kSortFile);
+    const auto *column = sort.find("column");
+    const auto *descending = sort.find("descending");
+    constexpr std::string_view kColumns[] = {ui::files::kName, ui::files::kSize, ui::files::kType,
+                                             ui::files::kModified};
+    if (column && column->isString() &&
+        std::ranges::find(kColumns, std::string_view(column->asString())) != std::end(kColumns)) {
+      browser_.sortBy(
+          {column->asString(), descending && descending->isBoolean() && descending->asBoolean()});
+    }
+
+    auto sidebar = recall(kSidebarFile);
+    if (const auto *width = sidebar.find("width")) {
+      if (auto units = number(*width)) {
+        sidebar_.width(*units);
+      }
+    }
   }
   void saveWidths() {
     settings::Value::Object object;
     for (const auto &[key, width] : browser_.columnWidths()) {
       object.emplace_back(key, settings::Value(static_cast<int64_t>(std::lround(width))));
     }
-    settings::Diagnostic error;
-    if (!settings::state::write(widthsFile(), settings::Value(std::move(object)), error)) {
-      base::logError("The column widths were not saved: %s", error.format().c_str());
-    }
+    remember(kWidthsFile, std::move(object));
+  }
+  void saveSort() {
+    auto by = browser_.sorting();
+    settings::Value::Object object;
+    object.emplace_back("column", settings::Value(by.column));
+    object.emplace_back("descending", settings::Value(by.descending));
+    remember(kSortFile, std::move(object));
+  }
+  void saveSidebar() {
+    settings::Value::Object object;
+    object.emplace_back("width",
+                        settings::Value(static_cast<int64_t>(std::lround(sidebar_.width()))));
+    remember(kSidebarFile, std::move(object));
   }
 
   // The window is titled with the folder it shows, which is what it comes back to.
@@ -570,12 +740,13 @@ private:
   ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
   ui::files::FileSettings settings_;
-  // The application's own domain, apps.files, which holds its commands' keys.
+  // The application's own domain, apps.files, which holds the favorites and its commands' keys.
   std::unique_ptr<settings::Store> own_;
   std::unique_ptr<settings::Watcher> ownWatcher_;
   std::unique_ptr<locale::Follower> region_;
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};
+  std::unique_ptr<vfs::PathWatch> volumes_;
   // Decodes the pictures the preview window shows, in a helper rather than here.
   ui::files::Previewer previewer_{executor_};
   // The file Open With is choosing an application for, while its dialog is shown.
@@ -592,6 +763,32 @@ private:
     ui::State<bool> always{false};
   };
   std::unique_ptr<Choosing> choosing_;
+  // The favorites and volumes left of the folder shown.
+  files::Sidebar sidebar_{
+      {.opened = [this](const std::string &path) { visit(path); },
+       .changed = [this] { saveFavorites(); },
+       .dropped =
+           [this](std::vector<std::string> paths, size_t at) {
+             host.perform([this, paths = std::move(paths), at] { return addDropped(paths, at); });
+           },
+       .folder =
+           [this](const std::string &path) {
+             auto item = std::ranges::find(browser_.shown(), path, &ui::files::Item::path);
+             return item != browser_.shown().end() && item->folder;
+           },
+       .volumeMenu =
+           [this](const files::Sidebar::Volume &volume) {
+             std::vector<ui::Element> items;
+             if (volume.share) {
+               items.push_back(ui::menuItem("disconnect", "Disconnect",
+                                            {lifetime_.token(), [this, path = volume.path] {
+                                               shares_.disconnect(path);
+                                               host.invalidate();
+                                             }}));
+             }
+             return items;
+           },
+       .resized = [this] { saveSidebar(); }}};
   ui::files::Browser browser_;
   ui::files::PreviewWindow preview_{
       {.decode =
@@ -624,7 +821,7 @@ private:
       executor_,
       host,
       lifetime_,
-      {.changed = [this] { host.invalidate(); },
+      {.changed = [this] { placeVolumes(); },
        .connected = [this](const std::string &target) { connected(target); },
        .disconnected = [this](const std::string &target,
                               const std::string &failure) { disconnected(target, failure); }}};

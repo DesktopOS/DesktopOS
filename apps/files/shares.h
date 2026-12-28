@@ -24,15 +24,15 @@ class WindowHost;
 
 // Files' part in shares other machines serve (services/smb.md): Connect to Server's dialog, which
 // asks for a server, a login when the key agent keeps none the server takes, and a share, and has
-// SmbFs connect it; which folders are shares' mount points, as the namespace lists them, for their
-// picture and Disconnect; and disconnecting one. SmbFs is asked only once a person connects or
-// disconnects. See apps/files/README.md#shares.
+// SmbFs connect it; which volumes there are and which folders are shares' mount points, as the
+// namespace lists them, for the sidebar, their picture and Disconnect; and disconnecting one. SmbFs
+// is asked only once a person connects or disconnects. See apps/files/README.md#shares.
 namespace desktop::files {
 
 class Shares {
 public:
   struct Options {
-    // What is shown changed: the dialog, or which folders are shares.
+    // What is shown changed: the dialog, or which volumes there are or folders are shares.
     std::function<void()> changed;
 
     // A share was connected and is mounted at `target`.
@@ -56,8 +56,12 @@ public:
   // `growth` is the text's (Fonts::growth), which each of its rows adds to its height.
   ui::Popup dialog(float growth);
 
-  // Learns again which folders are shares' mount points, from the namespace's mounts.
+  // Learns again which volumes there are and which folders are shares' mount points, from the
+  // namespace's mounts.
   void refresh();
+
+  // The volumes mounted under /Volumes, local ones and shares, by mount point.
+  const std::vector<std::string> &volumes() const { return volumes_; }
 
   // The mount point of the share `path` is on, if it is on one.
   std::optional<std::string> shareOf(std::string_view path) const;
@@ -125,7 +129,8 @@ private:
   std::unique_ptr<Dialog> dialog_;
   std::unique_ptr<Client> client_;
 
-  // Mount points whose sources are smb:// URLs, as the namespace last listed them.
-  std::vector<std::string> mounted_;
+  // Mount points under /Volumes, and those whose sources are smb:// URLs, as the namespace last
+  // listed them.
+  std::vector<std::string> volumes_, mounted_;
 };
 } // namespace desktop::files
