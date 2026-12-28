@@ -53,6 +53,7 @@
     "vfs:snapshot",
     "lock",
     "loader:open",
+    "loader:remote",
     "loader:signal",
     "logger:levels",
     "logger:read",

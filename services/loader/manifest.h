@@ -391,6 +391,16 @@ inline constexpr std::string_view kSignalScope = "signal";
 // VmManager holds for its worker. See library/loader.md#linux.
 inline constexpr std::string_view kLinuxScope = "linux";
 
+// The scope of `loader` that lets a program start one in a remote session, which the SSH server
+// holds. See library/loader.md#remote-sessions.
+inline constexpr std::string_view kRemoteScope = "remote";
+
+// Whether `service` is one that no program in a remote session reaches, whatever it declares: the
+// cameras and the microphones, which are for whoever is at the computer.
+constexpr bool withheldRemotely(std::string_view service) {
+  return (service == "camera") || (service == "microphone") || (service == "microphone.control");
+}
+
 // The most paths one Loader.share names. See library/loader.md#sharing-files.
 inline constexpr size_t kMaximumShared = 64;
 

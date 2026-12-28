@@ -21,7 +21,8 @@ interface Lock {
   # current one, if there is one, and the new one twice, and for a first password shows the
   # recovery key once. The new password is sealed to the machine's TPM where it has one. Answers
   # once the person has. kCanceled if they cancel, kBusy if the trusted window is in use, and
-  # kNotFound without a user volume to keep it on. See services/lock.md#the-tpm.
+  # kNotFound without a user volume to keep it on. kRemote from a remote session, whose person is
+  # elsewhere. See services/lock.md#the-tpm.
   setPassword @1 () -> ();
 
   # Power's, before the machine sleeps: covers the session, answering once it is, so nothing of it
@@ -39,7 +40,8 @@ interface Lock {
   # Vfs.encryption reports, and once it has finished, the key it left goes from the key area.
   # Answers once it has started. kCanceled if the person cancels, kBusy if the trusted window is in
   # use or the volume is converting already, kExists if it is already as asked, and kNotFound
-  # without a user volume. See services/lock.md#encrypting-the-user-volume.
+  # without a user volume. kRemote from a remote session. See
+  # services/lock.md#encrypting-the-user-volume.
   convert @4 (conversion :VolumeConversion) -> ();
 
   # KeyAgent's (`lock:keys`): the key its store is encrypted under, derived from the person's key,

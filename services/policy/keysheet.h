@@ -34,6 +34,9 @@ struct KeyUse {
 
   // Whether the key asks at every use (ssh-add -c), so that nothing is kept.
   bool every = false;
+
+  // Whether the program belongs to a remote session, which nobody at the computer answers for.
+  bool remote = false;
 };
 
 // Who a person would say is asking: an opened application, by its name, a sandbox, by its

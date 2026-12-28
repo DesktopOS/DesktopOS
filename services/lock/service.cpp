@@ -1861,7 +1861,8 @@ base::Task Lock::followConversion() {
 
 class Connection : public rpc::Lock::Service {
 public:
-  Connection(Lock &lock, bool power, bool keys) : lock_(lock), power_(power), keys_(keys) {}
+  Connection(Lock &lock, bool power, bool keys, bool remote)
+      : lock_(lock), power_(power), keys_(keys), remote_(remote) {}
 
   base::rpc::Handled lock(LockContext context) override {
     auto status = co_await lock_.lockNow();
@@ -1869,7 +1870,7 @@ public:
   }
 
   base::rpc::Handled setPassword(SetPasswordContext context) override {
-    auto status = co_await lock_.setPassword();
+    auto status = remote_ ? SystemCallError::kRemote : co_await lock_.setPassword();
     status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
   }
 
@@ -1892,7 +1893,8 @@ public:
   }
 
   base::rpc::Handled convert(ConvertContext context) override {
-    auto status = co_await lock_.convert(context.params().getConversion());
+    auto status = remote_ ? SystemCallError::kRemote
+                          : co_await lock_.convert(context.params().getConversion());
     status == SystemCallError::kSuccess ? context.reply() : context.fail(status);
   }
 
@@ -1915,6 +1917,9 @@ private:
   Lock &lock_;
   bool power_;
   bool keys_;
+
+  // Whether the caller belongs to a remote session, for which nobody at the computer is asked.
+  bool remote_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -1934,7 +1939,8 @@ public:
     }
 
     Caller caller;
-    caller.connection = std::make_unique<Connection>(lock_, power, keys);
+    caller.connection =
+        std::make_unique<Connection>(lock_, power, keys, context.params().getRemote() != 0);
     caller.server = std::make_unique<rpc::Lock::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

@@ -33,6 +33,9 @@ struct Caller {
   // `kept`).
   bool kept = false;
 
+  // Whether it belongs to a remote session, for which nobody at the computer is asked.
+  bool remote = false;
+
   // keys:manage: adding, making, removing and renaming keys.
   bool mayManage() const;
 
@@ -65,10 +68,11 @@ struct Caller {
 
 // Whether the person lets `caller` use the key or password the agent identifies as `key` and calls
 // `name`, as the Policy service answers, asking them on the trusted path unless an answer it kept
-// says already; false if they cannot be asked. Asked for a confined caller, and for every use of a
-// key to be confirmed (`every`). See services/policy.md#keys.
-base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
-                          std::string name, bool every);
+// says already; kAccessDenied if not, and kRemote if the caller is in a remote session and they
+// would be asked. Asked for a confined caller, and for every use of a key to be confirmed
+// (`every`). See services/policy.md#keys.
+base::Async<SystemCallError> consent(base::Executor &executor, const Caller &caller,
+                                     std::string key, std::string name, bool every);
 
 // The SSH keys, passwords, Wi-Fi keys, Bluetooth bonds, secrets and applications' keys, read from
 // the store when the service starts and written back whenever they change. This service alone

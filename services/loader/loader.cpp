@@ -708,6 +708,10 @@ struct Session {
   // it, or empty for none.
   std::string guest;
 
+  // The remote session it belongs to, as Loader.launch's `remote` said of it or of a program that
+  // launched it, or zero.
+  uint64_t remote = 0;
+
   // The authority it was started under, its launcher's, which bounds a profile launch of its; none
   // for full access. See library/loader.md#profile-launches.
   std::optional<loader::Permissions> startedUnder;
@@ -847,6 +851,9 @@ struct StartOptions {
   // Whether it runs with no window and no Terminal: Session::background.
   bool background = false;
 
+  // The remote session it is started in, or zero for its launcher's: Session::remote.
+  uint64_t remote = 0;
+
   // For an opened installed application, what a person approved of its declaration, which narrows
   // it. See security.md#the-review-sheet.
   std::optional<loader::Approval> approval;
@@ -895,6 +902,7 @@ struct StartOptions {
     wrapper.refusal = refusal;
     wrapper.opened = opened;
     wrapper.ownView = ownView;
+    wrapper.remote = remote;
     if (opened) {
       wrapper.startedUnder = declared;
     }
@@ -1711,6 +1719,7 @@ public:
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
       session->launcherSession = options.launcherSession;
+      session->remote = options.remote;
       if (options.launcherSession) {
         session->launchers.push_back(options.launcherSession);
         if (const auto *starter = sessionById(options.launcherSession)) {
@@ -1722,6 +1731,10 @@ public:
           }
           if (!options.opened) {
             session->guest = starter->guest;
+          }
+          // What a program in a remote session starts stays in it, whichever it asks for.
+          if (starter->remote) {
+            session->remote = starter->remote;
           }
         }
       }
@@ -1908,6 +1921,14 @@ public:
         co_return desktop::base::Channel();
       }
 
+      if (asking->remote && loader::withheldRemotely(name)) {
+        auto log = optional ? desktop::base::logDebug : desktop::base::logWarning;
+        log("%s asked for %s, which a remote session does not have.", asking->application.c_str(),
+            name.c_str());
+        status = SystemCallError::kAccessDenied;
+        co_return desktop::base::Channel();
+      }
+
       // What of the namespace it sees, which the namespace serves it from what it is told here. See
       // services/files.md#file-views.
       if (name == kNamespaceService) {
@@ -1984,6 +2005,7 @@ public:
         request.setSandbox(asking->permissions.files.temporary);
         request.setKept(asking->kept);
         request.setGuest(asking->guest);
+        request.setRemote(asking->remote);
         auto launchers = request.initLaunchers(static_cast<unsigned>(asking->launchers.size()));
         for (unsigned at = 0; at < launchers.size(); ++at) {
           launchers.set(at, asking->launchers[at]);
@@ -2684,6 +2706,15 @@ public:
     }
     if (!linux.empty() && !namesGuest(linux)) {
       context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    options.remote = context.params().getRemote();
+    if (options.remote && !hasScope(*starter, loader::kRemoteScope) &&
+        !hasScope(*starter, loader::kOpenScope)) {
+      desktop::base::logWarning("%s asked to start %s in a remote session without loader:remote.",
+                                starter->application.c_str(), requested.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 

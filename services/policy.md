@@ -201,6 +201,17 @@ checks. The sheet itself needs a person; it was checked by hand on aarch64 on 20
 `tools/drive.py` on a production build: a sandbox's first use showed it, Allow let the signature go
 ahead, a second use asked nothing, and the Privacy page listed the answer.
 
+## Remote sessions
+
+A program in a [remote session](../library/loader.md#remote-sessions) is shown no sheet, since its
+person is not at the computer. The Policy service answers from what is kept, and where that does not
+answer it fails with `kRemote` and keeps nothing: for a review, a key's use, a folder or the network
+for Linux, and proposed settings. The Open service, the key agent and VmManager say whether the
+program they ask for is in one, as the Loader told them. Setting a password and encrypting the user
+volume ([lock.md](lock.md#its-calls)) and pairing a Bluetooth device
+([bluetooth.md](../drivers/bluetooth.md#pairing)) are refused the same way. A command says "Answer
+this at the computer."
+
 ## Boot files
 
 The Open service asks `Policy.bootFile` once a person chooses, in an application's save dialog, a

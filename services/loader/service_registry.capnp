@@ -74,12 +74,18 @@ interface ServiceRegistry {
 # is: a command a program in Linux runs on the host (services/vms.md#desktop-commands-in-linux) is the
 # guest's. Empty for any other program.
 #
+# `remote` is the remote session the caller belongs to, as Loader.launch's `remote` said of it or of
+# a program that launched it, or zero for a program started at the computer. Nobody is at the computer
+# to answer for it, so a service that would ask the person refuses with kRemote instead.
+#
 # The Loader supplies all of these on this private channel; a caller cannot choose another
 # session's identity, another program's name, scopes it did not declare, another sandbox, an
-# identity it has not got, another guest or another process to pay. `facet` is what the caller asked
-# ServiceRegistry.open for, which a service that speaks one protocol on every connection ignores.
+# identity it has not got, another guest, a way out of its remote session or another process to pay.
+# `facet` is what the caller asked ServiceRegistry.open for, which a service that speaks one protocol
+# on every connection ignores.
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
               service :Text, scopes :List(Text), sandbox :Text, facet :Text, kept :Bool,
-              payer :UInt32 $Rpc.handle(process), launchers :List(UInt64), guest :Text) -> ();
+              payer :UInt32 $Rpc.handle(process), launchers :List(UInt64), guest :Text,
+              remote :UInt64) -> ();
 }

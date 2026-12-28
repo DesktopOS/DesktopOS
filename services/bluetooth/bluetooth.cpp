@@ -1137,7 +1137,7 @@ base::Task Adapter::run(std::shared_ptr<Adapter> self) {
 // One caller's connection.
 class DevicesService : public rpc::BluetoothDevices::Service {
 public:
-  explicit DevicesService(Manager &manager) : manager_(manager) {}
+  DevicesService(Manager &manager, bool remote) : manager_(manager), remote_(remote) {}
 
   base::rpc::Handled status(StatusContext context) override {
     auto since = context.params().getSince();
@@ -1201,6 +1201,11 @@ public:
   }
 
   base::rpc::Handled pair(PairContext context) override {
+    // The passkey is on the screen, for whoever is at the computer.
+    if (remote_) {
+      context.fail(SystemCallError::kRemote);
+      co_return;
+    }
     auto adapter = manager_.find(context.params().getController().cStr());
     if (!adapter) {
       context.fail(SystemCallError::kNotFound);
@@ -1268,6 +1273,9 @@ public:
 
 private:
   Manager &manager_;
+
+  // Whether the caller belongs to a remote session.
+  const bool remote_;
 };
 
 // One caller's connection to `bluetooth.passkeys`: whether Bluetooth is on, and the hybrid
@@ -1595,7 +1603,7 @@ public:
       co_return;
     }
 
-    auto caller = std::make_unique<Caller>(manager_);
+    auto caller = std::make_unique<Caller>(manager_, context.params().getRemote() != 0);
     caller->server = std::make_unique<rpc::BluetoothDevices::Server>(
         manager_.executor(), context.paramHandles.client.take(), caller->service);
     caller->server->start();
@@ -1607,7 +1615,7 @@ public:
 
 private:
   struct Caller {
-    explicit Caller(Manager &manager) : service(manager) {}
+    Caller(Manager &manager, bool remote) : service(manager, remote) {}
     DevicesService service;
     std::unique_ptr<rpc::BluetoothDevices::Server> server;
   };

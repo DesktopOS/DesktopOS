@@ -38,7 +38,9 @@ An installed bundle, opened this way or by a command line that names it, first g
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
 declares anything a person is asked about, and answers with what the person approved; the opening
 carries that to the Loader. Declining the sheet
-fails the call with `kCanceled`.
+fails the call with `kCanceled`. For a caller in a [remote
+session](../library/loader.md#remote-sessions) it fails with `kRemote` instead of showing one, and what
+opens is in the session too.
 
 `Open.restore` opens an application to come back to one of its windows that is asleep, with what the
 application itself kept for the window ([restore.md](restore.md)). Only the Shell may call it

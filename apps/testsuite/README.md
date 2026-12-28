@@ -105,6 +105,12 @@ without a restriction, get no more than it has. See
 [handles at launch](../../library/loader.md#handles-at-launch) and
 [restricted launch](../../library/loader.md#restricted-launch).
 
+[Remote session tests](remote.cpp) start programs in a
+[remote session](../../library/loader.md#remote-sessions), as the SSH server does.
+`useRemoteSessions` checks that they, what they start and what they open have no cameras or
+microphones, that a program without the scope starts none, and that what a person would be asked is
+refused.
+
 [View tests](views.cpp) check [file views](../../services/files.md#file-views).
 `useRestrictedDirectories` restricts a directory channel on the data volume and on `/tmp` and
 checks that nothing can be changed through it or what it opens. `useFileViews` starts AccessProbe

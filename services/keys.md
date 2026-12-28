@@ -66,6 +66,9 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
 What a program is refused looks the same whether the key exists or not: a key no scope names is
 missing from its list, and a signature with it fails like one with a key never held.
 
+A program in a [remote session](../library/loader.md#remote-sessions) uses what it may without
+asking, and is refused where a sheet would be shown ([policy.md](policy.md#remote-sessions)).
+
 ## Names
 
 A key's name is how scopes and the `keys` command name it, and what the protocol gives as its

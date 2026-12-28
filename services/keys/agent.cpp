@@ -102,10 +102,14 @@ base::Async<Bytes> Agent::sign(const Caller &caller, Reader &reader) {
   // for the person's answer. The keys may change meanwhile, so the key is found again after.
   if (!caller.sandbox.empty() || held->record.confirm) {
     auto name = held->record.name;
-    if (!co_await consent(executor_, caller, "ssh:" + held->key->fingerprint(), name,
-                          held->record.confirm)) {
-      base::logInfo("%s was not allowed to sign with %s.", caller.application.c_str(),
-                    name.c_str());
+    if (auto status = co_await consent(executor_, caller, "ssh:" + held->key->fingerprint(), name,
+                                       held->record.confirm);
+        status != SystemCallError::kSuccess) {
+      base::logInfo(
+          (status == SystemCallError::kRemote)
+              ? "%s asked to sign with %s from a remote session. Allow it at the computer."
+              : "%s was not allowed to sign with %s.",
+          caller.application.c_str(), name.c_str());
       co_return reply(kFailure);
     }
     held = keeper_.withBlob(blob);

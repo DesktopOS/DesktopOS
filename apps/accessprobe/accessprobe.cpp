@@ -32,6 +32,8 @@
 #include <fcntl.h>
 #include <keys.capnp.h>
 #include <keys.rpc.h>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <mutex>
@@ -151,6 +153,9 @@
 //                                that it has none for 0
 //   AccessProbe run <program> <arguments>
 //                                starts <program> with <arguments> and exits with its code
+//   AccessProbe remote <program> <arguments>
+//                                the same, asking for it to be in a remote session, which the
+//                                Loader refuses it
 //   AccessProbe read <path>      opens <path> and reads it
 //   AccessProbe write <path>     creates or truncates <path> and writes to it
 //   AccessProbe remove <path>    removes <path>
@@ -210,10 +215,11 @@
 //   AccessProbe kill collected   starts `AccessProbe service logger`, collects it, and then asks
 //                                the same of the child it collected, which SIGKILL must not find
 //
-// The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
-// kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
-// only if every way worked and kRefused only if every one was refused, so a route left open or
-// closed by mistake shows as kFailed.
+// The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there,
+// kAtComputer for what a person would be asked at the computer from a remote session, or kFailed
+// for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed only if
+// every way worked and kRefused only if every one was refused, so a route left open or closed by
+// mistake shows as kFailed.
 namespace {
 
 using desktop::SystemCallError;
@@ -222,6 +228,7 @@ constexpr int kAllowed = 0;
 constexpr int kFailed = 1;
 constexpr int kMissing = 2;
 constexpr int kRefused = 13;
+constexpr int kAtComputer = 66;
 
 // The exit code for a file operation that failed with `error`.
 int exitForErrno(int error) {
@@ -272,7 +279,9 @@ int exitFor(SystemCallError status) {
   if (status == SystemCallError::kSuccess) {
     return kAllowed;
   }
-  return status == SystemCallError::kAccessDenied ? kRefused : kFailed;
+  return (status == SystemCallError::kAccessDenied) ? kRefused
+         : (status == SystemCallError::kRemote)     ? kAtComputer
+                                                    : kFailed;
 }
 
 // What the execute probe writes over its own code: the same bytes it reads there, so the program
@@ -546,11 +555,30 @@ int exitOf(const desktop::base::Process &process) {
 // such program, or kFailed.
 template <typename Response> int exitOfOpened(Response &opened) {
   if (!opened.ok()) {
-    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused
-           : (opened.status() == SystemCallError::kNotFound)   ? kMissing
-                                                               : kFailed;
+    return (opened.status() == SystemCallError::kNotFound) ? kMissing : exitFor(opened.status());
   }
   return exitOf(opened.handles.process.take());
+}
+
+// Starts the program and arguments given through the Loader, in a remote session of this one's
+// choosing, and exits with its code.
+int probeRemote(std::vector<const char *> arguments) {
+  auto opened = desktop::base::openService("loader");
+  if (!opened.ok()) {
+    return exitFor(opened.status());
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName(arguments[0]);
+  auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index]);
+  }
+  request.setRemote(1);
+  auto answer = request.send().wait();
+  return exitOfOpened(answer);
 }
 
 // Asks the Open service to run a command line, or with a path, entry and URL in `arguments`, to
@@ -1918,6 +1946,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc >= 3) && !strcmp(argv[1], "run")) {
     return probeLaunch(argv[2], false, "", false, "", "", 0,
                        std::vector<const char *>(argv + 3, argv + argc));
+  }
+  if ((argc >= 3) && !strcmp(argv[1], "remote")) {
+    return probeRemote(std::vector<const char *>(argv + 2, argv + argc));
   }
   if ((argc == 3) &&
       (!strcmp(argv[1], "read") || !strcmp(argv[1], "write") || !strcmp(argv[1], "remove"))) {

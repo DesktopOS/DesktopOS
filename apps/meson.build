@@ -301,6 +301,7 @@ program_sources += {
     'testsuite/reach.cpp',
     'testsuite/tunnel.cpp',
     'testsuite/opening.cpp',
+    'testsuite/remote.cpp',
     'testsuite/fuzzing.cpp',
     'testsuite/automation.cpp',
     'testsuite/codefiles.cpp',

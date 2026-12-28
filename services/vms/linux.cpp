@@ -318,6 +318,8 @@ std::string startMessage(uint32_t flags, const std::vector<std::string> &argumen
                              : environment + " is not an image name.");
   case SystemCallError::kCanceled:
     fail(options.named() + " was not opened.");
+  case SystemCallError::kRemote:
+    fail("Answer this at the computer.");
   case SystemCallError::kExists:
     if (!options.tool.empty()) {
       fail(options.named() + " has files made with " + environment + ", and names another image " +

@@ -91,6 +91,9 @@ desktop::base::Task ask(desktop::base::Executor &executor, bool password, int &r
   case SystemCallError::kBusy:
     fprintf(stderr, "%s: another prompt is open. Answer it, then try again.\n", kProgram);
     break;
+  case SystemCallError::kRemote:
+    fprintf(stderr, "%s: answer this at the computer.\n", kProgram);
+    break;
   case SystemCallError::kNotFound:
     fprintf(stderr, "%s: there is no user volume to keep a password on.\n", kProgram);
     break;

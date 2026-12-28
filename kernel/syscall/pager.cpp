@@ -153,6 +153,7 @@ static bool isFailure(SystemCallError value) {
   case SystemCallError::kBusy:
   case SystemCallError::kPeerClosed:
   case SystemCallError::kBufferTooSmall:
+  case SystemCallError::kRemote:
   case SystemCallError::kAlready:
   case SystemCallError::kExists:
   case SystemCallError::kInvalid:

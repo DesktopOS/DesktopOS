@@ -317,6 +317,10 @@ struct Asked {
   std::vector<uint64_t> requesters;
   bool behind = false;
 
+  // The remote session the program that asked belongs to, as Provider.connect names it, which what
+  // opens then belongs to as well, or zero. See library/loader.md#remote-sessions.
+  uint64_t remote = 0;
+
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
 
@@ -527,7 +531,8 @@ public:
 
   // What the installed application whose program is at `program` may have of what it declares,
   // which the Policy service answers, asking the person on the trusted path if it has not yet.
-  base::Async<SystemCallError> review(const std::string &program, Approval &approval) {
+  // For a `remote` session, kRemote takes the sheet's place.
+  base::Async<SystemCallError> review(const std::string &program, bool remote, Approval &approval) {
     auto status = SystemCallError::kSuccess;
     auto connection = co_await policy(status);
     if (!connection) {
@@ -535,6 +540,7 @@ public:
     }
     auto request = connection->policy.reviewRequest();
     request.setProgram(program.c_str());
+    request.setRemote(remote);
     auto reviewed = co_await request.send();
     if (reviewed.ok()) {
       auto approved = reviewed.results().getApproval();
@@ -1027,6 +1033,7 @@ public:
     // it has openings to take, which a Terminal could not pass on.
     request.setTerminal(opening.terminal && opening.intent.empty() && !single);
     request.setBackground(opening.background);
+    request.setRemote(opening.remote);
     if (!opening.intent.empty() && opening.restore.empty()) {
       auto grants = request.initGrants(static_cast<unsigned>(opening.intent.files.size()));
       for (unsigned index = 0; index < grants.size(); ++index) {
@@ -1140,6 +1147,7 @@ public:
     }
     request.setAsker(opening.requesters.empty() ? 0 : opening.requesters.front());
     request.setBehind(opening.behind);
+    request.setRemote(opening.remote != 0);
     auto answer = co_await request.send();
     transport.stop();
     co_return answer.ok() ? static_cast<SystemCallError>(answer.results().getStatus())
@@ -1632,11 +1640,11 @@ public:
   // `requesters` are the session's own and those of the programs that launched it, nearest first.
   Connection(Broker &broker, uint64_t session, std::vector<uint64_t> requesters,
              std::string application, bool kept, bool mayCommand, bool mayGive, bool mayFolders,
-             bool mayEntries, bool mayTunnel, bool mayRestore, bool mayLinux)
+             bool mayEntries, bool mayTunnel, bool mayRestore, bool mayLinux, uint64_t remote)
       : broker_(broker), session_(session), requesters_(std::move(requesters)),
         application_(std::move(application)), kept_(kept), mayCommand_(mayCommand),
         mayGive_(mayGive), mayFolders_(mayFolders), mayEntries_(mayEntries), mayTunnel_(mayTunnel),
-        mayRestore_(mayRestore), mayLinux_(mayLinux) {}
+        mayRestore_(mayRestore), mayLinux_(mayLinux), remote_(remote) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -1645,6 +1653,7 @@ public:
 
     Asked opening;
     opening.requesters = requesters_;
+    opening.remote = remote_;
     opening.behind = context.params().getBehind();
     opening.grantor = session_;
     auto given = context.params().getIntent();
@@ -1727,6 +1736,7 @@ public:
   base::rpc::Handled files(FilesContext context) override {
     Asked opening;
     opening.requesters = requesters_;
+    opening.remote = remote_;
     opening.grantor = session_;
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
@@ -1837,6 +1847,7 @@ public:
 
     Asked opening;
     opening.requesters = requesters_;
+    opening.remote = remote_;
     std::string chosen;
     auto results = context.results();
     if (!rule.url.empty()) {
@@ -1943,6 +1954,7 @@ public:
 
     Asked opening;
     opening.requesters = requesters_;
+    opening.remote = remote_;
     opening.grantor = session_;
     std::string chosen = ranked.front().handler->application();
     openWith(opening, *ranked.front().handler);
@@ -1992,6 +2004,7 @@ public:
 
     Asked opening;
     opening.requesters = requesters_;
+    opening.remote = remote_;
     for (auto argument : context.params().getArguments()) {
       opening.arguments.emplace_back(argument.cStr());
     }
@@ -2765,7 +2778,7 @@ private:
       co_return SystemCallError::kSuccess;
     }
     Approval approval;
-    if (auto status = co_await broker_.review(program, approval);
+    if (auto status = co_await broker_.review(program, opening.remote != 0, approval);
         status != SystemCallError::kSuccess) {
       if (status != SystemCallError::kCanceled) {
         base::logWarning("%s could not be opened, as what it may do was not approved: %ld.",
@@ -2817,6 +2830,9 @@ private:
   const bool mayTunnel_;
   const bool mayRestore_;
   const bool mayLinux_;
+
+  // The remote session the caller belongs to, or zero.
+  const uint64_t remote_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -2852,7 +2868,7 @@ public:
     caller.connection = std::make_unique<Connection>(
         broker_, context.params().getSession(), std::move(requesters),
         context.params().getApplication().cStr(), context.params().getKept(), mayCommand, mayGive,
-        mayFolders, mayEntries, mayTunnel, mayRestore, mayLinux);
+        mayFolders, mayEntries, mayTunnel, mayRestore, mayLinux, context.params().getRemote());
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

@@ -441,7 +441,9 @@ their own phases.
   ([Identity](#identity)). A person can still give one application a dot file to save, by
   choosing it in a save dialog that says what reads it, for that run only
   ([the powerbox](services/open.md#the-powerbox)); no grant reaches the settings or `/User/Apps`.
-- **SSH sessions** run under a profile like any other terminal.
+- **SSH sessions** run under a profile like any other terminal, without the cameras and microphones
+  and with nothing asked at the screen. **Built** as
+  [remote sessions](library/loader.md#remote-sessions); the server is not.
 
 ## Policy and the trusted path
 

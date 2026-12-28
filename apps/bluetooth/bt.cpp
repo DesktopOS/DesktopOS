@@ -140,6 +140,8 @@ const char *failureText(SystemCallError status) {
     return "pairing failed; check the passkey, and forget the device first if it was paired before";
   case SystemCallError::kCanceled:
     return "pairing was canceled";
+  case SystemCallError::kRemote:
+    return "answer this at the computer";
   case SystemCallError::kBadFormat:
     return "the device is not a mouse, a keyboard or an audio device";
   case SystemCallError::kInvalid:

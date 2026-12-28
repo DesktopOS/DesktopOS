@@ -140,6 +140,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `loader` | `signal` | `Loader.signal`, asking any program but an essential one for attention or ending it; see [Ending a chosen program](#ending-a-chosen-program) |
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
+| `loader` | `remote` | starting programs in a remote session; see [Remote sessions](#remote-sessions) |
 | `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
@@ -343,6 +344,31 @@ A spawned program's view is its launcher's, whatever its manifest's `files` says
 only when the program is opened. `Loader.launch` answers with the program's `session`, as its
 services know it, which `widen` takes. `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp)
 checks opened programs and widening, and the host test checks `openedView`.
+
+### Remote sessions
+
+A program started for someone who logged in over the network belongs to a **remote session**, which
+`remote` in `Loader.launch` names by a number of the server's choosing. Only a caller given
+`loader:remote`, the SSH server, or `loader:open`, the Open service, may name one; from any other it
+fails with `kAccessDenied`. Everything the program starts belongs to the session too, whatever it
+asks for, and the Open service passes on its caller's, so what it [opens](#opened-programs) does as
+well. A service that is running already, or that the Loader starts to answer the program, does not.
+
+- **Cameras and microphones.** It has none, whatever it declares and whatever its profile gives:
+  `camera`, `microphone` and `microphone.control` are refused with `kAccessDenied`
+  (`withheldRemotely` in [manifest.h](../services/loader/manifest.h)). They are for whoever is at
+  the computer.
+- **Asking the person.** Each service is told the caller's session as it connects (`remote` in
+  `Provider.connect`), and one that would ask the person on the
+  [trusted path](../services/windows.md#the-trusted-path) fails with `kRemote` at once instead,
+  showing nothing: nobody at the computer knows what is asked or why. An answer already kept
+  stands, so an application reviewed at the computer opens. What refuses this way is listed in
+  [policy.md](../services/policy.md#remote-sessions).
+
+Its windows open behind what is on the screen, as those of any program a person is not using do
+([input](../services/windows.md#input)). `useRemoteSessions` in
+[remote.cpp](../apps/testsuite/remote.cpp) checks what is withheld, what is passed on and what is
+refused.
 
 ### Sharing files
 

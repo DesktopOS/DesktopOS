@@ -101,6 +101,12 @@ interface Loader {
   # of its own, rather than by its own, as the worker that shows the windows of Linux's programs is.
   # kAccessDenied without the scope; kInvalid for another name. See library/loader.md#linux.
   #
+  # `remote`, when not zero, has the program belong to a remote session, a number its server chose for
+  # it, if the caller was given `loader:remote`, as the SSH server is, or `loader:open`, as the Open
+  # service passes on its caller's. Whatever the program launches belongs to it too. Its services are
+  # told so (Provider.connect), and it has no cameras or microphones, whatever it declares.
+  # kAccessDenied without either scope. See library/loader.md#remote-sessions.
+  #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
   # it. The C library asks for its own process's level when that is below normal. Starting a
@@ -136,7 +142,8 @@ interface Loader {
              kept        :List(FileGrant),
              related     :List(FileGrant),
              background  :Bool,
-             linux       :Text)
+             linux       :Text,
+             remote      :UInt64)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);

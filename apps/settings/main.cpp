@@ -88,6 +88,7 @@ int propose(int count, char **changes) {
         stderr, "error: %s\n",
         (answer.status() == SystemCallError::kBusy) ? "another proposal is waiting for an answer"
         : (answer.status() == SystemCallError::kNoCall) ? "there is no screen to ask on"
+        : (answer.status() == SystemCallError::kRemote) ? "answer this at the computer"
                                                         : "this program may not propose settings");
     return kNotAsked;
   }

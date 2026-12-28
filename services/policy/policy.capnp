@@ -16,13 +16,17 @@ interface Policy {
   # changed since it was last opened (services/policy.md#changed-applications), this shows its
   # review sheet on the trusted path and answers once they choose; otherwise it answers at once.
   #
+  # `remote` says it is opened from a remote session (Provider.connect's `remote`), which nobody at the
+  # computer answers for: kRemote then takes the place of every sheet, here and in the calls below that
+  # take it, and nothing is kept.
+  #
   # kAccessDenied unless the caller was given `policy:open`, which only the Open service is, or asks
   # about a Linux tool (services/vms.md#linux-tools) with `policy:vms`, as VmManager does, and for
   # an application the person did not let have everything when it declares nothing; kInvalid for a
   # path that is not an installed bundle's program; kNotFound for one whose manifest cannot be read;
   # kCanceled when the person chose not to open it, which records nothing; kNoCall when no sheet
   # could be shown.
-  review @0 (program :Text) -> (approval :Loader.Approval);
+  review @0 (program :Text, remote :Bool) -> (approval :Loader.Approval);
 
   # Puts `files`, given to `application` by a file dialog, a drop or an opening, on its list of
   # recent documents, named as the Loader names it to its services: each goes to the top, and one
@@ -71,8 +75,9 @@ interface Policy {
   # Escape and the sheet closing refuse the use and keep nothing. See services/policy.md#keys.
   #
   # kAccessDenied unless the caller was given `policy:keys`, which only the key agent is; kInvalid
-  # for an empty key; kNoCall when no sheet could be shown.
-  useKey @7 (sandbox :Text, application :Text, key :Text, name :Text, every :Bool)
+  # for an empty key; kRemote for a `remote` use nothing kept answers; kNoCall when no sheet could be
+  # shown.
+  useKey @7 (sandbox :Text, application :Text, key :Text, name :Text, every :Bool, remote :Bool)
       -> (allowed :Bool);
 
   # Forgets the answer about `key` for `sandbox`, so that the next use asks again, as the Privacy
@@ -166,8 +171,10 @@ interface Policy {
   # `shared` is then false.
   #
   # kAccessDenied without `policy:vms`; kInvalid for a path a file view could not hold, another
-  # `guest` or a host no use may name; kNoCall when no sheet could be shown.
-  shareFolder @19 (guest :Text, path :Text, network :Bool, hosts :List(Text)) -> (shared :Bool);
+  # `guest` or a host no use may name; kRemote for a `remote` caller something is unanswered for;
+  # kNoCall when no sheet could be shown.
+  shareFolder @19 (guest :Text, path :Text, network :Bool, hosts :List(Text), remote :Bool)
+      -> (shared :Bool);
 
   # Forgets everything kept for an isolated guest, as VmManager removes it. kAccessDenied without
   # `policy:vms`; kInvalid for another `guest`.
@@ -219,8 +226,8 @@ interface Policy {
   # `problem` is a sentence for whoever runs the caller where the outcome is `refused` or `failed`.
   # The caller's connection closing withdraws it. See services/policy.md#proposed-settings.
   #
-  # kAccessDenied without `policy:propose`; kBusy while the same asker has another one waiting; kNoCall
-  # when no sheet could be shown.
+  # kAccessDenied without `policy:propose`; kRemote from a remote session; kBusy while the same asker
+  # has another one waiting; kNoCall when no sheet could be shown.
   propose @27 (changes :List(ProposedSetting)) -> (outcome :ProposalOutcome, problem :Text);
 }
 

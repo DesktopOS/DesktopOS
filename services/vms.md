@@ -742,7 +742,9 @@ in, the nearest folder above holding `.git`, or for the folder itself outside on
 below the home directory, so a repository of the person's settings there is not shared whole. A
 folder a file view may not hold, such as `/User` or `/Volumes`, is not asked about. Once the folder
 is shared, `run` answers with the folder `linux` runs in, which `linux` names in Start, and
-otherwise with none, so the command starts in the user's home. A folder in
+otherwise with none, so the command starts in the user's home. For a command in a [remote
+session](../library/loader.md#remote-sessions) nothing is asked, so what is not already allowed
+fails with `kRemote`. A folder in
 [`/Volumes/Linux`](#linux-files-on-the-host) is not shared, and is answered as Linux has it, with
 `~` for its home directory.
 

@@ -333,11 +333,17 @@ public:
   explicit Keeper(base::Executor &executor) : executor_(executor), turn_(executor) {}
 
   // What `program` may have of what it declares, asking the person first if anything is
-  // unanswered; kSuccess with `approved` set, or why not.
-  base::Async<SystemCallError> review(std::string program, std::vector<Item> &approved) {
+  // unanswered; kSuccess with `approved` set, or why not. For a `remote` session, which nobody at
+  // the computer answers for, kRemote where they would be asked, here and in the calls below.
+  base::Async<SystemCallError> review(std::string program, bool remote,
+                                      std::vector<Item> &approved) {
     Asked asked;
     if (auto status = read(program, asked); status != SystemCallError::kSuccess) {
       co_return status;
+    }
+
+    if (remote && unsettled(asked)) {
+      co_return SystemCallError::kRemote;
     }
 
     // One sheet at a time, since the compositor shows one trusted window; the answers are read
@@ -620,6 +626,9 @@ public:
     if (kept(use, allowed)) {
       co_return SystemCallError::kSuccess;
     }
+    if (use.remote) {
+      co_return SystemCallError::kRemote;
+    }
     while (busy_) {
       co_await turn_;
     }
@@ -711,6 +720,9 @@ public:
     std::string path;
     bool network = false;
     std::vector<std::string> hosts;
+
+    // Whether a remote session's command asks.
+    bool remote = false;
   };
 
   // Whether the Linux guest may use the folder it asks for, and what of the network it may reach,
@@ -728,6 +740,11 @@ public:
     };
     if (settled()) {
       co_return SystemCallError::kSuccess;
+    }
+    if (asking.remote) {
+      base::logInfo("%s asks for more than it was given from a remote session, so not now.",
+                    leafOf(asking.guest).c_str());
+      co_return SystemCallError::kRemote;
     }
     while (busy_) {
       co_await turn_;
@@ -1149,6 +1166,14 @@ private:
     return SystemCallError::kSuccess;
   }
 
+  // Whether the person would be asked anything before `asked` is opened.
+  bool unsettled(const Asked &asked) {
+    auto approvals = load();
+    auto agreed = approvals.stampOf(asked.program);
+    return !approvals.unanswered(asked.program, asked.items).empty() ||
+           (!agreed.empty() && (stampOf(asked.bundle) != agreed));
+  }
+
   // Asks the person about what is unanswered, and whether to open the bundle if it changed since
   // it was last opened, until neither is left: a bundle changed again while a sheet was shown is
   // asked about again, as that is not what the person agreed to open. Then keeps the bundle's
@@ -1355,6 +1380,9 @@ struct CallerIdentity {
 
   // Its session, and those that launched it, nearest first.
   std::vector<uint64_t> programs;
+
+  // Whether it belongs to a remote session.
+  bool remote = false;
 };
 
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
@@ -1380,7 +1408,8 @@ public:
       co_return;
     }
     std::vector<Item> approved;
-    auto status = co_await keeper_.review(std::move(program), approved);
+    auto status =
+        co_await keeper_.review(std::move(program), context.params().getRemote(), approved);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -1522,8 +1551,9 @@ public:
       co_return;
     }
     auto params = context.params();
-    KeyUse use{params.getSandbox().cStr(), params.getApplication().cStr(), params.getKey().cStr(),
-               params.getName().cStr(), params.getEvery()};
+    KeyUse use{params.getSandbox().cStr(), params.getApplication().cStr(),
+               params.getKey().cStr(),     params.getName().cStr(),
+               params.getEvery(),          params.getRemote()};
     if (use.key.empty()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -1693,6 +1723,7 @@ public:
     }
     asking.path = context.params().getPath().cStr();
     asking.network = context.params().getNetwork();
+    asking.remote = context.params().getRemote();
     for (auto host : context.params().getHosts()) {
       asking.hosts.emplace_back(host.cStr());
     }
@@ -1926,6 +1957,10 @@ public:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
+    if (identity_.remote) {
+      context.fail(SystemCallError::kRemote);
+      co_return;
+    }
     if (proposal_) {
       context.fail(SystemCallError::kBusy);
       co_return;
@@ -2071,7 +2106,8 @@ public:
     CallerIdentity identity{context.params().getApplication().cStr(),
                             context.params().getSandbox().cStr(),
                             context.params().getGuest().cStr(),
-                            {context.params().getSession()}};
+                            {context.params().getSession()},
+                            context.params().getRemote() != 0};
     for (auto launcher : context.params().getLaunchers()) {
       identity.programs.push_back(launcher);
     }

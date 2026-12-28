@@ -112,13 +112,13 @@ bool Caller::mayHaveKeys() const {
   return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "own"; });
 }
 
-base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
-                          std::string name, bool every) {
+base::Async<SystemCallError> consent(base::Executor &executor, const Caller &caller,
+                                     std::string key, std::string name, bool every) {
   auto opened = co_await base::openService(executor, "policy");
   if (!opened.ok()) {
     base::logWarning("The Policy service could not be reached to ask about %s: %ld.", name.c_str(),
                      static_cast<long>(opened.status()));
-    co_return false;
+    co_return SystemCallError::kAccessDenied;
   }
   base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Policy::kInterfaceId);
   rpc::Policy::Client policy(transport);
@@ -129,14 +129,17 @@ base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::s
   request.setKey(key.c_str());
   request.setName(name.c_str());
   request.setEvery(every);
+  request.setRemote(caller.remote);
   auto answered = co_await request.send();
   transport.stop();
   if (!answered.ok()) {
     base::logInfo("The person could not be asked about %s: %ld.", name.c_str(),
                   static_cast<long>(answered.status()));
-    co_return false;
+    co_return (answered.status() == SystemCallError::kRemote) ? SystemCallError::kRemote
+                                                              : SystemCallError::kAccessDenied;
   }
-  co_return answered.results().getAllowed();
+  co_return answered.results().getAllowed() ? SystemCallError::kSuccess
+                                            : SystemCallError::kAccessDenied;
 }
 
 bool Caller::mayUseWireless() const {

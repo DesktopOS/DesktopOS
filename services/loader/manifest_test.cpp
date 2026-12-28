@@ -621,6 +621,7 @@ int run() {
     if (loader::covers(full, "devices:block") || loader::covers(full, "driver.*") ||
         loader::covers(full, "volumes") || loader::covers(full, "filesystem.desktopfs") ||
         loader::covers(full, "policy:manage") || loader::covers(full, "windows:trusted") ||
+        loader::covers(full, "loader:remote") || loader::covers(full, "loader:open") ||
         loader::covers(full, "windows:automate") || loader::covers(full, "windows:screenshots") ||
         loader::covers(full, "devices:display") || loader::covers(full, "loader:open") ||
         loader::covers(full, "keys:wireless") || loader::covers(full, "network:tunnel") ||
@@ -1674,6 +1675,18 @@ int run() {
     expectApplicationRefused(R"({"application":{"opens":{"related":["srt","srt"]}}})", "repeated");
     expectApplicationRefused(R"({"application":{"opens":{"related":["abcdefghijklmnopq"]}}})",
                              "not written");
+  }
+
+  // What no program in a remote session reaches. See library/loader.md#remote-sessions.
+  for (const char *service : {"camera", "microphone", "microphone.control"}) {
+    if (!loader::withheldRemotely(service)) {
+      std::fprintf(stderr, "%s was not withheld from remote sessions.\n", service);
+      ++failures;
+    }
+  }
+  if (loader::withheldRemotely("windows") || loader::withheldRemotely("audio")) {
+    std::fprintf(stderr, "A remote session was refused more than cameras and microphones.\n");
+    ++failures;
   }
 
   std::vector<loader::Declaration> declarations;

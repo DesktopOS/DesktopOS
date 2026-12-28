@@ -311,10 +311,12 @@ public:
     // so the login is found again after.
     if (!caller_.sandbox.empty()) {
       auto asked = *login;
-      if (!co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false)) {
+      if (auto status =
+              co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false);
+          status != SystemCallError::kSuccess) {
         base::logInfo("%s was not allowed the password for %s.", caller_.application.c_str(),
                       loginName(asked).c_str());
-        context.fail(SystemCallError::kAccessDenied);
+        context.fail(status);
         co_return;
       }
       login = keeper_.password(request);
@@ -350,8 +352,10 @@ public:
     // with is the same login.
     if (!caller_.sandbox.empty()) {
       auto asked = *login;
-      if (!co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false)) {
-        context.fail(SystemCallError::kAccessDenied);
+      if (auto status =
+              co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false);
+          status != SystemCallError::kSuccess) {
+        context.fail(status);
         co_return;
       }
       login = keeper_.password(request);
@@ -851,7 +855,11 @@ public:
     });
 
     auto params = context.params();
-    Caller caller{params.getApplication().cStr(), params.getSandbox().cStr(), {}, params.getKept()};
+    Caller caller{params.getApplication().cStr(),
+                  params.getSandbox().cStr(),
+                  {},
+                  params.getKept(),
+                  params.getRemote() != 0};
     for (auto scope : params.getScopes()) {
       caller.scopes.emplace_back(scope.cStr());
     }

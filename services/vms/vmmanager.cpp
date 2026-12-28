@@ -384,8 +384,8 @@ struct Allowed {
 class Caller final : public rpc::VmManager::Service {
 public:
   Caller(VmManager &manager, base::Executor &executor, base::Channel channel, Allowed allowed,
-         uint64_t session, std::vector<uint64_t> launchers)
-      : session(session), manager_(manager), executor_(executor), allowed_(allowed),
+         uint64_t session, std::vector<uint64_t> launchers, bool remote)
+      : session(session), remote(remote), manager_(manager), executor_(executor), allowed_(allowed),
         launchers_(std::move(launchers)), server_(executor, std::move(channel), *this) {
     server_.start();
   }
@@ -417,8 +417,10 @@ public:
   // channel it takes them from, or none if there is no memory for it.
   base::Channel take(const Guest &guest, uint32_t id);
 
-  // The program, as the Loader names it.
+  // The program, as the Loader names it, and whether it belongs to a remote session, for which
+  // nobody at the computer is asked anything.
   const uint64_t session;
+  const bool remote;
 
   // What runs the commands that programs in `guest` ask for as `id`, or null.
   AllowedCommands *commands(const Guest &guest, uint32_t id) {
@@ -469,7 +471,7 @@ public:
   bool stoppingComputer() const { return stopping_; }
 
   // Serves a caller, which may do what `allowed` says.
-  void connect(base::Channel channel, Allowed allowed, uint64_t session,
+  void connect(base::Channel channel, Allowed allowed, uint64_t session, bool remote,
                std::vector<uint64_t> launchers);
 
   // Lets `worker` bring a window forward, where a person is using a program that launched one
@@ -506,14 +508,15 @@ public:
   base::Task attach();
 
   // Relays a program's connection to Docker's socket (docker.h).
-  void docker(base::Channel client);
+  void docker(base::Channel client, bool remote);
 
   using Session = std::pair<SystemCallError, base::Channel>;
 
   // A session of `kind` to the shared guest, which is started for it if it is not running, the
   // person asked about the network first as for a command; or why there is none, as VmManager.run
   // says. For a server's connection, the port it was made to and whether over IPv6.
-  base::Async<Session> openSession(::SessionKind kind, uint32_t port = 0, bool ipv6 = false);
+  base::Async<Session> openSession(::SessionKind kind, uint32_t port = 0, bool ipv6 = false,
+                                   bool remote = false);
 
   // The volume, once made, and whether the namespace has it.
   filesystem::Volume *home() const { return home_.get(); }
@@ -570,10 +573,11 @@ private:
   base::Async<SystemCallError> startSaved(Guest &guest);
   base::Async<Access> approved(const Guest &guest);
   base::Async<Access> policyAccess(const Guest &guest);
-  base::Async<bool> share(Guest &guest, std::string folder, std::vector<std::string> hosts);
+  base::Async<bool> share(Guest &guest, std::string folder, std::vector<std::string> hosts,
+                          bool remote = false);
   base::Async<bool> allowed(const Guest &guest, std::string folder, bool network,
-                            std::vector<std::string> hosts);
-  base::Async<bool> shareBound(std::string path);
+                            std::vector<std::string> hosts, bool remote);
+  base::Async<bool> shareBound(std::string path, bool remote);
   base::Task passCommand(Worker *worker, base::Channel session);
   base::Task offerControllers(Worker *worker);
   base::Async<bool> mayControl(const Guest &guest);
@@ -589,7 +593,8 @@ private:
   Guest &isolatedGuest(const std::string &name);
   Guest &toolGuest(const std::string &bundle);
   Guest *guestNamed(const std::string &name);
-  base::Async<SystemCallError> review(Guest &guest, const applications::LinuxTool &tool);
+  base::Async<SystemCallError> review(Guest &guest, const applications::LinuxTool &tool,
+                                      bool remote = false);
   Guest &baseFor(const std::string &environment, const std::string &key);
   base::Async<Made> make(Guest &guest, std::string environment, bool prepared);
   base::Async<bool> finishBase(Guest &base);
@@ -1006,11 +1011,11 @@ base::rpc::Handled Caller::stopping(StoppingContext context) {
   return manager_.stop(std::move(context));
 }
 
-void VmManager::connect(base::Channel channel, Allowed allowed, uint64_t session,
+void VmManager::connect(base::Channel channel, Allowed allowed, uint64_t session, bool remote,
                         std::vector<uint64_t> launchers) {
   std::erase_if(callers_, [](const std::unique_ptr<Caller> &caller) { return caller->finished(); });
   callers_.push_back(std::make_unique<Caller>(*this, executor_, std::move(channel), allowed,
-                                              session, std::move(launchers)));
+                                              session, std::move(launchers), remote));
 }
 
 base::Async<bool> VmManager::forward(const Worker &worker) {
@@ -1269,7 +1274,7 @@ base::rpc::Handled VmManager::run(Service::RunContext context, Caller &caller) {
   (void)co_await holdWhileStopping();
   context.results().setEnvironment(context.params().getEnvironment());
   auto directory = co_await find(context.params().getDirectory().cStr());
-  if (co_await share(shared_, directory.share, {}) || directory.linux) {
+  if (co_await share(shared_, directory.share, {}, caller.remote) || directory.linux) {
     context.results().setDirectory(directory.path.c_str());
   }
   auto acts = context.params().getDesktop() && co_await actFor(caller.session, shared_);
@@ -1370,7 +1375,7 @@ base::rpc::Handled VmManager::open(Service::OpenContext context) {
       answer(SystemCallError::kNotFound);
       co_return;
     }
-    if (!place.linux && !co_await share(shared_, place.share, {})) {
+    if (!place.linux && !co_await share(shared_, place.share, {}, params.getRemote())) {
       answer(SystemCallError::kCanceled);
       co_return;
     }
@@ -1537,21 +1542,22 @@ base::Async<std::shared_ptr<FilesLink>> VmManager::openFiles(bool start) {
   co_return nullptr;
 }
 
-void VmManager::docker(base::Channel client) {
+void VmManager::docker(base::Channel client, bool remote) {
   auto relay = std::make_shared<DockerRelay>(
-      executor_, std::move(client), [this] { return openSession(::SessionKind::DOCKER); },
-      [this](std::string path) { return shareBound(std::move(path)); });
+      executor_, std::move(client),
+      [this, remote] { return openSession(::SessionKind::DOCKER, 0, false, remote); },
+      [this, remote](std::string path) { return shareBound(std::move(path), remote); });
   relay->start();
 }
 
-base::Async<VmManager::Session> VmManager::openSession(::SessionKind kind, uint32_t port,
-                                                       bool ipv6) {
+base::Async<VmManager::Session> VmManager::openSession(::SessionKind kind, uint32_t port, bool ipv6,
+                                                       bool remote) {
   if (access(kLinuxKernel, F_OK) || access(kLinuxImage, F_OK)) {
     co_return Session{SystemCallError::kNotFound, base::Channel()};
   }
   (void)co_await holdWhileStopping();
   if (!shared_.current) {
-    (void)co_await share(shared_, {}, {});
+    (void)co_await share(shared_, {}, {}, remote);
   }
   co_return co_await sessionOf(shared_, kind, port, ipv6);
 }
@@ -1629,7 +1635,8 @@ Guest *VmManager::guestNamed(const std::string &name) {
 
 // Gives `guest` what `tool` declares that needs no answer and what the person approved of the rest,
 // asking them first where they have not answered all of it or the bundle changed.
-base::Async<SystemCallError> VmManager::review(Guest &guest, const applications::LinuxTool &tool) {
+base::Async<SystemCallError> VmManager::review(Guest &guest, const applications::LinuxTool &tool,
+                                               bool remote) {
   auto opened = co_await base::openService(executor_, "policy");
   if (!opened.ok()) {
     co_return opened.status();
@@ -1639,10 +1646,12 @@ base::Async<SystemCallError> VmManager::review(Guest &guest, const applications:
   rpc::Policy::Client policy(transport);
   auto request = policy.reviewRequest();
   request.setProgram(tool.path.c_str());
+  request.setRemote(remote);
   auto answer = co_await request.send();
   transport.stop();
   if (!answer.ok()) {
-    if (answer.status() != SystemCallError::kCanceled) {
+    if ((answer.status() != SystemCallError::kCanceled) &&
+        (answer.status() != SystemCallError::kRemote)) {
       base::logWarning("What %s may use could not be asked (%d).", guest.name.c_str(),
                        static_cast<int>(answer.status()));
     }
@@ -1801,7 +1810,8 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &c
   auto &guest = *named;
   auto deciding = co_await guest.deciding.lock();
   if (tool) {
-    if (auto status = co_await review(guest, *tool); status != SystemCallError::kSuccess) {
+    if (auto status = co_await review(guest, *tool, caller.remote);
+        status != SystemCallError::kSuccess) {
       answer(status);
       co_return;
     }
@@ -1824,7 +1834,7 @@ base::rpc::Handled VmManager::runIsolated(Service::RunContext context, Caller &c
   if (directory.linux || filesystem::view::holds(directory.share, kHome)) {
     directory.share.clear();
   }
-  if (co_await share(guest, directory.share, hosts)) {
+  if (co_await share(guest, directory.share, hosts, caller.remote)) {
     context.results().setDirectory(directory.path.c_str());
   }
   // A guest keeps the network it started with, so one given more starts again as it was.
@@ -1981,7 +1991,7 @@ base::Async<bool> VmManager::forgetAnswers(const Guest &guest) {
 // Shares the folder holding `path`, which a container or volume binds and names the host's, as a
 // command's folder is shared: the folder the nearest directory there that exists is in, since the
 // engine makes the rest in Linux. See services/vms.md#docker.
-base::Async<bool> VmManager::shareBound(std::string path) {
+base::Async<bool> VmManager::shareBound(std::string path, bool remote) {
   // Docker cleans the path, so "." and ".." are taken as it would take them.
   std::vector<std::string_view> kept;
   for (auto part : filesystem::view::components(path)) {
@@ -2010,7 +2020,7 @@ base::Async<bool> VmManager::shareBound(std::string path) {
     }
     return findPlace(directory.empty() ? "/" : directory, home);
   });
-  co_return co_await share(shared_, place.share, {});
+  co_return co_await share(shared_, place.share, {}, remote);
 }
 
 void VmManager::guestStarted(Worker &worker) {
@@ -2375,8 +2385,8 @@ base::Async<VmManager::Access> VmManager::policyAccess(const Guest &guest) {
 // the network too, until it is answered, and for `hosts` of the internet, whenever one is not. A
 // guest starting reads what is approved as it starts; a running one's worker is given whatever
 // folders are approved that it does not see, and told them. See services/vms.md#shared-folders.
-base::Async<bool> VmManager::share(Guest &guest, std::string folder,
-                                   std::vector<std::string> hosts) {
+base::Async<bool> VmManager::share(Guest &guest, std::string folder, std::vector<std::string> hosts,
+                                   bool remote) {
   // A running guest keeps the network it started with, and a tool's is on its review sheet.
   auto network = (guest.kind != Guest::Kind::kTool) && (!guest.current || !hosts.empty());
   if (folder.empty() && !network) {
@@ -2389,7 +2399,7 @@ base::Async<bool> VmManager::share(Guest &guest, std::string folder,
   // One a tool's manifest declares may be approved by another path than where it is.
   auto declared =
       (guest.kind == Guest::Kind::kTool) && holdsPath((co_await approved(guest)).folders, folder);
-  if (!declared && !co_await allowed(guest, folder, network, std::move(hosts))) {
+  if (!declared && !co_await allowed(guest, folder, network, std::move(hosts), remote)) {
     co_return false;
   }
 
@@ -2446,7 +2456,7 @@ base::Async<bool> VmManager::share(Guest &guest, std::string folder,
 // Whether the person lets `guest` use `folder`, if not empty, as they are asked where nothing kept
 // answers it, and with `network`, about the network or `hosts` of it.
 base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, bool network,
-                                     std::vector<std::string> hosts) {
+                                     std::vector<std::string> hosts, bool remote) {
   auto opened = co_await base::openService(executor_, "policy");
   if (!opened.ok()) {
     co_return false;
@@ -2458,6 +2468,7 @@ base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, boo
   request.setGuest(guest.application.c_str());
   request.setPath(folder.c_str());
   request.setNetwork(network);
+  request.setRemote(remote);
   auto named = request.initHosts(static_cast<unsigned>(hosts.size()));
   for (unsigned index = 0; index < named.size(); ++index) {
     named.set(index, hosts[index].c_str());
@@ -2465,7 +2476,8 @@ base::Async<bool> VmManager::allowed(const Guest &guest, std::string folder, boo
   auto answer = co_await request.send();
   transport.stop();
   if (!answer.ok() || !answer.results().getShared()) {
-    if (!answer.ok() && (answer.status() != SystemCallError::kNoCall)) {
+    if (!answer.ok() && (answer.status() != SystemCallError::kNoCall) &&
+        (answer.status() != SystemCallError::kRemote)) {
       base::logWarning("Whether %s may use %s could not be asked (%d).", guest.name.c_str(),
                        folder.empty() ? "the network" : folder.c_str(),
                        static_cast<int>(answer.status()));
@@ -2931,7 +2943,7 @@ public:
       server->start();
       fileSystems_.push_back(std::move(server));
     } else if (service == kDockerService) {
-      manager_.docker(context.paramHandles.client.take());
+      manager_.docker(context.paramHandles.client.take(), context.params().getRemote() != 0);
     } else if (service == kGuestsService) {
       std::erase_if(monitors_,
                     [](const auto &server) { return server->finished() && server->idle(); });
@@ -2950,7 +2962,7 @@ public:
         launchers.push_back(launcher);
       }
       manager_.connect(context.paramHandles.client.take(), allowed, context.params().getSession(),
-                       std::move(launchers));
+                       context.params().getRemote() != 0, std::move(launchers));
     }
     context.reply();
     co_return;

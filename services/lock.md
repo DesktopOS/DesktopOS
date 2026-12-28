@@ -65,7 +65,8 @@ application look's, as Policy's sheets are.
   path](windows.md#the-trusted-path): the trusted window asks for the current password, if there
   is one, then the new one twice. A first password also makes a recovery key, which the window
   shows once until Done. `lock password` asks it. A program that may open the service may ask, but
-  only the person can answer, and only with the current password.
+  only the person can answer, and only with the current password. A [remote
+  session](../library/loader.md#remote-sessions) may not ask, here or of `convert`.
 - **`storeKey`** is KeyAgent's (`lock:keys`): the key its store is encrypted under, as
   [The key store](#the-key-store) describes.
 - **`convert`** encrypts, decrypts or gives the user volume a new key, on the trusted path, as

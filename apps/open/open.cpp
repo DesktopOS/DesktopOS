@@ -55,6 +55,9 @@ bool succeeded(SystemCallError status, const std::string &what) {
   case SystemCallError::kNotFound:
     fprintf(stderr, "open: no application opens %s\n", what.c_str());
     break;
+  case SystemCallError::kRemote:
+    fprintf(stderr, "open: %s: answer this at the computer\n", what.c_str());
+    break;
   case SystemCallError::kAccessDenied:
     fprintf(stderr, "open: %s: permission denied\n", what.c_str());
     break;
