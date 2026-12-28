@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The page drawn for 32 units: its top right corner folded over, lines of writing, and a light
+       shade along its bottom and right. -->
+  <path d="M6.5 1.5 H19.5 L26.5 8.5 V30.5 H6.5 Z" fill="#ffffff" stroke="#808080"
+        stroke-linejoin="round"/>
+  <path d="M25.5 9.5 V29.5 H7.5" fill="none" stroke="#e4e2dd"/>
+  <path d="M19.5 1.5 V8.5 H26.5 Z" fill="#e4e2dd" stroke="#808080" stroke-linejoin="round"/>
+  <path d="M10 6.5 H16 M10 9.5 H16 M10 12.5 H23 M10 15.5 H23 M10 18.5 H23 M10 21.5 H23 M10 24.5 H18"
+        fill="none" stroke="#a0a0a0"/>
+</svg>

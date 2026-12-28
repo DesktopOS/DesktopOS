@@ -966,7 +966,8 @@ ScrollPart ScrollBar::at(float x, float y) const {
   if (thumb.contains(x, y)) {
     return ScrollPart::Thumb;
   }
-  return y < thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
+  bool before = orientation == Orientation::Horizontal ? x < thumb.x : y < thumb.y;
+  return before ? ScrollPart::PageUp : ScrollPart::PageDown;
 }
 ScrollBar ScrollBar::of(const Node &region) {
   const auto *state = stateOf<ScrollState>(region);
@@ -989,6 +990,15 @@ ScrollBar ScrollBar::in(Rect b, float content, float offset) {
   float travel = result.channel.height - length;
   float top = result.channel.y + std::round(travel * offset / (content - b.height));
   result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
+  return result;
+}
+ScrollBar ScrollBar::across(Rect area, float content, float offset) {
+  auto turned = [](Rect r) { return Rect{r.y, r.x, r.height, r.width}; };
+  auto result = in(turned(area), content, offset);
+  for (auto *part : {&result.bar, &result.up, &result.down, &result.channel, &result.thumb}) {
+    *part = turned(*part);
+  }
+  result.orientation = Orientation::Horizontal;
   return result;
 }
 

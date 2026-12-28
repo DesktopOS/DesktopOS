@@ -279,6 +279,12 @@ enum class Icon : uint8_t {
 
   // The power symbol's ring turned into an arrow, for restarting the machine.
   Restart,
+
+  // The ways a file browser shows a folder: large pictures, rows of details, and columns side by
+  // side.
+  ViewIcons,
+  ViewDetails,
+  ViewColumns,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
@@ -535,6 +541,10 @@ struct TableRow {
   // selected, opened or dragged. For a table that selects one row at a time.
   bool heading = false;
 
+  // A triangle at the row's right edge points at what selecting it shows beside the table, as a
+  // folder's contents are in the next of ui::columns.
+  bool leads = false;
+
   // What its cells come to where they are numbers: none, or one for each column, empty for a cell
   // that is only its text. A meter's is from 0 to 1.
   std::vector<std::optional<double>> values;
@@ -628,7 +638,13 @@ struct Table {
   // measures every row for only while its width is its content's.
   bool header = true;
 
-  // How tall its header and each of its rows are, in place of the usual, or 0.
+  // Shows the rows as tiles, as Windows' large icons are: each row's picture at 32 units over its
+  // first cell's text, on up to two lines, filling the table's width and then downward, with no
+  // header. Up and Down move the selection by a row of tiles, and Left and Right by a tile.
+  bool tiles = false;
+
+  // How tall its header and each of its rows are, in place of the usual, or 0. Tiles have their
+  // own height.
   float rowHeight = 0;
 
   // Whether its rows scroll, with a scroll bar beside them. One whose rows do not is declared tall
@@ -657,6 +673,15 @@ struct Table {
   Action selectionChanged;
   Action sorted;
   Action resized;
+
+  // For a table that is one of ui::columns: runs as a press on its rows begins, before that
+  // selects anything. The second press of a double click does nothing in a table with one unless
+  // the first was on the same row, since that may have scrolled the columns under the pointer.
+  Action pressed;
+
+  // The key of the sibling whose Tab stop this table shares, as columns share the one the keyboard
+  // is in, or empty for its own.
+  std::string tabStop;
 
   // The items of the context menu a secondary press opens: menu items and separators (ui::menu),
   // for the row under the press, or none below the rows. The press selects that row first, unless
@@ -698,6 +723,24 @@ Export Element table(std::string key, Table table, Action opened = {});
 Export Element listBox(std::string key, std::vector<std::string> items,
                        Binding<std::optional<size_t>> selected, Action changed = {});
 
+// How columns() works. `current` is the key of the column the keyboard is in: focus in any of them
+// goes to it as a declaration names another, or takes away the one that had it. `left` and `right`
+// run for those keys where the focused column has no use for them, to go to the column before and
+// after. Each time `asked` changes, it scrolls the least that shows the column keyed `shown`, and
+// then the current one.
+struct Columns {
+  std::string current;
+  std::string shown;
+  uint64_t asked = 0;
+  Action left, right;
+};
+
+// Columns side by side, each as wide as it declares and as tall as this, scrolling across with a
+// bar along the bottom where they do not fit, as folders within folders are in a column browser:
+// tables, usually, with a splitter after each. Columns that go leave the rest where they are until
+// it is scrolled. 240 units tall unless declared otherwise. See library/ui/README.md#columns.
+Export Element columns(std::string key, std::vector<Element> children, Columns columns);
+
 // One line of text in `style` (LabelStyle). It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
@@ -726,6 +769,31 @@ struct FieldOptions {
 };
 Export Element field(std::string key, std::string name, Binding<std::string> value,
                      FieldOptions options = {});
+
+// A part of the path a pathField shows, and what pressing it does.
+struct Crumb {
+  std::string name;
+  Action action;
+};
+
+// What a pathField shows while it is not being edited: `parts`, each a button, with a triangle
+// between them. The first of those that do not fit give way to a button whose menu lists them.
+// Focus goes to the control `after` names, as Tree::find finds it, once a part is pressed, and when
+// editing ends: at Escape, and when a declaration has another `edition`, as once a path typed there
+// is shown.
+struct Crumbs {
+  std::vector<Crumb> parts;
+  std::string after;
+  uint64_t edition = 0;
+};
+
+// A compact text field holding a path, as an address bar does, which shows it as its parts until it
+// is edited. A press beside them, or focus reaching it from the keyboard, edits the path as text,
+// all of it selected. Enter runs Element::action and goes on editing, until a declaration ends it.
+// `finished` runs as focus leaves it (FieldOptions::finished), for its owner to put back the path
+// shown. See library/ui/README.md#path-fields.
+Export Element pathField(std::string key, std::string name, Binding<std::string> value,
+                         Crumbs crumbs, Action finished = {});
 Export Element button(std::string key, std::string name, Action action, bool enabled = true);
 
 // The window's default push button: Enter activates it from a text field, a check box or anywhere
@@ -1024,6 +1092,7 @@ struct Export ScrollBar {
   static constexpr uint64_t kRepeatInterval = 50000;
 
   bool shown = false;
+  Orientation orientation = Orientation::Vertical;
   Rect bar, up, down, channel, thumb;
 
   // Which part a point on the bar is: an arrow, the thumb, or the channel on one side of it.
@@ -1035,6 +1104,10 @@ struct Export ScrollBar {
   // The bar at the right edge of `area` for `content` units scrolled `offset` into it, which is
   // how a scroll region's and an open combo box's lists are both laid out.
   static ScrollBar in(Rect area, float content, float offset);
+
+  // The same along the bottom edge of `area`, for content scrolled across it. `up` and `down` are
+  // its left and right arrows.
+  static ScrollBar across(Rect area, float content, float offset);
 };
 
 // What a scroll region or a menu keeps: how far its content is scrolled, how tall that content is,
@@ -1508,6 +1581,11 @@ struct Export TableGeometry {
   // disclosure triangle is.
   static constexpr float kIndent = 16;
   static constexpr float kDisclosure = 12;
+  // A tile's picture, the least a tile is wide, and how tall it is, before the text grows. As many
+  // tiles are across as fit, sharing the width evenly.
+  static constexpr float kTilePicture = 32;
+  static constexpr float kTileWidth = 96;
+  static constexpr float kTileHeight = 80;
 
   Rect header, body;
   std::vector<Rect> columns;
@@ -1515,10 +1593,15 @@ struct Export TableGeometry {
   float offset = 0;
   size_t count = 0;
   float rowHeight = kRow;
+  // In a table of tiles, how wide each is, or 0 in one of rows, and how many are across.
+  float tileWidth = 0;
+  size_t across = 1;
 
-  // Row `index`'s rectangle, which may lie outside the body.
+  // How tall all the rows are together.
+  float content() const;
+  // Row `index`'s rectangle, or its tile's, which may lie outside the body.
   Rect row(size_t index) const;
-  // The row a point in the body is on, or none.
+  // The row a point in the body is on, or none, as between tiles.
   std::optional<size_t> rowAt(float x, float y) const;
   // The gap between rows nearest a height, by how many rows are above it.
   size_t gapAt(float y) const;

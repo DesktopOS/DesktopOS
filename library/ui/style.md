@@ -306,9 +306,8 @@ describes the pipeline.
 ## Implementation gaps
 
 - **Missing controls.** See the [implemented controls](README.md). Group boxes,
-  menu bars, submenus and toolbar strips remain future work. The list view
-  ([`ui::table`](README.md#tables)) has its details view only, and its header items have no
-  grip for resizing them.
+  menu bars, submenus and toolbar strips remain future work. The list view's
+  ([`ui::table`](README.md#tables)) header items have no grip for resizing them.
 - **Trackbar ticks.** Horizontal and vertical trackbars have no ticks, so their thumbs are
   square-ended rather than pointed, as Windows draws a trackbar with ticks on neither side.
   The thumb raises while the pointer is
@@ -319,6 +318,7 @@ describes the pipeline.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centering rule above constrains them in pairs that a schema cannot express. Only the UI
   font changes them, by growing the heights that hold text ([type](#type)).
-- **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
-  toolbars back, forward and up arrows, and players the symbols for playing, pausing, previous,
+- **Icons.** There are 32-unit drawings of a folder, a page and a share only, and no icons yet for
+  menus. Lists have a folder and a page, toolbars back, forward and up arrows and a file browser's
+  views, and players the symbols for playing, pausing, previous,
   next, shuffle, repeat, a slide show and entering and leaving full screen.

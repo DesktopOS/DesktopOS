@@ -2,6 +2,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <drawing/text.h>
+#include <functional>
 #include <icons/cursors.h>
 #include <set>
 #include <string>
@@ -25,6 +27,19 @@ constexpr float kArrow = 7;
 // after one that is cut no shorter than the rest.
 constexpr float kMeter = 10;
 constexpr std::string_view kWhole = "100.0%";
+
+// The room at a row's right edge for the triangle of one that leads somewhere (TableRow::leads).
+constexpr float kLeads = 12;
+
+// A tile, before the text grows: the room above its picture, between that and its name, and either
+// side of its name, how tall each of the name's lines is and how many there may be, and how far
+// inside its place a tile is pointed at, so that there is some background between tiles to press.
+constexpr float kTileTop = 6;
+constexpr float kTileGap = 4;
+constexpr float kTileInset = 6;
+constexpr float kTileLine = 16;
+constexpr size_t kTileLines = 2;
+constexpr float kTileMargin = 3;
 
 // How long after a letter the next one adds to what typing looks for, rather than starting again.
 constexpr auto kTypeahead = std::chrono::milliseconds(1000);
@@ -55,6 +70,65 @@ description::Picture pictureOf(Icon icon) {
   default:
     return description::Picture::None;
   }
+}
+
+using Measure = std::function<float(std::string_view)>;
+
+// The most whole characters of `text`, at least one, that fit `width` with `after` drawn after
+// them.
+size_t fitting(std::string_view text, float width, std::string_view after, const Measure &measure) {
+  const auto characters = drawing::breaks(text).graphemes;
+  size_t first = 1, last = characters.size() - 1;
+  while (first < last) {
+    auto middle = first + (last - first + 1) / 2;
+    if (measure(std::string(text.substr(0, characters[middle])) + std::string(after)) <= width) {
+      first = middle;
+    } else {
+      last = middle - 1;
+    }
+  }
+  return characters[std::min(first, characters.size() - 1)];
+}
+
+// A tile's name as it is drawn: its lines, the widest one's width, and whether it was cut short.
+struct TileName {
+  std::vector<std::string> lines;
+  float width = 0;
+  bool cut = false;
+};
+
+// Broken where a line of text may be, and within a word too wide for a line, as a long file name
+// often is. What does not fit the last line is cut off there with an ellipsis.
+TileName tileName(std::string_view text, float width, const Measure &measure) {
+  TileName result;
+  while (!text.empty()) {
+    if (measure(text) <= width) {
+      result.lines.emplace_back(text);
+      break;
+    }
+    if (result.lines.size() + 1 == kTileLines) {
+      auto cut = text.substr(0, fitting(text, width, "\u2026", measure));
+      while (cut.ends_with(' ')) {
+        cut.remove_suffix(1);
+      }
+      result.lines.push_back(std::string(cut) + "\u2026");
+      result.cut = true;
+      break;
+    }
+    auto line = wrapLines(text, width, measure).front();
+    if (measure(line) > width) {
+      line = text.substr(0, fitting(line, width, {}, measure));
+    }
+    result.lines.emplace_back(line);
+    text.remove_prefix(line.size());
+    while (text.starts_with(' ') || text.starts_with('\n')) {
+      text.remove_prefix(1);
+    }
+  }
+  for (const auto &line : result.lines) {
+    result.width = std::max(result.width, measure(line));
+  }
+  return result;
 }
 
 struct TableState : ContextMenuState {
@@ -97,6 +171,11 @@ struct TableState : ContextMenuState {
   std::optional<size_t> dragFrom;
   float pressX = 0, pressY = 0;
   bool dragged = false;
+
+  // In a table that hears presses first (Table::pressed): the row the last press was on, and
+  // whether the press or secondary press being taken has been heard.
+  std::optional<size_t> pressedRow;
+  bool heard = false;
 
   // In a table that selects more than one row: the row Shift selects from, the last one pressed or
   // moved to without Shift; and what the release of a press on a row already selected does unless
@@ -151,8 +230,16 @@ public:
   // New contents start at the top. A selection the application changed is shown once laid out, as
   // is the selection after the order changes; a selected row that only moved, because rows were
   // shown or hidden above it, leaves the rows where they are.
-  void updated(Tree &tree, Node &node, const Element &) const override {
+  void updated(Tree &tree, Node &node, const Element &previous) const override {
     auto &state = *stateOf<TableState>(node);
+    // Rows shown as tiles, or tiles as rows, are laid out anew around the selected one.
+    if (static_cast<const TableControl &>(*previous.control).table_.tiles != table_.tiles) {
+      state.offset = 0;
+      state.reveal = true;
+      state.typed.clear();
+      state.header.reset();
+      state.divider.reset();
+    }
     if (auto sort = table_.sort.get(); sort != state.sort) {
       state.sort = std::move(sort);
       state.reveal = true;
@@ -191,13 +278,22 @@ public:
     }
   }
 
+  // Its own, or the one it shares with the tables beside it.
+  Id tabStop(Tree &, Node &node) const override {
+    if (table_.tabStop.empty()) {
+      return node.id;
+    }
+    auto parent = node.id.rfind('/');
+    return parent == Id::npos ? node.id : node.id.substr(0, parent + 1) + table_.tabStop;
+  }
+
   // A header's columns decide how wide it is. Without one, it is as wide as its widest first cell,
   // with the cell's insets, its rule and room for its bar. That asks for every row and measures its
   // text, so it is done only for a table whose width is its content's: one given a width, or a
-  // share of its row's, asks only for the rows it shows.
+  // share of its row's, asks only for the rows it shows. Tiles take the width they are given.
   Size measure(const Tree &tree, const Node &node, Constraints) const override {
     float widest = 0;
-    if (!table_.header && table_.count && tree.measurer() &&
+    if (!table_.header && !table_.tiles && table_.count && tree.measurer() &&
         node.element.width.kind == Length::Kind::Content) {
       for (size_t index = 0; index < table_.count; ++index) {
         auto row = table_.row(index);
@@ -221,7 +317,8 @@ public:
   }
 
   // A cell whose text is cut off, by its column's edge or the rows' right edge, shows it whole in
-  // place, from where it starts, in the face it is drawn in.
+  // place, from where it starts, in the face it is drawn in. A tile's name that is shows it beneath
+  // the tile.
   std::optional<Tip> tip(const Tree &tree, const Node &node, float x, float y) const override {
     const auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
@@ -231,6 +328,17 @@ public:
     auto index = geometry.rowAt(x, y);
     if (!index) {
       return std::nullopt;
+    }
+    if (table_.tiles) {
+      auto row = table_.row(*index);
+      auto tile = geometry.row(*index);
+      auto measure = [&](std::string_view text) { return tree.measureText(text); };
+      if (row.cells.empty() ||
+          !tileName(row.cells.front(), tile.width - 2 * kTileInset, measure).cut) {
+        return std::nullopt;
+      }
+      auto identity = row.identity.empty() ? std::to_string(*index) : row.identity;
+      return Tip{.target = node.id + "#" + identity, .text = row.cells.front(), .anchor = tile};
     }
     std::optional<size_t> c;
     for (size_t each = 0; each < geometry.columns.size() && each < table_.columns.size(); ++each) {
@@ -249,7 +357,7 @@ public:
     }
     const auto &column = table_.columns[*c];
     auto r = geometry.row(*index);
-    Rect cell{geometry.columns[*c].x, r.y, geometry.columns[*c].width, r.height};
+    auto cell = cellOf(geometry, r, *c, row);
     auto style = column.numeric ? LabelStyle::Tabular : LabelStyle::Normal;
     auto width = tree.measureStyled(style, row.cells[*c]);
     auto start = textLeft(geometry, *index, *c, row);
@@ -275,7 +383,7 @@ public:
     auto geometry = geometryOf(node, state.offset);
     p.box(node.bounds, colors.window);
     auto pointed = shown.pointed ? at(geometry, tree.pointerX(), tree.pointerY()) : kNothing;
-    if (table_.header) {
+    if (headed()) {
       paintHeader(p, state, geometry, shown, pointed);
     }
     paintRows(p, state, geometry, shown, heldRow(tree, node, state, geometry));
@@ -297,6 +405,7 @@ public:
     state.sunk = false;
     state.header.reset();
     state.divider.reset();
+    const bool heard = std::exchange(state.heard, false);
     if (geometry.bar.shown && geometry.bar.bar.contains(press.x, press.y)) {
       state.part = geometry.bar.at(press.x, press.y);
       if (state.part == ScrollPart::Thumb) {
@@ -323,6 +432,14 @@ public:
       return Grip::Taken;
     }
     auto index = geometry.rowAt(press.x, press.y);
+    if (table_.pressed.valid() && !heard) {
+      auto last = std::exchange(state.pressedRow, index);
+      if (press.clicks == 2 && (!press.focused || last != index)) {
+        return Grip::Taken;
+      }
+      auto *now = hear(tree, node);
+      return now ? now->element.control->press(tree, *now, press) : Grip::Taken;
+    }
     // A press on a triangle opens or closes its row, and leaves the selection alone.
     if (index && table_.outline) {
       auto row = table_.row(*index);
@@ -378,10 +495,15 @@ public:
         state.dragged = true;
         if (*state.dragFrom < table_.count && table_.drag) {
           if (auto out = table_.drag(*state.dragFrom)) {
-            // The icon keeps where the press was on the row's picture.
-            auto r = geometry.row(*state.dragFrom);
-            out->hotspotX = state.pressX - pictureLeft(geometry, *state.dragFrom);
-            out->hotspotY = state.pressY - r.y;
+            // The icon keeps where the press was on the row's picture. A tile's picture is larger
+            // than the icon, which is held by its middle.
+            if (table_.tiles) {
+              out->hotspotX = out->hotspotY = kPicture / 2;
+            } else {
+              auto r = geometry.row(*state.dragFrom);
+              out->hotspotX = state.pressX - pictureLeft(geometry, *state.dragFrom);
+              out->hotspotY = state.pressY - r.y;
+            }
             tree.requestDrag(std::move(*out));
             // Whatever the release was to do to the row is not to happen once it is dragged.
             return std::exchange(state.then, TableState::Then::Nothing) == TableState::Then::Open;
@@ -402,8 +524,7 @@ public:
       float travel = geometry.bar.channel.height - geometry.bar.thumb.height;
       if (travel > 0) {
         float along = std::clamp(y - state.grab - geometry.bar.channel.y, 0.0f, travel);
-        auto content = static_cast<float>(table_.count) * geometry.rowHeight;
-        state.offset = along / travel * (content - geometry.body.height);
+        state.offset = along / travel * (geometry.content() - geometry.body.height);
         tree.relayout();
       }
       return true;
@@ -490,7 +611,7 @@ public:
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
     if (auto direction = edge(state, geometry)) {
-      return by(tree, node, static_cast<float>(direction) * geometry.rowHeight);
+      return by(tree, node, static_cast<float>(direction) * lineOf(geometry));
     }
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
       return onArrow(tree, state, geometry) && step(tree, node);
@@ -518,9 +639,14 @@ public:
   bool context(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
+    const bool heard = std::exchange(state.heard, false);
     if (!table_.menu || !geometry.body.contains(x, y) ||
         (geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
       return false;
+    }
+    if (table_.pressed.valid() && !heard) {
+      auto *now = hear(tree, node);
+      return now && now->element.control->context(tree, *now, x, y);
     }
     auto row = geometry.rowAt(x, y);
     auto id = node.id;
@@ -589,7 +715,8 @@ public:
   // there is none, and end what typing was looking for; with Shift, in a table that selects more
   // than one row, they select the rows from the anchor to the one they reach. In an outline, Right
   // shows the rows beneath the selected one, or moves into them when they are shown, and Left hides
-  // them, or moves out to the row it is beneath.
+  // them, or moves out to the row it is beneath. Among tiles, Up, Down and the page keys keep to
+  // the tile's column, and Left and Right move by a tile.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (press.control || table_.count == 0) {
       return false;
@@ -600,24 +727,27 @@ public:
       return outlineKey(tree, node, press.key == Key::Right);
     }
     auto geometry = geometryOf(node, state.offset);
+    const auto across = geometry.across;
     auto page = std::max<size_t>(1, static_cast<size_t>(geometry.body.height / geometry.rowHeight));
-    page = page > 1 ? page - 1 : 1;
+    page = (page > 1 ? page - 1 : 1) * across;
     auto current = table_.selected.get();
     bool none = !current || *current >= table_.count;
+    auto from = none ? 0 : *current;
     size_t last = table_.count - 1;
     size_t target = 0;
     switch (press.key) {
     case Key::Up:
-      target = none ? 0 : *current - std::min<size_t>(*current, 1);
+      target = from >= across ? from - across : from;
       break;
     case Key::Down:
-      target = none ? 0 : std::min(last, *current + 1);
+      // To the last of a last row that is not full.
+      target = from / across == last / across ? from : std::min(last, from + across);
       break;
     case Key::PageUp:
-      target = none ? 0 : *current - std::min(*current, page);
+      target = from >= page ? from - page : from % across;
       break;
     case Key::PageDown:
-      target = none ? 0 : std::min(last, *current + page);
+      target = std::min(last, from + page);
       break;
     case Key::Home:
       target = 0;
@@ -625,15 +755,28 @@ public:
     case Key::End:
       target = last;
       break;
+    case Key::Left:
+    case Key::Right:
+      if (!table_.tiles) {
+        return false;
+      }
+      target =
+          press.key == Key::Right ? std::min(last, from + 1) : from - std::min<size_t>(from, 1);
+      break;
     default:
       return false;
+    }
+    // With nothing selected, the arrows and page keys start from the first.
+    if (none && press.key != Key::End) {
+      target = 0;
     }
     if (multiple() && press.shift) {
       extend(tree, node, target, false);
       return true;
     }
-    if (auto row = choosable(target, press.key == Key::Down || press.key == Key::PageDown ||
-                                         press.key == Key::Home || none)) {
+    bool forward = press.key == Key::Down || press.key == Key::PageDown || press.key == Key::Home ||
+                   press.key == Key::Right || none;
+    if (auto row = choosable(target, forward)) {
       select(tree, node, *row);
     }
     return true;
@@ -729,7 +872,7 @@ public:
     }
     auto sort = table_.sort.get();
     described.order = {sort.column, sort.descending};
-    described.sorts = result.enabled && table_.header && table_.sort.valid();
+    described.sorts = result.enabled && headed() && table_.sort.valid();
     described.count = table_.count;
     return result;
   }
@@ -772,9 +915,9 @@ public:
       activate(tree, node);
       return true;
     case Act::Increment:
-      return key(tree, node, {Key::Down});
+      return key(tree, node, {table_.tiles ? Key::Right : Key::Down});
     case Act::Decrement:
-      return key(tree, node, {Key::Up});
+      return key(tree, node, {table_.tiles ? Key::Left : Key::Up});
     case Act::Expand:
     case Act::Collapse: {
       // The rows beneath the selected one, where they are hidden or shown.
@@ -800,11 +943,20 @@ public:
     result.rowHeight = table_.rowHeight > 0 ? table_.rowHeight : TableGeometry::kRow + growth;
     auto inner = inset(node.bounds, 1);
     float header = table_.rowHeight > 0 ? table_.rowHeight : TableGeometry::kHeader + growth;
-    header = table_.header ? std::min(header, inner.height) : 0;
+    header = headed() ? std::min(header, inner.height) : 0;
     result.header = {inner.x, inner.y, inner.width, header};
     result.body = {inner.x, inner.y + header, inner.width, inner.height - header};
     result.count = table_.count;
-    float content = static_cast<float>(table_.count) * result.rowHeight;
+    if (table_.tiles) {
+      // As many across as fit beside the bar, sharing what is left over. Their number does not
+      // depend on whether the bar is shown, which depends on it.
+      float room = std::max(1.0f, inner.width - (table_.scrolls ? ScrollBar::kWidth : 0));
+      result.rowHeight = TableGeometry::kTileHeight + static_cast<float>(kTileLines) * growth;
+      result.across =
+          std::max<size_t>(1, static_cast<size_t>(room / (TableGeometry::kTileWidth + 6 * growth)));
+      result.tileWidth = std::max(1.0f, std::floor(room / static_cast<float>(result.across)));
+    }
+    float content = result.content();
     if (table_.scrolls) {
       result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content - result.body.height));
       result.bar = ScrollBar::in(result.body, content, result.offset);
@@ -843,13 +995,26 @@ public:
   }
 
 private:
+  // Tells the application a press has begun, before it selects anything. That may rebuild the tree,
+  // which replaces this control, so the press goes on with the table there afterward, or none.
+  Node *hear(Tree &tree, Node &node) const {
+    auto id = node.id;
+    auto pressed = table_.pressed;
+    stateOf<TableState>(node)->heard = true;
+    pressed.invoke();
+    return tree.node(id);
+  }
+
+  // Tiles have no header.
+  bool headed() const { return table_.header && !table_.tiles; }
+
   // A header's columns keep their place whether or not the bar is shown. A list box's one column
   // takes the whole width while it has no bar.
   bool scrollRoom(const TableGeometry &geometry) const {
-    return table_.scrolls && (table_.header || geometry.bar.shown);
+    return table_.scrolls && (headed() || geometry.bar.shown);
   }
 
-  bool resizable() const { return table_.widths.valid(); }
+  bool resizable() const { return table_.widths.valid() && !table_.tiles; }
 
   // Whether more than one row may be selected, and whether a row is.
   bool multiple() const { return table_.selection.valid(); }
@@ -1048,19 +1213,24 @@ private:
     return x;
   }
 
-  // Which way a drag held within a row of the top or bottom of the rows scrolls them, -1 up, 1
+  // How far an arrow of the bar, or a drag held near an edge, scrolls: a row, or part of a tile.
+  static float lineOf(const TableGeometry &geometry) {
+    return geometry.tileWidth > 0 ? geometry.rowHeight / 3 : geometry.rowHeight;
+  }
+
+  // Which way a drag held within a line of the top or bottom of the rows scrolls them, -1 up, 1
   // down, or 0 for neither, as when they are already there.
   static int edge(const TableState &state, const TableGeometry &geometry) {
     if (!state.dropping || state.part != ScrollPart::None) {
       return 0;
     }
     const auto &body = geometry.body;
-    const float row = geometry.rowHeight;
-    float scrollable = std::max(0.0f, static_cast<float>(geometry.count) * row - body.height);
-    if (state.dragY < body.y + row && geometry.offset > 0) {
+    const float line = lineOf(geometry);
+    float scrollable = std::max(0.0f, geometry.content() - body.height);
+    if (state.dragY < body.y + line && geometry.offset > 0) {
       return -1;
     }
-    if (state.dragY >= body.y + body.height - row && geometry.offset < scrollable) {
+    if (state.dragY >= body.y + body.height - line && geometry.offset < scrollable) {
       return 1;
     }
     return 0;
@@ -1081,7 +1251,7 @@ private:
   // as a window's first layout can be before it takes its size.
   static void show(TableState &state, const TableGeometry &geometry, size_t index) {
     const float row = geometry.rowHeight;
-    float top = static_cast<float>(index) * row;
+    float top = static_cast<float>(index / geometry.across) * row;
     if (top < state.offset) {
       state.offset = top;
     } else if (top + row > state.offset + geometry.body.height) {
@@ -1137,9 +1307,9 @@ private:
     bool up = state.part == ScrollPart::Up || state.part == ScrollPart::PageUp;
     bool page = state.part == ScrollPart::PageUp || state.part == ScrollPart::PageDown;
     auto geometry = geometryOf(node, state.offset);
-    const float row = geometry.rowHeight;
+    const float line = lineOf(geometry);
     float height = geometry.body.height;
-    float distance = page ? std::max(row, height - row) : row;
+    float distance = page ? std::max(line, height - geometry.rowHeight) : line;
     return by(tree, node, up ? -distance : distance);
   }
   static bool onArrow(const Tree &tree, const TableState &state, const TableGeometry &geometry) {
@@ -1194,10 +1364,13 @@ private:
     }
   }
 
-  // The rows in view. Each selected row is tinted, and its first cell's text is on the selection
-  // while the table has focus in a focused window, and on the face otherwise, with focus
-  // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
-  // focus, and the gap one would drop in as a line across the rows.
+  // Row `r`'s cell in column `c`: the last column's gives up room to the row's triangle.
+  static Rect cellOf(const TableGeometry &geometry, Rect r, size_t c, const TableRow &row) {
+    const auto &column = geometry.columns[c];
+    float room = row.leads && c + 1 == geometry.columns.size() ? kLeads : 0;
+    return {column.x, r.y, std::max(0.0f, column.width - room), r.height};
+  }
+
   // Where row `index`'s text in column `c` starts, unless its column aligns it to its end: after
   // the cell's inset, and in the first column after an outline's triangle and the row's picture.
   float textLeft(const TableGeometry &geometry, size_t index, size_t c, const TableRow &row) const {
@@ -1222,6 +1395,71 @@ private:
     return pointed == state.dragFrom ? pointed : std::nullopt;
   }
 
+  // How a row is drawn: selected or the target of something, in the colors of focus, and with the
+  // keyboard on it.
+  struct Marked {
+    bool chosen = false, focused = false, current = false;
+  };
+
+  // A tile: the row's picture, and its first cell's text centered beneath on up to two lines. One
+  // that is selected is tinted as a row is, with its name on the selection.
+  void paintTile(Painter &p, Rect tile, const TableRow &row, const Shown &shown,
+                 Marked marked) const {
+    const auto &colors = p.colors;
+    if (marked.chosen) {
+      p.box(inset(tile, kTileMargin),
+            marked.focused ? colors.selectionRow : colors.inactiveSelectionRow);
+    }
+    constexpr float kSide = TableGeometry::kTilePicture;
+    const float middle = tile.x + std::floor(tile.width / 2);
+    const Rect picture{middle - kSide / 2, tile.y + kTileTop, kSide, kSide};
+    auto ink = shown.available ? colors.text : colors.grayText;
+    {
+      SkAutoCanvasRestore ghost(&p.canvas, true);
+      if (row.dimmed) {
+        auto area = SkRect::MakeXYWH(picture.x, picture.y, picture.width, picture.height);
+        p.canvas.saveLayerAlpha(&area, 0x60);
+      }
+      if (const auto *large = p.pictures.large(row.icon)) {
+        p.picture(*large, picture, ink);
+      } else if (const auto *small = p.pictures.of(row.icon)) {
+        p.canvas.translate(picture.x, picture.y);
+        p.canvas.scale(kSide / kPicture, kSide / kPicture);
+        p.picture(*small, {0, 0, kPicture, kPicture}, ink);
+      }
+    }
+    if (row.cells.empty()) {
+      return;
+    }
+    auto name = tileName(row.cells.front(), tile.width - 2 * kTileInset,
+                         [&](std::string_view text) { return p.width(text); });
+    const float growth = (tile.height - TableGeometry::kTileHeight) / kTileLines;
+    const float line = kTileLine + growth;
+    float top = picture.y + kSide + kTileGap;
+    const float wide = std::ceil(name.width) + 4;
+    const Rect label{middle - std::floor(wide / 2), top, wide,
+                     static_cast<float>(name.lines.size()) * line};
+    if (marked.chosen) {
+      p.box(label, marked.focused ? colors.selection : colors.face);
+    }
+    for (const auto &text : name.lines) {
+      float x = middle - std::floor(p.width(text) / 2);
+      if (marked.chosen) {
+        p.text(text, x, top, line, marked.focused ? colors.selectionText : colors.text);
+      } else {
+        p.label(text, x, top, line, shown.available);
+      }
+      top += line;
+    }
+    if (marked.current) {
+      p.focus(label);
+    }
+  }
+
+  // The rows in view. Each selected row is tinted, and its first cell's text is on the selection
+  // while the table has focus in a focused window, and on the face otherwise, with focus
+  // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
+  // focus, and the gap one would drop in as a line across the rows.
   void paintRows(Painter &p, const TableState &state, const TableGeometry &geometry,
                  const Shown &shown, std::optional<size_t> held) const {
     const auto &colors = p.colors;
@@ -1238,8 +1476,8 @@ private:
       p.focus(inset(geometry.row(choosable(0, true).value_or(0)), 1));
     }
     auto first = static_cast<size_t>(geometry.offset / geometry.rowHeight);
-    auto last = std::min(table_.count, static_cast<size_t>(std::ceil(
-                                           (geometry.offset + body.height) / geometry.rowHeight)));
+    auto last =
+        static_cast<size_t>(std::ceil((geometry.offset + body.height) / geometry.rowHeight));
     // Of those, only the ones being drawn: a table that does not scroll may have many beyond.
     auto drawn = p.canvas.getLocalClipBounds();
     auto rowsTo = [&](float y) {
@@ -1247,6 +1485,8 @@ private:
     };
     first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)));
     last = std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))));
+    first *= geometry.across;
+    last = std::min(table_.count, last * geometry.across);
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
@@ -1267,13 +1507,22 @@ private:
                     (state.menu && state.menuRow == index);
       bool chosen = selected == index || selection.contains(index) || target;
       bool focused = (shown.focused && !another) || target;
+      bool current = focused && !target && selected == index;
+      if (table_.tiles) {
+        paintTile(p, r, row, shown, {chosen, focused, current});
+        continue;
+      }
       if (chosen) {
         p.box({r.x, r.y, right - r.x, r.height},
               focused ? colors.selectionRow : colors.inactiveSelectionRow);
       }
+      if (row.leads) {
+        p.sideArrow(right - kLeads + 2, r.y + std::floor((r.height - 7) / 2),
+                    shown.available ? colors.text : colors.grayText);
+      }
       for (size_t c = 0; c < table_.columns.size(); ++c) {
         const auto &column = table_.columns[c];
-        Rect cell{geometry.columns[c].x, r.y, geometry.columns[c].width, r.height};
+        auto cell = cellOf(geometry, r, c, row);
         if (cell.width <= 0) {
           continue;
         }
@@ -1327,7 +1576,7 @@ private:
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
           p.box(label, focused ? colors.selection : colors.face);
           p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text, style);
-          if (focused && !target && selected == index) {
+          if (current) {
             p.focus(label);
           }
         } else {
@@ -1346,7 +1595,14 @@ private:
 };
 } // namespace
 
+float TableGeometry::content() const {
+  return static_cast<float>((count + across - 1) / across) * rowHeight;
+}
 Rect TableGeometry::row(size_t index) const {
+  if (tileWidth > 0) {
+    return {body.x + static_cast<float>(index % across) * tileWidth,
+            body.y - offset + static_cast<float>(index / across) * rowHeight, tileWidth, rowHeight};
+  }
   float right = columns.empty() ? body.x : columns.back().x + columns.back().width;
   return {body.x, body.y - offset + static_cast<float>(index) * rowHeight, right - body.x,
           rowHeight};
@@ -1356,10 +1612,17 @@ std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
     return {};
   }
   auto index = static_cast<size_t>((y - body.y + offset) / rowHeight);
+  if (tileWidth > 0) {
+    auto along = static_cast<size_t>((x - body.x) / tileWidth);
+    index = index * across + along;
+    return along < across && index < count && inset(row(index), kTileMargin).contains(x, y)
+               ? std::optional(index)
+               : std::nullopt;
+  }
   return index < count ? std::optional(index) : std::nullopt;
 }
 size_t TableGeometry::gapAt(float y) const {
-  auto rows = std::round((y - body.y + offset) / rowHeight);
+  auto rows = std::round((y - body.y + offset) / rowHeight) * static_cast<float>(across);
   return static_cast<size_t>(std::clamp(rows, 0.0f, static_cast<float>(count)));
 }
 Rect TableGeometry::disclosure(size_t index, unsigned depth) const {

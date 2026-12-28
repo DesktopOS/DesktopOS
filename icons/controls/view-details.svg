@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A folder shown as rows of details: four rows, each a small square and two columns of text. -->
+  <path d="M1 2 H3 V4 H1 Z M1 5 H3 V7 H1 Z M1 8 H3 V10 H1 Z M1 11 H3 V13 H1 Z" fill="#000000"/>
+  <path d="M5 3 H10 M12 3 H15 M5 6 H10 M12 6 H15 M5 9 H10 M12 9 H15 M5 12 H10 M12 12 H15"
+        fill="none" stroke="#000000"/>
+</svg>

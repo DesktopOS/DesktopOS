@@ -35,6 +35,8 @@ struct Export Pictures {
   // The picture a glyph draws, or null for one drawn by code, as the battery is, or missing from
   // the set.
   const drawing::Icon *of(Icon glyph) const;
+  // The picture a glyph has drawn for 32 units, as a table's tiles show a folder, or null.
+  const drawing::Icon *large(Icon glyph) const;
 
   // These pictures without the one named `name`, as if the set did not hold it.
   Pictures without(std::string_view name) const;

@@ -4387,6 +4387,247 @@ void tablePainting(const char *output) {
   }
 }
 
+// Rows shown as tiles, how the keys move among them, and a tile's name cut short.
+void tiles() {
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<std::set<size_t>> selection(std::set<size_t>{});
+  size_t count = 8;
+  bool tiled = true;
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(60)}};
+    table.count = count;
+    table.row = [](size_t index) {
+      return ui::TableRow{ui::Icon::Folder,
+                          {index == 1 ? "a very long name that never could fit on two lines"
+                                      : "Item " + std::to_string(index),
+                           "x"}};
+    };
+    table.selected = selected.bind();
+    table.selection = selection.bind();
+    table.tiles = tiled;
+    return ui::table("files", std::move(table));
+  };
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return 6.0f * static_cast<float>(text.size()); });
+  tree.update(view());
+  // Three across, beside the room kept for the bar: rows of three, three and two.
+  tree.layout(2 + 3 * 100 + ui::ScrollBar::kWidth, 2 + 2 * ui::TableGeometry::kTileHeight, 0);
+  auto geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.across == 3 && geometry.tileWidth == 100 && geometry.header.height == 0 &&
+            geometry.content() == 3 * ui::TableGeometry::kTileHeight && geometry.bar.shown,
+        "tiles fill the width and then go downward, with no header");
+  auto fourth = geometry.row(3), fifth = geometry.row(4);
+  check(fourth.x == geometry.body.x &&
+            fourth.y == ui::TableGeometry::kTileHeight + geometry.body.y &&
+            fifth.x == fourth.x + 100 && fifth.y == fourth.y,
+        "a tile is below the one as many before it as there are across");
+  check(geometry.rowAt(fifth.x + 50, fifth.y + 40) == 4 && !geometry.rowAt(fifth.x, fifth.y + 40),
+        "with background between them");
+
+  click(tree, geometry.row(1).x + 50, geometry.row(1).y + 30);
+  check(selected.get() == 1, "a press on a tile selects it");
+  tree.key(ui::Key::Down);
+  check(selected.get() == 4, "Down goes to the tile below");
+  tree.key(ui::Key::Right);
+  check(selected.get() == 5, "Right goes to the next");
+  tree.key(ui::Key::Down);
+  check(selected.get() == 7, "and Down to the last above a row that is not full");
+  tree.key(ui::Key::Down);
+  check(selected.get() == 7, "and no further");
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.offset == ui::TableGeometry::kTileHeight,
+        "the tile gone to is scrolled into view");
+  tree.key(ui::Key::Up);
+  tree.key(ui::Key::Left);
+  tree.key(ui::Key::Left);
+  check(selected.get() == 2, "Left goes back past the start of a row");
+  tree.key(ui::Key::Up);
+  check(selected.get() == 2, "Up stays in the first row");
+  tree.key({ui::Key::Right, true});
+  check(selection.get() == std::set<size_t>{2, 3}, "Shift selects from tile to tile");
+  tree.key(ui::Key::Home);
+  check(selected.get() == 0, "Home goes to the first");
+
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  auto tip = [&](size_t index) {
+    auto at = geometry.row(index);
+    return tree.tipAt(at.x + 50, at.y + 30);
+  };
+  check(tip(1) && !tip(1)->inPlace && tip(1)->text.starts_with("a very long") && !tip(2),
+        "a tile whose name is cut short shows it in a tooltip");
+
+  // As rows again, it scrolls to the one selected.
+  count = 100;
+  selected.set(60);
+  tiled = false;
+  tree.update(view());
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  auto row = geometry.row(60);
+  check(geometry.header.height > 0 && geometry.across == 1 && row.y >= geometry.body.y &&
+            row.y + row.height <= geometry.body.y + geometry.body.height,
+        "tiles shown as rows keep the selected one in view");
+}
+
+// Columns side by side: where the keyboard goes, what scrolls into view, and their bar.
+void columnsControl() {
+  ui::Lifetime lifetime;
+  std::vector<std::unique_ptr<ui::State<std::optional<size_t>>>> selected;
+  size_t count = 3, current = 1, shown = 0;
+  uint64_t asked = 0;
+  std::string went;
+  auto view = [&] {
+    std::vector<ui::Element> parts;
+    while (selected.size() < count) {
+      selected.push_back(
+          std::make_unique<ui::State<std::optional<size_t>>>(std::optional<size_t>()));
+    }
+    for (size_t index = 0; index < count; ++index) {
+      ui::Table table;
+      table.columns = {{"name", "Name"}};
+      table.header = false;
+      table.count = 3;
+      table.row = [](size_t row) { return ui::TableRow{.cells = {std::to_string(row)}}; };
+      table.selected = selected[index]->bind();
+      table.tabStop = std::to_string(current);
+      table.pressed = {lifetime.token(), [&, index] { went += "p" + std::to_string(index); }};
+      parts.push_back(ui::table(std::to_string(index), std::move(table),
+                                {lifetime.token(), [&] { went += "o"; }}));
+      parts.back().width = 100;
+    }
+    auto columns = ui::columns("files", std::move(parts),
+                               {.current = std::to_string(current),
+                                .shown = std::to_string(shown),
+                                .asked = asked,
+                                .left = {lifetime.token(), [&] { went += "<"; }},
+                                .right = {lifetime.token(), [&] { went += ">"; }}});
+    columns.height = ui::fill();
+    return ui::column(
+        "root", {ui::button("first", "First", {lifetime.token(), [] {}}), std::move(columns)});
+  };
+  ui::Tree tree;
+  check(tree.update(view()), "columns declare");
+  tree.layout(250, 200, 0);
+  auto left = [&](const char *key) { return tree.find(key)->bounds.x; };
+  check(left("files/0") == 0 && left("files/1") == 100 && left("files/2") == 200,
+        "columns are side by side at their widths");
+  check(tree.find("files/0")->bounds.height < tree.find("files")->bounds.height,
+        "above a bar where they do not fit");
+
+  tree.key(ui::Key::Tab);
+  tree.key(ui::Key::Tab);
+  check(ui::names(tree.focus(), "files/1"), "Tab goes to the current column alone");
+  tree.key(ui::Key::Tab);
+  check(ui::names(tree.focus(), "first"), "and past the others");
+  tree.key({ui::Key::Tab, true});
+  tree.key(ui::Key::Left);
+  tree.key(ui::Key::Right);
+  check(went == "<>", "Left and Right ask to go to the column before and after");
+
+  current = 2;
+  tree.update(view());
+  check(ui::names(tree.focus(), "files/2") && left("files/2") == 200,
+        "the keyboard follows the current column, which does not scroll unless it is asked to");
+  shown = 2;
+  ++asked;
+  tree.update(view());
+  check(left("files/2") == 150, "asked to be shown, a column scrolls the least that shows it");
+  count = 2;
+  current = 1;
+  tree.update(view());
+  check(ui::names(tree.focus(), "files/1") && left("files/1") == 50,
+        "a column that goes gives the keyboard to the current one, and leaves the rest in place");
+  tree.act("first", ui::Act::Focus);
+  current = 0;
+  tree.update(view());
+  check(ui::names(tree.focus(), "first"), "the keyboard elsewhere stays there");
+
+  // Presses are heard before they select, and a double click whose first press was elsewhere does
+  // nothing.
+  went.clear();
+  auto row = ui::TableGeometry::of(*tree.find("files/1")).row(1);
+  click(tree, row.x + 20, row.y + 5);
+  check(went == "p1" && selected[1]->get() == 1, "a press on a column is heard");
+  tree.press(row.x + 20, row.y + 5, false, 2);
+  tree.release(row.x + 20, row.y + 5);
+  check(went == "p1p1o", "and a second opens the row");
+  row = ui::TableGeometry::of(*tree.find("files/0")).row(1);
+  tree.press(row.x + 80, row.y + 5, false, 2);
+  tree.release(row.x + 80, row.y + 5);
+  check(went == "p1p1o" && !selected[0]->get(), "but not one whose first was on another column");
+}
+
+// A path shown as its parts until it is edited.
+void pathFields() {
+  ui::Lifetime lifetime;
+  ui::State<std::string> path(std::string("/Home/Music/Albums"));
+  std::vector<std::string> names{"/", "Home", "Music", "Albums"};
+  std::string went;
+  uint64_t edition = 0;
+  int entered = 0, finished = 0;
+  auto view = [&] {
+    ui::Crumbs crumbs{.after = "ok", .edition = edition};
+    for (const auto &name : names) {
+      crumbs.parts.push_back({name, {lifetime.token(), [&, name] { went = name; }}});
+    }
+    auto address = ui::pathField("address", "Address", path.bind(), std::move(crumbs),
+                                 {lifetime.token(), [&] { ++finished; }});
+    address.action = {lifetime.token(), [&] { ++entered; }};
+    return ui::column("root",
+                      {std::move(address), ui::button("ok", "OK", {lifetime.token(), [] {}})});
+  };
+  // Ten units a character, so the parts are 20, 50, 60 and 70 wide with 10 between each.
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return 10.0f * static_cast<float>(text.size()); });
+  check(tree.update(view()), "a path field declares");
+  tree.layout(400, 100, 0);
+  tree.act("ok", ui::Act::Focus);
+  auto cursor = [&](float x) {
+    tree.hover(x, 11);
+    return tree.cursor();
+  };
+  check(cursor(50) == icons::cursors::kArrow && cursor(300) == icons::cursors::kText,
+        "a path's parts are pressed, and the rest of its field edited");
+  click(tree, 50, 11);
+  check(went == "Home" && ui::names(tree.focus(), "ok"),
+        "a press on a part runs its action and edits nothing");
+  went.clear();
+  tree.press(50, 11);
+  tree.release(300, 11);
+  check(went.empty(), "unless it is let go of elsewhere");
+
+  click(tree, 300, 11);
+  const auto *field = tree.find("address");
+  check(ui::names(tree.focus(), "address") && ui::TextField::anchor(*field) == 0 &&
+            ui::TextField::caret(*field) == path.get().size(),
+        "a press beside the parts edits the path, all of it selected");
+  tree.text("/Volumes");
+  check(path.get() == "/Volumes" && tree.key(ui::Key::Enter) && entered == 1 &&
+            ui::names(tree.focus(), "address"),
+        "Enter goes to the path typed, which can be corrected until it is shown");
+  ++edition;
+  tree.update(view());
+  check(ui::names(tree.focus(), "ok"), "and being shown ends the edit");
+  tree.act("address", ui::Act::Focus);
+  finished = 0;
+  check(tree.key(ui::Key::Escape) && ui::names(tree.focus(), "ok") && finished == 1,
+        "as Escape does, telling the owner to put the path back");
+
+  // With no room for them all, the first give way to a button whose menu lists them.
+  tree.layout(200, 100, 0);
+  click(tree, 10, 11);
+  check(tree.overlay() == tree.find("address")->id && ui::names(tree.focus(), "ok") && went.empty(),
+        "parts that do not fit are in a menu");
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(tree.overlay().empty() && went == "Home", "from which they are chosen");
+  click(tree, 10, 11);
+  names.pop_back();
+  tree.update(view());
+  check(tree.overlay().empty(), "which closes when the path changes");
+}
+
 // How far copying files has come and what failed, and the notice a browser's window shows of both.
 void notices() {
   namespace files = ui::files;
@@ -6029,6 +6270,9 @@ void displayArrangement() {
 int tests(const char *output) {
   displayArrangement();
   tables();
+  tiles();
+  columnsControl();
+  pathFields();
   unscrolledTables();
   tableOutlines();
   tableTips();

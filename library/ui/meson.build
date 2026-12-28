@@ -16,6 +16,7 @@ foreach build, options : library_builds
       'combo.cpp',
       'commands.cpp',
       'context.cpp',
+      'columns.cpp',
       'control.cpp',
       'controls.cpp',
       'draft.cpp',

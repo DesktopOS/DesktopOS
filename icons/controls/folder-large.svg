@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The folder drawn for 32 units: the back with its tab, a sheet of paper showing above the
+       front, and the front a lighter yellow, lit along its top and left and shaded along its bottom
+       and right. -->
+  <path d="M2.5 6.5 L4 4.5 H12 L14.5 7.5 H28.5 V20.5 H2.5 Z" fill="#d9ac3c" stroke="#7d5c10"
+        stroke-linejoin="round"/>
+  <path d="M3.5 11.5 V7 L4.5 5.5 H11.5 L14 8.5 H27.5" fill="none" stroke="#f4d675"/>
+  <rect x="5.5" y="9.5" width="20" height="8" fill="#ffffff" stroke="#a0a0a0"/>
+  <path d="M1.5 11.5 H30.5 L29 27.5 H3 Z" fill="#f4d675" stroke="#7d5c10" stroke-linejoin="round"/>
+  <path d="M3.9 26.5 L2.6 12.5 H29.4" fill="none" stroke="#fff3c2"/>
+  <path d="M29.3 13.5 L28.1 26.5 H4.9" fill="none" stroke="#d9ac3c"/>
+</svg>

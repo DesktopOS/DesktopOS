@@ -92,10 +92,17 @@ void dropArrow(SkCanvas &canvas, float x, float y, uint32_t color) {
 }
 
 // A scroll bar's block arrow, 7 wide and 7 tall: a 7 x 4 head over a 3 x 3 stem, pointing up or
-// down, with its top-left corner at `x`, `y`.
-void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
+// down, or in a bar across, left or right, with its top-left corner at `x`, `y`.
+void blockArrow(SkCanvas &canvas, float x, float y, bool up, Orientation bar, uint32_t color) {
   // From the tip: the head widens to 7 over 4, then the stem runs 3 more.
-  const SkPoint outline[] = {{3.5f, 0}, {7, 4}, {5, 4}, {5, 7}, {2, 7}, {2, 4}, {0, 4}};
+  SkPoint outline[] = {{3.5f, 0}, {7, 4}, {5, 4}, {5, 7}, {2, 7}, {2, 4}, {0, 4}};
+  if (bar == Orientation::Horizontal) {
+    for (auto &point : outline) {
+      point = {up ? point.fY : 7 - point.fY, point.fX};
+    }
+    polygon(canvas, x, y, outline, false, 7, color);
+    return;
+  }
   polygon(canvas, x, y, outline, !up, 7, color);
 }
 
@@ -241,7 +248,8 @@ void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors
     }
     float shift = sunk ? 1 : 0;
     blockArrow(canvas, button.x + std::floor((button.width - 7) / 2) + shift,
-               button.y + std::floor((button.height - 7) / 2) + shift, up, colors.text);
+               button.y + std::floor((button.height - 7) / 2) + shift, up, bar.orientation,
+               colors.text);
   }
   bool dark = pointed || part == ScrollPart::Thumb;
   box(canvas, bar.thumb, dark ? colors.scrollThumbPointed : colors.scrollThumb);
@@ -326,6 +334,12 @@ std::string_view glyphName(Icon glyph) {
     return icons::controls::kForward;
   case Icon::Up:
     return icons::controls::kUp;
+  case Icon::ViewIcons:
+    return icons::controls::kViewIcons;
+  case Icon::ViewDetails:
+    return icons::controls::kViewDetails;
+  case Icon::ViewColumns:
+    return icons::controls::kViewColumns;
   case Icon::Play:
     return icons::controls::kPlay;
   case Icon::Pause:
@@ -363,10 +377,28 @@ std::string_view glyphName(Icon glyph) {
   }
   return {};
 }
+
+// The name of the picture a glyph has drawn for 32 units, or empty for one with none.
+std::string_view largeName(Icon glyph) {
+  switch (glyph) {
+  case Icon::Folder:
+    return icons::controls::kFolderLarge;
+  case Icon::File:
+    return icons::controls::kFileLarge;
+  case Icon::Share:
+    return icons::controls::kShareLarge;
+  default:
+    return {};
+  }
+}
 } // namespace
 
 const drawing::Icon *Pictures::of(Icon glyph) const {
   auto name = glyphName(glyph);
+  return name.empty() ? nullptr : find(name);
+}
+const drawing::Icon *Pictures::large(Icon glyph) const {
+  auto name = largeName(glyph);
   return name.empty() ? nullptr : find(name);
 }
 

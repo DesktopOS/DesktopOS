@@ -8,8 +8,8 @@
 #include <text/utf8.h>
 #include <ui/control.h>
 
-// The single-line text field: caret, selection, undo and clipboard targets. See
-// library/ui/README.md#text-editing.
+// The single-line text field: caret, selection, undo and clipboard targets, and the spin box and
+// path field made of one. See library/ui/README.md#text-editing.
 namespace desktop::ui {
 namespace {
 struct TextState : ContextMenuState {
@@ -27,9 +27,15 @@ struct TextState : ContextMenuState {
   int arrow = 0, pointedArrow = 0;
   bool arrowSunk = false;
 
-  // The edit target an open context menu was opened for, and what guards its items.
+  // The edit target an open context menu was opened for, or an empty one for a menu of a path's
+  // parts, and what guards its items.
   TextTarget menuTarget;
   Lifetime menuLifetime;
+
+  // The part of a path a press holds, whether the pointer is still on it, and which the pointer was
+  // over when it last moved, as PathControl::partAt numbers them.
+  std::optional<size_t> part, pointedPart;
+  bool partSunk = false;
 };
 
 // Gives each value a field has an identity, so a clipboard edit captured for one can tell it has
@@ -162,7 +168,8 @@ public:
     }
     sync(state);
     // A menu opened for a value or selection that has since changed would act on the wrong text.
-    if (state.menu && tree.overlay() == node.id && !tree.matches(state.menuTarget)) {
+    if (state.menu && tree.overlay() == node.id && !state.menuTarget.id.empty() &&
+        !tree.matches(state.menuTarget)) {
       tree.closeOverlay();
     }
   }
@@ -900,6 +907,252 @@ private:
   SpinOptions spin_;
 };
 
+// A field holding a path, shown as its parts while focus is elsewhere. See
+// library/ui/README.md#path-fields.
+class PathControl final : public FieldControl {
+public:
+  PathControl(Binding<std::string> value, Crumbs crumbs, Action finished)
+      : FieldControl(std::move(value), {.compact = true, .finished = std::move(finished)}),
+        crumbs_(std::move(crumbs)) {}
+
+  void updated(Tree &tree, Node &node, const Element &previous) const override {
+    FieldControl::updated(tree, node, previous);
+    auto &state = *stateOf<TextState>(node);
+    const auto &before = static_cast<const PathControl &>(*previous.control).crumbs_;
+    if (!std::ranges::equal(before.parts, crumbs_.parts, {}, &Crumb::name, &Crumb::name)) {
+      state.part.reset();
+      if (state.menu && tree.overlay() == node.id && state.menuTarget.id.empty()) {
+        tree.closeOverlay();
+      }
+    }
+    if (before.edition != crumbs_.edition && tree.focus() == node.id) {
+      yield(tree);
+    }
+  }
+  // While it is not being edited, all of it is selected, as it is to be when focus comes.
+  void arranged(Tree &tree, Node &node) const override {
+    if (tree.focus() != node.id) {
+      auto &state = *stateOf<TextState>(node);
+      sync(state);
+      state.anchor = 0;
+      state.caret = state.editing.value.size();
+    }
+    FieldControl::arranged(tree, node);
+  }
+
+  // Each part is a toolbar button's: nothing at rest, a raise under the pointer and a sink while
+  // held, or in a flat palette a plate.
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    if (!parted(tree, node)) {
+      FieldControl::paint(p, tree, node, shown);
+      return;
+    }
+    const auto &colors = p.colors;
+    const auto &state = *stateOf<TextState>(node);
+    Rect field = box(tree, node);
+    p.well(field, shown.pointed);
+    SkAutoCanvasRestore clipped(&p.canvas, true);
+    p.canvas.clipRect(rect(inset(field, 2)));
+    const auto ink = shown.available ? colors.text : colors.grayText;
+    const bool holding = tree.captured() == node.id && state.part.has_value();
+    const auto placed = parts(tree, node);
+    for (const auto &part : placed) {
+      const auto r = part.area;
+      const bool sunk = holding && state.part == part.index && state.partSunk;
+      const bool open = part.index == kEarlier && state.menu && state.menuTarget.id.empty();
+      const bool raised =
+          shown.available && shown.pointed && !holding && state.pointedPart == part.index;
+      auto text = ink;
+      if (colors.flat) {
+        if (sunk || open) {
+          p.box(r, colors.selection);
+          text = colors.selectionText;
+        } else if (raised) {
+          p.box(r, colors.latched);
+        }
+      } else if (sunk || open || raised) {
+        p.box(r, colors.face);
+        raised && !open ? p.raise(r) : p.sink(r);
+      }
+      const float shift = !colors.flat && (sunk || open) ? 1 : 0;
+      {
+        SkAutoCanvasRestore within(&p.canvas, true);
+        p.canvas.clipRect(rect(r));
+        p.text(nameOf(part.index), r.x + kPartInset + shift, field.y + shift, field.height, text);
+      }
+      if (part.index != kEarlier && &part != &placed.back()) {
+        p.sideArrow(r.x + r.width + (kBetween - 4) / 2,
+                    field.y + std::floor((field.height - 7) / 2), ink);
+      }
+    }
+  }
+
+  // Escape stops editing.
+  bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.key == Key::Escape && !press.control && !press.alt) {
+      auto after = crumbs_.after;
+      return tree.act(after, Act::Focus);
+    }
+    return FieldControl::key(tree, node, press);
+  }
+
+  // A press on a part gives focus back at once, since it does not edit the path, and holds the part
+  // until the release. The button for those before them opens its menu. Anywhere else is where a
+  // press starts editing, with all of it selected; those after it are a field's.
+  Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
+    auto &state = *stateOf<TextState>(node);
+    state.part.reset();
+    if (press.focused) {
+      return FieldControl::press(tree, node, press);
+    }
+    auto part = partAt(tree, node, press.x, press.y);
+    if (!part) {
+      if (crumbs_.parts.empty()) {
+        return FieldControl::press(tree, node, press);
+      }
+      selectAll(tree, node);
+      return Grip::Taken;
+    }
+    yield(tree);
+    if (*part != kEarlier) {
+      state.part = part;
+      state.partSunk = true;
+      return Grip::Capture;
+    }
+    const auto placed = parts(tree, node);
+    std::vector<Element> items;
+    for (size_t index = 0; index < placed[1].index; ++index) {
+      items.push_back(menuItem(std::to_string(index), nameOf(index), crumbs_.parts[index].action));
+    }
+    state.menuTarget = {};
+    auto field = box(tree, node);
+    openMenu(tree, node, placed.front().area.x, field.y + field.height, std::move(items));
+    return Grip::Taken;
+  }
+  bool drag(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    if (!state.part) {
+      return FieldControl::drag(tree, node, x, y);
+    }
+    bool sunk = partAt(tree, node, x, y) == state.part;
+    return std::exchange(state.partSunk, sunk) != sunk;
+  }
+  bool release(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    auto part = std::exchange(state.part, std::nullopt);
+    if (!part) {
+      return FieldControl::release(tree, node, x, y);
+    }
+    if (*part < crumbs_.parts.size() && partAt(tree, node, x, y) == part) {
+      auto action = crumbs_.parts[*part].action;
+      action.invoke();
+    }
+    return true;
+  }
+  bool moved(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    auto part = parted(tree, node) ? partAt(tree, node, x, y) : std::nullopt;
+    return std::exchange(state.pointedPart, part) != part;
+  }
+  std::string_view cursor(const Tree &tree, const Node &node) const override {
+    const auto &state = *stateOf<TextState>(node);
+    bool over = state.part || (parted(tree, node) &&
+                               partAt(tree, node, tree.pointerX(), tree.pointerY()).has_value());
+    return over ? icons::cursors::kArrow : FieldControl::cursor(tree, node);
+  }
+
+  // The last part, where even it does not fit.
+  std::optional<Tip> tip(const Tree &tree, const Node &node, float x, float y) const override {
+    auto part = parted(tree, node) ? partAt(tree, node, x, y) : std::nullopt;
+    if (!part || *part == kEarlier) {
+      return std::nullopt;
+    }
+    auto area = parts(tree, node).back().area;
+    if (*part + 1 != crumbs_.parts.size() || area.width >= widthOf(tree, *part)) {
+      return std::nullopt;
+    }
+    return Tip{.target = node.id + "#last", .text = nameOf(*part), .anchor = area};
+  }
+
+private:
+  // The button that stands for the parts there is no room for, in place of a part's index.
+  static constexpr size_t kEarlier = static_cast<size_t>(-1);
+
+  // Either side of a part's name, between two parts, and what is kept free after the last for a
+  // press that edits the path.
+  static constexpr float kPartInset = 5;
+  static constexpr float kBetween = 10;
+  static constexpr float kFree = 24;
+
+  struct Part {
+    size_t index = 0;
+    Rect area;
+  };
+
+  // Gives focus to what the declaration says is after it, without an edit having ended.
+  void yield(Tree &tree) const {
+    if (const auto *after = tree.find(crumbs_.after)) {
+      tree.focusOn(Id(after->id));
+    }
+  }
+  bool parted(const Tree &tree, const Node &node) const {
+    return !crumbs_.parts.empty() && tree.focus() != node.id;
+  }
+  std::string nameOf(size_t index) const {
+    return index == kEarlier ? "\u00ab" : crumbs_.parts[index].name;
+  }
+  float widthOf(const Tree &tree, size_t index) const {
+    return std::ceil(tree.measureText(nameOf(index))) + 2 * kPartInset;
+  }
+
+  // Where the parts are: as many of the last as fit, after a button for the others if there are
+  // any. The last is cut short where it does not fit alone.
+  std::vector<Part> parts(const Tree &tree, const Node &node) const {
+    std::vector<Part> result;
+    if (crumbs_.parts.empty()) {
+      return result;
+    }
+    auto inner = inset(box(tree, node), 2);
+    std::vector<float> widths;
+    float total = 0;
+    for (size_t index = 0; index < crumbs_.parts.size(); ++index) {
+      widths.push_back(widthOf(tree, index));
+      total += widths.back() + (index ? kBetween : 0);
+    }
+    const float earlier = widthOf(tree, kEarlier);
+    float room = std::max(0.0f, inner.width - kFree);
+    size_t first = 0;
+    if (total > room) {
+      room = std::max(0.0f, room - earlier);
+      while (total > room && first + 1 < widths.size()) {
+        total -= widths[first++] + kBetween;
+      }
+    }
+    float x = inner.x;
+    if (first > 0) {
+      result.push_back({kEarlier, {x, inner.y, earlier, inner.height}});
+      x += earlier;
+    }
+    for (size_t index = first; index < widths.size(); ++index) {
+      float width = first + 1 == widths.size() ? std::min(widths[index], room) : widths[index];
+      result.push_back({index, {x, inner.y, width, inner.height}});
+      x += width + kBetween;
+    }
+    return result;
+  }
+  // The part a point is on, by its index, or kEarlier, or none.
+  std::optional<size_t> partAt(const Tree &tree, const Node &node, float x, float y) const {
+    for (const auto &part : parts(tree, node)) {
+      if (part.area.contains(x, y)) {
+        return part.index;
+      }
+    }
+    return std::nullopt;
+  }
+
+  Crumbs crumbs_;
+};
+
 } // namespace
 
 size_t TextField::caret(const Node &node) {
@@ -933,6 +1186,16 @@ Element field(std::string key, std::string name, Binding<std::string> value, Fie
   Element result;
   result.key = std::move(key);
   result.control = std::make_shared<const FieldControl>(std::move(value), options);
+  result.label = std::move(name);
+  return result;
+}
+
+Element pathField(std::string key, std::string name, Binding<std::string> value, Crumbs crumbs,
+                  Action finished) {
+  Element result;
+  result.key = std::move(key);
+  result.control =
+      std::make_shared<const PathControl>(std::move(value), std::move(crumbs), std::move(finished));
   result.label = std::move(name);
   return result;
 }

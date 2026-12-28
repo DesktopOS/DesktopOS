@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Folders shown as columns side by side: a box divided in three, with rows in each, fewer in
+       the columns to the right. -->
+  <path d="M0.5 1.5 H15.5 V13.5 H0.5 Z M5.5 1.5 V13.5 M10.5 1.5 V13.5" fill="none"
+        stroke="#000000"/>
+  <path d="M2 4.5 H4 M2 6.5 H4 M2 8.5 H4 M2 10.5 H4 M7 4.5 H9 M7 6.5 H9 M7 8.5 H9 M12 4.5 H14"
+        fill="none" stroke="#000000"/>
+</svg>

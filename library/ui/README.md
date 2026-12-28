@@ -329,6 +329,20 @@ and the volumes in [Files' sidebar](../../apps/files/README.md#the-sidebar), in 
 one row. It is drawn in the heading face without a picture. A press on one does nothing, the keys
 and typing pass over it, and it is never opened or dragged.
 
+A table with `tiles` shows its rows as Windows' large icons are: each row's picture at 32 units over
+its first cell's text, centered on up to two lines, with no header. As many tiles as fit are across,
+at least 96 units wide and sharing the width left beside the scroll bar's room, which is always kept,
+and the rest go on downward in the order of the rows. They cannot be placed anywhere else, so a
+change of width or order arranges them again. A name breaks where a line of text may, or within a
+word too long for a line, and one cut short after two lines is shown whole in a tooltip beneath its
+tile. Up, Down and the page keys keep to a column of tiles, Down from above a last row that is not
+full going to its last tile, and Left and Right move by one. A press between tiles is one below the
+rows. `TableGeometry::across` and `tileWidth` say how they are laid out. A declaration that turns
+rows into tiles, or back, keeps the selected one in view.
+
+A row with `TableRow::leads` has a triangle at its right edge, pointing at what selecting it shows
+beside the table, as a folder's contents in the next of [columns](#columns).
+
 A table with `openOnPress` is a list of places to go, whose selected row is the one shown, as that
 sidebar's is. One press opens a row: the row is drawn chosen while the press holds it, and the
 release on it selects it and runs the element's action. A release elsewhere does nothing, nor does
@@ -592,6 +606,27 @@ provider sets its length as a slider's value, which runs its action. Matching de
 retain a drag; changing its binding or axis drops it. The Viewer's playlist is beside one
 ([apps/viewer](../../apps/viewer/README.md#the-window)).
 
+### Columns
+
+`ui::columns` puts tables side by side, each at the width it declares and usually with a
+[splitter](#splitters) after it, and scrolls across them with a bar along the bottom where they do
+not fit, as macOS's column view does for folders within folders. `Columns::current` names the one
+the keyboard is in. The application changes it, and focus in any of the columns goes to it with the
+next declaration, as it does when the column that had focus is gone. Left and Right that the focused
+column has no use for run `Columns::left` and `right`. The others share the current one's Tab stop
+when each table names it (`Table::tabStop`).
+
+A declaration with another value of `Columns::asked` scrolls the least that shows the column named
+`shown`, and then the current one, as does a change of width. Otherwise the columns stay where they
+are, and when the last ones go, the room they took stays until the view is scrolled, so what is
+under the pointer does not move. The wheel over a column scrolls its rows, and over the bar, the
+columns.
+
+`Table::pressed` runs as a press or a secondary press on a table's rows begins, before it selects
+anything, so that the application can make that column the current one. It may rebuild the tree, and
+the press goes on with the table there afterward. Since the first press of a double click may scroll
+the columns, the second does nothing unless both are on the same row of the same table.
+
 ### Spin boxes
 
 A spin box (`ui::spinBox`) binds a number, held as text, to a range. It is a
@@ -676,14 +711,15 @@ over it, until it closes: Tab, a cancel, the window losing focus or the node goi
 
 Every element is a control: labels, separators, etched lines, graphs and meters, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
-slider, spin box, text field, table, list box, tab control, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
+slider, spin box, text field, path field, table, list box, tab control, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. Typing reaches the focused control through `Tree::text` and its
 `Control::text`: a field inserts it, and a table finds a row by it. A control that edits text gives
 the clipboard and plumbing its text through `Control::target`, and hears a cut or paste finish
-through `Control::edit` (see [text editing](#text-editing)). Rows, columns, grids, scroll regions, menus
-and status bars are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
+through `Control::edit` (see [text editing](#text-editing)). Rows, columns, grids, scroll regions, menus,
+status bars and [columns that scroll](#columns) are controls that place their children
+([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
 the protocol, so an application's own container can scroll the same way. A menu, always a tree's
 root, chooses and activates its items through the root's hooks, and draws its inset and rule as
@@ -694,7 +730,8 @@ its padding.
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
 fixed cell that is hit-tested and behaves as a toolbar button. The folder and file pictures are
 for a [table](#tables)'s rows, and the back, forward and up arrows for a file browser's toolbar;
-`Pictures::of` finds the picture for a glyph. The cell is 22 units
+`Pictures::of` finds the picture for a glyph, and `Pictures::large` the one drawn for 32 units that a
+table's tiles show, which the folder, file and share glyphs have. The cell is 22 units
 square, except the battery's, which is 30 wide because the battery lies on its side; one declared
 larger, with room for twice its picture or more, draws the picture at the largest whole multiple of
 its size that fits, as a file's preview shows a page or a folder. Available
@@ -713,7 +750,7 @@ of the filled part, so it reads across both. The pictures and the checkbox's tic
 finds one by its name in [`<icons/controls.h>`](../../icons/README.md#adding-an-icon) with `find`,
 or by glyph with `of`; nothing in its layout names an icon, so adding one to the set changes
 neither it nor programs built against it. A new glyph is the picture in the set, a value at the
-end of `ui::Icon`, and its name in `of`. The battery's level is filled by
+end of `ui::Icon`, and its name in `of`, and in `large` where it has a larger picture. The battery's level is filled by
 code across the `level` anchor its picture declares, which reaches the outline, and the
 middle is centered on it. The battery is drawn on
 [whole pixels](../drawing/README.md#pixel-alignment). An unfilled strip a pixel wide, or thinner
@@ -887,6 +924,26 @@ The adapter clears modifier state on focus transitions and on the window
 protocol's [input reset](../../services/windows.md#input).
 Control focus survives window focus changes, while keyboard dispatch and its
 visual focus indicator are inactive while the window is unfocused.
+
+### Path fields
+
+A path field (`ui::pathField`) is a compact [field](#text-editing) holding a path, for an address
+bar, that shows it as its parts while focus is elsewhere. Each part (`ui::Crumb`) is drawn as a
+toolbar's icon is, flat at rest, raised under the pointer and sunk while held, with a triangle
+between it and the next, and the release of a press on it runs its action. Where the parts do not
+all fit, the first give way to a « button whose [menu](#context-menus) lists them, and a last part
+too long for the field alone is cut off and shown whole in a tooltip. At least 24 units after the
+last are left for a press that edits the path.
+
+A press beside the parts, or focus arriving by Tab or from the application, edits the path as text
+with all of it selected. Enter runs the element's action, and focus stays, so that a path that turns
+out not to be there can be corrected. Editing ends, with focus going to the control `Crumbs::after`
+names, at Escape and when a declaration has another `Crumbs::edition`, which the application changes
+once it shows the path typed. The builder's `finished` runs as focus leaves, as a field's does, for
+the application to put back the path it shows.
+
+A press on a part gives focus to the control `after` names as well. To an accessibility provider the
+field is a text field whose value is the path.
 
 ## Accessibility
 
