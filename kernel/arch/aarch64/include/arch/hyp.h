@@ -179,7 +179,8 @@ static_assert(offsetof(HypProcessor, fpu) % 16 == 0);
 extern "C" char hypStubVectors[];
 extern "C" char hypVectors[];
 
-// Whether the kernel was entered at EL2 and left its stub there. Written by start.S.
+// Whether the kernel left its stub at EL2: it was entered there, on a processor that can turn VHE
+// off. Written by start.S.
 extern "C" uint8_t HypervisorPresent;
 
 // What a call returns in x0 to x3.

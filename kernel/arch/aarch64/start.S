@@ -62,6 +62,8 @@
 // here, and their reset values are architecturally unknown.
 .set SCTLR_SET, (SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I | SCTLR_UCT | SCTLR_UCI)
 
+.set HCR_E2H_SHIFT, 34
+
 .set PTE_TABLE, 3        // valid + table/page descriptor
 .set BLOCK_SHIFT, 21     // 2 MB, what a level 2 block maps
 .set INITIAL_STACK_SIZE, (0x600 * 8)
@@ -73,7 +75,7 @@ _start:
     // Save the devicetree pointer before anything can overwrite x0.
     mov x19, x0
 
-    // Whether the kernel was entered at EL2, for HypervisorPresent once .bss is in use.
+    // Whether the kernel leaves hyp.S at EL2, for HypervisorPresent once .bss is in use.
     mov x23, xzr
 
     // Which processor this is, before there is a stack: zero for the one the firmware started, one
@@ -97,19 +99,36 @@ elCheck:
     cmp x0, #2
     b.lo el1Entry
 
-    // At EL2: let EL1 access the generic timers, zero the virtual offset so virtual and physical
-    // counters agree, set EL1 to AArch64, and stop trapping FP and SIMD, which the kernel needs
+    // At EL2: set EL1 to AArch64, let it access the generic timers, zero the virtual offset so
+    // virtual and physical counters agree, and stop trapping FP and SIMD, which the kernel needs
     // because it links llvm-libc's maths.
+    mov x0, #(1 << 31)
+    msr hcr_el2, x0
+    isb
+    msr cntvoff_el2, xzr
+
+    // Apple's processors keep HCR_EL2.E2H set whatever is written to it. The two registers that say
+    // what EL1 may use then have another layout, and so do most of the ones hyp.S writes, which has
+    // only the usual one, so nothing is left at EL2 and there are no guests.
+    mrs x0, hcr_el2
+    tbnz x0, #HCR_E2H_SHIFT, hostExtensions
+
     mrs x0, cnthctl_el2
     orr x0, x0, #3
     msr cnthctl_el2, x0
-    msr cntvoff_el2, xzr
-
-    mov x0, #(1 << 31)
-    msr hcr_el2, x0
-
     mov x0, #0x33ff
     msr cptr_el2, x0
+    mov x23, #1
+    b el1Access
+
+hostExtensions:
+    mrs x0, cnthctl_el2
+    orr x0, x0, #(3 << 10)
+    msr cnthctl_el2, x0
+    mov x0, #(3 << 20)
+    msr cptr_el2, x0
+
+el1Access:
 
     // EL1 reads its MPIDR_EL1 and MIDR_EL1 from these whenever there is an EL2, and its translations
     // are tagged with this VMID, the kernel's (kernel/guests.md#aarch64).
@@ -120,17 +139,21 @@ elCheck:
     msr vttbr_el2, xzr
 
     // The GIC's system registers at EL1, which the kernel uses rather than its memory-mapped ones.
+    // ID_AA64PFR0_EL1.GIC is zero where the interrupt controller is something else and has none.
+    mrs x0, id_aa64pfr0_el1
+    ubfx x0, x0, #24, #4
+    cbz x0, noGic
     mrs x0, S3_4_C12_C9_5
     mov x1, #0x9
     orr x0, x0, x1
     msr S3_4_C12_C9_5, x0
+noGic:
 
     // Leave hyp.S's stub at EL2 for the kernel to call once it runs (<arch/hyp.h>). Its physical
     // address, which is where this runs.
     adrp x0, hypStubVectors
     add x0, x0, :lo12:hypStubVectors
     msr vbar_el2, x0
-    mov x23, #1
 
     // EL1h with all of DAIF masked, returning to the instruction after this block.
     mov x0, #0x3c5

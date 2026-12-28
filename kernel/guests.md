@@ -25,9 +25,9 @@ whether guests' memory is mapped in [2 MB pages](#large-pages); and for VMX whet
 [delivers interrupts](#delivery-by-the-processor). Or it says `off` and why. Firmware can turn either
 off, which no operating system can undo; the line then says so.
 
-aarch64 when the kernel is entered at EL2 ([aarch64](#aarch64)). Its `Guests:` line gives the
-number of list registers, the guest addresses' width, the VMIDs' width and whether memory is mapped in
-2 MB pages, or says `off` when the kernel was started at EL1.
+aarch64 when the kernel leaves a part of itself at EL2 ([aarch64](#aarch64)). Its `Guests:` line
+gives the number of list registers, the guest addresses' width, the VMIDs' width and whether memory
+is mapped in 2 MB pages, or says `off`.
 
 ## Objects
 
@@ -405,8 +405,12 @@ EL2 ([hyp.S](arch/aarch64/hyp.S), [hyp.h](arch/aarch64/include/arch/hyp.h)) that
 `hvc`: the switch between itself and a guest, and TLB maintenance under a guest's VMID, which only
 EL2 may do. That part has an identity map of memory and a page of its own on each processor, and
 names everything by its physical address. This is the arrangement Linux calls nVHE, and the only one
-on Apple's processors, which have no VHE. With EL2 present the kernel's timer is the physical one,
+HVF allows, which gives its guests no VHE. With EL2 present the kernel's timer is the physical one,
 and guests have the virtual one.
+
+Apple's processors outside a virtual machine have VHE and cannot turn it off: `HCR_EL2.E2H` reads
+back set whatever is written. hyp.S does not support that, so on such a processor
+[start.S](arch/aarch64/start.S) leaves nothing at EL2, and there are no guests.
 
 ### Memory
 

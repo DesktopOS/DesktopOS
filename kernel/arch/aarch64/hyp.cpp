@@ -191,7 +191,7 @@ void initializeHypervisor() {
   auto number = currentPcb()->number;
   if (!HypervisorPresent) {
     if (!number) {
-      reportPrintf("Guests: off, the kernel was not started at EL2");
+      reportPrintf("Guests: off, the kernel has nothing at EL2");
     }
     return;
   }
