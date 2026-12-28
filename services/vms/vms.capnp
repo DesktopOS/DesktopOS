@@ -194,12 +194,12 @@ interface VmHost {
   # (services/storage.md#the-user-name), the folders shared with Linux, which the worker's view
   # holds, whether Linux may reach the local network and the internet, which the worker was given,
   # or only `hosts` of the internet, and where the user's home directory in Linux is on the host,
-  # empty where it is not. `component` names the kernel's, the system image's and the worker's files
-  # as they are now: another value means one was installed again (services/vms.md#saved-guests).
-  # `state` is the folder the guest's disk and saved state are in, which the worker may write.
-  # `isolated` is whether it is not the guest every command shares, so that its applications are kept
-  # off the launcher. Asked once. `status` is guestCreate's answer or why the files could not be
-  # read, and the handles are there only if it is kSuccess.
+  # empty where it is not. `component` names the kernel's and the system image's files as they are
+  # now, and what the worker's holds: another value means that Linux was installed again or the worker
+  # is another (services/vms.md#saved-guests). `state` is the folder the guest's disk and saved state
+  # are in, which the worker may write. `isolated` is whether it is not the guest every command
+  # shares, so that its applications are kept off the launcher. Asked once. `status` is guestCreate's
+  # answer or why the files could not be read, and the handles are there only if it is kSuccess.
   start @0 (payer :UInt32 $Rpc.handle(process))
       -> (status     :Int64,
           guest      :UInt32 $Rpc.handle(any),

@@ -756,8 +756,19 @@ SystemCallError pagesOf(const char *path, PagesetHandle &pages, uint64_t &size) 
   return SystemCallError::kSuccess;
 }
 
-// Mixes the file at `path`, as its inode, length and time of its last change, into `into`, an
-// FNV-1a hash. Not its volume's number, which may be another once the computer starts again.
+constexpr uint64_t kHashStart = 0xcbf29ce484222325;
+
+// Mixes `size` bytes at `data` into `into`, an FNV-1a hash.
+uint64_t mix(const void *data, size_t size, uint64_t into) {
+  const auto *bytes = static_cast<const uint8_t *>(data);
+  for (size_t index = 0; index < size; ++index) {
+    into = (into ^ bytes[index]) * 0x100000001b3;
+  }
+  return into;
+}
+
+// Mixes the file at `path`, as its inode, length and time of its last change, into `into`. Not its
+// volume's number, which may be another once the computer starts again.
 uint64_t identify(const char *path, uint64_t into) {
   struct stat status = {};
   if (stat(path, &status) != 0) {
@@ -766,11 +777,35 @@ uint64_t identify(const char *path, uint64_t into) {
   uint64_t fields[] = {static_cast<uint64_t>(status.st_ino), static_cast<uint64_t>(status.st_size),
                        static_cast<uint64_t>(status.st_mtim.tv_sec),
                        static_cast<uint64_t>(status.st_mtim.tv_nsec)};
-  const auto *bytes = reinterpret_cast<const uint8_t *>(fields);
-  for (size_t index = 0; index < sizeof(fields); ++index) {
-    into = (into ^ bytes[index]) * 0x100000001b3;
-  }
-  return into;
+  return mix(fields, sizeof(fields), into);
+}
+
+// Mixes the contents of the worker's program into `into` the same way. Not its date, which every
+// build of the system changes (building.md#the-system-volumes-dates). The program is on the sealed
+// system volume, so it is read just once.
+uint64_t identifyWorker(uint64_t into) {
+  static const auto contents = [] {
+    std::vector<uint8_t> bytes;
+    int descriptor = open(kWorkerProgram, O_RDONLY | O_CLOEXEC);
+    struct stat status = {};
+    if ((descriptor >= 0) && (fstat(descriptor, &status) == 0)) {
+      bytes.resize(static_cast<size_t>(status.st_size));
+      size_t held = 0;
+      while (held < bytes.size()) {
+        auto count = read(descriptor, bytes.data() + held, bytes.size() - held);
+        if (count <= 0) {
+          break;
+        }
+        held += static_cast<size_t>(count);
+      }
+      bytes.resize(held);
+    }
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    return mix(bytes.data(), bytes.size(), kHashStart);
+  }();
+  return mix(&contents, sizeof(contents), into);
 }
 
 base::rpc::Handled Worker::start(StartContext context) {
@@ -843,8 +878,7 @@ base::rpc::Handled Worker::start(StartContext context) {
   }
   results.setState(owner.state.c_str());
   results.setIsolated(owner.kind != Guest::Kind::kShared);
-  results.setComponent(
-      identify(kWorkerProgram, identify(kLinuxImage, identify(kLinuxKernel, 0xcbf29ce484222325))));
+  results.setComponent(identifyWorker(identify(kLinuxImage, identify(kLinuxKernel, kHashStart))));
   context.reply();
 
   started = true;

@@ -442,9 +442,10 @@ interrupt state ([kernel/guests.md](../kernel/guests.md#objects)), and the pages
 memory that hold anything but zeroes, which `pagesetPresence`
 ([memory.md](../kernel/memory/memory.md#volatile-memory-and-pressure)) finds without touching the
 rest. It is written beside its name and renamed into place. A worker resumes a file only if the
-same worker program saved it, from the same Linux component, with the same memory and processors and
-[a GPU](#the-gpu) that describes itself the same, and on x86_64 only on a computer whose processors
-have the same features; otherwise it boots Linux, and logs that it did. There are two:
+same worker program saved it, byte for byte, from the same Linux component, with the same memory
+and processors and [a GPU](#the-gpu) that describes itself the same, and on x86_64 only on a
+computer whose processors have the same features; otherwise it boots Linux, and logs that it did. A
+system update that leaves the worker as it was keeps the file. There are two:
 
 - **`Image.state`**, in `/User/State/VmManager/Image`, is Linux as it first starts. A guest booted
   is saved as its agent first says it is ready, before it mounts the disk or the shared folders or
