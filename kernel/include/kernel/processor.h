@@ -131,11 +131,12 @@ void completeWrites();
 // migration cannot divide.
 Irql getIrql();
 
-// Sets the processor's protection level, returning the one it replaces, and the hardware mask to
-// match: CR8 or ICC_PMR_EL1, which follow the level only at kDevice and above and otherwise mask
-// nothing, since below kDevice only the dispatch-level interrupts remain, and those are held in
-// software (deferDispatch). Dropping below kDispatch sends this processor what was deferred. One
-// step that no interrupt or migration divides. See kernel/interrupt-levels.md.
+// Sets the processor's protection level, returning the one it replaces. The hardware's own mask
+// matters only at kDevice and above, since below that only the dispatch-level interrupts remain,
+// and those are held in software (deferDispatch): x86-64 writes CR8 for a level up there, and
+// aarch64 has the interrupt controller mask once something arrives that the level keeps out.
+// Dropping below kDispatch sends this processor what was deferred. One step that no interrupt or
+// migration divides. See kernel/interrupt-levels.md.
 Irql swapIrql(Irql irql);
 
 // Bits of ProcessorControlBlock::deferredDispatch: the dispatch-level interrupts a processor holds.

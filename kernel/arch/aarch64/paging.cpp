@@ -1335,7 +1335,7 @@ void switchPageTables(physaddr_t address) {
 void switchAddressSpace(UserTables &tables) {
   uint64_t daif;
   asm volatile("mrs %0, daif\n"
-               "msr daifset, #2"
+               "msr daifset, #3"
                : "=r"(daif)::"memory");
 
   auto &block = *currentPcb();

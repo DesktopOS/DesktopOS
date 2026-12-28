@@ -54,19 +54,20 @@ void enableProcessorInterrupts() {
 
 // Publishes the control block this processor will use. TPIDR_EL1 is unreadable from EL0, so it can
 // safely hold a kernel pointer. Nothing that calls currentPcb() may run before this. Until now it
-// pointed at the stand-in block (start.S), whose protection level and deferred interrupts move
-// here, with IRQs masked so nothing arrives between the copy and the switch.
+// pointed at the stand-in block (start.S), whose protection level and held interrupts move here,
+// with interrupts masked so nothing arrives between the copy and the switch.
 void adoptControlBlock(ProcessorControlBlock *block) {
   block->apicId = readAffinity();
 
   uint64_t daif;
   asm volatile("mrs %0, daif\n"
-               "msr daifset, #2"
+               "msr daifset, #3"
                : "=r"(daif)::"memory");
   ProcessorControlBlock *previous;
   asm volatile("mrs %0, tpidr_el1" : "=r"(previous));
   block->irql = previous->irql;
   block->deferredDispatch = std::exchange(previous->deferredDispatch, 0);
+  block->interruptsHeld = previous->interruptsHeld;
   asm volatile("msr tpidr_el1, %0" ::"r"(block) : "memory");
   asm volatile("msr daif, %0" ::"r"(daif) : "memory");
 }

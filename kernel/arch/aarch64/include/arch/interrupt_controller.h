@@ -43,10 +43,16 @@ constexpr unsigned kHaltInterrupt = 3;
 // What InterruptController::acknowledge returns when nothing is pending.
 constexpr unsigned kNoInterrupt = ~0u;
 
+struct TrapFrame;
+
 // What an interrupt controller's driver provides. The numbers it is given are always ones it can
 // raise itself, below wiredInterruptLineCount().
+//
+// An interrupt arrives as an IRQ or, if `fast`, a FIQ. The processor masks both while it takes
+// either, so none of the calls below is interrupted by another.
 struct InterruptController {
-  // Readies this processor's part of the controller. Its interrupts stay masked in the processor.
+  // Readies this processor's part of the controller, with no interrupt kept out by its priority.
+  // Its interrupts stay masked in the processor.
   void (*initializeProcessor)();
 
   // Delivers an interrupt to this processor, at the priority `irql` is serviced at.
@@ -69,9 +75,21 @@ struct InterruptController {
   void (*send)(uint64_t affinity, unsigned interrupt);
   void (*sendOthers)(unsigned interrupt);
 
+  // Keeps the interrupts `level` holds out from arriving once `frame` is returned to: by the
+  // controller's priority mask, or by masking IRQs or FIQs in the frame's PSTATE on one that has
+  // none. Called when an interrupt arrives at a processor whose level is kDevice or above, which
+  // until then is only a byte in memory. Returns whether some of what arrived may still be taken.
+  // What it did goes in ProcessorControlBlock::interruptsHeld, which is zero for nothing.
+  bool (*hold)(TrapFrame &frame, Irql level, bool fast);
+
+  // The level has fallen to `level` while something was held: lets in what it no longer holds out,
+  // by the mask or by clearing bits of `daif`, which the caller is about to put in PSTATE. At a
+  // level below kDevice nothing stays held.
+  void (*release)(Irql level, uint64_t &daif);
+
   // Takes the next pending interrupt and returns its number, which may be a message interrupt's, or
   // kNoInterrupt. No more at its priority or below arrive until `end` is given the token.
-  unsigned (*acknowledge)(uint64_t &token);
+  unsigned (*acknowledge)(bool fast, uint64_t &token);
   void (*end)(uint64_t token);
 };
 
@@ -131,11 +149,14 @@ inline uint64_t readAffinity() {
   return mpidr & 0xff00ffffff;
 }
 
-struct TrapFrame;
+// Services every pending interrupt the level lets in, after an IRQ or, if `fast`, a FIQ, and
+// returns whether one asked this processor to switch threads. The caller must do the switch, since
+// it means returning on a different stack.
+uint64_t dispatchInterrupt(TrapFrame *frame, bool fast);
 
-// Services every pending interrupt and returns whether one asked this processor to switch threads.
-// The caller must do the switch, since it means returning on a different stack.
-uint64_t dispatchInterrupt(TrapFrame *frame);
+// Lets in what this processor's level, which has fallen to `level`, no longer holds out; see
+// InterruptController::release. For swapIrql, when something is held.
+void releaseInterrupts(Irql level, uint64_t &daif);
 
 // The IPI handler, in processor.cpp next to the code that raises it.
 void runInterprocessorCalls();

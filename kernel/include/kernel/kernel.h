@@ -80,13 +80,16 @@ struct ProcessorControlBlock {
   Process *currentProcess;
   Thread *currentThread;
 
-  // The interrupt protection level this processor runs at, which the hardware's own mask follows
-  // only at kDevice and above, and the dispatch-level interrupts (kDeferredDpc, kDeferredScheduler)
-  // that arrived or were asked for while it was at kDispatch or above, which run once it drops
-  // below. Near the front, where the assembly that reads them on aarch64 can reach them. See
-  // kernel/interrupt-levels.md.
+  // The interrupt protection level this processor runs at, and the dispatch-level interrupts
+  // (kDeferredDpc, kDeferredScheduler) that arrived or were asked for while it was at kDispatch or
+  // above, which run once it drops below. Near the front, where the assembly that reads them on
+  // aarch64 can reach them. See kernel/interrupt-levels.md.
   uint8_t irql = 0;
   uint8_t deferredDispatch = 0;
+
+  // On aarch64, what the interrupt controller's driver is keeping out of this processor since an
+  // interrupt arrived at a level of kDevice or above; zero for nothing. The driver's own encoding.
+  uint8_t interruptsHeld = 0;
 
   Spinlock dpcLock;
   boost::intrusive::slist<Dpc> dpcQueue;

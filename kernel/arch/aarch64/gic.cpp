@@ -15,10 +15,8 @@
 #include <kernel/processor.h>
 #include <kernel/spinlock.h>
 
-// GICv3, the counterpart of kernel/arch/x86_64/apic.cpp. The QEMU command line requires
-// gic-version=3 because its CPU interface is system registers rather than memory, so it works
-// before anything can be mapped, and ICC_PMR_EL1 corresponds directly to the x86 task priority
-// register that Irql is defined in terms of.
+// GICv3, the counterpart of kernel/arch/x86_64/apic.cpp. The QEMU command line asks for it with
+// gic-version=3; its CPU interface is system registers rather than an older GIC's memory.
 //
 // The distributor and redistributors are memory-mapped inside the Device gigabyte
 // kernel/arch/aarch64 maps at Layout.earlyDevices (deviceAddress), so they need no mappings of
@@ -118,6 +116,16 @@ void route(unsigned interrupt, uint64_t affinity) {
       route;
 }
 
+// ICC_PMR_EL1, at the priority of what `level` keeps out. The barriers are because a raised mask
+// must keep a pending interrupt out before the next instruction and a lowered one let it in, and
+// neither is guaranteed without them.
+void writePriorityMask(Irql level) {
+  asm volatile("msr s3_0_c4_c6_0, %0\n"
+               "dsb sy\n"
+               "isb" ::"r"(static_cast<uint64_t>(priorityForIrql(level)))
+               : "memory");
+}
+
 // The distributor above is shared and programmed once; everything here belongs to one processor, so
 // each repeats it for itself.
 void initializeProcessor() {
@@ -136,10 +144,41 @@ void initializeProcessor() {
   writeRegister(redistributor, kRedistributorClearEnable, 0xffffffff);
   writeRegister(redistributor, kRedistributorGroup, 0xffffffff);
 
-  // Enable group 1 delivery. The system register interface and priority mask were already set up by
-  // initializeInterruptProtection.
+  // The CPU interface as system registers. Setting SRE cannot be undone, and needs an isb before
+  // the registers it enables are used.
+  uint64_t sre;
+  asm volatile("mrs %0, s3_0_c12_c12_5" : "=r"(sre));
+  asm volatile("msr s3_0_c12_c12_5, %0\n"
+               "isb" ::"r"(sre | 1));
+
+  // No preemption grouping: every priority bit is significant, so the whole Irql range maps onto
+  // the mask. The mask resets to zero, which keeps everything out.
+  asm volatile("msr s3_0_c12_c12_3, xzr" ::: "memory");
+  writePriorityMask(Irql::kNormal);
+
+  // Enable group 1 delivery.
   asm volatile("msr s3_0_c12_c12_7, %0\n"
                "isb" ::"r"(1UL));
+}
+
+// Has the priority mask keep out what `level` does, which is nothing at kNormal. interruptsHeld is
+// the level the mask is at.
+void maskLevel(Irql level) {
+  auto &held = currentPcb()->interruptsHeld;
+  if (held != static_cast<uint8_t>(level)) {
+    held = static_cast<uint8_t>(level);
+    writePriorityMask(level);
+  }
+}
+
+// What outranks the level can still be taken straight away.
+bool hold(TrapFrame &, Irql level, bool) {
+  maskLevel(level);
+  return true;
+}
+
+void release(Irql level, uint64_t &) {
+  maskLevel((level >= Irql::kDevice) ? level : Irql::kNormal);
 }
 
 void mask(unsigned interrupt) {
@@ -217,7 +256,13 @@ void sendOthers(unsigned interrupt) {
 }
 
 // Acknowledging raises the running priority to the interrupt's own, and ending it drops it again.
-unsigned acknowledge(uint64_t &token) {
+//
+// Every interrupt is in group 1, which arrives as an IRQ.
+unsigned acknowledge(bool fast, uint64_t &token) {
+  if (fast) {
+    panic("The interrupt controller raised a fast interrupt");
+  }
+
   asm volatile("mrs %0, s3_0_c12_c12_0" : "=r"(token));
 
   auto interrupt = static_cast<unsigned>(token & 0xffffff);
@@ -240,35 +285,12 @@ constexpr InterruptController Controller = {
     .setPending = setPending,
     .send = send,
     .sendOthers = sendOthers,
+    .hold = hold,
+    .release = release,
     .acknowledge = acknowledge,
     .end = end,
 };
 } // namespace
-
-// Per-processor controller setup, which is system registers only (nothing mapped, no devicetree
-// yet). It must run before the first lock in the boot path: ICC_PMR_EL1 resets to zero, which masks
-// everything and reads back as the highest protection level, so every raise to a real level looks
-// like a lower. The first allocation in archPrepareKernelAddressSpace would hit this.
-//
-// Setting SRE cannot be undone, and needs an isb before the registers it enables are used.
-void initializeInterruptProtection() {
-  uint64_t sre;
-  asm volatile("mrs %0, s3_0_c12_c12_5" : "=r"(sre));
-  asm volatile("msr s3_0_c12_c12_5, %0\n"
-               "isb" ::"r"(sre | 1));
-
-  // No preemption grouping: every priority bit is significant, so the whole Irql range maps onto
-  // the mask.
-  asm volatile("msr s3_0_c12_c12_3, xzr" ::: "memory");
-
-  // Written here rather than by swapIrql, which writes the mask only for a change to or from a
-  // level of kDevice or above, and so would leave the reset value, which masks everything.
-  asm volatile("msr s3_0_c4_c6_0, %0\n"
-               "dsb sy\n"
-               "isb" ::"r"(static_cast<uint64_t>(priorityForIrql(Irql::kNormal)))
-               : "memory");
-  swapIrql(Irql::kNormal);
-}
 
 void initializeGic(physaddr_t distributor, physaddr_t redistributor) {
   Distributor = static_cast<volatile uint8_t *>(deviceAddress(distributor));

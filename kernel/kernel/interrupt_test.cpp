@@ -62,6 +62,69 @@ void raise(unsigned line) {
 #endif
 }
 
+std::atomic<unsigned> Arrivals;
+
+bool countArrival(void *) {
+  Arrivals.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+// Tests that a protection level holds out the interrupts it should while letting in the ones above
+// it, and that what it held arrives, once, when it drops. How a level reaches the hardware differs
+// by architecture and by interrupt controller; see kernel/interrupt-levels.md.
+void testLevels() {
+  constexpr unsigned kRounds = 8;
+  constexpr uint64_t kHeldTime = 200;
+
+  installInterruptHandler(kSpareLine, countArrival, nullptr);
+  {
+    // At kDispatch throughout, which keeps this on the processor the line is routed to.
+    InterruptProtection::Region dispatch(Irql::kDispatch);
+    configureInterrupt(kSpareLine, false, false, Irql::kDevice);
+
+    for (unsigned round = 1; round <= kRounds; ++round) {
+      {
+        InterruptProtection::Region device(Irql::kDevice);
+        raise(kSpareLine);
+        stall(kHeldTime);
+
+        // With the timer due before its own level drops, and then back at a level that still holds
+        // the line out.
+        requestPreemption(kHeldTime / 2);
+        {
+          InterruptProtection::Region timer(Irql::kTimer);
+          stall(kHeldTime);
+        }
+        stall(kHeldTime);
+
+        // Interrupts every processor, this one included, and returns once each has answered.
+        ipiCall([](void *) {});
+
+        if (Arrivals.load(std::memory_order_relaxed) != round - 1) {
+          panic("An interrupt arrived at a protection level that holds it out");
+        }
+      }
+
+      auto deadline = getMonotonicTicks() + kArrivalTimeout;
+      while ((Arrivals.load(std::memory_order_relaxed) < round) &&
+             (getMonotonicTicks() < deadline)) {
+        cpuRelax();
+      }
+      if (Arrivals.load(std::memory_order_relaxed) != round) {
+        panic("An interrupt a protection level held did not arrive once when it dropped");
+      }
+      if (currentPcb()->interruptsHeld) {
+        panic("Interrupts are still held below the levels that hold any");
+      }
+    }
+
+    maskInterrupt(kSpareLine);
+  }
+  removeInterruptHandler(kSpareLine, countArrival, nullptr);
+
+  DbgPrintf("Protection levels hold interrupts and let them in");
+}
+
 // The user-mode executor's path: an observer delivers the interrupt through a port and re-offers
 // its source once the packet is taken. Acknowledging must clear the count before that, or the
 // unchanged count produces another packet and the executor never goes idle.
@@ -99,6 +162,7 @@ void testAsyncAcknowledge(const InterruptRef &interrupt) {
 // Getting either wrong would livelock or panic as soon as a real device is attached.
 void interruptSelfTest() {
   waitHandoffSelfTest();
+  testLevels();
 
   auto interrupt = Interrupt::create(kSpareLine, 0);
 

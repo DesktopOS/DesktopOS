@@ -48,7 +48,7 @@ struct TrapFrame {
   uint64_t faultAddress;
 
   // The interrupted code's protection level, an Irql, from the control block; the return path puts
-  // it back, and the priority mask with it (kernel/interrupt-levels.md).
+  // it back (kernel/interrupt-levels.md).
   //
   // This makes the protection level part of the thread's context: a switch happens inside an
   // interrupt and returns on another thread's stack, so the level must travel with the frame.

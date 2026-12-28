@@ -77,15 +77,15 @@ to synchronize subsequent execution with table writes. User mappings receive a
 context synchronization event on return to EL0. Do not remove these barriers based
 only on emulator results.
 
-`Irql` maps to `ICC_PMR_EL1` through `priorityForIrql`; raising protection lowers
-the numeric GIC mask. The level itself is kept in the control block, and the mask
-follows it only from `kDevice` up ([interrupt levels](../../interrupt-levels.md)), so
-`initializeInterruptProtection` writes the mask itself, before boot code takes a lock
-at a device level. Scheduler and deferred-call SGIs both belong to dispatch level, so
-one arriving at dispatch level or above is held in software until the level drops,
-and neither preempts a holder of the scheduler's dispatch-level lock.
+`Irql` is kept in the control block, and the interrupt controller is told of a level only
+once an interrupt arrives that it should keep out
+([interrupt levels](../../interrupt-levels.md)). On the GIC, `priorityForIrql` maps a
+level to `ICC_PMR_EL1`; raising protection lowers the numeric mask. Scheduler and
+deferred-call interrupts both belong to dispatch level, so one arriving at dispatch
+level or above is held in software until the level drops, and neither preempts a holder
+of the scheduler's dispatch-level lock.
 
-Normal interrupt masking uses the priority mask. `PSTATE.I` must be cleared during
+`PSTATE.I` and `PSTATE.F` are set and cleared together, and must be cleared during
 initialization and synchronous exception handling: syscall and fault paths may
 block and need scheduler interrupts. Hardware interrupt handlers retain their
 exception-entry masking. Panic and idle paths also control the master mask.
@@ -100,7 +100,10 @@ The trap frame saves FP/SIMD registers because kernel runtime code may use them;
 controller's driver provides, and [interrupt_controller.cpp](interrupt_controller.cpp)
 holds what every controller shares: the interrupt numbers, each line's handlers and
 their dispatch. The driver says how many lines it has when it installs itself, which
-sizes the tables. [gic.cpp](gic.cpp) is the one driver, for the GICv3 of QEMU's `virt`.
+sizes the tables. Interrupts may arrive as IRQs or FIQs, and the controller need not have
+a priority mask: one without keeps an interrupt out by masking IRQs or FIQs in the
+interrupted code's `PSTATE`. [gic.cpp](gic.cpp) is the one driver, for the GICv3 of QEMU's
+`virt`, where everything arrives as an IRQ.
 
 Each CPU locates its redistributor by matching `GICR_TYPER` affinity to `MPIDR_EL1`.
 It initializes its private interrupts, CPU interface and timer locally.
@@ -111,9 +114,9 @@ It initializes its private interrupts, CPU interface and timer locally.
   its command queue, LPI property tables and per-requester translation tables, and
   gives every redistributor, up to eight, a pending table and a collection of its
   own while the boot processor sets the ITS up, before the others start. The message
-  lines, which follow the controller's own, map to LPIs starting at 8192. Each LPI is mapped to the boot
-  processor's collection and then moved (`MOVI`) to the collection of the processor
-  the driver asked for.
+  lines, which follow the controller's own, map to LPIs starting at 8192. Each LPI is
+  mapped to the boot processor's collection and then moved (`MOVI`) to the collection of
+  the processor the driver asked for.
 - GICv2m: the frame advertises an SPI range; the device writes the allocated SPI
   number to `SETSPI_NS`. Requester identity is not used for translation. The
   distributor routes the SPI (`GICD_IROUTER`) to the processor the driver asked for.

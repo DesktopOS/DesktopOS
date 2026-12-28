@@ -103,13 +103,15 @@ bool messageInterruptTarget(uint32_t requester, unsigned line, unsigned processo
 void initializeProcessorInterrupts() {
   Controller->initializeProcessor();
 
-  // Unmask IRQs. PSTATE.I stays clear from here on; delivery is controlled by the priority mask,
-  // which is what Irql sets, so there is only one switch to get right. The paths that really need
-  // everything off (the end of a panic and the idle loop's wait) set it themselves.
+  // Unmask IRQs and FIQs, which stay so from here on but for a few instructions at a time: what
+  // keeps an interrupt out is Irql, so there is only one switch to get right. The paths that really
+  // need everything off (the end of a panic and the idle loop's wait) set it themselves.
   //
   // Processors start with all of DAIF masked, so without this nothing is ever delivered.
-  asm volatile("msr daifclr, #2" ::: "memory");
+  asm volatile("msr daifclr, #3" ::: "memory");
 }
+
+void releaseInterrupts(Irql level, uint64_t &daif) { Controller->release(level, daif); }
 
 void enableInterrupt(unsigned interrupt, Irql irql) {
   // The handler list is walked with the handler still on it (dispatchInterrupt calls the handler
@@ -207,8 +209,15 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
 
 // Acknowledging an interrupt keeps equal and lower priorities out until it is ended. The hardware
 // has already raised the level, so this only needs to tell the rest of the kernel.
-uint64_t dispatchInterrupt(TrapFrame *frame) {
+uint64_t dispatchInterrupt(TrapFrame *frame, bool fast) {
   uint64_t reschedule = 0;
+
+  // The controller learns of a level only now that something has arrived at it
+  // (kernel/interrupt-levels.md).
+  auto level = getIrql();
+  if ((level >= Irql::kDevice) && !Controller->hold(*frame, level, fast)) {
+    return 0;
+  }
 
   // For the timer's sampling, the one handler that looks at what was interrupted. Restored on the
   // way out in case this interrupted another dispatch.
@@ -218,7 +227,7 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
 
   for (;;) {
     uint64_t token;
-    auto interrupt = Controller->acknowledge(token);
+    auto interrupt = Controller->acknowledge(fast, token);
     if (interrupt == kNoInterrupt) {
       interrupted = outer;
       return reschedule;

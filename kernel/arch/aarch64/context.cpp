@@ -18,8 +18,8 @@
 namespace desktop::kernel {
 namespace {
 // SPSR_EL1 mode values. EL1h is the kernel on SP_EL1; EL0t is user mode on SP_EL0. DAIF is left
-// clear in both, so threads start with interrupts enabled; the priority mask is what keeps them out
-// when needed.
+// clear in both, so threads start with interrupts enabled; the protection level is what keeps them
+// out when needed.
 constexpr uint64_t kSpsrKernelMode = 0x5;
 constexpr uint64_t kSpsrUserMode = 0x0;
 } // namespace

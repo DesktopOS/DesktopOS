@@ -8,7 +8,6 @@
  **********************************************************/
 #include <arch/context.h>
 #include <arch/exception.h>
-#include <arch/gic.h>
 #include <arch/interrupt_controller.h>
 #include <cstdio>
 #include <kernel/address_space.h>
@@ -336,17 +335,17 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
   // entry stubs have 32 instructions, not enough to decide anything, so it is decided here.
   case ExceptionVector::kCurrentSynchronous:
   case ExceptionVector::kLowerSynchronous:
-    // Re-enable interrupts first. Taking an exception sets PSTATE.I regardless of the priority
-    // mask, but a synchronous exception continues the interrupted code: what runs below is a system
-    // call or fault resolution, which can block, allocate and reschedule. A wait issued with
-    // PSTATE.I set is never descheduled: the software-generated interrupt it raises on itself is
-    // not delivered until the return to EL0, by which point the wait has reported a timeout it
+    // Re-enable interrupts first. Taking an exception masks IRQs and FIQs regardless of the
+    // protection level, but a synchronous exception continues the interrupted code: what runs below
+    // is a system call or fault resolution, which can block, allocate and reschedule. A wait issued
+    // with them masked is never descheduled: the software-generated interrupt it raises on itself
+    // is not delivered until the return to EL0, by which point the wait has reported a timeout it
     // never took.
     //
     // The x86-64 port does the same by giving int 0x80 a trap gate and by the sti at the top of its
     // page fault handler. ESR_EL1 and FAR_EL1 are already saved in the frame, so a nested exception
     // cannot lose them.
-    asm volatile("msr daifclr, #2" ::: "memory");
+    asm volatile("msr daifclr, #3" ::: "memory");
 
     switch (exceptionClass(frame->errorCode)) {
     // Only from EL0. The kernel never executes svc, so one taken at EL1 means execution has gone
@@ -375,11 +374,11 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
 
   case ExceptionVector::kCurrentIrq:
   case ExceptionVector::kLowerIrq:
-    return dispatchInterrupt(frame);
+    return dispatchInterrupt(frame, false);
 
   case ExceptionVector::kCurrentFiq:
   case ExceptionVector::kLowerFiq:
-    panic("Fast interrupt taken before the interrupt controller exists", frame);
+    return dispatchInterrupt(frame, true);
 
   case ExceptionVector::kCurrentSerror:
   case ExceptionVector::kLowerSerror:
@@ -413,10 +412,6 @@ void initializeExceptionHandling() {
   asm volatile("msr vbar_el1, %0\n"
                "isb" ::"r"(&exceptionVectors));
 
-  // The interrupt protection level lives in a GIC system register, and no lock may be taken until
-  // it holds a valid value.
-  initializeInterruptProtection();
-
   // Debug exceptions other than brk stay disabled while the OS lock is set, which it is out of
   // reset, so single-stepping a thread would do nothing. MDSCR_EL1 starts clear, so nothing steps
   // until the trap return arms it for a thread; see exceptionReturn in vectors.S.
@@ -425,8 +420,8 @@ void initializeExceptionHandling() {
                "isb" ::
                    : "memory");
 
-  // Unmask SError. IRQs stay masked until there is an interrupt controller to raise them; an SError
-  // reports memory that has already gone wrong, and masking it gains nothing.
+  // Unmask SError. Interrupts stay masked until there is an interrupt controller to raise them; an
+  // SError reports memory that has already gone wrong, and masking it gains nothing.
   asm volatile("msr daifclr, #4" ::: "memory");
 }
 } // namespace boot

@@ -34,11 +34,6 @@ static_assert(priorityForIrql(Irql::kNormal) == 0xf0);
 static_assert(priorityForIrql(Irql::kHigh) == 0x00);
 static_assert(priorityForIrql(Irql::kTimer) < priorityForIrql(Irql::kSync));
 
-// Sets up the CPU interface's priority mask, which Irql is built on. Called from
-// initializeExceptionHandling, since it must be correct before the first lock and long before the
-// devicetree provides the addresses the rest of the controller needs.
-void initializeInterruptProtection();
-
 // Makes the GIC at the addresses the devicetree gives the board's interrupt controller: the
 // distributor, shared by every processor, and the redistributor region, one frame per processor.
 void initializeGic(physaddr_t distributor, physaddr_t redistributor);

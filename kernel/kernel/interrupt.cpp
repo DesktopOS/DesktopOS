@@ -28,7 +28,7 @@ struct Line {
   // object is alive) or sees null and does nothing.
   Interrupt *owner = nullptr;
 
-  // Arrivals not yet signalled, and the DPC that signals them. The DPC is created on first use and
+  // Arrivals not yet signaled, and the DPC that signals them. The DPC is created on first use and
   // never freed. Lines are bounded, so this costs little and leaves nothing in interrupt context
   // whose lifetime can be gotten wrong.
   std::atomic<unsigned> pending = 0;

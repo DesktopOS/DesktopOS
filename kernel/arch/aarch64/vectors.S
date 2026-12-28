@@ -130,8 +130,8 @@ exceptionEntry:
 1:
 
     // The interrupt protection level travels with the frame, since a context switch happens inside
-    // an interrupt and returns on a different thread's stack. It is the control block's, which the
-    // priority mask follows only from kDevice up (kernel/interrupt-levels.md).
+    // an interrupt and returns on a different thread's stack. It is the control block's
+    // (kernel/interrupt-levels.md).
     mrs x1, tpidr_el1
     ldrb w1, [x1, #PcbIrql]
     str x1, [sp, #TrPreviousIrql]
@@ -151,42 +151,24 @@ exceptionEntry:
 .global exceptionReturn
 .type exceptionReturn, @function
 exceptionReturn:
-    // A synchronous exception enabled IRQs while its handler ran. Mask them again before restoring
-    // ELR_EL1 and SPSR_EL1: they form one return state, and an interrupt taken between the two
-    // writes replaces both with its own. Returning from that interrupt would leave this path mixing
-    // its ELR with our SPSR (or vice versa) at the final eret; a scheduler interrupt there can even
-    // return to this routine in user mode.
+    // A synchronous exception enabled interrupts while its handler ran. Mask them again before
+    // restoring ELR_EL1 and SPSR_EL1: they form one return state, and an interrupt taken between
+    // the two writes replaces both with its own. Returning from that interrupt would leave this
+    // path mixing its ELR with our SPSR (or vice versa) at the final eret; a scheduler interrupt
+    // there can even return to this routine in user mode.
     //
-    // IRQ exceptions already have PSTATE.I set, so this is harmless there. The final eret restores
-    // the interrupted PSTATE, including its mask, atomically with ELR.
-    msr daifset, #2
+    // An interrupt's own exception already has them masked, so this is harmless there. The final
+    // eret restores the interrupted PSTATE, including its mask, atomically with ELR.
+    msr daifset, #3
 
-    // Put back the level the frame saved, and the mask with it where the mask the two levels need
-    // differs: priorityForIrql's (15 - level) << 4 from kDevice (3) up, and kNormal's 0xf0 below.
-    // Below kDispatch, this processor sends itself the dispatch-level interrupts held meanwhile,
-    // which arrive once eret unmasks IRQs.
+    // Put back the level the frame saved. Below kDispatch, this processor sends itself the
+    // dispatch-level interrupts held meanwhile, which arrive once eret unmasks interrupts. What the
+    // interrupt controller holds needs nothing here: that is only while the interrupted code is at
+    // kDevice or above, which is then the level this returns to, and swapIrql lets it in when that
+    // code lowers its level.
     ldr x1, [sp, #TrPreviousIrql]
     mrs x2, tpidr_el1
-    ldrb w3, [x2, #PcbIrql]
     strb w1, [x2, #PcbIrql]
-    mov w4, #0xf0
-    cmp w1, #3
-    b.lo 6f
-    mov w4, #0xf
-    sub w4, w4, w1
-    lsl w4, w4, #4
-6:
-    mov w5, #0xf0
-    cmp w3, #3
-    b.lo 7f
-    mov w5, #0xf
-    sub w5, w5, w3
-    lsl w5, w5, #4
-7:
-    cmp w4, w5
-    b.eq 8f
-    msr s3_0_c4_c6_0, x4
-8:
     cmp w1, #2
     b.hs 9f
     ldrb w3, [x2, #PcbDeferredDispatch]
@@ -213,12 +195,12 @@ exceptionReturn:
     cbz x0, 1f
     ldrb w1, [x0, #ThTerminate]
     cbz w1, 3f
-    msr daifclr, #2
+    msr daifclr, #3
     bl _ZN7desktop6kernel22terminateCurrentThreadEv
 3:
     ldrb w1, [x0, #ThStop]
     cbz w1, 4f
-    msr daifclr, #2
+    msr daifclr, #3
     mov x0, sp
     bl _ZN7desktop6kernel6Thread12stopAtReturnEPNS0_9TrapFrameE
     b exceptionReturn
