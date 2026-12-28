@@ -390,8 +390,11 @@ program_sources += {
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
     'policy/proposals.cpp',
+    'policy/remotelogin.cpp',
     'policy/sheet.cpp',
     'policy/stamp.cpp',
+    'ssh/publickey.cpp',
+    'keys/wire.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ),
@@ -399,6 +402,7 @@ program_sources += {
 program_schemas += {
   'Policy': [
     'policy',
+    'keys',
     'open',
     'loader',
     'window',
@@ -452,6 +456,7 @@ program_sources += {
     'keys/applicationkey.cpp',
     'keys/keeper.cpp',
     'keys/sshkey.cpp',
+    'keys/wire.cpp',
     'keys/store.cpp',
   ) + smb_ntlm_sources,
 }
@@ -966,6 +971,30 @@ proposals_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy proposed settings', proposals_test)
+
+# Who may log in from another computer, kept by the Policy service, and the public keys a person
+# gives it, tested the same way.
+remote_login_test = executable(
+  'remote-login-test',
+  files(
+    'policy/remotelogin_test.cpp',
+    'policy/remotelogin.cpp',
+    'ssh/publickey.cpp',
+    'keys/wire.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy remote login', remote_login_test)
 
 # The records the key agent keeps and how it names keys, tested the same way.
 key_store_test = executable(

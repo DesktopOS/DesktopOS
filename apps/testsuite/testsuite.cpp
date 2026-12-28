@@ -36562,7 +36562,8 @@ int useRestrictedDirectories(const std::string &root);
 int useFileViews(const std::string &root);
 int useSandboxProfiles(const std::string &root);
 int useOpening(const std::string &root);
-int useRemoteSessions(const std::string &root);
+int useRemoteSessions();
+int useRemoteLogin();
 int fuzzServices(const std::string &seed, const std::string &calls, const std::string &services);
 int fuzzSystemCalls(const std::string &seed, const std::string &children, const std::string &calls);
 int useAutomation();
@@ -37829,7 +37830,11 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("useRemoteSessions", [] { return useRemoteSessions(testDataRoot); })) {
+  if (auto result = runTest("useRemoteSessions", useRemoteSessions)) {
+    return result;
+  }
+
+  if (auto result = runTest("useRemoteLogin", useRemoteLogin)) {
     return result;
   }
 

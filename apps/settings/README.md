@@ -18,8 +18,8 @@ and builds one control per leaf key using the
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
 [About](#about), [Privacy](#privacy), [Encryption](#encryption), [Display](#display),
-[Mouse](#mouse), [Launcher](#launcher), [VPN](#vpn), [Media Extensions](#media-extensions) and
-[Default Apps](#default-apps) pages, of which Display, Mouse, Launcher, Media Extensions and Default
+[Mouse](#mouse), [Launcher](#launcher), [Remote Login](#remote-login), [VPN](#vpn), [Media
+Extensions](#media-extensions) and [Default Apps](#default-apps) pages, of which Display, Mouse, Launcher, Media Extensions and Default
 Apps stand in for domains that are then not listed.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
@@ -314,6 +314,22 @@ path, and are disabled while a conversion goes on. The other volumes are listed 
 `decrypt` and `rekey` convert them, under their own passwords. Settings holds `lock` for it, which
 any program may open. What each button does is its tooltip, and the status bar says what was not
 done.
+
+## Remote Login
+
+The Remote Login page is listed with the domains, but is not one: who may log in to this computer
+from another with SSH, as the [Policy service](../../services/policy.md#remote-login) keeps it
+([remotelogin.cpp](remotelogin.cpp)). `Settings --domain remote-login`, or a `settings:remote-login`
+intent, opens on it.
+
+Its check boxes let other computers log in, and only through a VPN. Below them is each key that may,
+by its name, its fingerprint and when and from where it last logged in, with the [sandbox
+profile](../../library/loader.md#sandbox-profiles) what it runs is under, whether it can start system
+programs, and Remove. Add a key takes the line of the other computer's `.pub` file, pasted or from
+the file Choose shows, and names the key by what the line ends with until another name is typed.
+
+Each control acts at once. What lets in more than before shows a sheet, and a control goes back to
+what is so where the person does not agree. Settings holds `policy:manage` for it.
 
 ## VPN
 

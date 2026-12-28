@@ -9,13 +9,22 @@
 #include <base/rpc/client.h>
 #include <fstream>
 #include <iterator>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
+#include <policy.capnp.h>
+#include <policy.rpc.h>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
+// Who may log in from another computer, as the Policy service keeps it for Settings and the SSH
+// server. The suite cannot answer its sheets, so it writes what they would keep. See
+// services/policy.md#remote-login.
+//
 // Programs in a remote session, which the suite starts as the SSH server does, through
 // Loader.launch's `remote`: without the cameras and the microphones, with whatever they start and
 // open in the session too, and refused at once where a person would be asked. See
@@ -90,16 +99,160 @@ bool write(const std::string &path, const std::string &bytes) {
   out << bytes;
   return bool(out.flush());
 }
+
+// The key of a line of a .pub file with no comment, as SSH sends it, from its base64, which is a
+// whole number of threes for an Ed25519 key.
+std::vector<uint8_t> blobOf(const std::string &line) {
+  constexpr std::string_view kDigits =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::vector<uint8_t> blob;
+  for (auto at = line.find(' ') + 1; at + 4 <= line.size(); at += 4) {
+    uint32_t group = 0;
+    for (size_t digit = 0; digit < 4; ++digit) {
+      group = (group << 6) | static_cast<uint32_t>(kDigits.find(line[at + digit]));
+    }
+    for (auto shift : {16, 8, 0}) {
+      blob.push_back(static_cast<uint8_t>(group >> shift));
+    }
+  }
+  return blob;
+}
 } // namespace
 } // namespace desktop::remote_test
 
-int useRemoteSessions(const std::string &root) {
+int useRemoteLogin() {
+  using namespace desktop;
+  using namespace desktop::remote_test;
+  Checks checks;
+  auto expect = [&](SystemCallError got, SystemCallError wanted, const char *what) {
+    checks.expect(static_cast<int>(got), static_cast<int>(wanted), what);
+  };
+  constexpr auto kSuccess = SystemCallError::kSuccess;
+
+  // A key of 32 bytes of 7, which nobody holds the other half of.
+  const std::string key =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+  const auto blob = blobOf(key);
+  const std::string file = "/User/State/Policy/RemoteLogin.json";
+  (void)mkdir("/User/State/Policy", 0700);
+  auto kept = [&](bool enabled, const std::string &who) {
+    return write(file, std::string(R"({"enabled": )") + (enabled ? "true" : "false") +
+                           R"(, "tunnels": false, "keys": [{"key": ")" + who +
+                           R"(", "name": "Suite", "profile": "Full access", "run": false}]})");
+  };
+
+  auto opened = base::openService("policy");
+  auto agent = base::openService("keys");
+  if (!opened.ok() || !agent.ok()) {
+    base::logError("Remote login: the Policy service or the key agent could not be opened.");
+    return 1;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+  base::rpc::Client agentTransport(agent.handles.service.take(), rpc::Keys::kInterfaceId);
+  rpc::Keys::Client keys(agentTransport);
+
+  auto admit = [&](const std::vector<uint8_t> &offered) {
+    auto request = policy.admitRemoteKeyRequest();
+    request.setKey(capnp::Data::Reader(offered.data(), offered.size()));
+    return request.send().wait().status();
+  };
+  auto keep = [&](const std::string &line, const char *profile, std::string &problem) {
+    auto request = policy.keepRemoteKeyRequest();
+    request.setLine(line.c_str());
+    request.setName("Suite");
+    request.setProfile(profile);
+    auto answer = request.send().wait();
+    problem = answer.ok() ? answer.results().getProblem().cStr() : "";
+    return answer.status();
+  };
+
+  // Off, a key that is kept may not log in, and neither may another once it is on.
+  checks.expect(kept(false, key), true, "keeping a key");
+  expect(admit(blob), SystemCallError::kNotFound, "a key while Remote Login is off");
+  checks.expect(kept(true, key), true, "turning Remote Login on");
+  expect(admit(blob), kSuccess, "a key that is kept");
+  auto other = blob;
+  other.back() = 8;
+  expect(admit(other), SystemCallError::kNotFound, "a key that is not kept");
+
+  // What gives a key less is kept without asking, and those waiting hear of it.
+  uint32_t generation = 0;
+  auto first = policy.remoteLoginRequest().send().wait();
+  if (first.ok()) {
+    generation = first.results().getGeneration();
+    auto login = first.results().getLogin();
+    checks.expect(
+        login.getEnabled() && !login.getTunnels() && (login.getKeys().size() == 1) &&
+            (std::string(login.getKeys()[0].getKey().cStr()) == key) &&
+            std::string(login.getKeys()[0].getFingerprint().cStr()).starts_with("SHA256:"),
+        true, "what the Remote Login page lists");
+  }
+  std::string problem;
+  expect(keep(key + " suite@computer", "Agent", problem), kSuccess, "giving a key less");
+  checks.expect(problem.empty(), true, "giving a key less without a problem");
+  auto waiting = policy.remoteLoginRequest();
+  waiting.setSeen(generation);
+  auto second = waiting.send().wait();
+  checks.expect(
+      second.ok() && (second.results().getGeneration() != generation) &&
+          (second.results().getLogin().getKeys().size() == 1) &&
+          (std::string(second.results().getLogin().getKeys()[0].getProfile().cStr()) == "Agent"),
+      true, "a change heard by whoever waits for one");
+  auto used = policy.usedRemoteKeyRequest();
+  used.setKey(key.c_str());
+  used.setAddress("10.0.2.2");
+  expect(used.send().wait().status(), kSuccess, "noting a login");
+
+  // What cannot be kept says why, without asking either.
+  expect(keep("not a key", "Agent", problem), kSuccess, "a key that is none");
+  checks.expect(problem.empty(), false, "a key that is none, without a problem");
+  expect(keep(key, "No such profile", problem), kSuccess, "a profile there is not");
+  checks.expect(problem.empty(), false, "a profile there is not, without a problem");
+
+  // A key this computer's own agent holds may not log in to it, kept or not.
+  auto generate = keys.generateRequest();
+  generate.setName("suite-remote");
+  generate.setType(::KeyType::ED25519);
+  auto generated = generate.send().wait();
+  expect(generated.status(), kSuccess, "a key in the key agent");
+  if (generated.ok()) {
+    std::string line = generated.results().getKey().getLine().cStr();
+    auto held = line.substr(0, line.find(' ', line.find(' ') + 1));
+    expect(keep(line, "Agent", problem), kSuccess, "a key the key agent holds");
+    checks.expect(problem.empty(), false, "a key the key agent holds, without a problem");
+    checks.expect(kept(true, held), true, "keeping a key the key agent holds");
+    expect(admit(blobOf(held)), SystemCallError::kAccessDenied, "logging in with a key held here");
+    auto remove = keys.removeRequest();
+    remove.setName("suite-remote");
+    (void)remove.send().wait();
+  }
+
+  // Turning it off, narrowing it and removing a key ask nothing.
+  auto enable = policy.enableRemoteLoginRequest();
+  enable.setEnabled(false);
+  expect(enable.send().wait().status(), kSuccess, "turning Remote Login off");
+  auto limit = policy.limitRemoteLoginRequest();
+  limit.setTunnels(true);
+  expect(limit.send().wait().status(), kSuccess, "allowing VPNs only");
+  checks.expect(kept(false, key), true, "keeping a key again");
+  auto remove = policy.removeRemoteKeyRequest();
+  remove.setKey(key.c_str());
+  expect(remove.send().wait().status(), kSuccess, "removing a key");
+  auto again = policy.removeRemoteKeyRequest();
+  again.setKey(key.c_str());
+  expect(again.send().wait().status(), SystemCallError::kNotFound, "removing a key again");
+  (void)unlink(file.c_str());
+  return checks.failures;
+}
+
+int useRemoteSessions() {
   using namespace desktop::remote_test;
   constexpr uint64_t kSession = 0x7e57;
   Checks checks;
 
   // A copy with no manifest, so with all the suite has.
-  const auto loose = root + "/remote-probe";
+  const std::string loose = "/User/remote-probe";
   if (!copy(kProbe, loose)) {
     desktop::base::logError("Remote sessions: %s could not be written.", loose.c_str());
     return 1;

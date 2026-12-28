@@ -17,10 +17,12 @@ keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service decla
 pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:vms`, which only the
 [VmManager](vms.md) declares, lets it ask whether Linux may use a folder and the network,
 read what it may ([Linux](#linux)), and ask what a [Linux tool](vms.md#linux-tools) may have; `policy:manage`, which only Settings declares, lets it list and
-take back what is kept, for [the Privacy page](#the-privacy-page); `policy:propose`, which programs
+take back what is kept, for [the Privacy page](#the-privacy-page), and say who may log in from
+another computer ([Remote Login](#remote-login)); `policy:propose`, which programs
 with [full access](../library/loader.md#declared-use) and the `Inspect` and `Diagnose` [sandbox
 profiles](../library/loader.md#sandbox-profiles) have, lets it ask the person to change settings
-([proposed settings](#proposed-settings)). No bundle can reach it, so it is not attack surface for
+([proposed settings](#proposed-settings)); and `policy:ssh`, which only the SSH server declares, lets
+it ask whether a key may log in. No bundle can reach it, so it is not attack surface for
 one.
 
 ## The review sheet
@@ -341,6 +343,42 @@ log, and the call is marked secret, so message tracing leaves it out; a program 
 could relay it to a device of its own within range, and one that could answer a comparison could
 accept an impostor. The suite's `useBluetooth` pairs through it, reading the passkey from the
 driver as the service does.
+
+## Remote Login
+
+Whether other computers may log in to this one with SSH, from where, and the keys that may, are kept
+here rather than in the settings, which a program with full access can write. The Settings window's
+[Remote Login page](../apps/settings/README.md#remote-login) shows and changes them.
+`Policy.remoteLogin` answers what is kept, and answers again as it changes.
+
+What lets in more than before is agreed to on a sheet ([allowsheet.cpp](policy/allowsheet.cpp)),
+and what lets in less asks nothing:
+
+| Call | Asks | Does not ask |
+|---|---|---|
+| `enableRemoteLogin` | turning it on | turning it off |
+| `limitRemoteLogin` | allowing the local network while it is on | allowing VPNs only |
+| `keepRemoteKey` | a key that could not log in, `run` where it was not allowed, and another profile | a new name, taking `run` away, and any profile in place of `Full access` |
+| `removeRemoteKey` | | removing a key |
+
+A sheet about a key gives its name, type and fingerprint and says what it will be allowed. Don't
+Allow, Escape and the sheet closing change nothing and fail the call with `kCanceled`.
+
+- **Keys** are Ed25519, ECDSA, RSA of 2048 bits or more, and the two kinds security keys make
+  ([publickey.h](ssh/publickey.h)). Each has a name, the [sandbox
+  profile](../library/loader.md#sandbox-profiles) what it runs is under, whether it may
+  start programs as themselves, when it was added, and when and from where it last logged in. A line
+  of an `authorized_keys` file with options is refused, since what a key may do is kept here.
+- **A key the [key agent](keys.md) holds** cannot be added, and cannot log in if the agent is given
+  it later: every program here that may use the agent could log in with it and have all the key is
+  allowed. `keepRemoteKey` and `admitRemoteKey` ask the agent, and refuse when it does not answer.
+- **`admitRemoteKey`** is the SSH server's question about a key a client offers. The key is compared
+  as bytes with those kept, so nothing reads what a stranger sent.
+
+The record is `/User/State/Policy/RemoteLogin.json`, read for each use as the approvals are, so the
+test suite writes it in place of the sheets, as `useRemoteLogin` does
+([remote.cpp](../apps/testsuite/remote.cpp)). [remotelogin.h](policy/remotelogin.h) holds the rules,
+which the `policy remote login` host test checks.
 
 ## The Privacy page
 

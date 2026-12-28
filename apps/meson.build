@@ -1325,10 +1325,13 @@ program_sources += {
     'settings/launcher.cpp',
     'settings/media.cpp',
     'settings/defaults.cpp',
+    'settings/remotelogin.cpp',
     'settings/vpn.cpp',
   ),
 }
-program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
+program_libraries += {
+  'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications', 'locale'],
+}
 program_schemas += {
   'Settings': [
     'keyboard',

@@ -229,6 +229,72 @@ interface Policy {
   # kAccessDenied without `policy:propose`; kRemote from a remote session; kBusy while the same asker
   # has another one waiting; kNoCall when no sheet could be shown.
   propose @27 (changes :List(ProposedSetting)) -> (outcome :ProposalOutcome, problem :Text);
+
+  # Whether other computers may log in to this one, and with which keys, as the Settings window's
+  # Remote Login page shows it and the SSH server follows it. Answered at once when `seen` is not
+  # the current generation, and otherwise once it changes. See services/policy.md#remote-login.
+  #
+  # This and the calls below are for a caller given `policy:manage`, Settings, or `policy:ssh`, the
+  # SSH server, each kAccessDenied without the one it names.
+  remoteLogin @29 (seen :UInt32) -> (generation :UInt32, login :RemoteLogin);
+
+  # Turns it on, once the person agrees on the trusted path, or off, at once. Settings'.
+  #
+  # Here and in the two calls below, kCanceled when the person did not agree, kRemote for a caller in
+  # a remote session where they would be asked, and kNoCall when no sheet could be shown; nothing
+  # has changed then. kUnexpected if it could not be kept.
+  enableRemoteLogin @30 (enabled :Bool) -> ();
+
+  # With `tunnels`, only what comes through a VPN may log in, and otherwise the local network too,
+  # which the person is asked about where it was not so while Remote Login is on. Settings'.
+  limitRemoteLogin @31 (tunnels :Bool) -> ();
+
+  # Lets the key on `line`, a line of a .pub file, log in as `name`, or changes what it may do if it
+  # already can: under the sandbox profile `profile`, and with `run` starting programs as themselves
+  # (services/ssh.md#run). The person is asked for a key that could not log in, and for one given
+  # more than it has. Settings'.
+  #
+  # `problem` is a sentence for the person when the key, its name or the profile will not do, and
+  # empty once it is kept.
+  keepRemoteKey @32 (line :Text, name :Text, profile :Text, run :Bool) -> (problem :Text);
+
+  # Lets the key `key`, as RemoteKey has it, log in no more. kNotFound if it could not. Settings'.
+  removeRemoteKey @33 (key :Text) -> ();
+
+  # What the key a client offers may do, as SSH sends the key, for the SSH server to go on to have
+  # the client prove it holds it. kNotFound for a key that may not log in, or while Remote Login is
+  # off; kAccessDenied for one this computer's key agent holds, which every program here could use.
+  # The SSH server's.
+  admitRemoteKey @34 (key :Data) -> (key :RemoteKey);
+
+  # Notes that `key` logged in from `address`. kNotFound if it is no longer kept. The SSH server's.
+  usedRemoteKey @35 (key :Text, address :Text) -> ();
+}
+
+# Who may log in to this computer from another. See services/policy.md#remote-login.
+struct RemoteLogin {
+  enabled @0 :Bool;
+
+  # Whether only what comes through a VPN may.
+  tunnels @1 :Bool;
+  keys @2 :List(RemoteKey);
+}
+
+struct RemoteKey {
+  # The public key, its type and its base64 as a .pub file has them, which names it.
+  key @0 :Text;
+  name @1 :Text;
+  fingerprint @2 :Text;
+
+  # The sandbox profile it runs under, and whether it may start programs as themselves.
+  profile @3 :Text;
+  run @4 :Bool;
+
+  # When it was added and last logged in, in seconds since 1970, and the address it came from; zero
+  # and empty if it never has.
+  added @5 :Int64;
+  used @6 :Int64;
+  address @7 :Text;
 }
 
 # One setting as Policy.propose asks for it: its key, as `Settings` names it, and its value as

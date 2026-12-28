@@ -6,6 +6,7 @@
 #include "media.h"
 #include "mice.h"
 #include "privacy.h"
+#include "remotelogin.h"
 #include "vpn.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
@@ -276,6 +277,7 @@ int run(int argc, char **argv) {
   DisplaysPage displays(executor);
   MousePage mouse(executor);
   LauncherPage launcher;
+  RemoteLoginPage remoteLogin(executor);
   VpnPage vpn(executor);
   MediaPage media;
   DefaultsPage defaults;
@@ -287,7 +289,7 @@ int run(int argc, char **argv) {
        .smoke = smoke,
        .domain = std::move(domain),
        .pages = {about.page(), privacy.page(), encryption.page(), displays.page(), mouse.page(),
-                 launcher.page(), vpn.page(), media.page(), defaults.page()},
+                 launcher.page(), remoteLogin.page(), vpn.page(), media.page(), defaults.page()},
        .applications =
            [] {
              applications::Catalog catalog;
@@ -317,6 +319,7 @@ int run(int argc, char **argv) {
   displays.attach(application.host);
   mouse.attach(application.host);
   launcher.attach(application.host);
+  remoteLogin.attach(application.host);
   vpn.attach(application.host);
   media.attach(application.host);
   defaults.attach(application.host);
@@ -335,6 +338,7 @@ int run(int argc, char **argv) {
   open::leave();
   privacy.stop();
   encryption.stop();
+  remoteLogin.stop();
   vpn.stop();
   application.stop();
   executor.drain();

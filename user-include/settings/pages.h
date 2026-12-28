@@ -34,9 +34,10 @@ inline constexpr Page kLauncher{"launcher", "Launcher", launching::kDomain, {}};
 inline constexpr Page kMedia{"media", "Media Extensions", "system.media", {}};
 inline constexpr Page kMouse{"mouse", "Mouse", "system.mouse", {}};
 inline constexpr Page kPrivacy{"privacy", "Privacy", {}, {"permissions", "revoke"}};
+inline constexpr Page kRemoteLogin{"remote-login", "Remote Login", {}, {"ssh", "remote access"}};
 inline constexpr Page kVpn{"vpn", "VPN", {}, {"tunnel", "virtual private network"}};
 
-inline constexpr std::array kAll{kAbout, kDefaults, kDisplays, kEncryption, kLauncher,
-                                 kMedia, kMouse,    kPrivacy,  kVpn};
+inline constexpr std::array kAll{kAbout, kDefaults, kDisplays, kEncryption,  kLauncher,
+                                 kMedia, kMouse,    kPrivacy,  kRemoteLogin, kVpn};
 
 } // namespace desktop::settings::pages

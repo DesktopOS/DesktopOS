@@ -7,7 +7,9 @@
  *   Desktop Policy Service
  **********************************************************/
 #include "../../library/window/restore.h"
+#include "../keys/wire.h"
 #include "../loader/manifest.h"
+#include "../ssh/publickey.h"
 #include "allowsheet.h"
 #include "approvals.h"
 #include "entries.h"
@@ -17,6 +19,7 @@
 #include "pairingsheet.h"
 #include "proposals.h"
 #include "recents.h"
+#include "remotelogin.h"
 #include "restores.h"
 #include "sheet.h"
 #include "stamp.h"
@@ -38,6 +41,7 @@
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
+#include <keys.rpc.h>
 #include <map>
 #include <memory>
 #include <network/hosts.h>
@@ -46,6 +50,7 @@
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <set>
+#include <settings/sandbox.h>
 #include <settings/state.h>
 #include <string>
 #include <sys/stat.h>
@@ -64,8 +69,9 @@ namespace {
 // bluetooth service holds, the one that lets it list and take back what is kept, which only
 // Settings holds for its Privacy page, the one that lets it ask which folders Linux sees, which
 // only VmManager holds, the one that lets it keep what brings programs back to their windows, which
-// only the compositor holds, and the one that lets it ask the person to change settings, which the
-// person's own programs hold.
+// only the compositor holds, the one that lets it ask the person to change settings, which the
+// person's own programs hold, and the one that lets it ask who may log in, which only the SSH
+// server holds.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
 constexpr const char *kBluetoothScope = "bluetooth";
@@ -73,6 +79,7 @@ constexpr const char *kManageScope = "manage";
 constexpr const char *kVmsScope = "vms";
 constexpr const char *kWindowsScope = "windows";
 constexpr const char *kProposeScope = "propose";
+constexpr const char *kSshScope = "ssh";
 
 // What a Linux guest given no hosts is asked about of the network, each a use as a bundle's
 // manifest writes it. See services/policy.md#linux.
@@ -95,6 +102,7 @@ constexpr size_t kMostKept = 64;
 constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
 constexpr const char *kWindowsFile = "Windows.json";
+constexpr const char *kRemoteLoginFile = "RemoteLogin.json";
 
 // The most windows one retainWindows names.
 constexpr size_t kMostWindows = 1024;
@@ -326,11 +334,38 @@ struct ProposalAsk {
   }
 };
 
+// The fingerprint of a public key as SSH sends it, as ssh-keygen -l prints it.
+std::string fingerprintOf(const std::vector<uint8_t> &blob) {
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int length = 0;
+  if (EVP_Digest(blob.data(), blob.size(), digest, &length, EVP_sha256(), nullptr) != 1) {
+    return {};
+  }
+  auto text = keys::base64({digest, length});
+  text.erase(std::ranges::find(text, '='), text.end());
+  return "SHA256:" + text;
+}
+
+// A key that may log in as the interface spells it.
+void fillRemoteKey(::RemoteKey::Builder into, const RemoteKey &key) {
+  std::string problem;
+  auto read = ssh::readPublicKey(key.key, problem);
+  into.setKey(key.key.c_str());
+  into.setName(key.name.c_str());
+  into.setFingerprint(read ? fingerprintOf(read->blob).c_str() : "");
+  into.setProfile(key.profile.c_str());
+  into.setRun(key.run);
+  into.setAdded(key.added);
+  into.setUsed(key.used);
+  into.setAddress(key.from.c_str());
+}
+
 // Keeps the answers and the files given to programs, and shows one sheet at a time, for every
 // caller.
 class Keeper {
 public:
-  explicit Keeper(base::Executor &executor) : executor_(executor), turn_(executor) {}
+  explicit Keeper(base::Executor &executor)
+      : executor_(executor), turn_(executor), remoteChanged_(executor) {}
 
   // What `program` may have of what it declares, asking the person first if anything is
   // unanswered; kSuccess with `approved` set, or why not. For a `remote` session, which nobody at
@@ -1061,7 +1096,250 @@ public:
     return answers.forget(sandbox, key) && keepKeys(answers);
   }
 
+  // Who may log in from another computer, read for each use as the approvals are, so that what the
+  // test suite wrote is followed. `remoteGeneration` counts the changes made here, which
+  // `remoteChanged` wakes those waiting for. See services/policy.md#remote-login.
+  RemoteLogin remoteLogin() {
+    RemoteLogin login;
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(settings::state::file(kProgram, kRemoteLoginFile), value, missing,
+                              error)) {
+      if (!login.load(value)) {
+        base::logWarning("Who may log in could not be read, so nobody may.");
+      }
+    } else if (!missing && !error.message.empty()) {
+      base::logWarning("Who may log in could not be read, so nobody may: %s.",
+                       error.format().c_str());
+    }
+    return login;
+  }
+  uint32_t remoteGeneration() const { return remoteGeneration_; }
+  base::Waiters &remoteChanged() { return remoteChanged_; }
+
+  // Turns Remote Login on, once the person agrees, or off. For a caller in a `remote` session,
+  // kRemote where they would be asked, here and below; kCanceled if they did not agree.
+  base::Async<SystemCallError> enableRemoteLogin(bool enabled, bool remote) {
+    auto login = remoteLogin();
+    if (login.enabled == enabled) {
+      co_return SystemCallError::kSuccess;
+    }
+    if (enabled) {
+      Request request;
+      request.window = "Remote Login";
+      request.name = "remote login sheet";
+      request.title = "Let other computers log in to this one?";
+      request.introduction = std::string("Whoever has a key you add can use this computer from ") +
+                             (login.tunnels ? "a VPN." : "the local network or a VPN.");
+      request.footnote = "Passwords are not accepted.";
+      request.allow = "Turn On";
+      if (auto status = co_await agree(std::move(request), remote);
+          status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+      // Read again, so nothing kept while the sheet was shown is lost.
+      login = remoteLogin();
+    }
+    login.enabled = enabled;
+    base::logInfo("Remote Login was turned %s.", enabled ? "on" : "off");
+    co_return keepRemoteLogin(login);
+  }
+
+  // Lets only VPNs reach it, or the local network too, once the person agrees if it is on.
+  base::Async<SystemCallError> limitRemoteLogin(bool tunnels, bool remote) {
+    auto login = remoteLogin();
+    if (login.tunnels == tunnels) {
+      co_return SystemCallError::kSuccess;
+    }
+    if (login.enabled && !tunnels) {
+      Request request;
+      request.window = "Remote Login";
+      request.name = "remote login sheet";
+      request.title = "Let the local network log in to this computer?";
+      request.introduction = "Whoever has a key you added can then use this computer from the "
+                             "local network, as well as from a VPN.";
+      if (auto status = co_await agree(std::move(request), remote);
+          status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+      login = remoteLogin();
+    }
+    login.tunnels = tunnels;
+    co_return keepRemoteLogin(login);
+  }
+
+  // Keeps `key`, whose public key is as a line of a .pub file has it, once the person agrees if it
+  // is given more than it has. kSuccess with `problem` a sentence for them if it cannot be kept.
+  base::Async<SystemCallError> keepRemoteKey(RemoteKey key, bool remote, std::string &problem) {
+    auto read = ssh::readPublicKey(key.key, problem);
+    if (!read) {
+      co_return SystemCallError::kSuccess;
+    }
+    key.key = read->text();
+    if (!RemoteLogin::usableName(key.name)) {
+      problem = "Give the key a name of 1 to " + std::to_string(RemoteLogin::kLongestName) +
+                " characters.";
+      co_return SystemCallError::kSuccess;
+    }
+    settings::sandbox::Profile profile;
+    if (std::string error; !settings::sandbox::read(key.profile, profile, error)) {
+      problem = "There is no profile named " + key.profile + ".";
+      co_return SystemCallError::kSuccess;
+    }
+    key.profile = profile.name;
+    auto held = co_await agentHolds(read->text());
+    if (held.value_or(true)) {
+      problem =
+          held ? "This computer's key agent holds this key. Use one made on the other computer."
+               : "Could not check the key with the key agent.";
+      co_return SystemCallError::kSuccess;
+    }
+
+    auto login = remoteLogin();
+    auto known = login.find(key.key) != nullptr;
+    if (login.widens(key, settings::sandbox::kFullAccess)) {
+      Request request;
+      request.window = "Remote Login";
+      request.name = "remote key sheet";
+      request.title = known ? "Give " + key.name + " more access?"
+                            : "Let " + key.name + " log in to this computer?";
+      request.path = ssh::kindOf(read->type) + " " + fingerprintOf(read->blob);
+      request.changes.push_back(
+          profile.full ? "It can run programs, read and change your files, and use your keys."
+                       : "What it runs is confined to the " + profile.name + " profile.");
+      if (key.run) {
+        request.changes.push_back("It can start system programs with all they can do, such as "
+                                  "installing the system.");
+      }
+      if (auto status = co_await agree(std::move(request), remote);
+          status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+      login = remoteLogin();
+    }
+    if (!known) {
+      key.added = now();
+    }
+    auto name = key.name;
+    if (!login.keep(std::move(key))) {
+      problem =
+          "Only " + std::to_string(RemoteLogin::kMostKeys) + " keys can be kept. Remove one first.";
+      co_return SystemCallError::kSuccess;
+    }
+    base::logInfo("%s may log in under %s.", name.c_str(), profile.name.c_str());
+    co_return keepRemoteLogin(login);
+  }
+
+  SystemCallError removeRemoteKey(const std::string &key) {
+    auto login = remoteLogin();
+    if (!login.remove(key)) {
+      return SystemCallError::kNotFound;
+    }
+    return keepRemoteLogin(login);
+  }
+
+  // The key kept as `offered`, as SSH sends it, for the SSH server; kNotFound while it is off or
+  // for a key not kept, and kAccessDenied for one the key agent holds.
+  base::Async<SystemCallError> admitRemoteKey(std::vector<uint8_t> offered, RemoteKey &key) {
+    auto kept = [&](const RemoteLogin &login) -> const RemoteKey * {
+      // Compared as bytes, before anything reads what a stranger sent.
+      auto text = keys::base64(offered);
+      for (const auto &each : login.keys()) {
+        if (std::string_view(each.key).substr(each.key.find(' ') + 1) == text) {
+          return login.enabled ? &each : nullptr;
+        }
+      }
+      return nullptr;
+    };
+    auto login = remoteLogin();
+    const auto *found = kept(login);
+    if (!found) {
+      co_return SystemCallError::kNotFound;
+    }
+    auto held = co_await agentHolds(found->key);
+    if (held.value_or(true)) {
+      base::logWarning(held ? "%s was refused: this computer's key agent holds its key."
+                            : "%s was refused: the key agent could not be asked about its key.",
+                       found->name.c_str());
+      co_return SystemCallError::kAccessDenied;
+    }
+    login = remoteLogin();
+    found = kept(login);
+    if (!found) {
+      co_return SystemCallError::kNotFound;
+    }
+    key = *found;
+    co_return SystemCallError::kSuccess;
+  }
+
+  SystemCallError usedRemoteKey(const std::string &key, std::string address) {
+    auto login = remoteLogin();
+    if (!login.used(key, std::move(address), now())) {
+      return SystemCallError::kNotFound;
+    }
+    return keepRemoteLogin(login);
+  }
+
 private:
+  // Asks the person to agree to `request` once no other sheet is shown: kSuccess if they do,
+  // kCanceled if not, kNoCall if it could not be shown, or kRemote at once for a `remote` session.
+  base::Async<SystemCallError> agree(Request request, bool remote) {
+    if (remote) {
+      co_return SystemCallError::kRemote;
+    }
+    while (busy_) {
+      co_await turn_;
+    }
+    std::optional<bool> answer;
+    if (auto status = co_await ask(std::move(request), answer);
+        status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    co_return answer.value_or(false) ? SystemCallError::kSuccess : SystemCallError::kCanceled;
+  }
+
+  // Whether this computer's key agent holds `key`, so that programs here could log in with it, or
+  // nothing if the agent could not be asked. See services/ssh.md#keys.
+  base::Async<std::optional<bool>> agentHolds(std::string key) {
+    auto opened = co_await base::openService(executor_, "keys");
+    if (!opened.ok()) {
+      base::logWarning("The key agent could not be reached: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return std::nullopt;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Keys::kInterfaceId);
+    rpc::Keys::Client agent(transport);
+    transport.start();
+    auto listed = co_await agent.listRequest().send();
+    transport.stop();
+    if (!listed.ok()) {
+      base::logWarning("The key agent did not say which keys it holds: %ld.",
+                       static_cast<long>(listed.status()));
+      co_return std::nullopt;
+    }
+    for (auto held : listed.results().getKeys()) {
+      std::string problem;
+      auto read = ssh::readPublicKey(std::string_view(held.getLine().cStr()), problem);
+      if (read && (read->text() == key)) {
+        co_return true;
+      }
+    }
+    co_return false;
+  }
+
+  SystemCallError keepRemoteLogin(const RemoteLogin &login) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kRemoteLoginFile), login.save(),
+                                error)) {
+      base::logWarning("Who may log in could not be kept: %s.", error.format().c_str());
+      return SystemCallError::kUnexpected;
+    }
+    ++remoteGeneration_;
+    remoteChanged_.notify();
+    return SystemCallError::kSuccess;
+  }
+
   // Whether a kept answer decides `use`, setting `allowed` if so: one for its sandbox, unless the
   // key asks at every use, when only a refusal does.
   bool kept(const KeyUse &use, bool &allowed) {
@@ -1370,6 +1648,10 @@ private:
 
   // Who has a proposal waiting.
   std::set<std::string> proposing_;
+
+  // The generation of what remoteLogin gives, never zero, which a caller has seen nothing at.
+  base::Waiters remoteChanged_;
+  uint32_t remoteGeneration_ = 1;
 };
 
 // Who a caller is, as Provider.connect gives it.
@@ -1385,17 +1667,29 @@ struct CallerIdentity {
   bool remote = false;
 };
 
+// What a caller may ask, by the scopes of `policy` it was given.
+struct Scopes {
+  bool open = false;
+  bool keys = false;
+  bool bluetooth = false;
+  bool manage = false;
+  bool vms = false;
+  bool windows = false;
+  bool propose = false;
+  bool ssh = false;
+};
+
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
 class Connection final : public rpc::Policy::Service {
 public:
-  Connection(Keeper &keeper, CallerIdentity identity, bool mayOpen, bool mayKeys, bool mayBluetooth,
-             bool mayManage, bool mayVms, bool mayWindows, bool mayPropose)
+  Connection(Keeper &keeper, CallerIdentity identity, Scopes may)
       : keeper_(keeper), identity_(std::move(identity)), application_(identity_.application),
-        mayOpen_(mayOpen), mayKeys_(mayKeys), mayBluetooth_(mayBluetooth), mayManage_(mayManage),
-        mayVms_(mayVms), mayWindows_(mayWindows), mayPropose_(mayPropose) {}
+        may_(may) {}
 
   // As its caller goes, which nothing more is asked of a person for.
   void ended() {
+    ended_ = true;
+    keeper_.remoteChanged().notify();
     if (proposal_) {
       proposal_->end();
       keeper_.nudge();
@@ -1404,7 +1698,7 @@ public:
 
   base::rpc::Handled review(ReviewContext context) override {
     std::string program = context.params().getProgram().cStr();
-    if (!(mayVms_ && keeper_.linuxTool(program)) && !mayOpen(context)) {
+    if (!(may_.vms && keeper_.linuxTool(program)) && !mayOpen(context)) {
       co_return;
     }
     std::vector<Item> approved;
@@ -1457,7 +1751,7 @@ public:
   }
 
   base::rpc::Handled forgetRecent(ForgetRecentContext context) override {
-    if (!mayOpen_ && !mayManage(context)) {
+    if (!may_.open && !mayManage(context)) {
       co_return;
     }
     if (!keeper_.forgetRecent(context.params().getApplication().cStr(),
@@ -1545,7 +1839,7 @@ public:
   }
 
   base::rpc::Handled useKey(UseKeyContext context) override {
-    if (!mayKeys_) {
+    if (!may_.keys) {
       base::logWarning("%s asked about a key without policy:keys.", application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -1952,7 +2246,7 @@ public:
   }
 
   base::rpc::Handled propose(ProposeContext context) override {
-    if (!mayPropose_) {
+    if (!may_.propose) {
       base::logWarning("%s proposed settings without policy:propose.", application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -1988,7 +2282,109 @@ public:
     co_return;
   }
 
+  base::rpc::Handled remoteLogin(RemoteLoginContext context) override {
+    if (!may_.ssh && !mayManage(context)) {
+      co_return;
+    }
+    while ((keeper_.remoteGeneration() == context.params().getSeen()) && !ended_) {
+      co_await keeper_.remoteChanged();
+    }
+    auto login = keeper_.remoteLogin();
+    context.results().setGeneration(keeper_.remoteGeneration());
+    auto into = context.results().initLogin();
+    into.setEnabled(login.enabled);
+    into.setTunnels(login.tunnels);
+    auto keys = into.initKeys(static_cast<unsigned>(login.keys().size()));
+    for (unsigned index = 0; index < keys.size(); ++index) {
+      fillRemoteKey(keys[index], login.keys()[index]);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled enableRemoteLogin(EnableRemoteLoginContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    answer(context,
+           co_await keeper_.enableRemoteLogin(context.params().getEnabled(), identity_.remote));
+    co_return;
+  }
+
+  base::rpc::Handled limitRemoteLogin(LimitRemoteLoginContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    answer(context,
+           co_await keeper_.limitRemoteLogin(context.params().getTunnels(), identity_.remote));
+    co_return;
+  }
+
+  base::rpc::Handled keepRemoteKey(KeepRemoteKeyContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    RemoteKey key{params.getLine().cStr(), params.getName().cStr(), params.getProfile().cStr(),
+                  params.getRun()};
+    std::string problem;
+    auto status = co_await keeper_.keepRemoteKey(std::move(key), identity_.remote, problem);
+    context.results().setProblem(problem.c_str());
+    answer(context, status);
+    co_return;
+  }
+
+  base::rpc::Handled removeRemoteKey(RemoveRemoteKeyContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    answer(context, keeper_.removeRemoteKey(context.params().getKey().cStr()));
+    co_return;
+  }
+
+  base::rpc::Handled admitRemoteKey(AdmitRemoteKeyContext context) override {
+    if (!maySsh(context)) {
+      co_return;
+    }
+    auto offered = context.params().getKey();
+    RemoteKey key;
+    auto status = co_await keeper_.admitRemoteKey({offered.begin(), offered.end()}, key);
+    if (status == SystemCallError::kSuccess) {
+      fillRemoteKey(context.results().initKey(), key);
+    }
+    answer(context, status);
+    co_return;
+  }
+
+  base::rpc::Handled usedRemoteKey(UsedRemoteKeyContext context) override {
+    if (!maySsh(context)) {
+      co_return;
+    }
+    answer(context, keeper_.usedRemoteKey(context.params().getKey().cStr(),
+                                          context.params().getAddress().cStr()));
+    co_return;
+  }
+
 private:
+  // Replies, or fails the call where `status` says it failed.
+  template <typename Context> static void answer(Context &context, SystemCallError status) {
+    if (status == SystemCallError::kSuccess) {
+      context.reply();
+    } else {
+      context.fail(status);
+    }
+  }
+
+  // Whether the caller was given policy:ssh, failing the call if not.
+  template <typename Context> bool maySsh(Context &context) {
+    if (!may_.ssh) {
+      base::logWarning("%s asked for what the SSH server asks without policy:ssh.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+    }
+    return may_.ssh;
+  }
+
   static void fillEntry(::KeptEntry::Builder into, const loader::KeptEntry &entry) {
     into.setId(entry.id.c_str());
     into.setName(entry.launch.name.c_str());
@@ -2012,47 +2408,47 @@ private:
 
   // Whether the caller was given policy:open, failing the call if not.
   template <typename Context> bool mayOpen(Context &context) {
-    if (!mayOpen_) {
+    if (!may_.open) {
       base::logWarning("%s asked for what the Open service asks without policy:open.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
     }
-    return mayOpen_;
+    return may_.open;
   }
 
   // Whether the caller was given policy:bluetooth, failing the call if not.
   template <typename Context> bool mayBluetooth(Context &context) {
-    if (!mayBluetooth_) {
+    if (!may_.bluetooth) {
       base::logWarning("%s asked to show a pairing without policy:bluetooth.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
     }
-    return mayBluetooth_;
+    return may_.bluetooth;
   }
 
   // Whether the caller was given policy:manage, failing the call if not.
   template <typename Context> bool mayManage(Context &context) {
-    if (!mayManage_) {
+    if (!may_.manage) {
       base::logWarning("%s asked for what the Privacy page asks without policy:manage.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
     }
-    return mayManage_;
+    return may_.manage;
   }
 
   // Whether the caller was given policy:windows, failing the call if not.
   template <typename Context> bool mayWindows(Context &context) {
-    if (!mayWindows_) {
+    if (!may_.windows) {
       base::logWarning("%s asked for what the compositor asks without policy:windows.",
                        application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
     }
-    return mayWindows_;
+    return may_.windows;
   }
 
   // Whether the caller was given policy:vms and `guest` is a Linux guest, failing the call if not.
   template <typename Context> bool mayAskFor(Context &context, const std::string &guest) {
-    if (!mayVms_) {
+    if (!may_.vms) {
       base::logWarning("%s asked what Linux may use without policy:vms.", application_.c_str());
       context.fail(SystemCallError::kAccessDenied);
       return false;
@@ -2067,13 +2463,10 @@ private:
   Keeper &keeper_;
   const CallerIdentity identity_;
   const std::string &application_;
-  const bool mayOpen_;
-  const bool mayKeys_;
-  const bool mayBluetooth_;
-  const bool mayManage_;
-  const bool mayVms_;
-  const bool mayWindows_;
-  const bool mayPropose_;
+  const Scopes may_;
+
+  // The caller has gone, which a wait for a change to Remote Login ends at.
+  bool ended_ = false;
 
   // What it proposed and waits for an answer to.
   std::shared_ptr<ProposalAsk> proposal_;
@@ -2092,16 +2485,17 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false, mayVms = false,
-         mayWindows = false, mayPropose = false;
-    for (auto scope : context.params().getScopes()) {
-      mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
-      mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
-      mayBluetooth = mayBluetooth || (std::string_view(scope.cStr()) == kBluetoothScope);
-      mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
-      mayVms = mayVms || (std::string_view(scope.cStr()) == kVmsScope);
-      mayWindows = mayWindows || (std::string_view(scope.cStr()) == kWindowsScope);
-      mayPropose = mayPropose || (std::string_view(scope.cStr()) == kProposeScope);
+    Scopes may;
+    for (auto each : context.params().getScopes()) {
+      std::string_view scope(each.cStr());
+      may.open = may.open || (scope == kOpenScope);
+      may.keys = may.keys || (scope == kKeysScope);
+      may.bluetooth = may.bluetooth || (scope == kBluetoothScope);
+      may.manage = may.manage || (scope == kManageScope);
+      may.vms = may.vms || (scope == kVmsScope);
+      may.windows = may.windows || (scope == kWindowsScope);
+      may.propose = may.propose || (scope == kProposeScope);
+      may.ssh = may.ssh || (scope == kSshScope);
     }
     CallerIdentity identity{context.params().getApplication().cStr(),
                             context.params().getSandbox().cStr(),
@@ -2113,12 +2507,10 @@ public:
     }
 
     Caller caller;
-    caller.connection =
-        std::make_unique<Connection>(keeper_, std::move(identity), mayOpen, mayKeys, mayBluetooth,
-                                     mayManage, mayVms, mayWindows, mayPropose);
+    caller.connection = std::make_unique<Connection>(keeper_, std::move(identity), may);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
-    if (mayPropose) {
+    if (may.propose || may.manage || may.ssh) {
       caller.server->onEnded(
           [](void *connection) { static_cast<Connection *>(connection)->ended(); },
           caller.connection.get());

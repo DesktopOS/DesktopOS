@@ -47,6 +47,7 @@
     "open:entries",
     "policy:manage",
     "policy:propose",
+    "policy:ssh",
     "vfs:policy",
     "vfs:boot",
     "vfs:unlock",
