@@ -95,6 +95,17 @@ such as Intel's media driver and lldb-server, names the repository as its source
 ([library/sdk.md](library/sdk.md#file-names)). Rust's standard library names its files
 `/rustc/<commit>/...` ([toolchain/README.md](toolchain/README.md#rust)).
 
+## The system volume's dates
+
+Everything on the system volume, `/Desktop` on a running system, is dated by the latest commit of
+the checkout, changes not committed included. Each build asks git for the date, and a commit has the
+next build write both modes' `Desktop.img` again, with a new seal, and the boot media that hold the
+seal, even when it changes nothing else built. A tree with no git history dates them 2000-01-01, as
+the build does the files on the boot disk and on a new data volume.
+
+A file's date therefore says which build it came with, not when it last changed. What has to know
+whether a program on `/Desktop` changed compares its contents or its build ID.
+
 ## Releases
 
 A release is named by the UTC date it is cut, `2026.12.07`, and a later one cut the same day by a
@@ -106,8 +117,9 @@ the ports built against it belong to the release they were made from.
 [tools/version.py](tools/version.py) reads and checks. The commit a release is made from names
 the release there, and the commit after it adds `+dev`, which stays until the next release:
 `2026.12.07+dev` is the tree after that release, and `0+dev` the tree before the first. The build
-compiles in what the file says and nothing of the checkout's history, so a commit that changes
-nothing built still builds the same image. The version is what the kernel prints as it starts,
+compiles in what the file says and nothing of the checkout's history, so a commit alone compiles
+nothing again; it does [date the system volume](#the-system-volumes-dates). The version is what the
+kernel prints as it starts,
 what `uname -r` and `/etc/os-release` give a program, and what Settings' About page
 ([apps/settings/README.md](apps/settings/README.md#about)), `sysinstall --list`, a crash report
 and the SDK's description say. It names a release, not a build: the system volume's seal names a

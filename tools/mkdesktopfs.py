@@ -7,8 +7,9 @@ user volume from the host.
 --encrypt encrypts a new volume, or with --update one in the clear, under a password read from --password-file, and
 prints a recovery key; --check, --list, --read and --update read an encrypted one with --password-file or
 --recovery-file. That needs OpenSSL's libcrypto (tools/crypto.py).
-Allocation follows input order; a new image's files are dated SOURCE_DATE_EPOCH, or 2000-01-01. An update keeps the
-dates of what the volume holds and gives what it adds the present one, so that a program can tell that a file changed.
+Allocation follows input order; a new image's files are dated as the file --date-file names says, else
+SOURCE_DATE_EPOCH, or 2000-01-01. An update keeps the dates of what the volume holds and gives what it adds the present
+one, so that a program can tell that a file changed.
 A sealed volume is as large as what it holds unless --size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
 
@@ -1838,6 +1839,12 @@ def main() -> int:
         metavar="FILE",
         help="the recovery key that unlocks an encrypted volume, in place of --password-file",
     )
+    parser.add_argument(
+        "--date-file",
+        metavar="FILE",
+        help="date what this writes by the time in FILE, in seconds since 1970 (default: SOURCE_DATE_EPOCH, else"
+        " 2000-01-01, or now with --update)",
+    )
     parser.add_argument("--label", default="DESKTOP", help="volume label (default: %(default)s)")
     parser.add_argument(
         "--partition-offset",
@@ -2058,7 +2065,11 @@ def main() -> int:
         )
         return 1
 
-    when = int(os.environ.get("SOURCE_DATE_EPOCH", time.time() if existing else FIXED_TIMESTAMP))
+    if options.date_file:
+        with open(options.date_file, encoding="ascii") as handle:
+            when = int(handle.read())
+    else:
+        when = int(os.environ.get("SOURCE_DATE_EPOCH", time.time() if existing else FIXED_TIMESTAMP))
     if existing and options.repair:
         root, lost = existing.salvage()
         for line in lost:

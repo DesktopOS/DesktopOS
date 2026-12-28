@@ -860,6 +860,23 @@ class UpdateTest(unittest.TestCase):
         self.run_tool("--update", str(self.image), "--entry", "/Other", str(self.source("other", b"other")))
         self.assertEqual(dates("/Apps/Old/New"), added)
 
+    def test_a_date_file_dates_everything_in_a_new_image(self) -> None:
+        sealed = self.root / "Dated.img"
+        self.run_tool(
+            "--output", str(sealed), "--seal", "--date-file", str(self.source("date", b"1700000000\n")),
+            "--entry", "/Apps/Old/Old", str(self.root / "zshrc"), "--symlink", "/Apps/Link", "Old",
+        )  # fmt: skip
+
+        volume = writer.Volume(sealed.read_bytes())
+        self.assertEqual(volume.check(), [])
+        numbers = [desktopfs.OBJECT_ROOT]
+        for number in numbers:
+            header = volume.header(number)
+            self.assertEqual((header.modified, header.created), (1700000000 * 10**9,) * 2)
+            if header.kind == desktopfs.TYPE_DIRECTORY:
+                numbers += [obj for _, obj, _, _ in volume.entries(number)]
+        self.assertEqual(len(numbers), 5)
+
     def test_a_sealed_disk_is_as_large_as_its_volume(self) -> None:
         sealed = self.root / "Desktop.img"
         self.run_tool(

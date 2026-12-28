@@ -139,7 +139,7 @@ write_qemu_command_tool = find_program(
 
 # The system volume's UUID. Nothing selects the volume by it: the namespace takes the volume whose
 # seal the boot archive records (Desktop.seal below). Fixed rather than random so the image is the
-# same for the same inputs.
+# same for the same inputs and commit.
 system_volume_uuid = '9ea9a1d0-4c1f-4d9a-9a1e-7a5f0d2b6c31'
 
 # The FAT serial of the EFI system partition the build writes. Nothing selects the partition by it:
@@ -353,7 +353,7 @@ frame_pointer_flags = ['-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer'
 # The version of DesktopOS this tree is: a release's name, or with +dev the release it follows
 # (building.md#releases, tools/version.py). The kernel prints it as it starts, uname and
 # /etc/os-release give it to programs, and the SDK's description carries it. Only the tree says what
-# it is, never the checkout's history, so a commit that changes nothing built builds the same image.
+# it is, never the checkout's history, so a commit alone compiles nothing again.
 fs = import('fs')
 desktop_version = fs.read('version.txt').strip()
 desktop_version_flag = '-DDESKTOP_VERSION="' + desktop_version + '"'
@@ -2312,10 +2312,23 @@ endforeach
 # What both modes install is gathered first, and what only the test media install beside it in
 # test_desktop_command; each mode's image is written further down.
 
+# When the latest commit was made, in seconds since 1970, which dates everything on the system volume
+# (building.md#the-system-volumes-dates). Asked on every build, and written only when it changed, so
+# a build at the same commit does not write the images again. The fallback, 2000-01-01, is for a
+# tree with no history. The data volume does not take it: a new Data.img discards what runs wrote.
+commit_date = vcs_tag(
+  command: ['git', 'log', '-1', '--format=%ct'],
+  input: 'tools/commit-date.txt.in',
+  output: 'commit-date.txt',
+  fallback: '946684800',
+)
+
 desktop_command = [
   mkdesktopfs_tool,
   '--output',
   '@OUTPUT0@',
+  '--date-file',
+  commit_date,
   '--label',
   'DESKTOPOS',
   '--uuid',
@@ -2329,7 +2342,7 @@ desktop_command = [
   # seal cheaper, since what is verified at mount is what is stored.
   '--compress',
 ]
-desktop_inputs = []
+desktop_inputs = [commit_date]
 test_desktop_command = []
 test_desktop_inputs = []
 
