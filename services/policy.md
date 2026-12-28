@@ -359,6 +359,7 @@ and what lets in less asks nothing:
 | `enableRemoteLogin` | turning it on | turning it off |
 | `limitRemoteLogin` | allowing the local network while it is on | allowing VPNs only |
 | `keepRemoteKey` | a key that could not log in, `run` where it was not allowed, and another profile | a new name, taking `run` away, and any profile in place of `Full access` |
+| `addRemoteComputer` | the key another computer offers | |
 | `removeRemoteKey` | | removing a key |
 
 A sheet about a key gives its name, type and fingerprint and says what it will be allowed. Don't
@@ -373,7 +374,8 @@ Allow, Escape and the sheet closing change nothing and fail the call with `kCanc
   it later: every program here that may use the agent could log in with it and have all the key is
   allowed. `keepRemoteKey` and `admitRemoteKey` ask the agent, and refuse when it does not answer.
 - **`admitRemoteKey`** is the [SSH server's](ssh.md) question about a key a client offers. The key is
-  compared as bytes with those kept, so nothing reads what a stranger sent.
+  compared as bytes with those kept, so nothing reads what a stranger sent except while
+  [a computer is being added](#adding-a-computer).
 - **The server** starts with the machine and ends at once while Remote Login is off. The service
   opens `ssh` when it is turned on, which starts the server again.
 
@@ -381,6 +383,25 @@ The record is `/User/State/Policy/RemoteLogin.json`, read for each use as the ap
 test suite writes it in place of the sheets, as `useRemoteLogin` does
 ([remote.cpp](../apps/testsuite/remote.cpp)). [remotelogin.h](policy/remotelogin.h) holds the rules,
 which the `policy remote login` host test checks.
+
+### Adding a computer
+
+**Add a Computer** on the Remote Login page adds a key without copying it. `addRemoteComputer` waits
+two minutes for a client to offer a key that is not kept, and the person runs `ssh` on the other
+computer meanwhile:
+
+1. `admitRemoteKey` answers `adding` for the key, if it is of a kind above, and the SSH server has
+   the client prove that it holds it.
+2. The server calls `offerRemoteKey`, and a sheet shows the key's fingerprint, the address it came
+   from, and this computer's fingerprint to compare with the one `ssh` shows there.
+3. When the person agrees, the key is kept with the name, profile and `run` the page gave, and the
+   client is logged in. Without a name it is named by the address.
+
+The first key offered is the only one asked about, and what the person answers ends the wait. If
+its client goes first, the sheet closes and the rest of the two minutes is for another. Until then
+anyone who may connect can offer a key and have a sheet shown, which is why the sheet says where the
+key came from and the wait is short. The wait also ends when Settings closes its connection, as
+Cancel does.
 
 ### Who is logged in
 

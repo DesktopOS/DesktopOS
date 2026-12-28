@@ -331,6 +331,9 @@ by its name, its fingerprint and when and from where it last logged in, with the
 profile](../../library/loader.md#sandbox-profiles) what it runs is under, whether it can start system
 programs, and Remove. Add a key takes the line of the other computer's `.pub` file, pasted or from
 the file Choose shows, and names the key by what the line ends with until another name is typed.
+**Add a Computer** takes none, and adds the key another computer offers when it runs `ssh` within two
+minutes, under the name typed or its address
+([adding a computer](../../services/policy.md#adding-a-computer)).
 
 Each control acts at once. What lets in more than before shows a sheet, and a control goes back to
 what is so where the person does not agree. Settings holds `policy:manage` for it.

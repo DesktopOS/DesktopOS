@@ -114,8 +114,8 @@ refused.
 [SSH server tests](sshserver.cpp) have the build machine log in to the guest.
 `useSshServer` runs commands and a shell on a terminal under two profiles, copies with rsync, scp
 and SFTP, forwards ports, opens Text UI on a second terminal, starts programs with `run`, ends a
-session, and checks who is refused and what keeps the machine awake
-([testing](../../services/ssh.md#testing)).
+session, offers a key while a computer is being added, and checks who is refused and what keeps the
+machine awake ([testing](../../services/ssh.md#testing)).
 
 [View tests](views.cpp) check [file views](../../services/files.md#file-views).
 `useRestrictedDirectories` restricts a directory channel on the data volume and on `/tmp` and

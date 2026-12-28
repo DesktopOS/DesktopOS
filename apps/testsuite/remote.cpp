@@ -3,6 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include "policycall.h"
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -255,10 +256,45 @@ int useRemoteLogin() {
     (void)remove.send().wait();
   }
 
+  // While a computer is being added, the person is asked about the first key offered that is not
+  // kept, for as long as the client that offered it is there.
+  auto add = [&](const char *profile) {
+    auto request = policy.addRemoteComputerRequest();
+    request.setProfile(profile);
+    auto answer = request.send().wait();
+    problem = answer.ok() ? answer.results().getProblem().cStr() : "";
+    return answer.status();
+  };
+  expect(add("No such profile"), kSuccess, "adding a computer under a profile there is not");
+  checks.expect(problem.empty(), false, "adding one under a profile there is not, no problem");
+  auto offer = policy.offerRemoteKeyRequest();
+  offer.setKey(capnp::Data::Reader(other.data(), other.size()));
+  offer.setAddress("10.0.2.2");
+  expect(offer.send().wait().status(), SystemCallError::kNotFound, "a key nothing waits for");
+  {
+    policy_test::PolicyCall adding(policy_test::addComputer);
+    checks.expect(policy_test::comesToAsk(policy, true), true, "waiting for a computer");
+    expect(add("Agent"), SystemCallError::kBusy, "waiting for another");
+    policy_test::PolicyCall offering(
+        [&](rpc::Policy::Client &server) -> base::Async<SystemCallError> {
+          auto request = server.offerRemoteKeyRequest();
+          request.setKey(capnp::Data::Reader(other.data(), other.size()));
+          request.setAddress("10.0.2.2");
+          co_return (co_await request.send()).status();
+        });
+    checks.expect(policy_test::comesToAsk(policy, false), true, "asking about a key");
+    offering.withdraw();
+    checks.expect(policy_test::comesToAsk(policy, true), true, "waiting once a client has gone");
+  }
+  checks.expect(policy_test::comesToAsk(policy, false), true, "no longer waiting");
+  expect(admit(other), SystemCallError::kNotFound, "a key nobody agreed to");
+
   // Turning it off, narrowing it and removing a key ask nothing.
   auto enable = policy.enableRemoteLoginRequest();
   enable.setEnabled(false);
   expect(enable.send().wait().status(), kSuccess, "turning Remote Login off");
+  expect(add("Agent"), kSuccess, "adding a computer with Remote Login off");
+  checks.expect(problem.empty(), false, "adding one with Remote Login off, no problem");
   auto limit = policy.limitRemoteLoginRequest();
   limit.setTunnels(true);
   expect(limit.send().wait().status(), kSuccess, "allowing VPNs only");

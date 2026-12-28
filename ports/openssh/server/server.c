@@ -232,7 +232,7 @@ int server_next(struct sshbuf *m, int *descriptor) {
   return poll(&ready, 1, 0) > 0 ? read_message(m, descriptor) : 0;
 }
 
-/* Whether the server answers yes to the message `m`. */
+/* What the server answers to the message `m` about a key: an enum ssh_answer. */
 static int server_agrees(int type, struct sshbuf *m) {
   u_char answer;
   int r;
@@ -241,7 +241,7 @@ static int server_agrees(int type, struct sshbuf *m) {
   server_receive(SSH_MESSAGE_ANSWER, m);
   if ((r = sshbuf_get_u8(m, &answer)) != 0)
     fatal_fr(r, "parse");
-  return answer != 0;
+  return answer;
 }
 
 static void log_to_server(LogLevel level, int forced, const char *text, void *context) {
@@ -313,9 +313,16 @@ int mm_user_key_allowed(struct ssh *ssh, struct passwd *pw, struct sshkey *key,
     fatal_fr(r, "assemble");
   allowed = server_agrees(SSH_MESSAGE_KEY, m);
   sshbuf_free(m);
+  /* The client has signed, and hears nothing more until the person has answered. */
+  if (allowed == SSH_ASKS && pubkey_auth_attempt &&
+      ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_BANNER)) != 0 ||
+       (r = sshpkt_put_cstring(ssh, "Allow this login on that computer's screen.\r\n")) != 0 ||
+       (r = sshpkt_put_cstring(ssh, "")) != 0 || (r = sshpkt_send(ssh)) != 0 ||
+       (r = ssh_packet_write_wait(ssh)) != 0))
+    sshpkt_fatal(ssh, r, "banner");
   if (allowed && authoptp != NULL && (*authoptp = sshauthopt_new_with_keys_defaults()) == NULL)
     fatal_f("sshauthopt_new_with_keys_defaults failed");
-  return allowed;
+  return allowed != SSH_REFUSED;
 }
 
 /*
@@ -338,7 +345,7 @@ int mm_sshkey_verify(const struct sshkey *key, const u_char *sig, size_t siglen,
     fatal_fr(r, "assemble");
   verified = server_agrees(SSH_MESSAGE_VERIFY, m);
   sshbuf_free(m);
-  return verified ? 0 : SSH_ERR_SIGNATURE_INVALID;
+  return verified == SSH_AGREED ? 0 : SSH_ERR_SIGNATURE_INVALID;
 }
 
 /* The computer has one user, whatever name a client asks for. */

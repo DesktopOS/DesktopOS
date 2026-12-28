@@ -40,7 +40,8 @@ public:
   Form::Page page();
   void attach(ui::WindowHost &host);
 
-  // Closes a dialog it shows and ends its wait on the Policy service, before the window is drained.
+  // Closes a dialog it shows and ends its waits on the Policy service, before the window is
+  // drained.
   void stop();
 
 private:
@@ -82,6 +83,10 @@ private:
   void keep(std::string line, std::string name, std::string profile, bool run,
             std::function<void()> made);
 
+  // Waits for another computer to run ssh, and adds the key it offers.
+  void addComputer();
+  void cancelAdding();
+
   // Shows each change to what the Policy service keeps, and to this computer's addresses, until
   // stopped.
   base::Task follow();
@@ -114,8 +119,11 @@ private:
   ui::State<std::string> line_{{}}, name_{{}}, profile_{{}};
   ui::State<bool> run_{false};
 
-  // The connections follow and followAddresses wait on.
-  std::shared_ptr<base::rpc::Client> policy_, network_;
+  // The connections follow and followAddresses wait on, and the one of a change being made.
+  std::shared_ptr<base::rpc::Client> policy_, network_, asking_;
+
+  // Whether the change being made is to add the computer that runs ssh.
+  bool waiting_ = false;
   bool busy_ = false, following_ = false, followingAddresses_ = false, stopped_ = false;
 };
 } // namespace desktop::settings

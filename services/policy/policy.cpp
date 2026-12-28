@@ -114,6 +114,9 @@ constexpr const char *kItemService = "bar.remotelogin";
 constexpr int kServerStarts = 5;
 constexpr auto kServerRetry = std::chrono::milliseconds(500);
 
+// How long Settings waits for a computer to add.
+constexpr auto kAddingTime = std::chrono::minutes(2);
+
 // The most windows one retainWindows names.
 constexpr size_t kMostWindows = 1024;
 
@@ -310,6 +313,38 @@ std::optional<Item> itemOf(::Item::Reader item) {
   read.write = item.getWrite();
   return read;
 }
+
+// A key a client offers while a computer is being added, and the sheet that asks about it. Kept by
+// the SSH server's call, and ended by the server closing its connection as the client goes.
+struct OfferedKey {
+  std::vector<uint8_t> key;
+  std::string address;
+  bool ended = false;
+  AllowSheet *sheet = nullptr;
+
+  void end() {
+    ended = true;
+    if (sheet) {
+      sheet->end();
+    }
+  }
+};
+
+// Settings' wait for a computer to add: what its key gets, whether the one who waits has gone,
+// whether the time is up, the key the person is asked about now, and what came of it. See
+// services/policy.md#adding-a-computer.
+struct AddingComputer {
+  AddingComputer(base::Executor &executor, RemoteKey wanted)
+      : wanted(std::move(wanted)), changed(executor) {}
+
+  const RemoteKey wanted;
+  bool ended = false;
+  bool late = false;
+  std::shared_ptr<OfferedKey> offered;
+  std::optional<SystemCallError> status;
+  std::string problem;
+  base::Waiters changed;
+};
 
 // Settings a program proposes to change: who it is, as Provider.connect gives it, and what it
 // proposes. Kept by the call that asks the person, and ended by its caller going.
@@ -1181,7 +1216,9 @@ public:
 
   // Keeps `key`, whose public key is as a line of a .pub file has it, once the person agrees if it
   // is given more than it has. kSuccess with `problem` a sentence for them if it cannot be kept.
-  base::Async<SystemCallError> keepRemoteKey(RemoteKey key, bool remote, std::string &problem) {
+  // `offered` is where the key came from if a client offered it.
+  base::Async<SystemCallError> keepRemoteKey(RemoteKey key, bool remote, std::string &problem,
+                                             OfferedKey *offered = nullptr) {
     auto read = ssh::readPublicKey(key.key, problem);
     if (!read) {
       co_return SystemCallError::kSuccess;
@@ -1193,8 +1230,7 @@ public:
       co_return SystemCallError::kSuccess;
     }
     settings::sandbox::Profile profile;
-    if (std::string error; !settings::sandbox::read(key.profile, profile, error)) {
-      problem = "There is no profile named " + key.profile + ".";
+    if (!readProfile(key.profile, profile, problem)) {
       co_return SystemCallError::kSuccess;
     }
     key.profile = profile.name;
@@ -1214,6 +1250,11 @@ public:
       request.name = "remote key sheet";
       request.title = known ? "Give " + key.name + " more access?"
                             : "Let " + key.name + " log in to this computer?";
+      if (offered) {
+        request.introduction = "ssh at " + offered->address + " offers this key:";
+        request.footnote = "This computer's fingerprint, which ssh shows when it first connects: " +
+                           fingerprintOf(remoteHost_);
+      }
       request.path = ssh::kindOf(read->type) + " " + fingerprintOf(read->blob);
       request.changes.push_back(
           profile.full ? "It can run programs, read and change your files, and use your keys."
@@ -1222,7 +1263,7 @@ public:
         request.changes.push_back("It can start system programs with all they can do, such as "
                                   "installing the system.");
       }
-      if (auto status = co_await agree(std::move(request), remote);
+      if (auto status = co_await agree(std::move(request), remote, offered);
           status != SystemCallError::kSuccess) {
         co_return status;
       }
@@ -1250,8 +1291,10 @@ public:
   }
 
   // The key kept as `offered`, as SSH sends it, for the SSH server; kNotFound while it is off or
-  // for a key not kept, and kAccessDenied for one the key agent holds.
-  base::Async<SystemCallError> admitRemoteKey(std::vector<uint8_t> offered, RemoteKey &key) {
+  // for a key not kept, and kAccessDenied for one the key agent holds. Sets `adding` instead for
+  // one not kept that `offerRemoteKey` would ask about.
+  base::Async<SystemCallError> admitRemoteKey(std::vector<uint8_t> offered, RemoteKey &key,
+                                              bool &adding) {
     auto kept = [&](const RemoteLogin &login) -> const RemoteKey * {
       // Compared as bytes, before anything reads what a stranger sent.
       auto text = keys::base64(offered);
@@ -1264,6 +1307,11 @@ public:
     };
     auto login = remoteLogin();
     const auto *found = kept(login);
+    if (std::string problem; !found && login.enabled && adding_ && !adding_->offered &&
+                             ssh::readPublicKey(std::span<const uint8_t>(offered), problem)) {
+      adding = true;
+      co_return SystemCallError::kSuccess;
+    }
     if (!found) {
       co_return SystemCallError::kNotFound;
     }
@@ -1277,6 +1325,76 @@ public:
     login = remoteLogin();
     found = kept(login);
     if (!found) {
+      co_return SystemCallError::kNotFound;
+    }
+    key = *found;
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Has the first key a client offers that is not kept asked about, for `kAddingTime`, and kept as
+  // `adding` says if the person agrees. One at a time.
+  base::Async<SystemCallError> addRemoteComputer(std::shared_ptr<AddingComputer> adding,
+                                                 bool remote) {
+    if (remote) {
+      co_return SystemCallError::kRemote;
+    }
+    if (adding_) {
+      co_return SystemCallError::kBusy;
+    }
+    settings::sandbox::Profile profile;
+    if (!readProfile(adding->wanted.profile, profile, adding->problem)) {
+      co_return SystemCallError::kSuccess;
+    }
+    if (!remoteLogin().enabled) {
+      adding->problem = "Turn on Remote Login first.";
+      co_return SystemCallError::kSuccess;
+    }
+    adding_ = adding;
+    executor_.spawn(limitAdding(adding));
+    while (!adding->ended && !adding->status && (!adding->late || adding->offered)) {
+      co_await adding->changed;
+    }
+    adding_.reset();
+    if (adding->offered) {
+      adding->offered->end();
+      nudge();
+    }
+    co_return adding->status.value_or(adding->ended ? SystemCallError::kCanceled
+                                                    : SystemCallError::kTimedOut);
+  }
+
+  // Asks the person about a key a client has proved it holds, for the computer being added, and
+  // gives it as it is kept. One whose client goes before they answer leaves the wait for another to
+  // go on.
+  base::Async<SystemCallError> offerRemoteKey(std::shared_ptr<OfferedKey> offered, RemoteKey &key) {
+    auto adding = adding_;
+    std::string problem;
+    auto read = ssh::readPublicKey(std::span<const uint8_t>(offered->key), problem);
+    if (!adding || adding->offered || !read || !remoteLogin().enabled) {
+      co_return SystemCallError::kNotFound;
+    }
+    adding->offered = offered;
+    auto wanted = adding->wanted;
+    wanted.key = read->text();
+    if (wanted.name.empty()) {
+      wanted.name = offered->address;
+    }
+    auto status = co_await keepRemoteKey(std::move(wanted), false, problem, offered.get());
+    adding->offered.reset();
+    if (!offered->ended || (status == SystemCallError::kSuccess)) {
+      adding->status = status;
+      adding->problem = problem;
+    }
+    adding->changed.notify();
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    if (!problem.empty()) {
+      co_return SystemCallError::kAccessDenied;
+    }
+    auto login = remoteLogin();
+    const auto *found = login.find(read->text());
+    if (!login.enabled || !found) {
       co_return SystemCallError::kNotFound;
     }
     key = *found;
@@ -1334,19 +1452,44 @@ public:
 private:
   // Asks the person to agree to `request` once no other sheet is shown: kSuccess if they do,
   // kCanceled if not, kNoCall if it could not be shown, or kRemote at once for a `remote` session.
-  base::Async<SystemCallError> agree(Request request, bool remote) {
+  // The sheet closes, and they have not agreed, if the client that `offered` a key goes.
+  base::Async<SystemCallError> agree(Request request, bool remote, OfferedKey *offered = nullptr) {
     if (remote) {
       co_return SystemCallError::kRemote;
     }
-    while (busy_) {
+    while (busy_ && !(offered && offered->ended)) {
       co_await turn_;
     }
+    if (offered && offered->ended) {
+      co_return SystemCallError::kCanceled;
+    }
     std::optional<bool> answer;
-    if (auto status = co_await ask(std::move(request), answer);
+    if (auto status =
+            co_await ask(std::move(request), answer, nullptr, offered ? &offered->sheet : nullptr);
         status != SystemCallError::kSuccess) {
       co_return status;
     }
     co_return answer.value_or(false) ? SystemCallError::kSuccess : SystemCallError::kCanceled;
+  }
+
+  // Reads the sandbox profile `name`, or sets `problem` to a sentence for the person.
+  static bool readProfile(const std::string &name, settings::sandbox::Profile &profile,
+                          std::string &problem) {
+    std::string error;
+    if (!settings::sandbox::read(name, profile, error)) {
+      problem = "There is no profile named " + name + ".";
+      return false;
+    }
+    return true;
+  }
+
+  // Ends the wait for a computer to add once its time is up, unless a key is being asked about.
+  base::Task limitAdding(std::shared_ptr<AddingComputer> adding) {
+    auto timer = base::Timer::create();
+    timer.setAfter(kAddingTime);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    adding->late = true;
+    adding->changed.notify();
   }
 
   // Whether this computer's key agent holds `key`, so that programs here could log in with it, or
@@ -1749,6 +1892,9 @@ private:
   uint64_t lastSession_ = 0;
   std::vector<uint8_t> remoteHost_;
   bool starting_ = false;
+
+  // The wait for a computer to add, while there is one.
+  std::shared_ptr<AddingComputer> adding_;
   bar::Publisher item_;
 };
 
@@ -1793,6 +1939,14 @@ public:
     }
     if (proposal_) {
       proposal_->end();
+      keeper_.nudge();
+    }
+    if (adding_) {
+      adding_->ended = true;
+      adding_->changed.notify();
+    }
+    if (offered_) {
+      offered_->end();
       keeper_.nudge();
     }
   }
@@ -2461,7 +2615,53 @@ public:
     }
     auto offered = context.params().getKey();
     RemoteKey key;
-    auto status = co_await keeper_.admitRemoteKey({offered.begin(), offered.end()}, key);
+    auto adding = false;
+    auto status = co_await keeper_.admitRemoteKey({offered.begin(), offered.end()}, key, adding);
+    if (adding) {
+      context.results().setAdding(true);
+    } else if (status == SystemCallError::kSuccess) {
+      fillRemoteKey(context.results().initKey(), key);
+    }
+    answer(context, status);
+    co_return;
+  }
+
+  base::rpc::Handled addRemoteComputer(AddRemoteComputerContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    if (adding_) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    auto params = context.params();
+    auto adding = std::make_shared<AddingComputer>(
+        keeper_.executor(),
+        RemoteKey{{}, params.getName().cStr(), params.getProfile().cStr(), params.getRun()});
+    adding_ = adding;
+    auto status = co_await keeper_.addRemoteComputer(adding, identity_.remote);
+    adding_.reset();
+    context.results().setProblem(adding->problem.c_str());
+    answer(context, status);
+    co_return;
+  }
+
+  base::rpc::Handled offerRemoteKey(OfferRemoteKeyContext context) override {
+    if (!maySsh(context)) {
+      co_return;
+    }
+    if (offered_) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    auto params = context.params();
+    auto offered = std::make_shared<OfferedKey>();
+    offered->key.assign(params.getKey().begin(), params.getKey().end());
+    offered->address = params.getAddress().cStr();
+    offered_ = offered;
+    RemoteKey key;
+    auto status = co_await keeper_.offerRemoteKey(offered, key);
+    offered_.reset();
     if (status == SystemCallError::kSuccess) {
       fillRemoteKey(context.results().initKey(), key);
     }
@@ -2616,6 +2816,11 @@ private:
 
   // What it proposed and waits for an answer to.
   std::shared_ptr<ProposalAsk> proposal_;
+
+  // Its wait for a computer to add, if it is Settings', and the key it has the person asked about,
+  // if it is the SSH server.
+  std::shared_ptr<AddingComputer> adding_;
+  std::shared_ptr<OfferedKey> offered_;
 
   // The pairing sheet pairDevice is showing, or waiting to show.
   std::shared_ptr<PairingSheet> pairing_;

@@ -6,6 +6,7 @@
  *   Logging in from another computer
  *   Desktop Test Suite
  **********************************************************/
+#include "policycall.h"
 #include <base/commandline.h>
 #include <base/log.h>
 #include <base/registry.h>
@@ -432,6 +433,20 @@ int useSshServer() {
     said = run({"ssh", "-n", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
                 "-o", "UserKnownHostsFile=/dev/null", address, "print in"});
     suite.expect((said.status == 255) && !contains(said, "Permission denied"), address, said);
+  }
+
+  // Another key waits for the person while a computer is being added, and is refused when that is
+  // called off.
+  {
+    policy_test::PolicyCall adding(policy_test::addComputer);
+    suite.expect(policy_test::comesToAsk(policy, true), "adding a computer", {});
+    std::thread offering([&] { said = suite.command("print in", R"(, "key": "stranger")"); });
+    auto asked = policy_test::comesToAsk(policy, false);
+    adding.withdraw();
+    offering.join();
+    suite.expect(asked && (said.status == 255) && contains(said, "Permission denied") &&
+                     contains(said, "Allow this login"),
+                 "a stranger while a computer is added", said);
   }
 
   // Another key is refused, as is this one where only VPNs may log in, once the server hears so,

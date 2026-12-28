@@ -38,7 +38,7 @@ enum ssh_message {
 
   /* From SshLogin. Whether a public key may log in, and whether a signature shows that the client
    * holds it: the key, the signature, what it signs and its algorithm. Each is answered with a
-   * byte, nonzero for yes. */
+   * byte, an enum ssh_answer. */
   SSH_MESSAGE_KEY = 4,
   SSH_MESSAGE_VERIFY = 5,
   SSH_MESSAGE_ANSWER = 6,
@@ -71,6 +71,11 @@ enum ssh_message {
   SSH_MESSAGE_RUN = 13,
   SSH_MESSAGE_ENDED = 14,
 };
+
+/* What is said of a key: that it may not log in, that it may, and of SSH_MESSAGE_KEY alone, that it
+ * may once the person at the computer agrees, who is asked when the client has shown it holds it.
+ */
+enum ssh_answer { SSH_REFUSED = 0, SSH_AGREED = 1, SSH_ASKS = 2 };
 
 /* What became of a second terminal: there is one, the client has no terminal to have one over, that
  * already has one, or it answered nothing. */

@@ -265,7 +265,10 @@ interface Policy {
   # the client prove it holds it. kNotFound for a key that may not log in, or while Remote Login is
   # off; kAccessDenied for one this computer's key agent holds, which every program here could use.
   # The SSH server's.
-  admitRemoteKey @34 (key :Data) -> (key :RemoteKey);
+  #
+  # With `adding` the key is not kept, so `key` says nothing, but addRemoteComputer waits for one:
+  # once the client has proved it holds it, offerRemoteKey asks the person.
+  admitRemoteKey @34 (key :Data) -> (key :RemoteKey, adding :Bool);
 
   # Notes that `key` logged in from `address`, and answers once its session is to end: the person ended
   # it, took the key away or turned Remote Login off. The session is listed until then, or until the
@@ -279,6 +282,21 @@ interface Policy {
 
   # Ends the session `session`, as RemoteSession numbers it. kNotFound if it has ended. Settings'.
   endRemoteSession @37 (session :UInt64) -> ();
+
+  # Waits two minutes for a client to offer a key that is not kept, asks the person about the first,
+  # and lets it log in if they agree, as `name`, or without one as the address it came from, and with
+  # `profile` and `run` as keepRemoteKey has them. `problem` is as there. The caller closing its
+  # connection ends the wait. Settings'.
+  #
+  # kTimedOut if none was offered, kCanceled if the person did not agree, kBusy while another waits,
+  # and kRemote for a caller in a remote session.
+  addRemoteComputer @38 (name :Text, profile :Text, run :Bool) -> (problem :Text);
+
+  # Asks the person about `key`, which a client at `address` has proved it holds, for
+  # addRemoteComputer, and answers what it may do once they agree. The caller closing its connection
+  # withdraws the question. kNotFound if nothing waits for a key, kCanceled if they did not agree,
+  # and kAccessDenied if it could not be kept. The SSH server's.
+  offerRemoteKey @39 (key :Data, address :Text) -> (key :RemoteKey);
 }
 
 # Who may log in to this computer from another. See services/policy.md#remote-login.

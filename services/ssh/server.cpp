@@ -234,9 +234,19 @@ public:
     if (!answer.ok()) {
       return std::nullopt;
     }
-    auto admitted = answer.results().getKey();
-    return AdmittedKey{admitted.getKey().cStr(), admitted.getName().cStr(),
-                       admitted.getProfile().cStr(), admitted.getRun()};
+    if (answer.results().getAdding()) {
+      AdmittedKey asked;
+      asked.asks = true;
+      return asked;
+    }
+    return admitted(answer.results().getKey());
+  }
+
+  void offer(Connection &connection, const Bytes &key) override {
+    base::logInfo("%s offers a key for the computer being added.",
+                  connection.peer().text().c_str());
+    executor_.post(
+        [this, session = connection.session(), key] { executor_.spawn(offerKey(session, key)); });
   }
 
   std::chrono::seconds wait(const Address &address) override {
@@ -329,7 +339,8 @@ public:
 
 private:
   // A connection and the thread that serves it. `followed` is what the Policy service knows its
-  // session by: a connection of its own, which lasts as long.
+  // session by, or before it has one the key the person is asked about: a connection of its own,
+  // which lasts as long.
   struct Served {
     std::unique_ptr<Connection> connection;
     std::thread thread;
@@ -607,35 +618,78 @@ private:
     }
   }
 
+  static AdmittedKey admitted(::RemoteKey::Reader key) {
+    return {key.getKey().cStr(), key.getName().cStr(), key.getProfile().cStr(), key.getRun()};
+  }
+
+  // Opens a connection to the Policy service that lasts as long as `session`'s. Nothing if it has
+  // ended, or if the service cannot be reached.
+  base::Async<std::shared_ptr<base::rpc::Client>> followedBy(uint64_t session) {
+    auto opened = co_await base::openService(executor_, "policy");
+    if (!opened.ok()) {
+      base::logWarning("The Policy service could not be reached: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+    std::lock_guard held(lock_);
+    auto *served = find(session);
+    if (!served) {
+      co_return nullptr;
+    }
+    served->followed = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                           rpc::Policy::kInterfaceId);
+    served->followed->start();
+    co_return served->followed;
+  }
+
+  // Has the Policy service ask the person about a key whose holder has proved it is theirs, until
+  // the client goes, and tells the connection. See services/ssh.md#adding-a-computer.
+  base::Task offerKey(uint64_t session, Bytes key) {
+    auto transport = co_await followedBy(session);
+    std::optional<AdmittedKey> agreed;
+    if (transport) {
+      std::string address;
+      {
+        std::lock_guard held(lock_);
+        if (auto *served = find(session)) {
+          address = served->connection->peer().text();
+        }
+      }
+      rpc::Policy::Client policy(*transport);
+      auto request = policy.offerRemoteKeyRequest();
+      request.setKey(capnp::Data::Reader(key.data(), key.size()));
+      request.setAddress(address.c_str());
+      auto answer = co_await request.send();
+      if (answer.ok()) {
+        agreed = admitted(answer.results().getKey());
+      }
+      transport->close();
+    }
+    std::lock_guard held(lock_);
+    if (auto *served = find(session)) {
+      served->connection->decided(std::move(agreed));
+    }
+  }
+
   // Has the Policy service know who is logged in, and ends the session when it says to: when the
   // person ended it or took its key away, or when the service is gone, which leaves nobody to.
   base::Task follow(uint64_t session) {
-    auto opened = co_await base::openService(executor_, "policy");
-    std::shared_ptr<base::rpc::Client> transport;
-    std::string key;
-    std::string address;
-    {
-      std::lock_guard held(lock_);
-      auto *served = find(session);
-      if (!served) {
-        co_return;
+    if (auto transport = co_await followedBy(session)) {
+      std::string key;
+      std::string address;
+      {
+        std::lock_guard held(lock_);
+        if (auto *served = find(session)) {
+          key = served->connection->loggedIn()->key;
+          address = served->connection->peer().text();
+        }
       }
-      if (!opened.ok()) {
-        served->connection->end();
-        co_return;
-      }
-      transport = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
-                                                      rpc::Policy::kInterfaceId);
-      served->followed = transport;
-      key = served->connection->loggedIn()->key;
-      address = served->connection->peer().text();
+      rpc::Policy::Client policy(*transport);
+      auto request = policy.remoteSessionRequest();
+      request.setKey(key.c_str());
+      request.setAddress(address.c_str());
+      (void)co_await request.send();
     }
-    transport->start();
-    rpc::Policy::Client policy(*transport);
-    auto request = policy.remoteSessionRequest();
-    request.setKey(key.c_str());
-    request.setAddress(address.c_str());
-    (void)co_await request.send();
     std::lock_guard held(lock_);
     if (auto *served = find(session)) {
       served->connection->end();

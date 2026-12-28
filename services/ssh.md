@@ -40,10 +40,11 @@ SshServer believes none of what it says:
 - **Signing with this computer's key.** Only something as long as a key exchange's hash, once per
   login. It names the connection from then on.
 - **Whether a key may log in** is the Policy service's answer (`Policy.admitRemoteKey`), which
-  compares the key as bytes with those it keeps.
+  compares the key as bytes with those it keeps, or says that
+  [a computer is being added](#adding-a-computer).
 - **Whether the client holds the key.** SshServer checks the signature itself, with OpenSSH's code,
-  and only for a key that may log in. What is signed has to be a request to log in with that key on
-  the connection it signed the hash of (`readLogin` in [guard.h](ssh/guard.h)).
+  and only for a key that may log in or be added. What is signed has to be a request to log in with
+  that key on the connection it signed the hash of (`readLogin` in [guard.h](ssh/guard.h)).
 
 Once a client has logged in, SshLogin hands over the connection's keys and counters, SshServer ends
 it, and SshSession goes on where it stopped, on the same socket. SshServer starts SshSession as a
@@ -149,6 +150,19 @@ This computer's own key is made the first time Remote Login is on, held by the k
 on the user volume, so the computer has one key whichever system is booted. SshServer cannot read
 it, only have the agent sign with it. Settings shows its fingerprint, which a client shows before it
 connects for the first time.
+
+### Adding a computer
+
+A key is added from its `.pub` file, or by having the other computer offer it: choose **Add a
+Computer** in Settings and run `ssh` there within two minutes. Once the client has shown that it
+holds the key, SshServer passes the key to the Policy service, which
+[asks the person](policy.md#adding-a-computer), and `ssh` says "Allow this login on that computer's
+screen." It is logged in when they agree and refused when they do not. They have two minutes, and
+the sheet closes if `ssh` is stopped.
+
+Only while a computer is being added does SshServer check a signature by a key nobody has added.
+
+### After a restart
 
 Once a password is set, the agent's store is [encrypted](keys.md#the-store), so after a restart
 nobody can log in until the password has been typed at the computer. From then on they can, while

@@ -33,8 +33,9 @@ using Clock = std::chrono::steady_clock;
 constexpr const char *kLogin = "SshLogin";
 constexpr const char *kSession = "SshSession";
 
-// How long a client has to log in, how long SshSession has to end once the client has gone, and how
-// long the client has to take the last of what was written to it.
+// How long a client has to log in, and again once the person is asked about its key, how long
+// SshSession has to end once the client has gone, and how long the client has to take the last of
+// what was written to it.
 constexpr auto kLoginTime = std::chrono::minutes(2);
 constexpr auto kEndTime = std::chrono::seconds(10);
 constexpr auto kDrainTime = std::chrono::seconds(5);
@@ -116,6 +117,7 @@ void Connection::run() {
 
   // Whoever still waits for a terminal is told there is none.
   begun_ = false;
+  offering_ = false;
   work();
   if (auto opened = std::exchange(opening_, nullptr)) {
     opened({});
@@ -180,6 +182,15 @@ void Connection::finished(uint32_t terminal, int status, std::string text) {
       message.u32(static_cast<uint32_t>(status));
       message.text(text);
       (void)say(SSH_MESSAGE_ENDED, message.bytes);
+    }
+  });
+}
+
+void Connection::decided(std::optional<AdmittedKey> key) {
+  leave([this, key = std::move(key)] {
+    if (std::exchange(offering_, false)) {
+      loggedIn_ = key;
+      (void)tell(key ? SSH_AGREED : SSH_REFUSED);
     }
   });
 }
@@ -414,12 +425,22 @@ void Connection::serve() {
     }
 
     auto began = begun_;
+    auto offering = offering_;
     if ((waits[2].revents & kReadable) && !hear()) {
       drain();
       return;
     }
     if (!began && begun_ && !in_.told) {
       limited = false;
+    }
+    if (offering_) {
+      // Nothing is asked for a client that has gone.
+      if (in_.ended) {
+        return;
+      }
+      if (!offering) {
+        deadline = Clock::now() + kLoginTime;
+      }
     }
     if (limited && (Clock::now() >= deadline)) {
       if (!begun_) {
@@ -560,37 +581,43 @@ bool Connection::answer(uint8_t type, std::span<const uint8_t> content) {
     std::span<const uint8_t> state;
     return loggedIn_ && keys::Reader(content).string(state) && startSession(state);
   }
-  if (loggedIn_ || (++questions_ > kMostQuestions)) {
+  if (loggedIn_ || offering_ || (++questions_ > kMostQuestions)) {
     return false;
   }
-  auto agreed = false;
   if (type == SSH_MESSAGE_KEY) {
-    agreed = admits(content);
-  } else if (type == SSH_MESSAGE_VERIFY) {
-    agreed = verifies(content);
-  } else {
+    return tell(admits(content));
+  }
+  if (type != SSH_MESSAGE_VERIFY) {
     return false;
   }
-  uint8_t given = agreed ? 1 : 0;
-  return say(SSH_MESSAGE_ANSWER, {&given, 1});
+  auto given = verifies(content);
+  // The answer comes from the person instead (decided).
+  offering_ = given == SSH_ASKS;
+  return offering_ || tell(given);
 }
 
-bool Connection::admits(std::span<const uint8_t> content) {
+bool Connection::tell(ssh_answer given) {
+  auto byte = static_cast<uint8_t>(given);
+  return say(SSH_MESSAGE_ANSWER, {&byte, 1});
+}
+
+ssh_answer Connection::admits(std::span<const uint8_t> content) {
   std::span<const uint8_t> key;
   if (!keys::Reader(content).string(key)) {
-    return false;
+    return SSH_REFUSED;
   }
   auto admitted = host_.admit(key);
   Bytes named(key.begin(), key.end());
   if (!admitted) {
     admitted_.erase(named);
-    return false;
+    return SSH_REFUSED;
   }
+  auto given = admitted->asks ? SSH_ASKS : SSH_AGREED;
   admitted_[std::move(named)] = std::move(*admitted);
-  return true;
+  return given;
 }
 
-bool Connection::verifies(std::span<const uint8_t> content) {
+ssh_answer Connection::verifies(std::span<const uint8_t> content) {
   keys::Reader reader(content);
   std::span<const uint8_t> key;
   std::span<const uint8_t> signature;
@@ -598,7 +625,7 @@ bool Connection::verifies(std::span<const uint8_t> content) {
   std::string_view algorithm;
   if (!reader.string(key) || !reader.string(signature) || !reader.string(data) ||
       !reader.text(algorithm)) {
-    return false;
+    return SSH_REFUSED;
   }
 
   // Only a key the Policy service said may log in is looked at any further, as is only a request to
@@ -609,11 +636,15 @@ bool Connection::verifies(std::span<const uint8_t> content) {
       !ssh_signature_verifies(key.data(), key.size(), signature.data(), signature.size(),
                               data.data(), data.size(), std::string(algorithm).c_str())) {
     base::logInfo("%s did not prove that it holds the key it offered.", peer_.text().c_str());
-    return false;
+    return SSH_REFUSED;
+  }
+  user_ = *user;
+  if (admitted->second.asks) {
+    host_.offer(*this, admitted->first);
+    return SSH_ASKS;
   }
   loggedIn_ = admitted->second;
-  user_ = *user;
-  return true;
+  return SSH_AGREED;
 }
 
 bool Connection::signs(std::span<const uint8_t> content) {

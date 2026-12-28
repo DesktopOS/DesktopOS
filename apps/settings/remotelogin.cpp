@@ -41,6 +41,10 @@ std::string describe(SystemCallError status) {
     return "Answer this at the computer.";
   case SystemCallError::kNoCall:
     return "There is no screen to ask on.";
+  case SystemCallError::kBusy:
+    return "A computer is being added already.";
+  case SystemCallError::kTimedOut:
+    return "No computer connected.";
   default:
     return "Could not change that: error " + std::to_string(static_cast<long>(status)) + ".";
   }
@@ -78,6 +82,7 @@ void RemoteLoginPage::stop() {
   if (dialog_) {
     dialog_->cancel();
   }
+  cancelAdding();
   for (const auto &connection : {policy_, network_}) {
     if (connection) {
       connection->close();
@@ -170,14 +175,18 @@ base::Async<bool> RemoteLoginPage::run(Ask ask, std::function<void()> made) {
   auto status = opened.status();
   std::string problem;
   if (opened.ok()) {
-    base::rpc::Client transport(executor_, opened.handles.service.take(),
-                                rpc::Policy::kInterfaceId);
-    rpc::Policy::Client policy(transport);
-    transport.start();
+    asking_ = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                  rpc::Policy::kInterfaceId);
+    // Held past cancelAdding(), since a call it cancels resumes after it.
+    auto transport = asking_;
+    rpc::Policy::Client policy(*transport);
+    transport->start();
     status = co_await ask(policy, problem);
-    transport.stop();
+    transport->close();
+    asking_.reset();
   }
   busy_ = false;
+  waiting_ = false;
   if (status != SystemCallError::kSuccess) {
     status_ = describe(status);
   } else {
@@ -208,6 +217,41 @@ void RemoteLoginPage::keep(std::string line, std::string name, std::string profi
         co_return answer.status();
       },
       std::move(made));
+}
+
+void RemoteLoginPage::addComputer() {
+  if (!host_ || busy_ || stopped_) {
+    return;
+  }
+  waiting_ = true;
+  status_.clear();
+  perform(
+      [this, name = name_.get(), profile = profile_.get(), run = run_.get()](
+          rpc::Policy::Client &policy, std::string &problem) -> base::Async<SystemCallError> {
+        if (!waiting_) {
+          co_return SystemCallError::kCanceled;
+        }
+        auto request = policy.addRemoteComputerRequest();
+        request.setName(name.c_str());
+        request.setProfile(profile.c_str());
+        request.setRun(run);
+        auto answer = co_await request.send();
+        if (answer.ok()) {
+          problem = answer.results().getProblem().cStr();
+        }
+        // cancelAdding closed the connection.
+        co_return waiting_ ? answer.status() : SystemCallError::kCanceled;
+      },
+      [this] {
+        name_.set({});
+        run_.set(false);
+      });
+}
+
+void RemoteLoginPage::cancelAdding() {
+  if (std::exchange(waiting_, false) && asking_) {
+    asking_->close();
+  }
 }
 
 base::Task RemoteLoginPage::follow() {
@@ -493,6 +537,17 @@ ui::Element RemoteLoginPage::listed(const Key &key, size_t index) {
 
 ui::Element RemoteLoginPage::adding() {
   using namespace ui;
+  if (waiting_) {
+    auto cancel = button("remote-wait-cancel", "Cancel", {lifetime_.token(), [this] {
+                                                            cancelAdding();
+                                                            host_->invalidate();
+                                                          }});
+    return column("remote-adding",
+                  {label("remote-add-heading", "Add a key", LabelStyle::Heading),
+                   paragraph("remote-wait", "On the other computer, run ssh with the address above "
+                                            "within two minutes."),
+                   row("remote-add-buttons", {std::move(cancel)})});
+  }
   std::vector<Element> rows;
   auto line = field("remote-add-line", "Public key", line_.bind(),
                     {.compact = true,
@@ -523,8 +578,12 @@ ui::Element RemoteLoginPage::adding() {
                        });
                      }},
                     !busy_ && !line_.get().empty() && !name_.get().empty());
+  auto wait = button("remote-add-computer", "Add a Computer",
+                     {lifetime_.token(), [this] { addComputer(); }},
+                     !busy_ && enabled_ && line_.get().empty());
+  wait.tooltip = "Adds the key another computer offers when it runs ssh.";
   return column("remote-adding", {label("remote-add-heading", "Add a key", LabelStyle::Heading),
                                   grid("remote-add-fields", std::move(rows)), std::move(run),
-                                  row("remote-add-buttons", {std::move(add)})});
+                                  row("remote-add-buttons", {std::move(add), std::move(wait)})});
 }
 } // namespace desktop::settings

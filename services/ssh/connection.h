@@ -42,6 +42,10 @@ struct AdmittedKey {
   // The sandbox profile its session runs under, and whether it may start programs as themselves.
   std::string profile;
   bool run = false;
+
+  // Whether the person at the computer has to agree first, once the client has proved it holds the
+  // key, until when nothing above is known.
+  bool asks = false;
 };
 
 // A terminal in a session for a program SshServer starts there, or has the Open service start: the
@@ -69,6 +73,10 @@ public:
 
   // What the key a client offers may do, or nothing for one that may not log in.
   virtual std::optional<AdmittedKey> admit(std::span<const uint8_t> key) = 0;
+
+  // Has the person asked about a key that `asks`, and the connection told what they said
+  // (Connection::decided).
+  virtual void offer(Connection &connection, const Bytes &key) = 0;
 
   // The environment what a session starts begins with.
   virtual const std::vector<std::string> &environment() const = 0;
@@ -115,6 +123,9 @@ public:
   void openTerminal(std::function<void(SessionTerminal)> opened);
   void started(uint32_t terminal, base::Process program);
   void finished(uint32_t terminal, int status, std::string text);
+
+  // As those: what the key the person was asked about may do, or nothing if it may not log in.
+  void decided(std::optional<AdmittedKey> key);
 
   const Address &peer() const { return peer_; }
   const Address &local() const { return local_; }
@@ -167,8 +178,9 @@ private:
   bool start(const char *name, const Launch &launch, const Bytes &message);
   bool hear();
   bool answer(uint8_t type, std::span<const uint8_t> content);
-  bool admits(std::span<const uint8_t> content);
-  bool verifies(std::span<const uint8_t> content);
+  bool tell(ssh_answer given);
+  ssh_answer admits(std::span<const uint8_t> content);
+  ssh_answer verifies(std::span<const uint8_t> content);
   bool signs(std::span<const uint8_t> content);
   void note(std::span<const uint8_t> content);
   bool say(uint8_t type, std::span<const uint8_t> content, int descriptor = -1);
@@ -214,6 +226,9 @@ private:
   Bytes identifier_;
   std::map<Bytes, AdmittedKey> admitted_;
   unsigned questions_ = 0;
+
+  // Whether the person is being asked about a key, whose answer SshLogin waits for.
+  bool offering_ = false;
   unsigned lines_ = 0;
   std::optional<AdmittedKey> loggedIn_;
   std::string user_;
