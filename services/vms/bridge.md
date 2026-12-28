@@ -158,7 +158,9 @@ are gone ([worker/applications.cpp](worker/applications.cpp)). The entries stay 
   [shared](../vms.md#shared-folders) as the folder a command runs in is, asking if it is not yet. A
   file in `/Volumes/Linux` is opened at its path in Linux.
 
-An entry a person removes is kept again when Linux next starts.
+Packages bring applications nobody asked for, such as `xterm`'s UXTerm. A person
+[hides](../../apps/shell/launcher.md#hidden-applications) one from the launcher, and it stays hidden
+however often its entry is kept again.
 
 ## Notifications
 

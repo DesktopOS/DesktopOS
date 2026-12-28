@@ -50,9 +50,8 @@ interface Policy {
   # or in a file dialog, forgetFolder too. What they take away applies from the application's next
   # start.
 
-  # Every application anything is kept for: its answers, its recent documents, the folders chosen
-  # for it and the entries it keeps, ordered by name; and every answer about the person's keys, by
-  # sandbox.
+  # Every application anything is kept for but its entries: its answers, its recent documents and
+  # the folders chosen for it, ordered by name; and every answer about the person's keys, by sandbox.
   list @4 () -> (applications :List(Kept), keys :List(KeyAnswer));
 
   # Declines what was approved for `program`, so its next start does without it. kNotFound if it
@@ -136,8 +135,7 @@ interface Policy {
   entries @15 (application :Text) -> (entries :List(Open.KeptEntry));
 
   # Forgets the entry kept for `application` as `id`, as the application asks through
-  # Open.forgetEntry or a person does on the Privacy page. kAccessDenied without `policy:open` or
-  # `policy:manage`; kNotFound if it keeps no such entry.
+  # Open.forgetEntry. kAccessDenied without `policy:open`; kNotFound if it keeps no such entry.
   forgetEntry @16 (application :Text, id :Text) -> ();
 
   # Shows the boot file sheet on the trusted path, asking whether `application`, named as the Loader
@@ -302,7 +300,6 @@ struct Kept {
   declined @2 :List(Item);
   recent @3 :List(KeptFile);
   folders @4 :List(KeptFolder);
-  entries @5 :List(Open.KeptEntry);
 }
 
 # One of an application's recent documents: a file or folder it was given.

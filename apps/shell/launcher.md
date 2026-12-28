@@ -15,7 +15,7 @@ The launcher shows a list of menus, the current window's, **Apps**, **Clipboard*
   [below](#the-current-windows-commands). Absent without a current window, or for one that gives
   none.
 - **Apps** lists the applications installed on the system volume and the user volume, in
-  alphabetical order.
+  alphabetical order, but for those a person [hid](#hidden-applications).
 - **Clipboard** lists what was copied; see [below](#the-clipboard-menu). Super+Shift+V opens the
   launcher at it.
 - **Workspaces** lists the compositor's workspaces in order, the shown one chosen and the first
@@ -57,6 +57,23 @@ command line (`Open.command`, which the Shell's `open:command` allows), and the 
 itself: with what its own manifest gives it and what an
 [opened program](../../library/loader.md#opened-programs) sees, never with the Shell's authority.
 A program the Open service starts that opens no windows gets a Terminal window of its own.
+
+### Hidden applications
+
+Shift+Delete on an application's row hides it: it leaves **Apps** and the launcher's search, and the
+bar says that the [Launcher page](../settings/README.md#launcher) of Settings shows it again. What
+is hidden is the `system.launcher.hidden` setting ([launcher.json](launcher.json)), which the Shell
+follows, and names each entry by its identity (`applications::Entry::identity`): its program's, a
+name under `/Desktop` or a path in a bundle, with the entry's arguments after it, or for an entry an
+application [keeps for itself](../../services/open.md#kept-entries), that program, `//` and the
+entry's id.
+
+The choice is a person's and not part of the entry, so an application that keeps its entry again, as
+Linux does for each of [its applications](../../services/vms/bridge.md#applications) whenever it
+starts, does not bring it back. It outlasts the application too: one installed again is still
+hidden, and the Launcher page lists it. Hiding is only from the launcher and the list of
+[Text UI](../tui/README.md#opening-applications). A hidden application still opens files and URLs,
+stays on Quick Launch, and gives its windows their name and icon.
 
 ### Running a command
 
@@ -272,7 +289,8 @@ Super+Space, the Copilot key or a keyboard's launcher key reaches the Shell as a
 
 - On the build machine: the model's matching, ordering, confirmation, keys, history and Run row
   (`launcher model`); parsing the `application` section (`service manifests`); the catalog's
-  reserved names, refusals and lookups (`application catalog`); HUD placement (the seat test); blending a
+  reserved names, refusals, lookups and entries' identities (`application catalog`); hiding and
+  showing an application (`settings`); HUD placement (the seat test); blending a
   translucent window (the scene test); the Super+Space binding (the shortcuts test); and the bar's
   launcher icon (`declarative controls`).
 - In the suite: `followsApplications` follows a directory of bundles as one is added, loses its

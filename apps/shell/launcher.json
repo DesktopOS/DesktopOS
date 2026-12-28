@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Launcher",
+  "description": "What Super+Space lists.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "hidden": {
+      "type": "array",
+      "title": "Hidden applications",
+      "description": "Applications not listed: a system program's name or the path of a bundle's program, with its arguments after it, or for an entry an application keeps, that program, // and the entry's ID.",
+      "default": [],
+      "items": {"type": "string"}
+    }
+  }
+}

@@ -1,5 +1,6 @@
 #include <settings/drafts.h>
 #include <settings/json.h>
+#include <settings/launching.h>
 #include <settings/path.h>
 #include <settings/registry.h>
 #include <settings/state.h>
@@ -681,6 +682,30 @@ int main(int argc, char **argv) {
   check(store.reset("display.scale", error), "reset was refused");
   check(store.get("display.scale")->asNumber() == 1.0,
         "reset incorrectly removed a runtime override");
+
+  // The applications hidden from the launcher: each hidden and shown apart from the rest, once.
+  {
+    namespace launching = desktop::settings::launching;
+    Schema launcher;
+    check(Schema::parse(R"({"type": "object", "properties": {"hidden":
+              {"type": "array", "default": [], "items": {"type": "string"}}}})",
+                        launcher, error),
+          "the hidden applications' schema was refused");
+    Store hidden(launcher);
+    check(hidden.loadText("", "", error) && launching::hidden(&hidden).empty() &&
+              launching::hidden(nullptr).empty(),
+          "applications were hidden before any was");
+    check(launching::show(hidden, "Files", false, error) &&
+              launching::show(hidden, "Terminal --hold top", false, error) &&
+              launching::show(hidden, "Files", false, error) &&
+              launching::hidden(&hidden) ==
+                  std::vector<std::string>{"Terminal --hold top", "Files"},
+          "hiding applications did not list each once");
+    check(launching::show(hidden, "Files", true, error) &&
+              launching::show(hidden, "Viewer", true, error) &&
+              launching::hidden(&hidden) == std::vector<std::string>{"Terminal --hold top"},
+          "showing an application changed the others");
+  }
 
   char path[128];
   std::snprintf(path, sizeof(path), "/tmp/desktopos-settings-test-%ld.json",

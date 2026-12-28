@@ -403,6 +403,15 @@ int run() {
              catalog.forProgram(entryIdentity("Terminal", "web/mail")) ==
                  catalog.forProgram("Terminal"),
          "A window for an entry its program does not keep finds the program's own.");
+  const auto topEntry = std::ranges::find(catalog.entries(), "Top", &Entry::name);
+  const auto doomEntry = std::ranges::find(catalog.entries(), "Doom", &Entry::name);
+  expect(mail && (mail->identity() == entryIdentity(roots.user + "/Doom/Doom", "web/mail")) &&
+             agent && (agent->identity() == entryIdentity("Terminal", "agent")) &&
+             (topEntry != catalog.entries().end()) &&
+             (topEntry->identity() == "Terminal --hold top") &&
+             (doomEntry != catalog.entries().end()) &&
+             (doomEntry->identity() == roots.user + "/Doom/Doom"),
+         "A person's choices name an entry by its program and arguments, or by its id if kept.");
   const Handler *mailHandler = nullptr;
   for (const auto &handler : catalog.handlers()) {
     mailHandler = (handler.kept == "web/mail") ? &handler : mailHandler;

@@ -38,6 +38,7 @@
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
 #include <set>
+#include <settings/launching.h>
 #include <settings/pages.h>
 #include <settings/registry.h>
 #include <settings/state.h>
@@ -183,6 +184,7 @@ public:
     // Following the catalog and the settings keeps directory watches waiting.
     catalogWatcher_.reset();
     panelWatcher_.reset();
+    hiddenAppsWatcher_.reset();
     model_.locale = nullptr;
     region_.reset();
     for (auto &bar : bars_) {
@@ -230,6 +232,7 @@ public:
     findInstalled();
     findSettings();
     followPanel();
+    followLauncher();
     followScreenshots();
     followRegion();
     rebuildApps();
@@ -2876,6 +2879,59 @@ private:
         });
   }
 
+  // The applications Apps leaves out, from system.launcher, followed likewise.
+  void followLauncher() {
+    constexpr auto kDomain = settings::launching::kDomain;
+    const std::string domain(kDomain);
+    settings::Diagnostic error;
+    hiddenApps_ = settings::domain::open({}, kDomain, error);
+    if (!error.message.empty()) {
+      base::logError("The %s settings were not usable (%s); using their defaults.", domain.c_str(),
+                     error.format().c_str());
+    }
+    if (!hiddenApps_) {
+      return;
+    }
+    // Once for each entry of the list that changes, so the menu is built again after them all.
+    hiddenApps_->subscribe(
+        std::string(settings::launching::kHidden),
+        [this](std::string_view, const settings::Value *, const settings::Value *) {
+          if (!std::exchange(appsStale_, true)) {
+            executor_.spawn(refreshApps());
+          }
+        });
+    hiddenAppsWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *hiddenApps_, settings::Roots{}, domain,
+        [domain](const settings::Diagnostic &error) {
+          base::logError("The %s settings were not applied: %s.", domain.c_str(),
+                         error.format().c_str());
+        });
+  }
+
+  base::Task refreshApps() {
+    Work held(*this);
+    appsStale_ = false;
+    if (running_) {
+      rebuildApps();
+    }
+    co_return;
+  }
+
+  // Leaves an entry out of Apps, as Shift+Delete on its row does, until the Settings window's
+  // Launcher page shows it again.
+  void hideApp(const applications::Entry &entry) {
+    settings::Diagnostic error;
+    if (hiddenApps_ && settings::launching::show(*hiddenApps_, entry.identity(), false, error) &&
+        hiddenApps_->save(error)) {
+      status_ = "Hid " + entry.name + ". Show it in Launcher settings.";
+    } else {
+      base::logError("Could not hide %s from the launcher: %s", entry.identity().c_str(),
+                     error.format().c_str());
+      status_ = "Could not hide " + entry.name;
+    }
+    invalidate();
+  }
+
   // Where screenshots go, from system.screenshots, followed likewise.
   static constexpr const char *kScreenshotsDomain = "system.screenshots";
   static constexpr const char *kFolder = "folder";
@@ -3005,8 +3061,8 @@ private:
     }
   }
 
-  // The Apps menu, from the catalog, and the Settings application's icon, which the Settings menu
-  // shows too. Rebuilt when the catalog changes.
+  // The Apps menu, from the catalog but for the entries hidden, and the Settings application's
+  // icon, which the Settings menu shows too. Rebuilt when either changes.
   void rebuildApps() {
     apps_ = {};
     apps_.kind = launcher::Item::Kind::kMenu;
@@ -3016,7 +3072,11 @@ private:
     // A bundle's icons may have changed with it, so every set is opened again.
     iconSets_.clear();
     appIcons_.clear();
+    const auto hidden = settings::launching::hidden(hiddenApps_.get());
     for (const auto &entry : catalog_.entries()) {
+      if (std::ranges::contains(hidden, entry.identity())) {
+        continue;
+      }
       launcher::Item app;
       app.name = entry.name;
       // As services/windows.md identifies a program: its name under /Desktop, its path in a bundle.
@@ -3033,6 +3093,7 @@ private:
         status_.clear();
         executor_.spawn(open({.path = entry.path, .entry = entry.name, .kept = entry.kept}));
       };
+      app.forget = [this, entry] { hideApp(entry); };
       apps_.children.push_back(std::move(app));
     }
     const auto *settings = catalog_.forProgram("Settings");
@@ -3639,6 +3700,11 @@ private:
   std::unique_ptr<settings::Store> panel_;
   std::unique_ptr<settings::Watcher> panelWatcher_;
   std::vector<std::string> pinned_;
+
+  // The system.launcher settings, and whether Apps is about to be built again for a change to them.
+  std::unique_ptr<settings::Store> hiddenApps_;
+  std::unique_ptr<settings::Watcher> hiddenAppsWatcher_;
+  bool appsStale_ = false;
 
   // The system.screenshots settings, and the folder they name, empty for the default.
   std::unique_ptr<settings::Store> screenshots_;

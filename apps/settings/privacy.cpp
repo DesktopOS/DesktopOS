@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <applications/catalog.h>
+#include <applications/identity.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <cctype>
@@ -174,7 +175,6 @@ std::string PrivacyPage::summary(const Row &row) const {
     }
     counted(folders, "folder", "folders");
     counted(application.recent.size(), "recent document", "recent documents");
-    counted(application.entries.size(), "entry in Apps", "entries in Apps");
   }
   counted(static_cast<size_t>(
               std::ranges::count_if(row.keys, [&](size_t index) { return keys_[index].allowed; })),
@@ -229,15 +229,6 @@ ui::Element PrivacyPage::details(const Row &shown) {
              pressed(id + "-remove", "Remove", "Applies the next time it starts.",
                      [this, program, path = chosen.path] {
                        perform({Change::kForgetFolder, program, {}, path});
-                     }));
-    }
-    for (size_t entry = 0; entry < application.entries.size(); ++entry) {
-      const auto &kept = application.entries[entry];
-      auto id = "privacy-entry" + std::to_string(entry);
-      acting(id, "Listed in Apps: " + kept.name,
-             pressed(id + "-remove", "Remove", "Removes the entry from Apps.",
-                     [this, program, identifier = kept.id] {
-                       perform({Change::kForgetEntry, program, {}, identifier});
                      }));
     }
     parts.push_back(row(
@@ -406,14 +397,6 @@ base::Async<bool> PrivacyPage::run(Request request) {
     done = "Removed the folder for " + name + ".";
     break;
   }
-  case Change::kForgetEntry: {
-    auto forget = policy.forgetEntryRequest();
-    forget.setApplication(request.program.c_str());
-    forget.setId(request.token.c_str());
-    status = (co_await forget.send()).status();
-    done = "Removed " + name + "'s entry from Apps.";
-    break;
-  }
   case Change::kForgetKey: {
     auto forget = policy.forgetKeyRequest();
     forget.setSandbox(request.program.c_str());
@@ -449,20 +432,21 @@ base::Async<bool> PrivacyPage::run(Request request) {
     for (auto folder : kept.getFolders()) {
       application.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
     }
-    for (auto entry : kept.getEntries()) {
-      application.entries.push_back({entry.getId().cStr(), entry.getName().cStr()});
-    }
   }
 
-  // Each installed bundle nothing is kept for yet, so that a folder can be added for it.
+  // Each installed bundle nothing is kept for yet, and Linux, so that a folder can be added for it.
   applications::Catalog catalog;
   catalog.read();
-  for (const auto &bundle : catalog.bundles()) {
-    auto program = bundle + "/" + nameOf(bundle);
-    if (std::ranges::none_of(
-            applications_, [&](const Application &listed) { return listed.program == program; })) {
+  auto list = [&](const std::string &program) {
+    if (!std::ranges::contains(applications_, program, &Application::program)) {
       applications_.push_back({.program = program});
     }
+  };
+  for (const auto &bundle : catalog.bundles()) {
+    list(bundle + "/" + nameOf(bundle));
+  }
+  if (!catalog.nameOf(applications::kLinux).empty()) {
+    list(applications::kLinux);
   }
   keys_.clear();
   for (auto answer : listed.results().getKeys()) {

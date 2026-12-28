@@ -758,7 +758,7 @@ package_manifests += files('hey/hey.json')
 # Shows a window's controls as text in a terminal, and takes keys for them; see apps/tui/README.md.
 tui_sources = files('tui/canvas.cpp', 'tui/keys.cpp', 'tui/layout.cpp', 'tui/view.cpp')
 program_sources += {'tui': files('tui/tui.cpp') + tui_sources}
-program_libraries += {'tui': ['applications', 'description', 'automation', 'window']}
+program_libraries += {'tui': ['applications', 'description', 'automation', 'settings', 'window']}
 program_schemas += {'tui': ['open', 'service_registry']}
 app_programs += ['tui']
 package_manifests += files('tui/tui.json')
@@ -1321,6 +1321,7 @@ program_sources += {
     'settings/encryption.cpp',
     'settings/displays.cpp',
     'settings/mice.cpp',
+    'settings/launcher.cpp',
     'settings/media.cpp',
     'settings/defaults.cpp',
     'settings/vpn.cpp',

@@ -103,6 +103,21 @@ struct Entry {
   // the icon set in Roots::kept that holds it.
   std::string kept;
 
+  // What the person's choices name it by (settings/launching.h): its program's identity
+  // (security.md#identity), a system program's name or the path of a bundle's, followed by each of
+  // its arguments after a space, or for an entry the program keeps, the entry's (entryIdentity),
+  // which keeping it again with other arguments does not change.
+  std::string identity() const {
+    auto identity = bundle.empty() ? program : path;
+    if (!kept.empty()) {
+      return entryIdentity(identity, kept);
+    }
+    for (const auto &argument : arguments) {
+      identity += ' ' + argument;
+    }
+    return identity;
+  }
+
   bool operator==(const Entry &) const = default;
 };
 

@@ -183,7 +183,6 @@ base::Async<bool> Applications::keepAll(std::vector<Application> applications) {
   for (const auto &id : gone) {
     auto request = service.forgetEntryRequest();
     request.setId(id.c_str());
-    // One a person removed is gone already.
     (void)co_await request.send();
     std::erase_if(kept_, [&](const Application &entry) { return entry.id == id; });
   }

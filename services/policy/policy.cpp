@@ -552,18 +552,16 @@ public:
     return entries;
   }
 
-  // Everything kept, by application, ordered by name: answers from `approvals` and folders from
-  // `folders`, which this reads, and the files given.
+  // Everything kept but entries, by application, ordered by name: answers from `approvals` and
+  // folders from `folders`, which this reads, and the files given.
   struct Kept {
     const Review *review = nullptr;
     std::vector<Recent> recent;
     std::vector<const Folder *> folders;
-    std::vector<const loader::KeptEntry *> entries;
   };
-  std::map<std::string, Kept> list(Approvals &approvals, Folders &folders, Entries &entries) {
+  std::map<std::string, Kept> list(Approvals &approvals, Folders &folders) {
     approvals = load();
     folders = loadFolders();
-    entries = loadEntries();
     auto recents = loadRecents();
     if (prune(recents)) {
       (void)keepRecents(recents);
@@ -582,9 +580,6 @@ public:
     }
     for (const auto &folder : folders.all()) {
       kept[folder.application].folders.push_back(&folder);
-    }
-    for (const auto &entry : entries.all()) {
-      kept[entry.application].entries.push_back(&entry);
     }
     return kept;
   }
@@ -1451,8 +1446,7 @@ public:
     }
     Approvals approvals;
     Folders folders;
-    Entries entries;
-    auto kept = keeper_.list(approvals, folders, entries);
+    auto kept = keeper_.list(approvals, folders);
     auto applications = context.results().initApplications(static_cast<unsigned>(kept.size()));
     unsigned index = 0;
     for (const auto &[application, held] : kept) {
@@ -1474,10 +1468,6 @@ public:
       for (unsigned folder = 0; folder < chosen.size(); ++folder) {
         chosen[folder].setPath(held.folders[folder]->path.c_str());
         chosen[folder].setWrite(held.folders[folder]->write);
-      }
-      auto launch = entry.initEntries(static_cast<unsigned>(held.entries.size()));
-      for (unsigned index = 0; index < launch.size(); ++index) {
-        fillEntry(launch[index], *held.entries[index]);
       }
     }
     auto answers = keeper_.keyAnswers();
@@ -1841,7 +1831,7 @@ public:
   }
 
   base::rpc::Handled forgetEntry(ForgetEntryContext context) override {
-    if (!mayOpen_ && !mayManage(context)) {
+    if (!mayOpen(context)) {
       co_return;
     }
     if (!keeper_.forgetEntry(context.params().getApplication().cStr(),

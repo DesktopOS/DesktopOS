@@ -18,9 +18,9 @@ and builds one control per leaf key using the
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
 [About](#about), [Privacy](#privacy), [Encryption](#encryption), [Display](#display),
-[Mouse](#mouse), [VPN](#vpn), [Media Extensions](#media-extensions) and
-[Default Apps](#default-apps) pages, of which Display, Mouse, Media Extensions and Default Apps
-stand in for domains that are then not listed.
+[Mouse](#mouse), [Launcher](#launcher), [VPN](#vpn), [Media Extensions](#media-extensions) and
+[Default Apps](#default-apps) pages, of which Display, Mouse, Launcher, Media Extensions and Default
+Apps stand in for domains that are then not listed.
 Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
@@ -263,13 +263,13 @@ allowed, as the [Policy service](../../services/policy.md#the-privacy-page) keep
 it. What an application has without being asked, such as its windows and its sound, is not kept, so
 it is not listed.
 
-A table lists, by name, each application something is kept for, each installed bundle, so that a
-folder can be chosen for a program that never shows a file dialog itself, and each sandbox allowed
-or refused one of the person's keys on the [key sheet](../../services/policy.md#keys). Beside each
-it sums up what it was allowed: the uses approved on its review sheet, in a word or two, and how
-many folders, recent documents, entries in Apps and keys. An answer about a key is an application's when its sandbox
-is the one the Loader makes for that application, `app-` and its program's name. Below the table
-is the one selected, with its program's path for an installed bundle:
+A table lists, by name, each application something is kept for, each installed bundle and Linux, so
+that a folder can be chosen for a program that never shows a file dialog itself, and each sandbox
+allowed or refused one of the person's keys on the [key sheet](../../services/policy.md#keys).
+Beside each it sums up what it was allowed: the uses approved on its review sheet, in a word or two,
+and how many folders, recent documents and keys. An answer about a key is an application's when its
+sandbox is the one the Loader makes for that application, `app-` and its program's name. Below the
+table is the one selected, with its program's path for an installed bundle:
 
 - what it was approved on its review sheet, each with Revoke, which declines it, and "Not allowed:"
   and what it was not;
@@ -279,9 +279,6 @@ is the one selected, with its program's path for an installed bundle:
   every time it starts;
 - how many recent documents it may open again, with Show, which lists each with Forget, and Forget
   All ([recent documents](../../services/open.md#recent-documents));
-- each entry it keeps in the launcher's Apps, such as a browser's web applications, with Remove,
-  which takes it out of the launcher and out of what opens files and URLs
-  ([kept entries](../../services/open.md#kept-entries));
 - each key it may use or was refused, with Ask Again, which forgets the answer so that the key's
   next use there asks again;
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
@@ -332,6 +329,19 @@ whether it is connected, or why it is not running. One that asks the person to s
 button, which opens its page in the browser, and the button's tooltip is the page's address. Settings
 has the scope `network:providers` for these only when it is opened as itself, as the launcher does.
 Started from a shell, with no window open already, it turns providers on and off and shows neither.
+
+## Launcher
+
+The Launcher page stands in for the `system.launcher` domain, as the Display page does for
+`system.display`, so `Settings --domain system.launcher` and a `settings:system.launcher` intent
+open on it, as do `Settings --domain launcher` and `settings:launcher` ([launcher.cpp](launcher.cpp)).
+It lists every application that can be in the launcher's Apps, as the application catalog does, each
+with a checkbox that is checked while the launcher lists it: the system's, those installed in
+`/User/Apps`, and then, under the name of each application that
+[keeps entries for itself](../../services/open.md#kept-entries), its own, such as those in Linux and
+a browser's web applications. One in Linux has the environment and the desktop entry it is from as
+its tooltip. A checkbox [hides or shows](../shell/launcher.md#hidden-applications) its application
+at once, as the Privacy page acts. The page reads the catalog and the domain each time it is chosen.
 
 ## Media Extensions
 

@@ -29,6 +29,8 @@
 #include <open.rpc.h>
 #include <optional>
 #include <poll.h>
+#include <settings/launching.h>
+#include <settings/registry.h>
 #include <string>
 #include <string_view>
 #include <sys/ioctl.h>
@@ -479,8 +481,12 @@ private:
   void readApplications() {
     (void)catalog_.read();
     applications_ = catalog_.entries();
-    std::erase_if(applications_, [](const applications::Entry &entry) {
-      return !entry.kept.empty() || (entry.bundle.empty() && entry.program == kProgram);
+    settings::Diagnostic error;
+    auto store = settings::domain::open({}, settings::launching::kDomain, error);
+    const auto hidden = settings::launching::hidden(store.get());
+    std::erase_if(applications_, [&](const applications::Entry &entry) {
+      return !entry.kept.empty() || (entry.bundle.empty() && entry.program == kProgram) ||
+             std::ranges::contains(hidden, entry.identity());
     });
   }
 

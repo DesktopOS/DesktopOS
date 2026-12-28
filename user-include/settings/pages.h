@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <array>
+#include <settings/launching.h>
 #include <settings/opening.h>
 #include <string_view>
 
@@ -29,12 +30,13 @@ inline constexpr Page kAbout{"about", "About", {}, {"version", "system"}};
 inline constexpr Page kDefaults{"defaults", "Default Apps", opening::kDomain, {}};
 inline constexpr Page kDisplays{"displays", "Display", "system.display", {}};
 inline constexpr Page kEncryption{"encryption", "Encryption", {}, {"password", "disk"}};
+inline constexpr Page kLauncher{"launcher", "Launcher", launching::kDomain, {}};
 inline constexpr Page kMedia{"media", "Media Extensions", "system.media", {}};
 inline constexpr Page kMouse{"mouse", "Mouse", "system.mouse", {}};
 inline constexpr Page kPrivacy{"privacy", "Privacy", {}, {"permissions", "revoke"}};
 inline constexpr Page kVpn{"vpn", "VPN", {}, {"tunnel", "virtual private network"}};
 
-inline constexpr std::array kAll{kAbout, kDefaults, kDisplays, kEncryption,
+inline constexpr std::array kAll{kAbout, kDefaults, kDisplays, kEncryption, kLauncher,
                                  kMedia, kMouse,    kPrivacy,  kVpn};
 
 } // namespace desktop::settings::pages

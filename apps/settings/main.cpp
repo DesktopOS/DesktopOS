@@ -2,6 +2,7 @@
 #include "defaults.h"
 #include "displays.h"
 #include "encryption.h"
+#include "launcher.h"
 #include "media.h"
 #include "mice.h"
 #include "privacy.h"
@@ -267,15 +268,13 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The About, Privacy, Encryption, Display, Mouse, VPN, Media Extensions and Default Apps pages,
-  // listed with the domains; settings:about, settings:privacy, settings:encryption,
-  // settings:displays, settings:mouse, settings:vpn, settings:media and settings:defaults open on
-  // them.
+  // The pages of its own, listed with the domains, which settings: and each one's name open on.
   AboutPage about(executor);
   PrivacyPage privacy(executor);
   EncryptionPage encryption(executor);
   DisplaysPage displays(executor);
   MousePage mouse(executor);
+  LauncherPage launcher;
   VpnPage vpn(executor);
   MediaPage media;
   DefaultsPage defaults;
@@ -287,7 +286,7 @@ int run(int argc, char **argv) {
        .smoke = smoke,
        .domain = std::move(domain),
        .pages = {about.page(), privacy.page(), encryption.page(), displays.page(), mouse.page(),
-                 vpn.page(), media.page(), defaults.page()},
+                 launcher.page(), vpn.page(), media.page(), defaults.page()},
        .applications =
            [] {
              applications::Catalog catalog;
@@ -316,6 +315,7 @@ int run(int argc, char **argv) {
   encryption.attach(application.host);
   displays.attach(application.host);
   mouse.attach(application.host);
+  launcher.attach(application.host);
   vpn.attach(application.host);
   media.attach(application.host);
   defaults.attach(application.host);

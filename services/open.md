@@ -175,8 +175,9 @@ application's own, a name, the arguments it is opened with, keywords and an icon
 opens the application with the entry's arguments as one of its manifest's entries does
 (`Open.application` names it by its id in `kept`): through its review sheet, and as an opening of
 its running instance if it declares a single one. Keeping an entry again by its id replaces it,
-`Open.forgetEntry` forgets it, as a person can on the
-[Privacy page](../apps/settings/README.md#privacy), and `Open.entries` lists them. Flatpak's
+`Open.forgetEntry` forgets it, and `Open.entries` lists them. A person
+[hides](../apps/shell/launcher.md#hidden-applications) one from the launcher rather than removing
+it, which the application keeping it again does not undo. Flatpak's
 DynamicLauncher portal, which Chromium uses for web applications there, is the model: the system
 writes the entry, and the entry can only start the application that asked for it.
 

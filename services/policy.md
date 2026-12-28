@@ -159,7 +159,7 @@ the same id replaces the application's, and an application keeps at most
 kept in `/User/State/Policy/Entries`, named by the first 16 bytes of its SHA-256, so entries with
 the same picture share a set and no application can choose a name that replaces another's icon; a
 set no entry names is removed. `entries` answers an application's, and `forgetEntry` forgets one,
-for the Open service or the Privacy page. The [application catalog](../apps/shell/launcher.md#application-catalog)
+for the Open service. The [application catalog](../apps/shell/launcher.md#application-catalog)
 reads the file and the sets themselves, and follows the file. [entries.h](policy/entries.h) holds
 the rules, which the `policy entries` host test checks.
 
@@ -334,11 +334,11 @@ driver as the service does.
 ## The Privacy page
 
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
-answers: each application the service keeps anything for, by name, with what it was approved and
-declined, each in the review sheet's words, its recent documents, the folders chosen for it and the
-entries it keeps; and each answer about a key, by the sandbox or application it was given for. What
-an application has without being asked is not kept, so it is not listed. Six calls change it, and
-each only takes away, so none needs the trusted path:
+answers: each application the service keeps anything for but [entries](#kept-entries), by name, with
+what it was approved and declined, each in the review sheet's words, its recent documents and the
+folders chosen for it; and each answer about a key, by the sandbox or application it was given for.
+What an application has without being asked is not kept, so it is not listed. Five calls change it,
+and each only takes away, so none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
 - `forgetRecent` forgets one of an application's recent documents, or all of them, so they are not
@@ -347,8 +347,6 @@ each only takes away, so none needs the trusted path:
   next time it is opened.
 - `forgetKey` forgets the answer about one key for one sandbox, so its next use asks again.
 - `forgetFolder` forgets a folder chosen for an application, so it does not see it again.
-- `forgetEntry` forgets an entry an application keeps, so the launcher no longer lists it. The
-  application may keep it again, as when the person installs the web application again.
 
 A folder is added only in a Choose Folder dialog, which the page shows through the Open service
 ([chosen folders](open.md#chosen-folders)), never by a call here.
