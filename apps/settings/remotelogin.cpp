@@ -29,6 +29,10 @@ constexpr size_t kLongestLine = 8192;
 
 const std::string kFull(sandbox::kFullAccess);
 
+// The setting that keeps the computer awake while it is plugged in.
+constexpr const char *kPower = "system.power";
+constexpr const char *kAwake = "awakeForRemoteLogin";
+
 std::string describe(SystemCallError status) {
   switch (status) {
   case SystemCallError::kCanceled:
@@ -51,6 +55,7 @@ Form::Page RemoteLoginPage::page() {
               [this] {
                 status_.clear();
                 readProfiles();
+                readAwake();
                 if (!following_ && !stopped_) {
                   following_ = true;
                   executor_.spawn(follow());
@@ -95,6 +100,22 @@ void RemoteLoginPage::readProfiles() {
   if (profile_.get().empty()) {
     profile_.set(kFull);
   }
+}
+
+void RemoteLoginPage::readAwake() {
+  Diagnostic error;
+  auto store = domain::open(Roots{}, kPower, error);
+  const auto *value = store ? store->get(kAwake) : nullptr;
+  awake_.set(!value || !value->isBoolean() || value->asBoolean());
+}
+
+void RemoteLoginPage::saveAwake() {
+  Diagnostic error;
+  auto store = domain::open(Roots{}, kPower, error);
+  auto saved = store && store->set(kAwake, Value(awake_.get()), error) && store->save(error);
+  status_ = saved ? "" : "Could not save the power settings: " + error.format();
+  readAwake();
+  host_->invalidate();
 }
 
 void RemoteLoginPage::fill(std::string line) {
@@ -364,6 +385,10 @@ ui::Element RemoteLoginPage::access() {
   std::vector<Element> parts;
   parts.push_back(std::move(on));
   parts.push_back(std::move(limited));
+  auto awake = checkbox("remote-awake", "Stay awake when plugged in", awake_.bind(),
+                        {lifetime_.token(), [this] { saveAwake(); }});
+  awake.tooltip = "The screen still turns off.";
+  parts.push_back(std::move(awake));
 
   // What the other computer needs to reach this one and to know it by.
   if (enabled_) {

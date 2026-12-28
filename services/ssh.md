@@ -8,8 +8,9 @@ is off nothing listens.
 ```sh
 ssh laptop                      # a shell on a terminal
 ssh laptop make -C project      # one command
-rsync -a project laptop:        # and what runs one there: rsync, Git
+scp notes.txt laptop:           # and what runs one there: scp, sftp, rsync, Git
 git clone laptop:project
+ssh -L 8000:localhost:8000 laptop   # a port of the laptop's
 ```
 
 The client's user name is not looked at: the computer has one person. A login runs under the sandbox
@@ -56,6 +57,13 @@ A program ends its line with a line feed alone, which this system's
 [terminals](terminal.md#pseudoterminals) take for a new line, so SshSession sends a carriage return
 before each on a terminal.
 
+**Files.** `scp` and `sftp` are served by OpenSSH's `sftp-server`, which SshSession starts as it
+starts a command, so they reach the files the key's profile shows.
+
+**Forwarded ports.** SshSession makes the connections `ssh -L`, `-D` and `-J` ask for and listens on
+the ports `ssh -R` does, so they reach what the key's profile reaches. A port `-R` opens is on this
+computer's loopback alone.
+
 ## Who may connect
 
 SshServer declares `network:local`, so the [network service](network.md#reach) gives it no connection from
@@ -72,7 +80,8 @@ way.
 - **Limits.** Four connections from one address, and sixteen in all, may be open without having
   logged in. Each has two minutes to.
 
-Only public keys log in: there is no password, no keyboard prompt and no agent forwarding.
+Only public keys log in: there is no password and no keyboard prompt. The client's key agent is not
+forwarded here.
 
 ## Keys
 
@@ -93,6 +102,19 @@ them on the Remote Login page and, while there are any, in a
 and turning Remote Login off all end SshSession, and close its terminals, which ends the shell and
 what runs in the foreground. A program the session left in the background goes on.
 
+## Staying awake
+
+A computer that sleeps cannot be logged in to, so SshServer
+[holds it awake](power.md#holding-the-machine-awake), as [awake.h](ssh/awake.h) decides:
+
+- **Plugged in**, or without a battery, for as long as Remote Login is on. **Stay awake when plugged
+  in** on the Remote Login page turns this off (`awakeForRemoteLogin` in `system.power`).
+- **Whenever a session was used** in the last 15 minutes, on the battery too. Typing counts, as does
+  whatever else the client sends a program or a forwarded port. SshSession says so, since keepalives
+  look the same from outside. What a program prints does not count.
+
+The screen goes dark on its own time, and closing the lid still sleeps.
+
 ## Testing
 
 `useSshServer` in [sshserver.cpp](../apps/testsuite/sshserver.cpp) has the build machine log in to
@@ -100,7 +122,11 @@ the guest. `tools/run.py test` forwards a port to the guest's port 22 and serves
 and [sshlogin.py](../tools/sshlogin.py) does what the suite asks for with the build machine's `ssh`.
 The suite writes what the sheets would keep. A build machine without `ssh` skips it, and one without
 `rsync` skips that part. The `ssh guard` host test checks
-who is refused, the waits, and what a client has to sign.
+who is refused, the waits, what a client has to sign and when the computer is held awake.
+
+`head -c 500000000 /dev/zero` over a login from the build machine came at 132 MB/s and went the
+other way at 175 MB/s, and plain HTTP into the same guest at 237 MB/s: a production x86_64 build
+under KVM with QEMU's user network, on 2026-12-28.
 
 To log in to a driven machine:
 

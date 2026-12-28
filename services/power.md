@@ -332,7 +332,9 @@ its tooltip with them; both phrase each as `describe` in
 taken.
 
 The Audio service holds the machine while it plays anything but silence, naming the
-programs playing in its reason; see [audio.md](audio.md#keeping-the-machine-awake).
+programs playing in its reason; see [audio.md](audio.md#keeping-the-machine-awake). The SSH server
+holds it so that other computers can log in, and while a session is used
+([ssh.md](ssh.md#staying-awake)).
 
 A program with a hold in effect, a machine hold or a display hold while it shows a
 window, is given the visible [band](../kernel/memory/memory.md#process-bands) through

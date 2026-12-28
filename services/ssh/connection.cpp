@@ -420,6 +420,10 @@ bool Connection::answer(uint8_t type, std::span<const uint8_t> content) {
   if (type == SSH_MESSAGE_SIGN) {
     return signs(content);
   }
+  if (begun_ && (type == SSH_MESSAGE_INPUT)) {
+    host_.used(*this);
+    return true;
+  }
   // The rest is SshLogin's, until it has logged someone in, and then the state is all it has left
   // to say.
   if (begun_) {

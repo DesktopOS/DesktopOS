@@ -78,6 +78,13 @@
       "description": "Balanced favors speed when plugged in and battery life on battery.",
       "default": "balanced",
       "x-ui-enum-titles": ["Fastest", "Balanced", "Longest battery life"]
+    },
+    "awakeForRemoteLogin": {
+      "type": "boolean",
+      "title": "Stay awake for Remote Login",
+      "description": "Applies while the computer is plugged in.",
+      "default": true,
+      "x-ui-hidden": true
     }
   }
 }

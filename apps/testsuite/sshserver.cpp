@@ -16,11 +16,16 @@
 #include <fstream>
 #include <iterator>
 #include <keys.capnp.h>
+#include <netinet/in.h>
 #include <policy.capnp.h>
 #include <policy.rpc.h>
+#include <power.rpc.h>
+#include <settings/registry.h>
+#include <settings/store.h>
 #include <spawn.h>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -137,6 +142,82 @@ private:
 
 bool contains(const Answer &answer, std::string_view text) { return answer.text.contains(text); }
 
+// Answers one connection to this computer itself with what it is sent and more, on a port of its
+// own.
+class Echo {
+public:
+  Echo() : listening_(socket(AF_INET, SOCK_STREAM, 0)) {
+    sockaddr_in at{};
+    at.sin_family = AF_INET;
+    at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(at);
+    if (!bind(listening_, reinterpret_cast<const sockaddr *>(&at), size) &&
+        !listen(listening_, 1) &&
+        !getsockname(listening_, reinterpret_cast<sockaddr *>(&at), &size)) {
+      port = ntohs(at.sin_port);
+    }
+    thread_ = std::thread([this] {
+      auto client = accept(listening_, nullptr, nullptr);
+      std::string text = "heard ";
+      char bytes[256];
+      for (ssize_t count = 0;
+           (client >= 0) && ((count = recv(client, bytes, sizeof(bytes), 0)) > 0);) {
+        text.append(bytes, static_cast<size_t>(count));
+      }
+      (void)send(client, text.data(), text.size(), MSG_NOSIGNAL);
+      ::close(client);
+    });
+  }
+  ~Echo() {
+    (void)shutdown(listening_, SHUT_RDWR);
+    ::close(listening_);
+    thread_.join();
+  }
+
+  uint16_t port = 0;
+
+private:
+  int listening_;
+  std::thread thread_;
+};
+
+// Whether the SSH server comes to hold the machine awake for `reason`, or for nothing where that is
+// empty.
+bool holds(std::string_view reason) {
+  using namespace std::chrono_literals;
+  auto opened = base::openService("power.status");
+  if (!opened.ok()) {
+    return false;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::PowerStatus::kInterfaceId);
+  rpc::PowerStatus::Client power(transport);
+  auto until = std::chrono::steady_clock::now() + 10s;
+  while (std::chrono::steady_clock::now() < until) {
+    auto answer = power.holdersRequest().send().wait();
+    if (!answer.ok()) {
+      return false;
+    }
+    std::string held;
+    for (auto holder : answer.results().getHolders()) {
+      if (std::string_view(holder.getApplication().cStr()) == "SshServer") {
+        held = holder.getReason().cStr();
+      }
+    }
+    if (held == reason) {
+      return true;
+    }
+    std::this_thread::sleep_for(50ms);
+  }
+  return false;
+}
+
+bool stayAwake(bool awake) {
+  settings::Diagnostic error;
+  auto store = settings::domain::open(settings::Roots{}, "system.power", error);
+  return store && store->set("awakeForRemoteLogin", settings::Value(awake), error) &&
+         store->save(error);
+}
+
 bool keep(const std::string &key, bool enabled, bool tunnels, const char *profile) {
   std::ofstream out(kFile, std::ios::trunc);
   out << R"({"enabled": )" << (enabled ? "true" : "false") << R"(, "tunnels": )"
@@ -226,20 +307,35 @@ int useSshServer() {
   suite.expect(!said.status && contains(said, "3000000") && contains(said, "200000"),
                "a command with much to read", said);
 
-  // rsync, which runs the other half of itself here, both ways.
+  // Copying a folder there and back: with rsync and with scp's older protocol, which run the other
+  // half of themselves here, and with SFTP.
   const std::string folder = "/User/ssh-suite";
-  (void)mkdir(folder.c_str(), 0755);
-  std::ofstream(folder + "/text", std::ios::trunc) << "copied by rsync";
-  said = suite.login(R"("kind": "rsync", "path": "/User/ssh-suite", "file": "text")");
-  std::ifstream back(folder + ".back/text");
-  const std::string returned(std::istreambuf_iterator<char>(back), {});
-  suite.expect((said.status == 127) ||
-                   (contains(said, "copied by rsync") && (returned == "copied by rsync")),
-               "rsync", said);
-  for (const auto &each : {folder, folder + ".back"}) {
-    (void)unlink((each + "/text").c_str());
-    (void)rmdir(each.c_str());
+  for (const std::string with : {"rsync", "scp -O", "scp"}) {
+    (void)mkdir(folder.c_str(), 0755);
+    std::ofstream(folder + "/text", std::ios::trunc) << "copied by " << with;
+    said = suite.login(R"("kind": "copy", "path": "/User/ssh-suite", "file": "text", "with": ")" +
+                       with + R"(")");
+    std::ifstream back(folder + ".back/text");
+    const std::string returned(std::istreambuf_iterator<char>(back), {});
+    suite.expect((said.status == 127) ||
+                     (contains(said, "copied by " + with) && (returned == "copied by " + with)),
+                 with.c_str(), said);
+    for (const auto &each : {folder, folder + ".back"}) {
+      (void)unlink((each + "/text").c_str());
+      (void)rmdir(each.c_str());
+    }
   }
+
+  // A port forwarded each way: to one only this computer reaches, and from one here to the HTTP
+  // fixture there.
+  {
+    Echo echo;
+    said = suite.login(R"("kind": "reach", "input": "over there", "port": )" +
+                       std::to_string(echo.port));
+    suite.expect(!said.status && contains(said, "heard over there"), "a port here", said);
+  }
+  said = suite.command("curl -sS http://127.0.0.1:4022/hello", R"(, "back": 4022)");
+  suite.expect(!said.status && contains(said, "hello"), "a port there", said);
 
   // A login shell on a terminal of the other computer's size, which Ctrl-C reaches.
   said = suite.login(
@@ -269,6 +365,16 @@ int useSshServer() {
   waiting.join();
   suite.expect(listed && ended && (said.status == 255), "ending a session", said);
   suite.expect(follow(none), "a session that ended", said);
+
+  // The machine stays awake for others to log in to while it is plugged in, as one without a
+  // battery is, or where the person does not want that, for as long as a session is used.
+  suite.expect(holds("other computers can log in"), "staying awake", {});
+  suite.expect(stayAwake(false) && holds(""), "not staying awake", {});
+  std::thread using_([&] { said = suite.command("sleep 3"); });
+  suite.expect(holds("used from another computer"), "staying awake for a session", {});
+  using_.join();
+  suite.expect(holds(""), "not staying awake after a session", said);
+  (void)stayAwake(true);
 
   // Under a narrower profile, which may not write in the home folder.
   (void)keep(key, true, false, "Agent");

@@ -461,7 +461,17 @@ program_sources += {
   ),
 }
 program_schemas += {
-  'SshServer': ['ssh', 'keys', 'policy', 'loader', 'vfs', 'filesystem', 'service_registry', 'logger'],
+  'SshServer': [
+    'ssh',
+    'keys',
+    'policy',
+    'power',
+    'loader',
+    'vfs',
+    'filesystem',
+    'service_registry',
+    'logger',
+  ],
 }
 program_libraries += {'SshServer': ['settings', 'libcrypto', 'zlib']}
 service_programs += ['SshServer']

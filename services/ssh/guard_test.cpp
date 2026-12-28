@@ -7,6 +7,7 @@
  *   SSH Server Tests
  **********************************************************/
 #include "../keys/wire.h"
+#include "awake.h"
 #include "guard.h"
 #include <arpa/inet.h>
 #include <cstdio>
@@ -204,6 +205,19 @@ void testLogged() {
   check(desktop::ssh::logged("a\nb\x1b[31mc") == "a?b?[31mc", "a line of the log is one line");
   check(desktop::ssh::logged(std::string(1000, 'a')).size() == 256, "and not too long");
 }
+
+void testAwake() {
+  using desktop::ssh::Awake;
+  using desktop::ssh::awakeFor;
+  const auto now = std::chrono::steady_clock::now();
+  check(awakeFor(true, true, {}, now) == Awake::Reachable, "plugged in, it stays awake");
+  check(awakeFor(true, false, {}, now) == Awake::No, "unless the person would not have it");
+  check(awakeFor(false, true, {}, now) == Awake::No, "nor on the battery");
+  check(awakeFor(false, false, now - std::chrono::minutes(14), now) == Awake::InUse,
+        "but for a session used lately it does");
+  check(awakeFor(false, false, now - std::chrono::minutes(15), now) == Awake::No,
+        "and not for one left alone");
+}
 } // namespace
 
 int main() {
@@ -212,5 +226,6 @@ int main() {
   testFailures();
   testLogin();
   testLogged();
+  testAwake();
   return failures ? 1 : 0;
 }

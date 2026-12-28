@@ -72,13 +72,16 @@ class Logins:
     def ssh(self, key: str, *more: str) -> list[str]:
         return ["ssh", *self.options(key), "-p", str(self.port), *more, "suite@127.0.0.1"]
 
-    def answer(self, request: dict) -> dict:
-        """What `request` comes to: the exit `status` and the `output` and `error` printed."""
+    def answer(self, request: dict, fixture: int) -> dict:
+        """What `request` comes to: the exit `status` and the `output` and `error` printed. `fixture` is the port of the
+        HTTP fixture that was asked."""
+        self.fixture = fixture
         kinds = {
             "command": self.command,
             "terminal": self.terminal,
             "fingerprint": self.fingerprint,
-            "rsync": self.rsync,
+            "reach": self.reach,
+            "copy": self.copy,
         }
         try:
             return kinds[request["kind"]](request)
@@ -94,8 +97,15 @@ class Logins:
         }
 
     def command(self, request: dict) -> dict:
-        """Runs `command` in the guest, giving it `input`, logging in with the key `key` names."""
-        return self.run([*self.ssh(request.get("key", "login")), request["command"]], request.get("input", ""))
+        """Runs `command` in the guest, giving it `input`, logging in with the key `key` names. The guest's port `back`
+        reaches the HTTP fixture meanwhile."""
+        more = ["-R", f"{request['back']}:127.0.0.1:{self.fixture}"] if "back" in request else []
+        return self.run([*self.ssh(request.get("key", "login"), *more), request["command"]], request.get("input", ""))
+
+    def reach(self, request: dict) -> dict:
+        """Connects to the guest's own port `port` through a login, sends it `input` and prints what it answers."""
+        there = ["-W", f"127.0.0.1:{request['port']}"]
+        return self.run(self.ssh(request.get("key", "login"), *there), request.get("input", ""))
 
     def terminal(self, request: dict) -> dict:
         """Logs in on a terminal of `rows` by `columns`, or runs `command` on one, and for each of `steps` waits for its
@@ -147,16 +157,24 @@ class Logins:
         """The ssh command rsync reaches the guest with."""
         return " ".join(["ssh", *self.options("login"), "-p", str(self.port)])
 
-    def rsync(self, request: dict) -> dict:
-        """Copies the guest's `path` here and back to `path`.back, and prints what one of its files holds. The status is
-        127 without an rsync here."""
-        if not shutil.which("rsync"):
-            return {"status": 127, "output": "", "error": "no rsync here"}
+    def copy(self, request: dict) -> dict:
+        """Copies the guest's folder `path` here and back to `path`.back, and prints what one of its files holds. `with`
+        is what copies it: rsync, scp, or scp's older protocol, which runs scp there. The status is 127 where this
+        machine has no such program."""
+        program = request["with"].split()[0]
+        if not shutil.which(program):
+            return {"status": 127, "output": "", "error": f"no {program} here"}
         copy = self.directory / "copy"
         shutil.rmtree(copy, ignore_errors=True)
         there = f"suite@127.0.0.1:{request['path']}"
-        for source, destination in ((f"{there}/", f"{copy}/"), (f"{copy}/", f"{there}.back/")):
-            copied = self.run(["rsync", "-a", "-e", self.tunnel(), source, destination])
+        words = {
+            "rsync": ["rsync", "-a", "-e", self.tunnel()],
+            "scp": ["scp", "-r", *self.options("login"), "-P", str(self.port)],
+            "scp -O": ["scp", "-O", "-r", *self.options("login"), "-P", str(self.port)],
+        }[request["with"]]
+        end = "/" if program == "rsync" else ""
+        for source, destination in ((there + end, str(copy) + end), (str(copy) + end, f"{there}.back{end}")):
+            copied = self.run([*words, source, destination])
             if copied["status"]:
                 return copied
         return {"status": 0, "output": (copy / request["file"]).read_text(errors="replace"), "error": ""}

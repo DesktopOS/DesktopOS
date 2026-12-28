@@ -7,6 +7,7 @@
  *   SSH Server
  **********************************************************/
 #include "../keys/wire.h"
+#include "awake.h"
 #include "connection.h"
 #include "guard.h"
 #include "publickey.h"
@@ -18,6 +19,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <bit>
 #include <cerrno>
 #include <cstring>
@@ -29,10 +31,12 @@
 #include <netinet/in.h>
 #include <policy.rpc.h>
 #include <poll.h>
+#include <power.rpc.h>
 #include <random>
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
 #include <settings/store.h>
+#include <settings/watcher.h>
 #include <ssh.rpc.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -56,6 +60,10 @@ constexpr std::string_view kKeyType = "ssh-ed25519";
 constexpr size_t kMostUnknownFromOne = 4;
 constexpr size_t kMostUnknown = 16;
 constexpr size_t kMostSessions = 32;
+
+// Whether the machine stays awake for other computers to log in while it is plugged in.
+constexpr const char *kPower = "system.power";
+constexpr const char *kAwake = "awakeForRemoteLogin";
 
 // How long to wait before asking a service that failed again.
 constexpr auto kRetry = std::chrono::seconds(2);
@@ -173,6 +181,9 @@ public:
         seen = 0;
         continue;
       }
+      if (!awaking_) {
+        stayAwake();
+      }
       if (!announced_) {
         auto announce = policy.serveRemoteLoginRequest();
         announce.setKey(capnp::Data::Reader(key_.data(), key_.size()));
@@ -237,10 +248,24 @@ public:
       for (auto &each : connections_) {
         if (&*each->connection == &connection) {
           each->known = true;
+          each->used = std::chrono::steady_clock::now();
         }
       }
     }
-    executor_.post([this, session = connection.session()] { executor_.spawn(follow(session)); });
+    executor_.post([this, session = connection.session()] {
+      executor_.spawn(follow(session));
+      awakeChanged_.notify();
+    });
+  }
+
+  void used(Connection &connection) override {
+    {
+      std::lock_guard held(lock_);
+      if (auto *served = find(connection.session())) {
+        served->used = std::chrono::steady_clock::now();
+      }
+    }
+    executor_.post([this] { awakeChanged_.notify(); });
   }
 
   void ended(Connection &connection) override {
@@ -261,6 +286,9 @@ private:
     std::unique_ptr<Connection> connection;
     std::thread thread;
     bool known = false;
+
+    // When its session was last used, once it has one.
+    std::optional<std::chrono::steady_clock::time_point> used;
     std::shared_ptr<base::rpc::Client> followed;
   };
 
@@ -517,6 +545,127 @@ private:
       gone->followed->close();
     }
     gone->thread.join();
+    awakeChanged_.notify();
+  }
+
+  // Starts holding the machine awake as services/ssh.md#staying-awake says, for as long as this
+  // runs.
+  void stayAwake() {
+    settings::Diagnostic problem;
+    store_ = settings::domain::open(settings::Roots{}, kPower, problem);
+    if (store_) {
+      store_->subscribe(kAwake, [this](std::string_view, const settings::Value *,
+                                       const settings::Value *) { awakeChanged_.notify(); });
+      watcher_ = std::make_unique<settings::Watcher>(executor_, *store_, settings::Roots{}, kPower);
+    } else {
+      base::logWarning("The power settings could not be read: %s.", problem.format().c_str());
+    }
+    awaking_ = true;
+    executor_.spawn(followPower());
+    executor_.spawn(hold());
+  }
+
+  // Follows whether the machine is plugged in, as one without a battery always is.
+  base::Task followPower() {
+    for (;;) {
+      auto opened = co_await base::openService(executor_, "power.status");
+      if (opened.ok()) {
+        base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                    rpc::PowerStatus::kInterfaceId);
+        rpc::PowerStatus::Client power(transport);
+        transport.start();
+        for (uint64_t seen = 0;;) {
+          auto status = co_await power.statusRequest().send();
+          if (!status.ok()) {
+            break;
+          }
+          plugged_ = !status.results().getAcPresent() || status.results().getAcOnline();
+          awakeChanged_.notify();
+          auto request = power.watchRequest();
+          request.setSeen(seen);
+          auto changed = co_await request.send();
+          if (!changed.ok()) {
+            break;
+          }
+          seen = changed.results().getCount();
+        }
+        transport.stop();
+        // Whatever was held went with the service.
+        held_ = Awake::No;
+      }
+      co_await delay();
+    }
+  }
+
+  Awake wanted() {
+    const auto *value = store_ ? store_->get(kAwake) : nullptr;
+    std::optional<std::chrono::steady_clock::time_point> used;
+    {
+      std::lock_guard held(lock_);
+      for (const auto &each : connections_) {
+        used = std::max(used, each->used);
+      }
+    }
+    lastUsed_ = used;
+    return awakeFor(plugged_, !value || !value->isBoolean() || value->asBoolean(), used,
+                    std::chrono::steady_clock::now());
+  }
+
+  base::Task hold() {
+    for (;;) {
+      auto awake = wanted();
+      if (awake == held_) {
+        // One held for a session goes once it has not been used for long enough.
+        if ((awake == Awake::InUse) && !lapsing_) {
+          lapsing_ = true;
+          executor_.spawn(lapse());
+        }
+        co_await awakeChanged_;
+        continue;
+      }
+      // A new hold before the old one goes, so the machine is never left unheld between them.
+      hold_ = (awake == Awake::No) ? base::Event() : co_await takeHold(reasonFor(awake));
+      held_ = awake;
+    }
+  }
+
+  base::Task lapse() {
+    auto timer = base::Timer::create();
+    while (lastUsed_) {
+      auto left = std::chrono::ceil<std::chrono::microseconds>(*lastUsed_ + kStaysAwake -
+                                                               std::chrono::steady_clock::now());
+      if (left.count() <= 0) {
+        break;
+      }
+      timer.setAfter(left);
+      co_await base::Awaitable(executor_, timer.handle());
+    }
+    lapsing_ = false;
+    awakeChanged_.notify();
+  }
+
+  base::Async<base::Event> takeHold(const char *reason) {
+    auto opened = co_await base::openService(executor_, "power.hold");
+    if (!opened.ok()) {
+      base::logWarning("The machine could not be kept awake: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return base::Event();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::PowerHold::kInterfaceId);
+    rpc::PowerHold::Client power(transport);
+    transport.start();
+    auto request = power.holdRequest();
+    request.setKind(::HoldKind::MACHINE);
+    request.setReason(reason);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      base::logWarning("The machine could not be kept awake: %ld.",
+                       static_cast<long>(answer.status()));
+      co_return base::Event();
+    }
+    co_return answer.handles.hold.take();
   }
 
   // With the lock held.
@@ -575,6 +724,17 @@ private:
   Bytes key_;
   std::vector<std::string> environment_;
   bool announced_ = false;
+
+  // What the machine is held awake for, and what that follows from.
+  std::unique_ptr<settings::Store> store_;
+  std::unique_ptr<settings::Watcher> watcher_;
+  base::Waiters awakeChanged_{executor_};
+  std::optional<std::chrono::steady_clock::time_point> lastUsed_;
+  Awake held_ = Awake::No;
+  base::Event hold_;
+  bool plugged_ = true;
+  bool awaking_ = false;
+  bool lapsing_ = false;
 
   std::vector<int> listening_;
   int wake_;

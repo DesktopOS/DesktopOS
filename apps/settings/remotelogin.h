@@ -65,8 +65,11 @@ private:
   ui::Element listed(const Key &key, size_t index);
   ui::Element adding();
 
-  // Reads the names of the sandbox profiles there are.
+  // Reads the names of the sandbox profiles there are, and whether the computer stays awake for
+  // others to log in, which is the one setting here that is an ordinary one, and changes it.
   void readProfiles();
+  void readAwake();
+  void saveAwake();
   // Fills the new key's fields from a line of a .pub file.
   void fill(std::string line);
   void choose();
@@ -103,7 +106,7 @@ private:
   std::string fingerprint_;
   std::vector<Session> sessions_;
   std::vector<std::string> addresses_;
-  ui::State<bool> on_{false}, limited_{false};
+  ui::State<bool> on_{false}, limited_{false}, awake_{true};
   std::vector<std::unique_ptr<Key>> keys_;
   std::vector<std::string> profiles_;
 

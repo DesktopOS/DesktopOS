@@ -21,4 +21,7 @@ void server_set_kex(struct ssh *);
 /* Sends SshServer a message, which this empties. */
 void server_send(int type, struct sshbuf *);
 
+/* sshsession.c's: has the server loop take what the client sends a channel. */
+int session_input_data(int type, uint32_t sequence, struct ssh *);
+
 #endif

@@ -48,6 +48,9 @@ enum ssh_message {
 
   /* From either, for the log: OpenSSH's level and the text. */
   SSH_MESSAGE_LOG = 8,
+
+  /* From SshSession: the client typed or sent something. Said at most once in ten seconds. */
+  SSH_MESSAGE_INPUT = 9,
 };
 
 #endif

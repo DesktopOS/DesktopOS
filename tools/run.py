@@ -966,7 +966,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if self.path == "/login" and login_fixture:
-            answer = login_fixture.answer(json.loads(body))
+            answer = login_fixture.answer(json.loads(body), self.server.server_address[1])
             self.reply(200, f"{answer['status']}\n{answer['output']}{answer['error']}".encode())
             return
         self.reply(200 if self.path == "/echo" else 404, body)

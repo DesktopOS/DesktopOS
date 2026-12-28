@@ -3,10 +3,11 @@
 
     openssh-port.py SOURCE --sources PART   C files, one per line: compat, libssh, server, or a
                                             program (ssh, scp, sftp, ssh-add, ssh-keygen,
-                                            ssh-keyscan)
+                                            ssh-keyscan, sftp-server)
     openssh-port.py SOURCE --version        the release, such as 10.5p1
     openssh-port.py SOURCE OUTPUT...        write scp.c, sftp.c and session.c, starting programs
-                                            with posix_spawn
+                                            with posix_spawn, and serverloop.c, whose input
+                                            SshSession sees first
 
 The lists come from Makefile.in and openbsd-compat/Makefile.in, which upstream's configure turns
 into its Makefiles. A program's list leaves out the files written here. See
@@ -26,12 +27,13 @@ PROGRAMS = {
     "ssh-add": "SSHADD_OBJS",
     "ssh-keygen": "SSHKEYGEN_OBJS",
     "ssh-keyscan": "SSHKEYSCAN_OBJS",
+    "sftp-server": "SFTPSERVER_OBJS",
     # What SshLogin and SshSession are made of.
     "server": "SSHD_SESSION_OBJS",
 }
 
 # Written by this script, or replaced by a file in ports/openssh, rather than compiled from upstream.
-REWRITTEN = {"scp.c", "sftp.c", "session.c", "getrrsetbyname.c"}
+REWRITTEN = {"scp.c", "sftp.c", "session.c", "serverloop.c", "getrrsetbyname.c"}
 
 # Only sshd's: password hashing over crypt(), which the C library lacks, and what uses it, its main
 # program, and its monitor with the calls to it, which ports/openssh/server and SshServer replace.
@@ -449,7 +451,15 @@ def rewrite_session(source: str) -> str:
     )
 
 
-def rewrite(root: Path, scp: Path, sftp: Path, session: Path) -> None:
+def rewrite_server_loop(source: str) -> str:
+    # sshsession.c's, which passes it on to channel_input_data.
+    source = replace_once(source, '#include "serverloop.h"\n', '#include "serverloop.h"\n#include "server.h"\n')
+    return replace_once(
+        source, "SSH2_MSG_CHANNEL_DATA, &channel_input_data);", "SSH2_MSG_CHANNEL_DATA, &session_input_data);"
+    )
+
+
+def rewrite(root: Path, scp: Path, sftp: Path, session: Path, server_loop: Path) -> None:
     source = (root / "scp.c").read_text()
     source = replace_function(
         source,
@@ -469,6 +479,8 @@ def rewrite(root: Path, scp: Path, sftp: Path, session: Path) -> None:
         )
     )
 
+    server_loop.write_text(rewrite_server_loop((root / "serverloop.c").read_text()))
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -484,10 +496,10 @@ def main() -> None:
         print(version + portable)
     elif arguments.sources:
         print("\n".join(str(path) for path in sources(arguments.source, arguments.sources)))
-    elif len(arguments.outputs) == 3:
+    elif len(arguments.outputs) == 4:
         rewrite(arguments.source, *arguments.outputs)
     else:
-        parser.error("expected --sources, --version or the three outputs")
+        parser.error("expected --sources, --version or the four outputs")
 
 
 if __name__ == "__main__":

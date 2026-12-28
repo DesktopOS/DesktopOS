@@ -9,7 +9,7 @@
 // (the user database's /Home), and programs where the Loader finds them.
 #define SSHDIR "/Desktop/Data/ssh"
 #define _PATH_SSH_PROGRAM "/Desktop/Tools/ssh"
-#define _PATH_SFTP_SERVER "/Desktop/Apps/sftp-server"
+#define _PATH_SFTP_SERVER "/Desktop/Tools/sftp-server"
 #define _PATH_SSH_ASKPASS_DEFAULT "/Desktop/Apps/ssh-askpass"
 #define _PATH_BSHELL "/Desktop/Tools/zsh"
 #define _PATH_STDPATH "/Desktop/Tools:/Desktop/Apps"

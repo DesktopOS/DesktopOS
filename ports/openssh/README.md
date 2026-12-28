@@ -2,8 +2,8 @@
 
 DesktopOS builds [OpenSSH 10.6p2](https://www.openssh.com/portable.html) from the unmodified
 submodule in `external/openssh`: `/Desktop/Tools/ssh`, `scp`, `sftp`, `ssh-add`, `ssh-keygen` and
-`ssh-keyscan`, in test and production images on both architectures, and the two programs that speak
-SSH for the system's [SSH server](../../services/ssh.md).
+`ssh-keyscan`, in test and production images on both architectures, and for the system's
+[SSH server](../../services/ssh.md), the two programs that speak SSH and `sftp-server`.
 
 ```sh
 keys generate github              # or ssh-keygen -t ed25519, then ssh-add
@@ -70,7 +70,7 @@ those of `sshd` and the monitor.
 - **Handing over.** SshLogin sends the connection's state with `ssh_packet_get_state`, as upstream's
   does when it re-executes itself, and SshSession takes it up with `ssh_packet_set_state`.
 - **Configuration.** It is text in `server.c`, in the language of `sshd_config`: public keys alone,
-  and no forwarding. No file is read. Diffie-Hellman groups of the server's choosing are off, since
+  ports forwarded, and nothing else: no agent, X11 or tunnel devices. No file is read. Diffie-Hellman groups of the server's choosing are off, since
   they come from a file of them.
 - **Starting programs.** `openssh-port.py` rewrites the end of `session.c`. A command or shell
   starts with `posix_spawn`, on pipes or on a terminal of [its
@@ -78,6 +78,8 @@ those of `sshd` and the monitor.
   begins with SshSession's, and `PATH` has the applications' folders. There is no mail spool, login
   record, `~/.ssh/rc` or `~/.ssh/environment`.
 - **Terminal output** has a carriage return put before each line feed, by a filter on the channel.
+- **Input.** `openssh-port.py` has `serverloop.c` give SshSession what the client sends a channel
+  before upstream's `channel_input_data` has it, so SshServer can be told a session is in use.
 
 ## Configuration
 
@@ -95,11 +97,11 @@ unconditionally.
 ## Build integration
 
 [openssh-port.py](../../tools/openssh-port.py) reads each program's sources, libssh's and
-openbsd-compat's from upstream's `Makefile.in` files when Meson configures, and writes three
+openbsd-compat's from upstream's `Makefile.in` files when Meson configures, and writes four
 upstream files with changes: `scp.c` and `sftp.c` start ssh with `posix_spawnp` on two pipes
 rather than by forking, since the C library starts children through the Loader
 ([posix_spawn](../../library/README.md#the-c-library)), and `session.c` starts what a client asks
-for the same way ([The server](#the-server)).
+for the same way; `serverloop.c` is the server's too ([The server](#the-server)).
 
 Each replacement checks that the text it replaces is there exactly once, so an upstream change
 fails the build rather than quietly dropping a change. [meson.build](meson.build) compiles

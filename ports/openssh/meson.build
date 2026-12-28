@@ -25,7 +25,18 @@ openssh_flags = [
 ] + port_warning_flags + openssl_include + zlib_include
 
 openssh_sources = {}
-foreach part : ['compat', 'libssh', 'server', 'ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
+foreach part : [
+  'compat',
+  'libssh',
+  'server',
+  'ssh',
+  'scp',
+  'sftp',
+  'ssh-add',
+  'ssh-keygen',
+  'ssh-keyscan',
+  'sftp-server',
+]
   openssh_sources += {
     part: files(
       run_command(libc_python, openssh_port_tool, openssh_root, '--sources', part, check: true).stdout().strip().split(
@@ -41,12 +52,17 @@ endforeach
 # puts this tree's include path first.
 openssh_c_args = openssh_flags + user_program_flags + user_visibility_flags + user_include
 
-# scp.c and sftp.c, starting ssh with posix_spawn rather than fork, and session.c, starting shells
-# and commands with it.
+# scp.c and sftp.c, starting ssh with posix_spawn rather than fork, session.c, starting shells and
+# commands with it, and serverloop.c, giving SshSession what the client sends first.
 openssh_generated = custom_target(
   'openssh-port-generated',
-  input: [openssh_root / 'scp.c', openssh_root / 'sftp.c', openssh_root / 'session.c'],
-  output: ['scp.c', 'sftp.c', 'session.c'],
+  input: [
+    openssh_root / 'scp.c',
+    openssh_root / 'sftp.c',
+    openssh_root / 'session.c',
+    openssh_root / 'serverloop.c',
+  ],
+  output: ['scp.c', 'sftp.c', 'session.c', 'serverloop.c'],
   depend_files: openssh_port_tool,
   command: [libc_python, openssh_port_tool, openssh_root, '@OUTPUT@'],
 )
@@ -74,8 +90,8 @@ openssh_libraries = [
 
 # What each program uses, as its manifest's ceiling: the network, and for ssh and what starts it,
 # the person's SSH keys through the key agent (services/keys.md); ssh-add changes what the agent
-# keeps. ssh-keygen works on local files only, so it needs no manifest and runs with its launcher's
-# authority.
+# keeps. ssh-keygen and sftp-server, which SshSession starts for scp and sftp, work on local files
+# only, so they need no manifest and run with their launcher's authority.
 openssh_uses = {
   'ssh': ['network:internet', 'network:local', 'keys:ssh'],
   'scp': ['network:internet', 'network:local', 'keys:ssh'],
@@ -84,7 +100,7 @@ openssh_uses = {
   'ssh-keyscan': ['network:internet', 'network:local'],
 }
 
-foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
+foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan', 'sftp-server']
   rewritten = {
     'scp': [openssh_generated[0]],
     'sftp': [openssh_generated[1]],
@@ -123,9 +139,9 @@ endforeach
 # holds only what it uses.
 openssh_server = static_library(
   'openssh-server',
-  openssh_sources['server'] + [openssh_generated[2]] + files('server/server.c'),
+  openssh_sources['server'] + [openssh_generated[2], openssh_generated[3]] + files('server/server.c'),
   sources: system_call_generated_headers,
-  c_args: openssh_c_args,
+  c_args: openssh_c_args + ['-I' + meson.current_source_dir() / 'server'],
   pic: false,
 )
 foreach name, main : {'SshLogin': 'sshlogin.c', 'SshSession': 'sshsession.c'}

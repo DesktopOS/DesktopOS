@@ -53,9 +53,11 @@ public:
   // How long a connection from `address` waits before it is answered.
   virtual std::chrono::seconds wait(const Address &address) = 0;
 
-  // Once a client has logged in, before its session starts, and once a connection has ended, the
-  // last thing its thread does.
+  // Once a client has logged in, before its session starts, each time it has sent the session
+  // something, though not oftener than every ten seconds, and once a connection has ended, the last
+  // thing its thread does.
   virtual void began(Connection &connection) = 0;
+  virtual void used(Connection &connection) = 0;
   virtual void ended(Connection &connection) = 0;
 };
 
