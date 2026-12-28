@@ -154,11 +154,11 @@ This service uses threads, all in [worker.cpp](worker.cpp). Everything through
 the namespace walk runs on the executor thread; `startEventDelivery` starts the
 other threads once the service is otherwise idle.
 
-- The **interrupt thread** binds the SCI to a port and waits. The kernel masks
-  the line when it fires and the acknowledgement unmasks it, so nothing arrives
-  twice while the handler runs and nothing raised meanwhile is lost. ACPICA's
-  handler is the one a kernel would call in interrupt context; running it on a
-  thread, as Linux does, is something ACPICA tolerates.
+- The **interrupt thread** binds the SCI to a port, handles whatever arrived before
+  it did, and waits. The kernel masks the line when it fires and the acknowledgement
+  unmasks it, so nothing arrives twice while the handler runs and nothing raised
+  meanwhile is lost. ACPICA's handler is the one a kernel would call in interrupt
+  context; running it on a thread, as Linux does, is something ACPICA tolerates.
 - The **command thread** runs every RPC call against the interpreter, one at a
   time in request order; see [The interface](#the-interface).
 - Two **worker threads** drain `AcpiOsExecute`'s queue.

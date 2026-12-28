@@ -221,7 +221,16 @@ void *serviceInterrupts(void *context) {
 
   try {
     auto port = base::PortRef::create();
-    line.waitAsync(port.handle(), 0);
+
+    // Edge-triggered: a level binding would be offered again as each packet was taken, before the
+    // line is acknowledged, and every interrupt would be handled and counted twice, the second time
+    // as one no event claimed.
+    line.waitAsync(port.handle(), 0, kSignalReady, kWaitEdge);
+
+    // An interrupt taken before the binding was made is not reported, and leaves the line masked.
+    // Handled here, and not counted, since there may have been none.
+    InterruptHandler(InterruptContext);
+    line.acknowledge();
 
     for (;;) {
       auto packet = port.wait();
