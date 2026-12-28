@@ -150,12 +150,13 @@ constexpr uintptr_t kFixedDirectMapBase = 0xffffff0000000000;
 constexpr uintptr_t kFixedPoolBase = 0xfffffe8000000000;
 constexpr unsigned kFixedSelfMapSlot = 256;
 
-// Global, non-executable direct map at Layout.directMap + physical address, reaching 512 GB. A
-// gigabyte fully covered by a memory region uses one 1 GB mapping, a gigabyte with no memory is
-// left unmapped, and a gigabyte containing a region boundary uses 2 MB entries ending within 2 MB
-// of the boundary. Only use addresses the page database knows about.
+// Global, non-executable direct map at Layout.directMap, of the 512 GB of physical address space
+// from the gigabyte holding the machine's lowest memory. A gigabyte fully covered by a memory
+// region uses one 1 GB mapping, a gigabyte with no memory is left unmapped, and a gigabyte
+// containing a region boundary uses 2 MB entries ending within 2 MB of the boundary. Only use
+// addresses the page database knows about.
 inline void *physicalAddressToVirtual(physaddr_t address) {
-  return reinterpret_cast<void *>(Layout.directMap + address);
+  return reinterpret_cast<void *>(Layout.directMapOffset + address);
 }
 
 // The first address that is not user space; everything above is the non-canonical hole or the

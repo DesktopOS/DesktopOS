@@ -625,9 +625,12 @@ void pagesetSelfTest() {
     }
   }
 
-  // Below 4 GB, where the regions are split so the limit is exact.
-  checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
-  checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);
+  // Below 4 GB, where the regions are split so the limit is exact, on a machine with memory there.
+  constexpr auto kFourGigabytes = physaddr_t{1} << 32;
+  if (Regions[0].base < kFourGigabytes) {
+    checkContiguous(size_t{2} * kPageSize, kFourGigabytes);
+    checkScatter(size_t{3} * kPageSize, kFourGigabytes);
+  }
 
   // All of those were destroyed with their last reference, so the allocator should have everything
   // back, proving the destructor frees the whole block and not one page.

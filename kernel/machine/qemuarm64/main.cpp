@@ -48,8 +48,8 @@ static void releaseIdentityMap() {
                    : "memory");
 }
 
-// Reads the memory map from the devicetree (the counterpart of the PC's multiboot tags).
-void parseMemoryMap() {
+// Reads the memory map from the devicetree, and what the firmware reserved of it.
+static void describeMemory() {
   // Static, as in memory/init.cpp and memory/physical_test.cpp: kMaxMemoryRanges entries is too
   // much for the boot stack. Boot is single-threaded and runs this once.
   static MemoryRange banks[kMaxMemoryRanges];
@@ -67,12 +67,8 @@ void parseMemoryMap() {
               banks[i].size / 0x100000);
   }
 
-  // One region per bank, so a board whose RAM starts a gigabyte up pays nothing for the gigabyte
-  // below. The database splits banks that cross 4 GB itself.
-  initializePageDatabase(banks, count);
-
-  // Firmware reservations. Applied after the database exists, since a page can only be reserved
-  // once it is known.
+  // Firmware reservations. One may lie outside every bank, as a device's own memory can, and then
+  // there is nothing here to keep it from.
   static MemoryRange reserved[kMaxMemoryRanges];
   auto reservations = devicetreeReservations(Devicetree, reserved, countof(reserved));
   if (reservations > countof(reserved)) {
@@ -82,8 +78,19 @@ void parseMemoryMap() {
   for (size_t i = 0; i < reservations; ++i) {
     DbgPrintf("Firmware reservation %lx-%lx", reserved[i].start,
               reserved[i].start + reserved[i].size);
-    markPageRangeInUse(reserved[i].start, reserved[i].size);
+    for (size_t bank = 0; bank < count; ++bank) {
+      auto start = std::max(reserved[i].start, banks[bank].start);
+      auto end =
+          std::min(reserved[i].start + reserved[i].size, banks[bank].start + banks[bank].size);
+      if (start < end) {
+        markPageRangeInUse(start, end - start);
+      }
+    }
   }
+
+  // One region per bank, so a board whose RAM starts a gigabyte up pays nothing for the gigabyte
+  // below. The database splits banks that cross 4 GB itself.
+  initializePageDatabase(banks, count);
 }
 
 // Reserves the devicetree, which the firmware left in RAM. Nothing has copied it, and the memory
@@ -377,7 +384,10 @@ void startup(uintptr_t devicetree) {
     setCommandLine(arguments, argumentsLength);
   }
 
-  parseMemoryMap();
+  reserveKernelImage();
+  markDevicetreePages();
+  markBootArchivePages();
+  describeMemory();
 
   // Until now the devicetree has been reached through the boot page tables, which the address space
   // initializeMemory builds does not keep. The direct map survives and has existed since the page
@@ -386,10 +396,6 @@ void startup(uintptr_t devicetree) {
   // The PC solves the same problem for its multiboot structure the same way, slightly later; see
   // the top of initializationThread in kernel/machine/pc/main.cpp.
   Devicetree = static_cast<const FdtHeader *>(physicalAddressToVirtual(DevicetreePhysical));
-
-  reserveKernelImage();
-  markDevicetreePages();
-  markBootArchivePages();
 
   initializeMemory();
 

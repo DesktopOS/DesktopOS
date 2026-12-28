@@ -37,6 +37,7 @@ constinit KernelLayout Layout = {
     .imagePhysical = 0,
     .slide = 0,
     .directMap = kFixedDirectMapBase,
+    .directMapOffset = 0,
     .pool = kFixedPoolBase,
     .earlyDevices = kFixedEarlyDeviceBase,
     .selfMapSlot = kFixedSelfMapSlot,

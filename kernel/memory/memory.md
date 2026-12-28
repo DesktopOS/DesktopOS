@@ -834,8 +834,11 @@ point.
 ## Physical memory layout
 
 [init.cpp](init.cpp) builds the page database from the ranges the boot protocol
-provides. `normalizeRanges` page-aligns, sorts, merges and clamps them to what the
-direct map can reach; `splitRanges` then splits them at `kRegionBoundaries`.
+provides. `normalizeRanges` page-aligns, sorts and merges them, `placeDirectMap` starts
+the direct map at the gigabyte the lowest is in and drops what it does not reach, and
+`splitRanges` splits the rest at `kRegionBoundaries`. Each region's page database goes as
+high in the region as it fits, clear of what the boot loader left in memory, which each
+machine names (`markPageRangeInUse`) before it builds the database.
 
 There is one boundary, at 4 GB. Devices that address 32 bits need memory below it,
 and splitting there makes such a request a choice of region rather than a search
@@ -846,7 +849,8 @@ translates the limit bounds its device addresses instead, and the pages come fro
 for requests that need it.
 
 The direct map at `Layout.directMap`, which boot chooses ([layout.md](../layout.md)),
-reaches 512 GB. A
+reaches 512 GB from the gigabyte the lowest memory is in, and nothing past 2 TB, where a
+compressed page's handle could not name the page storing it (`kCompressedAddressLimit`). A
 gigabyte fully covered by a region is one 1 GB entry, and a gigabyte no region touches
 is left unmapped, so the map does not cover the 32-bit MMIO hole (the local APIC and
 firmware framebuffer, which their owners map uncached or write-combining). A gigabyte a

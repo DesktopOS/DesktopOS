@@ -57,6 +57,7 @@ constexpr CompressedHandle kIndexMask = (CompressedHandle{1} << kIndexBits) - 1;
 constexpr unsigned kZeroBit = 35;
 constexpr CompressedHandle kZeroHandle = CompressedHandle{1} << kZeroBit;
 static_assert(kMaxBlocks <= (kIndexMask + 1));
+static_assert(kCompressedAddressLimit == physaddr_t{kPageSize} << (kZeroBit - kIndexBits));
 
 bool isZero(CompressedHandle handle) { return (handle & kZeroHandle) != 0; }
 

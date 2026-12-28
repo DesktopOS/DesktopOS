@@ -44,9 +44,10 @@ struct FdtHeader {
 // write.
 const FdtHeader *mapDevicetree(physaddr_t physical);
 
-// The /memory nodes, and the ranges the firmware reserved. Both fill the caller's array and return
-// how many were found, which exceeds `capacity` if they did not fit: a memory map that does not fit
-// should be reported, not silently truncated.
+// The /memory nodes, and the ranges the firmware reserved: the header's own list, and the nodes
+// under /reserved-memory that say where they are. Both fill the caller's array and return how many
+// were found, which exceeds `capacity` if they did not fit: a memory map that does not fit should
+// be reported, not silently truncated.
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 

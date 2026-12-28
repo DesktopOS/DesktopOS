@@ -30,6 +30,10 @@ using CompressedHandle = uint64_t;
 
 constexpr unsigned kCompressedHandleBits = 36;
 
+// The end of the physical addresses a handle can name a store page at: 2 TB. Boot leaves memory
+// past it unused.
+constexpr physaddr_t kCompressedAddressLimit = physaddr_t{kPageSize} << 29;
+
 // Compresses one page, read through the direct map, and returns its handle.
 //
 // Returns zero if the page is not stored, which is not an error: a page that does not compress well

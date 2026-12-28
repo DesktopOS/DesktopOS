@@ -337,12 +337,11 @@ bool devicetreeLayoutSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &le
   return chosenProperty(fdt, "kaslr-seed", seed, length) && length;
 }
 
-// Reads the memory reservation block: address and length pairs terminated by a pair of zeroes. It
-// sits outside the structure block, so it is read directly.
-//
-// QEMU's virt board reserves nothing, but a board whose firmware keeps memory for itself will need
-// this, and discovering that by overwriting the firmware's memory would be expensive.
-size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
+namespace {
+// The memory reservation block: address and length pairs terminated by a pair of zeroes. It sits
+// outside the structure block, so it is read directly. A boot loader lists itself, the devicetree
+// and the ramdisk here.
+size_t reservationBlock(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
   auto base = reinterpret_cast<const uint8_t *>(fdt);
   auto entry = reinterpret_cast<const uint32_t *>(base + readBigEndian(fdt->reservedMemoryOffset));
   size_t found = 0;
@@ -363,6 +362,72 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
 
     ++found;
   }
+}
+} // namespace
+
+// The block, then the nodes under /reserved-memory, which hold what devices and their firmware use,
+// such as a scanout. A node with no reg asks the system to choose a place for it, which nothing
+// here does. One marked no-map is reserved like the rest, but the direct map covers it.
+//
+// The node's own cell counts apply to its children, and the specification requires a node's
+// properties to precede its subnodes.
+size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity) {
+  auto found = reservationBlock(fdt, ranges, capacity);
+
+  uint32_t addressCells = 2;
+  uint32_t sizeCells = 1;
+  const uint32_t *reg = nullptr;
+  uint32_t regLength = 0;
+  bool inReservations = false;
+  bool disabled = false;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *node) {
+        if (depth == 2) {
+          inReservations = !strcmp(node, "reserved-memory");
+        } else if (depth == 3) {
+          reg = nullptr;
+          disabled = false;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if ((depth == 2) && inReservations) {
+          if (!strcmp(name, "#address-cells")) {
+            addressCells = readBigEndian(*value);
+          } else if (!strcmp(name, "#size-cells")) {
+            sizeCells = readBigEndian(*value);
+          }
+        } else if ((depth == 3) && inReservations) {
+          if (!strcmp(name, "reg")) {
+            reg = value;
+            regLength = length;
+          } else if (!strcmp(name, "status")) {
+            disabled = length && !strcmp(reinterpret_cast<const char *>(value), "disabled");
+          }
+        }
+      },
+      [&](unsigned depth, const char *) {
+        if ((depth != 3) || !inReservations || disabled || !reg) {
+          return;
+        }
+
+        auto stride = addressCells + sizeCells;
+        auto cellCount = regLength / sizeof(uint32_t);
+        for (uint32_t offset = 0; offset + stride <= cellCount; offset += stride) {
+          auto cells = reg + offset;
+          auto start = readCells(cells, addressCells);
+          auto size = readCells(cells, sizeCells);
+
+          if (found < capacity) {
+            ranges[found] = {start, size};
+          }
+
+          ++found;
+        }
+      });
+
+  return found;
 }
 
 // Nodes are matched on their compatible property, a NUL-separated list ordered most specific first,

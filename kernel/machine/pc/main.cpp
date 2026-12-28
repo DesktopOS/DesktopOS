@@ -448,7 +448,6 @@ void startup(const BootInfo *bootInfo) {
   }
 
   reportKernelLayout();
-  describeMemory();
   reserveKernelImage();
   markBootArchivePages();
   markRamDiskPages();
@@ -457,6 +456,7 @@ void startup(const BootInfo *bootInfo) {
   }
   markKeptLogPages();
   markLoaderPages();
+  describeMemory();
   initializeMemory();
 
   initializeKernel();

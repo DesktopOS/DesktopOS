@@ -30,9 +30,11 @@ board, and the slots the earlier regions leave.
 
 - **The image** is the kernel's code and data.
 - **The direct map** maps all physical memory, which is how the kernel reaches the page database,
-  page tables and every program's pages. It takes two slots unless it starts on a slot's boundary,
-  so `DirectMap3` is two level 3 tables, and the direct map starts `Layout.directMap / 1 GB % 512`
-  entries into the first.
+  page tables and every program's pages. It starts at the gigabyte holding the machine's lowest
+  memory, which is zero on a PC and 1 GB on the virt board, and what it does not reach is left
+  unused ([memory.md](memory/memory.md#physical-memory-layout)). It takes two slots unless it starts
+  on a slot's boundary, so `DirectMap3` is two level 3 tables, and the direct map starts
+  `Layout.directMap / 1 GB % 512` entries into the first.
 - **The pool** is the kernel's virtual address allocator, which holds the heap's slabs, kernel
   stacks and device mappings ([pool.cpp](memory/pool.cpp)).
 - **The early devices** are what boot maps before the pool exists: the firmware framebuffer on the
@@ -43,7 +45,9 @@ board, and the slots the earlier regions leave.
   has none.
 
 `Layout` in [layout.h](include/kernel/layout.h) holds where each one is. It starts with the fixed
-layout and is written once, by `placeKernel`, before the first processor runs anything else.
+layout, and `placeKernel` writes the chosen one before the first processor runs anything else. Only
+what `physicalAddressToVirtual` adds, `directMapOffset`, comes later, once `initializePageDatabase`
+knows where memory starts.
 
 ## Choosing
 

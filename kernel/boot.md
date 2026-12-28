@@ -598,6 +598,9 @@ where QEMU puts things:
 - The devicetree is at most 2 MB, anywhere in RAM. Until the direct map exists the
   kernel reads it through a window in the boot page tables (`mapBootMemory`), which
   maps only the 2 MB blocks the blob is in, since what follows them may not be RAM.
+- RAM starts anywhere below 2 TB, in the banks `/memory` lists. What the kernel must
+  leave alone in them is itself, the devicetree, the ramdisk, the blob's reservation
+  block and the nodes under `/reserved-memory`.
 
 QEMU `virt` is given the image and the archive directly with `-kernel` and
 `-initrd`. The boot disk carries the same two files, as does the boot partition of

@@ -9,12 +9,18 @@
 #include "memory_int.h"
 
 #include <arch/boot.h>
+#include <kernel/compress.h>
 #include <kernel/heap.h>
 
 namespace desktop::kernel::boot {
 
-// Physical memory the direct map can reach: a level 3 table's worth of 1 GB pages.
-static constexpr physaddr_t kDirectMapLimit = 512 * kLargePageSize;
+// How much physical address space the direct map reaches, in 1 GB pages: a level 3 table's worth.
+static constexpr size_t kDirectMapGigabytes = 512;
+
+// The physical address the direct map starts at: the gigabyte holding the lowest memory. Memory
+// starts near zero on a PC, at 1 GB on QEMU's virt board and at 1 TB on an Apple M1 Pro, where a
+// map from zero would reach none of it.
+static physaddr_t DirectMapBase;
 
 // The level 3 entry mapping the direct map's gigabyte `index`. DirectMap3 is the two tables behind
 // the one or two level 4 slots the direct map spans, in order, and the direct map starts this many
@@ -39,6 +45,20 @@ static constexpr size_t kPartialGigabytes = 8;
 // dynamic initializer would run later from .init_array and wipe a live page table.
 alignas(kPageSize) constinit static Pte DirectMap2[kPartialGigabytes][512] = {};
 constinit static size_t PartialGigabytesUsed = 0;
+
+// What memory already holds, named before there is a page database to mark it in: what the boot
+// loader placed there and the firmware reserved. A machine names a few of its own beside the ranges
+// its firmware lists.
+struct Claim {
+  physaddr_t start;
+  physaddr_t end;
+  PageState state;
+};
+static constexpr size_t kMaxClaims = kMaxMemoryRanges + 64;
+static Claim Claims[kMaxClaims];
+static size_t ClaimCount = 0;
+
+static void reservePages(physaddr_t address, size_t size, PageState state);
 
 // Whether any region covers all of [start, end).
 static bool regionsCover(physaddr_t start, physaddr_t end) {
@@ -81,8 +101,8 @@ static bool regionsTouch(physaddr_t start, physaddr_t end) {
 // alias of up to 2 MB can remain at each end of a run of memory. Removing it entirely would need
 // level 1 tables.
 static void initializeDirectMap() {
-  for (size_t i = 0; i < kDirectMapLimit / kLargePageSize; ++i) {
-    auto start = i * kLargePageSize;
+  for (size_t i = 0; i < kDirectMapGigabytes; ++i) {
+    auto start = DirectMapBase + i * kLargePageSize;
     auto end = start + kLargePageSize;
 
     if (!regionsTouch(start, end)) {
@@ -95,7 +115,8 @@ static void initializeDirectMap() {
     }
 
     if (PartialGigabytesUsed == kPartialGigabytes) {
-      DbgPrintf("More partial gigabytes than the direct map has tables for; mapping %lu whole", i);
+      DbgPrintf("More partial gigabytes than the direct map has tables for; mapping %lx whole",
+                start);
       directMapEntry(i).update(Pte::largePage(start, MemoryPermissions::kReadWrite).global(true));
       continue;
     }
@@ -125,8 +146,7 @@ static void initializeDirectMap() {
   }
 }
 
-// Converts the boot ranges into what the allocator needs: page aligned, sorted and disjoint, with
-// anything beyond the direct map's reach removed and anything crossing a region boundary split.
+// Converts the boot ranges into what the allocator needs: page aligned, sorted and disjoint.
 //
 // Runs before there is a direct map for metadata, so it touches only the caller's array and this
 // one.
@@ -141,18 +161,6 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
     // direction.
     if (end <= start) {
       continue;
-    }
-
-    // A machine with more memory than the direct map can reach should boot on what it can reach
-    // rather than refuse to start.
-    if (start >= kDirectMapLimit) {
-      continue;
-    }
-
-    if (end > kDirectMapLimit) {
-      DbgPrintf("Ignoring %lu MB of physical memory above the direct map",
-                (end - kDirectMapLimit) / 0x100000);
-      end = kDirectMapLimit;
     }
 
     if (result == kMaxRegions) {
@@ -186,6 +194,33 @@ static size_t normalizeRanges(const MemoryRange *ranges, size_t count, MemoryRan
   return merged;
 }
 
+// Chooses where the direct map starts from the normalized ranges, and removes what it does not
+// reach, or a compressed page's handle could not name: a machine with more memory than that should
+// boot on what it can reach rather than refuse to start. Returns how many ranges are left.
+static size_t placeDirectMap(MemoryRange *ranges, size_t count) {
+  if (!count) {
+    return 0;
+  }
+
+  DirectMapBase = alignDown(ranges[0].start, kLargePageSize);
+  Layout.directMapOffset = Layout.directMap - DirectMapBase;
+
+  auto limit = std::min(DirectMapBase + kDirectMapGigabytes * kLargePageSize,
+                        alignDown(kCompressedAddressLimit, kLargePageSize));
+  while (count && (ranges[count - 1].start + ranges[count - 1].size > limit)) {
+    auto &last = ranges[count - 1];
+    auto beyond = last.start + last.size - std::max(last.start, limit);
+    DbgPrintf("Ignoring %lu MB of physical memory above the direct map", beyond / 0x100000);
+    last.size -= beyond;
+    if (last.size) {
+      break;
+    }
+    --count;
+  }
+
+  return count;
+}
+
 // Splits the normalized ranges at the region boundaries, in place. Sorted input stays sorted, since
 // a range only splits where it is.
 static size_t splitRanges(MemoryRange *ranges, size_t count) {
@@ -213,12 +248,33 @@ static size_t splitRanges(MemoryRange *ranges, size_t count) {
   return count;
 }
 
+// The highest place for `size` bytes in [start, end) that no claim reaches into, or `end` if there
+// is none.
+static physaddr_t clearOfClaims(physaddr_t start, physaddr_t end, uint64_t size) {
+  for (auto limit = end; (limit > start) && (limit - start >= size);) {
+    auto place = limit - size;
+    auto lowest = limit;
+    for (size_t i = 0; i < ClaimCount; ++i) {
+      if ((Claims[i].start < limit) && (Claims[i].end > place)) {
+        lowest = std::min(lowest, Claims[i].start);
+      }
+    }
+
+    if (lowest == limit) {
+      return place;
+    }
+    limit = lowest;
+  }
+
+  return end;
+}
+
 // Places each region's page database (two bytes per page).
 //
-// At the top of the region it describes, so a machine with several banks does not put all its
-// metadata in one, and each array lives in the memory it describes. Only a region smaller than its
-// own metadata (two pages or fewer) cannot hold it, and borrows space from the region with the most
-// room left.
+// As high as it fits in the region it describes, so a machine with several banks does not put all
+// its metadata in one, and each array lives in the memory it describes. A region with no room for
+// its own, because it is only a page or two or what is already in it fills it, borrows space from
+// the region with the most left.
 //
 // Carving out the array does not change the region's page count. The array describes the whole
 // region, including itself, so there is no fixed point to iterate toward.
@@ -239,12 +295,11 @@ static void placeRegionMetadata() {
     auto pages = static_cast<uint32_t>(
         alignUp(uint64_t{Regions[i].pages} * sizeof(PageInfo), kPageSize) / kPageSize);
 
-    if (pages < Regions[i].pages) {
-      cursor[i] -= uint64_t{pages} * kPageSize;
-      Regions[i].metadataBase = cursor[i];
-      Regions[i].metadataPages = pages;
+    Regions[i].metadataPages = pages;
+    auto place = clearOfClaims(Regions[i].base, cursor[i], uint64_t{pages} * kPageSize);
+    if ((pages < Regions[i].pages) && (place != cursor[i])) {
+      cursor[i] = Regions[i].metadataBase = place;
     } else {
-      Regions[i].metadataPages = pages;
       fallbacks[fallbackCount++] = i;
     }
   }
@@ -256,7 +311,7 @@ static void placeRegionMetadata() {
     size_t host = RegionCount;
     for (size_t i = 0; i < RegionCount; ++i) {
       auto room = cursor[i] - Regions[i].base;
-      if ((room >= bytes) &&
+      if ((clearOfClaims(Regions[i].base, cursor[i], bytes) != cursor[i]) &&
           ((host == RegionCount) || (room > cursor[host] - Regions[host].base))) {
         host = i;
       }
@@ -266,7 +321,7 @@ static void placeRegionMetadata() {
       panic("There is not enough memory to describe the memory there is");
     }
 
-    cursor[host] -= bytes;
+    cursor[host] = clearOfClaims(Regions[host].base, cursor[host], bytes);
     region.metadataBase = cursor[host];
   }
 
@@ -280,6 +335,7 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
   // InitialStack is twelve. Boot is single-threaded and runs this once.
   static MemoryRange normalized[kMaxRegions];
   auto regions = normalizeRanges(ranges, count, normalized);
+  regions = placeDirectMap(normalized, regions);
   regions = splitRanges(normalized, regions);
   if (!regions) {
     panic("The memory map provided by the boot loader describes no memory");
@@ -324,6 +380,10 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
               Regions[i].base, Regions[i].base + uint64_t{Regions[i].pages} * kPageSize,
               uint64_t{Regions[i].pages} * kPageSize / 0x100000, Regions[i].metadataPages,
               Regions[i].metadataBase);
+  }
+
+  for (size_t i = 0; i < ClaimCount; ++i) {
+    reservePages(Claims[i].start, Claims[i].end - Claims[i].start, Claims[i].state);
   }
 }
 
@@ -445,6 +505,15 @@ static void reservePages(physaddr_t address, size_t size, PageState state) {
   // Mark every page the range touches, including partial pages.
   auto pages = pagesInSpan(address, size);
   address = pageAlign(address);
+
+  if (!RegionCount) {
+    if (ClaimCount == kMaxClaims) {
+      panic("The boot loader reserved more ranges than this kernel expects");
+    }
+
+    Claims[ClaimCount++] = Claim{address, address + pages * kPageSize, state};
+    return;
+  }
 
   DbgPrintf("Reserving %lx-%lx%s", address, address + pages * kPageSize,
             (state == PageState::kDevice) ? " as a device" : "");

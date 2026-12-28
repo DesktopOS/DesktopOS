@@ -79,6 +79,10 @@ void initializeProcessors();
 //
 // Ranges are split at 4 GB, so a request limited below it selects a region instead of searching
 // one, and truncated to what the direct map can reach.
+//
+// The database itself is kept in the memory it describes, clear of every range named to
+// markPageRangeInUse and markDevicePages, so a machine names what its boot loader left in memory
+// first.
 void initializePageDatabase(const MemoryRange *ranges, size_t count);
 
 // Marks the kernel's image in use, from the program headers initializeMemory maps it by. Under the
@@ -86,11 +90,11 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count);
 void reserveKernelImage();
 
 // Permanently removes pages from what may be allocated: the kernel image, the boot archive,
-// firmware reservations, the page database itself. Every page must be known to the database and not
-// otherwise claimed. No physical pageset a program asks for may cover them.
+// firmware reservations, the page database itself. Every page must be in the ranges
+// initializePageDatabase is given. No physical pageset a program asks for may cover them.
 //
 // Only valid before initializeMemory publishes free memory. A reservation after that is a bug, and
-// the page states make it fail loudly.
+// the page states make it fail loudly. One before initializePageDatabase is kept, and made there.
 void markPageRangeInUse(physaddr_t address, size_t size);
 
 // As markPageRangeInUse, for RAM published as a device, which a holder of physical-memory may map:

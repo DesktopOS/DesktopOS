@@ -24,8 +24,14 @@ struct KernelLayout {
   // multiple of 2 MB.
   uintptr_t slide;
 
-  // Where physical address zero is in the direct map. 1 GB aligned.
+  // Where the direct map starts. 1 GB aligned.
   uintptr_t directMap;
+
+  // What a physical address and its place in the direct map differ by: directMap less the physical
+  // address the map starts at, which is the gigabyte holding the machine's lowest memory. The one
+  // field placeKernel does not write: initializePageDatabase does, with the map itself, once it
+  // knows where memory is. Until then nothing is in the map.
+  uintptr_t directMapOffset;
 
   // The start of the pool's 1 GB arena.
   uintptr_t pool;
@@ -53,8 +59,7 @@ constexpr unsigned kLayoutFromProcessor = 2;
 // only input a machine with neither of the others has, so its layout is guessable.
 constexpr unsigned kLayoutFromCounter = 4;
 
-// Written only by placeKernel, before the first processor runs any other code, and read without a
-// lock afterwards.
+// Written only during boot, by the one processor then running, and read without a lock afterwards.
 extern KernelLayout Layout;
 
 // The address `address` has in the linked image, which is what the debug symbols and
