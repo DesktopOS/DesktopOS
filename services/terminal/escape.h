@@ -86,6 +86,9 @@ public:
   virtual void moveToColumn(unsigned column) = 0;
   virtual void moveToRow(unsigned row) = 0;
 
+  // Answers, as `answer` does, where the cursor is: `ESC [ row ; column R`, counting from one.
+  virtual void answerCursor() = 0;
+
   // To the tab stop `stops` on, or back when negative, without drawing.
   virtual void moveByTabs(int stops) = 0;
 

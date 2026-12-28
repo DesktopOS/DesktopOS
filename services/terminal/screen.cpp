@@ -1674,6 +1674,10 @@ void Screen::moveToColumn(unsigned column) {
   x_ = (column >= columns_) ? columns_ - 1 : column;
 }
 
+void Screen::answerCursor() {
+  answer("\33[" + std::to_string(y_ + 1) + ";" + std::to_string(x_ + 1) + "R");
+}
+
 void Screen::moveToRow(unsigned row) {
   lift();
   pending_ = false;

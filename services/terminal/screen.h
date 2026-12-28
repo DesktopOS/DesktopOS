@@ -137,6 +137,7 @@ public:
   void moveTo(unsigned row, unsigned column) override;
   void moveToColumn(unsigned column) override;
   void moveToRow(unsigned row) override;
+  void answerCursor() override;
   void moveByTabs(int stops) override;
   void saveCursor() override;
   void restoreCursor() override;

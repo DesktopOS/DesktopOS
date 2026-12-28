@@ -294,6 +294,14 @@ void Escape::dispatch(char final) {
   case 'm':
     dispatchStyle();
     return;
+  case 'n':
+    // Whether the terminal is well, and where its cursor is.
+    if (parameter(0, 0) == 5) {
+      surface_.answer("\33[0n");
+    } else if (parameter(0, 0) == 6) {
+      surface_.answerCursor();
+    }
+    return;
   case 'r':
     surface_.setMargins(count - 1, parameter(1, kMaximumParameter));
     return;

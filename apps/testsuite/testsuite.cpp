@@ -14184,6 +14184,9 @@ public:
     reports.push_back(std::to_string(state) + (percent ? " at " + std::to_string(*percent) : ""));
   }
   void answer(std::string_view bytes) override { reports.emplace_back(bytes); }
+  void answerCursor() override {
+    reports.push_back("\33[" + std::to_string(y_ + 1) + ";" + std::to_string(x_ + 1) + "R");
+  }
   void describe(std::string_view piece) override { pieces.emplace_back(piece); }
   void setMode(desktop::terminal::Mode mode, bool enabled) override {
     enabled ? (void)modes.insert(mode) : (void)modes.erase(mode);
@@ -14418,6 +14421,14 @@ static int useTerminalEscapes() {
                                                   std::string(desktop::terminal::kReportSupport),
                                                   "1 at 40", "3", "0"}) {
     debugf("  OSC 7501 and 9;4 did not give what was written.\n");
+    ++failures;
+  }
+
+  // A device status report is answered, where the cursor is among them, and a private one is not.
+  surface.reports.clear();
+  write("\33[2;5H\33[6n\33[5n\33[?6n\33[n\33[H");
+  if (surface.reports != std::vector<std::string>{"\33[2;5R", "\33[0n"}) {
+    debugf("  A question about the terminal's state was not answered as it was asked.\n");
     ++failures;
   }
 

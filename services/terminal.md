@@ -425,6 +425,8 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC [ n G`, `d` | Move to column n, or to row n |
 | `ESC [ n ; m H` or `f` | Move to row n, column m |
 | `ESC [ n I`, `Z` | Move n tab stops on or back, without drawing, as a tab moves one |
+| `ESC [ 6 n` | Answer with the cursor's place, `ESC [ row ; column R`, typed as input |
+| `ESC [ 5 n` | Answer `ESC [ 0 n` |
 | `ESC 7`, `ESC 8`, or `ESC [ s`, `u` | Save the cursor's place, colors, style and character set, and return to them |
 | `ESC [ K`, `J` | Erase line or display, with the requested mode |
 | `ESC [ n X` | Erase n cells |
@@ -444,9 +446,8 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 
 An erase leaves blanks in the background color and no style. A newline also moves to the first
 column, whatever the mode of the pseudoterminal, so a program that expects one to keep its column,
-as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. The only
-question answered is OSC 7501's: one such as `ESC [ 6 n` for the cursor's place or `ESC [ c` for the
-kind of terminal is not.
+as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. No other
+question is answered but OSC 7501's: one such as `ESC [ c` for the kind of terminal is not.
 
 SGR supports reset, bold (`1`), italic (`3`), underline (`4`), reverse (`7`) and strikethrough
 (`9`), each of which its number from `22` to `29` ends, foreground/background defaults, basic and
