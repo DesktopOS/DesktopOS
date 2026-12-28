@@ -266,7 +266,8 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
     StartApData->pcb = block;
     StartApData->stack = reinterpret_cast<uintptr_t>(stack) + kBootStackPages * kPageSize;
     StartApData->kernelRoot = kernelPageDirectory();
-    StartApData->virtualOffset = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);
+    StartApData->virtualOffset =
+        reinterpret_cast<uintptr_t>(&__executable_start) - Layout.imagePhysical;
     StartApData->initFinished = false;
 
     // Published before the processor that reads it starts. It comes up with caches and MMU off, so

@@ -22,9 +22,8 @@ char **__environ;
 
 namespace desktop::kernel::boot {
 
-// Physical address of the flattened devicetree, as start.S received it in x0. Beyond the two
-// addresses hard-wired into the boot page tables, everything about this machine (memory, interrupt
-// controller, timer) comes from here.
+// The flattened devicetree, whose physical address start.S received in x0. Everything about this
+// machine but the UART's address (memory, interrupt controller, timer) comes from here.
 static const FdtHeader *Devicetree;
 static physaddr_t DevicetreePhysical;
 
@@ -87,24 +86,8 @@ void parseMemoryMap() {
   }
 }
 
-// Reserves the kernel image, using the program headers rather than linker symbols: they agree, but
-// the memory manager maps from the headers shortly after, so using one source keeps them
-// consistent.
-static void markKernelPages() {
-  for (ElfW(Half) i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
-    auto phdr = KernelExecutable.phdr(i);
-    if (phdr->p_type == PT_LOAD) {
-      if (phdr->p_paddr % kPageSize) {
-        panic("The Desktop kernel is corrupt");
-      }
-
-      markPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
-    }
-  }
-}
-
-// Reserves the devicetree, which QEMU leaves in RAM below the kernel. Nothing has copied it, and
-// the memory map was just read from it.
+// Reserves the devicetree, which the firmware left in RAM. Nothing has copied it, and the memory
+// map was just read from it.
 static void markDevicetreePages() {
   markPageRangeInUse(DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
 }
@@ -331,11 +314,11 @@ int initializationThread(void *context) {
 // which QEMU provides, its rng-seed, RNDR where the processor has it, and the counter. The
 // kaslr-seed is cleared once read, since the blob stays in memory. The command line is read for
 // aslr=0 first.
-uintptr_t placeKernel(uintptr_t devicetree) {
+uintptr_t placeKernel(uintptr_t devicetree, uint64_t imagePhysical) {
   LayoutEntropy entropy;
   auto randomize = true;
 
-  if (auto fdt = locateDevicetree(devicetree)) {
+  if (auto fdt = mapDevicetree(devicetree)) {
     const char *arguments = nullptr;
     size_t argumentsLength = 0;
     if (devicetreeBootArguments(fdt, arguments, argumentsLength)) {
@@ -366,7 +349,7 @@ uintptr_t placeKernel(uintptr_t devicetree) {
   asm volatile("mrs %0, cntpct_el0" : "=r"(counter));
   entropy.addWord(counter, kLayoutFromCounter);
 
-  return layoutKernel(entropy, randomize);
+  return layoutKernel(entropy, imagePhysical, randomize);
 }
 
 void startup(uintptr_t devicetree) {
@@ -378,12 +361,14 @@ void startup(uintptr_t devicetree) {
   DbgPrintf("Copyright (C) Andrew Harper");
   reportKernelLayout();
 
-  Devicetree = findDevicetree(devicetree);
+  Devicetree = mapDevicetree(devicetree);
   if (!Devicetree) {
     panic("The boot loader did not supply a devicetree");
   }
 
-  DevicetreePhysical = bootVirtualToPhysical(Devicetree);
+  DevicetreePhysical = devicetree;
+  DbgPrintf("Kernel loaded at %lx; devicetree at %lx, %u bytes", Layout.imagePhysical,
+            DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
 
   // Read the command line first, since it sets the log level for the rest of boot.
   const char *arguments = nullptr;
@@ -394,22 +379,21 @@ void startup(uintptr_t devicetree) {
 
   parseMemoryMap();
 
-  // Until now the devicetree has been reached through start.S's block descriptors, which the
-  // address space initializeMemory builds does not keep: the kernel's gigabyte is remapped from the
-  // program headers, and the blob is not in one. The direct map survives and has existed since the
-  // page database was built above, so the blob is read through it from now on.
+  // Until now the devicetree has been reached through the boot page tables, which the address space
+  // initializeMemory builds does not keep. The direct map survives and has existed since the page
+  // database was built above, so the blob is read through it from now on.
   //
   // The PC solves the same problem for its multiboot structure the same way, slightly later; see
   // the top of initializationThread in kernel/machine/pc/main.cpp.
   Devicetree = static_cast<const FdtHeader *>(physicalAddressToVirtual(DevicetreePhysical));
 
-  markKernelPages();
+  reserveKernelImage();
   markDevicetreePages();
   markBootArchivePages();
 
   initializeMemory();
 
-  // From here on the kernel runs on its own address space rather than start.S's block descriptors.
+  // From here on the kernel runs on its own address space rather than the boot page tables.
   printf("Desktop Operating System " DESKTOP_VERSION "\n");
   printf("Copyright (C) Andrew Harper\n\n");
 

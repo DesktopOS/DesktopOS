@@ -37,6 +37,12 @@ extern "C" void secondaryEntry();
 // idle thread on its own stack, abandoning this one.
 void applicationProcessorStartup() NoReturn;
 
+// Maps RAM the firmware left something in through the boot page tables, for reading it before the
+// direct map exists, and returns its address there. Up to 4 MB, and one place: a second call may
+// ask for more or less of what the first did, but not for something elsewhere. Gone once the
+// kernel's own address space is loaded.
+void *mapBootMemory(physaddr_t physical, size_t size);
+
 // Referenced by kernel/memory/init.cpp to reserve the trampoline's pages. There is no trampoline
 // here, so nothing is reserved.
 extern void *StartApCode;

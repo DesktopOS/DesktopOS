@@ -137,9 +137,9 @@ constexpr uint64_t kLargePageSize = 0x40000000;
 // guest's memory is mapped in pages of this size too (kernel/guest_blocks.h).
 constexpr uint64_t kMediumPageSize = 0x200000;
 
-// Where the image is linked, less its physical load address, and where boot reaches low physical
-// memory before the kernel's own address space exists: the image runs at kLinkMappingBase plus its
-// physical address only with aslr=0. kernel_mapping_addr in each architecture's link.ld.
+// Where boot reaches the first gigabyte of physical memory before the kernel's own address space
+// exists: low RAM, the image with it, on the PC (kernel_mapping_addr in its link.ld), and devices
+// on aarch64, which links its image in the gigabyte after.
 constexpr uintptr_t kLinkMappingBase = 0xffffffff80000000;
 
 // The regions' places with aslr=0, which Layout starts with; see kernel/layout.md. The direct map

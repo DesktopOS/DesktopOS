@@ -14,12 +14,12 @@ for ([commandline.md](../library/commandline.md)).
 
 Each region is placed in level 4 slots of its own (x86-64 PML4 entries, aarch64 TTBR1 level 0
 entries) among slots 256 to 510, the kernel half less its last slot. Slot 511 holds where the image
-is linked, which boot also uses to reach low physical memory, so nothing placed at random overlaps
-it. Every slot is 512 GB.
+is linked and what else boot reaches before the kernel's own address space exists, so nothing placed
+at random overlaps it. Every slot is 512 GB.
 
 | Region | Size | Placed at | Fixed place | Places |
 |---|---|---|---|---|
-| Image | its extent in 2 MB pages | any 2 MB from which it stays inside one gigabyte, in a slot of its own | where it is linked: `0xffffffff80100000` on the PC, `0xffffffffc0200000` on the virt board | about 2^26 |
+| Image | its extent in 2 MB pages | any 2 MB from which it stays inside one gigabyte, in a slot of its own | where it is linked: `0xffffffff80100000` on the PC, `0xffffffffc0001000` on aarch64 | about 2^26 |
 | Direct map | 512 GB | any gigabyte from which it ends at or below slot 510 | `0xffffff0000000000`, slot 510 | about 2^17 |
 | Pool | 1 GB | any gigabyte in a slot of its own | `0xfffffe8000000000` | about 2^17 |
 | Early devices | 1 GB | any gigabyte in a slot of its own | `0xfffffe0000000000` on the PC, `0xffffffff80000000` on aarch64 | about 2^17 |
@@ -36,8 +36,8 @@ board, and the slots the earlier regions leave.
 - **The pool** is the kernel's virtual address allocator, which holds the heap's slabs, kernel
   stacks and device mappings ([pool.cpp](memory/pool.cpp)).
 - **The early devices** are what boot maps before the pool exists: the firmware framebuffer on the
-  PC, and on aarch64 the gigabyte of physical address space below RAM as Device memory, where the
-  interrupt controller and the UART are (`deviceAddress`).
+  PC, and on aarch64 the first gigabyte of physical address space as Device memory, where the virt
+  board's interrupt controller and UART are (`deviceAddress`).
 - **The self map** is the level 4 entry naming the level 4 table itself, through which x86-64 edits
   the loaded address space's tables (`getPte`). aarch64 reaches tables through the direct map and
   has none.
@@ -72,18 +72,21 @@ the pointers the image stores to itself need changing: about 2,300 words in each
 test build, almost all of them in `.data.rel.ro`, packed as `DT_RELR`. The link writes each one's
 linked value in place (`--apply-dynamic-relocs`), so the image is already correct where it was
 linked, and [link-and-split.py](../tools/link-and-split.py) refuses an image holding any relocation
-but a relative one, which boot would not apply. Neither the PC loader nor the virt board's boot
-protocol reads more of it than the program headers, and its physical placement is unchanged.
+but a relative one, which boot would not apply.
+
+Where the image is in physical memory is the boot loader's choice on aarch64, any multiple of 2 MB
+([boot.md](boot.md#the-arm-board)), and fixed on the PC. It has no bearing on where the image runs.
 
 Boot moves it in five steps, the same on both architectures:
 
 1. The entry code ([boot.S](arch/x86_64/boot.S), [start.S](arch/aarch64/start.S)) builds page
-   tables mapping the gigabyte of physical memory holding the image where it is linked, and
-   reaches everything relative to itself, so it runs at the physical address and the linked one
-   alike.
+   tables mapping the image where it is linked, and reaches everything relative to itself, so it
+   runs at the physical address and the linked one alike. The PC's tables map the first gigabyte of
+   physical memory there, which holds the image. aarch64's map the image alone, in 2 MB blocks, from
+   wherever the entry code finds itself running.
 2. At the linked address, with a stack and before the static constructors, it calls
-   `placeKernel`. That gathers the entropy, reads the command line for `aslr=0`, and calls
-   `layoutKernel`, which chooses the layout.
+   `placeKernel` with the image's physical address. That gathers the entropy, reads the command line
+   for `aslr=0`, and calls `layoutKernel`, which chooses the layout.
 3. `archMapKernelLayout` adds the regions' boot entries and maps the image a second time where it
    was placed, with 2 MB pages.
 4. `layoutKernel` adds the slide to every word the relocations name, writing through the linked
@@ -98,9 +101,10 @@ see. `initializeMemory` maps each program header at its address plus the slide, 
 with both of the image's boot mappings, go when it switches to the kernel's own.
 
 `virtualAddressToPhysical` gives the physical address of an address in the image through either
-mapping, since `__kernel_mapping_start` moves with the image. Firmware structures boot reads through
-the linked mapping of low memory, the PC's `BootInfo` and the devicetree, use `kLinkMappingBase`
-instead. Secondary processors find the image through startup data: the PC's trampoline reads its
+mapping: `Layout.imagePhysical` plus how far it is from `__executable_start`, which moves with the
+image. The firmware structures boot reads before the direct map exists have mappings of their own in
+the boot tables: the PC's `BootInfo` through `kLinkMappingBase`, and the devicetree through
+`mapBootMemory`. Secondary processors find the image through startup data: the PC's trampoline reads its
 stack there, being copied below 1 MB, and an aarch64 secondary reads the offset from its physical
 address to where the image runs (`ApStartupData::virtualOffset`).
 
@@ -185,9 +189,9 @@ address space needs a level 3 table for each, a page or two more than packing th
 - **Without a leak**, an exploit must guess. A wrong guess at a kernel address faults in the kernel,
   which panics, and the machine starts again with a new layout.
 - **A leaked address** gives away its own region, and the image's slide if it is a code address.
-- **Physical placement is fixed**: the image is loaded at 1 MB on the PC and `0x40200000` on the
-  virt board. The direct map reaches it, writable for its data, at `Layout.directMap` plus that, so
-  learning the direct map's base gives away the image's data.
+- **Physical placement is not random**: the image is loaded at 1 MB on the PC, and QEMU loads it 2 MB
+  into the virt board's RAM. The direct map reaches it there, writable for its data, so learning the
+  direct map's base gives away the image's data.
 - **Timing.** The kernel's half stays mapped while programs run, so a program can find where the
   kernel's pages are by how long touching or prefetching an address takes, as published attacks on
   Windows and Linux do (Hund, Willems and Holz, IEEE S&P 2013; Gruss et al., CCS 2016). Unmapping the

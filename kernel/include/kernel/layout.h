@@ -16,6 +16,10 @@ namespace desktop::kernel {
 // Each field holds the fixed layout until boot chooses one, and keeps it with the boot option
 // aslr=0.
 struct KernelLayout {
+  // Where the image's first byte, its ELF header, is in physical memory: where the firmware loaded
+  // it. Zero until placeKernel. Read through virtualAddressToPhysical in <kernel/boot.h>.
+  uint64_t imagePhysical;
+
   // Added to every address the image was linked at: where it runs, less where it was linked. A
   // multiple of 2 MB.
   uintptr_t slide;
@@ -78,18 +82,18 @@ private:
 };
 
 // Chooses the layout, maps the image where it will run, relocates it there, and returns the slide.
-// `randomize` false keeps the fixed layout.
+// `imagePhysical` is where the image was loaded. `randomize` false keeps the fixed layout.
 //
 // Called by the boot processor's entry code while it runs at the image's link address, before the
 // static constructors and before anything installs exception handling. Everything it calls must
 // therefore be plain code: no output, no allocation, no exceptions, and no stores of pointers into
 // the image, which the relocation would not see. Each machine's placeKernel gathers the entropy
 // and calls it.
-uintptr_t layoutKernel(const LayoutEntropy &entropy, bool randomize);
+uintptr_t layoutKernel(const LayoutEntropy &entropy, uint64_t imagePhysical, bool randomize);
 
 // The machine's entry, from the boot processor's entry code: the PC passes its BootInfo's physical
-// address, a devicetree board its devicetree's.
-uintptr_t placeKernel(uintptr_t firmwareArgument);
+// address, a devicetree board its devicetree's. Both pass the physical address of the image.
+uintptr_t placeKernel(uintptr_t firmwareArgument, uint64_t imagePhysical);
 
 // Installs the boot page table entries the chosen layout needs before the kernel's own address
 // space exists: the direct map's level 3 tables at Layout.directMap, the self map on x86-64, the

@@ -185,19 +185,6 @@ static void loadBootArchive() {
       Pageset::createPhysical(Boot.archiveBase, alignUp(Boot.archiveSize, kPageSize));
 }
 
-static void markKernelPages() {
-  for (int i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
-    auto phdr = KernelExecutable.phdr(i);
-    if (phdr->p_type == PT_LOAD) {
-      if (phdr->p_paddr % kPageSize) {
-        panic("The Desktop kernel is corrupt");
-      }
-
-      markPageRangeInUse(phdr->p_paddr, phdr->p_memsz);
-    }
-  }
-}
-
 // The ACPI root system description pointer, from the firmware's configuration table via the loader.
 // Not searched for: AcpiFindRootPointer reads the BIOS data area and the region below 1 MB, and
 // UEFI firmware need not leave a copy in either.
@@ -405,7 +392,7 @@ int initializationThread(void *context) {
 // seed, RDSEED or RDRAND, and the time stamp counter. The BootInfo is read where boot.S maps the
 // first gigabyte, as startup reads it; the command line is read first for aslr=0. A block from
 // another loader is not read: startup refuses it.
-uintptr_t placeKernel(uintptr_t bootInfoPhysical) {
+uintptr_t placeKernel(uintptr_t bootInfoPhysical, uint64_t imagePhysical) {
   LayoutEntropy entropy;
   auto randomize = true;
 
@@ -428,7 +415,7 @@ uintptr_t placeKernel(uintptr_t bootInfoPhysical) {
   }
 
   entropy.addWord(__builtin_ia32_rdtsc(), kLayoutFromCounter);
-  return layoutKernel(entropy, randomize);
+  return layoutKernel(entropy, imagePhysical, randomize);
 }
 
 void startup(const BootInfo *bootInfo) {
@@ -462,7 +449,7 @@ void startup(const BootInfo *bootInfo) {
 
   reportKernelLayout();
   describeMemory();
-  markKernelPages();
+  reserveKernelImage();
   markBootArchivePages();
   markRamDiskPages();
   if (hasFirmwareVariables()) {

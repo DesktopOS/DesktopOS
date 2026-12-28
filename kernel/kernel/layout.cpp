@@ -17,6 +17,7 @@
 #include <kernel/memory.h>
 #include <kernel/processor.h>
 #include <kernel/random.h>
+#include <kernel/runtime.h>
 
 // See kernel/include/kernel/layout.h and kernel/layout.md.
 
@@ -33,6 +34,7 @@ extern const Elf64_Rela __rela_end[] Hidden;
 namespace desktop::kernel {
 
 constinit KernelLayout Layout = {
+    .imagePhysical = 0,
     .slide = 0,
     .directMap = kFixedDirectMapBase,
     .pool = kFixedPoolBase,
@@ -51,8 +53,8 @@ namespace boot {
 namespace {
 
 // The level 4 slots regions are placed in: the kernel half, less the last slot. That one holds
-// where the image is linked, which boot also uses to reach low physical memory (kLinkMappingBase),
-// so no region placed at random may overlap it.
+// where the image is linked and what else boot reaches before the kernel's own address space
+// exists (kLinkMappingBase), so no region placed at random may overlap it.
 constexpr unsigned kFirstSlot = 256;
 constexpr unsigned kLinkSlot = 511;
 constexpr uint64_t kGigabytesPerSlot = 512;
@@ -192,7 +194,9 @@ void LayoutEntropy::block(uint32_t counter, uint8_t *out) const {
   chachaBlock(key_, counter, kDrawNonce, out);
 }
 
-uintptr_t layoutKernel(const LayoutEntropy &entropy, bool randomize) {
+uintptr_t layoutKernel(const LayoutEntropy &entropy, uint64_t imagePhysical, bool randomize) {
+  Layout.imagePhysical = imagePhysical;
+
   // The image's extent in whole 2 MB pages, both where it was linked and in physical memory. This
   // runs at the link address, so the image's own addresses are its linked ones.
   auto imageStart = reinterpret_cast<uintptr_t>(&__executable_start);
@@ -289,7 +293,7 @@ void layoutSelfTest() {
   }
 
   auto start = reinterpret_cast<uintptr_t>(&__executable_start);
-  if (kernelLinkAddress(start) != kLinkMappingBase + virtualAddressToPhysical(start)) {
+  if (kernelLinkAddress(start) != KernelExecutable.phdr(0)->p_vaddr) {
     panic("The kernel's slide does not say where its image runs");
   }
 

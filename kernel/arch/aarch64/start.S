@@ -7,15 +7,13 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 
-// QEMU boots the arm64 boot-protocol image tools/mkarm64image.py builds, which places every PT_LOAD
-// at its p_paddr and branches here from its header with the MMU and caches off, at EL1 (EL2 if the
-// machine has virtualization=on), with the devicetree's physical address in x0. The linker script
-// sets the ELF entry point to _start - kernel_mapping_addr for this reason: the image is linked high
-// and entered low.
+// The firmware loads the arm64 boot-protocol image tools/mkarm64image.py builds at any multiple of
+// 2 MB, and its header branches here with the MMU and caches off, at EL1 (EL2 if QEMU's machine has
+// virtualization=on), with the devicetree's physical address in x0.
 //
 // Everything here reaches the image PC-relative, with adr and adrp, so it works at the physical
 // address before the MMU is on, at the link address after, and wherever placeKernel moves the image
-// (kernel/layout.md). No compiled function may be called before the MMU is on: the small code model
+// (kernel/layout.md). Before the MMU is on, that is also how it learns where the image is. No compiled function may be called before the MMU is on: the small code model
 // addresses code and data PC-relative, which works at the load address, but caches are off and
 // llvm-libc's unaligned accesses would fault.
 
@@ -24,9 +22,11 @@
 .extern _ZN7desktop6kernel4boot12InitialStackE
 .extern _ZN7desktop6kernel4boot11BootTtbr0L0E
 .extern _ZN7desktop6kernel4boot11BootTtbr0L1E
+.extern _ZN7desktop6kernel4boot11BootTtbr0L2E
 .extern _ZN7desktop6kernel4boot8KernelL1E
+.extern _ZN7desktop6kernel4boot8KernelL2E
 .extern _ZN7desktop6kernel19KernelPageDirectoryE
-.extern _ZN7desktop6kernel4boot11placeKernelEm
+.extern _ZN7desktop6kernel4boot11placeKernelEmm
 .extern _ZN7desktop6kernel4boot7startupEm
 .extern _ZN7desktop6kernel4boot9ApStartupE
 .extern _ZN7desktop6kernel4boot27applicationProcessorStartupEv
@@ -46,10 +46,6 @@
 .set TCR_VALUE, 0xb5103510
 .set TCR_AS, (1 << 36)
 
-// Where the image is linked, less its physical address (kLinkMappingBase, kernel_mapping_addr in
-// link.ld): adding it to a physical address in the image gives the linked one.
-.set LINK_MAPPING, 0xffffffff80000000
-
 // MAIR_EL1, matching the attribute indices in <arch/pte.h>: normal write-back, normal
 // non-cacheable, Device-nGnRnE, normal write-through.
 .set MAIR_VALUE, 0xbb0044ff
@@ -67,6 +63,7 @@
 .set SCTLR_SET, (SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I | SCTLR_UCT | SCTLR_UCI)
 
 .set PTE_TABLE, 3        // valid + table/page descriptor
+.set BLOCK_SHIFT, 21     // 2 MB, what a level 2 block maps
 .set INITIAL_STACK_SIZE, (0x600 * 8)
 
 .text
@@ -166,30 +163,65 @@ bssLoop:
     b.ne bssLoop
 bssDone:
 
-    // The root tables cannot be built at compile time: their entries hold the physical addresses of
-    // other tables, which are not constant expressions. Everything below the roots is constinit in
-    // boot_tables.cpp.
+    // The boot tables name physical addresses, which are known only here: where the image was
+    // loaded, and so where the tables themselves are. The one entry known in advance, the Device
+    // gigabyte, is constinit in boot_tables.cpp.
 
-    // TTBR0 identity-maps the gigabyte the kernel was loaded into, only so the instruction after
-    // enabling the MMU can still be fetched. startup() removes it.
+    // TTBR0 identity-maps the 2 MB holding the instructions that turn translation on, so that the
+    // ones after can still be fetched. startup() removes it.
     adrp x0, _ZN7desktop6kernel4boot11BootTtbr0L0E
     add x0, x0, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L0E
     adrp x1, _ZN7desktop6kernel4boot11BootTtbr0L1E
     add x1, x1, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L1E
-    orr x1, x1, #PTE_TABLE
-    str x1, [x0]
+    adrp x2, _ZN7desktop6kernel4boot11BootTtbr0L2E
+    add x2, x2, :lo12:_ZN7desktop6kernel4boot11BootTtbr0L2E
+    ldr x3, =BootBlock
 
-    // TTBR1 is the kernel's root and is not reloaded. Slot 511 covers LINK_MAPPING and up, where
-    // the image is linked; placeKernel adds the rest once it has chosen where everything goes.
+    adr x4, enableTranslation
+    ubfx x5, x4, #39, #9
+    orr x6, x1, #PTE_TABLE
+    str x6, [x0, x5, lsl #3]
+    ubfx x5, x4, #30, #9
+    orr x6, x2, #PTE_TABLE
+    str x6, [x1, x5, lsl #3]
+    ubfx x5, x4, #BLOCK_SHIFT, #9
+    lsr x6, x4, #BLOCK_SHIFT
+    orr x6, x3, x6, lsl #BLOCK_SHIFT
+    str x6, [x2, x5, lsl #3]
+
+    // Where the image is, for placeKernel, and what turns a physical address in it into the linked
+    // one, which is where the primary enters it. The two agree in their low 21 bits.
+    adrp x22, __executable_start
+    ldr x20, =virtual_load_addr
+    sub x20, x20, x22
+
+    // The image where it was linked, a 2 MB block at a time.
+    adrp x1, _ZN7desktop6kernel4boot8KernelL2E
+    add x1, x1, :lo12:_ZN7desktop6kernel4boot8KernelL2E
+    adrp x4, _end
+    add x4, x4, :lo12:_end
+    lsr x5, x22, #BLOCK_SHIFT
+    lsl x5, x5, #BLOCK_SHIFT
+mapImage:
+    add x6, x5, x20
+    ubfx x6, x6, #BLOCK_SHIFT, #9
+    orr x7, x3, x5
+    str x7, [x1, x6, lsl #3]
+    add x5, x5, #(1 << BLOCK_SHIFT)
+    cmp x5, x4
+    b.lo mapImage
+
+    // TTBR1 is the kernel's root and is not reloaded. Slot 511 holds the Device gigabyte and the
+    // one the image is linked in; placeKernel adds the rest once it has chosen where everything
+    // goes.
+    adrp x6, _ZN7desktop6kernel4boot8KernelL1E
+    add x6, x6, :lo12:_ZN7desktop6kernel4boot8KernelL1E
+    orr x1, x1, #PTE_TABLE
+    str x1, [x6, #(511 * 8)]
     adrp x2, _ZN7desktop6kernel19KernelPageDirectoryE
     add x2, x2, :lo12:_ZN7desktop6kernel19KernelPageDirectoryE
-    adrp x1, _ZN7desktop6kernel4boot8KernelL1E
-    add x1, x1, :lo12:_ZN7desktop6kernel4boot8KernelL1E
-    orr x1, x1, #PTE_TABLE
-    str x1, [x2, #(511 * 8)]
-
-    // The primary enters the image where it was linked.
-    ldr x20, =LINK_MAPPING
+    orr x6, x6, #PTE_TABLE
+    str x6, [x2, #(511 * 8)]
     b tablesReady
 
 secondaryTables:
@@ -238,11 +270,16 @@ tcrReady:
     mrs x0, sctlr_el1
     ldr x1, =SCTLR_SET
     orr x0, x0, x1
+    b enableTranslation
+
+    // From here to the branch runs from the identity map, which has only the 2 MB this starts in:
+    // the alignment keeps it from crossing into the next. x20 turns this code's physical address
+    // into its virtual one: the link address for the primary, where the image now runs for a
+    // secondary.
+    .balign 64
+enableTranslation:
     msr sctlr_el1, x0
     isb
-
-    // Translation is on, running from the identity map. x20 turns this code's physical address into
-    // its virtual one: the link address for the primary, where the image now runs for a secondary.
     adr x0, highHalf
     add x0, x0, x20
     br x0
@@ -292,7 +329,8 @@ primaryStack:
     // Choose where the image and the kernel's regions go, map them, and relocate the image to run
     // where it now is (kernel/layout.md). Returns how far that is from here.
     mov x0, x19
-    bl _ZN7desktop6kernel4boot11placeKernelEm
+    mov x1, x22
+    bl _ZN7desktop6kernel4boot11placeKernelEmm
     adr x1, slid
     add x1, x1, x0
     br x1

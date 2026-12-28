@@ -34,7 +34,7 @@ SECTIONS
      physical_load_addr plus SIZEOF_HEADERS: the section's alignment rounds the
      location counter up, and p_paddr is derived from the segment start, so
      using SIZEOF_HEADERS twice would leave p_paddr a few bytes below the page
-     boundary, which markKernelPages() rejects.  */
+     boundary, which reserveKernelImage() rejects.  */
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
@@ -43,12 +43,10 @@ SECTIONS
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
 
-  /* The ELF header, which starts the image, and the base virtualAddressToPhysical subtracts:
-     kernel_mapping_addr at the link address, plus the slide wherever boot moves the image. Both are
-     relative to the header, which lld names __ehdr_start, rather than absolute, so they move with
-     it. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's alignment can leave a gap after the headers.  */
+  /* The ELF header, which starts the image. Relative to what lld names __ehdr_start rather than
+     absolute, so that it moves with the image. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's
+     alignment can leave a gap after the headers.  */
   __executable_start = __ehdr_start;
-  __kernel_mapping_start = __ehdr_start - physical_load_addr;
 
   .interp         : { *(.interp) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }

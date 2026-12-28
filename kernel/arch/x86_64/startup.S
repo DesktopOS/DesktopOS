@@ -41,7 +41,7 @@
 .extern _ZN7desktop6kernel4boot12InitialStackE
 .extern _ZN7desktop6kernel6GdtBspE
 .extern _ZN7desktop6kernel6TssBspE
-.extern _ZN7desktop6kernel4boot11placeKernelEm
+.extern _ZN7desktop6kernel4boot11placeKernelEmm
 .extern _ZN7desktop6kernel4boot7startupEPKNS1_8BootInfoE
 
 # Where boot.S maps the first gigabyte of physical memory (kLinkMappingBase).
@@ -76,9 +76,12 @@ starthigh:
     add rsp, 16
 
     # Choose where the image and the kernel's regions go, map them, and relocate the image to run
-    # where it now is (kernel/layout.md). Returns how far that is from here, in rax.
+    # where it now is (kernel/layout.md). Returns how far that is from here, in rax. The image's
+    # physical address is its linked one less LINK_MAPPING.
     mov rdi, r12
-    call _ZN7desktop6kernel4boot11placeKernelEm
+    lea rsi, [rip + __executable_start]
+    sub rsi, LINK_MAPPING
+    call _ZN7desktop6kernel4boot11placeKernelEmm
 
     lea rcx, [rip + slid]
     add rcx, rax

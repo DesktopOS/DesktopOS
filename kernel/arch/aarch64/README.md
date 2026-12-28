@@ -27,16 +27,17 @@ under HVF, 198 s under TCG.
 ## Boot and address spaces
 
 QEMU boots the flat image `tools/mkarm64image.py` produces, through the arm64 Linux
-boot protocol described in [boot.md](../../boot.md#the-arm-board). The boot header is
-placed at `0x40100000` and kernel bytes at `0x40200000`.
+boot protocol described in [boot.md](../../boot.md#the-arm-board), which can load the
+image at any multiple of 2 MB. start.S finds out where that was and fills the boot
+page tables from it.
 
-The image is linked at `kernel_mapping_addr = 0xffffffff80000000` plus its physical
-address, with 48-bit virtual addresses and 4 KB pages, and the virtual layout is the
-PC's: boot moves the image and places the direct map, the pool and the early devices
-at random in the kernel half ([layout.md](../../layout.md)). The early devices here are
-the gigabyte of physical address space below RAM as Device memory, which start.S maps
-at `kernel_mapping_addr` and boot again at its chosen place, so the low MMIO region,
-including PL011, is accessible before memory-manager initialization.
+The image is linked in the last gigabyte of the address space, with 48-bit virtual
+addresses and 4 KB pages, and the virtual layout is the PC's: boot moves the image and
+places the direct map, the pool and the early devices at random in the kernel half
+([layout.md](../../layout.md)). The early devices here are the first gigabyte of
+physical address space as Device memory, which the boot tables map at
+`kLinkMappingBase` and again at its chosen place, so the low MMIO region, including
+PL011, is accessible before memory-manager initialization.
 
 TTBR1 holds the kernel root; user page tables are reached through the direct map
 and need no recursive self-map. `archPrepareKernelAddressSpace` builds a replacement

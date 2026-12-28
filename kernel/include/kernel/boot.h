@@ -14,13 +14,11 @@
 #include <desktop/types.h>
 #include <kernel/memory.h>
 
-// The image's first byte, its ELF header, and the end of its .bss; and the image's start less its
-// physical load address, so that an address in the image less this is its physical address. Each is
-// defined by link.ld relative to a section, so code reaching it relative to itself finds where the
-// image runs (kernel/layout.md).
+// The image's first byte, its ELF header, and the end of its .bss. Each is defined by link.ld
+// relative to a section, so code reaching it relative to itself finds where the image runs
+// (kernel/layout.md).
 extern void *__executable_start Hidden;
 extern void *_end Hidden;
-extern void *__kernel_mapping_start Hidden;
 
 namespace desktop::kernel::boot {
 // A physical address range as firmware describes it: a devicetree /memory node, a UEFI memory map
@@ -83,6 +81,10 @@ void initializeProcessors();
 // one, and truncated to what the direct map can reach.
 void initializePageDatabase(const MemoryRange *ranges, size_t count);
 
+// Marks the kernel's image in use, from the program headers initializeMemory maps it by. Under the
+// same conditions as markPageRangeInUse, which it calls.
+void reserveKernelImage();
+
 // Permanently removes pages from what may be allocated: the kernel image, the boot archive,
 // firmware reservations, the page database itself. Every page must be known to the database and not
 // otherwise claimed. No physical pageset a program asks for may cover them.
@@ -103,12 +105,12 @@ bool withholdFirmwareRange(physaddr_t address, size_t size);
 
 // The physical address of a byte of the image, through whichever mapping of it the caller runs in:
 // the link address before boot moves the image, its slid address after. Not for anything else, such
-// as a firmware structure reached through kLinkMappingBase.
+// as a firmware structure boot mapped, nor before placeKernel.
 template <class T> physaddr_t virtualAddressToPhysical(T address) {
   auto addr = reinterpret_cast<uintptr_t>(address);
-  auto start = reinterpret_cast<uintptr_t>(&__kernel_mapping_start);
+  auto start = reinterpret_cast<uintptr_t>(&__executable_start);
   assert(addr >= start);
-  return addr - start;
+  return Layout.imagePhysical + (addr - start);
 }
 
 extern uintptr_t InitialStack[0x600];

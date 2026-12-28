@@ -84,7 +84,7 @@ Four things about it are easy to break:
   `physical_load_addr` and moves only in virtual memory, which it does itself
   ([layout.md](layout.md)), so the loader allocates that exact address and fails if
   the firmware owns it.
-- **`p_paddr` must be page aligned**, which `markKernelPages` checks and the
+- **`p_paddr` must be page aligned**, which `reserveKernelImage` checks and the
   linker script's `AT(ADDR(.rodata) - kernel_mapping_addr)` is written to preserve.
 
 The loader selects a directly addressable GOP mode before leaving boot services and
@@ -588,6 +588,16 @@ program headers for segment mappings and for unwinding. QEMU's loader places the
 image, builds a devicetree, records the ramdisk under `/chosen/linux,initrd-start`
 and `linux,initrd-end`, and branches to the image with the devicetree's physical
 address in `x0`.
+
+The kernel relies on what the arm64 boot protocol promises of any loader, not on
+where QEMU puts things:
+
+- The image is at a multiple of 2 MB, any one, and may cross from one gigabyte into
+  the next. The header is alone in the image's first page, and the kernel is linked at
+  the start of the page after ([link.ld](arch/aarch64/link.ld)).
+- The devicetree is at most 2 MB, anywhere in RAM. Until the direct map exists the
+  kernel reads it through a window in the boot page tables (`mapBootMemory`), which
+  maps only the 2 MB blocks the blob is in, since what follows them may not be RAM.
 
 QEMU `virt` is given the image and the archive directly with `-kernel` and
 `-initrd`. The boot disk carries the same two files, as does the boot partition of

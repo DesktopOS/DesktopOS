@@ -23,17 +23,16 @@ alignas(kPageSize) constinit Pte DirectMap3[1024] = {};
 // every process's level 4 table and must be copied into each, the kernel here has its own
 // translation base register, installed once by start.S and never reloaded.
 //
-// Its entries hold physical addresses of other tables, which are linker-resolved rather than
-// constant expressions, so start.S fills the linked image's and archMapKernelLayout the rest.
-// constinit guarantees static initialization; a dynamic initializer would run later from
-// .init_array and wipe live page tables.
+// Its entries hold physical addresses of other tables, which depend on where the image was loaded,
+// so start.S fills the linked image's and archMapKernelLayout the rest. constinit guarantees static
+// initialization; a dynamic initializer would run later from .init_array and wipe live page tables.
 alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 
 namespace boot {
 
-// Early global 1 GB mappings in slot 511, at kLinkMappingBase: entry 511 covers the RAM the image
-// is loaded in, and entry 510 maps the physical gigabyte below it as Device memory, for the UART
-// before mapIoSpace is available. The boot tables keep both until the kernel's own address space
+// The last slot of the boot tables. Entry 510, at kLinkMappingBase, maps the first gigabyte of
+// physical address space as Device memory, for the UART before mapIoSpace is available. Entry 511,
+// which start.S fills, is KernelL2. The boot tables keep both until the kernel's own address space
 // replaces them, which keeps only the Device gigabyte, at Layout.earlyDevices.
 // Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
@@ -41,24 +40,24 @@ alignas(kPageSize) constinit std::array<Pte, 512> KernelL1 = []() noexcept {
   std::array<Pte, 512> table{};
   table[510] = Pte::largePage(0, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable)
                    .global(true);
-  table[511] = Pte::largePage(0x40000000, MemoryPermissions::kReadWriteExecute).global(true);
   return table;
 }();
+
+// The gigabyte the image is linked in, in 2 MB blocks: the image from the start, which start.S maps
+// to wherever it was loaded, and from kBootMemoryEntry what mapBootMemory maps.
+alignas(kPageSize) constinit Pte KernelL2[512] = {};
+constexpr unsigned kBootMemoryEntry = 256;
+constexpr unsigned kBootMemoryBlocks = 2;
 
 // The identity map, live only for the few instructions between enabling the MMU and branching to
-// the high half. Slot 1 of the level 1 table is the gigabyte at physical 0x40000000, where the virt
-// board's RAM (and so the kernel) is.
+// the high half: the one 2 MB block holding them, wherever it is in physical memory. start.S fills
+// all three tables.
 //
 // startup() removes it as soon as it runs high, since a writable, executable identity map in TTBR0
-// would make null dereferences succeed.
+// is an alias of the image nothing should be able to use.
 alignas(kPageSize) constinit Pte BootTtbr0L0[512] = {};
-
-// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
-alignas(kPageSize) constinit std::array<Pte, 512> BootTtbr0L1 = []() noexcept {
-  std::array<Pte, 512> table{};
-  table[1] = Pte::largePage(0x40000000, MemoryPermissions::kReadWriteExecute).global(true);
-  return table;
-}();
+alignas(kPageSize) constinit Pte BootTtbr0L1[512] = {};
+alignas(kPageSize) constinit Pte BootTtbr0L2[512] = {};
 
 // The stack the boot processor starts on, also used by the initialization thread until the process
 // manager gives it its own. Secondaries get pool-allocated stacks before they start.
@@ -82,6 +81,14 @@ Pte tableEntry(const Pte *table) {
 
 unsigned slotOf(uintptr_t address) { return (address >> 39) & 0x1ff; }
 unsigned gigabyteOf(uintptr_t address) { return (address >> 30) & 0x1ff; }
+
+// Each entry the boot tables gain was invalid before, so nothing can be cached for it and no
+// invalidation is needed: only that the walker sees the stores before anything uses the addresses.
+void publishEntries() {
+  asm volatile("dsb ishst\n"
+               "isb" ::
+                   : "memory");
+}
 } // namespace
 
 void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t size) {
@@ -96,7 +103,7 @@ void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t 
     KernelPageDirectory[slotOf(Layout.earlyDevices)] = tableEntry(EarlyDeviceL1);
   }
 
-  if (virtualStart != kLinkMappingBase + physicalStart) {
+  if (Layout.slide) {
     for (size_t at = 0; at < size; at += kMediumPageSize) {
       ImageL2[((virtualStart + at) / kMediumPageSize) % 512] =
           Pte::mediumPage(physicalStart + at, MemoryPermissions::kReadWriteExecute).global(true);
@@ -106,11 +113,24 @@ void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t 
     KernelPageDirectory[slotOf(virtualStart)] = tableEntry(ImageL1);
   }
 
-  // Each entry was invalid before, so nothing can be cached for it and no invalidation is needed:
-  // only that the walker sees the stores before anything uses the addresses.
-  asm volatile("dsb ishst\n"
-               "isb" ::
-                   : "memory");
+  publishEntries();
+}
+
+void *mapBootMemory(physaddr_t physical, size_t size) {
+  constexpr uintptr_t kWindow =
+      kLinkMappingBase + kLargePageSize + kBootMemoryEntry * kMediumPageSize;
+  auto offset = physical % kMediumPageSize;
+  auto blocks = (offset + size + kMediumPageSize - 1) / kMediumPageSize;
+  assert(blocks <= kBootMemoryBlocks);
+
+  for (size_t block = 0; block < blocks; ++block) {
+    KernelL2[kBootMemoryEntry + block] =
+        Pte::mediumPage(physical - offset + block * kMediumPageSize, MemoryPermissions::kReadWrite)
+            .global(true);
+  }
+
+  publishEntries();
+  return reinterpret_cast<void *>(kWindow + offset);
 }
 
 // There is no AP trampoline: secondaries start at an address the kernel chooses rather than one the

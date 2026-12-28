@@ -14,11 +14,9 @@ namespace desktop::kernel::boot {
 namespace {
 constexpr uint32_t kFdtMagic = 0xd00dfeed;
 
-// Sanity bounds on the header's totalsize, to reject four random bytes that happen to match the
-// magic.
-//
-// The upper bound is generous: QEMU pads the virt board's tree to a full megabyte and reports that
-// as totalsize, well above the few tens of kilobytes the tree actually needs.
+// Bounds on the header's totalsize. The upper one is the arm64 boot protocol's. QEMU pads the virt
+// board's tree to a full megabyte and reports that, well above the few tens of kilobytes the tree
+// needs.
 constexpr uint32_t kMinimumSize = sizeof(FdtHeader);
 constexpr uint32_t kMaximumSize = 0x200000;
 
@@ -91,13 +89,17 @@ void walk(const FdtHeader *fdt, Enter &&enter, Visit &&visit, Leave &&leave) {
     }
   }
 }
+} // namespace
 
-const FdtHeader *validate(physaddr_t physical) {
-  if (physical < kRamBase || physical >= kRamBase + kLargePageSize) {
+// The header is mapped first, since it says how much more there is, and no more is mapped than
+// that: what follows the blob may not be RAM. The boot protocol aligns it to eight bytes, and a
+// boot loader that passes none leaves zero.
+const FdtHeader *mapDevicetree(physaddr_t physical) {
+  if (!physical || (physical % 8)) {
     return nullptr;
   }
 
-  auto header = static_cast<const FdtHeader *>(physicalToBootVirtual(physical));
+  auto header = static_cast<const FdtHeader *>(mapBootMemory(physical, sizeof(FdtHeader)));
   if (readBigEndian(header->magic) != kFdtMagic) {
     return nullptr;
   }
@@ -107,43 +109,9 @@ const FdtHeader *validate(physaddr_t physical) {
     return nullptr;
   }
 
-  return header;
-}
-} // namespace
-
-// QEMU always places a devicetree in memory for the virt board, but only passes its address when
-// booting through the Linux arm64 protocol. For an ELF it enters at e_entry with registers cleared,
-// so x0 is zero.
-//
-// So x0 is used when nonzero, and otherwise the blob is looked for where QEMU leaves it, at the
-// base of RAM (below the kernel, which is why the linker script does not load at 0x40000000). Both
-// are validated rather than trusted before building a memory map from them.
-const FdtHeader *locateDevicetree(uintptr_t fromRegister) {
-  if (auto header = validate(fromRegister)) {
-    return header;
-  }
-
-  for (physaddr_t candidate = kRamBase; candidate < kRamBase + physaddr_t{kPageSize} * 16;
-       candidate += kPageSize) {
-    if (auto header = validate(candidate)) {
-      return header;
-    }
-  }
-
-  return nullptr;
+  return static_cast<const FdtHeader *>(mapBootMemory(physical, size));
 }
 
-const FdtHeader *findDevicetree(uintptr_t fromRegister) {
-  auto header = locateDevicetree(fromRegister);
-  if (header) {
-    auto physical = bootVirtualToPhysical(header);
-    DbgPrintf("Devicetree at %lx, %u bytes (%s; x0 held %lx)", physical,
-              readBigEndian(header->totalSize),
-              (physical == fromRegister) ? "from x0" : "found below the kernel", fromRegister);
-  }
-
-  return header;
-}
 // Reads the /memory nodes. A node is a memory node if its device_type says so, which is the test
 // the specification defines (not the conventional memory@address name). Since the two relevant
 // properties can arrive in either order, reg is saved and decoded when the node closes.

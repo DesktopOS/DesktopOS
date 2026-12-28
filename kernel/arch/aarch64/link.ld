@@ -3,41 +3,29 @@
    virtual layout is identical, so that every constant in
    kernel/include/kernel/memory.h means the same thing on both.
 
-   kernel_mapping_addr is the same 0xffffffff80000000 the PC uses.  With a
-   48-bit VA and a 4 KB granule that is TTBR1 level 0 slot 511, level 1 slot
-   510, as on x86-64.  Nothing in kernel/memory/ has to know which architecture
-   it is running on.
-
-   The image is linked there, which is where it runs with aslr=0. Boot usually
-   runs it elsewhere and relocates it there (kernel/layout.md), so nothing may
-   take an address in the image as a constant: code reaches it PC-relative, and
-   the symbols below are defined relative to sections so that they move with
-   it.  */
+   The image is linked in the last gigabyte of the address space, which with a
+   48-bit VA and a 4 KB granule is TTBR1 level 0 slot 511, level 1 slot 511.
+   It runs there with aslr=0. Boot usually runs it elsewhere and relocates it
+   there (kernel/layout.md), so nothing may take an address in the image as a
+   constant: code reaches it PC-relative, and the symbols below are defined
+   relative to sections so that they move with it.  */
 
 OUTPUT_FORMAT("elf64-littleaarch64")
 OUTPUT_ARCH(aarch64)
 
-kernel_mapping_addr = 0xffffffff80000000;
 
-/* RAM on the virt board starts at 0x40000000, and QEMU can place the
-   devicetree there, padded to a full megabyte, so the kernel is loaded clear
-   of 0x40000000-0x40100000.  tools/mkarm64image.py puts the boot header at
-   0x40100000.
+/* Where the boot image tools/mkarm64image.py makes is linked: its 64-byte
+   header, alone in the first page, then the kernel.  The arm64 boot protocol
+   loads the image at any multiple of 2 MB, and start.S finds out which, so the
+   two addresses here agree with the physical ones only in their low 21 bits.
+   That is what lets the boot page tables map the image with 2 MB blocks.  */
+boot_image_addr = 0xffffffffc0000000;
+virtual_load_addr = boot_image_addr + 0x1000;
 
-   0x40200000 rather than 0x40100000 also leaves room if QEMU ever pads the
-   blob further, and 2 MB is the alignment the arm64 boot protocol asks for.  */
-physical_load_addr = 0x40200000;
-virtual_load_addr = kernel_mapping_addr + physical_load_addr;
-
-/* The boot image places each PT_LOAD at its p_paddr and enters e_entry with
-   the MMU off, so the ELF entry must be a physical address while every segment
-   stays in the high half.  Deriving it from _start keeps the two in step.
-
-   Giving the startup code its own low-addressed segment would not work:
-   kernel/memory/init.cpp maps every PT_LOAD at its p_vaddr, so the kernel would
-   map one of its own segments into the user half.  */
-_start_physical = _start - kernel_mapping_addr;
-ENTRY(_start_physical)
+/* p_paddr and e_entry are offsets in the boot image, which is where
+   mkarm64image.py puts each PT_LOAD and where the header branches.  */
+_start_offset = _start - boot_image_addr;
+ENTRY(_start_offset)
 
 PHDRS
 {
@@ -56,25 +44,23 @@ SECTIONS
   /* The rodata phdr carries FILEHDR and PHDRS, so the headers occupy the front
      of the segment and .rodata begins directly after them.
 
-     The load address is the section's address minus the mapping, not
-     physical_load_addr plus SIZEOF_HEADERS: the section's alignment rounds the
+     The load address is the section's address minus the image's, not the
+     header page plus SIZEOF_HEADERS: the section's alignment rounds the
      location counter up, and p_paddr is derived from the segment start, so
      using SIZEOF_HEADERS twice would leave p_paddr a few bytes below the page
-     boundary, which markKernelPages() rejects.  */
+     boundary.  */
   . = virtual_load_addr + SIZEOF_HEADERS;
 
   /* Read-only data */
-  .rodata         : AT(ADDR(.rodata) - kernel_mapping_addr)
+  .rodata         : AT(ADDR(.rodata) - boot_image_addr)
     {
       *(.rodata .rodata.* .gnu.linkonce.r.*)
     } : rodata
 
-  /* The ELF header, which starts the image, and the base virtualAddressToPhysical subtracts:
-     kernel_mapping_addr at the link address, plus the slide wherever boot moves the image. Both are
-     relative to the header, which lld names __ehdr_start, rather than absolute, so they move with
-     it. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's alignment can leave a gap after the headers.  */
+  /* The ELF header, which starts the kernel. Relative to what lld names __ehdr_start rather than
+     absolute, so that it moves with the image. Not ADDR(.rodata) - SIZEOF_HEADERS: .rodata's
+     alignment can leave a gap after the headers.  */
   __executable_start = __ehdr_start;
-  __kernel_mapping_start = __ehdr_start - physical_load_addr;
 
   .interp         : { *(.interp) }
   .note.gnu.build-id : { *(.note.gnu.build-id) }

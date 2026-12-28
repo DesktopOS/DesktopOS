@@ -3987,10 +3987,8 @@ foreach mode : build_modes
       '@INPUT2@',
     ]
   else
-    # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses
-    # are the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MB
-    # above it, leaving the megabyte between for the header and padding. See the script for why
-    # the kernel is wrapped rather than built in this format.
+    # The kernel, wrapped in the arm64 boot header the flat image protocol requires. See the script
+    # for why the kernel is wrapped rather than built in this format.
     arm64_image = custom_target(
       mode + '-Kernel.img',
       output: mode + '-Kernel.img',
@@ -4002,10 +4000,6 @@ foreach mode : build_modes
         '@INPUT@',
         '--output',
         '@OUTPUT@',
-        '--ram-base',
-        '0x40000000',
-        '--load-address',
-        '0x40100000',
       ],
     )
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Wrap the kernel ELF in an arm64 Linux boot-protocol image for QEMU virt.
-This boot path supplies the devicetree and initrd properties. Place the 64-byte
-header a megabyte below the kernel, preserving the ELF's linked physical layout
-and program headers."""
+"""Wrap the kernel ELF in an arm64 Linux boot-protocol image.
+A loader of such images supplies the devicetree and the initrd's place in it, and puts the image at
+any multiple of 2 MB. The ELF's physical addresses are offsets in the image, whose first page the
+link leaves for the 64-byte header."""
 
 import argparse
 import pathlib
@@ -24,6 +24,13 @@ kPhdrFilesz = 32
 kPhdrMemsz = 40
 
 kPtLoad = 1
+
+# The header's flags: 4 KB pages, and an image that runs wherever a multiple of 2 MB puts it. Bit 0
+# clear is little-endian.
+kFlagPageSize4K = 1 << 1
+kFlagAnywhere = 1 << 3
+
+kHeaderSize = 64
 
 
 def read_u16(image, offset):
@@ -62,14 +69,11 @@ def load_segments(image):
     return segments
 
 
-def flatten(image, segments, base):
-    """The loadable bytes, as memory would hold them, from `base` upwards."""
-    end = max(address + memsz for address, _, _, memsz in segments)
-    flat = bytearray(end - base)
-
+def flatten(image, segments):
+    """The boot image as memory would hold it, with nothing yet where the header goes."""
+    flat = bytearray(max(address + memsz for address, _, _, memsz in segments))
     for address, offset, filesz, _ in segments:
-        start = address - base
-        flat[start : start + filesz] = image[offset : offset + filesz]
+        flat[address : address + filesz] = image[offset : offset + filesz]
 
     return flat
 
@@ -78,20 +82,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", required=True, help="the kernel ELF to wrap")
     parser.add_argument("--output", required=True, help="the flat image to write")
-    parser.add_argument(
-        "--ram-base",
-        required=True,
-        help="the physical address RAM starts at, which text_offset is measured from",
-    )
-    parser.add_argument(
-        "--load-address",
-        required=True,
-        help="where the boot header goes, which is where the loader enters",
-    )
     arguments = parser.parse_args()
-
-    ram_base = int(arguments.ram_base, 0)
-    header_address = int(arguments.load_address, 0)
 
     image = pathlib.Path(arguments.kernel).read_bytes()
     segments = load_segments(image)
@@ -99,37 +90,28 @@ def main():
         sys.stderr.write("mkarm64image: the kernel has no loadable segments\n")
         return 1
 
-    kernel_address = min(address for address, _, _, _ in segments)
-    if kernel_address <= header_address:
-        sys.stderr.write(
-            f"mkarm64image: the kernel loads at {kernel_address:#x}, which is not above "
-            f"the boot header at {header_address:#x}\n"
-        )
+    start = min(address for address, _, _, _ in segments)
+    if start < kHeaderSize:
+        sys.stderr.write(f"mkarm64image: the kernel starts at {start:#x}, which leaves no room for the boot header\n")
         return 1
 
-    padding = kernel_address - header_address
-    flat = flatten(image, segments, kernel_address)
-
-    # The entry is a physical address: the linker script derives it from _start
-    # less the kernel mapping, because the loader enters with the MMU off.
+    # The loader enters at the header, which branches to the ELF's entry point.
     entry = read_u64(image, kEhdrEntry)
-    distance = entry - header_address
-    if distance % 4 or not (-(1 << 27) <= distance < (1 << 27)):
-        sys.stderr.write(
-            f"mkarm64image: the entry point at {entry:#x} is not reachable by a branch from {header_address:#x}\n"
-        )
+    if entry % 4 or not (0 <= entry < (1 << 27)):
+        sys.stderr.write(f"mkarm64image: the entry point at {entry:#x} is not reachable by a branch from the header\n")
         return 1
 
-    branch = 0x14000000 | ((distance // 4) & 0x03FFFFFF)
+    flat = flatten(image, segments)
+    branch = 0x14000000 | (entry // 4)
     nop = 0xD503201F
 
     header = struct.pack(
         "<IIQQQQQQII",
         branch,
         nop,
-        header_address - ram_base,  # text_offset
-        padding + len(flat),  # image_size, bss included
-        0,  # flags: little-endian, and honour text_offset
+        0,  # text_offset, from the multiple of 2 MB
+        len(flat),  # image_size, bss included
+        kFlagPageSize4K | kFlagAnywhere,
         0,  # res2
         0,  # res3
         0,  # res4
@@ -137,9 +119,10 @@ def main():
         0,  # res5
     )
 
-    assert len(header) == 64
+    assert len(header) == kHeaderSize
+    flat[:kHeaderSize] = header
 
-    pathlib.Path(arguments.output).write_bytes(header + bytes(padding - len(header)) + bytes(flat))
+    pathlib.Path(arguments.output).write_bytes(flat)
     return 0
 
 

@@ -24,11 +24,6 @@
 #include <kernel/runtime.h>
 
 namespace desktop::kernel::boot {
-// The fixed part of the virt board's memory map: RAM always starts here, and the kernel is linked a
-// few megabytes above it. Everything else (RAM size, interrupt controller, timer) comes from the
-// devicetree.
-constexpr physaddr_t kRamBase = 0x40000000;
-
 // The flattened devicetree header, the only part of the format needed so far. Every field is
 // big-endian, so all reads must swap.
 struct FdtHeader {
@@ -44,22 +39,10 @@ struct FdtHeader {
   uint32_t structureSize;
 } Packed(4);
 
-// Physical memory through start.S's block descriptors, the only way to reach it before the memory
-// manager exists. Valid for the first gigabyte of RAM, where anything the firmware left is.
-inline const void *physicalToBootVirtual(physaddr_t address) {
-  return reinterpret_cast<const void *>(address + kLinkMappingBase);
-}
-
-// The physical address of what physicalToBootVirtual returned.
-inline physaddr_t bootVirtualToPhysical(const void *address) {
-  return reinterpret_cast<uintptr_t>(address) - kLinkMappingBase;
-}
-
-// The devicetree, from x0 or where QEMU leaves it, validated; null if neither holds one. Logs where
-// it was found. locateDevicetree is the same without the log, for placeKernel, which runs before
-// there is anywhere to write it.
-const FdtHeader *findDevicetree(uintptr_t fromRegister);
-const FdtHeader *locateDevicetree(uintptr_t fromRegister);
+// The devicetree the firmware left at `physical`, mapped through the boot page tables, or null if
+// what is there is not one. Logs nothing, since placeKernel calls it before there is anywhere to
+// write.
+const FdtHeader *mapDevicetree(physaddr_t physical);
 
 // The /memory nodes, and the ranges the firmware reserved. Both fill the caller's array and return
 // how many were found, which exceeds `capacity` if they did not fit: a memory map that does not fit

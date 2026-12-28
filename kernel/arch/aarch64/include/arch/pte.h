@@ -517,17 +517,17 @@ void invalidateLocalTlb();
 // since the kernel heap's own pages come through here.
 [[nodiscard]] bool reservePte(void *address);
 
-// The Device gigabyte, the physical address space below RAM, is the early devices region here:
-// start.S maps it at kLinkMappingBase, and with aslr=0 it stays there.
+// The Device gigabyte, the first of the physical address space, is the early devices region here:
+// the boot tables map it at kLinkMappingBase, and with aslr=0 it stays there.
 constexpr uintptr_t kFixedEarlyDeviceBase = kLinkMappingBase;
 
 // The kernel's tables are reached through the direct map; there is no self map.
 constexpr bool kHasSelfMap = false;
 
-// A device address in the gigabyte below RAM, by physical address. Usable from the instruction
-// after the MMU is enabled: start.S maps the gigabyte at kLinkMappingBase, which Layout starts
-// with, and once boot has chosen the layout, every address space it builds maps it at
-// Layout.earlyDevices with the same block descriptor.
+// A device address in that gigabyte, by physical address. Usable from the instruction after the MMU
+// is enabled: the boot tables map the gigabyte at kLinkMappingBase, which Layout starts with, and
+// once boot has chosen the layout, every address space it builds maps it at Layout.earlyDevices
+// with the same block descriptor.
 inline void *deviceAddress(physaddr_t address) {
   assert(address < kLargePageSize);
   return reinterpret_cast<void *>(Layout.earlyDevices + address);

@@ -327,6 +327,23 @@ void initializePageDatabase(const MemoryRange *ranges, size_t count) {
   }
 }
 
+// Using the program headers rather than linker symbols: they agree, but initializeMemory maps from
+// the headers, so using one source keeps them consistent. A header's own p_paddr is where the image
+// was linked to be loaded, which on aarch64 is not where it was.
+void reserveKernelImage() {
+  for (ElfW(Half) i = 0; i < KernelExecutable.ehdr()->e_phnum; ++i) {
+    auto phdr = KernelExecutable.phdr(i);
+    if (phdr->p_type == PT_LOAD) {
+      auto physical = virtualAddressToPhysical(phdr->p_vaddr + Layout.slide);
+      if (physical % kPageSize) {
+        panic("The Desktop kernel is corrupt");
+      }
+
+      markPageRangeInUse(physical, phdr->p_memsz);
+    }
+  }
+}
+
 void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions,
                   MemoryCache cache) {
   auto pages = pagesInSpan(address, size);
@@ -384,7 +401,8 @@ void initializeMemory() {
         panic("The Desktop kernel is corrupt");
       }
 
-      mapPageRange(reinterpret_cast<void *>(phdr->p_vaddr + Layout.slide), phdr->p_paddr,
+      auto address = phdr->p_vaddr + Layout.slide;
+      mapPageRange(reinterpret_cast<void *>(address), virtualAddressToPhysical(address),
                    phdr->p_memsz, permissions);
     }
   }

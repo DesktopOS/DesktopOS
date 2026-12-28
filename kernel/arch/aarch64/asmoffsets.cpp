@@ -9,6 +9,8 @@
 #include <arch/boot.h>
 #include <arch/context.h>
 #include <arch/hyp.h>
+#include <arch/pte.h>
+#include <bit>
 #include <kernel/boot.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -42,6 +44,11 @@ void desktop::kernel::asmoffsets() {
   ENTRY(KernelRoot, kernelRoot);
   ENTRY(VirtualOffset, virtualOffset);
 #undef ENTRY
+
+  // A 2 MB block of the boot tables, less the physical address, which start.S adds. Writable and
+  // executable: the kernel's own tables, which replace these, give each segment its permissions.
+  DEFINE(BootBlock, std::bit_cast<uint64_t>(
+                        Pte::mediumPage(0, MemoryPermissions::kReadWriteExecute).global(true)));
 
   // Thread
   OFFSET(ThContext, desktop::kernel::Thread, context_);
