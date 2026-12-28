@@ -30,7 +30,7 @@ call's, both at dispatch level. The mask cannot hold them, so software does:
 - One arriving while the processor is at `kDispatch` or above marks itself in
   `ProcessorControlBlock::deferredDispatch`, ends the interrupt, and returns
   (`dpcInterrupt` and `schedulerInterrupt` in [kernel.S](arch/x86_64/kernel.S),
-  `dispatchInterrupt` in [gic.cpp](arch/aarch64/gic.cpp)).
+  `dispatchInterrupt` in [interrupt_controller.cpp](arch/aarch64/interrupt_controller.cpp)).
 - A processor at `kDispatch` or above asking for either itself (`invokeScheduler`,
   `invokeDpc`) marks it the same way rather than interrupting itself.
 - Whatever drops the level below `kDispatch`, `swapIrql` or the return from an interrupt,

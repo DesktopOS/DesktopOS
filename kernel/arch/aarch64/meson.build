@@ -17,6 +17,7 @@ kernel_cpp_sources += files(
   'guest.cpp',
   'hyp.cpp',
   'init.cpp',
+  'interrupt_controller.cpp',
   'its.cpp',
   'paging.cpp',
   'processor.cpp',

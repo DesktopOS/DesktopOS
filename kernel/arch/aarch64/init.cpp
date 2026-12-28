@@ -8,8 +8,8 @@
  **********************************************************/
 #include <arch/boot.h>
 #include <arch/exception.h>
-#include <arch/gic.h>
 #include <arch/hyp.h>
+#include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/boot.h>
@@ -206,9 +206,8 @@ void applicationProcessorStartup() {
   invalidateLocalTlb();
   initializeHypervisor();
 
-  // This processor's part of the interrupt controller and timer. The distributor and handler lists
-  // are already set up; the redistributor, CPU interface and comparator belong to this processor
-  // alone.
+  // This processor's part of the interrupt controller and timer. What the processors share, such as
+  // the handler lists, is already set up.
   initializeProcessorInterrupts();
   enableProcessorInterrupts();
   initializeProcessorTimer();

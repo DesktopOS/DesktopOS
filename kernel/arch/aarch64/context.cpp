@@ -8,7 +8,6 @@
  **********************************************************/
 #include <arch/context.h>
 #include <arch/exception.h>
-#include <arch/gic.h>
 #include <cstring>
 #include <kernel/exception.h>
 #include <kernel/kernel.h>

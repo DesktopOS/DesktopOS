@@ -101,6 +101,12 @@ private:
   unsigned remapEntry_ = 0;
 };
 
+namespace boot {
+// Makes room for a holder of every line the machine's interrupt controller has. Called once, when
+// the controller is set up and before anything claims a line.
+void initializeInterruptObjects();
+} // namespace boot
+
 #ifdef DBG
 // Tests the delivery path as far as possible: aarch64 raises a spare line from software and follows
 // it to a signal, and the PC checks that masking reaches its controller. Needs the scheduler, so it

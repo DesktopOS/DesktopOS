@@ -8,7 +8,7 @@
  **********************************************************/
 #include "smmu_v3.h"
 
-#include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <cstdio>
 #include <iterator>

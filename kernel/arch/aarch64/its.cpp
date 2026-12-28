@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <cstring>
 #include <kernel/debug.h>
@@ -260,7 +261,7 @@ bool configureTable(unsigned index, uint64_t original, size_t entries) {
 }
 
 // Declared here because initialization tests the whole path before reporting success. The board
-// reaches these through the struct rather than by name (see gic.h).
+// reaches these through the struct rather than by name (see interrupt_controller.h).
 bool allocate(uint32_t requester, unsigned &line);
 void release(uint32_t requester, unsigned line);
 bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
@@ -271,9 +272,8 @@ physaddr_t doorbell();
 constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
-bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redistributors,
-                                          uint32_t requesterBase, uint32_t deviceBase,
-                                          uint32_t requesterCount, uint32_t requesterMask) {
+bool initializeIts(physaddr_t registers, physaddr_t redistributors, uint32_t requesterBase,
+                   uint32_t deviceBase, uint32_t requesterCount, uint32_t requesterMask) {
   RegistersPhysical = registers;
   Registers = static_cast<volatile uint8_t *>(deviceAddress(registers));
   RequesterBase = requesterBase;
@@ -465,18 +465,17 @@ bool allocate(uint32_t requester, unsigned &line) {
 
   ++device->references;
   LineTaken[slot] = true;
-  line = kMessageInterruptBase + slot;
+  line = wiredInterruptLineCount() + slot;
   return true;
 }
 
 void release(uint32_t requester, unsigned line) {
-  if (!Initialized || (line < kMessageInterruptBase) ||
-      (line >= kMessageInterruptBase + kMessageInterruptCount)) {
+  if (!Initialized || (line < wiredInterruptLineCount()) || (line >= interruptLineCount())) {
     return;
   }
 
   Spinlock::Region lock(MessageLock);
-  auto slot = line - kMessageInterruptBase;
+  auto slot = line - wiredInterruptLineCount();
   if (!LineTaken[slot]) {
     return;
   }
@@ -499,13 +498,12 @@ void release(uint32_t requester, unsigned line) {
 
 bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
             uint32_t &data) {
-  if (!Initialized || (line < kMessageInterruptBase) ||
-      (line >= kMessageInterruptBase + kMessageInterruptCount)) {
+  if (!Initialized || (line < wiredInterruptLineCount()) || (line >= interruptLineCount())) {
     return false;
   }
 
   Spinlock::Region lock(MessageLock);
-  auto slot = line - kMessageInterruptBase;
+  auto slot = line - wiredInterruptLineCount();
   auto device = findDevice(requester);
   if (!LineTaken[slot] || !device) {
     return false;

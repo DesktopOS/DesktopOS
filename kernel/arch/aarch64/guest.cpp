@@ -7,8 +7,8 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
-#include <arch/gic.h>
 #include <arch/hyp.h>
+#include <arch/interrupt_controller.h>
 #include <arch/time.h>
 #include <cstring>
 #include <kernel/guest.h>

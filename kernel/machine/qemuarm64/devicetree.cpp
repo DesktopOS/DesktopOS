@@ -8,7 +8,7 @@
  **********************************************************/
 #include "boot_int.h"
 #include <algorithm>
-#include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 
 namespace desktop::kernel::boot {
 namespace {

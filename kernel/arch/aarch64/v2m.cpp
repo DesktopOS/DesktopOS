@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
@@ -33,7 +34,7 @@ volatile uint8_t *Registers;
 // indexes: MSI_TYPER reports what devices write and the distributor raises.
 unsigned FirstInterrupt;
 unsigned InterruptCount;
-bool LineTaken[kInterruptCount];
+bool *LineTaken;
 
 Spinlock MessageLock{"interrupt messages"};
 
@@ -44,8 +45,8 @@ bool allocate(uint32_t, unsigned &line) {
 
   Spinlock::Region lock(MessageLock);
   for (unsigned i = 0; i < InterruptCount; ++i) {
-    if (!LineTaken[FirstInterrupt + i]) {
-      LineTaken[FirstInterrupt + i] = true;
+    if (!LineTaken[i]) {
+      LineTaken[i] = true;
       line = FirstInterrupt + i;
       return true;
     }
@@ -60,7 +61,7 @@ void release(uint32_t, unsigned line) {
   }
 
   Spinlock::Region lock(MessageLock);
-  LineTaken[line] = false;
+  LineTaken[line - FirstInterrupt] = false;
 }
 
 bool target(uint32_t, unsigned line, uint64_t, uint64_t &address, uint32_t &data) {
@@ -69,7 +70,7 @@ bool target(uint32_t, unsigned line, uint64_t, uint64_t &address, uint32_t &data
   }
 
   Spinlock::Region lock(MessageLock);
-  if (!LineTaken[line]) {
+  if (!LineTaken[line - FirstInterrupt]) {
     return false;
   }
 
@@ -83,7 +84,7 @@ physaddr_t doorbell() { return RegistersPhysical + (kSetPending & ~(kPageSize - 
 constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
-bool initializeV2mMessageInterrupts(physaddr_t registers) {
+bool initializeV2m(physaddr_t registers) {
   RegistersPhysical = registers;
   Registers = static_cast<volatile uint8_t *>(deviceAddress(registers));
 
@@ -91,14 +92,15 @@ bool initializeV2mMessageInterrupts(physaddr_t registers) {
   auto first = (type >> 16) & 0x3ff;
   auto count = type & 0x3ff;
 
-  // A frame may only own shared interrupts, and only ones this kernel dispatches. Clamped rather
-  // than refused: a range running past the end still has usable lines below it, and refusing would
-  // leave the board with no message interrupts at all.
-  if ((first < kSharedInterruptBase) || (first >= kInterruptCount) || !count) {
+  // A frame may only own shared interrupts, and only ones the controller has. Clamped rather than
+  // refused: a range running past the end still has usable lines below it, and refusing would leave
+  // the board with no message interrupts at all.
+  if ((first < kSharedInterruptBase) || (first >= wiredInterruptLineCount()) || !count) {
     return false;
   }
 
-  count = std::min(count, kInterruptCount - first);
+  count = std::min(count, wiredInterruptLineCount() - first);
+  LineTaken = new bool[count]();
 
   FirstInterrupt = first;
   InterruptCount = count;

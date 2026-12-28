@@ -17,32 +17,33 @@
 namespace desktop::kernel {
 namespace {
 
-// More lines than either controller has (16 on the PC, 96 on the virt board). A fixed bound because
-// the tables below are static and the real count is unknown until the controller is found.
-constexpr unsigned kMaxLines = 384;
+// What the kernel keeps for each line, which outlives every object that holds the line. That lets a
+// handler already running when the last handle closed finish safely.
+struct Line {
+  // The line's holder, or null. A raw pointer because this is for lookup, not ownership; a
+  // reference here would never be released, so the object would never be destroyed.
+  //
+  // Accessed only under OwnersLock, which the destructor also takes: a deferred call either sees
+  // the object before the destructor clears this (and the destructor waits on the lock, so the
+  // object is alive) or sees null and does nothing.
+  Interrupt *owner = nullptr;
 
-// The holder of each line, or null. Raw pointers because the registry is for lookup, not ownership;
-// a reference here would never be released, so the object would never be destroyed.
-//
-// Accessed only under the lock, which the destructor also takes: a deferred call either sees the
-// object before the destructor clears the slot (and the destructor waits on the lock, so the object
-// is alive) or sees null and does nothing.
-Interrupt *Owners[kMaxLines];
+  // Arrivals not yet signalled, and the DPC that signals them. The DPC is created on first use and
+  // never freed. Lines are bounded, so this costs little and leaves nothing in interrupt context
+  // whose lifetime can be gotten wrong.
+  std::atomic<unsigned> pending = 0;
+  Dpc *deferred = nullptr;
+
+  // When the first arrival since the last acknowledgement was taken, or zero.
+  std::atomic<uint64_t> arrived = 0;
+};
+
+// One for each of interruptLineCount().
+Line *Lines;
 Spinlock OwnersLock{"interrupt owners"};
-
-// Per-line arrival count and the DPC that queues the work. Both are static per line, so they
-// outlive every object that holds the line, which lets a handler already running when the last
-// handle closed finish safely.
-//
-// The DPCs are created on first use and never freed. Lines are bounded, so this costs little and
-// leaves nothing in interrupt context whose lifetime can be gotten wrong.
-std::atomic<unsigned> Pending[kMaxLines];
-Dpc *Deferred[kMaxLines];
-
-// When each line's first arrival since its last acknowledgement was taken, or zero. Per line for
-// the same reason as the counts.
-std::atomic<uint64_t> Arrived[kMaxLines];
 } // namespace
+
+void boot::initializeInterruptObjects() { Lines = new Line[interruptLineCount()]; }
 
 Interrupt::Interrupt(unsigned number) : Object(Wait::kCounting, kSignalReady), number_(number) {}
 
@@ -55,12 +56,13 @@ bool Interrupt::handler(void *context) {
   auto number = static_cast<unsigned>(reinterpret_cast<uintptr_t>(context));
 
   maskInterrupt(static_cast<int>(number));
-  Pending[number].fetch_add(1, std::memory_order_relaxed);
+  auto &line = Lines[number];
+  line.pending.fetch_add(1, std::memory_order_relaxed);
 
   uint64_t none = 0;
-  Arrived[number].compare_exchange_strong(none, getMonotonicTicks(), std::memory_order_relaxed);
+  line.arrived.compare_exchange_strong(none, getMonotonicTicks(), std::memory_order_relaxed);
 
-  Deferred[number]->queue();
+  line.deferred->queue();
   return true;
 }
 
@@ -72,9 +74,9 @@ void Interrupt::deliver(void *context) {
   Notifications notifications;
   {
     Spinlock::Region lock(OwnersLock);
-    auto owner = Owners[number];
+    auto owner = Lines[number].owner;
     if (owner) {
-      auto count = Pending[number].exchange(0, std::memory_order_relaxed);
+      auto count = Lines[number].pending.exchange(0, std::memory_order_relaxed);
       if (count) {
         // Collect the notifications rather than delivering them here: delivery signals a port, and
         // no object's lock is held while another's is taken.
@@ -132,7 +134,7 @@ InterruptRef Interrupt::create(unsigned number, uint32_t flags) {
 }
 
 InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
-  if ((number >= interruptLineCount()) || (number >= kMaxLines)) {
+  if (number >= interruptLineCount()) {
     throw InvalidParameterException();
   }
 
@@ -146,17 +148,18 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
   // step, and by then the DPC can find the owner and the dispatcher has a handler to call.
   {
     Spinlock::Region lock(OwnersLock);
-    if (Owners[number]) {
+    auto &line = Lines[number];
+    if (line.owner) {
       throw AlreadyExistsException();
     }
 
-    if (!Deferred[number]) {
-      Deferred[number] = deferred.release();
+    if (!line.deferred) {
+      line.deferred = deferred.release();
     }
 
     // Clear any arrival the previous holder never collected.
-    Pending[number].store(0, std::memory_order_relaxed);
-    Owners[number] = object.get();
+    line.pending.store(0, std::memory_order_relaxed);
+    line.owner = object.get();
   }
 
   auto context = reinterpret_cast<void *>(uintptr_t{number});
@@ -178,7 +181,7 @@ InterruptRef Interrupt::claim(unsigned number, uint32_t flags) {
     }
 
     Spinlock::Region lock(OwnersLock);
-    Owners[number] = nullptr;
+    Lines[number].owner = nullptr;
     throw;
   }
 
@@ -191,7 +194,7 @@ Interrupt::~Interrupt() {
   // take the line from its actual holder.
   {
     Spinlock::Region lock(OwnersLock);
-    if (Owners[number_] != this) {
+    if (Lines[number_].owner != this) {
       return;
     }
   }
@@ -220,12 +223,12 @@ Interrupt::~Interrupt() {
   // Nothing can have taken the line meanwhile: a create sees this object still in the slot and is
   // refused.
   Spinlock::Region lock(OwnersLock);
-  Owners[number_] = nullptr;
+  Lines[number_].owner = nullptr;
 }
 
 uint64_t Interrupt::acknowledge() {
   // Taken before unmasking, so an arrival after it starts the next acknowledgement's time.
-  auto arrived = Arrived[number_].exchange(0, std::memory_order_relaxed);
+  auto arrived = Lines[number_].arrived.exchange(0, std::memory_order_relaxed);
 
   // An asynchronous observer does not consume the count, so leaving it would report the same
   // interrupt again as soon as the observer is rearmed, keeping the driver awake forever. Claiming

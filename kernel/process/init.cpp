@@ -8,6 +8,7 @@
  **********************************************************/
 #include "process_int.h"
 #include <arch/boot.h>
+#include <kernel/interrupt.h>
 #include <kernel/processor.h>
 
 namespace desktop::kernel {
@@ -27,6 +28,8 @@ void scheduleFromBoot(const char *failure) {
 namespace desktop::kernel::boot {
 
 void initializeProcessManager() {
+  initializeInterruptObjects();
+
   for (int i = 0; i < countof(RunQueue); ++i) {
     RunQueue[i] = new ThreadQueue();
   }

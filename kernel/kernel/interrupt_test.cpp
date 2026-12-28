@@ -16,7 +16,7 @@
 #ifdef DBG
 
 #ifdef __aarch64__
-#include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #else
 #include <arch/apic.h>
 #endif

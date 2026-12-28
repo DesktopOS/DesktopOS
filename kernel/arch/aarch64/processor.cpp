@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <base/system/system.h>
 #include <cstdio>
 #include <kernel/debug.h>
@@ -169,18 +170,14 @@ SystemCallError readProcessorTemperatures(SystemProcessorTemperature *, size_t, 
 }
 
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
-// over the report. Nothing is acknowledged or waited for.
-//
-// The routing mode bit targets every processor except this one, which is exactly what is needed
-// here. The handler halts rather than returning.
+// over the report. Nothing is acknowledged or waited for, and the handler halts rather than
+// returning.
 bool stopOtherProcessors() {
   if (NumProcessors <= 1) {
     return true;
   }
 
-  asm volatile("msr s3_0_c12_c11_5, %0\n"
-               "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kHaltInterrupt) << 24))
-               : "memory");
+  sendInterruptToOthers(kHaltInterrupt);
   return true;
 }
 
@@ -377,13 +374,9 @@ void ipiCall(IpiFunction function, void *context) {
     pcb(i)->ipiRequesters.fetch_or(requester, std::memory_order_release);
   }
 
-  // Every other processor, then this one. Two writes because the routing mode bit excludes the
-  // writing processor, which has just added itself to the list above.
-  asm volatile("msr s3_0_c12_c11_5, %0\n"
-               "isb" ::"r"((1UL << 40) | (static_cast<uint64_t>(kIpiInterrupt) << 24))
-               : "memory");
-
-  sendSelfInterrupt(kIpiInterrupt);
+  // Every other processor, then this one, which has just added itself to the list above.
+  sendInterruptToOthers(kIpiInterrupt);
+  sendInterrupt(currentPcb()->apicId, kIpiInterrupt);
 
   while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     cpuRelax();

@@ -10,6 +10,7 @@
 #include "smmu_v3.h"
 #include <arch/gic.h>
 #include <arch/hyp.h>
+#include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/interrupt.h>
@@ -146,28 +147,28 @@ static void loadBootArchive() {
       Pageset::createPhysical(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
 }
 
-// Initializes the interrupt controller from the devicetree. The first register window is the
-// distributor and the second the redistributors; the node is matched by compatible string rather
-// than address, so boards with the controller elsewhere need nothing here.
+// Finds the interrupt controller in the devicetree and starts its driver. The node is matched by
+// compatible string rather than address, so boards with the controller elsewhere need nothing here.
+// A GICv3's first register window is the distributor and the second the redistributors.
 static void initializeInterruptController() {
   MemoryRange windows[4];
   auto count = devicetreeRegisters(Devicetree, "arm,gic-v3", windows, countof(windows));
   if (count < 2) {
-    panic("The devicetree describes no GICv3");
+    panic("The devicetree describes no interrupt controller this kernel has a driver for");
   }
 
-  desktop::kernel::initializeInterruptController(windows[0].start, windows[1].start);
+  initializeGic(windows[0].start, windows[1].start);
 
   MessageInterruptDescription messages;
   if (!devicetreeMessageInterrupts(Devicetree, messages)) {
     return;
   }
 
-  auto started = (messages.kind == MessageInterruptKind::kIts)
-                     ? desktop::kernel::initializeMessageInterruptController(
-                           messages.registers.start, windows[1].start, messages.requesterBase,
-                           messages.deviceBase, messages.requesterCount, messages.requesterMask)
-                     : desktop::kernel::initializeV2mMessageInterrupts(messages.registers.start);
+  auto started =
+      (messages.kind == MessageInterruptKind::kIts)
+          ? initializeIts(messages.registers.start, windows[1].start, messages.requesterBase,
+                          messages.deviceBase, messages.requesterCount, messages.requesterMask)
+          : initializeV2m(messages.registers.start);
 
   if (!started) {
     DbgPrintf("The message interrupt controller could not be initialized; PCI message interrupts "

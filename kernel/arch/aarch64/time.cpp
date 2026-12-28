@@ -8,7 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <arch/context.h>
-#include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <arch/time.h>
 #include <atomic>
 #include <kernel/clockpage.h>

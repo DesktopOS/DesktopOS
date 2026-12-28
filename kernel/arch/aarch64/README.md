@@ -95,16 +95,23 @@ The trap frame saves FP/SIMD registers because kernel runtime code may use them;
 
 ## Interrupt controllers
 
+`InterruptController` in
+[`<arch/interrupt_controller.h>`](include/arch/interrupt_controller.h) is what a
+controller's driver provides, and [interrupt_controller.cpp](interrupt_controller.cpp)
+holds what every controller shares: the interrupt numbers, each line's handlers and
+their dispatch. The driver says how many lines it has when it installs itself, which
+sizes the tables. [gic.cpp](gic.cpp) is the one driver, for the GICv3 of QEMU's `virt`.
+
 Each CPU locates its redistributor by matching `GICR_TYPER` affinity to `MPIDR_EL1`.
 It initializes its private interrupts, CPU interface and timer locally.
 
-`MessageInterruptController` in `<arch/gic.h>` abstracts two PCI MSI paths:
+`MessageInterruptController` in the same header abstracts two PCI MSI paths:
 
 - ITS: devicetree `msi-map` identifies the translation service. The kernel maintains
   its command queue, LPI property tables and per-requester translation tables, and
   gives every redistributor, up to eight, a pending table and a collection of its
-  own while the boot processor sets the ITS up, before the others start. Logical
-  message lines map to LPIs starting at 8192. Each LPI is mapped to the boot
+  own while the boot processor sets the ITS up, before the others start. The message
+  lines, which follow the controller's own, map to LPIs starting at 8192. Each LPI is mapped to the boot
   processor's collection and then moved (`MOVI`) to the collection of the processor
   the driver asked for.
 - GICv2m: the frame advertises an SPI range; the device writes the allocated SPI

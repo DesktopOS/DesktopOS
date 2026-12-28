@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <arch/interrupt_controller.h>
 #include <cstdio>
 #include <kernel/address_space.h>
 #include <kernel/boot.h>
