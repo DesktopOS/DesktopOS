@@ -316,6 +316,8 @@ std::string_view glyphName(Icon glyph) {
     return icons::controls::kFolder;
   case Icon::File:
     return icons::controls::kFile;
+  case Icon::Disk:
+    return icons::controls::kDisk;
   case Icon::Share:
     return icons::controls::kShare;
   case Icon::Back:

@@ -186,6 +186,9 @@ public:
     // Dragging a divider changed the columns' widths (columnWidths()).
     std::function<void()> resized;
 
+    // A press on a header changed what the entries are sorted by (sorting()).
+    std::function<void()> sorted;
+
     // Rows dragged out of the table carry their entries (dragItems), to be moved or copied: a
     // selected row carries every selected entry (selectedPaths()).
     bool drag = false;
@@ -207,6 +210,10 @@ public:
     // What view() shows between the table and the status line for now, or nothing, as how far a
     // copy has come (Organizer::notice).
     std::function<std::optional<Element>()> notice;
+
+    // What view() shows to the left of the table, from the left, as Files' sidebar and the splitter
+    // beside it, or nothing.
+    std::function<std::vector<Element>()> beside;
   };
 
   explicit Browser(Options options);
@@ -320,6 +327,8 @@ public:
   // The drop itself, which goes to Options::dropped.
   void drop(std::optional<size_t> row, uint8_t action, std::vector<window::ClipboardItem> items);
 
+  // What the entries are sorted by, one of the columns above, as an owner keeps it between runs
+  // and gives it back.
   TableSort sorting() const { return sort_.get(); }
   void sortBy(TableSort by);
 

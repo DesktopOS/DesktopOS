@@ -101,13 +101,18 @@ struct TableState : ContextMenuState {
   // In a table that selects more than one row: the row Shift selects from, the last one pressed or
   // moved to without Shift; and what the release of a press on a row already selected does unless
   // the press became a drag, which is to select that row alone, or with Control, to take it out.
+  // In a table whose rows one press opens, the release opens the row.
   std::optional<size_t> anchor;
-  enum class Then : uint8_t { Nothing, Only, Drop } then = Then::Nothing;
+  enum class Then : uint8_t { Nothing, Only, Drop, Open } then = Then::Nothing;
 
-  // A drag over the rows: whether a drop there would land, the row drawn as where it goes, and
-  // where the drag is, which held near the top or bottom of the rows scrolls them.
+  // The row an open context menu is for, where the press that opened it did not select the row.
+  std::optional<size_t> menuRow;
+
+  // A drag over the rows: whether a drop there would land, the row or the gap between rows drawn
+  // as where it goes, and where the drag is, which held near the top or bottom of the rows scrolls
+  // them.
   bool dropping = false;
-  std::optional<size_t> dropRow;
+  std::optional<size_t> dropRow, dropGap;
   float dragY = 0;
 };
 
@@ -273,7 +278,7 @@ public:
     if (table_.header) {
       paintHeader(p, state, geometry, shown, pointed);
     }
-    paintRows(p, state, geometry, shown);
+    paintRows(p, state, geometry, shown, heldRow(tree, node, state, geometry));
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
     // The rule goes over what is inside it, which starts a unit in: at a fractional scale that
     // unit and the rule's whole device pixels round differently, and a selected row would cover
@@ -327,11 +332,23 @@ public:
         return Grip::Taken;
       }
     }
-    if (!index && table_.keepSelection) {
+    if ((!index && table_.keepSelection) || heading(index)) {
       return Grip::Taken;
     }
     bool again = index && press.clicks == 2 && table_.selected.get() == index;
     state.then = TableState::Then::Nothing;
+    // A row one press opens is held until the release, which opens it unless it was dragged.
+    if (table_.openOnPress) {
+      if (!index) {
+        return Grip::Taken;
+      }
+      state.then = TableState::Then::Open;
+      state.dragFrom = index;
+      state.pressX = press.x;
+      state.pressY = press.y;
+      state.dragged = false;
+      return Grip::Capture;
+    }
     if (multiple() && (press.extend || press.toggle) && !index) {
       return Grip::Taken;
     }
@@ -366,10 +383,13 @@ public:
             out->hotspotX = state.pressX - pictureLeft(geometry, *state.dragFrom);
             out->hotspotY = state.pressY - r.y;
             tree.requestDrag(std::move(*out));
+            // Whatever the release was to do to the row is not to happen once it is dragged.
+            return std::exchange(state.then, TableState::Then::Nothing) == TableState::Then::Open;
           }
         }
       }
-      return false;
+      // A row that opens on the release shows whether the pointer is still on it.
+      return state.then == TableState::Then::Open;
     }
     if (state.divider) {
       return resize(tree, node, state, geometry, x);
@@ -397,7 +417,17 @@ public:
     state.sunk = false;
     if (auto row = std::exchange(state.dragFrom, std::nullopt)) {
       auto then = std::exchange(state.then, TableState::Then::Nothing);
-      if (std::exchange(state.dragged, false) || *row >= table_.count) {
+      bool dragged = std::exchange(state.dragged, false);
+      if (then == TableState::Then::Open) {
+        // selectionChanged may rebuild the tree, which replaces this control and its node.
+        if (geometryOf(node, state.offset).rowAt(x, y) == row) {
+          auto opened = node.element.action;
+          select(tree, node, *row);
+          opened.invoke();
+        }
+        return true;
+      }
+      if (dragged || *row >= table_.count) {
         return false;
       }
       if (then == TableState::Then::Only) {
@@ -481,7 +511,8 @@ public:
   }
 
   // A secondary press on the rows selects the row under it, or none below them, and opens the
-  // declared menu at the pointer. On a row already among several selected, it keeps them.
+  // declared menu at the pointer. On a row already among several selected, it keeps them, and where
+  // one press opens a row it selects nothing, and the row is drawn chosen while the menu is open.
   // selectionChanged may rebuild the tree, which replaces this control and its node, so the menu is
   // opened on the node there afterward.
   bool context(Tree &tree, Node &node, float x, float y) const override {
@@ -494,20 +525,23 @@ public:
     auto row = geometry.rowAt(x, y);
     auto id = node.id;
     auto menu = table_.menu;
-    if (row && multiple() && isSelected(*row)) {
+    state.menuRow.reset();
+    if (table_.openOnPress) {
+      state.menuRow = heading(row) ? std::nullopt : row;
+    } else if (row && multiple() && isSelected(*row)) {
       choose(tree, node, row, table_.selection.get());
-    } else {
+    } else if (!heading(row)) {
       select(tree, node, row);
     }
-    auto items = menu();
+    auto items = menu(row);
     if (auto *now = tree.node(id); now && !items.empty()) {
       openMenu(tree, *now, x, y, std::move(items));
     }
     return true;
   }
 
-  // A drag over the rows asks the declaration what a drop there would do, and draws the row it
-  // names as where the drop goes. The header and the bar take no drops.
+  // A drag over the rows asks the declaration what a drop there would do, and draws the row or the
+  // gap it names as where the drop goes. The header and the bar take no drops.
   uint8_t dragOver(Tree &, Node &node, float x, float y, const DragOffer &offer,
                    bool &changed) const override {
     auto &state = *stateOf<TableState>(node);
@@ -515,33 +549,38 @@ public:
     TableDrop answer;
     if (table_.dropping && geometry.body.contains(x, y) &&
         !(geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
-      answer = table_.dropping(geometry.rowAt(x, y), offer);
+      answer = table_.dropping({geometry.rowAt(x, y), geometry.gapAt(y)}, offer);
       if (!window::singleDrag(answer.action) || !(answer.action & offer.actions)) {
         answer = {};
       }
     }
     bool dropping = answer.action != window::kDragNone;
     auto row = dropping && answer.row && *answer.row < table_.count ? answer.row : std::nullopt;
-    changed = state.dropping != dropping || state.dropRow != row;
+    auto gap = dropping && answer.gap && *answer.gap <= table_.count ? answer.gap : std::nullopt;
+    changed = state.dropping != dropping || state.dropRow != row || state.dropGap != gap;
     state.dropping = dropping;
     state.dropRow = row;
+    state.dropGap = gap;
     state.dragY = y;
     return answer.action;
   }
   bool dragLeave(Tree &, Node &node) const override {
     auto &state = *stateOf<TableState>(node);
     state.dropRow.reset();
+    state.dropGap.reset();
     return std::exchange(state.dropping, false);
   }
   bool drop(Tree &, Node &node, float x, float y, uint8_t action,
             std::vector<window::ClipboardItem> items) const override {
     auto &state = *stateOf<TableState>(node);
-    auto row = geometryOf(node, state.offset).rowAt(x, y);
+    auto geometry = geometryOf(node, state.offset);
+    TableSpot at{geometry.rowAt(x, y), geometry.gapAt(y)};
     state.dropping = false;
     state.dropRow.reset();
+    state.dropGap.reset();
     if (table_.dropped) {
       auto dropped = table_.dropped;
-      dropped(row, action, std::move(items));
+      dropped(at, action, std::move(items));
     }
     return true;
   }
@@ -593,7 +632,10 @@ public:
       extend(tree, node, target, false);
       return true;
     }
-    select(tree, node, target);
+    if (auto row = choosable(target, press.key == Key::Down || press.key == Key::PageDown ||
+                                         press.key == Key::Home || none)) {
+      select(tree, node, *row);
+    }
     return true;
   }
 
@@ -638,7 +680,7 @@ public:
     for (size_t k = 0; k < table_.count; ++k) {
       auto index = (start + k) % table_.count;
       auto row = table_.row(index);
-      if (!row.cells.empty() && lowered(row.cells.front()).starts_with(sought)) {
+      if (!row.heading && !row.cells.empty() && lowered(row.cells.front()).starts_with(sought)) {
         return select(tree, node, index);
       }
     }
@@ -714,7 +756,7 @@ public:
   bool set(Tree &tree, Node &node, std::string_view value) const override {
     for (size_t index = 0; index < table_.count; ++index) {
       auto row = table_.row(index);
-      if (!row.cells.empty() && row.cells.front() == value) {
+      if (!row.heading && !row.cells.empty() && row.cells.front() == value) {
         select(tree, node, index);
         return true;
       }
@@ -813,6 +855,22 @@ private:
   bool multiple() const { return table_.selection.valid(); }
   bool isSelected(size_t index) const {
     return table_.selected.get() == index || (multiple() && table_.selection.get().contains(index));
+  }
+  // Whether the row at an index is a title over those after it.
+  bool heading(std::optional<size_t> index) const {
+    return index && *index < table_.count && table_.row(*index).heading;
+  }
+  // The row at `index`, or for a heading, the nearest row a person can select on the way the
+  // selection is moving, or else the other way.
+  std::optional<size_t> choosable(size_t index, bool forward) const {
+    for (bool onward : {forward, !forward}) {
+      for (auto at = index; at < table_.count; onward ? ++at : --at) {
+        if (!heading(at)) {
+          return at;
+        }
+      }
+    }
+    return std::nullopt;
   }
   size_t selectedCount() const {
     auto rows = table_.selection.get();
@@ -1139,7 +1197,7 @@ private:
   // The rows in view. Each selected row is tinted, and its first cell's text is on the selection
   // while the table has focus in a focused window, and on the face otherwise, with focus
   // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
-  // focus.
+  // focus, and the gap one would drop in as a line across the rows.
   // Where row `index`'s text in column `c` starts, unless its column aligns it to its end: after
   // the cell's inset, and in the first column after an outline's triangle and the row's picture.
   float textLeft(const TableGeometry &geometry, size_t index, size_t c, const TableRow &row) const {
@@ -1154,8 +1212,18 @@ private:
     return x;
   }
 
+  // The row a press holds and its release would open, while the pointer is still on it.
+  static std::optional<size_t> heldRow(const Tree &tree, const Node &node, const TableState &state,
+                                       const TableGeometry &geometry) {
+    if (tree.captured() != node.id || state.then != TableState::Then::Open) {
+      return std::nullopt;
+    }
+    auto pointed = geometry.rowAt(tree.pointerX(), tree.pointerY());
+    return pointed == state.dragFrom ? pointed : std::nullopt;
+  }
+
   void paintRows(Painter &p, const TableState &state, const TableGeometry &geometry,
-                 const Shown &shown) const {
+                 const Shown &shown, std::optional<size_t> held) const {
     const auto &colors = p.colors;
     if (table_.count == 0 || geometry.body.height <= 0) {
       return;
@@ -1167,7 +1235,7 @@ private:
     auto selection = multiple() ? table_.selection.get() : std::set<size_t>();
     // With nothing selected, focus is shown around the rows, so the arrows have somewhere to start.
     if (shown.focused && !(selected && *selected < table_.count)) {
-      p.focus(inset(geometry.row(0), 1));
+      p.focus(inset(geometry.row(choosable(0, true).value_or(0)), 1));
     }
     auto first = static_cast<size_t>(geometry.offset / geometry.rowHeight);
     auto last = std::min(table_.count, static_cast<size_t>(std::ceil(
@@ -1182,12 +1250,23 @@ private:
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
+    // While a press or a menu is on a row it did not select, only that row is drawn with focus.
+    bool another = held || (state.menu && state.menuRow);
     for (auto index = first; index < last; ++index) {
       auto row = table_.row(index);
       auto r = geometry.row(index);
-      bool target = state.dropping && state.dropRow == index;
+      if (row.heading) {
+        if (!row.cells.empty()) {
+          p.text(row.cells.front(), r.x + kInset, r.y, r.height,
+                 shown.available ? colors.text : colors.grayText, LabelStyle::Heading);
+        }
+        continue;
+      }
+      // The row a drop goes into, one held that its release opens, and the one an open menu is for.
+      bool target = (state.dropping && state.dropRow == index) || held == index ||
+                    (state.menu && state.menuRow == index);
       bool chosen = selected == index || selection.contains(index) || target;
-      bool focused = shown.focused || target;
+      bool focused = (shown.focused && !another) || target;
       if (chosen) {
         p.box({r.x, r.y, right - r.x, r.height},
               focused ? colors.selectionRow : colors.inactiveSelectionRow);
@@ -1248,13 +1327,18 @@ private:
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
           p.box(label, focused ? colors.selection : colors.face);
           p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text, style);
-          if (shown.focused && !target && selected == index) {
+          if (focused && !target && selected == index) {
             p.focus(label);
           }
         } else {
           p.label(text, x, cell.y, cell.height, shown.available, style);
         }
       }
+    }
+    if (state.dropping && state.dropGap) {
+      auto y = geometry.row(*state.dropGap).y - 1;
+      p.box({body.x, std::clamp(y, body.y, body.y + body.height - 2), right - body.x, 2},
+            colors.selection);
     }
   }
 
@@ -1273,6 +1357,10 @@ std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
   }
   auto index = static_cast<size_t>((y - body.y + offset) / rowHeight);
   return index < count ? std::optional(index) : std::nullopt;
+}
+size_t TableGeometry::gapAt(float y) const {
+  auto rows = std::round((y - body.y + offset) / rowHeight);
+  return static_cast<size_t>(std::clamp(rows, 0.0f, static_cast<float>(count)));
 }
 Rect TableGeometry::disclosure(size_t index, unsigned depth) const {
   float left = columns.empty() ? body.x : columns.front().x;

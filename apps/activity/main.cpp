@@ -770,7 +770,7 @@ private:
     table.contents = "processes";
     table.outline = true;
     table.disclose = [this](size_t index, bool open) { disclose(index, open); };
-    table.menu = [this] { return processMenu(); };
+    table.menu = [this](std::optional<size_t>) { return processMenu(); };
     table.selectionChanged = {lifetime_.token(), [this] { remember(); }};
     table.sorted = {lifetime_.token(), [this] {
                       arrange();

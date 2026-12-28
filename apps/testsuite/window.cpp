@@ -1900,10 +1900,11 @@ base::Task dragTests(Harness &test) {
   rows.row = [](size_t) { return ui::TableRow{ui::Icon::File, {"row"}}; };
   rows.selected = chosen.bind();
   rows.sort = order.bind();
-  rows.dropping = [](std::optional<size_t> row, const ui::DragOffer &offer) {
-    return offer.holds("text/uri-list") ? ui::TableDrop{window::kDragCopy, row} : ui::TableDrop{};
+  rows.dropping = [](const ui::TableSpot &at, const ui::DragOffer &offer) {
+    return offer.holds("text/uri-list") ? ui::TableDrop{window::kDragCopy, at.row}
+                                        : ui::TableDrop{};
   };
-  rows.dropped = [&](std::optional<size_t>, uint8_t, std::vector<window::ClipboardItem> items) {
+  rows.dropped = [&](const ui::TableSpot &, uint8_t, std::vector<window::ClipboardItem> items) {
     for (auto &item : items) {
       landed.push_back(item.data);
     }

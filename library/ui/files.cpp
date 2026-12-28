@@ -867,7 +867,9 @@ Element Browser::table(std::string key, const Lifetime &owner) {
       disclose(path, open);
     }
   };
-  table.menu = options_.menu;
+  if (options_.menu) {
+    table.menu = [this](std::optional<size_t>) { return options_.menu(); };
+  }
   if (options_.drag) {
     table.drag = [this](size_t index) -> std::optional<DragOut> {
       if (index >= shown_.size()) {
@@ -905,19 +907,19 @@ Element Browser::table(std::string key, const Lifetime &owner) {
         return std::nullopt;
       }
       auto label = paths.size() == 1 ? item->name : std::to_string(paths.size()) + " items";
-      DragOut out{std::move(items), window::kDragCopy | window::kDragMove, iconOf(*item),
-                  std::move(label)};
+      DragOut out{std::move(items), window::kDragCopy | window::kDragMove | window::kDragLink,
+                  iconOf(*item), std::move(label)};
       out.files = std::move(files);
       return out;
     };
   }
   if (options_.dropped) {
-    table.dropping = [this](std::optional<size_t> row, const DragOffer &offer) {
-      return dropping(row, offer);
+    table.dropping = [this](const TableSpot &at, const DragOffer &offer) {
+      return dropping(at.row, offer);
     };
-    table.dropped = [this](std::optional<size_t> row, uint8_t action,
+    table.dropped = [this](const TableSpot &at, uint8_t action,
                            std::vector<window::ClipboardItem> items) {
-      drop(row, action, std::move(items));
+      drop(at.row, action, std::move(items));
     };
   }
   table.resized = {owner.token(), [this] {
@@ -930,7 +932,12 @@ Element Browser::table(std::string key, const Lifetime &owner) {
                                 options_.selected();
                               }
                             }};
-  table.sorted = {owner.token(), [this] { rebuild(); }};
+  table.sorted = {owner.token(), [this] {
+                    rebuild();
+                    if (options_.sorted) {
+                      options_.sorted();
+                    }
+                  }};
   auto result = ui::table(std::move(key), std::move(table), {owner.token(), [this] { open(); }});
   result.label = "Files";
   result.height = fill();
@@ -938,7 +945,15 @@ Element Browser::table(std::string key, const Lifetime &owner) {
 }
 
 Element Browser::view(std::string key, const Lifetime &owner) {
-  std::vector<Element> parts{toolbar("toolbar", owner), table("files", owner)};
+  auto files = table("files", owner);
+  auto across = options_.beside ? options_.beside() : std::vector<Element>{};
+  if (!across.empty()) {
+    files.width = fill();
+    across.push_back(std::move(files));
+    files = row("body", std::move(across), {.gap = 0});
+    files.height = fill();
+  }
+  std::vector<Element> parts{toolbar("toolbar", owner), std::move(files)};
   if (auto notice = options_.notice ? options_.notice() : std::nullopt) {
     parts.push_back(std::move(*notice));
   }

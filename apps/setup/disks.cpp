@@ -213,7 +213,7 @@ ui::Element DisksPage::view() {
     frame_.changed();
   };
   table.selectionChanged = act([this] { remember(); });
-  table.menu = [this] { return menu(); };
+  table.menu = [this](std::optional<size_t>) { return menu(); };
   auto element = ui::table("disks", std::move(table));
   element.height = ui::fill();
 

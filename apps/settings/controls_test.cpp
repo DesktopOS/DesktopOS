@@ -3513,7 +3513,7 @@ void tables() {
                               }};
     table.sorted = {lifetime.token(), [&] { ++sorts; }};
     table.resized = {lifetime.token(), [&] { ++resized; }};
-    table.menu = [&] {
+    table.menu = [&](std::optional<size_t>) {
       auto row = selected.get();
       return std::vector<ui::Element>{
           ui::menuItem("remove", "Remove",
@@ -3834,12 +3834,11 @@ void tableDrags() {
       dragged.push_back(index);
       return ui::DragOut{{{"text/plain", rows[index]}}, kDragMove, ui::Icon::File, rows[index]};
     };
-    table.dropping = [&](std::optional<size_t> row, const ui::DragOffer &offer) -> ui::TableDrop {
-      return offer.holds("text/plain") ? ui::TableDrop{kDragCopy, row} : ui::TableDrop{};
+    table.dropping = [&](const ui::TableSpot &at, const ui::DragOffer &offer) -> ui::TableDrop {
+      return offer.holds("text/plain") ? ui::TableDrop{kDragCopy, at.row} : ui::TableDrop{};
     };
-    table.dropped = [&](std::optional<size_t> row, uint8_t action,
-                        std::vector<ClipboardItem> items) {
-      landed.push_back({row, action, items.empty() ? std::string() : items[0].data});
+    table.dropped = [&](const ui::TableSpot &at, uint8_t action, std::vector<ClipboardItem> items) {
+      landed.push_back({at.row, action, items.empty() ? std::string() : items[0].data});
     };
     return ui::table("rows", std::move(table));
   };
@@ -3909,6 +3908,112 @@ void tableDrags() {
   tree.dragLeave();
 }
 
+// A list of places to go: headings that nothing selects or opens, rows one press opens once it is
+// released on them, a menu that leaves the selection alone, and drops between the rows.
+void tablePlaces() {
+  using namespace desktop::window;
+  std::vector<std::string> rows = {"Near", "home", "work", "Far", "abroad"};
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::Lifetime lifetime;
+  std::vector<std::optional<size_t>> opened, menus;
+  std::vector<size_t> dragged;
+  std::vector<ui::TableSpot> landed;
+  bool drags = false;
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", {}}};
+    table.count = rows.size();
+    table.row = [&](size_t index) {
+      return ui::TableRow{.cells = {rows[index]}, .heading = index == 0 || index == 3};
+    };
+    table.selected = selected.bind();
+    table.header = false;
+    table.openOnPress = true;
+    table.menu = [&](std::optional<size_t> row) {
+      menus.push_back(row);
+      return std::vector<ui::Element>{ui::menuItem("remove", "Remove", {lifetime.token(), [] {}})};
+    };
+    table.drag = [&](size_t index) -> std::optional<ui::DragOut> {
+      dragged.push_back(index);
+      return drags ? std::optional(ui::DragOut{{{"text/plain", rows[index]}}, kDragMove})
+                   : std::nullopt;
+    };
+    table.dropping = [&](const ui::TableSpot &at, const ui::DragOffer &) {
+      return ui::TableDrop{.action = kDragMove, .gap = at.gap};
+    };
+    table.dropped = [&](const ui::TableSpot &at, uint8_t, std::vector<ClipboardItem>) {
+      landed.push_back(at);
+    };
+    return ui::table("rows", std::move(table),
+                     {lifetime.token(), [&] { opened.push_back(selected.get()); }});
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(200, 200, 0);
+  auto y = [&](size_t index) { return ui::TableGeometry::of(*tree.find("rows")).row(index).y + 9; };
+  using Opened = std::vector<std::optional<size_t>>;
+
+  tree.press(40, y(1));
+  check(opened.empty() && !selected.get(), "a press held on a row has opened nothing yet");
+  tree.release(40, y(1));
+  check(opened == Opened{1} && selected.get() == 1, "its release opens and selects the row");
+  tree.press(40, y(2));
+  tree.hover(40, y(4));
+  tree.release(40, y(4));
+  check(opened.size() == 1 && selected.get() == 1, "a release on another row opens neither");
+  tree.press(40, y(2));
+  tree.hover(40 + ui::Tree::kDragThreshold, y(2));
+  tree.release(40 + ui::Tree::kDragThreshold, y(2));
+  check(dragged == std::vector<size_t>{2, 2} && opened == (Opened{1, 2}),
+        "a row that carries nothing opens though the pointer slipped along it");
+  drags = true;
+  tree.press(40, y(1));
+  tree.hover(40 + ui::Tree::kDragThreshold, y(1));
+  check(tree.takeDrag().has_value(), "a row that carries something is dragged");
+  tree.dragEnded();
+  check(opened.size() == 2 && selected.get() == 2, "and is not opened");
+  click(tree, 40, y(0));
+  click(tree, 40, y(4) + 20);
+  check(opened.size() == 2 && selected.get() == 2,
+        "a heading, and the room below the rows, open nothing");
+
+  check(tree.context(40, y(1)) && menus == Opened{1} && selected.get() == 2 &&
+            ui::names(tree.overlay(), "rows"),
+        "a secondary press opens the row's menu and leaves the selection where it was");
+  tree.key(ui::Key::Escape);
+
+  // The keys pass over headings, and open a row only at Enter.
+  tree.key(ui::Key::Down);
+  check(selected.get() == 4 && opened.size() == 2, "Down passes over a heading");
+  tree.key(ui::Key::Up);
+  tree.key(ui::Key::Home);
+  check(selected.get() == 1, "Home stops at the first row that is not one");
+  tree.key(ui::Key::Up);
+  check(selected.get() == 1, "and Up goes no further");
+  tree.key(ui::Key::Enter);
+  check(opened.size() == 3 && opened.back() == 1, "Enter opens the row");
+  tree.text("f");
+  check(selected.get() == 1 && !tree.set("rows", "Far"),
+        "neither typing nor a provider finds a heading");
+
+  // A drop goes in the gap nearest it.
+  ui::DragOffer offer{{"text/plain"}, kDragMove};
+  bool changed = false;
+  check(tree.dragOver(40, y(1) - 5, offer, changed) == kDragMove && changed,
+        "a drag near the top of a row would drop above it");
+  tree.dragOver(40, y(1) - 3, offer, changed);
+  check(!changed, "and draws the same until it is nearer another gap");
+  tree.dragOver(40, y(1) + 5, offer, changed);
+  check(changed, "as it is past the row's middle");
+  tree.drop(40, y(1) + 5, kDragMove, {});
+  check(landed.size() == 1 && landed[0].row == 1 && landed[0].gap == 2,
+        "the drop is given the row and the gap");
+  tree.dragOver(40, y(4) + 40, offer, changed);
+  tree.drop(40, y(4) + 40, kDragMove, {});
+  check(landed.size() == 2 && !landed[1].row && landed[1].gap == rows.size(),
+        "one below the rows goes after the last");
+}
+
 // A table that selects more than one row: Control with a press adds a row or takes it away,
 // Shift with a press or an arrow selects from the anchor, Super+A selects every row, and a press on
 // a row among several selected keeps them until its release, so they can be dragged together.
@@ -3934,7 +4039,7 @@ void tableSelections() {
       dragged.push_back(selection.get());
       return ui::DragOut{{{"text/plain", "rows"}}, kDragMove, ui::Icon::File, "rows"};
     };
-    table.menu = [&] {
+    table.menu = [&](std::optional<size_t>) {
       return std::vector<ui::Element>{ui::menuItem("remove", "Remove", {lifetime.token(), [] {}})};
     };
     return ui::table("rows", std::move(table));
@@ -4321,10 +4426,22 @@ void browsing() {
   // A browser lists through its owner; here the test answers each request itself.
   std::vector<std::pair<std::string, uint64_t>> asked;
   std::vector<std::string> opened;
+  int sorts = 0;
+  bool beside = false;
   files::Browser browser(
       {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
        .opened = [&](const files::Entry &entry) { opened.push_back(entry.name); },
-       .selected = {}});
+       .selected = {},
+       .sorted = [&] { ++sorts; },
+       .beside =
+           [&] {
+             std::vector<ui::Element> parts;
+             if (beside) {
+               parts.push_back(ui::column("aside", {}));
+               parts.back().width = 100;
+             }
+             return parts;
+           }});
   auto answer = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
     auto [path, request] = asked.back();
     browser.listed(request, {status, std::move(listed)});
@@ -4378,6 +4495,19 @@ void browsing() {
         "a column narrowed there follows the pointer, and the names take the room");
   browser.columnWidths({});
 
+  // What the owner puts beside the table is left of it, under the toolbar.
+  beside = true;
+  tree.update(view());
+  tree.layout(400, 300, 0);
+  auto listed = tree.find("files")->bounds, aside = tree.find("aside")->bounds;
+  auto address = tree.find("address")->bounds;
+  check(aside.x == 0 && aside.width == 100 && listed.x == 100 && listed.width == 300 &&
+            listed.y == aside.y && listed.height == aside.height &&
+            listed.y >= address.y + address.height,
+        "what is beside the table takes its width from it");
+  beside = false;
+  tree.update(view());
+
   // Opening a folder, then going up and back.
   browser.select("Alpha");
   browser.open();
@@ -4417,6 +4547,12 @@ void browsing() {
   browser.select("beta.txt");
   browser.open();
   check(opened == std::vector<std::string>{"beta.txt"}, "opening a file goes to the owner");
+  tree.layout(400, 300, 0);
+  auto sizes = ui::TableGeometry::of(*tree.find("files"));
+  check(sorts == 0, "what the owner sorts by is not told to it");
+  click(tree, sizes.columns[1].x + 10, sizes.header.y + 10);
+  check(sorts == 1 && browser.sorting() == ui::TableSort{"size", true},
+        "a press on a header tells the owner what the entries are sorted by");
   browser.sortBy({"size", true});
   check(browser.shown().front().name == "zed" && browser.selection()->name == "beta.txt",
         "sorting keeps the selected entry selected");
@@ -4648,7 +4784,7 @@ void browsing() {
   carrierTree.hover(zed.x + 60, zed.y + 9);
   auto out = carrierTree.takeDrag();
   check(out && out->label == "zed" && out->icon == ui::Icon::Folder &&
-            out->actions == (kDragCopy | kDragMove) &&
+            out->actions == (kDragCopy | kDragMove | kDragLink) &&
             out->items[0].data == std::string("copy\0/Home/zed", 14),
         "a row dragged out of the table carries its entry");
 
@@ -5741,6 +5877,7 @@ int tests(const char *output) {
   tableTips();
   splitters();
   tableDrags();
+  tablePlaces();
   tableSelections();
   browsing();
   notices();

@@ -324,9 +324,21 @@ drag leaves the selection as it was. A table without the binding ignores Control
 press and selects one row. `selectionChanged` runs after either binding changes, and may rebuild the
 tree.
 
+A row can be a heading (`TableRow::heading`), a title over the rows after it, as over the favorites
+and the volumes in [Files' sidebar](../../apps/files/README.md#the-sidebar), in a table that selects
+one row. It is drawn in the heading face without a picture. A press on one does nothing, the keys
+and typing pass over it, and it is never opened or dragged.
+
+A table with `openOnPress` is a list of places to go, whose selected row is the one shown, as that
+sidebar's is. One press opens a row: the row is drawn chosen while the press holds it, and the
+release on it selects it and runs the element's action. A release elsewhere does nothing, nor does
+one after the row was dragged. The keys move the selection without opening anything, and Enter opens
+the selected row.
+
 A secondary press on the rows selects the row under it, or nothing below the last row, and opens
-the [context menu](#context-menus) whose items `Table::menu` returns, so its items can act on the
-selection. On a row already among several selected, it leaves them selected and moves the
+the [context menu](#context-menus) whose items `Table::menu` returns for that row, so its items can
+act on the selection. With `openOnPress` it leaves the selection alone, and while the menu is open
+its row is drawn selected and the selected one as without focus. On a row already among several selected, it leaves them selected and moves the
 keyboard to it. Without `menu`, or when it returns no items, there is no menu; the header and the
 scroll bar open none.
 
@@ -347,11 +359,12 @@ selects it, as above, and holds the pointer, and once the pointer has gone `Tree
 can be all of them, and the drag starts with its icon
 keeping the press's place on the row's picture; a press let go sooner is a click. A table that
 declares `Table::dropping` takes drops on its rows: as a drag moves over them, `dropping` is asked
-what a drop on the row under the pointer, or below the last row, would do with what the drag
-offers, and the row its answer names is drawn as a selection with focus while the answer is an
-action. The header and the scroll bar take no drops. A drag held within a row of the top or
+what a drop there would do with what the drag offers. It is told where as a `TableSpot`: the row
+under the pointer, or none below the last row, and the gap between rows nearest it. While the answer
+is an action, the row it names is drawn as a selection with focus, or the gap it names as a line
+across the rows, for a list whose order a drop changes. The header and the scroll bar take no drops. A drag held within a row of the top or
 bottom of the rows scrolls them a row at a time on the scroll bar's schedule, and the wheel
-scrolls them too. `Table::dropped` gets the drop: the row it landed on, the action and the items.
+scrolls them too. `Table::dropped` gets the drop: where it landed, the action and the items.
 
 ## Interaction
 

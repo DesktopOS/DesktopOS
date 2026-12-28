@@ -240,10 +240,11 @@ enum class Icon : uint8_t {
   Bluetooth,
   BluetoothOff,
 
-  // A folder and a page, for the rows of a table of files, and a network drive, for a share
-  // another machine serves mounted as a folder.
+  // A folder and a page, for the rows of a table of files, a disk drive, for a volume, and a
+  // network drive, for a share another machine serves mounted as a folder.
   Folder,
   File,
+  Disk,
   Share,
 
   // Block arrows for going back, forward and up a level, as a file browser's toolbar does.
@@ -529,6 +530,11 @@ struct TableRow {
   Disclosure disclosure = Disclosure::None;
   bool dimmed = false;
   std::string identity;
+
+  // A title over the rows after it, drawn in the heading face without a picture. It is never
+  // selected, opened or dragged. For a table that selects one row at a time.
+  bool heading = false;
+
   // What its cells come to where they are numbers: none, or one for each column, empty for a cell
   // that is only its text. A meter's is from 0 to 1.
   std::vector<std::optional<double>> values;
@@ -571,11 +577,20 @@ struct DragOut {
   std::vector<window::DragFile> files;
 };
 
+// Where a drag is over a table: the row under it, or none below the rows, and the gap between rows
+// nearest it, by how many rows are above that gap.
+struct TableSpot {
+  std::optional<size_t> row;
+  size_t gap = 0;
+};
+
 // Where a drop on a table would land: what it would do, one of the actions offered or none, and
-// the row drawn as where it goes, if any.
+// what is drawn as where it goes, if anything: a row, as a selection, or a gap between rows, as a
+// line.
 struct TableDrop {
   uint8_t action = window::kDragNone;
   std::optional<size_t> row;
+  std::optional<size_t> gap;
 };
 
 // The widths a person has given a table's columns by dragging the dividers between their headers,
@@ -624,6 +639,12 @@ struct Table {
   // rather than selecting nothing.
   bool keepSelection = false;
 
+  // Whether one press opens a row, as in a list of places to go, where `selected` is the place
+  // shown. The row is opened, and selected, once the press is released on it, so a press that
+  // becomes a drag does neither, and a secondary press leaves the selection alone. The keys move
+  // the selection without opening anything until Enter.
+  bool openOnPress = false;
+
   // Shows the rows as an outline: each first cell indented by its row's depth, after room for a
   // disclosure triangle. A press on a triangle, or Right or Left on the selected row, asks
   // `disclose` to show the rows beneath the row at an index, or to hide them; the application
@@ -637,23 +658,23 @@ struct Table {
   Action sorted;
   Action resized;
 
-  // The items of the context menu a secondary press opens: menu items and separators (ui::menu).
-  // The press selects the row under it first, or no row below the rows, so the items can act on
-  // the selection. Without it, or with no items, there is no menu.
-  std::function<std::vector<Element>()> menu;
+  // The items of the context menu a secondary press opens: menu items and separators (ui::menu),
+  // for the row under the press, or none below the rows. The press selects that row first, unless
+  // openOnPress, so the items can act on the selection. Without it, or with no items, there is no
+  // menu.
+  std::function<std::vector<Element>(std::optional<size_t> row)> menu;
 
   // Dragging rows out: asked what the row at an index carries once a press on it has moved
   // Tree::kDragThreshold units, or nothing to leave the press a press. See
   // library/ui/README.md#drag-and-drop.
   std::function<std::optional<DragOut>(size_t index)> drag;
 
-  // Dropping on the table: asked, while a drag is over the rows, what a drop on the row at an
-  // index, or on none below the rows, would do with what it offers, which the table shows by
-  // drawing the row it names as the target; and given the drop, at the same place, with the action
-  // and the items. Without `dropping` nothing is dropped on the table.
-  std::function<TableDrop(std::optional<size_t> row, const DragOffer &offer)> dropping;
-  std::function<void(std::optional<size_t> row, uint8_t action,
-                     std::vector<window::ClipboardItem> items)>
+  // Dropping on the table: asked, while a drag is over the rows, what a drop there would do with
+  // what it offers, which the table shows by drawing the row or the gap it names as the target; and
+  // given the drop, at the same place, with the action and the items. Without `dropping` nothing is
+  // dropped on the table.
+  std::function<TableDrop(const TableSpot &at, const DragOffer &offer)> dropping;
+  std::function<void(const TableSpot &at, uint8_t action, std::vector<window::ClipboardItem> items)>
       dropped;
 };
 
@@ -1499,6 +1520,8 @@ struct Export TableGeometry {
   Rect row(size_t index) const;
   // The row a point in the body is on, or none.
   std::optional<size_t> rowAt(float x, float y) const;
+  // The gap between rows nearest a height, by how many rows are above it.
+  size_t gapAt(float y) const;
   // The column whose header a point is on, or none.
   std::optional<size_t> headerAt(float x, float y) const;
   // The column whose divider, at its header's right edge, a point in the header is within reach
