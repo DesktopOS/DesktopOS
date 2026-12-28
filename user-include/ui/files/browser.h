@@ -4,6 +4,7 @@
 #include <functional>
 #include <locale/locale.h>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -14,7 +15,7 @@
 
 // Browsing folders: what the Files application and the open and save dialogs share. A Browser
 // holds a folder's listing, the way it is sorted and filtered, the selection and the history of
-// folders shown, and declares the toolbar, address bar and table that show them. It reads nothing
+// folders shown, and declares the toolbar, address bar and tables that show them. It reads nothing
 // itself: its owner lists folders when it asks (see ui/files/listing.h), so everything here runs on
 // the build machine's tests too. See library/ui/files.md.
 namespace desktop::ui::files {
@@ -147,11 +148,17 @@ private:
   size_t at_ = 0;
 };
 
-// A folder's contents shown in a table under a toolbar of Back, Forward and Up and an address bar.
-// Navigation asks the owner to list a folder through `load`, and the owner gives the listing back
-// to listed(); until then the browser shows the folder it had. Activating a folder opens it, and
-// activating a file goes to `opened`. As an outline, a folder's contents can be shown beneath it
-// in the table, listed the same way. Everything belongs to one UI thread.
+// How a browser shows a folder: its entries as large icons, in the order they are sorted; as rows
+// with their details, which a folder's contents can be shown beneath; or as the last of columns,
+// one for each folder it is within, with another for a folder selected in it.
+enum class View : uint8_t { Icons, Details, Columns };
+
+// A folder's contents under a toolbar of Back, Forward and Up and an address bar, in one of three
+// views. Navigation asks the owner to list a folder through `load`, and the owner gives the listing
+// back to listed(); until then the browser shows the folder it had. Activating a folder opens it,
+// and activating a file goes to `opened`. As an outline, a folder's contents can be shown beneath
+// it in the details view, listed the same way, as are the other folders of the column view.
+// Everything belongs to one UI thread.
 class Export Browser {
 public:
   struct Options {
@@ -168,23 +175,31 @@ public:
     // Another folder is shown, as an owner following the folder's contents needs to know.
     std::function<void(const std::string &folder)> shown;
 
-    // Folders show a triangle that shows their contents beneath them, as an outline.
+    // Folders in the details view show a triangle that shows their contents beneath them, as an
+    // outline.
     bool outline = false;
 
     // More than one entry may be selected (Table::selection), and dragging one of them drags them
     // all.
     bool multiple = false;
 
-    // The folders whose contents are shown beneath them changed (opened()), as an owner following
-    // their contents needs to know.
+    // The other folders whose contents are shown changed (opened()), as an owner following their
+    // contents needs to know.
     std::function<void()> outlined;
 
     // The items of the table's context menu, which a secondary press opens after selecting the row
     // under it, or none (Table::menu).
     std::function<std::vector<Element>()> menu;
 
-    // Dragging a divider changed the columns' widths (columnWidths()).
+    // Dragging a divider changed the widths of the details' columns (columnWidths()), or of one of
+    // the column view's (columnWidth()).
     std::function<void()> resized;
+
+    // The toolbar has a button for each view. Without, only the owner changes it (viewAs()).
+    bool views = false;
+
+    // One of those buttons changed the view, for an owner that keeps it.
+    std::function<void()> viewed;
 
     // A press on a header changed what the entries are sorted by (sorting()).
     std::function<void()> sorted;
@@ -229,18 +244,24 @@ public:
   void forward();
   // Shows the folder holding this one, with this one selected.
   void up();
-  // Lists the folder shown again, and each folder whose contents are shown beneath it, keeping the
+  // Lists the folder shown again, and each other folder whose contents are shown, keeping the
   // selection and the scroll, unless another folder is being listed. The folder shown having been
   // removed shows the nearest folder above it instead.
   void refresh();
-  // Lists one of those folders again: the folder shown, as refresh() does, or one opened beneath
-  // it, which closes if it can no longer be listed.
+  // Lists one of those folders again: the folder shown, as refresh() does, or another, which closes
+  // in the outline if it can no longer be listed.
   void refresh(std::string_view folder);
 
-  // Shows a folder's contents beneath it in the outline, listing it, or hides them along with
-  // those of every folder within it. `path` names a folder the table shows.
+  // How the folder is shown, as an owner keeps it between runs. Changing it keeps the folder and
+  // the selection, and does not run `viewed`.
+  View viewAs() const { return view_; }
+  void viewAs(View view);
+
+  // Shows a folder's contents beneath it in the outline of the details view, listing it, or hides
+  // them along with those of every folder within it. `path` names a folder the table shows.
   void disclose(std::string_view path, bool open);
-  // The folders whose contents are shown beneath them, by path.
+  // The other folders whose contents are shown, by path: beneath them in the outline, or in the
+  // other columns.
   std::vector<std::string> opened() const;
 
   // A listing load() was asked for. One for a request since superseded is ignored.
@@ -251,10 +272,11 @@ public:
   bool showsHidden() const { return showHidden_; }
   void filter(Filter filter);
 
-  // The folder shown, and its entries as the table shows them: filtered and sorted, with the
-  // contents of each folder opened in the outline beneath it.
+  // The folder shown, which among columns is the one the selection is in, and its entries as its
+  // table shows them: filtered and sorted, with the contents of each folder opened in the outline
+  // beneath it.
   const std::string &folder() const { return folder_; }
-  const std::vector<Item> &shown() const { return shown_; }
+  const std::vector<Item> &shown() const { return pane().shown; }
   // The selected item the keyboard is on, which is the one selected when there is only one.
   const Item *selection() const;
   // Every selected item, in the table's order.
@@ -276,7 +298,7 @@ public:
   // The entry with this name in the folder, shown or not: spelled so, or else ignoring case, as
   // volumes compare names.
   const Entry *find(std::string_view name) const;
-  // The same in `folder`, the folder shown or one opened beneath it.
+  // The same in `folder`, the folder shown or one of opened().
   const Entry *find(std::string_view folder, std::string_view name) const;
   bool loading() const { return pending_ != 0; }
   bool canBack() const { return history_.canBack(); }
@@ -296,17 +318,26 @@ public:
   // Paths whose rows are dimmed, as files cut and not yet pasted are.
   void dim(std::set<std::string> paths) { dimmed_ = std::move(paths); }
 
-  // The widths the columns have been dragged to, by column key (kName and the others), as an
-  // owner keeps them between runs and gives them back.
+  // The widths the details' columns have been dragged to, by column key (kName and the others), as
+  // an owner keeps them between runs and gives them back.
   const TableWidths &columnWidths() const { return widths_.get(); }
   void columnWidths(TableWidths widths) { widths_.set(std::move(widths)); }
 
-  // The toolbar and address bar over the table, filling what it is given, as a column keyed `key`.
-  // `owner` guards the actions it declares.
+  // The width one of the column view's was last dragged to, which new ones take.
+  float columnWidth() const { return columnWidth_; }
+  void columnWidth(float width);
+
+  // The toolbar and address bar over the entries, filling what it is given, as a column keyed
+  // `key`. `owner` guards the actions it declares.
   Element view(std::string key, const Lifetime &owner);
-  // The table alone, and the toolbar row alone, for an owner arranging them itself.
-  Element table(std::string key, const Lifetime &owner);
+  // The entries alone, keyed kEntries, and the toolbar row alone, for an owner arranging them
+  // itself.
+  static constexpr std::string_view kEntries = "files";
+  Element entries(const Lifetime &owner);
   Element toolbar(std::string key, const Lifetime &owner);
+  // The table the keyboard belongs in, as Tree::find and ui::names find it: the entries, or among
+  // columns the one for the folder shown.
+  std::string keyboard() const;
 
   // Opens the selected entry: a folder is shown, and a file goes to `opened`.
   void open();
@@ -342,37 +373,87 @@ private:
   // The paths of every selected item, in the table's order.
   std::vector<std::string> selectedPathsShown() const;
 
-  void request(std::string path, std::string select, bool visit);
+  // A folder's entries as they are shown, and which are selected. The icons and details views have
+  // one, for the folder shown. The column view has one for each folder from the root to that one,
+  // each with the next selected in it, and one more for a folder selected alone in the last.
+  struct Pane {
+    std::string folder;
+    std::vector<Item> shown; // filtered and sorted
+    State<std::optional<size_t>> selected{std::nullopt};
+    State<std::set<size_t>> selection{std::set<size_t>()};
+    State<float> width;  // as a column
+    bool filled = false; // `shown` is what its folder's listing comes to
+    Pane(std::string folder, float width) : folder(std::move(folder)), width(width) {}
+  };
+  const Pane &pane() const { return *panes_[current_]; }
+  Pane &pane() { return *panes_[current_]; }
+
+  void request(std::string path, std::string select, bool visit, bool refresh = false);
   void requestOpened(const std::string &path);
   void listedOpened(const std::string &path, Listing listing);
   void close(std::string_view path);
+
+  // Makes `folder` the one shown, with the entries listed for it.
+  void settle(std::string folder, std::vector<Entry> entries);
+  // Has the address bar show the folder, and be done with being edited.
+  void arrived();
+  // Shows a folder this one is within, with the folder on the way to this one selected in it.
+  void ascend(const std::string &path, const std::string &child);
+
+  // Fills every pane again, as after a change to how entries are sorted or filtered.
   void rebuild();
-  void add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth);
+  void load(size_t index);
+  void add(Pane &pane, const std::vector<Entry> &entries, const std::string &folder,
+           unsigned depth);
+  static void select(Pane &pane, std::set<size_t> rows, std::optional<size_t> keyboard);
+
+  // The column view: the panes there are for the folder shown, and then for a folder selected in
+  // it, listing those not listed yet; going to another column, to the one after with its first
+  // entry selected, and hearing that the selection in one changed; and scrolling one into view.
+  void line();
+  void arrange();
+  void enter(size_t index);
+  void onward();
+  void chose(size_t index);
+  void face(size_t index);
+
+  Element paneTable(std::string key, size_t index, const Lifetime &owner);
+  std::optional<DragOut> dragged(size_t index);
+  Landing landing(const Pane &pane, std::optional<size_t> row) const;
+  TableDrop dropping(const Pane &pane, std::optional<size_t> row, const DragOffer &offer) const;
+  void drop(const Pane &pane, std::optional<size_t> row, uint8_t action,
+            std::vector<window::ClipboardItem> items);
   void openEntry(const Item &item);
 
   Options options_;
   History history_;
   std::string folder_;
-  std::vector<Entry> entries_; // as listed
-  std::vector<Item> shown_;    // filtered and sorted
-  State<std::optional<size_t>> selected_{std::nullopt};
-  State<std::set<size_t>> selection_{std::set<size_t>()};
+  std::vector<Entry> entries_; // of the folder shown, as listed
+  View view_ = View::Details;
+  float columnWidth_;
+  std::vector<std::unique_ptr<Pane>> panes_;
+  size_t current_ = 0; // the pane of the folder shown
+  // The column last to be scrolled into view, and how many times one has been.
+  size_t faced_ = 0;
+  uint64_t faces_ = 0;
   State<TableSort> sort_{TableSort{std::string(kName), false}};
   State<TableWidths> widths_{TableWidths{}};
   State<std::string> address_{std::string()};
+  uint64_t arrivals_ = 0; // how many times a folder gone to has been shown (Crumbs::edition)
   bool showHidden_ = true;
   Filter filter_;
   std::string message_, activity_;
   std::set<std::string> dimmed_;
   std::string revealing_; // the path reveal() waits to select
 
-  // The folders opened in the outline, by path: the listing each waits for, and its contents once
-  // listed.
+  // The folders opened in the outline, or the column view's other than the one shown, by path: the
+  // listing each waits for, and its contents once listed.
   struct Opened {
     uint64_t request = 0;
     std::optional<std::vector<Entry>> entries;
   };
   std::map<std::string, Opened, std::less<>> opened_;
+  bool openedChanged_ = false; // since the owner last heard of it, among columns
 
   // The request a listing must answer to be shown, and what to do when it arrives: the folder it
   // is of, the name to select, and whether the folder joins the history.

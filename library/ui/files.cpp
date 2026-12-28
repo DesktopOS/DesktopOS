@@ -15,6 +15,11 @@ namespace {
 // As narrow as the Name column gets in a narrow window, where the others shrink instead.
 constexpr float kLeastName = 140;
 
+// How wide a column of the column view is, and how far one may be dragged.
+constexpr float kColumnWidth = 200;
+constexpr float kLeastColumn = 100;
+constexpr float kMostColumn = 800;
+
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
 // Orders names by the locale's collation, digits by value, then by their bytes where the collation
@@ -47,6 +52,18 @@ std::vector<std::string_view> components(std::string_view path) {
   }
   return result;
 }
+
+// A normal path's folders from the root down to it, itself included.
+std::vector<std::string> lineage(std::string_view path) {
+  std::vector<std::string> result{"/"};
+  for (auto component : components(path)) {
+    result.push_back(join(result.back(), component));
+  }
+  return result;
+}
+
+// What the status line says of a folder whose contents were to be shown.
+std::string unreadable(const std::string &path) { return path + " could not be read."; }
 
 // Whether a path is within a folder by the plain spelling of both, as the paths a browser keeps
 // for its outline are spelled the same way.
@@ -307,7 +324,9 @@ const std::string &History::current() const {
   return paths_.empty() ? none : paths_[at_];
 }
 
-Browser::Browser(Options options) : options_(std::move(options)) {}
+Browser::Browser(Options options) : options_(std::move(options)), columnWidth_(kColumnWidth) {
+  panes_.push_back(std::make_unique<Pane>(std::string(), columnWidth_));
+}
 
 void Browser::go(std::string_view path, std::string fallback) {
   request(normalize(path, folder_.empty() ? "/" : folder_), {}, true);
@@ -325,12 +344,23 @@ void Browser::forward() {
 }
 void Browser::up() {
   if (canUp()) {
-    request(parent(folder_), leaf(folder_), true);
+    ascend(parent(folder_), leaf(folder_));
   }
+}
+void Browser::ascend(const std::string &path, const std::string &child) {
+  // Its column is there already, unless it could not be listed.
+  if (auto listing = opened_.find(path); view_ == View::Columns && listing != opened_.end() &&
+                                         listing->second.entries && beneath(folder_, path)) {
+    enter(lineage(path).size() - 1);
+    face(panes_.size() - 1);
+    return;
+  }
+  request(path, child, true);
 }
 void Browser::refresh() {
   refresh(folder_);
-  for (const auto &[path, opened] : opened_) {
+  // One listed at once may close another.
+  for (const auto &path : opened()) {
     requestOpened(path);
   }
 }
@@ -347,12 +377,55 @@ void Browser::refresh(std::string_view folder) {
   // A navigation under way is newer than the folder shown, so it is left to finish. The listing
   // keeps the selection by path as it rebuilds the rows.
   if (!pending_) {
-    request(folder_, {}, false);
-    pendingRefresh_ = true;
+    request(folder_, {}, false, true);
+  }
+}
+
+void Browser::viewAs(View view) {
+  if (view == view_) {
+    return;
+  }
+  // What was selected beneath a folder opened in the outline leaves that folder selected.
+  auto shownIn = [this](std::string path) {
+    while (beneath(path, folder_) && parent(path) != folder_) {
+      path = parent(path);
+    }
+    return path;
+  };
+  auto before = selectedPathsShown();
+  std::vector<std::string> keep;
+  for (const auto &path : before) {
+    keep.push_back(shownIn(path));
+  }
+  auto current = selection() ? shownIn(selection()->path) : std::string();
+  view_ = view;
+  panes_.clear();
+  current_ = 0;
+  openedChanged_ = !std::exchange(opened_, {}).empty();
+  line();
+  load(current_);
+  selectPaths(keep, current);
+  arrange();
+  face(panes_.size() - 1);
+  if (std::exchange(openedChanged_, false) && options_.outlined) {
+    options_.outlined();
+  }
+  if (selectedPathsShown() != before && options_.selected) {
+    options_.selected();
+  }
+}
+
+void Browser::columnWidth(float width) {
+  columnWidth_ = std::clamp(width, kLeastColumn, kMostColumn);
+  for (auto &pane : panes_) {
+    pane->width.set(columnWidth_);
   }
 }
 
 void Browser::disclose(std::string_view path, bool open) {
+  if (view_ != View::Details) {
+    return;
+  }
   if (!open) {
     close(path);
     rebuild();
@@ -361,9 +434,9 @@ void Browser::disclose(std::string_view path, bool open) {
     }
     return;
   }
-  auto shown = std::find_if(shown_.begin(), shown_.end(),
-                            [&](const Item &item) { return item.path == path; });
-  if (!options_.outline || shown == shown_.end() || !shown->folder || shown->open) {
+  const auto &items = pane().shown;
+  auto shown = std::ranges::find(items, path, &Item::path);
+  if (!options_.outline || shown == items.end() || !shown->folder || shown->open) {
     return;
   }
   auto key = std::string(path);
@@ -395,18 +468,40 @@ void Browser::requestOpened(const std::string &path) {
 }
 
 // A listing for a folder opened in the outline: its contents, or, when it can no longer be
-// listed, closing it, which the status line explains unless the folder is gone.
+// listed, closing it, which the status line explains unless the folder is gone. Among columns it is
+// shown as an empty one, which is explained for the folder selected.
 void Browser::listedOpened(const std::string &path, Listing listing) {
+  auto failure = unreadable(path);
+  if (view_ == View::Columns) {
+    auto &opened = opened_[path];
+    opened.request = 0;
+    bool selected = current_ + 1 < panes_.size() && panes_.back()->folder == path;
+    if (listing.status == Listing::Status::Listed) {
+      opened.entries = std::move(listing.entries);
+      if (message_ == failure) {
+        message_.clear();
+      }
+    } else {
+      opened.entries.reset();
+      if (selected && listing.status != Listing::Status::NotFound) {
+        message_ = std::move(failure);
+      }
+    }
+    for (auto &pane : panes_) {
+      pane->filled = pane->filled && pane->folder != path;
+    }
+    arrange();
+    return;
+  }
   auto keep = selectedPathsShown();
-  auto unreadable = path + " could not be read.";
   if (listing.status == Listing::Status::Listed) {
     opened_[path].entries = std::move(listing.entries);
-    if (message_ == unreadable) {
+    if (message_ == failure) {
       message_.clear();
     }
   } else {
     if (listing.status != Listing::Status::NotFound) {
-      message_ = std::move(unreadable);
+      message_ = std::move(failure);
     }
     close(path);
     if (options_.outlined) {
@@ -447,13 +542,13 @@ void Browser::close(std::string_view path) {
   }
 }
 
-void Browser::request(std::string path, std::string select, bool visit) {
+void Browser::request(std::string path, std::string select, bool visit, bool refresh) {
   pending_ = ++requests_;
   pendingPath_ = std::move(path);
   pendingSelect_ = std::move(select);
   pendingFallback_.clear();
   pendingGone_ = false;
-  pendingRefresh_ = false;
+  pendingRefresh_ = refresh;
   pendingVisit_ = visit;
   if (options_.load) {
     options_.load(pendingPath_, pending_);
@@ -496,38 +591,63 @@ void Browser::listed(uint64_t request, Listing listing) {
                                                                            : " could not be read.");
     return;
   }
-  bool same = folder_ == pendingPath_;
-  if (!same || !pendingRefresh_) {
-    message_.clear();
-  }
-  folder_ = pendingPath_;
+  const bool same = folder_ == pendingPath_;
+  const bool refreshed = pendingRefresh_;
+  settle(pendingPath_, std::move(listing.entries));
   if (pendingVisit_) {
     history_.visit(folder_);
+  }
+  // What is being typed in the address bar is left alone when the folder shown is only listed
+  // again, as it is whenever something in it changes.
+  if (!refreshed) {
+    message_.clear();
+    arrived();
   }
   if (!same && options_.shown) {
     options_.shown(folder_);
   }
-  // Another folder shows none of the last one's opened.
-  if (!same && !opened_.empty()) {
-    opened_.clear();
-    if (options_.outlined) {
-      options_.outlined();
-    }
+  if (!same && view_ != View::Columns && std::exchange(openedChanged_, false) &&
+      options_.outlined) {
+    options_.outlined();
   }
-  address_.set(folder_);
-  entries_ = std::move(listing.entries);
+  line();
   if (!same) {
-    selected_.set(std::nullopt);
-    selection_.set({});
-    revealing_.clear();
+    select(pane(), {}, std::nullopt);
   }
-  rebuild();
+  load(current_);
   if (!pendingSelect_.empty() || !same) {
     select(pendingSelect_);
+  }
+  arrange();
+  if (!refreshed) {
+    face(panes_.size() - 1);
   }
   if (options_.selected) {
     options_.selected();
   }
+}
+
+void Browser::settle(std::string folder, std::vector<Entry> entries) {
+  if (folder != folder_) {
+    // Another folder shows none of the last one's opened, but may be a column beside it.
+    if (view_ == View::Columns) {
+      if (!folder_.empty()) {
+        opened_[folder_] = {0, std::move(entries_)};
+      }
+      opened_.erase(folder);
+      openedChanged_ = true;
+    } else if (!opened_.empty()) {
+      opened_.clear();
+      openedChanged_ = true;
+    }
+    folder_ = std::move(folder);
+    revealing_.clear();
+  }
+  entries_ = std::move(entries);
+}
+void Browser::arrived() {
+  address_.set(folder_);
+  ++arrivals_;
 }
 
 void Browser::showHidden(bool shown) {
@@ -549,20 +669,186 @@ void Browser::conventions(locale::Locale locale) {
   rebuild();
 }
 
-// The entries to show, sorted, with each opened folder's contents beneath it, keeping the same
-// entries selected.
 void Browser::rebuild() {
+  for (auto &pane : panes_) {
+    pane->filled = false;
+  }
+  load(current_);
+  arrange();
+}
+
+// The entries to show in a pane, sorted, with each opened folder's contents beneath it, keeping the
+// same entries selected.
+void Browser::load(size_t index) {
+  auto &pane = *panes_[index];
+  pane.filled = true;
+  if (index != current_) {
+    pane.shown.clear();
+    select(pane, {}, std::nullopt);
+    auto listing = opened_.find(pane.folder);
+    if (listing != opened_.end() && listing->second.entries) {
+      add(pane, *listing->second.entries, pane.folder, 0);
+    }
+    return;
+  }
   const auto *selected = selection();
   auto current = selected ? selected->path : std::string();
   auto keep = selectedPathsShown();
-  shown_.clear();
-  add(entries_, folder_, 0);
+  pane.shown.clear();
+  add(pane, entries_, folder_, 0);
   if (!revealing_.empty() &&
-      std::ranges::any_of(shown_, [this](const Item &item) { return item.path == revealing_; })) {
+      std::ranges::find(pane.shown, revealing_, &Item::path) != pane.shown.end()) {
     keep = {std::exchange(revealing_, {})};
     current = keep.front();
   }
   selectPaths(keep, current);
+}
+
+// The pane for the folder shown, after one for each folder it is within among columns, where one
+// already there for the same folder stays as it is.
+void Browser::line() {
+  auto folders = view_ == View::Columns && !folder_.empty() ? lineage(folder_)
+                                                            : std::vector<std::string>{folder_};
+  current_ = folders.size() - 1;
+  for (size_t index = 0; index < folders.size(); ++index) {
+    if (index == panes_.size()) {
+      panes_.push_back(std::make_unique<Pane>(folders[index], columnWidth_));
+    } else if (view_ != View::Columns) {
+      panes_[index]->folder = folders[index];
+    } else if (panes_[index]->folder != folders[index]) {
+      panes_[index] = std::make_unique<Pane>(folders[index], panes_[index]->width.get());
+    }
+  }
+}
+
+// The columns after a change to the folder shown, its entries or its selection. The folder shown's
+// is filled already, since which come after it depend on what is selected there.
+void Browser::arrange() {
+  if (view_ != View::Columns || folder_.empty()) {
+    return;
+  }
+  std::string next;
+  if (auto items = selectedItems(); items.size() == 1 && items.front()->folder) {
+    next = items.front()->path;
+  }
+  const auto last = current_ + 1;
+  if (panes_.size() > last && panes_[last]->folder != next &&
+      message_ == unreadable(panes_[last]->folder)) {
+    message_.clear();
+  }
+  panes_.resize(std::min(panes_.size(), next.empty() ? last : last + 1));
+  if (!next.empty()) {
+    if (panes_.size() == last) {
+      panes_.push_back(std::make_unique<Pane>(next, columnWidth_));
+      face(last);
+    } else if (panes_[last]->folder != next) {
+      panes_[last] = std::make_unique<Pane>(next, panes_[last]->width.get());
+      face(last);
+    } else {
+      select(*panes_[last], {}, std::nullopt);
+    }
+  }
+
+  // Every folder but the one shown is listed as one opened in the outline is, once, and kept while
+  // it has a column.
+  std::set<std::string_view> folders;
+  std::vector<std::string> unlisted;
+  for (size_t index = 0; index < panes_.size(); ++index) {
+    const auto &folder = panes_[index]->folder;
+    if (index == current_) {
+      continue;
+    }
+    folders.insert(folder);
+    if (opened_.try_emplace(folder).second) {
+      unlisted.push_back(folder);
+      openedChanged_ = true;
+    }
+  }
+  if (std::erase_if(opened_, [&](const auto &each) { return !folders.contains(each.first); })) {
+    openedChanged_ = true;
+  }
+
+  for (size_t index = 0; index < panes_.size(); ++index) {
+    if (!panes_[index]->filled) {
+      load(index);
+    }
+    if (index >= current_) {
+      continue;
+    }
+    // The next column's folder is what is selected in this one, spelled as it may be.
+    const auto &shown = panes_[index]->shown;
+    const auto &within = panes_[index + 1]->folder;
+    auto row = std::ranges::find(shown, within, &Item::path);
+    if (row == shown.end()) {
+      row = std::ranges::find_if(shown, [name = leaf(within)](const Item &item) {
+        return filesystem::sameName(item.name, name);
+      });
+    }
+    if (row == shown.end()) {
+      select(*panes_[index], {}, std::nullopt);
+    } else {
+      auto at = static_cast<size_t>(row - shown.begin());
+      select(*panes_[index], {at}, at);
+    }
+  }
+  if (std::exchange(openedChanged_, false) && options_.outlined) {
+    options_.outlined();
+  }
+  // Listed last, since the owner may have a listing at once, which comes back here.
+  for (const auto &folder : unlisted) {
+    requestOpened(folder);
+  }
+}
+
+// Goes to a column already listed at once, and to one that is not once it is. A listing on its way
+// for the folder left, or for this one, is dropped: an owner following them lists both again.
+void Browser::enter(size_t index) {
+  if (index == current_ || index >= panes_.size()) {
+    return;
+  }
+  auto path = panes_[index]->folder;
+  auto listing = opened_.find(path);
+  if (listing == opened_.end() || !listing->second.entries) {
+    request(std::move(path), {}, true);
+    return;
+  }
+  pending_ = 0;
+  message_.clear();
+  auto entries = std::move(*listing->second.entries);
+  settle(std::move(path), std::move(entries));
+  history_.visit(folder_);
+  arrived();
+  if (options_.shown) {
+    options_.shown(folder_);
+  }
+  line();
+  arrange();
+  if (options_.selected) {
+    options_.selected();
+  }
+}
+void Browser::onward() {
+  auto next = current_ + 1;
+  if (next >= panes_.size() || panes_[next]->shown.empty()) {
+    return;
+  }
+  select(*panes_[next], {0}, 0);
+  enter(next);
+  face(panes_.size() - 1);
+}
+void Browser::chose(size_t index) {
+  if (index != current_) {
+    enter(index);
+    return;
+  }
+  arrange();
+  if (options_.selected) {
+    options_.selected();
+  }
+}
+void Browser::face(size_t index) {
+  faced_ = index;
+  ++faces_;
 }
 
 void Browser::reveal(std::string path) {
@@ -572,7 +858,8 @@ void Browser::reveal(std::string path) {
     options_.selected();
   }
 }
-void Browser::add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth) {
+void Browser::add(Pane &pane, const std::vector<Entry> &entries, const std::string &folder,
+                  unsigned depth) {
   std::vector<Entry> kept;
   for (const auto &entry : entries) {
     if ((showHidden_ || !entry.hidden()) && (entry.folder || filter_.matches(entry.name))) {
@@ -582,28 +869,29 @@ void Browser::add(const std::vector<Entry> &entries, const std::string &folder, 
   sort(kept, sort_.get(), options_.locale);
   for (auto &entry : kept) {
     auto path = join(folder, entry.name);
-    auto opened = entry.folder ? opened_.find(path) : opened_.end();
+    auto opened = view_ == View::Details && entry.folder ? opened_.find(path) : opened_.end();
     bool open = opened != opened_.end();
-    shown_.push_back({std::move(entry), path, depth, open});
+    pane.shown.push_back({std::move(entry), path, depth, open});
     if (open && opened->second.entries) {
-      add(*opened->second.entries, path, depth + 1);
+      add(pane, *opened->second.entries, path, depth + 1);
     }
   }
 }
 
 const Item *Browser::selection() const {
-  auto index = selected_.get();
-  return index && *index < shown_.size() ? &shown_[*index] : nullptr;
+  auto index = pane().selected.get();
+  return index && *index < pane().shown.size() ? &pane().shown[*index] : nullptr;
 }
 std::vector<const Item *> Browser::selectedItems() const {
-  auto rows = selection_.get();
-  if (auto current = selected_.get()) {
+  const auto &shown = pane().shown;
+  auto rows = pane().selection.get();
+  if (auto current = pane().selected.get()) {
     rows.insert(*current);
   }
   std::vector<const Item *> result;
   for (auto row : rows) {
-    if (row < shown_.size()) {
-      result.push_back(&shown_[row]);
+    if (row < shown.size()) {
+      result.push_back(&shown[row]);
     }
   }
   return result;
@@ -626,27 +914,31 @@ std::vector<std::string> Browser::selectedPaths() const {
   }
   return result;
 }
+void Browser::select(Pane &pane, std::set<size_t> rows, std::optional<size_t> keyboard) {
+  pane.selected.set(keyboard);
+  pane.selection.set(std::move(rows));
+}
 void Browser::select(std::string_view name) {
-  for (size_t i = 0; i < shown_.size() && !name.empty(); ++i) {
-    if (shown_[i].depth == 0 && shown_[i].name == name) {
-      selected_.set(i);
-      selection_.set({i});
+  const auto &shown = pane().shown;
+  for (size_t i = 0; i < shown.size() && !name.empty(); ++i) {
+    if (shown[i].depth == 0 && shown[i].name == name) {
+      select(pane(), {i}, i);
       return;
     }
   }
-  selected_.set(std::nullopt);
-  selection_.set({});
+  select(pane(), {}, std::nullopt);
 }
 void Browser::selectPath(std::string_view path) { selectPaths({std::string(path)}, path); }
 void Browser::selectPaths(const std::vector<std::string> &paths, std::string_view current) {
+  const auto &shown = pane().shown;
   std::set<std::string_view> wanted(paths.begin(), paths.end());
   std::optional<size_t> keyboard;
   std::set<size_t> rows;
-  for (size_t i = 0; i < shown_.size(); ++i) {
-    if (!wanted.contains(shown_[i].path)) {
+  for (size_t i = 0; i < shown.size(); ++i) {
+    if (!wanted.contains(shown[i].path)) {
       continue;
     }
-    if (shown_[i].path == current) {
+    if (shown[i].path == current) {
       keyboard = i;
     }
     rows.insert(i);
@@ -657,8 +949,7 @@ void Browser::selectPaths(const std::vector<std::string> &paths, std::string_vie
   if (!options_.multiple && keyboard) {
     rows = {*keyboard};
   }
-  selected_.set(keyboard);
-  selection_.set(std::move(rows));
+  select(pane(), std::move(rows), keyboard);
 }
 namespace {
 // The entry with a name, spelled as given, or else ignoring case.
@@ -698,7 +989,7 @@ std::string Browser::status() const {
   if (folder_.empty()) {
     return pending_ ? "Opening " + pendingPath_ + "..." : std::string();
   }
-  auto count = shown_.size();
+  auto count = pane().shown.size();
   auto result = std::to_string(count) + (count == 1 ? " item" : " items");
   if (auto selected = selectedItems().size(); selected > 1) {
     result += ", " + std::to_string(selected) + " selected";
@@ -707,7 +998,7 @@ std::string Browser::status() const {
     auto isHidden = [](const Entry &entry) { return entry.hidden(); };
     auto hidden = std::count_if(entries_.begin(), entries_.end(), isHidden);
     for (const auto &[path, opened] : opened_) {
-      if (opened.entries) {
+      if (opened.entries && view_ == View::Details) {
         hidden += std::count_if(opened.entries->begin(), opened.entries->end(), isHidden);
       }
     }
@@ -725,6 +1016,11 @@ void Browser::open() {
 }
 void Browser::openEntry(const Item &item) {
   if (item.folder) {
+    // Among columns, the folder selected has the next one.
+    if (current_ + 1 < panes_.size() && panes_[current_ + 1]->folder == item.path) {
+      enter(current_ + 1);
+      return;
+    }
     request(item.path, {}, true);
     return;
   }
@@ -736,7 +1032,16 @@ void Browser::openEntry(const Item &item) {
 }
 
 Element Browser::toolbar(std::string key, const Lifetime &owner) {
-  auto address = field("address", "Address", address_.bind(), {.compact = true});
+  Crumbs crumbs{.after = keyboard(), .edition = arrivals_};
+  auto folders = folder_.empty() ? std::vector<std::string>{} : lineage(folder_);
+  for (size_t index = 0; index < folders.size(); ++index) {
+    const auto &folder = folders[index];
+    auto child = index + 1 < folders.size() ? leaf(folders[index + 1]) : std::string();
+    crumbs.parts.push_back({index ? leaf(folder) : folder,
+                            {owner.token(), [this, folder, child] { ascend(folder, child); }}});
+  }
+  auto address = pathField("address", "Address", address_.bind(), std::move(crumbs),
+                           {owner.token(), [this] { address_.set(folder_); }});
   address.action = {owner.token(), [this] { go(trimmed(address_.get())); }};
   address.width = fill();
   auto back = icon("back", Icon::Back, "Back", {owner.token(), [this] { this->back(); }});
@@ -749,29 +1054,51 @@ Element Browser::toolbar(std::string key, const Lifetime &owner) {
   auto up = icon("up", Icon::Up, "Up", {owner.token(), [this] { this->up(); }});
   up.enabled = canUp();
   up.tooltip = "Up one level";
-  return row(std::move(key),
-             {std::move(back), std::move(forward), std::move(up), std::move(address)});
+  std::vector<Element> parts{std::move(back), std::move(forward), std::move(up),
+                             std::move(address)};
+  if (options_.views) {
+    auto view = [&](const char *key, Icon glyph, const char *name, View as) {
+      auto button = latch(key, glyph, name, view_ == as, {owner.token(), [this, as] {
+                                                            viewAs(as);
+                                                            if (options_.viewed) {
+                                                              options_.viewed();
+                                                            }
+                                                          }});
+      button.tooltip = name;
+      parts.push_back(std::move(button));
+    };
+    view("view-icons", Icon::ViewIcons, "Icons", View::Icons);
+    view("view-details", Icon::ViewDetails, "Details", View::Details);
+    view("view-columns", Icon::ViewColumns, "Columns", View::Columns);
+  }
+  return row(std::move(key), std::move(parts));
 }
 
-Browser::Landing Browser::landing(std::optional<size_t> row) const {
-  if (!row || *row >= shown_.size()) {
-    return {folder_, std::nullopt};
+Browser::Landing Browser::landing(std::optional<size_t> row) const { return landing(pane(), row); }
+Browser::Landing Browser::landing(const Pane &pane, std::optional<size_t> row) const {
+  const auto &shown = pane.shown;
+  if (!row || *row >= shown.size()) {
+    return {pane.folder, std::nullopt};
   }
-  const auto &item = shown_[*row];
+  const auto &item = shown[*row];
   if (item.folder) {
     return {item.path, row};
   }
   // A file opened beneath a folder in the outline is in that folder, which is the row above it one
   // level out.
   for (auto above = *row; item.depth > 0 && above-- > 0;) {
-    if (shown_[above].depth < item.depth) {
-      return {shown_[above].path, above};
+    if (shown[above].depth < item.depth) {
+      return {shown[above].path, above};
     }
   }
   return {parent(item.path), std::nullopt};
 }
 
 TableDrop Browser::dropping(std::optional<size_t> row, const DragOffer &offer) const {
+  return dropping(pane(), row, offer);
+}
+TableDrop Browser::dropping(const Pane &pane, std::optional<size_t> row,
+                            const DragOffer &offer) const {
   if (!options_.dropped || !offer.holds(kClipboardFiles)) {
     return {};
   }
@@ -781,7 +1108,7 @@ TableDrop Browser::dropping(std::optional<size_t> row, const DragOffer &offer) c
   if (action == window::kDragNone) {
     return {};
   }
-  auto where = landing(row);
+  auto where = landing(pane, row);
   // A drag from this window shows what it carries, so a drop that would change nothing is refused
   // while it is held there.
   if (offer.own) {
@@ -800,6 +1127,10 @@ TableDrop Browser::dropping(std::optional<size_t> row, const DragOffer &offer) c
 
 void Browser::drop(std::optional<size_t> row, uint8_t action,
                    std::vector<window::ClipboardItem> items) {
+  drop(pane(), row, action, std::move(items));
+}
+void Browser::drop(const Pane &pane, std::optional<size_t> row, uint8_t action,
+                   std::vector<window::ClipboardItem> items) {
   if (!options_.dropped || (action != window::kDragMove && action != window::kDragCopy)) {
     return;
   }
@@ -811,7 +1142,7 @@ void Browser::drop(std::optional<size_t> row, uint8_t action,
     if (!files) {
       return;
     }
-    auto where = landing(row);
+    auto where = landing(pane, row);
     files->cut = action == window::kDragMove;
     files->paths = landed(files->paths, where.folder, files->cut);
     if (!files->paths.empty()) {
@@ -829,41 +1160,102 @@ Icon Browser::iconOf(const Item &item) const {
   return item.folder ? Icon::Folder : Icon::File;
 }
 
-Element Browser::table(std::string key, const Lifetime &owner) {
+// What dragging a row of the folder shown carries.
+std::optional<DragOut> Browser::dragged(size_t index) {
+  const auto &shown = pane().shown;
+  if (index >= shown.size()) {
+    return std::nullopt;
+  }
+  // A row among several selected carries them all, and one carried alone, the folder it may be
+  // within, draws its own picture and name.
+  const auto *item = &shown[index];
+  auto paths = std::vector<std::string>{item->path};
+  if (auto selected = selectedItems();
+      selected.size() > 1 && std::ranges::find(selected, item) != selected.end()) {
+    paths = selectedPaths();
+    if (paths.size() == 1) {
+      item = *std::ranges::find_if(
+          selected, [&](const Item *chosen) { return chosen->path == paths.front(); });
+    }
+  }
+  // Handed to the program it is dropped on, to change as far as this program may, unless there are
+  // more than a drag hands over.
+  std::vector<window::DragFile> files;
+  size_t reserve = 0;
+  if (paths.size() <= window::kMaximumDragFiles) {
+    for (const auto &path : paths) {
+      files.push_back({path, true});
+      reserve += path.size();
+    }
+  }
+  auto items = dragItems(paths, reserve);
+  size_t bytes = reserve;
+  for (const auto &carried : items) {
+    bytes += carried.data.size();
+  }
+  if (bytes > window::kMaximumClipboardBytes) {
+    message_ = "Too many items are selected to drag at once.";
+    return std::nullopt;
+  }
+  auto label = paths.size() == 1 ? item->name : std::to_string(paths.size()) + " items";
+  DragOut out{std::move(items), window::kDragCopy | window::kDragMove | window::kDragLink,
+              iconOf(*item), std::move(label)};
+  out.files = std::move(files);
+  return out;
+}
+
+// One pane's table. Its callbacks find the pane again, which may have gone by the time they run.
+Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner) {
+  const auto &pane = *panes_[index];
+  const bool details = view_ == View::Details, columns = view_ == View::Columns;
   Table table;
-  table.columns = {{std::string(kName), "Name", fill().atLeast(kLeastName)},
-                   {std::string(kSize), "Size", fixed(80), true, true},
-                   {std::string(kType), "Type", fixed(140)},
-                   {std::string(kModified), "Modified", fixed(150), false, true}};
-  table.count = shown_.size();
-  table.row = [this](size_t index) {
-    if (index >= shown_.size()) {
+  table.columns = {{std::string(kName), "Name", fill().atLeast(columns ? 0 : kLeastName)}};
+  if (details) {
+    table.columns.insert(table.columns.end(),
+                         {{std::string(kSize), "Size", fixed(80), true, true},
+                          {std::string(kType), "Type", fixed(140)},
+                          {std::string(kModified), "Modified", fixed(150), false, true}});
+    table.sort = sort_.bind();
+    table.widths = widths_.bind();
+    table.outline = options_.outline;
+  }
+  table.header = details;
+  table.tiles = view_ == View::Icons;
+  auto at = [this, index]() -> const Pane * {
+    return index < panes_.size() ? panes_[index].get() : nullptr;
+  };
+  table.count = pane.shown.size();
+  table.row = [this, at](size_t row) {
+    const auto *pane = at();
+    if (!pane || row >= pane->shown.size()) {
       return TableRow{};
     }
-    const auto &item = shown_[index];
-    auto disclosure = !options_.outline || !item.folder ? Disclosure::None
-                      : item.open                       ? Disclosure::Open
-                                                        : Disclosure::Closed;
-    return TableRow{iconOf(item),
-                    {item.name,
-                     item.folder ? std::string() : formatSize(item.size, options_.locale),
-                     item.type, formatTime(item.modified, options_.locale)},
-                    item.depth,
-                    disclosure,
-                    dimmed_.contains(item.path),
-                    item.path};
+    const auto &item = pane->shown[row];
+    TableRow result;
+    result.icon = iconOf(item);
+    result.cells = {item.name};
+    result.dimmed = dimmed_.contains(item.path);
+    result.identity = item.path;
+    result.leads = view_ == View::Columns && item.folder;
+    if (view_ == View::Details) {
+      result.cells.insert(result.cells.end(),
+                          {item.folder ? std::string() : formatSize(item.size, options_.locale),
+                           item.type, formatTime(item.modified, options_.locale)});
+      result.depth = item.depth;
+      result.disclosure = !options_.outline || !item.folder ? Disclosure::None
+                          : item.open                       ? Disclosure::Open
+                                                            : Disclosure::Closed;
+    }
+    return result;
   };
-  table.selected = selected_.bind();
+  table.selected = pane.selected.bind();
   if (options_.multiple) {
-    table.selection = selection_.bind();
+    table.selection = pane.selection.bind();
   }
-  table.sort = sort_.bind();
-  table.widths = widths_.bind();
-  table.contents = folder_;
-  table.outline = options_.outline;
-  table.disclose = [this](size_t index, bool open) {
-    if (index < shown_.size()) {
-      auto path = shown_[index].path;
+  table.contents = pane.folder;
+  table.disclose = [this, at](size_t row, bool open) {
+    if (const auto *pane = at(); pane && row < pane->shown.size()) {
+      auto path = pane->shown[row].path;
       disclose(path, open);
     }
   };
@@ -871,55 +1263,21 @@ Element Browser::table(std::string key, const Lifetime &owner) {
     table.menu = [this](std::optional<size_t>) { return options_.menu(); };
   }
   if (options_.drag) {
-    table.drag = [this](size_t index) -> std::optional<DragOut> {
-      if (index >= shown_.size()) {
-        return std::nullopt;
-      }
-      // A row among several selected carries them all, and one carried alone, the folder it may
-      // be within, draws its own picture and name.
-      const auto *item = &shown_[index];
-      auto paths = std::vector<std::string>{item->path};
-      if (auto selected = selectedItems();
-          selected.size() > 1 && std::ranges::find(selected, item) != selected.end()) {
-        paths = selectedPaths();
-        if (paths.size() == 1) {
-          item = *std::ranges::find_if(
-              selected, [&](const Item *chosen) { return chosen->path == paths.front(); });
-        }
-      }
-      // Handed to the program it is dropped on, to change as far as this program may, unless
-      // there are more than a drag hands over.
-      std::vector<window::DragFile> files;
-      size_t reserve = 0;
-      if (paths.size() <= window::kMaximumDragFiles) {
-        for (const auto &path : paths) {
-          files.push_back({path, true});
-          reserve += path.size();
-        }
-      }
-      auto items = dragItems(paths, reserve);
-      size_t bytes = reserve;
-      for (const auto &carried : items) {
-        bytes += carried.data.size();
-      }
-      if (bytes > window::kMaximumClipboardBytes) {
-        message_ = "Too many items are selected to drag at once.";
-        return std::nullopt;
-      }
-      auto label = paths.size() == 1 ? item->name : std::to_string(paths.size()) + " items";
-      DragOut out{std::move(items), window::kDragCopy | window::kDragMove | window::kDragLink,
-                  iconOf(*item), std::move(label)};
-      out.files = std::move(files);
-      return out;
+    // Only from the folder shown, which a press on a column has made its.
+    table.drag = [this, index](size_t row) {
+      return index == current_ ? dragged(row) : std::nullopt;
     };
   }
   if (options_.dropped) {
-    table.dropping = [this](const TableSpot &at, const DragOffer &offer) {
-      return dropping(at.row, offer);
+    table.dropping = [this, at](const TableSpot &spot, const DragOffer &offer) {
+      const auto *pane = at();
+      return pane ? dropping(*pane, spot.row, offer) : TableDrop{};
     };
-    table.dropped = [this](const TableSpot &at, uint8_t action,
-                           std::vector<window::ClipboardItem> items) {
-      drop(at.row, action, std::move(items));
+    table.dropped = [this, at](const TableSpot &spot, uint8_t action,
+                               std::vector<window::ClipboardItem> items) {
+      if (const auto *pane = at()) {
+        drop(*pane, spot.row, action, std::move(items));
+      }
     };
   }
   table.resized = {owner.token(), [this] {
@@ -927,25 +1285,62 @@ Element Browser::table(std::string key, const Lifetime &owner) {
                        options_.resized();
                      }
                    }};
-  table.selectionChanged = {owner.token(), [this] {
-                              if (options_.selected) {
-                                options_.selected();
-                              }
-                            }};
+  table.selectionChanged = {owner.token(), [this, index] { chose(index); }};
   table.sorted = {owner.token(), [this] {
                     rebuild();
                     if (options_.sorted) {
                       options_.sorted();
                     }
                   }};
+  if (columns) {
+    table.pressed = {owner.token(), [this, index] { enter(index); }};
+    table.tabStop = std::to_string(current_);
+  }
   auto result = ui::table(std::move(key), std::move(table), {owner.token(), [this] { open(); }});
+  result.label = !columns ? "Files" : pane.folder == "/" ? "/" : leaf(pane.folder);
+  result.height = fill();
+  return result;
+}
+
+std::string Browser::keyboard() const {
+  auto result = std::string(kEntries);
+  return view_ == View::Columns ? result + "/" + std::to_string(current_) : result;
+}
+
+Element Browser::entries(const Lifetime &owner) {
+  if (view_ != View::Columns) {
+    return paneTable(std::string(kEntries), current_, owner);
+  }
+  std::vector<Element> parts;
+  for (size_t index = 0; index < panes_.size(); ++index) {
+    auto &width = panes_[index]->width;
+    auto table = paneTable(std::to_string(index), index, owner);
+    table.width = fixed(width.get());
+    parts.push_back(std::move(table));
+    parts.push_back(splitter("split-" + std::to_string(index), "Column width", width.bind(),
+                             {.least = kLeastColumn, .most = kMostColumn},
+                             {owner.token(), [this, index] {
+                                if (index < panes_.size()) {
+                                  columnWidth_ = panes_[index]->width.get();
+                                }
+                                if (options_.resized) {
+                                  options_.resized();
+                                }
+                              }}));
+  }
+  auto result = columns(std::string(kEntries), std::move(parts),
+                        {.current = std::to_string(current_),
+                         .shown = std::to_string(std::min(faced_, panes_.size() - 1)),
+                         .asked = faces_,
+                         .left = {owner.token(), [this] { up(); }},
+                         .right = {owner.token(), [this] { onward(); }}});
   result.label = "Files";
   result.height = fill();
   return result;
 }
 
 Element Browser::view(std::string key, const Lifetime &owner) {
-  auto files = table("files", owner);
+  auto files = entries(owner);
   auto across = options_.beside ? options_.beside() : std::vector<Element>{};
   if (!across.empty()) {
     files.width = fill();
@@ -1201,8 +1596,7 @@ Element FileDialog::view() {
                              {comboBox("type", std::move(types), type_.bind(),
                                        {lifetime_.token(), [this] { filterChanged(); }})}));
   }
-  std::vector<Element> parts{browser_.toolbar("toolbar", lifetime_),
-                             browser_.table("files", lifetime_)};
+  std::vector<Element> parts{browser_.toolbar("toolbar", lifetime_), browser_.entries(lifetime_)};
   if (auto notice = options_.notice ? options_.notice() : std::nullopt) {
     parts.push_back(std::move(*notice));
   }
@@ -1292,7 +1686,7 @@ Popup FileDialog::popup() {
   auto result =
       dialog(kPopup, title(), view(), kWidth, kHeight, {lifetime_.token(), [this] { cancel(); }});
   result.escape = true;
-  result.focusOn = request_.mode == Mode::Save ? "name" : "files";
+  result.focusOn = request_.mode == Mode::Save ? "name" : browser_.keyboard();
   result.intercept = intercept;
   return result;
 }

@@ -64,7 +64,16 @@ public:
                   .multiple = true,
                   .outlined = [this] { folders_.outline(browser_); },
                   .menu = [this] { return contextMenu(); },
-                  .resized = [this] { saveWidths(); },
+                  .resized =
+                      [this] {
+                        if (browser_.viewAs() == ui::files::View::Columns) {
+                          saveView();
+                        } else {
+                          saveWidths();
+                        }
+                      },
+                  .views = true,
+                  .viewed = [this] { viewed(); },
                   .sorted = [this] { saveSort(); },
                   .drag = true,
                   .dropped =
@@ -130,9 +139,7 @@ public:
     if (!host.start()) {
       co_return;
     }
-    if (const auto *table = host.tree().find("files")) {
-      host.tree().focusOn(table->id);
-    }
+    focusEntries();
     browser_.go(start_);
     organizer_.readClipboard();
     // Which volumes there are, and which are shares, is learned now and again each time a name in
@@ -224,14 +231,43 @@ private:
     return options;
   }
 
-  // The window's commands: the browser's going back, forward and up and listing again; previewing
+  // Puts the keyboard in the folder shown.
+  void focusEntries() {
+    if (const auto *table = host.tree().find(browser_.keyboard())) {
+      host.tree().focusOn(table->id);
+    }
+  }
+
+  // Keeps the view just chosen for every window opened after, with the keyboard in it.
+  void viewed() {
+    saveView();
+    host.invalidate();
+    focusEntries();
+  }
+
+  // The window's commands: the browser's going back, forward and up and listing again; the view the
+  // folder is shown in; previewing
   // the selected entry, and cutting, copying, pasting, renaming and deleting the selected entries
   // while the table has focus, and making a folder, as its context menu does; connecting to and
   // disconnecting from shares; and whether hidden files show. See apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
-    bool table = ui::names(host.tree().focus(), "files");
+    bool table = ui::names(host.tree().focus(), browser_.keyboard());
     bool asked = choosing_ || shares_.asking();
+    for (size_t index = 0; index < std::size(kViews); ++index) {
+      const auto &view = kViews[index];
+      commands.push_back(
+          {.id = "view-" + std::string(view.name),
+           .title = view.title,
+           .separated = index == 0,
+           .keywords = {"view", "icons", "details", "list", "columns"},
+           .chord = ui::Chord::parse("Ctrl+" + std::to_string(index + 1)).value_or(ui::Chord()),
+           .checked = browser_.viewAs() == view.view,
+           .run = [this, view = view.view] {
+             browser_.viewAs(view);
+             viewed();
+           }});
+    }
     commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
     commands.back().separated = true;
     std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
@@ -359,9 +395,7 @@ private:
   // Shows a place opened from the sidebar, with the keyboard in its contents.
   void visit(const std::string &path) {
     browser_.go(path);
-    if (const auto *table = host.tree().find("files")) {
-      host.tree().focusOn(table->id);
-    }
+    focusEntries();
     host.invalidate();
   }
   // Adds the folders among files dropped on the sidebar to the favorites.
@@ -621,9 +655,22 @@ private:
     openFile(choosing->path, application);
   }
 
+  // The views, by the names their commands and the state kept have.
+  struct Viewing {
+    ui::files::View view;
+    std::string_view name;
+    const char *title;
+  };
+  static constexpr Viewing kViews[] = {
+      {ui::files::View::Icons, "icons", "View as Icons"},
+      {ui::files::View::Details, "details", "View as Details"},
+      {ui::files::View::Columns, "columns", "View as Columns"},
+  };
+
   // How the window is laid out is kept between runs in the program's state, for every folder and
-  // every window opened after: the columns' widths, what the entries are sorted by, and the
-  // sidebar's width.
+  // every window opened after: the view, with how wide its columns are, the widths of the details'
+  // columns, what the entries are sorted by, and the sidebar's width.
+  static constexpr const char *kViewFile = "View.json";
   static constexpr const char *kWidthsFile = "Columns.json";
   static constexpr const char *kSortFile = "Sort.json";
   static constexpr const char *kSidebarFile = "Sidebar.json";
@@ -677,6 +724,19 @@ private:
           {column->asString(), descending && descending->isBoolean() && descending->asBoolean()});
     }
 
+    auto kept = recall(kViewFile);
+    if (const auto *width = kept.find("columnWidth")) {
+      if (auto units = number(*width)) {
+        browser_.columnWidth(*units);
+      }
+    }
+    if (const auto *name = kept.find("view"); name && name->isString()) {
+      if (auto view = std::ranges::find(kViews, std::string_view(name->asString()), &Viewing::name);
+          view != std::end(kViews)) {
+        browser_.viewAs(view->view);
+      }
+    }
+
     auto sidebar = recall(kSidebarFile);
     if (const auto *width = sidebar.find("width")) {
       if (auto units = number(*width)) {
@@ -690,6 +750,14 @@ private:
       object.emplace_back(key, settings::Value(static_cast<int64_t>(std::lround(width))));
     }
     remember(kWidthsFile, std::move(object));
+  }
+  void saveView() {
+    auto view = std::ranges::find(kViews, browser_.viewAs(), &Viewing::view);
+    settings::Value::Object object;
+    object.emplace_back("view", settings::Value(std::string(view->name)));
+    object.emplace_back("columnWidth",
+                        settings::Value(static_cast<int64_t>(std::lround(browser_.columnWidth()))));
+    remember(kViewFile, std::move(object));
   }
   void saveSort() {
     auto by = browser_.sorting();

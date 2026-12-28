@@ -352,7 +352,7 @@ std::optional<Element> Organizer::notice() {
 }
 
 void Organizer::returnFocus() {
-  if (const auto *table = host_.tree().find("files")) {
+  if (const auto *table = host_.tree().find(browser_.keyboard())) {
     host_.tree().focusOn(table->id);
   }
 }

@@ -4628,6 +4628,321 @@ void pathFields() {
   check(tree.overlay().empty(), "which closes when the path changes");
 }
 
+// A browser's icons and columns, over folders kept here: what each view shows, how the columns
+// follow the selection and the keyboard, and the address bar's parts.
+void browserViews() {
+  namespace files = ui::files;
+  std::map<std::string, std::vector<files::Entry>> volume = {
+      {"/", {{"Home", true}, {"Volumes", true}, {"readme", false, 1, 1}}},
+      {"/Home", {{"Music", true}, {"Pictures", true}, {"a.txt", false, 3, 3}, {"b.txt", false}}},
+      {"/Home/Music", {{"Albums", true}, {"song.mp3", false, 9, 9}}},
+      {"/Home/Music/Albums", {{"one", true}}},
+      {"/Home/Pictures", {}},
+      {"/Volumes", {{"Data", true}}},
+  };
+  std::vector<std::pair<std::string, uint64_t>> asked;
+  std::vector<std::string> opened, followed;
+  bool later = false;
+  std::string sealed; // a folder that cannot be read
+  int viewed = 0, selections = 0;
+  files::Browser *self = nullptr;
+  auto listing = [&](const std::string &path) {
+    if (path == sealed) {
+      return files::Listing{files::Listing::Status::Failed, {}};
+    }
+    auto found = volume.find(path);
+    return found == volume.end() ? files::Listing{files::Listing::Status::NotFound, {}}
+                                 : files::Listing{files::Listing::Status::Listed, found->second};
+  };
+  files::Browser browser({.load =
+                              [&](std::string path, uint64_t request) {
+                                asked.emplace_back(path, request);
+                                if (!later) {
+                                  self->listed(request, listing(path));
+                                }
+                              },
+                          .opened = [&](const files::Item &item) { opened.push_back(item.path); },
+                          .selected = [&] { ++selections; },
+                          .outline = true,
+                          .multiple = true,
+                          .outlined = [&] { followed = self->opened(); },
+                          .views = true,
+                          .viewed = [&] { ++viewed; }});
+  self = &browser;
+  auto answer = [&] {
+    for (auto &[path, request] : std::exchange(asked, {})) {
+      browser.listed(request, listing(path));
+    }
+  };
+  ui::Lifetime owner;
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return 6.0f * static_cast<float>(text.size()); });
+  auto lay = [&] {
+    check(tree.update(browser.view("browser", owner)), "the browser's declaration is valid");
+    tree.layout(900, 400, 0);
+  };
+  using Paths = std::vector<std::string>;
+  auto rows = [&](const char *key) {
+    const auto *node = tree.find(key);
+    Paths result;
+    for (const auto &row :
+         node ? node->element.control->rows(tree, *node, 0, 99) : std::vector<description::Row>{}) {
+      result.push_back((row.selected ? "*" : "") + row.cells.front());
+    }
+    return result;
+  };
+
+  browser.go("/Home");
+  lay();
+  check(browser.viewAs() == files::View::Details &&
+            ui::TableGeometry::of(*tree.find("files")).columns.size() == 4,
+        "a browser starts with the details");
+  browser.disclose("/Home/Music", true);
+  browser.selectPath("/Home/Music/song.mp3");
+  lay();
+  click(tree, tree.find("view-icons")->bounds.x + 5, 11);
+  lay();
+  auto geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(browser.viewAs() == files::View::Icons && viewed == 1 && geometry.tileWidth > 0 &&
+            rows("files") == Paths{"*Music", "Pictures", "a.txt", "b.txt"} && followed.empty(),
+        "a button shows icons, with the folder holding what was selected in the outline selected");
+
+  // Columns: each folder from the root to the one shown, and the one selected in it.
+  browser.viewAs(files::View::Columns);
+  lay();
+  check(viewed == 1 && rows("files/0") == Paths{"*Home", "Volumes", "readme"} &&
+            rows("files/1") == Paths{"*Music", "Pictures", "a.txt", "b.txt"} &&
+            rows("files/2") == Paths{"Albums", "song.mp3"} && !tree.find("files/3") &&
+            browser.folder() == "/Home" && browser.keyboard() == "files/1" &&
+            followed == Paths{"/", "/Home/Music"},
+        "columns show each folder within the last, and the contents of the one selected");
+  check(browser.status() == "4 items", "the status line counts the folder shown");
+  tree.act(browser.keyboard(), ui::Act::Focus);
+  auto key = [&](ui::Key press) {
+    tree.key(press);
+    lay();
+  };
+  key(ui::Key::Down);
+  check(browser.selection()->name == "Pictures" && rows("files/2").empty() && tree.find("files/2"),
+        "another folder selected replaces the last column");
+  key(ui::Key::Down);
+  check(!tree.find("files/2"), "and a file selected takes it away");
+  key(ui::Key::Right);
+  check(browser.folder() == "/Home", "with nowhere for Right to go");
+  key(ui::Key::Home);
+  key(ui::Key::Right);
+  check(browser.folder() == "/Home/Music" && browser.selection()->name == "Albums" &&
+            ui::names(tree.focus(), "files/2") && rows("files/3") == Paths{"one"} &&
+            rows("files/1").front() == "*Music" && browser.canBack(),
+        "Right goes into the folder selected");
+  key(ui::Key::Left);
+  check(browser.folder() == "/Home" && ui::names(tree.focus(), "files/1") &&
+            browser.selection()->name == "Music" && !tree.find("files/3"),
+        "and Left comes out of it");
+
+  // A press on a column goes to its folder.
+  auto press = [&](const char *column, size_t row, unsigned clicks = 1) {
+    auto at = ui::TableGeometry::of(*tree.find(column)).row(row);
+    tree.press(at.x + 30, at.y + 5, false, clicks);
+    tree.release(at.x + 30, at.y + 5);
+    lay();
+  };
+  selections = 0;
+  press("files/2", 1);
+  check(browser.folder() == "/Home/Music" && browser.selection()->name == "song.mp3" &&
+            ui::names(tree.focus(), "files/2") && selections > 0,
+        "a press on a file in the last column goes there and selects it");
+  press("files/2", 1, 2);
+  check(opened == Paths{"/Home/Music/song.mp3"}, "and a second opens it");
+  press("files/0", 1);
+  check(browser.folder() == "/" && browser.selection()->name == "Volumes" &&
+            rows("files/1") == Paths{"Data"} && !tree.find("files/2"),
+        "a press on the first takes the rest away");
+  browser.back();
+  lay();
+  check(browser.folder() == "/Home/Music" && rows("files/1").front() == "*Music",
+        "Back returns to the folder before, with its columns");
+
+  // The address bar's parts.
+  auto address = tree.find("address")->bounds;
+  tree.press(address.x + 30, address.y + 11);
+  tree.release(address.x + 30, address.y + 11);
+  lay();
+  check(browser.folder() == "/Home" && browser.selection()->name == "Music" &&
+            ui::names(tree.focus(), "files/1"),
+        "a part of the path goes to that folder, with the one below it selected");
+  tree.act("address", ui::Act::Focus);
+  tree.text("/Vol");
+  volume["/Home"].push_back({"new", false});
+  browser.refresh();
+  lay();
+  check(ui::names(tree.focus(), "address") && tree.semantics("address")->value == "/Vol" &&
+            browser.shown().size() == 5,
+        "a folder listed again leaves the path being typed alone");
+  tree.key(ui::Key::Enter);
+  lay();
+  check(browser.status() == "/Vol does not exist." && ui::names(tree.focus(), "address"),
+        "a path that is not there is left to correct");
+  tree.text("umes");
+  tree.key(ui::Key::Enter);
+  lay();
+  check(browser.folder() == "/Volumes" && browser.keyboard() == "files/1" &&
+            ui::names(tree.focus(), "files/1"),
+        "and one that is there takes the keyboard to it");
+  tree.act("address", ui::Act::Focus);
+  tree.text("x");
+  tree.key(ui::Key::Escape);
+  lay();
+  check(tree.semantics("address")->value == "/Volumes" && ui::names(tree.focus(), "files/1"),
+        "Escape puts back the path");
+
+  // Listings that take a while leave their columns empty until they arrive.
+  later = true;
+  asked.clear();
+  browser.go("/Home/Music");
+  answer();
+  lay();
+  check(browser.folder() == "/Home/Music" && tree.find("files/2") && rows("files/1").empty(),
+        "a folder's own column does not wait for those before it");
+  answer();
+  lay();
+  check(rows("files/1").front() == "*Music" && asked.empty(), "which fill as they are listed");
+
+  // One that cannot be read is explained while it is selected.
+  later = false;
+  sealed = "/Home/Pictures";
+  browser.go("/Home");
+  browser.select("a.txt");
+  lay();
+  tree.act(browser.keyboard(), ui::Act::Focus);
+  key(ui::Key::Up);
+  check(browser.status() == "/Home/Pictures could not be read." && tree.find("files/2"),
+        "a folder selected that cannot be read is an empty column, and the status line says why");
+  key(ui::Key::Up);
+  check(browser.status() == "5 items", "until another is selected");
+  sealed.clear();
+  browser.go("/Home/Music");
+  later = true;
+  asked.clear();
+
+  // What changes is followed, and a folder that goes takes its column.
+  browser.select("Albums");
+  browser.viewAs(files::View::Details);
+  browser.viewAs(files::View::Columns);
+  answer();
+  volume["/Home/Music"].erase(volume["/Home/Music"].begin());
+  volume.erase("/Home/Music/Albums");
+  browser.refresh();
+  answer();
+  lay();
+  check(!browser.selection() && !tree.find("files/3"), "a folder deleted takes its column with it");
+  volume.erase("/Home/Music");
+  browser.refresh();
+  while (!asked.empty()) {
+    answer();
+  }
+  lay();
+  check(browser.folder() == "/Home" && !tree.find("files/2"),
+        "and one shown gives way to the folder it was in");
+
+  // Files are dropped into the column they are dropped on.
+  later = false;
+  browser.go("/Home/Pictures");
+  lay();
+  check(browser.landing(std::nullopt).folder == "/Home/Pictures",
+        "a drop goes to the folder shown");
+  browser.columnWidth(150);
+  lay();
+  check(tree.find("files/0")->bounds.width == 150 && tree.find("files/2")->bounds.width == 150 &&
+            browser.columnWidth() == 150,
+        "the owner gives back the width it kept");
+  auto bar = tree.find("split-1")->bounds;
+  tree.press(bar.x + 2, bar.y + 20);
+  tree.hover(bar.x + 42, bar.y + 20);
+  tree.release(bar.x + 42, bar.y + 20);
+  lay();
+  check(tree.find("files/1")->bounds.width == 190 && tree.find("files/0")->bounds.width == 150 &&
+            browser.columnWidth() == 190,
+        "and one dragged is the width new ones take");
+}
+
+// The browser's views as a person sees them, written beside the other pictures when asked for.
+void browserPainting(const char *output) {
+  namespace files = ui::files;
+  if (!output) {
+    return;
+  }
+  constexpr uint32_t scale = 150, width = 760, height = 420;
+  auto pw = static_cast<int>(window::pixelsFor(width, scale));
+  auto ph = static_cast<int>(window::pixelsFor(height, scale));
+  auto faces = ui::Faces::open(kFamily, 13, scale);
+  if (!faces) {
+    return;
+  }
+  files::Browser *self = nullptr;
+  files::Browser browser(
+      {.load =
+           [&](std::string path, uint64_t request) {
+             std::vector<files::Entry> entries;
+             for (auto name : {"Applications", "Documents", "Music", "Pictures",
+                               "A folder with quite a long name indeed", "Work"}) {
+               entries.push_back({name, true, 0, 1760000000, 0, "Folder"});
+             }
+             for (auto name : {"notes.txt", "annual_report_final_version_2_reviewed.txt",
+                               "holiday.png", ".profile", "todo.md", "budget.csv", "song.flac"}) {
+               entries.push_back({name, false, 12345, 1760000000, 0, "Text document"});
+             }
+             self->listed(request, {files::Listing::Status::Listed, std::move(entries)});
+           },
+       .outline = true,
+       .multiple = true,
+       .views = true,
+       .icon =
+           [](const files::Item &item) {
+             return item.name == "Work" ? ui::Icon::Share : ui::Icon::None;
+           }});
+  self = &browser;
+  ui::Lifetime owner;
+  ui::Tree tree;
+  tree.measure([&](std::string_view value) { return faces->measure(value); });
+  browser.go("/Home/Documents/Pictures");
+  browser.dim({"/Home/Documents/Pictures/Music"});
+  constexpr std::pair<const char *, files::View> kViews[] = {{"icons", files::View::Icons},
+                                                             {"details", files::View::Details},
+                                                             {"columns", files::View::Columns}};
+  for (auto [name, view] : kViews) {
+    browser.viewAs(view);
+    browser.select(view == files::View::Columns ? "Applications" : "holiday.png");
+    browser.sortBy(browser.sorting());
+    tree.update(browser.view("browser", owner));
+    tree.textGrowth(1);
+    tree.layout(width, height, 4);
+    tree.act(browser.keyboard(), ui::Act::Focus);
+    if (view == files::View::Icons) {
+      auto tile = ui::TableGeometry::of(*tree.find("files")).row(8);
+      tree.press(tile.x + 40, tile.y + 30, false, 1, true);
+      tree.release(tile.x + 40, tile.y + 30);
+    }
+    auto address = tree.find("address")->bounds;
+    tree.hover(address.x + 40, address.y + 10);
+    std::vector<uint32_t> pixels(size_t(pw) * ph, 0);
+    auto target =
+        drawing::wrapRaster({pixels.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw) * 4});
+    ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{});
+    auto path = std::string(output) + ".files-" + name + ".ppm";
+    if (auto *file = std::fopen(path.c_str(), "wb")) {
+      std::fprintf(file, "P6\n%d %d\n255\n", pw, ph);
+      for (auto value : pixels) {
+        unsigned char rgb[] = {static_cast<unsigned char>(value >> 16),
+                               static_cast<unsigned char>(value >> 8),
+                               static_cast<unsigned char>(value)};
+        std::fwrite(rgb, 1, 3, file);
+      }
+      std::fclose(file);
+    }
+  }
+}
+
 // How far copying files has come and what failed, and the notice a browser's window shows of both.
 void notices() {
   namespace files = ui::files;
@@ -6282,6 +6597,7 @@ int tests(const char *output) {
   sidebar();
   tableSelections();
   browsing();
+  browserViews();
   notices();
   previewing();
   previewPaneGiven();
@@ -7726,6 +8042,7 @@ int tests(const char *output) {
   colorPainting(output);
   damage();
   tablePainting(output);
+  browserPainting(output);
   raster(output);
   std::printf("Declarative controls: %d failures\n", failures);
   return failures != 0;

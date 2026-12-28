@@ -5,7 +5,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 
 | Part | Header | What it does |
 |---|---|---|
-| Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [table](README.md#tables) and status line that show them. |
+| Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [tables](README.md#tables) and status line that show them. |
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, which the Open service shows as the whole of a dialog window, or an owner declares as a [dialog](README.md#declared-popups) of its own window. |
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
@@ -24,11 +24,10 @@ system.
 
 ## Browsing
 
-A Browser shows one folder. Its toolbar has Back, Forward and Up, then an address bar showing the
-folder's path; typing a path there and pressing Enter goes to it, relative to the folder shown, with
-`.` and `..` resolved. A path naming a file shows its folder with the file selected. A path that
-cannot be listed leaves the folder as it was and the status line says why. Back and Forward go
-through the folders shown, and Up shows the folder holding this one with this one selected.
+A Browser shows one folder. Its toolbar has Back, Forward and Up, then an [address
+bar](#the-address-bar), and with `Options::views` a button for each of the [views](#views). Back and
+Forward go through the folders shown, and Up shows the folder holding this one with this one
+selected.
 `commands` gives the window these and Refresh as [commands](commands.md), on Super+[, Super+],
 Alt+Up and F5, each enabled while the browser can do it. Alt+Left and Alt+Right go back and forward
 too ([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word. Backspace when focus is not in a text field
@@ -36,6 +35,50 @@ goes up too, a key of the browser's own that a window host's intercept passes to
 
 An owner can put parts of its own left of the table (`Options::beside`), as the Files application puts
 its [sidebar](../../apps/files/README.md#the-sidebar).
+
+### The address bar
+
+The address bar is a [path field](README.md#path-fields): it shows the folder's path as its parts,
+`/` and then each folder in it. Pressing one shows that folder, with the one below it on the way to
+the folder left selected, as Up does. Pressing beside them edits the path as text; Enter goes to it,
+relative to the folder shown, with `.` and `..` resolved. A path naming a file shows its folder with
+the file selected. A path that cannot be listed leaves the folder as it was and the path as it was
+typed, and the status line says why. Escape, or going elsewhere in the window, puts back the
+folder's path. The folder being listed again as something in it changes leaves alone what is being
+typed.
+
+### Views
+
+A folder is shown in one of three views (`View`), which a person picks with the toolbar's buttons and
+an owner with `viewAs`; `Options::viewed` hears of a button, so an owner can keep the choice. The
+view is the browser's, whichever folder it shows. All three sort, filter and hide entries by the same
+rules and share selecting, the context menu and [dragging and dropping](#dragging-and-dropping), and
+changing the view keeps the selection. The Files application has all three, and the file dialogs
+only details.
+
+- **Icons** shows each entry as a [tile](README.md#tables), a 32-unit picture over its name, across
+  and then down in the order they are sorted by. Icons are always arranged so. There are no positions
+  of a person's own to keep, by design.
+- **Details** shows a row for each entry with its size, type and modified time, as below, and
+  [folders within folders](#folders-within-folders) in an outline.
+- **Columns** shows a [column](README.md#columns) of names for each folder from the root to the one
+  shown, with the next folder on the way selected in each, and one more for the contents of a folder
+  selected alone in the last.
+
+The folder shown is the column the selection is in, which the address bar, the title, the status
+line and Paste go by, so selecting a folder shows its contents without leaving the one it is in. A
+press on another column goes to its folder first, and Back returns. Right goes into the folder
+selected, selecting its first entry, and Left comes out to the folder holding this one, as Up does.
+Opening a folder goes to its column too. The columns scroll across to show the one for a folder newly
+selected. Dragging the bar after a column changes its width, which columns shown later take;
+`columnWidth` gives it and takes it back, so an owner can keep it with `Options::resized`.
+
+The owner lists the other columns' folders as it does those opened in an outline, and follows them
+the same way (`opened`, `Options::outlined`). A step to a column already there uses its listing, so
+it shows at once. A column whose folder cannot be listed is empty, and the status line says why for
+the folder selected.
+
+### Details
 
 The table has Name, Size, Type and Modified columns, whose dividers can be dragged to resize them
 (see [tables](README.md#tables)). In a narrow window the others shrink to leave Name some room. Each
@@ -64,7 +107,7 @@ shows the type its name gives it, while opening it goes by its contents.
 
 ### Folders within folders
 
-A browser made with `Options::outline` shows its table as an [outline](README.md#tables): each
+A browser made with `Options::outline` shows its details as an [outline](README.md#tables): each
 folder has a triangle that shows its contents beneath it, a level further in, and hides them again,
 as Right and Left do on a selected folder. Opening one asks the owner to list it through
 `Options::load`, as navigation does, and its contents appear when the listing comes back; they are
@@ -87,7 +130,7 @@ for a request a later navigation replaced is dropped.
 
 The folder shown is listed again whenever a name in it changes, so a file another program makes,
 renames, writes or removes there appears as it would after F5, and so is each folder opened beneath
-it in an outline. A `FolderWatch` follows each through a
+it in an outline or shown in another column. A `FolderWatch` follows each through a
 [`vfs::PathWatch`](../../services/files.md#following-a-path) over the folder's contents, which the
 owner points at each folder the Browser reports through `Options::shown`, and at those it reports
 opened through `Options::outlined`; the Files window and a `SystemFileDialog` while it is open do
@@ -99,8 +142,8 @@ can change with it.
 
 Listing again keeps the selection, by path, the folders opened and the scroll, and waits for a
 navigation under way rather than replacing it. When the folder shown has been removed, the Browser
-shows the nearest folder above it that is still there; a folder opened beneath it that can no
-longer be listed closes, and the status line says so unless the folder is gone. Each new watch also calls back as it starts, which lists the
+shows the nearest folder above it that is still there; a folder opened beneath it in an outline that
+can no longer be listed closes, and the status line says so unless the folder is gone. Each new watch also calls back as it starts, which lists the
 folder a second time just after it arrived; that keeps a change made between the listing and the
 start of the watch from being missed.
 
@@ -734,8 +777,9 @@ a decode another overtakes.
 
 ## Limitations
 
-- Only the details view exists; there is no icon view or undo, a name is changed in a dialog
-  rather than in its row, and deleting keeps nothing to restore. A rubber band dragged over the
+- Only the details view has a header to change the sort with; the others keep the one it was given.
+- There is no undo, a name is changed in a dialog rather than in its row, and deleting keeps nothing
+  to restore. A rubber band dragged over the
   rows does not select them.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
 - A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a

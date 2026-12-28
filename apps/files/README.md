@@ -1,15 +1,17 @@
 # Files
 
-`Files` is the file manager: a window browsing one folder at a time, opened from the launcher, run
+`Files` is the file manager: a window browsing folders, opened from the launcher, run
 as `Files [folder]`, or opened for a folder, as the [Open service](../../services/open.md#handlers)
 opens Files for `inode/directory`. Without a folder it starts in `$HOME`, or `/Home` when that is
 unset; a relative folder is taken from the working directory, and a file it is opened for is shown
 selected in its folder. It opens as a tiled window titled with the folder's name.
 
-The window is a [Browser](../../library/ui/files.md): Back, Forward and Up beside an address bar
-showing the folder's path, [the sidebar](#the-sidebar) left of the folder's contents in a table with
-Name, Size, Type and Modified columns, and a status line counting them. Each folder in the table has a triangle that shows its contents
-beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
+The window is a [Browser](../../library/ui/files.md): Back, Forward and Up beside [an address
+bar](../../library/ui/files.md#the-address-bar) showing the folder's path as parts to press, a button
+for each of the [views](../../library/ui/files.md#views), [the sidebar](#the-sidebar) left of the
+folder's contents, and a status line counting them. The contents are shown as icons, as a table of
+details with a triangle on each folder that shows its contents beneath it, or as columns, one for
+each folder from the root to the one shown. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
 the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),
 and cutting, copying, pasting, deleting and renaming files and making folders, which
@@ -22,8 +24,10 @@ where what failed is listed too, and closing the window meanwhile asks first
 ([progress and errors](../../library/ui/files.md#progress-and-errors)).
 
 How the window is laid out is the same for every folder, kept in the program's
-[state](../../library/settings.md#program-state) as it changes and read as a window opens: the
-columns' widths, by column key, in `/User/State/Files/Columns.json` once a divider has been dragged,
+[state](../../library/settings.md#program-state) as it changes and read as a window opens: the view
+last chosen, details at first, and how wide the column view's columns are in
+`/User/State/Files/View.json`, the widths of the details' columns, by column key, in `Columns.json`
+once a divider has been dragged,
 the column the entries are sorted by and which way in `Sort.json`, and the sidebar's width in
 `Sidebar.json`. After a restart each window
 [comes back](../../services/restore.md) with the folder it showed.
@@ -64,6 +68,7 @@ Super+M, lists in this order and its keys run:
 |---|---|---|---|
 | Back, Forward, Up | `back`, `forward`, `up` | Super+[, Super+], Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
+| View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one in use is checked |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Rename… | `rename` | F2 | Ask for another name for the one entry selected, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
