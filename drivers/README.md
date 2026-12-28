@@ -572,6 +572,13 @@ for work the device has already posted, so a completion that lands between the r
 and the acknowledgement waits for an unrelated interrupt. Clearing the source first
 keeps a still-asserted wired line from re-entering the moment it is unmasked.
 
+A thread that keeps one binding on its interrupt makes it with `kWaitEdge`
+([signals.md](../kernel/object/signals.md#bindings)). A level binding is offered again as
+its packet is taken, before the driver has acknowledged, so each arrival would run the pump
+twice. An edge binding reports nothing for an arrival that came before it was made, and
+nothing after that until the count is cleared, so such a thread acknowledges once after
+binding, as [Iwm](wireless/iwm/iwm.cpp) does.
+
 A device whose status is also its work, and that may or may not send another message
 for a source that sets again before it is cleared, reads that status once more after
 acknowledging. [Ahci](ahci/ahci.cpp) loops until the controller's status reads clear;

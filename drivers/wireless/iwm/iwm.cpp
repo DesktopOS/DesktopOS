@@ -119,7 +119,12 @@ public:
       : interrupt_(std::move(interrupt)), pci_(pci), port_(base::Port::create()) {}
 
   void start(const std::string &name) {
-    interrupt_.waitAsync(port_.handle(), kInterruptKey);
+    // Edge-triggered: a level binding would be offered again as each packet was taken, before the
+    // thread acknowledges, and run the handler a second time for nothing. The acknowledgment
+    // discards anything that arrived before the binding, which would otherwise leave the signal set
+    // and nothing after it reported. No handler is established until the function is attached.
+    interrupt_.waitAsync(port_.handle(), kInterruptKey, kSignalReady, kWaitEdge);
+    interrupt_.acknowledge();
     std::thread([this, name] { run(name); }).detach();
   }
 
