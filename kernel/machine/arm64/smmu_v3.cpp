@@ -8,8 +8,10 @@
  **********************************************************/
 #include "smmu_v3.h"
 
+#include <algorithm>
 #include <arch/interrupt_controller.h>
 #include <arch/pte.h>
+#include <bit>
 #include <cstdio>
 #include <iterator>
 #include <kernel/commandline.h>
@@ -19,9 +21,9 @@
 
 // Each translated requester's stream has a stream table entry selecting stage 1 translation with
 // one context descriptor, which names the requester's page tables and an ASID of its own. The
-// tables use the VMSAv8-64 format and 4 KB granule the kernel's own use, with 39-bit device
-// addresses, so they start at level 1. A stream nothing has named has no valid entry, and the unit
-// aborts its accesses and records an event.
+// tables use the VMSAv8-64 format the kernel's own use, with 39-bit device addresses, so they start
+// at level 1. Their granule is the kernel's 4 KB, or 16 KB for a unit without that. A stream
+// nothing has named has no valid entry, and the unit aborts its accesses and records an event.
 //
 // Only coherent units are driven: the kernel writes tables and queues through the direct map and
 // relies on the unit snooping them. A unit that is not is left as firmware left it.
@@ -119,12 +121,14 @@ constexpr uint64_t kStreamStage1 = uint64_t{5} << 1;
 constexpr uint64_t kStreamWalks = (uint64_t{1} << 2) | (uint64_t{1} << 4) | (uint64_t{3} << 6);
 constexpr uint64_t kStreamIncomingShareability = uint64_t{1} << 44;
 
-// Context descriptors: 39-bit inputs, 4 KB granule, inner shareable write-back walks, no second
-// table, AArch64 format, faults recorded and aborted, and an ASID private to the unit.
+// Context descriptors: 39-bit inputs, the granule, inner shareable write-back walks, no second
+// table, AArch64 format, faults recorded and aborted, and an ASID private to the unit. Either
+// granule takes three levels of tables to translate 39 bits.
 constexpr unsigned kInputBits = 39;
 constexpr uint64_t kContextTranslation = (64 - kInputBits) | (uint64_t{1} << 8) |
                                          (uint64_t{1} << 10) | (uint64_t{3} << 12) |
                                          (uint64_t{1} << 30);
+constexpr uint64_t kContextGranule16K = uint64_t{2} << 6;
 constexpr uint64_t kContextValid = uint64_t{1} << 31;
 constexpr unsigned kContextOutputShift = 32;
 constexpr uint64_t kContextAarch64 = uint64_t{1} << 41;
@@ -232,10 +236,11 @@ class Unit;
 // One requester's stage 1 tables.
 class Context final : public iommu::Tables {
 public:
-  Context(Unit &unit, uint16_t asid, physaddr_t root) : unit_(unit), asid_(asid), root_(root) {}
+  Context(Unit &unit, uint16_t asid, unsigned pageOrder, physaddr_t root)
+      : unit_(unit), asid_(asid), pageOrder_(pageOrder), root_(root) {}
 
   void map(uint64_t address, const physaddr_t *frames, size_t count) override {
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; i += size_t{1} << pageOrder_) {
       *entry(address + i * kPageSize, true) = leafEntry(frames[i], MemoryCache::kWriteBack);
     }
 
@@ -257,20 +262,26 @@ public:
 
 private:
   // The level 3 entry for `address`, making the tables above it when `create` is set, or null if
-  // one is missing and it is not. Tables are never freed: a translation lasts until the machine
-  // stops.
+  // one is missing and it is not. A table is one of the unit's pages. Tables are never freed: a
+  // translation lasts until the machine stops.
   uint64_t *entry(uint64_t address, bool create) {
+    auto pageBits = static_cast<unsigned>(std::countr_zero(kPageSize << pageOrder_));
+    auto indexBits = pageBits - 3;
+    auto slotIn = [&](physaddr_t table, unsigned shift) {
+      return static_cast<uint64_t *>(physicalAddressToVirtual(table)) +
+             ((address >> shift) & ((uint64_t{1} << indexBits) - 1));
+    };
+
     auto table = root_;
-    for (unsigned shift : {30u, 21u}) {
-      auto slot =
-          static_cast<uint64_t *>(physicalAddressToVirtual(table)) + ((address >> shift) & 511);
+    for (auto shift : {pageBits + 2 * indexBits, pageBits + indexBits}) {
+      auto slot = slotIn(table, shift);
       if (!(*slot & 1)) {
         if (!create) {
           return nullptr;
         }
 
-        auto next = allocatePage(true);
-        countKernelPages(KernelUse::kDevices, 1);
+        auto next = allocatePages(pageOrder_, true);
+        countKernelPages(KernelUse::kDevices, int64_t{1} << pageOrder_);
 
         // The new table is zeroed before the entry that leads to it can be seen.
         __atomic_store_n(slot, next | kTableDescriptor, __ATOMIC_RELEASE);
@@ -279,11 +290,12 @@ private:
       table = *slot & kOutputAddress;
     }
 
-    return static_cast<uint64_t *>(physicalAddressToVirtual(table)) + ((address >> 12) & 511);
+    return slotIn(table, pageBits);
   }
 
   Unit &unit_;
   const uint16_t asid_;
+  const unsigned pageOrder_;
   const physaddr_t root_;
 };
 
@@ -296,6 +308,9 @@ public:
         streams_[streamCount_++] = description.streams[i];
       }
     }
+
+    windowCount_ = std::min(description.windowCount, std::size(windows_));
+    std::copy_n(description.windows, windowCount_, windows_);
   }
 
   // Reports the unit and, if the kernel can drive it, turns it on. False, with a line saying why,
@@ -307,6 +322,8 @@ public:
     return streamFor(requester, stream);
   }
 
+  size_t pageSize() const override { return kPageSize << pageOrder_; }
+  size_t deviceAddresses(PhysicalRange *ranges, size_t capacity) const override;
   iommu::Tables *attach(uint32_t requester) override;
 
   physaddr_t registers() const override { return description_.registers.start; }
@@ -378,9 +395,14 @@ private:
   const uint32_t requesterMask_;
   boot::SmmuStreams streams_[boot::IommuDescription::kMaxStreams];
   size_t streamCount_ = 0;
+  boot::MemoryRange windows_[boot::IommuDescription::kMaxWindows];
+  size_t windowCount_ = 0;
 
   volatile uint8_t *registers_ = nullptr;
   physaddr_t doorbell_ = 0;
+
+  // The unit's page, in the processor's: 4 KB, or 16 KB from a unit without those.
+  unsigned pageOrder_ = 0;
   unsigned outputSize_ = 0;
   uint32_t asidLimit_ = 0;
   uint32_t nextAsid_ = 1;
@@ -407,7 +429,7 @@ private:
 };
 
 void Context::unmap(uint64_t address, size_t count) {
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; i < count; i += size_t{1} << pageOrder_) {
     if (auto slot = entry(address + i * kPageSize, false)) {
       *slot = 0;
     }
@@ -555,8 +577,8 @@ bool Unit::start() {
   } else if (!(idr0 & kIdr0Stage1) ||
              !(((idr0 >> kIdr0TableFormatShift) & 3) & kIdr0TableFormatAarch64)) {
     refusal = "it has no stage 1 with AArch64 tables";
-  } else if (!(idr5 & kIdr5Granule4K)) {
-    refusal = "it has no 4 KB granule";
+  } else if (!(idr5 & (kIdr5Granule4K | kIdr5Granule16K))) {
+    refusal = "it has no 4 KB or 16 KB granule";
   } else if (!(idr0 & kIdr0Coherent) || !description_.coherent) {
     refusal = "it is not coherent";
   } else if (!streamCount_) {
@@ -577,6 +599,7 @@ bool Unit::start() {
     return false;
   }
 
+  pageOrder_ = (idr5 & kIdr5Granule4K) ? 0 : 2;
   outputSize_ = idr5 & kIdr5OutputSize;
   asidLimit_ = (idr0 & kIdr0Asid16) ? 0x10000 : 0x100;
   doorbell_ = messageInterruptDoorbell();
@@ -676,6 +699,38 @@ uint64_t *Unit::streamEntry(uint32_t stream) {
          size_t{stream & ((1u << kSplit) - 1)} * kStreamEntryWords;
 }
 
+// RAM's own, or where RAM lies past what the tables translate, as a Mac's does, every address they
+// translate but the PCI windows' and the doorbell's.
+size_t Unit::deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
+  constexpr auto kEnd = uint64_t{1} << kInputBits;
+  auto count = iommu::Unit::deviceAddresses(ranges, capacity);
+  if (std::all_of(ranges, ranges + std::min(count, capacity),
+                  [](const PhysicalRange &range) { return range.start + range.size <= kEnd; })) {
+    return count;
+  }
+
+  boot::MemoryRange taken[boot::IommuDescription::kMaxWindows + 1];
+  auto takenEnd = std::copy_n(windows_, windowCount_, taken);
+  *takenEnd++ = {alignDown(doorbell_, pageSize()), pageSize()};
+  std::sort(taken, takenEnd, [](const boot::MemoryRange &a, const boot::MemoryRange &b) {
+    return a.start < b.start;
+  });
+
+  count = 0;
+  uint64_t at = 0;
+  auto add = [&](uint64_t end) {
+    if ((end > at) && (count < capacity)) {
+      ranges[count++] = {at, end - at};
+    }
+  };
+  for (auto range = taken; range != takenEnd; ++range) {
+    add(std::min(range->start, kEnd));
+    at = std::max(at, range->start + range->size);
+  }
+  add(kEnd);
+  return count;
+}
+
 iommu::Tables *Unit::attach(uint32_t requester) {
   uint32_t stream = 0;
   if (!streamFor(requester, stream) || (nextAsid_ >= asidLimit_)) {
@@ -684,15 +739,16 @@ iommu::Tables *Unit::attach(uint32_t requester) {
 
   // Everything that can fail comes before the stream's entry is written. A failure partway leaves
   // a page or two allocated, which only an allocation failure at boot could cause.
-  auto root = allocatePage(true);
+  auto root = allocatePages(pageOrder_, true);
   auto descriptorPage = allocatePage(true);
-  countKernelPages(KernelUse::kDevices, 2);
-  auto context = new Context(*this, static_cast<uint16_t>(nextAsid_++), root);
+  countKernelPages(KernelUse::kDevices, (1u << pageOrder_) + 1);
+  auto context = new Context(*this, static_cast<uint16_t>(nextAsid_++), pageOrder_, root);
 
-  // The doorbell at its own address, which lies outside every RAM range and so outside every
-  // allocation, so that the device's message interrupts arrive.
+  // The doorbell at its own address, which lies outside every range deviceAddresses gives and so
+  // outside every allocation, so that the device's message interrupts arrive.
   if (doorbell_) {
-    context->enter(doorbell_, leafEntry(doorbell_, MemoryCache::kStrongUncacheable));
+    context->enter(doorbell_,
+                   leafEntry(alignDown(doorbell_, pageSize()), MemoryCache::kStrongUncacheable));
   }
 
   auto entry = streamEntry(stream);
@@ -702,7 +758,7 @@ iommu::Tables *Unit::attach(uint32_t requester) {
   descriptor[1] = root & kContextTableAddress;
   descriptor[3] = kMairValue;
   storeBarrier();
-  descriptor[0] = kContextTranslation | kContextValid |
+  descriptor[0] = kContextTranslation | (pageOrder_ ? kContextGranule16K : 0) | kContextValid |
                   (uint64_t{outputSize_} << kContextOutputShift) | kContextAarch64 |
                   kContextRecord | kContextAbort | kContextPrivateAsid |
                   (uint64_t{context->asid()} << kContextAsidShift);

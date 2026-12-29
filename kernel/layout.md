@@ -38,8 +38,8 @@ board, and the slots the earlier regions leave.
 - **The pool** is the kernel's virtual address allocator, which holds the heap's slabs, kernel
   stacks and device mappings ([pool.cpp](memory/pool.cpp)).
 - **The early devices** are what boot maps before the pool exists: the firmware framebuffer on the
-  PC, and on aarch64 the first gigabyte of physical address space as Device memory, where the virt
-  board's interrupt controller and UART are (`deviceAddress`).
+  PC, and on aarch64 the gigabyte of physical address space with the serial port in it, as Device
+  memory.
 - **The self map** is the level 4 entry naming the level 4 table itself, through which x86-64 edits
   the loaded address space's tables (`getPte`). aarch64 reaches tables through the direct map and
   has none.
@@ -79,7 +79,7 @@ linked, and [link-and-split.py](../tools/link-and-split.py) refuses an image hol
 but a relative one, which boot would not apply.
 
 Where the image is in physical memory is the boot loader's choice on aarch64, any multiple of 2 MB
-([boot.md](boot.md#the-arm-board)), and fixed on the PC. It has no bearing on where the image runs.
+([boot.md](boot.md#the-arm-machines)), and fixed on the PC. It has no bearing on where the image runs.
 
 Boot moves it in five steps, the same on both architectures:
 

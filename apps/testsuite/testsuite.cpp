@@ -4735,14 +4735,13 @@ static int readBootArchive() {
       "/Desktop/Services/Xhci",
       "/Desktop/Services/UsbStorage",
       "/Desktop/Services/VirtioBlock",
+      // Its disks can hold the system volume.
+      "/Desktop/Services/RamDisk",
 #ifdef __x86_64__
       // The ACPI service, on this architecture only. It is in the archive, not only on the volume,
       // since every device the namespace describes depends on it, including the PCI host bridge the
       // system disk is behind.
       "/Desktop/Services/Acpi",
-      // The RAM disk driver, whose disks can hold the system volume. Only the PC's loader places
-      // disks in memory.
-      "/Desktop/Services/RamDisk",
 #endif
       "/Desktop/Manifests/logger.json",
       "/Desktop/Manifests/terminal.json",
@@ -4758,8 +4757,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/nvme.json",
 #ifdef __x86_64__
       "/Desktop/Manifests/acpi.json",
-      "/Desktop/Manifests/ramdisk.json",
 #endif
+      "/Desktop/Manifests/ramdisk.json",
       "/Desktop/Manifests/xhci.json",
       "/Desktop/Manifests/usbstorage.json",
       "/Desktop/Manifests/virtioblock.json",

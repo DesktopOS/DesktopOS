@@ -1,8 +1,8 @@
 # Boot
 
 One boot protocol per architecture. The PC's is the one real machines require,
-rather than what is convenient under emulation; ARM's is the one QEMU's `virt`
-board's loader speaks.
+rather than what is convenient under emulation; ARM's is Linux's, which QEMU's
+`virt` board's loader speaks, and m1n1 on an Apple silicon Mac.
 
 | Machine | Firmware | Protocol |
 |---|---|---|
@@ -213,7 +213,7 @@ still says what ended that boot, and after a panic the loader hands the kernel
 variables, which the kernel takes as the last boot's log where these pages hold
 none.
 
-The ARM boards have no loader to reserve the pages, so there the ring is kept
+The ARM machines have no loader to reserve the pages, so there the ring is kept
 where a reset loses it.
 
 `tools/run.py test x86_64 --headless --power restart` tests this. When the first
@@ -228,7 +228,7 @@ left out.
 
 ### RAM disks
 
-The loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in
+The PC's loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in
 order, stopping at the first that is absent, and places each in memory as a whole
 disk. This is how the machine boots with no drive holding its volumes, which a
 [network boot](#network-boot) depends on. Neither `Boot.disk` nor `Desktop.usb`
@@ -244,9 +244,18 @@ zeros. The system volume is only as large as what it holds, so it has few to
 remove, but for a mostly empty data volume this is most of what a network boot
 would otherwise transfer.
 
-Each disk is page aligned and a whole number of 512-byte blocks, and its pages are
-loader data, so they are in the page database; the kernel reserves them from
-`BootInfo::ramDisks` for the life of the system. It publishes each as a
+An ARM loader passes one ramdisk, so the disks follow the boot archive in it, which
+[`tools/mkinitrd.py`](../tools/mkinitrd.py) puts together: the archive, whose header
+gives its length, padded to a page; a page with the disks' sizes, the `RamDiskList`
+in [`boot_int.h`](machine/arm64/boot_int.h); then the disks whole, each starting on a
+page. A ramdisk that ends with the archive has none. The build's `<mode>-ramdisk`
+target makes `RamDisk.img`, the archive with the system and data volumes, and
+`tools/run.py test aarch64 --ram-disk` boots it in place of `Boot.img`.
+
+Each disk is page aligned and a whole number of 512-byte blocks, and its pages are in
+the page database, since a PC's loader allocates them as loader data and an ARM one's
+ramdisk is in RAM; the kernel reserves them for the life of the system, from
+`BootInfo::ramDisks` or the list. It publishes each as a
 `firmware:ramdisk` device whose one register window is the disk, and
 [RamDisk](../drivers/ramdisk/ramdisk.cpp) serves it as a block device by copying
 between a write-back mapping of those pages and a buffer it lent the caller. The driver is
@@ -580,7 +589,7 @@ needs SSH and the rsync service enabled in its control panel. The PC needs an
 address the network service can reach, by IP or by a name the network's DNS
 resolves, since there is no mDNS.
 
-## The ARM board
+## The ARM machines
 
 `tools/mkarm64image.py` wraps the kernel ELF in the 64-byte arm64 boot header,
 preserving the ELF headers inside the flat image because the kernel reads its own
@@ -596,8 +605,9 @@ where QEMU puts things:
   the next. The header is alone in the image's first page, and the kernel is linked at
   the start of the page after ([link.ld](arch/aarch64/link.ld)).
 - The devicetree is at most 2 MB, anywhere in RAM. Until the direct map exists the
-  kernel reads it through a window in the boot page tables (`mapBootMemory`), which
-  maps only the 2 MB blocks the blob is in, since what follows them may not be RAM.
+  kernel reads it, and the headers of what the ramdisk holds, through windows in the
+  boot page tables (`mapBootMemory`), which map only the 2 MB blocks those are in, since
+  what follows them may not be RAM.
 - RAM starts anywhere below 2 TB, in the banks `/memory` lists. What the kernel must
   leave alone in them is itself, the devicetree, the ramdisk, the blob's reservation
   block and the nodes under `/reserved-memory`.
@@ -607,8 +617,17 @@ QEMU `virt` is given the image and the archive directly with `-kernel` and
 `System.disk`, the system disk `tools/run.py --disk` gives it, but the board reads
 nothing off a disk.
 
-`machine/qemuarm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
-reservation handling is the boot protocol; the rest of it describes devices.
+`machine/arm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
+reservation handling is the boot protocol; the rest of it describes devices. It
+follows `ranges`, `interrupt-parent`, `interrupts-extended`, `status` and aliases, and
+`devicetree_test.cpp` checks it on the build machine.
+
+The kernel is one image for every ARM machine. The devicetree says which console it
+has (`stdout-path`, an ARM PL011 or Apple's serial port), which interrupt controller,
+how its processors start and whether it has PSCI. Where a `simple-framebuffer` node says
+the loader left a screen lit, a panic draws on it, and so does everything the kernel
+prints with `keepconsole`, as on a PC. It draws nothing for the short time between the
+boot page tables and the kernel's own having a mapping of it.
 
 ## Cost
 

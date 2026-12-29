@@ -9,6 +9,7 @@
 #############################################################
 
 kernel_cpp_sources += files(
+  'aic.cpp',
   'asmoffsets.cpp',
   'boot_tables.cpp',
   'context.cpp',

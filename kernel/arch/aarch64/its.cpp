@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <arch/boot.h>
 #include <arch/gic.h>
 #include <arch/interrupt_controller.h>
 #include <arch/pte.h>
@@ -70,9 +71,8 @@ uint64_t CommandWriter;
 uint64_t IttEntrySize;
 
 // One collection per redistributor, numbered in the order of their frames, so an LPI can be moved
-// to any processor. The kernel starts at most eight processors (see startProcessors), and frames
-// past this many are not used.
-constexpr unsigned kMaxCollections = 8;
+// to any processor. Frames past as many as the kernel starts processors are not used.
+constexpr unsigned kMaxCollections = boot::kMaxProcessors;
 struct Collection {
   volatile uint8_t *redistributor = nullptr;
 
@@ -272,10 +272,11 @@ physaddr_t doorbell();
 constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
-bool initializeIts(physaddr_t registers, physaddr_t redistributors, uint32_t requesterBase,
-                   uint32_t deviceBase, uint32_t requesterCount, uint32_t requesterMask) {
-  RegistersPhysical = registers;
-  Registers = static_cast<volatile uint8_t *>(deviceAddress(registers));
+bool initializeIts(const boot::MemoryRange &registers, const boot::MemoryRange &redistributors,
+                   uint32_t requesterBase, uint32_t deviceBase, uint32_t requesterCount,
+                   uint32_t requesterMask) {
+  RegistersPhysical = registers.start;
+  Registers = mapDeviceRegisters(registers.start, registers.size);
   RequesterBase = requesterBase;
   DeviceBase = deviceBase;
   RequesterCount = requesterCount;
@@ -296,15 +297,18 @@ bool initializeIts(physaddr_t registers, physaddr_t redistributors, uint32_t req
   // processor number.
   auto packed = packAffinity(readAffinity());
   auto foundBoot = false;
-  for (physaddr_t physical = redistributors; CollectionCount < kMaxCollections;
-       physical += kRedistributorStride) {
-    auto frame = static_cast<volatile uint8_t *>(deviceAddress(physical));
+  auto frames = mapDeviceRegisters(redistributors.start, redistributors.size);
+  for (size_t offset = 0; (offset + kRedistributorStride <= redistributors.size) &&
+                          (CollectionCount < kMaxCollections);
+       offset += kRedistributorStride) {
+    auto frame = frames + offset;
     auto redistributorType = read64(frame, kRedistributorType);
     auto &collection = Collections[CollectionCount];
     collection.redistributor = frame;
     collection.affinity = redistributorType >> 32;
-    collection.target = (type & (uint64_t{1} << 19)) ? (physical & 0x0000ffffffff0000ULL)
-                                                     : (((redistributorType >> 8) & 0xffff) << 16);
+    collection.target = (type & (uint64_t{1} << 19))
+                            ? ((redistributors.start + offset) & 0x0000ffffffff0000ULL)
+                            : (((redistributorType >> 8) & 0xffff) << 16);
     if (collection.affinity == packed) {
       BootCollection = CollectionCount;
       foundBoot = true;
@@ -413,8 +417,8 @@ bool initializeIts(physaddr_t registers, physaddr_t redistributors, uint32_t req
   release(requesterBase, testLine);
 #endif
   installMessageInterruptController(Controller);
-  DbgPrintf("GICv3 ITS at %lx, requester IDs %x-%x, %lu-byte ITT entries", registers, requesterBase,
-            requesterBase + requesterCount - 1, IttEntrySize);
+  DbgPrintf("GICv3 ITS at %lx, requester IDs %x-%x, %lu-byte ITT entries", RegistersPhysical,
+            requesterBase, requesterBase + requesterCount - 1, IttEntrySize);
   return true;
 }
 

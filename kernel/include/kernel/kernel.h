@@ -91,6 +91,12 @@ struct ProcessorControlBlock {
   // interrupt arrived at a level of kDevice or above; zero for nothing. The driver's own encoding.
   uint8_t interruptsHeld = 0;
 
+  // The software interrupts raised on this processor and not yet taken, a bit for each, on an
+  // aarch64 machine whose processors have one interrupt to raise on each other. Beside it, how many
+  // times in a row a FIQ arrived with nothing to show for it. See kernel/arch/aarch64/aic.cpp.
+  std::atomic_uint32_t softwareInterrupts{0};
+  unsigned unexplainedInterrupts = 0;
+
   Spinlock dpcLock;
   boost::intrusive::slist<Dpc> dpcQueue;
   ThreadRef idleThread;

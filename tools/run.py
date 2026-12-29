@@ -5,7 +5,8 @@ build wrote; see building.md#the-build-directories. --fresh starts from a new da
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --tests runs only the named suites of the test build; see apps/testsuite/README.md.
---hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
+--hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64 or the panel with --mac.
+--mac boots the ARM build on a stand-in for a MacBook Pro with an M1 Pro; see tools/macmodel/README.md.
 --relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
 --audio attaches sound; see drivers/audio.md for playback and host backends.
 --usb adds an unattached drive and monitor support for manual hotplug.
@@ -13,7 +14,7 @@ build wrote; see building.md#the-build-directories. --fresh starts from a new da
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --disk boots everything off one virtio disk, the way a virtual machine is given it, kept between runs.
---ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
+--ram-disk boots with the system and data volumes as RAM disks the boot loader placed in memory.
 --network boots the same RAM disks over QEMU's own DHCP and TFTP server, as tools/netboot.py does a PC.
 --graphics vulkan gives the guest a Venus GPU: QEMU's own on Linux, and on macOS the UTM machine's.
 --no-build boots what out/<arch>/<mode> already holds, with nothing built and no build/ needed."""
@@ -55,6 +56,7 @@ import compilercache
 import gpt
 import hosttools
 import linux_runtime
+import macmodel
 import mkfatimage
 import netboot
 import sshlogin
@@ -77,7 +79,7 @@ SUCCESS = {
 FAILURE = re.compile(
     r"failed with \d+ failed check|matched no test that ran|could not be started|KERNEL PANIC:"
     r"|has encountered a problem|CPU requires x86-64-v3|which the machine cannot run without"
-    r"|written in place after it settled"
+    r"|written in place after it settled|The Mac model's watchdog expired"
 )
 
 # How long to keep reading after a failure matches. A panic prints its reason first, then processor snapshots and a
@@ -428,9 +430,15 @@ def configured_trace(directory: str) -> str:
     return ""
 
 
-# The other boot media, by the file a run boots, and the target that builds and stages each. All but System.disk are
-# the PC's.
-MEDIUM_TARGETS = {"Desktop.usb": "usb", "RamDisk.disk": "ramdisk", "Netboot": "netboot", "System.disk": "disk"}
+# The other boot media, by the file a run boots, and the target that builds and stages each. Desktop.usb, RamDisk.disk
+# and Netboot are the PC's, and RamDisk.img the ARM boards'.
+MEDIUM_TARGETS = {
+    "Desktop.usb": "usb",
+    "RamDisk.disk": "ramdisk",
+    "RamDisk.img": "ramdisk",
+    "Netboot": "netboot",
+    "System.disk": "disk",
+}
 
 # The disk --disk gives the machine beside System.disk, which holds the data volume alone and is kept between runs.
 USER_DISK = "User.disk"
@@ -1490,6 +1498,7 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
     name = {
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
+        "RamDisk.img": "qemu-command-ramdisk.txt",
         "Netboot": "qemu-command-network.txt",
         "System.disk": "qemu-command-disk.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
@@ -2189,6 +2198,13 @@ def main() -> int:
         " not what was compiled for it",
     )
     parser.add_argument(
+        "--mac",
+        action="store_true",
+        help="give the ARM kernel what an M1 Pro Mac has in place of the virt board's interrupt controller, timers'"
+        " interrupts, serial port, watchdog and memory, and ten processors started as a Mac's are. A test run ends by"
+        " restarting, which is all the model can do. See tools/macmodel/README.md",
+    )
+    parser.add_argument(
         "--iommu",
         action="store_true",
         help="give the machine an IOMMU, which the kernel drives: on the virt board an SMMUv3 in front of PCIe,"
@@ -2266,10 +2282,10 @@ def main() -> int:
     parser.add_argument(
         "--ram-disk",
         action="store_true",
-        help="boot RamDisk.disk, whose EFI system partition also carries the system and data volumes"
-        " as RAM disks, with no other drive attached: the volumes are reached through"
-        " drivers/ramdisk, as they are after a network boot. Writes to the data volume last only"
-        " until the machine stops",
+        help="boot with the system and data volumes as RAM disks and no other drive attached: on the PC from"
+        " RamDisk.disk, whose EFI system partition carries them, and on the ARM boards from RamDisk.img, the ramdisk"
+        " with them behind the boot archive. The volumes are reached through drivers/ramdisk, as they are after a"
+        " network boot. Writes to the data volume last only until the machine stops",
     )
     parser.add_argument(
         "--network",
@@ -2344,6 +2360,14 @@ def main() -> int:
             " across the reset, and it chooses its own tests."
         )
 
+    if arguments.mac:
+        if arguments.architecture != "aarch64":
+            raise SystemExit("--mac is a machine for the aarch64 build.")
+        if arguments.tpm or arguments.disk or arguments.graphics == "vulkan":
+            raise SystemExit("--tpm, --disk and --graphics vulkan need the virt board, which --mac replaces.")
+        if arguments.power == "off":
+            arguments.power = "restart"
+
     if arguments.iommu and arguments.graphics == "vulkan":
         raise SystemExit("--iommu needs the ordinary virtio GPU, which --graphics vulkan replaces.")
 
@@ -2382,16 +2406,14 @@ def main() -> int:
         medium
         for medium, chosen in (
             ("Desktop.usb", arguments.usb_image),
-            ("RamDisk.disk", arguments.ram_disk),
+            ("RamDisk.disk" if arguments.architecture == "x86_64" else "RamDisk.img", arguments.ram_disk),
             ("Netboot", arguments.network or arguments.install),
             ("System.disk", arguments.disk),
         )
         if chosen
     ]
-    if any(medium != "System.disk" for medium in media) and arguments.architecture != "x86_64":
-        raise SystemExit(
-            "--usb-image, --ram-disk and --network are PC boot media; the virt board takes its kernel directly."
-        )
+    if any(medium in ("Desktop.usb", "Netboot") for medium in media) and arguments.architecture != "x86_64":
+        raise SystemExit("--usb-image and --network are PC boot media; the virt board takes its kernel directly.")
     if len(media) > 1:
         raise SystemExit("--usb-image, --ram-disk, --network and --disk are different boot media; choose one.")
     if arguments.disk and arguments.hardware:
@@ -2634,6 +2656,8 @@ def main() -> int:
         if medium == "Netboot":
             netboot.listen_for_loader("127.0.0.1")
         set_command_line(directory, arguments.architecture, command, line, medium)
+        if arguments.mac:
+            command = macmodel.convert(command, directory, arguments.hardware)
         runtime = select_runtime(build_directory(arguments.architecture), arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:

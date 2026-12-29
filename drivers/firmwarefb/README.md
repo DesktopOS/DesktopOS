@@ -1,9 +1,9 @@
 # Firmware framebuffer display
 
 `FirmwareFb` presents CPU-rendered frames through the linear framebuffer initialized
-by UEFI Graphics Output Protocol (GOP). It is the display path for a UEFI PC with no
-native display driver. It requires firmware to expose a working, directly addressable
-GOP framebuffer. On the Ryzen 5 PRO 3500U laptop the [AMD GPU driver](../amdgpu/README.md)
+by UEFI Graphics Output Protocol (GOP), or by the boot loader of an ARM machine. It is the
+display path for a machine with no native display driver. It requires a working, directly
+addressable framebuffer. On the Ryzen 5 PRO 3500U laptop the [AMD GPU driver](../amdgpu/README.md)
 binds before this fallback would, keeps firmware's mode and scanout, and adds what this
 driver cannot: flips at vertical sync, GPU acceleration, turning the pipe off when
 blanked, the panel's backlight, and suspending to RAM. FirmwareFb shows the laptop's
@@ -28,6 +28,12 @@ The loader excludes the page-rounded aperture from usable RAM, including firmwar
 maps that classify scanout storage as reusable RAM. This keeps the allocator and
 write-back direct map away from the display's memory. Invalid extents, overlapping
 or noncontiguous color masks, short rows and GOP blit-only modes are rejected.
+
+On an ARM machine the devicetree describes the screen instead, in a `simple-framebuffer`
+node, as m1n1 does for a Mac's panel: its memory, width, height, stride and format, of
+which the kernel reads `x2r10g10b10`, `x8r8g8b8`, `a8r8g8b8` and `r5g6b5`
+([devicetree.cpp](../../kernel/machine/arm64/devicetree.cpp)). One whose pixels are in RAM
+the tree gives the kernel is left alone, since the kernel maps RAM write-back.
 
 The kernel publishes a `firmware:framebuffer` node with one aperture and a
 [framebuffer layout](../../common-include/desktop/framebuffer.h), which follows the
@@ -80,8 +86,10 @@ Run `tools/run.py test x86_64 --headless --hardware`. This uses OVMF with QEMU's
 standard VGA adapter instead of virtio-gpu, alongside SATA and NVMe storage and PS/2
 input (see [the hardware device set](../README.md#the-hardware-device-set)). Only the
 firmware uses the VGA programming interface; DesktopOS uses the same GOP handoff and
-framebuffer driver as on a physical PC. Normal x86 QEMU runs use virtio-gpu, and
-AArch64's two device sets both use virtio-gpu.
+framebuffer driver as on a physical PC. Normal x86 QEMU runs use virtio-gpu, and so do
+both of the virt board's device sets. `tools/run.py test aarch64 --headless --mac
+--hardware` runs it on the [Mac model](../../tools/macmodel/README.md), whose panel is
+3456×2234 with 10 bits a channel.
 
 The tests verify the selected display backend, one bound display, shared frame
 handles, flush and watch behavior, compositor presentation, and agreement between

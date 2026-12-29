@@ -100,6 +100,15 @@ const char *bootArchiveStatusMessage(BootArchiveStatus status) {
   return "the boot archive is corrupt";
 }
 
+uint64_t BootArchive::length(const void *base, size_t available) {
+  auto header = static_cast<const Header *>(base);
+  if ((available < sizeof(Header)) || memcmp(header->magic, kMagic, sizeof(header->magic)) ||
+      (header->version != kVersion)) {
+    return 0;
+  }
+  return header->archiveSize;
+}
+
 BootArchive::BootArchive(const void *archive, size_t size)
     : base_(static_cast<const uint8_t *>(archive)) {
   if (!base_ || (size < sizeof(Header))) {

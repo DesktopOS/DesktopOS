@@ -129,16 +129,59 @@ void enableAccessRecords() {
   }
 }
 
-// PSCI configuration from the devicetree, filled in before the first processor is started. The
-// conduit is used by every psciCall; the function ID only by startProcessors, since CPU_ON is the
-// one function whose number the tree provides.
-uint32_t PsciCpuOn = 0xc4000003;
-bool PsciHypervisorCall = true;
+// PSCI's configuration, from setPsci. The conduit is used by every psciCall; the function ID only
+// by startProcessors, since CPU_ON is the one function whose number the tree provides.
+bool PsciPresent = false;
+uint32_t PsciCpuOn = 0;
+bool PsciHypervisorCall = false;
 
 // The stack a secondary boots on until the scheduler switches it to its idle thread's. Four pages,
 // the kernel stack size, allocated from the pool because it is never freed.
 constexpr size_t kBootStackPages = 4;
+
+// Writes a range back to memory, for a processor that reads it with its caches off.
+void cleanToMemory(const void *start, size_t size) {
+  uint64_t type;
+  asm volatile("mrs %0, ctr_el0" : "=r"(type));
+  auto line = size_t{4} << ((type >> 16) & 0xf);
+
+  auto end = reinterpret_cast<uintptr_t>(start) + size;
+  for (auto at = reinterpret_cast<uintptr_t>(start) & ~(line - 1); at < end; at += line) {
+    asm volatile("dc cvac, %0" ::"r"(at) : "memory");
+  }
+  asm volatile("dsb sy" ::: "memory");
+}
+
+// Starts a processor at `entry`, a physical address. False if it refused.
+bool startProcessor(const ProcessorDescription &processor, physaddr_t entry) {
+  if (!processor.releaseAddress) {
+    auto result = psciCall(PsciCpuOn, processor.affinity, entry, 0);
+    if (result < 0) {
+      DbgPrintf("Processor with affinity %lx refused to start (%ld)", processor.affinity, result);
+    }
+    return result >= 0;
+  }
+
+  // It is waiting in WFE for the address to stop being zero, reading memory directly. The address
+  // is in RAM, which the direct map covers, or in memory of the firmware's own that it does not,
+  // and mapIoSpace maps either.
+  auto release = static_cast<volatile uint64_t *>(
+      mapIoSpace(processor.releaseAddress, sizeof(uint64_t), MemoryPermissions::kReadWrite));
+  *release = entry;
+  cleanToMemory(const_cast<const uint64_t *>(release), sizeof(uint64_t));
+  asm volatile("sev");
+  unmapIoSpace(const_cast<uint64_t *>(release));
+  return true;
+}
 } // namespace
+
+void setPsci(bool hypervisorCall, uint32_t cpuOn) {
+  PsciPresent = true;
+  PsciHypervisorCall = hypervisorCall;
+  PsciCpuOn = cpuOn;
+}
+
+bool hasPsci() { return PsciPresent; }
 
 int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t third) {
   register uint64_t x0 asm("x0") = function;
@@ -226,11 +269,7 @@ void applicationProcessorStartup() {
   scheduleFromBoot("An application processor was never scheduled");
 }
 
-void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCall,
-                     uint32_t cpuOn) {
-  PsciHypervisorCall = hypervisorCall;
-  PsciCpuOn = cpuOn;
-
+void startProcessors(const ProcessorDescription *processors, size_t count) {
   auto entry = virtualAddressToPhysical(&secondaryEntry);
 
   // As on the PC: the number of processors to start, for telling faults that need more than one
@@ -240,12 +279,19 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
   for (size_t i = 0; i < count; ++i) {
     // The boot processor is already running and has a control block. Matched by affinity, since the
     // tree may list processors in any order.
-    if (affinities[i] == currentPcb()->apicId) {
+    auto &processor = processors[i];
+    if (processor.affinity == currentPcb()->apicId) {
+      continue;
+    }
+
+    if (!processor.releaseAddress && !hasPsci()) {
+      DbgPrintf("Processor with affinity %lx is not started: the devicetree does not say how",
+                processor.affinity);
       continue;
     }
 
     if (processorLimit && (NumProcessors >= processorLimit)) {
-      DbgPrintf("Processor with affinity %lx is not started: smp=%llu", affinities[i],
+      DbgPrintf("Processor with affinity %lx is not started: smp=%llu", processor.affinity,
                 static_cast<unsigned long long>(processorLimit));
       continue;
     }
@@ -256,7 +302,7 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
     // The new processor starts in this processor's address space and process, since the scheduler,
     // the last thing it reaches, is what moves it out of them.
     auto block = new ProcessorControlBlock(NumProcessors);
-    block->apicId = affinities[i];
+    block->apicId = processor.affinity;
     block->currentProcess = currentPcb()->currentProcess;
     block->pageDirectory = currentPcb()->pageDirectory;
 
@@ -270,13 +316,11 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
         reinterpret_cast<uintptr_t>(&__executable_start) - Layout.imagePhysical;
     StartApData->initFinished = false;
 
-    // Published before the processor that reads it starts. It comes up with caches and MMU off, so
-    // it reads memory directly, not this processor's cache.
-    asm volatile("dsb sy" ::: "memory");
+    // Written back before the processor that reads it starts. It comes up with caches and MMU off,
+    // so it reads memory directly, not this processor's cache.
+    cleanToMemory(StartApData, sizeof(*StartApData));
 
-    auto result = psciCall(PsciCpuOn, affinities[i], entry, 0);
-    if (result < 0) {
-      DbgPrintf("Processor with affinity %lx refused to start (%ld)", affinities[i], result);
+    if (!startProcessor(processor, entry)) {
       delete block;
       continue;
     }

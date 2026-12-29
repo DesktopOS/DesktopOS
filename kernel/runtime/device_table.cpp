@@ -120,6 +120,14 @@ private:
 };
 } // namespace
 
+void DeviceTableBuilder::addRamDisk(unsigned number, uint64_t address, uint64_t size) {
+  DeviceTableEntry disk;
+  disk.name = "ramdisk" + std::to_string(number);
+  disk.identifier("firmware:ramdisk");
+  disk.reg(address, size);
+  add(disk);
+}
+
 uint32_t DeviceTableBuilder::add(const DeviceTableEntry &device) {
   auto index = static_cast<uint32_t>(devices_.size());
   devices_.push_back(device);

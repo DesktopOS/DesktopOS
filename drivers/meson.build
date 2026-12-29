@@ -316,14 +316,11 @@ if arch == 'x86_64'
   package_manifests += files('amdgpu/amdgpu.json')
 endif
 
-# The RAM disk driver, on the one machine whose boot loader places disks in memory. See
-# kernel/boot.md.
-if arch == 'x86_64'
-  program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp', 'block/buffers.cpp')}
-  program_schemas += {'RamDisk': ['device', 'block', 'service_registry', 'logger']}
-  service_programs += ['RamDisk']
-  package_manifests += files('ramdisk/ramdisk.json')
-endif
+# The RAM disk driver, for the disks a boot loader places in memory. See kernel/boot.md#ram-disks.
+program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp', 'block/buffers.cpp')}
+program_schemas += {'RamDisk': ['device', 'block', 'service_registry', 'logger']}
+service_programs += ['RamDisk']
+package_manifests += files('ramdisk/ramdisk.json')
 
 capnp_schemas += {
   'audio': 'drivers/audio.capnp',

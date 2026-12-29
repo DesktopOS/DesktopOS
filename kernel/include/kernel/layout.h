@@ -37,9 +37,12 @@ struct KernelLayout {
   uintptr_t pool;
 
   // 1 GB for what boot maps before the pool exists: the firmware framebuffer on the PC, and on
-  // aarch64 the low gigabyte of physical address space as Device memory, where the interrupt
-  // controller and UART are.
+  // aarch64 the gigabyte of physical address space the serial port is in, as Device memory.
   uintptr_t earlyDevices;
+
+  // The physical address of that gigabyte on aarch64, which boot takes from the devicetree. Unused
+  // on x86-64.
+  uint64_t earlyDevicesPhysical;
 
   // The level 4 slot of the recursive self map on x86-64. Unused on aarch64, which has none.
   unsigned selfMapSlot;

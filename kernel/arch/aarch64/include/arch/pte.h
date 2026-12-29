@@ -7,7 +7,6 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
-#include <array>
 #include <cassert>
 #include <cstdint>
 #include <desktop/types.h>
@@ -21,7 +20,15 @@ constexpr uint64_t kMairNormal = 0; // Normal, inner and outer write-back read/w
 constexpr uint64_t kMairNormalUncached = 1; // Normal, non-cacheable
 constexpr uint64_t kMairDevice = 2;         // Device-nGnRnE
 constexpr uint64_t kMairNormalWriteThrough = 3;
-constexpr uint64_t kMairValue = 0xbb0044ff;
+constexpr uint64_t kMairDevicePosted = 4; // Device-nGnRE
+constexpr uint64_t kMairValue = 0x4bb0044ff;
+
+// Whether writes to a physical address may be acknowledged before they reach the device, as PCI's
+// memory writes are: whether it is in one of the windows addPostedWindow was given. On an Apple
+// chip PCIe refuses writes that ask for an answer from the device, and the chip's own registers
+// refuse the ones that do not.
+bool isPosted(physaddr_t address);
+void addPostedWindow(physaddr_t start, uint64_t size);
 
 class Pte {
 public:
@@ -95,9 +102,8 @@ public:
                                  MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kLargePageSize == 0);
 
-    Pte pte(Type::kPhysical, 0, permissions, cache);
+    Pte pte(Type::kPhysical, address, permissions, cache);
     pte.hardware.mNotBlock = 0;
-    pte.hardware.mPfn = address / kPageSize;
     return pte;
   }
 
@@ -107,9 +113,8 @@ public:
                                   MemoryCache cache = MemoryCache::kWriteBack) {
     assert(address % kMediumPageSize == 0);
 
-    Pte pte(Type::kPhysical, 0, permissions, cache);
+    Pte pte(Type::kPhysical, address, permissions, cache);
     pte.hardware.mNotBlock = 0;
-    pte.hardware.mPfn = address / kPageSize;
     return pte;
   }
 
@@ -134,6 +139,11 @@ public:
 
     case MemoryCache::kStrongUncacheable:
       hardware.mAttrIndex = kMairDevice;
+      if !consteval {
+        if (isPosted(physicalAddress())) {
+          hardware.mAttrIndex = kMairDevicePosted;
+        }
+      }
 
       // Shareability is ignored for Device memory, and the architecture recommends programming it
       // as outer shareable.
@@ -517,21 +527,24 @@ void invalidateLocalTlb();
 // since the kernel heap's own pages come through here.
 [[nodiscard]] bool reservePte(void *address);
 
-// The Device gigabyte, the first of the physical address space, is the early devices region here:
-// the boot tables map it at kLinkMappingBase, and with aslr=0 it stays there.
+// The early devices region is a gigabyte of Device memory here: the boot tables map it at
+// kLinkMappingBase, and with aslr=0 it stays there.
 constexpr uintptr_t kFixedEarlyDeviceBase = kLinkMappingBase;
 
 // The kernel's tables are reached through the direct map; there is no self map.
 constexpr bool kHasSelfMap = false;
 
-// A device address in that gigabyte, by physical address. Usable from the instruction after the MMU
-// is enabled: the boot tables map the gigabyte at kLinkMappingBase, which Layout starts with, and
-// once boot has chosen the layout, every address space it builds maps it at Layout.earlyDevices
-// with the same block descriptor.
-inline void *deviceAddress(physaddr_t address) {
-  assert(address < kLargePageSize);
-  return reinterpret_cast<void *>(Layout.earlyDevices + address);
+// A device in the early devices gigabyte (boot::mapEarlyDevices), by physical address. The boot
+// tables map it at kLinkMappingBase, which Layout starts with, and once boot has chosen the layout,
+// every address space it builds maps it at Layout.earlyDevices with the same block descriptor.
+inline void *earlyDeviceAddress(physaddr_t address) {
+  assert(address - Layout.earlyDevicesPhysical < kLargePageSize);
+  return reinterpret_cast<void *>(Layout.earlyDevices + (address - Layout.earlyDevicesPhysical));
 }
+
+// Maps a device's registers for the kernel to drive it. They are never unmapped, and are in the
+// early devices gigabyte if that is where the device is. Not before the kernel's pool exists.
+volatile uint8_t *mapDeviceRegisters(physaddr_t address, size_t size);
 
 // The direct map's two level 1 tables, for the two level 0 slots it spans unless it starts on a
 // slot's boundary (kernel/layout.md).
@@ -539,6 +552,6 @@ extern Pte DirectMap3[1024];
 extern Pte KernelPageDirectory[512];
 
 namespace boot {
-extern std::array<Pte, 512> KernelL1;
+extern Pte KernelL1[512];
 }
 } // namespace desktop::kernel

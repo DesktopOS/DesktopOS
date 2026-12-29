@@ -12,8 +12,7 @@
 
 namespace desktop::kernel::boot {
 // Startup parameters for a secondary CPU, read at their physical address with the
-// MMU off. CPUs start serially through PSCI CPU_ON; wait for initFinished before
-// reusing this block.
+// MMU off. CPUs start one at a time; wait for initFinished before reusing this block.
 struct ApStartupData {
   ProcessorControlBlock *pcb;
 
@@ -29,7 +28,7 @@ struct ApStartupData {
   volatile bool initFinished;
 };
 
-// Secondary entry point, with the MMU off. Its physical address is passed to PSCI; it is not
+// Secondary entry point, with the MMU off. The firmware is given its physical address; it is not
 // called.
 extern "C" void secondaryEntry();
 
@@ -38,10 +37,14 @@ extern "C" void secondaryEntry();
 void applicationProcessorStartup() NoReturn;
 
 // Maps RAM the firmware left something in through the boot page tables, for reading it before the
-// direct map exists, and returns its address there. Up to 4 MB, and one place: a second call may
-// ask for more or less of what the first did, but not for something elsewhere. Gone once the
-// kernel's own address space is loaded.
+// direct map exists, and returns its address there. Each call maps something more, for up to 512 MB
+// of the 2 MB blocks they are in. All gone once the kernel's own address space is loaded.
 void *mapBootMemory(physaddr_t physical, size_t size);
+
+// Maps the gigabyte `address` is in as Device memory, for the serial port there, which boot reports
+// through long before mapIoSpace works (earlyDeviceAddress). Called once, before
+// archMapKernelLayout gives the gigabyte its place.
+void mapEarlyDevices(physaddr_t address);
 
 // Referenced by kernel/memory/init.cpp to reserve the trampoline's pages. There is no trampoline
 // here, so nothing is reserved.
@@ -56,15 +59,31 @@ extern ApStartupData ApStartup;
 // processor is assumed to have as many as the boot processor.
 void initializeAddressSpaceTags();
 
-// Starts every other processor the machine describes, one at a time, returning once each has an
-// idle thread running. The affinities and PSCI values come from the board, since starting
-// processors is a firmware matter.
-void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCall, uint32_t cpuOn);
+// A processor as the firmware describes it.
+struct ProcessorDescription {
+  // MPIDR_EL1's affinity fields.
+  uint64_t affinity = 0;
 
-// Calls PSCI through the conduit the devicetree specified. Negative values are PSCI errors; some
-// functions do not return when they succeed.
-//
-// Exposed because powering off also uses PSCI and belongs to the board. startProcessors establishes
-// the conduit, so nothing may call this before processors are counted.
+  // Where the processor waits for the address to start at, for one the firmware left spinning
+  // rather than off. Zero for one PSCI starts.
+  physaddr_t releaseAddress = 0;
+};
+
+// The most processors the kernel starts: ProcessorControlBlock::ipiRequesters has a bit for each.
+constexpr size_t kMaxProcessors = 64;
+
+// Starts every other processor the machine describes, one at a time, returning once each has an
+// idle thread running.
+void startProcessors(const ProcessorDescription *processors, size_t count);
+
+// Says how PSCI is called, on a machine that has it: through hvc, or smc, and with which function
+// ID for CPU_ON.
+void setPsci(bool hypervisorCall, uint32_t cpuOn);
+
+// Whether setPsci was called.
+bool hasPsci();
+
+// Calls PSCI, which the machine must have. Negative values are PSCI errors; some functions do not
+// return when they succeed. Exposed because powering off also uses PSCI and belongs to the board.
 int64_t psciCall(uint32_t function, uint64_t first, uint64_t second, uint64_t third);
 } // namespace desktop::kernel::boot

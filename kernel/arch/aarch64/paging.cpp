@@ -1381,6 +1381,44 @@ physaddr_t currentPageDirectory() {
   return address & kTtbrRoot;
 }
 
+namespace {
+struct Window {
+  physaddr_t start;
+  uint64_t size;
+};
+
+// Written during boot, before anything maps what is in one.
+constexpr size_t kMaxPostedWindows = 16;
+Window PostedWindows[kMaxPostedWindows];
+size_t PostedWindowCount;
+} // namespace
+
+bool isPosted(physaddr_t address) {
+  for (size_t i = 0; i < PostedWindowCount; ++i) {
+    if (address - PostedWindows[i].start < PostedWindows[i].size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void addPostedWindow(physaddr_t start, uint64_t size) {
+  if (PostedWindowCount == kMaxPostedWindows) {
+    panic("There are more PCI windows than the kernel keeps");
+  }
+  PostedWindows[PostedWindowCount++] = {start, size};
+}
+
+volatile uint8_t *mapDeviceRegisters(physaddr_t address, size_t size) {
+  auto offset = address - Layout.earlyDevicesPhysical;
+  if ((offset < kLargePageSize) && (size <= kLargePageSize - offset)) {
+    return static_cast<volatile uint8_t *>(earlyDeviceAddress(address));
+  }
+
+  return static_cast<volatile uint8_t *>(
+      mapIoSpace(address, size, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable));
+}
+
 namespace boot {
 void initializeAddressSpaceTags() {
   // start.S asks for 16-bit ASIDs where the processor has them.

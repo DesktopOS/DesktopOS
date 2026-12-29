@@ -30,8 +30,9 @@ From `kDevice` up the two architectures differ:
   the interrupt controller hold out what the level does (`InterruptController::hold`),
   takes whatever is still allowed in, and returns; what is held stays pending in the
   controller, and `swapIrql` lets it in as the level drops (`release`). The GIC holds with
-  its priority mask, `ICC_PMR_EL1`. A controller without one can mask IRQs or FIQs in the
-  `PSTATE` the interrupted code is returned to. Interrupt handlers run with both masked
+  its priority mask, `ICC_PMR_EL1`. [Apple's controller](arch/aarch64/README.md#apples-interrupt-controller)
+  has none, so its driver masks IRQs in the `PSTATE` the interrupted code is returned to, and
+  holds what arrives as a FIQ at its source. Interrupt handlers run with both masked
   and never go below the level they interrupted, so what is held always belongs to the
   code that lowers the level.
 

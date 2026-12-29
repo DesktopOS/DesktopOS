@@ -11,7 +11,8 @@ last lines before the hang. Where memory does not survive, a panic's
 [text](#the-panics-text) still does, through firmware variables.
 
 [`kernel/lockup.cpp`](kernel/lockup.cpp) is the lockup watchdog and
-[`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) the PC's hardware one.
+[`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) and
+[`machine/arm64/watchdog.cpp`](machine/arm64/watchdog.cpp) the machines' hardware ones.
 
 ## Processors that stop scheduling
 
@@ -128,8 +129,9 @@ names the code in all of it ([layout.md](layout.md#debugging)).
 A panic ends by restarting the machine, once it has written the
 [panic record](#the-panic-record) and [its text](#the-panics-text): on the PC
 through the reset port `0xcf9`, then the keyboard controller, then a triple
-fault, as `machineReset` in [power.cpp](machine/pc/power.cpp) does, and on the
-virt board through PSCI's `SYSTEM_RESET`. It takes no lock to do it, since a
+fault, as `machineReset` in [power.cpp](machine/pc/power.cpp) does, on the virt
+board through PSCI's `SYSTEM_RESET`, and on a Mac by having its hardware watchdog
+expire at once. It takes no lock to do it, since a
 processor the panic stopped may hold one, so it leaves the hardware watchdog
 running, which the reset stops. The next boot says that the last one panicked
 and `logview -p` shows why.
@@ -227,7 +229,10 @@ power-off, and the Acpi service asks the kernel to with
 suspend stops it and sets it up again on waking, since nothing pets it meanwhile
 and sleeping to RAM resets the chipset.
 
-The virt board has none the kernel drives.
+A Mac's is the watchdog of its chip, `apple,wdt` in the devicetree. It resets the
+machine in one expiry once its counter reaches a limit, which a pet sets back to
+zero. Nothing says at the next boot that it did. The virt board has none the
+kernel drives.
 
 ## Why the machine last reset
 
@@ -280,7 +285,7 @@ a valid time at every boot. The alarm itself is never turned on, and a clock
 whose alarm interrupt is on, or which keeps a 12-hour clock, keeps no record. The
 kernel writes the clock's ports only while nothing else can: at boot before user
 space, whose ACPI service's AML may use them, and in a panic once the other
-processors are stopped. The virt board keeps none.
+processors are stopped. The ARM machines keep none.
 
 ## The panic's text
 

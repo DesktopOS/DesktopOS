@@ -307,15 +307,9 @@ void buildDeviceTable() {
               static_cast<unsigned long long>(Boot.framebufferBase));
   }
 
-  // The disk images the loader placed in memory, each a block device drivers/ramdisk serves from
-  // the pages the one register window names.
+  // The disk images the loader placed in memory.
   for (uint32_t i = 0; i < Boot.ramDiskCount; ++i) {
-    DeviceTableEntry disk;
-    disk.name = "ramdisk";
-    disk.name += static_cast<char>('0' + i);
-    disk.identifier("firmware:ramdisk");
-    disk.reg(Boot.ramDisks[i].start, Boot.ramDisks[i].size);
-    builder.add(disk);
+    builder.addRamDisk(i, Boot.ramDisks[i].start, Boot.ramDisks[i].size);
   }
 
   if (!builder.build()) {

@@ -31,12 +31,12 @@ arch = host_machine.cpu_family()
 
 machine_arch = {
   'pc': 'x86_64',
-  'qemuarm64': 'aarch64',
+  'arm64': 'aarch64',
 }
 
 default_machine = {
   'x86_64': 'pc',
-  'aarch64': 'qemuarm64',
+  'aarch64': 'arm64',
 }
 
 if not default_machine.has_key(arch)
@@ -527,6 +527,12 @@ test(
 )
 
 test(
+  'ramdisk writer',
+  libc_python,
+  args: files('tools/mkinitrd_test.py'),
+)
+
+test(
   'partition tables',
   libc_python,
   args: files('tools/gpt_test.py'),
@@ -616,6 +622,22 @@ idle_choice_native_test = executable(
   ] + first_party_warning_flags,
 )
 test('idle state choice', idle_choice_native_test)
+
+# The reader every ARM machine's description comes through, with what the virt board's tree has none
+# of. Built for either architecture, since it touches no hardware.
+devicetree_native_test = executable(
+  'devicetree-test',
+  files(
+    'kernel/machine/arm64/devicetree_node.cpp',
+    'kernel/machine/arm64/devicetree_test.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'kernel/arch/aarch64/include',
+  ] + first_party_warning_flags,
+)
+test('devicetree reading', devicetree_native_test)
 
 # How the kernel tags each architecture's translations, against a model of the processors' TLBs.
 # QEMU emulates no PCIDs, and a run uses up the ASIDs only when tlbtags= leaves it few. Both are
@@ -2160,12 +2182,10 @@ if arch == 'x86_64'
   boot_service_manifests += files('services/acpi/acpi.json')
 endif
 
-# The RAM disk driver, on the one machine whose boot loader places disks in memory. When it has,
-# those disks hold the system volume, so its image is needed before mounting.
-if arch == 'x86_64'
-  boot_service_programs += ['RamDisk']
-  boot_service_manifests += files('drivers/ramdisk/ramdisk.json')
-endif
+# The RAM disk driver. When a boot loader has placed disks in memory, they hold the system volume, so
+# its image is needed before mounting.
+boot_service_programs += ['RamDisk']
+boot_service_manifests += files('drivers/ramdisk/ramdisk.json')
 
 boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
 
@@ -3268,6 +3288,8 @@ usb_test_image = custom_target(
 if machine == 'pc'
   mkramdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkramdisk.py')
   netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
+else
+  mkinitrd_tool = find_program(meson.project_source_root() / 'tools' / 'mkinitrd.py')
 endif
 stage_tool = find_program(meson.project_source_root() / 'tools' / 'stage.py')
 
@@ -3601,11 +3623,6 @@ else
     # transport. Terminal draws through the Compositor, which presents through the display driver.
     '-kernel',
     'Kernel.img',
-    # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel
-    # reads (see devicetreeInitrd). On the PC the EFI loader reads the same bytes from the boot
-    # volume instead.
-    '-initrd',
-    'Boot.img',
     # Modern virtio, which drivers/virtio implements. QEMU's virtio-mmio defaults to force-legacy,
     # and the legacy transport has a different register interface: one page-frame-number register
     # instead of three addresses, a guest page size to write, and a queue whose three rings must be
@@ -3636,10 +3653,18 @@ else
   qemu_virtio_display_args = []
   qemu_hardware_display_args = []
 
+  # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel
+  # reads (see devicetreeInitrd). On the PC the EFI loader reads the same bytes from the boot
+  # volume instead.
+  qemu_archive_args = ['-initrd', 'Boot.img']
+
+  # The archive with the volumes behind it as RAM disks, and no drive.
+  qemu_ram_disk_storage_args = ['-initrd', 'RamDisk.img']
+
   # The three images, on this board's transport. This board reads nothing from the boot disk (it
   # has no disk-reading firmware, which is why the kernel and archive are passed above), but it is
   # attached anyway, since it is mounted like any other volume once the system is up.
-  qemu_virtio_storage_args = [
+  qemu_virtio_storage_args = qemu_archive_args + [
     '-drive',
     'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
@@ -3662,7 +3687,7 @@ else
   # sits behind a PCIe root port, which this board's firmware neither numbers nor opens, so booting
   # depends on PciBus numbering the bus behind a bridge and opening the bridge's window onto the
   # registers it assigns, as the laptop's Wi-Fi card does (see drivers/README.md).
-  qemu_hardware_storage_args = [
+  qemu_hardware_storage_args = qemu_archive_args + [
     '-device',
     'pcie-root-port,id=port0,chassis=1',
     '-device',
@@ -3682,7 +3707,7 @@ else
   ]
 
   # The two disks, as on the PC; QEMU still passes the kernel and archive.
-  qemu_disk_storage_args = [
+  qemu_disk_storage_args = qemu_archive_args + [
     '-drive',
     'if=none,format=raw,id=disk0,discard=unmap,file=System.disk',
     '-device',
@@ -3785,6 +3810,16 @@ if qemu.found()
       ),
       build_by_default: true,
     ),
+    # The virtio device set booting RAM disks instead of attaching the volumes. See tools/run.py's
+    # --ram-disk.
+    custom_target(
+      'qemu-command-ramdisk.txt',
+      output: 'qemu-command-ramdisk.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
+      ),
+      build_by_default: true,
+    ),
   ]
 
   # The two-disk machine as a release's scripts start it (tools/release.py), which is the same from
@@ -3807,17 +3842,6 @@ if qemu.found()
       output: 'qemu-command-usb.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
         qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_network_args + qemu_hardware_input_args + qemu_tail_arguments
-      ),
-      build_by_default: true,
-    )
-
-    # The virtio device set booting RAM disks instead of attaching the volumes. See tools/run.py's
-    # --ram-disk.
-    qemu_commands += custom_target(
-      'qemu-command-ramdisk.txt',
-      output: 'qemu-command-ramdisk.txt',
-      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )
@@ -3847,7 +3871,8 @@ endif
 #   <mode>-system    the boot disk and the system and data volumes, which a plain
 #                    `ninja` builds for both modes
 #   <mode>-usb       Desktop.usb, the PC's single boot stick
-#   <mode>-ramdisk   RamDisk.disk, the PC's boot disk carrying both volumes
+#   <mode>-ramdisk   RamDisk.disk, the PC's boot disk carrying both volumes, or RamDisk.img, the ARM
+#                    boards' ramdisk carrying them
 #   <mode>-netboot   Netboot/, what a network boot serves
 #
 # The build names its own copies with the mode in front, since both modes'
@@ -4346,6 +4371,38 @@ foreach mode : build_modes
         '@INPUT2@',
       ],
       build_by_default: false,
+    )
+
+    # The boot archive with the system and data volumes behind it, which the kernel keeps in memory as
+    # disks. See kernel/boot.md#ram-disks.
+    ram_disk_archive = custom_target(
+      mode + '-RamDisk.img',
+      output: mode + '-RamDisk.img',
+      input: [boot_archive, desktop_image, data_image],
+      command: [mkinitrd_tool, '--output', '@OUTPUT@', '@INPUT@'],
+      build_by_default: false,
+    )
+
+    alias_target(
+      mode + '-ramdisk',
+      custom_target(
+        mode + '-ramdisk.stamp',
+        output: mode + '-ramdisk.stamp',
+        input: ram_disk_archive,
+        command: [
+          stage_tool,
+          '--directory',
+          mode_out,
+          '--state',
+          meson.current_build_dir() / mode + '-ramdisk.json',
+          '--stamp',
+          '@OUTPUT@',
+          '--product',
+          'RamDisk.img=@INPUT@',
+        ],
+        build_always_stale: true,
+        build_by_default: false,
+      ),
     )
   endif
 

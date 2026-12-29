@@ -17,10 +17,6 @@
 
 // GICv3, the counterpart of kernel/arch/x86_64/apic.cpp. The QEMU command line asks for it with
 // gic-version=3; its CPU interface is system registers rather than an older GIC's memory.
-//
-// The distributor and redistributors are memory-mapped inside the Device gigabyte
-// kernel/arch/aarch64 maps at Layout.earlyDevices (deviceAddress), so they need no mappings of
-// their own.
 
 namespace desktop::kernel {
 namespace {
@@ -243,7 +239,8 @@ void writeSoftwareInterrupt(uint64_t value) {
                : "memory");
 }
 
-void send(uint64_t affinity, unsigned interrupt) {
+void send(ProcessorControlBlock &target, unsigned interrupt) {
+  auto affinity = target.apicId;
   writeSoftwareInterrupt((static_cast<uint64_t>(interrupt & 0xf) << 24) |
                          (((affinity >> 8) & 0xff) << 16) | (((affinity >> 16) & 0xff) << 32) |
                          (((affinity >> 32) & 0xff) << 48) | (1UL << (affinity & 0xf)));
@@ -292,9 +289,9 @@ constexpr InterruptController Controller = {
 };
 } // namespace
 
-void initializeGic(physaddr_t distributor, physaddr_t redistributor) {
-  Distributor = static_cast<volatile uint8_t *>(deviceAddress(distributor));
-  RedistributorBase = static_cast<volatile uint8_t *>(deviceAddress(redistributor));
+void initializeGic(const boot::MemoryRange &distributor, const boot::MemoryRange &redistributors) {
+  Distributor = mapDeviceRegisters(distributor.start, distributor.size);
+  RedistributorBase = mapDeviceRegisters(redistributors.start, redistributors.size);
 
   // Enable affinity routing first, alone: the enables are undefined while it is being turned on,
   // and a route written before it is set goes nowhere.
@@ -317,7 +314,7 @@ void initializeGic(physaddr_t distributor, physaddr_t redistributor) {
   installInterruptController(Controller, std::min(lines * 32, 1020u));
   initializeProcessorInterrupts();
 
-  DbgPrintf("GICv3 at %lx and %lx, %u interrupt lines", distributor, redistributor,
+  DbgPrintf("GICv3 at %lx and %lx, %u interrupt lines", distributor.start, redistributors.start,
             wiredInterruptLineCount());
 }
 } // namespace desktop::kernel

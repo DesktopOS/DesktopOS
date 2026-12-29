@@ -13,9 +13,10 @@
 //
 // Everything here reaches the image PC-relative, with adr and adrp, so it works at the physical
 // address before the MMU is on, at the link address after, and wherever placeKernel moves the image
-// (kernel/layout.md). Before the MMU is on, that is also how it learns where the image is. No compiled function may be called before the MMU is on: the small code model
-// addresses code and data PC-relative, which works at the load address, but caches are off and
-// llvm-libc's unaligned accesses would fault.
+// (kernel/layout.md). Before the MMU is on, that is also how it learns where the image is. No
+// compiled function may be called before the MMU is on: the small code model addresses code and data
+// PC-relative, which works at the load address, but caches are off and llvm-libc's unaligned
+// accesses would fault.
 
 #include <arch/asmoffsets.h>
 
@@ -47,8 +48,8 @@
 .set TCR_AS, (1 << 36)
 
 // MAIR_EL1, matching the attribute indices in <arch/pte.h>: normal write-back, normal
-// non-cacheable, Device-nGnRnE, normal write-through.
-.set MAIR_VALUE, 0xbb0044ff
+// non-cacheable, Device-nGnRnE, normal write-through, Device-nGnRE.
+.set MAIR_VALUE, 0x4bb0044ff
 
 .set SCTLR_M, (1 << 0)   // MMU enable
 .set SCTLR_C, (1 << 2)   // data cache enable
@@ -84,8 +85,8 @@ _start:
     mov x21, xzr
     b elCheck
 
-// Entry point for secondary processors, started by PSCI with the MMU and caches off and nothing of
-// the kernel set up. Everything needed is in StartApData, which the primary filled in before
+// Entry point for secondary processors, started by PSCI or let out of a spin table with the MMU and
+// caches off and nothing of the kernel set up. Everything needed is in StartApData, which the primary filled in before
 // starting this processor and which is read below at its physical address.
 .global secondaryEntry
 .type secondaryEntry, @function
@@ -187,8 +188,7 @@ bssLoop:
 bssDone:
 
     // The boot tables name physical addresses, which are known only here: where the image was
-    // loaded, and so where the tables themselves are. The one entry known in advance, the Device
-    // gigabyte, is constinit in boot_tables.cpp.
+    // loaded, and so where the tables themselves are.
 
     // TTBR0 identity-maps the 2 MB holding the instructions that turn translation on, so that the
     // ones after can still be fetched. startup() removes it.
@@ -234,9 +234,9 @@ mapImage:
     cmp x5, x4
     b.lo mapImage
 
-    // TTBR1 is the kernel's root and is not reloaded. Slot 511 holds the Device gigabyte and the
-    // one the image is linked in; placeKernel adds the rest once it has chosen where everything
-    // goes.
+    // TTBR1 is the kernel's root and is not reloaded. Slot 511 holds the gigabyte the image is
+    // linked in; placeKernel adds the Device gigabyte, and the rest once it has chosen where
+    // everything goes.
     adrp x6, _ZN7desktop6kernel4boot8KernelL1E
     add x6, x6, :lo12:_ZN7desktop6kernel4boot8KernelL1E
     orr x1, x1, #PTE_TABLE

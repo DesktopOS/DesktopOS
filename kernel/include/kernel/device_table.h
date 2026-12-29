@@ -70,6 +70,11 @@ public:
   // Returns the device's index, which children use to name their parent.
   uint32_t add(const DeviceTableEntry &device);
 
+  // Adds a disk image the boot loader left in memory, which drivers/ramdisk serves as a block
+  // device from the pages its one register window names. They must be marked as a device's
+  // (markDevicePages).
+  void addRamDisk(unsigned number, uint64_t address, uint64_t size);
+
   size_t count() const { return devices_.size(); }
 
   // Writes the table into its own pages and installs it as DeviceTablePageset. Returns false if

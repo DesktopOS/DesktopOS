@@ -31,7 +31,7 @@ constexpr unsigned kConsoleMaxRows = 45;
 // under two millimeters tall.
 constexpr unsigned kConsoleMaxScale = 4;
 
-// Points the console at a scanout. Safe to call twice: boot maps the aperture once before the
+// Points the console at a scanout. Safe to call twice: boot maps the scanout once before the
 // kernel's address space exists and again afterwards, and the second call keeps what is on screen.
 //
 // Draws nothing unless the keepconsole boot option is set, leaving the loader's splash on screen;
@@ -40,6 +40,9 @@ constexpr unsigned kConsoleMaxScale = 4;
 // Does nothing for a layout it cannot draw, leaving the console disabled rather than writing into
 // memory that is not a framebuffer.
 void consoleInitialize(void *scanout, const FramebufferLayout &layout);
+
+// Draws nothing until consoleInitialize is called again, for while no mapping reaches the scanout.
+void consoleUnmap();
 
 // Draws one character at the cursor. Takes no lock, allocates nothing, and works at any interrupt
 // level, since panics call it directly. Returns immediately if there is no console, or if neither

@@ -84,9 +84,9 @@ physaddr_t doorbell() { return RegistersPhysical + (kSetPending & ~(kPageSize - 
 constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
-bool initializeV2m(physaddr_t registers) {
-  RegistersPhysical = registers;
-  Registers = static_cast<volatile uint8_t *>(deviceAddress(registers));
+bool initializeV2m(const boot::MemoryRange &registers) {
+  RegistersPhysical = registers.start;
+  Registers = mapDeviceRegisters(registers.start, registers.size);
 
   auto type = *reinterpret_cast<volatile const uint32_t *>(Registers + kType);
   auto first = (type >> 16) & 0x3ff;
@@ -106,7 +106,8 @@ bool initializeV2m(physaddr_t registers) {
   InterruptCount = count;
   installMessageInterruptController(Controller);
 
-  DbgPrintf("GICv2m frame at %lx raising interrupts %u-%u", registers, first, first + count - 1);
+  DbgPrintf("GICv2m frame at %lx raising interrupts %u-%u", RegistersPhysical, first,
+            first + count - 1);
   return true;
 }
 } // namespace desktop::kernel

@@ -3,7 +3,7 @@
 The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi on the PC and QEMU's SMMUv3
 on the virt board, so each PCI device behind one reaches only memory allocated for it and, behind
 AMD-Vi, raises only the message interrupts created for it ([translation.cpp](iommu/translation.cpp),
-[amd_vi.cpp](machine/pc/amd_vi.cpp), [smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). The Device
+[amd_vi.cpp](machine/pc/amd_vi.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp)). The Device
 Manager keeps an ended driver's memory until its device is reset, names the devices no IOMMU
 confines, and logs which PCI functions can reach one another past the IOMMU. The
 [device handle](../drivers/README.md#devices) is what the translation sits behind: drivers see only
@@ -54,7 +54,8 @@ none.
 ### Device addresses
 
 A translated device's addresses are allocated per translation from the ranges the memory map gives
-as RAM, lowest first, above the first megabyte. That rule does three things:
+as RAM, lowest first, above the first megabyte (`Unit::deviceAddresses` in
+[iommu.h](include/kernel/iommu.h)). That rule does three things:
 
 - **A device address never names device registers.** Without ACS on the path, a switch routes a
   write inside a peer's BAR straight to the peer without passing the IOMMU, and AMD-Vi takes writes
@@ -74,6 +75,16 @@ Physical pages are taken highest region first ([memory.md](memory/memory.md#phys
 and device addresses lowest first, so a device address is rarely its page's physical address. An
 engine that bypasses the IOMMU, or a driver that assumes a physical address, then fails visibly
 rather than working by coincidence.
+
+A unit that cannot translate RAM's addresses gives others, and leaves out what a write to one would
+reach in place of memory. An SMMUv3 here translates 39 bits, so where RAM starts above that, as at a
+Mac's 1 TB, its ranges are all of those but the PCI host's windows, which the devicetree gives, and
+the doorbell's page.
+
+A unit's pages can be larger than the processor's (`Unit::pageSize`), as the 16 KB of an Apple
+chip's are. `deviceAllocate` then takes memory in aligned runs of that size and rounds the
+allocation up to whole ones, so that a translation never reaches a page of something else. Drivers
+need no change, since their transfers go through memory allocated this way.
 
 An untranslated device, one that no IOMMU the kernel drives sits in front of, keeps today's
 behavior: its addresses are physical, a contiguous run is contiguous memory, and nothing limits what
@@ -235,8 +246,9 @@ Structures:
   removed, waiting for the unit each time.
 - **SMMUv3.** A two-level stream table with a 16 KB second level for each bus in use, made when the
   bus's first requester is, stage 1 with one context descriptor per stream, an ASID per
-  translation, and three-level tables with a 4 KB granule in the VMSAv8-64 format the kernel's own
-  aarch64 tables use, whose entries are built with the same `Pte`. A page-sized command queue, each
+  translation, and three-level tables in the VMSAv8-64 format the kernel's own aarch64 tables use,
+  whose entries are built with the same `Pte`, with a 4 KB granule, or a 16 KB one where the unit
+  has no other the kernel can use. A page-sized command queue, each
   batch ending in a CMD_SYNC the kernel waits to see consumed, and a page-sized event queue drained
   by a DPC on the unit's wired event and global error interrupts.
 
@@ -374,6 +386,8 @@ kernel's own parser as well as `iasl`:
   covering interrupt isolation takes a TCG run with `msi=its`. `--iommu` stays opt-in:
   it is measurably slower in one workload (below), and it cannot be combined with `--graphics
   vulkan`, whose UTM machine has neither the test device nor message interrupts for virtio-pci.
+  With `--mac` as well, the unit has 16 KB pages alone and RAM is out of its reach
+  ([the Mac model](../tools/macmodel/README.md)).
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the laptop's table is the one that exercises those. Its model

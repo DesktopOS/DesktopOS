@@ -54,8 +54,8 @@ Identifier prefixes distinguish firmware and bus naming schemes:
 
 - `dt:virtio,mmio`: devicetree compatible string.
 - `acpi:PNP0501`: ACPI hardware or compatible ID.
-- `firmware:framebuffer`: the active UEFI scanout and its pixel layout.
-- `firmware:ramdisk`: a disk image the EFI loader placed in memory, served by
+- `firmware:framebuffer`: the screen firmware or the boot loader lit, and its pixel layout.
+- `firmware:ramdisk`: a disk image the boot loader placed in memory, served by
   [RamDisk](ramdisk/ramdisk.cpp). See [RAM disks](../kernel/boot.md#ram-disks).
 - `pci:1af4:1001`: PCI vendor/device pair.
 - `pci-class:01:80:00`: PCI class, subclass and programming interface.
@@ -1285,7 +1285,8 @@ AHCI controller, so on the PC the drives attach to it and the firmware boots the
 first through its own AHCI driver; the virt board has no storage controller, so one
 is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialized
 standard VGA adapter, driven through the
-[firmware framebuffer](firmwarefb/README.md). AArch64 retains virtio-gpu. This tests
+[firmware framebuffer](firmwarefb/README.md). The virt board keeps virtio-gpu, and the
+[Mac model](../tools/macmodel/README.md) has a panel the loader left lit. This tests
 the UEFI display handoff without relying on a QEMU-specific display driver.
 
 ## NVMe

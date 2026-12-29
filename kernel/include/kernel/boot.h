@@ -60,10 +60,10 @@ void machineMapEarlyDevices();
 void mapPageRange(void *address, physaddr_t physical, size_t size, MemoryPermissions permissions,
                   MemoryCache cache = MemoryCache::kWriteBack);
 
-// Maps a physical range through the boot page tables, for what must be reachable before there is an
-// address space or allocator: on the PC, the firmware framebuffer, so a fault between kernel entry
-// and machineMapEarlyDevices can be reported. Returns null if the range crosses the gigabyte it
-// starts in. Unavailable once the kernel's own tables are loaded.
+// Maps the firmware's framebuffer through the boot page tables, so that a fault before there is an
+// address space or allocator can be reported on the screen. Returns null if they cannot map it: on
+// the PC, if it crosses the gigabyte it starts in. Unavailable once the kernel's own tables are
+// loaded.
 void *archMapBootAperture(physaddr_t physical, size_t size);
 
 void initializeDebugging();

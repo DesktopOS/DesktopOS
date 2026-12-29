@@ -46,13 +46,10 @@ uint32_t channel(uint32_t mask, uint8_t value) {
     ++shift;
   }
 
-  // The mask's width decides how much of the byte survives: five bits of red keep the top five.
-  unsigned width = 0;
-  while ((mask >> (shift + width)) & 1) {
-    ++width;
-  }
-
-  return static_cast<uint32_t>(value >> (8 - width)) << shift;
+  // Scaled to the most the mask holds, which is less than a byte's on a 16-bit screen and more on
+  // one with 10 bits a channel.
+  auto most = mask >> shift;
+  return static_cast<uint32_t>((uint64_t{value} * most + 127) / 255) << shift;
 }
 
 uint32_t pack(const FramebufferLayout &layout, uint8_t red, uint8_t green, uint8_t blue) {
@@ -196,7 +193,7 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
     return;
   }
 
-  auto moved = Console.scanout != nullptr;
+  auto moved = Console.columns && Console.rows;
   Console.scanout = static_cast<volatile uint8_t *>(scanout);
   Console.layout = layout;
 
@@ -249,6 +246,8 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
     completeWrites();
   }
 }
+
+void consoleUnmap() { Console.scanout = nullptr; }
 
 void consolePut(char c) {
   if (!Console.scanout || !Console.drawing || Console.released) {

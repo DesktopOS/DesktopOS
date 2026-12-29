@@ -8,7 +8,7 @@
  **********************************************************/
 #include <arch/boot.h>
 #include <arch/pte.h>
-#include <array>
+#include <iterator>
 #include <kernel/boot.h>
 #include <kernel/memory.h>
 
@@ -30,24 +30,16 @@ alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 
 namespace boot {
 
-// The last slot of the boot tables. Entry 510, at kLinkMappingBase, maps the first gigabyte of
-// physical address space as Device memory, for the UART before mapIoSpace is available. Entry 511,
-// which start.S fills, is KernelL2. The boot tables keep both until the kernel's own address space
+// The last slot of the boot tables. Entry 510, at kLinkMappingBase, is the gigabyte of Device
+// memory mapEarlyDevices chooses, for the UART before mapIoSpace is available. Entry 511, which
+// start.S fills, is KernelL2. The boot tables keep both until the kernel's own address space
 // replaces them, which keeps only the Device gigabyte, at Layout.earlyDevices.
-// Pte operations are noexcept; clang-tidy does not model them through std::array.
-// NOLINTNEXTLINE(bugprone-throwing-static-initialization)
-alignas(kPageSize) constinit std::array<Pte, 512> KernelL1 = []() noexcept {
-  std::array<Pte, 512> table{};
-  table[510] = Pte::largePage(0, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable)
-                   .global(true);
-  return table;
-}();
+alignas(kPageSize) constinit Pte KernelL1[512] = {};
 
 // The gigabyte the image is linked in, in 2 MB blocks: the image from the start, which start.S maps
 // to wherever it was loaded, and from kBootMemoryEntry what mapBootMemory maps.
 alignas(kPageSize) constinit Pte KernelL2[512] = {};
 constexpr unsigned kBootMemoryEntry = 256;
-constexpr unsigned kBootMemoryBlocks = 2;
 
 // The identity map, live only for the few instructions between enabling the MMU and branching to
 // the high half: the one 2 MB block holding them, wherever it is in physical memory. start.S fills
@@ -91,6 +83,15 @@ void publishEntries() {
 }
 } // namespace
 
+void mapEarlyDevices(physaddr_t address) {
+  Layout.earlyDevicesPhysical = address & ~(kLargePageSize - 1);
+  KernelL1[gigabyteOf(kLinkMappingBase)] =
+      Pte::largePage(Layout.earlyDevicesPhysical, MemoryPermissions::kReadWrite,
+                     MemoryCache::kStrongUncacheable)
+          .global(true);
+  publishEntries();
+}
+
 void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t size) {
   auto directMapSlot = slotOf(Layout.directMap);
   KernelPageDirectory[directMapSlot] = tableEntry(DirectMap3);
@@ -116,21 +117,35 @@ void archMapKernelLayout(uintptr_t virtualStart, uint64_t physicalStart, size_t 
   publishEntries();
 }
 
-void *mapBootMemory(physaddr_t physical, size_t size) {
-  constexpr uintptr_t kWindow =
-      kLinkMappingBase + kLargePageSize + kBootMemoryEntry * kMediumPageSize;
+// Null if there is no room left.
+static void *mapBootBlocks(physaddr_t physical, size_t size, MemoryCache cache) {
+  static size_t next = kBootMemoryEntry;
+
   auto offset = physical % kMediumPageSize;
   auto blocks = (offset + size + kMediumPageSize - 1) / kMediumPageSize;
-  assert(blocks <= kBootMemoryBlocks);
+  if (blocks > std::size(KernelL2) - next) {
+    return nullptr;
+  }
 
+  auto window = kLinkMappingBase + kLargePageSize + next * kMediumPageSize;
   for (size_t block = 0; block < blocks; ++block) {
-    KernelL2[kBootMemoryEntry + block] =
-        Pte::mediumPage(physical - offset + block * kMediumPageSize, MemoryPermissions::kReadWrite)
-            .global(true);
+    KernelL2[next++] = Pte::mediumPage(physical - offset + block * kMediumPageSize,
+                                       MemoryPermissions::kReadWrite, cache)
+                           .global(true);
   }
 
   publishEntries();
-  return reinterpret_cast<void *>(kWindow + offset);
+  return reinterpret_cast<void *>(window + offset);
+}
+
+void *mapBootMemory(physaddr_t physical, size_t size) {
+  auto mapped = mapBootBlocks(physical, size, MemoryCache::kWriteBack);
+  assert(mapped);
+  return mapped;
+}
+
+void *archMapBootAperture(physaddr_t physical, size_t size) {
+  return mapBootBlocks(physical, size, MemoryCache::kWriteCombining);
 }
 
 // There is no AP trampoline: secondaries start at an address the kernel chooses rather than one the
@@ -138,10 +153,6 @@ void *mapBootMemory(physaddr_t physical, size_t size) {
 ApStartupData ApStartup;
 void *StartApCode = nullptr;
 ApStartupData *StartApData = &ApStartup;
-
-// Nothing to map: debug output goes to a UART that machineMapEarlyDevices programs, so boot can
-// report before an address space exists without a framebuffer.
-void *archMapBootAperture(physaddr_t, size_t) { return nullptr; }
 
 } // namespace boot
 } // namespace desktop::kernel

@@ -133,7 +133,9 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   }
 }
 
-void sendInterrupt(uint64_t affinity, unsigned interrupt) { Controller->send(affinity, interrupt); }
+void sendInterrupt(ProcessorControlBlock &target, unsigned interrupt) {
+  Controller->send(target, interrupt);
+}
 
 void sendInterruptToOthers(unsigned interrupt) { Controller->sendOthers(interrupt); }
 

@@ -8,11 +8,13 @@
  **********************************************************/
 #include "boot_int.h"
 #include "smmu_v3.h"
+#include <arch/aic.h>
 #include <arch/gic.h>
 #include <arch/hyp.h>
 #include <arch/interrupt_controller.h>
 #include <arch/pte.h>
 #include <arch/time.h>
+#include <kernel/console.h>
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
 #include <kernel/placement.h>
@@ -24,7 +26,7 @@ char **__environ;
 namespace desktop::kernel::boot {
 
 // The flattened devicetree, whose physical address start.S received in x0. Everything about this
-// machine but the UART's address (memory, interrupt controller, timer) comes from here.
+// machine (memory, serial port, interrupt controller, timer) comes from here.
 static const FdtHeader *Devicetree;
 static physaddr_t DevicetreePhysical;
 
@@ -32,6 +34,16 @@ static physaddr_t DevicetreePhysical;
 // exists, since its pages must be marked in use before anything allocates; the contents are not
 // read until initializationThread, when they can be mapped.
 static MemoryRange BootArchiveRange;
+
+// The disks that came behind it in the ramdisk, which the machine keeps in memory for as long as it
+// runs.
+static MemoryRange RamDisks[kMaxRamDisks];
+static size_t RamDiskCount;
+
+// The screen the boot loader left lit, which the kernel draws its console on until a display driver
+// has it. Its size is zero if there is none.
+static MemoryRange Screen;
+static FramebufferLayout ScreenLayout;
 
 // The loader process's initial thread, suspended. The thread holds the process, which holds its
 // address space, so this is the only reference boot needs.
@@ -100,6 +112,46 @@ static void markDevicetreePages() {
   markPageRangeInUse(DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
 }
 
+// Reserves the disks behind the boot archive, and takes what is theirs off the archive's range. An
+// archive that is not one is left for loadBootArchive to report.
+static void markRamDiskPages() {
+  auto read = [](uint64_t offset) {
+    return mapBootMemory(BootArchiveRange.start + offset, kPageSize);
+  };
+  auto length = (BootArchiveRange.size >= kPageSize) ? BootArchive::length(read(0), kPageSize) : 0;
+  auto offset = alignUp(length, kPageSize);
+  if (!length || (BootArchiveRange.size < offset + kPageSize)) {
+    return;
+  }
+
+  auto &list = *static_cast<const RamDiskList *>(read(offset));
+  if (memcmp(list.magic, kRamDiskListMagic, sizeof(list.magic))) {
+    return;
+  }
+
+  auto left = BootArchiveRange.size;
+  BootArchiveRange.size = offset + kPageSize;
+  offset += kPageSize;
+  left -= offset;
+  for (auto size : list.sizes) {
+    if (!size) {
+      break;
+    }
+    if ((size > left) || (size % 512)) {
+      panic("The ramdisk is cut short or damaged");
+    }
+
+    auto &disk = RamDisks[RamDiskCount++];
+    disk = {BootArchiveRange.start + offset, size};
+    DbgPrintf("RAM disk at %lx, %lu KB", disk.start, disk.size / 0x400);
+    markDevicePages(disk.start, disk.size);
+
+    auto taken = std::min(alignUp(size, kPageSize), left);
+    offset += taken;
+    left -= taken;
+  }
+}
+
 // Reserves the boot archive. These pages later become a pageset, so they stay in use for as long as
 // the system can read what it booted from, not just during boot.
 static void markBootArchivePages() {
@@ -108,6 +160,7 @@ static void markBootArchivePages() {
     return;
   }
 
+  markRamDiskPages();
   DbgPrintf("Boot archive at %lx, %lu KB", BootArchiveRange.start, BootArchiveRange.size / 0x400);
   markPageRangeInUse(BootArchiveRange.start, BootArchiveRange.size);
 }
@@ -147,28 +200,42 @@ static void loadBootArchive() {
       Pageset::createPhysical(BootArchiveRange.start, alignUp(BootArchiveRange.size, kPageSize));
 }
 
+// Has what is behind PCI mapped as PCI's writes work (isPosted), before anything maps any of it.
+static void describePciWindows() {
+  MemoryRange windows[8];
+  auto count = devicetreePciWindows(Devicetree, windows, countof(windows));
+  for (size_t i = 0; i < std::min(count, countof(windows)); ++i) {
+    addPostedWindow(windows[i].start, windows[i].size);
+  }
+}
+
 // Finds the interrupt controller in the devicetree and starts its driver. The node is matched by
 // compatible string rather than address, so boards with the controller elsewhere need nothing here.
-// A GICv3's first register window is the distributor and the second the redistributors.
+// A GICv3's first register window is the distributor and the second the redistributors. An AIC2's
+// are its registers and the one events are read from.
 static void initializeInterruptController() {
   MemoryRange windows[4];
-  auto count = devicetreeRegisters(Devicetree, "arm,gic-v3", windows, countof(windows));
-  if (count < 2) {
+  auto generic = devicetreeRegisters(Devicetree, "arm,gic-v3", windows, countof(windows)) >= 2;
+  if (generic) {
+    initializeGic(windows[0], windows[1]);
+  } else if (devicetreeRegisters(Devicetree, "apple,aic2", windows, countof(windows)) >= 2) {
+    initializeAic(windows[0], windows[1]);
+  } else {
     panic("The devicetree describes no interrupt controller this kernel has a driver for");
   }
-
-  initializeGic(windows[0].start, windows[1].start);
 
   MessageInterruptDescription messages;
   if (!devicetreeMessageInterrupts(Devicetree, messages)) {
     return;
   }
 
-  auto started =
-      (messages.kind == MessageInterruptKind::kIts)
-          ? initializeIts(messages.registers.start, windows[1].start, messages.requesterBase,
-                          messages.deviceBase, messages.requesterCount, messages.requesterMask)
-          : initializeV2m(messages.registers.start);
+  auto started = false;
+  if (messages.kind == MessageInterruptKind::kV2m) {
+    started = initializeV2m(messages.registers);
+  } else if (generic) {
+    started = initializeIts(messages.registers, windows[1], messages.requesterBase,
+                            messages.deviceBase, messages.requesterCount, messages.requesterMask);
+  }
 
   if (!started) {
     DbgPrintf("The message interrupt controller could not be initialized; PCI message interrupts "
@@ -176,19 +243,17 @@ static void initializeInterruptController() {
   }
 }
 
-// Initializes the generic timer on whichever interrupt the board wired it to. The devicetree lists
-// four in the order the arm,armv8-timer binding defines (secure physical, non-secure physical,
-// virtual, hypervisor); the kernel runs at EL1 and uses the virtual timer, the third, or the
-// non-secure physical one, the second, if it has EL2 and the virtual timer is its guests'.
+// Initializes the generic timer on whichever interrupt the board wired it to. The kernel runs at
+// EL1 and uses the virtual timer, or the physical one if it has EL2 and the virtual timer is its
+// guests'.
 static void initializeTimer() {
-  unsigned interrupts[4];
-  auto count = devicetreeInterrupts(Devicetree, "arm,armv8-timer", interrupts, countof(interrupts));
-  if (count < 3) {
+  auto physical = desktop::kernel::HypervisorPresent != 0;
+  unsigned interrupt = 0;
+  if (!devicetreeTimer(Devicetree, physical, interrupt)) {
     panic("The devicetree describes no generic timer");
   }
 
-  auto physical = desktop::kernel::HypervisorPresent != 0;
-  desktop::kernel::initializeTimer(interrupts[physical ? 1 : 2], physical);
+  desktop::kernel::initializeTimer(interrupt, physical);
 }
 
 // Wall time from the PL031, which reports seconds since the epoch in one 32-bit read (unlike the
@@ -203,7 +268,8 @@ static void initializeRealtimeClock() {
     return;
   }
 
-  auto seconds = *static_cast<volatile const uint32_t *>(deviceAddress(window.start));
+  auto seconds =
+      *reinterpret_cast<volatile const uint32_t *>(mapDeviceRegisters(window.start, window.size));
   setRealtimeClock(seconds * 1000000UL);
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
@@ -231,26 +297,34 @@ static void addDevicetreeSeed() {
 // the PC: a starting processor needs to allocate, take locks and reach the scheduler, which only
 // exist once the process manager is running.
 static void startProcessors() {
-  uint64_t affinities[8];
-  auto count = devicetreeProcessors(Devicetree, affinities, countof(affinities));
+  static ProcessorDescription processors[kMaxProcessors];
+  auto count = devicetreeProcessors(Devicetree, processors, countof(processors));
   if (!count) {
     panic("The devicetree describes no processors");
   }
 
-  if (count > countof(affinities)) {
+  if (count > countof(processors)) {
     DbgPrintf("The devicetree describes %zu processors; using the first %zu", count,
-              countof(affinities));
-    count = countof(affinities);
+              countof(processors));
+    count = countof(processors);
   }
 
+  desktop::kernel::boot::startProcessors(processors, count);
+}
+
+// What stops and restarts the machine, and starts its processors: PSCI, or on a Mac, which has
+// none, its watchdog. Before anything can panic with a machine worth restarting.
+static void initializePowerControl() {
   bool hypervisorCall = false;
-  uint32_t cpuOn = 0;
-  if (!devicetreePsci(Devicetree, hypervisorCall, cpuOn)) {
-    DbgPrintf("The devicetree describes no PSCI; running on one processor");
-    return;
+  uint32_t cpuOn = 0xc4000003;
+  if (devicetreePsci(Devicetree, hypervisorCall, cpuOn)) {
+    setPsci(hypervisorCall, cpuOn);
   }
 
-  desktop::kernel::boot::startProcessors(affinities, count, hypervisorCall, cpuOn);
+  MemoryRange watchdog;
+  if (devicetreeRegisters(Devicetree, "apple,wdt", &watchdog, 1) >= 1) {
+    initializeWatchdog(watchdog);
+  }
 }
 
 // Turns on the SMMUv3 units the devicetree describes, before the first user process and after
@@ -273,6 +347,9 @@ void buildDeviceTable() {
   auto found = devicetreeDevices(Devicetree, builder);
 
   DbgPrintf("The devicetree describes %llu devices", static_cast<unsigned long long>(found));
+  for (unsigned i = 0; i < RamDiskCount; ++i) {
+    builder.addRamDisk(i, RamDisks[i].start, RamDisks[i].size);
+  }
   if (!builder.build()) {
     DbgPrintf("No device table; no drivers will start");
   }
@@ -322,11 +399,17 @@ int initializationThread(void *context) {
 // which QEMU provides, its rng-seed, RNDR where the processor has it, and the counter. The
 // kaslr-seed is cleared once read, since the blob stays in memory. The command line is read for
 // aslr=0 first.
+//
+// The serial port is found here too, since the gigabyte it is in goes into the layout. With none,
+// that is the first gigabyte, which holds devices on most boards.
 uintptr_t placeKernel(uintptr_t devicetree, uint64_t imagePhysical) {
   LayoutEntropy entropy;
   auto randomize = true;
+  ConsoleDescription console;
 
   if (auto fdt = mapDevicetree(devicetree)) {
+    devicetreeConsole(fdt, console);
+
     const char *arguments = nullptr;
     size_t argumentsLength = 0;
     if (devicetreeBootArguments(fdt, arguments, argumentsLength)) {
@@ -345,6 +428,9 @@ uintptr_t placeKernel(uintptr_t devicetree, uint64_t imagePhysical) {
       entropy.add(seed, length, kLayoutFromFirmware);
     }
   }
+
+  mapEarlyDevices(console.registers);
+  selectConsole(console);
 
   for (unsigned word = 0; word < 4; ++word) {
     uint64_t value;
@@ -385,6 +471,15 @@ void startup(uintptr_t devicetree) {
     setCommandLine(arguments, argumentsLength);
   }
 
+  // Then the screen, since a machine may have no other way to say why it stopped.
+  if (devicetreeFramebuffer(Devicetree, Screen, ScreenLayout)) {
+    consoleInitialize(archMapBootAperture(Screen.start, Screen.size), ScreenLayout);
+    DbgPrintf("Screen: %ux%u, stride %u at %lx", ScreenLayout.width, ScreenLayout.height,
+              ScreenLayout.stride, Screen.start);
+  } else {
+    Screen = {};
+  }
+
   reserveKernelImage();
   markDevicetreePages();
   markBootArchivePages();
@@ -398,12 +493,22 @@ void startup(uintptr_t devicetree) {
   // the top of initializationThread in kernel/machine/pc/main.cpp.
   Devicetree = static_cast<const FdtHeader *>(physicalAddressToVirtual(DevicetreePhysical));
 
+  // The screen is reached through them too, and has no other mapping until there is a pool to take
+  // one from.
+  consoleUnmap();
   initializeMemory();
+  if (Screen.size) {
+    consoleInitialize(mapIoSpace(Screen.start, Screen.size, MemoryPermissions::kReadWrite,
+                                 MemoryCache::kWriteCombining),
+                      ScreenLayout);
+  }
 
   // From here on the kernel runs on its own address space rather than the boot page tables.
   printf("Desktop Operating System " DESKTOP_VERSION "\n");
   printf("Copyright (C) Andrew Harper\n\n");
 
+  describePciWindows();
+  initializePowerControl();
   initializeInterruptController();
   initializeTimer();
   initializeRealtimeClock();

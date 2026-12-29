@@ -63,9 +63,11 @@ void raise(unsigned line) {
 }
 
 std::atomic<unsigned> Arrivals;
+std::atomic<unsigned> ArrivedOn;
 
 bool countArrival(void *) {
-  Arrivals.fetch_add(1, std::memory_order_relaxed);
+  ArrivedOn.store(currentPcb()->number, std::memory_order_relaxed);
+  Arrivals.fetch_add(1, std::memory_order_release);
   return true;
 }
 
@@ -100,7 +102,10 @@ void testLevels() {
         // Interrupts every processor, this one included, and returns once each has answered.
         ipiCall([](void *) {});
 
-        if (Arrivals.load(std::memory_order_relaxed) != round - 1) {
+        // Apple's controller gives a line to any processor that will have it, so another may have
+        // taken this one.
+        if ((Arrivals.load(std::memory_order_acquire) != round - 1) &&
+            (ArrivedOn.load(std::memory_order_relaxed) == currentPcb()->number)) {
           panic("An interrupt arrived at a protection level that holds it out");
         }
       }

@@ -89,6 +89,10 @@ public:
   BootArchive() = default;
   BootArchive(const void *base, size_t size);
 
+  // How long the archive that starts at `base` is, from its header, for finding what follows it.
+  // Zero if the `available` bytes there do not start one.
+  static uint64_t length(const void *base, size_t available);
+
   bool valid() const { return status_ == BootArchiveStatus::kSuccess; }
   explicit operator bool() const { return valid(); }
   BootArchiveStatus status() const { return status_; }

@@ -52,10 +52,10 @@ void restoreInterrupts(uint64_t daif) { asm volatile("msr daif, %0" ::"r"(daif) 
 void sendDeferredLocked(ProcessorControlBlock &block) {
   auto deferred = std::exchange(block.deferredDispatch, 0);
   if (deferred & kDeferredScheduler) {
-    sendInterrupt(block.apicId, kSchedulerInterrupt);
+    sendInterrupt(block, kSchedulerInterrupt);
   }
   if (deferred & kDeferredDpc) {
-    sendInterrupt(block.apicId, kDpcInterrupt);
+    sendInterrupt(block, kDpcInterrupt);
   }
 }
 } // namespace
@@ -320,7 +320,7 @@ void invokeScheduler(int number) {
     deferDispatch(kDeferredScheduler);
     return;
   }
-  sendInterrupt(pcb(number)->apicId, kSchedulerInterrupt);
+  sendInterrupt(*pcb(number), kSchedulerInterrupt);
 }
 
 void invokeDpc(int number) {
@@ -328,7 +328,7 @@ void invokeDpc(int number) {
     deferDispatch(kDeferredDpc);
     return;
   }
-  sendInterrupt(pcb(number)->apicId, kDpcInterrupt);
+  sendInterrupt(*pcb(number), kDpcInterrupt);
 }
 
 // Runs `function` on every processor, including this one, and returns when all have finished. Works
@@ -359,7 +359,7 @@ void ipiCall(IpiFunction function, void *context) {
 
   // Every other processor, then this one, which has just added itself to the list above.
   sendInterruptToOthers(kIpiInterrupt);
-  sendInterrupt(currentPcb()->apicId, kIpiInterrupt);
+  sendInterrupt(*currentPcb(), kIpiInterrupt);
 
   while (currentPcb()->ipiOutstandingProcessors.load(std::memory_order_acquire) != 0) {
     cpuRelax();

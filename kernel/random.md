@@ -31,7 +31,7 @@ The kernel's own reads do not wait.
 | RDSEED, falling back to RDRAND | `processorRandom` on x86-64, at `initializeRandom` | 64 bits per value |
 | RNDR | `processorRandom` on aarch64, at `initializeRandom` | 64 bits per value |
 | UEFI `EFI_RNG_PROTOCOL` | PC loader, consumed after `initializeRandom` | 256 bits on a successful 32-byte seed |
-| `/chosen/rng-seed` | qemuarm64 `addDevicetreeSeed`, then zeroed in the blob | all of it |
+| `/chosen/rng-seed` | arm64 `addDevicetreeSeed`, then zeroed in the blob | all of it |
 | A driver holding `seed-random` | `randomAdd` system call; VirtioEntropy adds 64 bytes per device it binds, and the TPM driver 32 of TPM2_GetRandom ([drivers/tpm.md](../drivers/tpm.md)) | all of it |
 
 x86-64 refuses processor values of all zeroes or all ones even when the carry flag reports

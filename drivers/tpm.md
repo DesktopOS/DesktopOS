@@ -73,7 +73,7 @@ lockout, so the class is not for programs.
 `tpm-tis-device` on the virt board. `--tpm crb` puts it behind `tpm-crb` instead, on the PC only. A
 change to the driver has to pass a test run with each. The virt board puts its TPM on its platform
 bus, a `simple-bus` whose `ranges` move it to `0x0c000000`, which the kernel's device tree walk
-translates ([devicetree.cpp](../kernel/machine/qemuarm64/devicetree.cpp)).
+translates ([devicetree.cpp](../kernel/machine/arm64/devicetree.cpp)).
 Its physical presence interface is turned off where QEMU gives it one, since Hypervisor.framework
 refuses to map that page of RAM, being smaller than its own 16 KB pages.
 

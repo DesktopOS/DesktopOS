@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <arch/interrupt_lines.h>
 #include <cstdint>
 #include <desktop/types.h>
 #include <kernel/memory.h>
@@ -17,16 +18,6 @@
 // provides, and the calls that reach whichever one the board has. The handlers and their dispatch,
 // in interrupt_controller.cpp, are the same for all of them.
 namespace desktop::kernel {
-// Interrupt numbers, which mean the same kind of interrupt whatever the controller. The first
-// sixteen are software's, which processors raise on each other; the next sixteen are private to
-// each processor, where the timers arrive; and from 32 up to wiredInterruptLineCount() are the
-// lines devices are wired to. Message interrupts that are not wired lines follow those, so that PCI
-// and driver code need not know how the controller numbers them.
-constexpr unsigned kSoftwareInterruptCount = 16;
-constexpr unsigned kPrivateInterruptBase = 16;
-constexpr unsigned kSharedInterruptBase = 32;
-constexpr unsigned kMessageInterruptCount = 32;
-
 // The software interrupts the kernel uses: one makes a processor re-examine what it should run, one
 // makes it run its DPCs. The counterparts of the x86-64 scheduler and DPC vectors, with priorities
 // from the same levels.
@@ -43,6 +34,7 @@ constexpr unsigned kHaltInterrupt = 3;
 // What InterruptController::acknowledge returns when nothing is pending.
 constexpr unsigned kNoInterrupt = ~0u;
 
+struct ProcessorControlBlock;
 struct TrapFrame;
 
 // What an interrupt controller's driver provides. The numbers it is given are always ones it can
@@ -70,9 +62,9 @@ struct InterruptController {
   // Raises a wired line from software.
   void (*setPending)(unsigned interrupt);
 
-  // Raises a software interrupt on the processor with `affinity`, which may be this one, or on
-  // every processor but this one.
-  void (*send)(uint64_t affinity, unsigned interrupt);
+  // Raises a software interrupt on `target`, which may be this processor, or on every processor
+  // but this one.
+  void (*send)(ProcessorControlBlock &target, unsigned interrupt);
   void (*sendOthers)(unsigned interrupt);
 
   // Keeps the interrupts `level` holds out from arriving once `frame` is returned to: by the
@@ -132,17 +124,16 @@ void initializeProcessorInterrupts();
 // separately, through installInterruptHandler.
 void enableInterrupt(unsigned interrupt, Irql irql);
 
-// Raises a software interrupt on the processor with the given affinity, or on every processor but
-// this one.
-void sendInterrupt(uint64_t affinity, unsigned interrupt);
+// Raises a software interrupt on a processor, or on every processor but this one.
+void sendInterrupt(ProcessorControlBlock &target, unsigned interrupt);
 void sendInterruptToOthers(unsigned interrupt);
 
 // Raises a wired line from software, the only way to deliver one nothing is wired to. Only for the
 // interrupt object's self test.
 void setInterruptPending(unsigned interrupt);
 
-// This processor's affinity from MPIDR_EL1: how targets are named above, and where wired lines are
-// routed.
+// This processor's affinity from MPIDR_EL1, which is how a wired line's or a message's target is
+// named above.
 inline uint64_t readAffinity() {
   uint64_t mpidr;
   asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));

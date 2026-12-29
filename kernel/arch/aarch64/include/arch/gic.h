@@ -9,6 +9,7 @@
 #pragma once
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/boot.h>
 #include <kernel/memory.h>
 #include <kernel/processor.h>
 
@@ -36,15 +37,16 @@ static_assert(priorityForIrql(Irql::kTimer) < priorityForIrql(Irql::kSync));
 
 // Makes the GIC at the addresses the devicetree gives the board's interrupt controller: the
 // distributor, shared by every processor, and the redistributor region, one frame per processor.
-void initializeGic(physaddr_t distributor, physaddr_t redistributor);
+void initializeGic(const boot::MemoryRange &distributor, const boot::MemoryRange &redistributors);
 
 // Builds the ITS tables the firmware describes and connects its LPIs to the message lines. On
 // failure, message interrupts are unavailable but wired interrupts still work.
-bool initializeIts(physaddr_t registers, physaddr_t redistributors, uint32_t requesterBase,
-                   uint32_t deviceBase, uint32_t requesterCount, uint32_t requesterMask);
+bool initializeIts(const boot::MemoryRange &registers, const boot::MemoryRange &redistributors,
+                   uint32_t requesterBase, uint32_t deviceBase, uint32_t requesterCount,
+                   uint32_t requesterMask);
 
 // The other kind of message interrupt, and the only one available to a guest whose GIC is the
 // host's: a register frame devices write an interrupt number into, which raises that wired line.
 // False if the frame describes no usable range; wired interrupts still work.
-bool initializeV2m(physaddr_t registers);
+bool initializeV2m(const boot::MemoryRange &registers);
 } // namespace desktop::kernel
