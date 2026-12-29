@@ -82,9 +82,14 @@ int usage(int status) {
           "  <window>  its number, application or title\n"
           "  --here    fail where the windows are out of reach, instead of opening Text UI\n"
           "\n"
-          "  Tab and the arrows move, Enter uses a control, q leaves a window, Ctrl+C quits.\n"
-          "  h hides the window, v goes to it, x closes it.\n"
-          "  Prints the window once when input or output is not a terminal.\n");
+          "keys:\n"
+          "  Tab, arrows  move between controls\n"
+          "  Enter        use a control\n"
+          "  h, v, x      hide, view or close the window\n"
+          "  q            go back, or quit\n"
+          "  Ctrl+C       quit\n"
+          "\n"
+          "Prints the window once when input or output is not a terminal.\n");
   return status;
 }
 
@@ -620,7 +625,7 @@ private:
         co_return;
       }
     }
-    say(hidden ? entry.name + " does not offer its controls. v views it."
+    say(hidden ? entry.name + " does not offer its controls. Press v to view it."
                : entry.name + " opened no window.");
     look();
   }
@@ -703,9 +708,9 @@ private:
     auto dialog = waiting && waiting->kind == automation::Kind::Dialog;
     view_.closes(shown_ != chosen_ || (waiting && !dialog));
     if (dialog) {
-      view_.say("A dialog is waiting: " + titleOf(*waiting) + ". v views it.");
+      view_.say("A dialog is waiting: " + titleOf(*waiting) + ". Press v to view it.");
     } else if (waiting) {
-      view_.say("A menu is open in the window. Escape closes it.");
+      view_.say("A menu is open in the window. Press Escape to close it.");
     }
     // The windows there are keys for: the one shown, or in the lists the row's, and beside the
     // applications the last opened that cannot be shown here.

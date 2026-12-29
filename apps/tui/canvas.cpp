@@ -46,6 +46,14 @@ int columnsOf(std::string_view text) {
   return columns;
 }
 
+int columnsOf(const std::vector<Span> &line) {
+  int columns = 0;
+  for (const auto &span : line) {
+    columns += columnsOf(span.text);
+  }
+  return columns;
+}
+
 std::vector<std::string> wrapped(std::string_view text, int width) {
   width = std::max(1, width);
   std::vector<std::string> lines;
@@ -161,6 +169,18 @@ void Canvas::put(int row, int column, std::string_view text, const Style &style,
       cell->text = "…";
       cell->style = style;
     }
+  }
+}
+
+void Canvas::put(int row, int column, const std::vector<Span> &line, int limit) {
+  for (const auto &span : line) {
+    put(row, column, span.text, span.style, limit);
+    auto columns = columnsOf(span.text);
+    if (columns > limit) {
+      return;
+    }
+    column += columns;
+    limit -= columns;
   }
 }
 

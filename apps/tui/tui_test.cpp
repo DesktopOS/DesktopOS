@@ -381,13 +381,13 @@ void acting() {
             press(view, "q").empty() && view.leaving() == View::Leaving::Window,
         "q leaves from a field no one is typing in");
   auto quits = viewOf(form());
-  check(find(quits.draw(100, 24).canvas, "q leaves") == At{0, 92} &&
-            find(quits.draw(12, 24).canvas, "q leaves") == At{0, 4},
+  check(find(quits.draw(100, 24).canvas, "q Back") == At{0, 94} &&
+            find(quits.draw(12, 24).canvas, "q Back") == At{0, 6},
         "the first line says how to leave, however narrow");
   press(quits, "\t\r");
-  check(find(quits.draw(100, 24).canvas, "q leaves").row < 0, "but not while q is typed");
+  check(find(quits.draw(100, 24).canvas, "q Back").row < 0, "but not while q is typed");
   quits.open("Settings", {.quits = true});
-  check(find(quits.draw(100, 24).canvas, "q quits").row == 0, "or that it ends the program");
+  check(find(quits.draw(100, 24).canvas, "q Quit").row == 0, "or that it ends the program");
 
   window = form();
   auto &spin = window.children[1].children[1];
@@ -578,7 +578,7 @@ void pictures() {
 // The keys for the window itself, from the control the keyboard is on.
 void windowKeys() {
   auto view = viewOf(form());
-  check(press(view, "\thvx").empty() && find(view.draw(100, 24).canvas, "h hides").row < 0,
+  check(press(view, "\thvx").empty() && find(view.draw(100, 24).canvas, "h Hide").row < 0,
         "with no window for them, the keys for one do nothing");
   auto on = view.focus();
   view.has({{.on = on, .hidden = false}, {.on = "size", .hidden = true}});
@@ -586,15 +586,17 @@ void windowKeys() {
                                           Request{.kind = Request::Kind::Visit, .path = on},
                                           Request{.kind = Request::Kind::Close, .path = on}},
         "h hides the window, v goes to it and x closes it");
-  check(find(view.draw(100, 24).canvas, "h hides  v views  x closes  q leaves").row == 0,
+  check(find(view.draw(100, 24).canvas, "h Hide  v View  x Close  q Back").row == 0,
         "which the first line says");
+  check(view.draw(100, 24).canvas.drawn(0).contains("\033[0;1mv\033[0;90m View\033[0m  "),
+        "with the keys standing out");
   press(view, "\t");
   check(press(view, "h").empty(), "but not from a control they are not for");
   view.has({{.on = "", .hidden = true}});
-  check(press(view, "h").size() == 1 && find(view.draw(100, 24).canvas, "h unhides").row == 0,
+  check(press(view, "h").size() == 1 && find(view.draw(100, 24).canvas, "h Unhide").row == 0,
         "one hidden is brought back, from any control");
   press(view, "\033[Z\r");
-  check(press(view, "hx").empty() && find(view.draw(100, 24).canvas, "h unhides").row < 0,
+  check(press(view, "hx").empty() && find(view.draw(100, 24).canvas, "h Unhide").row < 0,
         "and while something is typed they are letters");
 }
 
@@ -602,14 +604,14 @@ void closing() {
   View view;
   view.open("Ask", {.closes = true});
   view.show(form());
-  check(find(view.draw(100, 24).canvas, "Esc cancels  q leaves").row == 0,
+  check(find(view.draw(100, 24).canvas, "Esc Cancel  q Back").row == 0,
         "the first line says that Escape closes a dialog");
   check(press(view, "\t\r\033").empty() &&
             press(view, "\033") == std::vector{Request{.kind = Request::Kind::Dismiss}},
         "Escape stops typing, and then closes it");
   view.has({{.on = "", .hidden = true}});
-  check(find(view.draw(100, 24).canvas, "x closes  Esc cancels  q leaves").row == 0 &&
-            find(view.draw(40, 24).canvas, "Esc cancels  q leaves").row == 0,
+  check(find(view.draw(100, 24).canvas, "x Close  Esc Cancel  q Back").row == 0 &&
+            find(view.draw(40, 24).canvas, "Esc Cancel  q Back").row == 0,
         "beside the keys for the window, which give way first");
   view.closes(false);
   check(press(view, "\033").empty(), "there is nothing else for it to close");

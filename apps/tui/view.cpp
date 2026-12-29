@@ -57,6 +57,17 @@ const Node *focusedIn(const Node &node) {
   return nullptr;
 }
 
+// Adds keys and what they do to the end of a line, the keys standing out.
+void append(std::vector<Span> &line, const std::vector<Shortcut> &shortcuts) {
+  for (const auto &[key, does] : shortcuts) {
+    if (!line.empty()) {
+      line.push_back({"  "});
+    }
+    line.push_back({key, {.bold = true}});
+    line.push_back({" " + does, {.faint = true}});
+  }
+}
+
 // What of some text a field can hold: no line break or other control character.
 std::string typable(std::string_view text) {
   std::string result;
@@ -579,7 +590,7 @@ std::vector<Request> View::press(const Key &key) {
         type(*node, {});
         return pressTyping(key);
       }
-      say("Enter starts typing.");
+      say("Press Enter to type.");
     }
     return {};
   case Kind::Paste:
@@ -599,22 +610,26 @@ std::vector<Request> View::press(const Key &key) {
 
 // What the last line says of the control with the keyboard: what its keys do while it is being
 // changed, or what it holds that its drawing does not say, and its tooltip.
-std::string View::hint() const {
+std::vector<Span> View::hint() const {
   if (!message_.empty()) {
-    return message_;
+    return {{message_}};
   }
+  std::vector<Span> line;
   if (list_) {
-    return "Enter chooses. Escape closes the list.";
+    append(line, {{"Enter", "Choose"}, {"Esc", "Close"}});
+    return line;
   }
   if (look_.typing) {
-    return "Enter sets it. Escape leaves it as it was.";
+    append(line, {{"Enter", "Set"}, {"Esc", "Cancel"}});
+    return line;
   }
   if (look_.column) {
-    return "Left and Right choose a column. Enter sorts by it. Escape goes back.";
+    append(line, {{"Left/Right", "Choose column"}, {"Enter", "Sort"}, {"Esc", "Back"}});
+    return line;
   }
   const auto *node = focused();
   if (!node) {
-    return {};
+    return line;
   }
   std::string said;
   switch (node->role) {
@@ -632,9 +647,6 @@ std::string View::hint() const {
     } else if (node->table) {
       said = std::to_string(node->table->count) + (node->table->count == 1 ? " row" : " rows");
     }
-    if (node->table && node->table->sorts && node->table->count > 0) {
-      said += "  s sorts";
-    }
     break;
   case Role::TextField:
     if (multiline(*node)) {
@@ -646,10 +658,16 @@ std::string View::hint() const {
   default:
     break;
   }
-  if (!node->description.empty() && node->description != node->name) {
-    said += (said.empty() ? "" : "  ") + node->description;
+  if (!said.empty()) {
+    line.push_back({said});
   }
-  return said;
+  if (node->role == Role::Table && node->table && node->table->sorts && node->table->count > 0) {
+    append(line, {{"s", "Sort"}});
+  }
+  if (!node->description.empty() && node->description != node->name) {
+    line.push_back({(line.empty() ? "" : "  ") + node->description});
+  }
+  return line;
 }
 
 const View::Real *View::real() const {
@@ -659,20 +677,22 @@ const View::Real *View::real() const {
 }
 
 // The keys the first line gives, the way out of the window last.
-std::vector<std::string> View::keys() const {
-  std::vector<std::string> keys = {"Tab moves", "Enter uses"};
+std::vector<Shortcut> View::keys() const {
+  std::vector<Shortcut> keys = {{"Tab", "Move"}, {"Enter", "Use"}};
   if (list_ || look_.typing) {
     // Letters are typed.
-    keys.push_back("Ctrl+C quits");
+    keys.push_back({"Ctrl+C", "Quit"});
     return keys;
   }
   if (const auto *window = real()) {
-    keys.insert(keys.end(), {window->hidden ? "h unhides" : "h hides", "v views", "x closes"});
+    keys.push_back({"h", window->hidden ? "Unhide" : "Hide"});
+    keys.push_back({"v", "View"});
+    keys.push_back({"x", "Close"});
   }
   if (ways_.closes) {
-    keys.push_back("Esc cancels");
+    keys.push_back({"Esc", "Cancel"});
   }
-  keys.push_back(ways_.quits ? "q quits" : "q leaves");
+  keys.push_back({"q", ways_.quits ? "Quit" : "Back"});
   return keys;
 }
 
@@ -753,18 +773,17 @@ View::Screen View::draw(int width, int height) {
   }
   if (around) {
     // As many keys as there is room for beside the title, and the way out whatever that is cut to.
-    std::string said;
-    auto all = keys();
-    for (auto key = all.rbegin(); key != all.rend(); ++key) {
-      auto more = said.empty() ? *key : *key + "  " + said;
-      if (!said.empty() && columnsOf(title_) + 2 + columnsOf(more) > width) {
+    std::vector<Span> said;
+    for (auto shown = keys(); !shown.empty(); shown.erase(shown.begin())) {
+      said.clear();
+      append(said, shown);
+      if (columnsOf(title_) + 2 + columnsOf(said) <= width) {
         break;
       }
-      said = std::move(more);
     }
     screen.canvas.put(0, 0, title_, {.bold = true}, std::max(0, width - columnsOf(said) - 2));
-    screen.canvas.put(0, width - columnsOf(said), said, {.faint = true}, columnsOf(said));
-    screen.canvas.put(height - 1, 0, hint(), {}, width);
+    screen.canvas.put(0, width - columnsOf(said), said, columnsOf(said));
+    screen.canvas.put(height - 1, 0, hint(), width);
   }
   if (list_) {
     drawList(screen.canvas, top, top + inside);

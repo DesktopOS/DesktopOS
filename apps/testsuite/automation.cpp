@@ -238,13 +238,24 @@ public:
     return started;
   }
 
-  // Whether it has drawn `text` since keys were last typed.
+  // Whether it has drawn `text`, in whatever styles, since keys were last typed.
   bool draws(std::string_view text) {
     char buffer[4096];
     for (ssize_t count; (count = read(master_, buffer, sizeof buffer)) > 0;) {
       drawn_.append(buffer, static_cast<size_t>(count));
     }
-    return drawn_.contains(text);
+    std::string plain;
+    for (size_t at = 0; at < drawn_.size();) {
+      if (drawn_.compare(at, 2, "\033[") == 0) {
+        auto end = drawn_.find_first_not_of("0123456789;", at + 2);
+        if (end != drawn_.npos && drawn_[end] == 'm') {
+          at = end + 1;
+          continue;
+        }
+      }
+      plain += drawn_[at++];
+    }
+    return plain.contains(text);
   }
   bool type(std::string_view keys) {
     drawn_.clear();
@@ -298,7 +309,7 @@ base::Async<bool> tuiOnTerminal(Test &test, Model &model, ui::WindowHost &host,
   model.asking = true;
   model.dismissed = false;
   host.invalidate();
-  test.check(co_await test.until([&] { return tui.draws("[Agree]") && tui.draws("Esc cancels"); }),
+  test.check(co_await test.until([&] { return tui.draws("[Agree]") && tui.draws("Esc Cancel"); }),
              "tui shows a dialog the window opens");
   test.check(tui.type("\033") && co_await test.until([&] { return model.dismissed; }) &&
                  !model.agreed && co_await test.until([&] { return tui.draws("Order"); }),
@@ -377,12 +388,12 @@ base::Async<bool> hides(Test &test, automation::Desktop &desktop,
     test.check(false, "tui could not be started");
     co_return false;
   }
-  test.check(co_await test.until([&] { return tui.draws("h hides"); }) && tui.type("h") &&
+  test.check(co_await test.until([&] { return tui.draws("h Hide"); }) && tui.type("h") &&
                  co_await settingsBecomes(test, desktop, hidden) &&
-                 co_await test.until([&] { return tui.draws("h unhides"); }),
+                 co_await test.until([&] { return tui.draws("h Unhide"); }),
              "tui hides the window it shows");
   test.check(tui.type("h") && co_await settingsBecomes(test, desktop, back) &&
-                 co_await test.until([&] { return tui.draws("h hides"); }),
+                 co_await test.until([&] { return tui.draws("h Hide"); }),
              "and brings it back");
   test.check(tui.type("h") && co_await settingsBecomes(test, desktop, hidden) &&
                  co_await tui.ends("\003") && co_await settingsBecomes(test, desktop, back),
@@ -402,7 +413,7 @@ base::Async<bool> choosesSettings(Test &test, OnTerminal &tui) {
     auto position = "Row " + std::to_string(row) + " of ";
     chosen = tui.type("\033[B") && co_await test.until([&] { return tui.draws(position); });
   }
-  co_return chosen &&tui.type("\r") && co_await test.until([&] { return tui.draws("q leaves"); });
+  co_return chosen &&tui.type("\r") && co_await test.until([&] { return tui.draws("q Back"); });
 }
 
 // Uses tui with Settings: running already, as the suite starts it, and then opened from the list.
@@ -423,7 +434,7 @@ base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop,
     co_return false;
   }
   test.check(co_await choosesSettings(test, tui), "an application running already is shown in tui");
-  test.check(tui.type("q") && co_await test.until([&] { return tui.draws("q quits"); }),
+  test.check(tui.type("q") && co_await test.until([&] { return tui.draws("q Quit"); }),
              "q goes back to the lists");
   test.check(co_await tui.ends("q"), "and from them ends tui");
   (void)kill(static_cast<pid_t>(settings), SIGKILL);
@@ -466,7 +477,7 @@ base::Async<bool> tuiOpens(Test &test, automation::Desktop &desktop,
     }
     test.check(again.type("x") && co_await settingsBecomes(test, desktop, gone),
                "x closes the window");
-    test.check(co_await test.until([&] { return again.draws("q quits"); }) &&
+    test.check(co_await test.until([&] { return again.draws("q Quit"); }) &&
                    co_await again.ends("q"),
                "which leaves the lists");
   }

@@ -36,6 +36,11 @@ struct Request {
   bool operator==(const Request &) const = default;
 };
 
+// A key, and what it does as an imperative: `q` and `Quit`.
+struct Shortcut {
+  std::string key, does;
+};
+
 // A window's controls on a terminal's screen, with a keyboard of their own: which control has it,
 // what is being typed and what list is open are kept here, and the window hears only what is asked
 // of its controls. See apps/tui/README.md#keys.
@@ -123,9 +128,9 @@ private:
   std::vector<Request> pressHeader(const Key &key);
   std::vector<Request> pressOutline(const description::Node &node, bool right) const;
   void drawList(Canvas &canvas, int top, int bottom) const;
-  std::string hint() const;
+  std::vector<Span> hint() const;
   const Real *real() const;
-  std::vector<std::string> keys() const;
+  std::vector<Shortcut> keys() const;
 
   std::string title_;
   Ways ways_;

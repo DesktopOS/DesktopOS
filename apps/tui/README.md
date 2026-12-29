@@ -81,10 +81,11 @@ typing reaches the window when it is finished.
 | v | Goes to the window |
 | x | Closes the window |
 | Ctrl+L | Draws the screen again |
-| q | Leaves the window, for the one that opened it, or for the lists if it was chosen there |
+| q | Goes back to the window that opened this one, or to the lists if it was chosen there; or else quits |
 | Ctrl+C | Quits |
 
-The first line always says how to leave, and as many of the other keys as fit beside the title.
+The first line always says how to leave, and as many of the other keys as fit beside the title. Here
+and on the last line a key is bold, and what it does is gray after it.
 Letters are `tui`'s own until Enter starts typing, so `q` works wherever the keyboard is but while
 something is being typed.
 

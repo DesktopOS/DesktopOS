@@ -17,8 +17,8 @@
 namespace desktop::tui {
 
 // How a cell is drawn. `field` is the underline of what takes text, which a row's plain text says
-// with underscores; `faint` is the terminal's gray, for what cannot be used; and `color` fills the
-// cell with one of its own, 0xRRGGBB, and `ink` draws its character in one.
+// with underscores; `faint` is the terminal's gray, for what cannot be used and what a key does;
+// and `color` fills the cell with one of its own, 0xRRGGBB, and `ink` draws its character in one.
 struct Style {
   bool bold = false;
   bool underline = false;
@@ -30,9 +30,16 @@ struct Style {
   bool operator==(const Style &) const = default;
 };
 
+// Some of a line's text, in one style.
+struct Span {
+  std::string text;
+  Style style = {};
+};
+
 // The columns text takes, and the lines it breaks into at spaces to fit `width`, a longer word cut
 // where it must be. What does not print counts as the space it is drawn as.
 int columnsOf(std::string_view text);
+int columnsOf(const std::vector<Span> &line);
 std::vector<std::string> wrapped(std::string_view text, int width);
 
 // A rectangle of cells, each a character with what combines with it.
@@ -48,6 +55,7 @@ public:
   // A character that does not print, as an escape is, becomes a space, so nothing a window says of
   // itself reaches the terminal as anything but text. What is outside the canvas is left out.
   void put(int row, int column, std::string_view text, const Style &style, int limit);
+  void put(int row, int column, const std::vector<Span> &line, int limit);
 
   // Draws a picture with its top left corner at a cell, a pixel to a column and two to a row.
   void draw(int row, int column, const description::Pixels &pixels);
