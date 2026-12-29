@@ -397,6 +397,7 @@ do_exec_pty(struct ssh *ssh, Session *s, const char *command)
     s->ptymaster = ptymaster;
     session_set_fds(ssh, s, s->ptyfd, fdout, -1, 1, 1);
     channel_register_filter(ssh, s->chanid, terminal_output, NULL, NULL, NULL);
+    session_started(s->chanid);
     return 0;
 }
 """

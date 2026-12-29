@@ -74,13 +74,13 @@ other applications' windows, which a program may do only when it is
 [opened as itself](open.md#opening-an-application), and a program opened from a shell on the desktop
 gets a Terminal's window of its own. Someone logged in would not see that window, so in a remote
 session the Open service gives the program a second terminal over the connection instead. This is
-what `tui` typed at a session's prompt does, and it works for every program the launcher starts in
-a Terminal.
+what `tui` does, typed at a session's prompt or given to `ssh -t`, and it works for every program the
+launcher starts in a Terminal.
 
 1. The Loader refuses the launch with `kRemote`, since the program would need a Terminal's window.
 2. The Open service asks SshServer for a terminal (`Ssh.terminal`, for a caller given
    `ssh:terminal`), and SshServer asks SshSession, which opens one over the terminal the client last
-   typed at.
+   opened or typed at.
 3. The program starts on it as itself, bounded by its own declaration, and hears of Ctrl-C, the
    terminal's size and a lost connection. The caller is told it runs there (`attached`) and waits.
 4. When every program on it has ended, the client's terminal is the shell's again.

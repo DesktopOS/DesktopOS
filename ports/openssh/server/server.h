@@ -54,7 +54,9 @@ void session_after_wait(struct ssh *, struct pollfd *);
  */
 pid_t session_run(int channel, const char *command, int master, int slave);
 
-/* That the client's terminal has another size, and that a session has let go of its own. */
+/* That a session has started on a terminal of the client's, that the terminal has another size, and
+ * that the session has let go of it. */
+void session_started(int channel);
 void session_resized(int channel, unsigned rows, unsigned columns);
 void session_released(int channel);
 

@@ -366,6 +366,11 @@ int useSshServer() {
       kPrompt + R"(", "exit 4\n"]])");
   suite.expect((said.status == 4) && !contains(said, "early"), "Text UI in a session", said);
 
+  // The same as the command of the login, before anything is typed.
+  said = suite.login(
+      R"("kind": "terminal", "command": "tui", "steps": [["Application", "\u0003", 1]])");
+  suite.expect(!said.status && contains(said, "Application"), "Text UI as a command", said);
+
   // `run`: a program as itself on the session's terminal, told of its size and of Ctrl-C, whose
   // status is the login's.
   said = suite.login(

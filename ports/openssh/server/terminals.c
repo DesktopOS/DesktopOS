@@ -67,8 +67,8 @@ extern struct ssh *the_active_state;
 
 static uint32_t last_number;
 
-/* The channel with a terminal that the client last typed at. */
-static int typed_at = -1;
+/* The channel with a terminal that the client last opened or typed at. */
+static int used_last = -1;
 
 static struct over *over_channel(int channel) {
   int at;
@@ -128,8 +128,8 @@ static void close_over(struct ssh *ssh, struct over *over) {
     fatal_fr(r, "channel %d", c->self);
 }
 
-/* Opens a second terminal over the one the client last typed at. The shell's output is held back
- * from here on. */
+/* Opens a second terminal over the one the client last opened or typed at. The shell's output is
+ * held back from here on. */
 static void open_over(struct ssh *ssh) {
   unsigned rows, columns;
   const char *type, *color;
@@ -137,10 +137,10 @@ static void open_over(struct ssh *ssh) {
   Channel *c;
   int at;
 
-  c = channel_lookup(ssh, typed_at);
+  c = channel_lookup(ssh, used_last);
   if (c == NULL || c->type != SSH_CHANNEL_OPEN || c->istate != CHAN_INPUT_OPEN || c->rfd == -1 ||
       !session_terminal(c->self, &rows, &columns, &type, &color)) {
-    say_opened(over_channel(typed_at) != NULL ? SSH_IN_USE : SSH_NO_TERMINAL, NULL, NULL);
+    say_opened(over_channel(used_last) != NULL ? SSH_IN_USE : SSH_NO_TERMINAL, NULL, NULL);
     return;
   }
   for (at = 0; at < SESSION_SECONDS && over == NULL; at++)
@@ -273,6 +273,9 @@ pid_t session_run(int channel, const char *command, int master, int slave) {
   return RUN_FIRST - run->number;
 }
 
+/* A command given to ssh may ask for a second terminal before anything is typed. */
+void session_started(int channel) { used_last = channel; }
+
 void session_resized(int channel, unsigned rows, unsigned columns) {
   struct over *over = over_channel(channel);
 
@@ -321,7 +324,7 @@ int session_input_data(int type, uint32_t sequence, struct ssh *ssh) {
   packet = sshpkt_ptr(ssh, &length);
   if (length >= 4 && (c = channel_lookup(ssh, PEEK_U32(packet))) != NULL) {
     if (c->isatty)
-      typed_at = c->self;
+      used_last = c->self;
     over = over_channel(c->self);
   }
   if (over == NULL)
