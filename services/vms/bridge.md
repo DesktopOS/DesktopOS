@@ -268,6 +268,13 @@ GTK 3's and Qt's 30 to 40, Firefox 20 and GTK 4's 12. The host does the coasting
 the bridge tells a program that the fingers stopped only a quarter of a second after the last
 movement, when the program no longer coasts on by itself.
 
+[Text no key typed](../windows.md#inserted-text), such as an emoji, goes to a Wayland program as an
+input method's would, by text-input-v3, once it says that the field a person is in takes text. Where
+none does within a tenth of a second, and in any X11 program, it is pasted: the bridge copies and
+selects it in Linux, sends Shift+Insert, and puts back what was copied and selected half a second
+after the program read it, or two seconds later where none did. The host's clipboard and its history
+have no part in it. A Linux program that pastes within that time pastes the text too.
+
 A program that locks the pointer [captures](../windows.md#relative-pointer-capture) the host's, and
 one that inhibits shortcuts captures [the keyboard](../windows.md#keyboard-capture). Cursors a
 program names are the host's; one it draws is shown as it drew it.
@@ -303,7 +310,9 @@ window text follows GTK's. The fonts themselves are the [desktop's](../vms.md#fo
 ## Limitations
 
 - A process started by root in an environment cannot open X11 windows.
-- There is no accessibility, and there are no input methods.
+- There is no accessibility, and there are no input methods of Linux's.
+- Once text is [pasted](#input) for a program, what an X11 program had copied is offered again only
+  in the forms the host's clipboard has, and what one had selected is no longer selected.
 - A file dialog chooses one file, where a program asks for several.
 - A program that saves through a temporary file beside the one chosen cannot outside a shared
   folder.

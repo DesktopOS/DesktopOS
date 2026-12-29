@@ -32,6 +32,7 @@
 #include <vms/bridge.h>
 #include <window.rpc.h>
 #include <window/drag.h>
+#include <window/insertion.h>
 #include <window/window.h>
 
 namespace desktop::vms::worker {
@@ -59,6 +60,8 @@ constexpr uint32_t kTenBitPixels = fourLetters("XR30");
 // A list of files, by their addresses, as Linux's programs copy and drag them, and the host's
 // beside its own.
 constexpr char kFileList[] = "text/uri-list";
+
+static_assert(DESKTOP_BRIDGE_MOST_INSERTION == window::kMaximumInsertion);
 
 // The screen Linux's programs are told of where the compositor does not say.
 constexpr desktop_bridge_welcome kUnknownScreen = {DESKTOP_BRIDGE_VERSION, 1280, 800, 120, 0};
@@ -1402,6 +1405,11 @@ private:
     case window::Input::kSettings:
       chord(*shown, kKeyComma, true, false);
       break;
+    case window::Input::kText: {
+      desktop_bridge_window message = {shown->id};
+      send(DESKTOP_BRIDGE_INSERT, message, event.text);
+      break;
+    }
     case window::Input::kChord:
       chord(*shown, linuxKey(static_cast<::Key>(event.key)), true, event.shift);
       break;

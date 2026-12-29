@@ -83,6 +83,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_CHOSEN = 74,
   DESKTOP_BRIDGE_ANSWERED = 75,
   DESKTOP_BRIDGE_TRAY_USED = 76,
+  DESKTOP_BRIDGE_INSERT = 77,
 };
 
 // HELLO: the first message, sent once the bridge is connected. `instance` is a number the bridge
@@ -345,6 +346,11 @@ enum desktop_bridge_input_kind {
   // The drag that came from this window ended with the action in `code`, or none.
   DESKTOP_BRIDGE_DRAG_ENDED = 16,
 };
+
+// INSERT: text for the window that no key typed, such as an emoji, which the program puts where a
+// person is typing. A desktop_bridge_window, after which at most DESKTOP_BRIDGE_MOST_INSERTION
+// bytes of UTF-8 follow, with no control character.
+#define DESKTOP_BRIDGE_MOST_INSERTION 1024u
 
 enum desktop_bridge_scroll {
   DESKTOP_BRIDGE_WHEEL = 0,

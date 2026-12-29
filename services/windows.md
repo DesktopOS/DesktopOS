@@ -1714,7 +1714,8 @@ for the window from the desktop's own surfaces. A client treats it as typed text
 whatever modifiers are held. It can be several characters, or one of several code points, such as a
 flag, and arrives whole, in order with other input. The toolkit gives it to the focused control
 ([text editing](../library/ui/README.md#text-editing)) and the Terminal to its program
-([inserted text](terminal.md#inserted-text)); a program with no use for it ignores it.
+([inserted text](terminal.md#inserted-text)), and Linux's programs in a virtual machine have it
+[from their window bridge](vms/bridge.md#input). A program with no use for it ignores it.
 
 `Compositor.insertText` sends one to the window that was [current](#the-current-window) when it was
 asked, once that has the focus again and within a second, so the surface that asks can close first;
