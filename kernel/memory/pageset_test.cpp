@@ -75,12 +75,15 @@ void checkContiguous(size_t size, physaddr_t limit) {
 
 // A scattered pageset is one allocation per logical page. The list a driver receives must describe
 // the same order faulting sees, and sorting must not lose or duplicate a frame.
-void checkScatter(size_t size, physaddr_t limit) {
+//
+// With `leastOrder`, each run of that many pages has to be one an IOMMU can map with one entry.
+void checkScatter(size_t size, physaddr_t limit, unsigned leastOrder = 0) {
   std::vector<physaddr_t> addresses;
-  auto pageset = Pageset::createScatter(size, limit, addresses);
+  auto pageset = Pageset::createScatter(size, limit, addresses, leastOrder);
   auto extent = pageset->getSize();
+  auto run = bytesInOrder(leastOrder);
 
-  if ((extent < size) || (extent % kPageSize) || (addresses.size() != extent / kPageSize) ||
+  if ((extent < size) || (extent % run) || (addresses.size() != extent / kPageSize) ||
       !pageset->directMapped()) {
     panic("A scattered pageset has the wrong shape");
   }
@@ -90,6 +93,9 @@ void checkScatter(size_t size, physaddr_t limit) {
     if ((address % kPageSize) || ((limit != kNoAddressLimit) && (address + kPageSize > limit)) ||
         (i && (address <= addresses[i - 1]))) {
       panic("A scattered pageset returned an invalid physical page list");
+    }
+    if (address % run != i * kPageSize % run) {
+      panic("A scattered pageset's runs are not whole");
     }
 
     auto fault = pageset->fault(i * kPageSize, false);
@@ -588,10 +594,13 @@ void checkBlockEntries() {
 // device it describes. The suite does check the other side: that a mapping requesting a cache
 // attribute over direct-mapped pages, or a view of them, is refused.
 void pagesetSelfTest() {
-  // Warm up before counting: the first pageset can grow the kernel pool by a page that is never
-  // returned, which is correct behavior but would look like a leak in a free page count.
+  // Warm up before counting: the first pageset, or list of addresses of its length, can grow the
+  // kernel's pool or heap by a page that is never returned, which is correct behavior but would
+  // look like a leak in a free page count.
   checkContiguous(kPageSize, kNoAddressLimit);
   checkScatter(kPageSize, kNoAddressLimit);
+  checkScatter(kPageSize, kNoAddressLimit, 2);
+  checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit, 2);
 
   auto before = freePages();
 
@@ -601,6 +610,10 @@ void pagesetSelfTest() {
   checkContiguous(size_t{5} * kPageSize, kNoAddressLimit);
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
   checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit);
+
+  // Runs of 16 KB, as an Apple silicon Mac's IOMMUs map.
+  checkScatter(kPageSize, kNoAddressLimit, 2);
+  checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit, 2);
 
   // As many pages as a 4K window's GPU buffer, whose sort once overflowed a kernel stack.
   checkScatter(size_t{32} << 20, kNoAddressLimit);

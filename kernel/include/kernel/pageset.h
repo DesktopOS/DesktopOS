@@ -304,8 +304,12 @@ public:
   // Fully present and pinned pages, freed one at a time, taken in the largest allocator blocks free
   // up to 2 MB and ordered by physical address, so a device can combine neighbors into
   // scatter/gather runs or map them as large pages. `addresses` receives that same page order.
-  static PagesetRef createScatter(size_t size, physaddr_t limit,
-                                  std::vector<physaddr_t> &addresses);
+  //
+  // For a device whose IOMMU maps only pages of 2^leastOrder of the processor's, the size is
+  // rounded up to a whole number of those, and each is a run of physical memory aligned to its
+  // size.
+  static PagesetRef createScatter(size_t size, physaddr_t limit, std::vector<physaddr_t> &addresses,
+                                  unsigned leastOrder = 0);
 
   // Memory supplied by a user-mode pager on demand; this is what files are. Created by
   // pagerCreatePageset. Every offset is claimed from the start, and a page costs nothing until it

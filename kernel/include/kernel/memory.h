@@ -408,6 +408,10 @@ physaddr_t tryAllocatePages(unsigned order, bool zeroed, physaddr_t limit = kNoA
 // left), so a caller that merely prefers contiguous pages can ask for fewer.
 physaddr_t allocateSplitPages(unsigned order, bool zeroed, physaddr_t limit = kNoAddressLimit);
 
+// Makes each page of a block of 2^order pages from allocatePages one freePage frees on its own, as
+// allocateSplitPages does, for a caller that cannot use a smaller block.
+void splitPages(physaddr_t address, unsigned order);
+
 // Physical pages held back from ordinary requests for code that frees memory. See
 // kernel/memory/memory.md.
 //

@@ -469,9 +469,12 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   return created;
 }
 
-PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
-                                  std::vector<physaddr_t> &addresses) {
-  auto rounded = roundSize(size);
+PagesetRef Pageset::createScatter(size_t size, physaddr_t limit, std::vector<physaddr_t> &addresses,
+                                  unsigned leastOrder) {
+  auto rounded = alignUp(roundSize(size), bytesInOrder(leastOrder));
+  if (rounded < size) {
+    throw InvalidParameterException();
+  }
   auto pages = rounded / kPageSize;
 
   // Create the object first so that a failure below releases it normally and its destructor frees
@@ -484,19 +487,25 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
 
   // In the largest blocks free, up to 2 MB, each split into pages the pageset frees one at a time,
   // as TTM's pool takes a GPU buffer's pages: a device that maps 64 KB or 2 MB pages, or gathers
-  // runs, finds them as far as fragmentation allows. An order that fails is not tried again; single
-  // pages come through allocatePages, which may drain other processors' magazines and use the
-  // reserve.
+  // runs, finds them as far as fragmentation allows. An order that fails is not tried again; the
+  // smallest blocks come through allocatePages, which may use the reserve and, for a single page,
+  // drain other processors' magazines.
   constexpr unsigned kLargestOrder = 9;
   static_assert(bytesInOrder(kLargestOrder) == (size_t{2} << 20));
+
+  assert(leastOrder <= kLargestOrder);
 
   auto order = kLargestOrder;
   for (size_t index = 0; index < pages;) {
     order = std::min(order, static_cast<unsigned>(std::bit_width(pages - index)) - 1);
-    auto block = order ? allocateSplitPages(order, true, limit) : allocatePages(0, true, limit);
+    auto least = order == leastOrder;
+    auto block = least ? allocatePages(order, true, limit) : allocateSplitPages(order, true, limit);
     if (!block) {
       --order;
       continue;
+    }
+    if (least && order) {
+      splitPages(block, order);
     }
 
     for (uint32_t page = 0; page < pagesInOrder(order); ++page, ++index) {

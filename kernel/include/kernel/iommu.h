@@ -29,8 +29,10 @@ public:
 
   // Enters `count` pages, frame `frames[i]` at device address `address + i * kPageSize`, readable
   // and writable by the device, and makes the entries visible to the unit before returning. The
-  // addresses are free. Throws OutOfMemoryException if a table cannot be allocated; entries made
-  // before that stay, and the caller removes them.
+  // addresses are free. `address` and `count` are whole numbers of the unit's pages (pageSize), and
+  // the frames of each of those are one run aligned to its size, as in unmap. Throws
+  // OutOfMemoryException if a table cannot be allocated; entries made before that stay, and the
+  // caller removes them.
   virtual void map(uint64_t address, const physaddr_t *frames, size_t count) = 0;
 
   // Removes the entries for `count` pages from `address`, then invalidates whatever the unit has
@@ -58,6 +60,18 @@ public:
 class Unit {
 public:
   virtual ~Unit() = default;
+
+  // The size of the pages the unit maps: kPageSize, or a power of two of them, at most 2 MB. A
+  // Device's memory comes in whole ones, so its translation reaches no one else's.
+  virtual size_t pageSize() const { return kPageSize; }
+
+  // Gives the device addresses allocations may have, as physicalRanges gives RAM's, whose own they
+  // are unless the unit cannot translate those. RAM's never name device registers, a peer's BAR or
+  // the interrupt window, and a unit that gives others has to leave out what a write to one of them
+  // would reach in place of memory.
+  virtual size_t deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
+    return physicalRanges(ranges, capacity);
+  }
 
   // Whether `requester`, in DeviceDescription's encoding, reaches memory through this unit.
   virtual bool covers(uint32_t requester) const = 0;
@@ -103,16 +117,19 @@ class Translation {
 public:
   // Sets up the address allocator. The tables come from the unit afterwards, since building them
   // is what points the unit at them; see translation().
-  explicit Translation(uint32_t requester);
+  Translation(uint32_t requester, const Unit &unit);
 
   // The requester its unit sees, which may stand for several; see Unit::seenAs.
   uint32_t requester() const { return requester_; }
 
+  // The size of the pages its unit maps; see Unit::pageSize.
+  size_t pageSize() const { return pageSize_; }
+
   // Allocates `count` pages of device addresses at a multiple of `alignment`, a power of two, with
-  // the last byte below `limit`, enters `frames` there and returns the first address. Addresses
-  // come from the ranges the memory map gives as RAM, lowest first, above the first megabyte, so
-  // they never name device registers or the interrupt window. Throws OutOfMemoryException if no
-  // run of addresses or no table can be had.
+  // the last byte below `limit`, enters `frames` there and returns the first address. `count` and
+  // `frames` are in whole pages of pageSize(); see Tables::map. Addresses come from the ranges the
+  // unit gives (Unit::deviceAddresses), lowest first, above the first megabyte. Throws
+  // OutOfMemoryException if no run of addresses or no table can be had.
   uint64_t map(const physaddr_t *frames, size_t count, uint64_t limit, size_t alignment);
 
   // Removes what map() entered at `address` for `count` pages, waits for the unit to stop using
@@ -131,14 +148,15 @@ public:
   void countFault() { faults_.fetch_add(1, std::memory_order_relaxed); }
 
 private:
-  // A span's payload: kHole for addresses that are not RAM, otherwise the first address of the
-  // allocation, so neighbouring allocations never merge and each is released whole, which needs
+  // A span's payload: kHole for addresses outside the unit's ranges, otherwise the first address of
+  // the allocation, so neighbouring allocations never merge and each is released whole, which needs
   // no node.
   static constexpr uint64_t kHole = 1;
 
   friend Translation *translation(uint32_t requester);
 
   const uint32_t requester_;
+  const size_t pageSize_;
   Tables *tables_ = nullptr;
   RangeAllocator<uint64_t> addresses_;
   Spinlock lock_{"iommu translation"};

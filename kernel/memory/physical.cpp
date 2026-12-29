@@ -447,6 +447,17 @@ physaddr_t allocatePages(unsigned order, bool zeroed, physaddr_t limit) {
 
 physaddr_t allocatePage(bool zeroed) { return allocatePages(0, zeroed, kNoAddressLimit); }
 
+void splitPages(physaddr_t address, unsigned order) {
+  // Each page becomes an allocated block of its own, as Linux's split_page makes them. Outside the
+  // allocator's lock, as a magazine's stores are: the block is the caller's, and no page in it
+  // reads as free, the only state the buddy test acts on.
+  auto &region = *findRegion(address);
+  auto index = static_cast<uint32_t>(address / kPageSize - region.basePfn);
+  for (uint32_t i = 0; i < pagesInOrder(order); ++i) {
+    markBlock(region, index + i, 0, PageState::kInUse);
+  }
+}
+
 physaddr_t allocateSplitPages(unsigned order, bool zeroed, physaddr_t limit) {
   if (order > kMaxOrder) {
     panic("A physical allocation larger than the allocator's largest block was requested");
@@ -459,15 +470,7 @@ physaddr_t allocateSplitPages(unsigned order, bool zeroed, physaddr_t limit) {
     return 0;
   }
 
-  // Each page becomes an allocated block of its own, as Linux's split_page makes them. Outside the
-  // lock, as a magazine's stores are: the block is the caller's, and no page in it reads as free,
-  // the only state the buddy test acts on.
-  auto &region = *findRegion(address);
-  auto index = static_cast<uint32_t>(address / kPageSize - region.basePfn);
-  for (uint32_t i = 0; i < pagesInOrder(order); ++i) {
-    markBlock(region, index + i, 0, PageState::kInUse);
-  }
-
+  splitPages(address, order);
   if (zeroed) {
     memset(physicalAddressToVirtual(address), 0, bytesInOrder(order));
   }

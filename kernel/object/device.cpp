@@ -6,6 +6,7 @@
  *   Device object
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <bit>
 #include <kernel/device.h>
 #include <kernel/iommu.h>
 #include <kernel/kernel.h>
@@ -103,9 +104,11 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
 
   if (translation_) {
     // The device sees one run of addresses whatever the pages are, so they can come from anywhere,
-    // and the limit applies to the addresses.
+    // in runs its IOMMU can map, and the limit applies to the addresses.
+    auto unitPage = translation_->pageSize();
     std::vector<physaddr_t> frames;
-    created = Pageset::createScatter(size, kNoAddressLimit, frames);
+    created = Pageset::createScatter(size, kNoAddressLimit, frames,
+                                     static_cast<unsigned>(std::countr_zero(unitPage / kPageSize)));
     auto alignment = contiguous ? runAlignment(frames.size()) : kPageSize;
     auto address = translation_->map(frames.data(), frames.size(), limit, alignment);
     created->deviceAddress_ = address;
@@ -113,8 +116,10 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
     if (contiguous) {
       addresses.push_back(address);
     } else {
-      addresses.reserve(frames.size());
-      for (size_t i = 0; i < frames.size(); ++i) {
+      // One for each page asked for, which may be fewer than the IOMMU's pages hold.
+      auto asked = size / kPageSize + ((size % kPageSize) ? 1 : 0);
+      addresses.reserve(asked);
+      for (size_t i = 0; i < asked; ++i) {
         addresses.push_back(address + i * kPageSize);
       }
     }

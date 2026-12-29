@@ -85,11 +85,11 @@ bool containsUnitRegisters(physaddr_t address, size_t size) {
   return false;
 }
 
-Translation::Translation(uint32_t requester) : requester_(requester) {
-  // Device addresses are the RAM ranges' own: everything between and below them is a hole, so a
-  // device address never names registers, a peer's BAR or the interrupt window.
+Translation::Translation(uint32_t requester, const Unit &unit)
+    : requester_(requester), pageSize_(unit.pageSize()) {
+  // Everything between and below the unit's ranges is a hole.
   PhysicalRange ranges[64];
-  auto count = std::min(physicalRanges(ranges, std::size(ranges)), std::size(ranges));
+  auto count = std::min(unit.deviceAddresses(ranges, std::size(ranges)), std::size(ranges));
   std::sort(ranges, ranges + count,
             [](const PhysicalRange &a, const PhysicalRange &b) { return a.start < b.start; });
 
@@ -117,7 +117,7 @@ uint64_t Translation::map(const physaddr_t *frames, size_t count, uint64_t limit
 
   auto ceiling = std::min<uint64_t>(limit, addresses_.limit());
   auto address =
-      addresses_.findFree(size, 0, std::max(alignment, kPageSize), kFirstAddress, ceiling);
+      addresses_.findFree(size, 0, std::max(alignment, pageSize_), kFirstAddress, ceiling);
   if (!address || !addresses_.allocateAt(address, size, address)) {
     throw OutOfMemoryException();
   }
@@ -160,7 +160,7 @@ Translation *translation(uint32_t requester) {
   // Everything that can fail comes before the unit is pointed at the new tables, since that cannot
   // be undone: the vector's room, then the translation's own allocator.
   Translations.reserve(Translations.size() + 1);
-  std::unique_ptr<Translation> created(new Translation(requester));
+  std::unique_ptr<Translation> created(new Translation(requester, *unit));
   created->tables_ = unit->attach(requester);
   Translations.insert(std::upper_bound(Translations.begin(), Translations.end(), requester,
                                        [](uint32_t wanted, const Translation *translation) {
