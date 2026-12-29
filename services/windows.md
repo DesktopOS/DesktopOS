@@ -1056,6 +1056,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+. | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space, or the Copilot key | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+Shift+V | Open the launcher at the clipboard's history; see [Panel events](#panel-events) |
+| Super+Ctrl+Space | Open or close the [emoji picker](../apps/shell/emoji.md); see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
 | Super+; | Go to the window with the most urgent [status](status.md#the-status-key), and from there to the next |
@@ -1720,7 +1721,8 @@ asked, once that has the focus again and within a second, so the surface that as
 if the focus goes to another window, the text goes nowhere. The clipboard is not involved. It is the
 one way to type into another program's window, so it is held to what choosing text needs:
 
-- It needs `windows:insert`, which no bundle may declare and full access does not cover.
+- It needs `windows:insert`, which only the Shell declares, for its
+  [emoji picker](../apps/shell/emoji.md); no bundle may, and full access does not cover it.
 - The text is at most `window::kMaximumInsertion` bytes of UTF-8 without control characters or line
   breaks (`window::insertable`, [insertion.h](../user-include/window/insertion.h)), so it cannot
   press Enter in a terminal. It can type any other character, a letter an application acts on among
@@ -2449,6 +2451,7 @@ consumer page's `0x2a0`, a Mac keyboard's Launchpad key, or `0x2a2`. Mission Con
 nothing to open and is not mapped.
 
 Super+Shift+V is the panel's as well: `clipboard`, which opens the launcher at its Clipboard menu.
+So is Super+Ctrl+Space, `emoji`, which opens or closes the [emoji picker](../apps/shell/emoji.md).
 A Super key held alone is the panel's too: `guide` asks it to show
 [the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it. So is Super+J, `hints`,
 which asks it to label the focused window's controls for activation by typing, or take the labels

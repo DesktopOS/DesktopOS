@@ -124,6 +124,11 @@ The [editor control](ui/editor.md#laying-out-text) counts cells the same way thr
 [width.h](../user-include/text/width.h)'s `text::columns`, which is generated from the same database
 and checked in, so its host tests and the system agree.
 
+## Emoji
+
+The Shell's [emoji picker](../apps/shell/emoji.md) types emoji, from a table that holds those of the
+pinned ICU's Unicode version.
+
 ## Keyboard text
 
 Key events carry the UTF-8 the key types, from the compositor's US keymap

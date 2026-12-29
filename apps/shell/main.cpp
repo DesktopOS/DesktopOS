@@ -3,6 +3,7 @@
 #include "asleep.h"
 #include "hints.h"
 #include "model.h"
+#include "picker.h"
 #include "screenshots.h"
 #include "toasts.h"
 #include <algorithm>
@@ -178,6 +179,7 @@ public:
     model_.lifetime.cancel();
     closeSurface();
     closeLauncher();
+    closePicker();
     closeHints();
     asleep_.stop();
     desktop_.stop();
@@ -306,9 +308,9 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, Super+Shift+V, Super held alone, Super+J,
-    // Super+; and the screenshots' keys. Whatever reaches a bar first makes it the one the surfaces
-    // it opens hang from.
+    // The compositor's events for the panel: Super+Space, Super+Shift+V, Super+Ctrl+Space, Super
+    // held alone, Super+J, Super+; and the screenshots' keys. Whatever reaches a bar first makes it
+    // the one the surfaces it opens hang from.
     options.intercept = [this, which](const window::Event &event) {
       activeOutput_ = which;
       if (event.kind == window::Input::kLauncher) {
@@ -317,6 +319,10 @@ private:
       }
       if (event.kind == window::Input::kClipboard) {
         openLauncher("clipboard");
+        return true;
+      }
+      if (event.kind == window::Input::kEmoji) {
+        togglePicker();
         return true;
       }
       if (event.kind == window::Input::kHints) {
@@ -2158,6 +2164,46 @@ private:
   // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
   // the compositor places. See apps/shell/launcher.md.
 
+  // The emoji picker, which types what is chosen into the window it opened over. See emoji.md.
+  void togglePicker() {
+    if (pickerOpen_) {
+      closePicker();
+    } else {
+      openPicker();
+    }
+  }
+
+  void openPicker() {
+    closeSurface();
+    closeLauncher();
+    picker_.open();
+    pickerOpen_ = true;
+    pickerOutput_ = barFor(activeOutput_);
+    invalidate();
+  }
+
+  void closePicker() {
+    if (pickerOpen_) {
+      pickerOpen_ = false;
+      invalidate();
+    }
+  }
+
+  base::Task insertText(std::string text) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto request = compositorClient_->insertTextRequest();
+    request.setText(text);
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok()) {
+      status_ = answered.status() == SystemCallError::kNotFound ? "No window to type in"
+                                                                : "Could not type the emoji";
+      invalidate();
+    }
+  }
+
   void toggleLauncher() {
     if (launcherOpen_) {
       closeLauncher();
@@ -2175,6 +2221,7 @@ private:
       return;
     }
     closeSurface();
+    closePicker();
     // The current window's commands are asked for each time, since they change as it is used.
     if (windowMenu_) {
       windowMenu_.reset();
@@ -2452,7 +2499,7 @@ private:
   // that have keys, under its application's name, beside the desktop's own keys. Not over the
   // launcher. See apps/shell/README.md#the-guide-to-the-keys.
   void showGuide() {
-    if (launcherOpen_) {
+    if (launcherOpen_ || pickerOpen_) {
       return;
     }
     guideWanted_ = true;
@@ -3195,7 +3242,7 @@ private:
     return menu;
   }
 
-  // The tree the launcher shows: the current window's commands, Apps, Clipboard, Workspaces,
+  // The tree the launcher shows: the current window's commands, Apps, Clipboard, Emoji, Workspaces,
   // Settings and Power.
   void rebuildLauncher() {
     launcher::Item root;
@@ -3205,6 +3252,9 @@ private:
     }
     root.children.push_back(apps_);
     root.children.push_back(clipboardMenu());
+    auto emoji = action("Emoji", "emoji", {"emoticon", "smiley"}, false, [this] { openPicker(); });
+    emoji.shortcut = "Super+Ctrl+Space";
+    root.children.push_back(std::move(emoji));
     if (auto workspaces = workspacesMenu()) {
       root.children.push_back(std::move(*workspaces));
     }
@@ -3239,7 +3289,8 @@ private:
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, as does
   // the current window's menu, its application's, the Apps menu the launcher's, the Clipboard menu
-  // the clipboard picture and each copy the icon of the program that copied it, the Workspaces
+  // the clipboard picture and each copy the icon of the program that copied it, Emoji the emoji
+  // picture, the Workspaces
   // menu the workspaces picture, the Settings menu and its rows the Settings application's icon,
   // and Power's rows the power picture. The shown workspace's check and the current copy's are
   // their rows' own.
@@ -3263,6 +3314,8 @@ private:
                     look.icon = windowIcon_;
                   } else if (row.identity == "clipboard") {
                     look.picture = launcher::Picture::kClipboard;
+                  } else if (row.identity == "emoji") {
+                    look.picture = launcher::Picture::kEmoji;
                   } else if (auto found = clipboardIcons_.find(row.identity);
                              found != clipboardIcons_.end()) {
                     // A copy, with the icon of the program that copied it.
@@ -3307,6 +3360,27 @@ private:
     return popup;
   }
 
+  // The emoji picker asks for room for as many lines as it shows, and shows the ones that fit in
+  // what it is granted.
+  ui::Popup pickerPopup(ui::WindowHost &bar) {
+    auto *shown = bar.popup("emoji");
+    picker_.textGrowth(fonts_.growth());
+    auto content = picker_.content(shown ? shown->window().configuration().height : 0);
+    auto popup =
+        ui::hud("emoji", std::move(content), picker_.width(), picker_.height(),
+                ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { closePicker(); }});
+    popup.title = "Emoji";
+    popup.padding = emoji::Panel::kPadding;
+    popup.colors = surfaceColors_;
+    popup.focus = true;
+    popup.intercept = [this](const window::Event &event) { return picker_.accept(event); };
+    popup.failed = {model_.lifetime.token(), [this] {
+                      pickerOpen_ = false;
+                      status_ = "Could not open the emoji";
+                    }};
+    return popup;
+  }
+
   // Shows a surface, in place of any other: the bar's view declares it as a popup for as long as it
   // is shown.
   void openSurface(Surface kind) {
@@ -3344,11 +3418,14 @@ private:
     } else if (notice) {
       bar.popups.push_back(noticePopup(std::move(*notice)));
     }
-    if (guide_ && !launcherOpen_ && guideOutput_ == output) {
+    if (guide_ && !launcherOpen_ && !pickerOpen_ && guideOutput_ == output) {
       bar.popups.push_back(guidePopup());
     }
     if (hints_ && hintsOutput_ == output) {
       bar.popups.push_back(hintsPopup());
+    }
+    if (pickerOpen_ && pickerOutput_ == output) {
+      bar.popups.push_back(pickerPopup(hostOf(output)));
     }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_ && launcherOutput_ == output) {
@@ -3635,7 +3712,14 @@ private:
   // The launcher: whether it is open, what it shows, the installed programs and settings domains it
   // lists, and their icons.
   bool launcherOpen_ = false;
+  bool pickerOpen_ = false;
+  uint32_t pickerOutput_ = 0;
   launcher::Panel launcher_{launcherOptions(), launcherHooks()};
+  emoji::Panel picker_{
+      settings::state::file("Shell", "Emoji.json"),
+      {.invalidate = [this] { invalidate(); },
+       .close = [this] { closePicker(); },
+       .insert = [this](std::string text) { executor_.spawn(insertText(std::move(text))); }}};
   std::vector<std::string> installed_;
   applications::Catalog catalog_;
   std::unique_ptr<applications::Watcher> catalogWatcher_;

@@ -34,6 +34,7 @@
     "up": { "source": "controls/up.svg" },
     "workspaces": { "source": "controls/workspaces.svg" },
     "clipboard": { "source": "controls/clipboard.svg" },
+    "emoji": { "source": "controls/emoji.svg" },
     "warning": { "source": "controls/warning.svg" },
     "remote": { "source": "controls/remote.svg" },
     "play": { "source": "controls/play.svg" },

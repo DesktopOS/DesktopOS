@@ -11,7 +11,8 @@ as `/Desktop/Licenses/icu`. No upstream files are patched. Initialize it with
 `git submodule update --init --depth 1 external/icu`.
 
 Its character database (`source/data/unidata/ppucd.txt`) is also where every Unicode table the tree
-generates comes from; see [text](../../library/text.md) and
+generates comes from, but for the [emoji picker's](../../apps/shell/emoji.md#the-table), which holds
+emoji no newer than it; see [text](../../library/text.md) and
 [unicode-tables.py](../../tools/unicode-tables.py).
 
 ## The libraries

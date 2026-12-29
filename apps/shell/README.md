@@ -40,6 +40,11 @@ the shell's own. Production sets PATH, HOME, SHELL, TMPDIR, TERM, COLORTERM, LC_
 LANG unset so programs follow the [region settings](../../library/locale.md#the-c-library). Shell does not
 run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 
+## Emoji
+
+Super+Ctrl+Space, or **Emoji** in the launcher, opens the [emoji picker](emoji.md), which types what
+is chosen into the window in use.
+
 ## The guide to the keys
 
 Holding a Super key alone for a moment shows the guide to the keys while it is held
@@ -49,7 +54,7 @@ the pointer nor focus. Its left column, headed by the focused window's applicati
 window's [commands](../../library/ui/commands.md) that have keys, those that cannot run now grayed;
 its right column, **Desktop**, the compositor's keys. A window with no commands with keys leaves
 only the right one. Letting go of Super, or pressing another key with it, hides it, and it is not
-shown while the launcher is open.
+shown while the launcher or the emoji picker is open.
 
 The window's commands are read each time it is shown, and the compositor's keys the first time, since
 they do not change. Two columns of 296 units fit a screen 640 units wide. Each row is a line

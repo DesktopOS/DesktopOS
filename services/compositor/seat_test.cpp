@@ -127,6 +127,8 @@ const char *nameOf(Input kind) {
     return "status";
   case Input::kText:
     return "text";
+  case Input::kEmoji:
+    return "emoji";
   }
 
   return "?";

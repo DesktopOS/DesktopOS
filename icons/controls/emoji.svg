@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A smiling face, for the emoji picker: a circle outlined like the application picture, with two
+       filled eyes and an open curve for the mouth. -->
+  <circle cx="8" cy="8" r="6.5" fill="none" stroke="#000000"/>
+  <circle cx="5.75" cy="6.5" r="1" fill="#000000"/>
+  <circle cx="10.25" cy="6.5" r="1" fill="#000000"/>
+  <path d="M4.75 9.5 C5.75 12 10.25 12 11.25 9.5" fill="none" stroke="#000000"/>
+</svg>

@@ -901,6 +901,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::F23), Modifier::kShift, Command::kLauncher);
   shortcuts.bindWithoutSuper(code(::Key::LAUNCHER), Modifier::kNone, Command::kLauncher);
   shortcuts.bind(code(::Key::V), Modifier::kShift, Command::kClipboard);
+  shortcuts.bind(code(::Key::SPACE), Modifier::kControl, Command::kEmoji);
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::PERIOD), Modifier::kNone, Command::kFloat);
@@ -1033,6 +1034,7 @@ struct DesktopKeyTitle {
 constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kLauncher, "Launcher"},
     {desktop::compositor::Command::kClipboard, "Clipboard history"},
+    {desktop::compositor::Command::kEmoji, "Emoji"},
     {desktop::compositor::Command::kMenu, "Window menu"},
     {desktop::compositor::Command::kStatus, "Most urgent status, then the next"},
     {desktop::compositor::Command::kHints, "Label the controls"},
@@ -6251,6 +6253,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kClipboard:
     tellPanel(desktop::compositor::Input::kClipboard);
+    return;
+
+  case Command::kEmoji:
+    tellPanel(desktop::compositor::Input::kEmoji);
     return;
 
   case Command::kHints:

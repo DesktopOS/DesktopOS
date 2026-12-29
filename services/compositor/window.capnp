@@ -226,6 +226,10 @@ enum InputKind {
   # several characters, or one of several code points, and holds no control characters. Ordered with
   # other input. See services/windows.md, Inserted text.
   text @42;
+
+  # Sent to the panel only. Super+Ctrl+Space was pressed: open the emoji picker, or close it if it is
+  # open. See apps/shell/emoji.md.
+  emoji @43;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -932,7 +936,7 @@ struct SleepingWindow {
 # given, lets a program bring one of its windows forward (allowActivation). `windows:screenshots`,
 # which only the Shell is given, reads what the screen shows (screenshot). `windows:crashes`, which
 # only the crash reporter is given, says that a program crashed (programCrashed). `windows:insert`,
-# which only the desktop's own programs may be given, types into another program's window
+# which only the Shell is given, types into another program's window
 # (insertText). Who a caller is comes from its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes

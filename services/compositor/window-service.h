@@ -187,6 +187,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::STATUS;
     case desktop::compositor::Input::kText:
       return ::InputKind::TEXT;
+    case desktop::compositor::Input::kEmoji:
+      return ::InputKind::EMOJI;
     }
 
     return ::InputKind::MOTION;

@@ -1534,6 +1534,8 @@ Input kindOf(::InputKind kind) {
     return Input::kStatus;
   case ::InputKind::TEXT:
     return Input::kText;
+  case ::InputKind::EMOJI:
+    return Input::kEmoji;
   }
 
   return Input::kMotion;

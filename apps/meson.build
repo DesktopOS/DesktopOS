@@ -1646,7 +1646,7 @@ capnp_schemas += {'description': 'library/description/description.capnp'}
 capnp_schemas += {'automation': 'library/automation/automation.capnp'}
 
 program_sources += {
-  'Shell': files('shell/asleep.cpp', 'shell/main.cpp', 'shell/screenshots.cpp'),
+  'Shell': files('shell/asleep.cpp', 'shell/main.cpp', 'shell/picker.cpp', 'shell/screenshots.cpp'),
 }
 program_libraries += {
   'Shell': [
@@ -1683,6 +1683,18 @@ shell_hints_test = executable(
   ] + first_party_warning_flags,
 )
 test('shell hints', shell_hints_test)
+
+# The emoji picker's table, search, grid and choices, on the build machine.
+emoji_picker_test = executable(
+  'emoji-picker-test',
+  files('shell/emoji_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('emoji picker', emoji_picker_test)
 
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}

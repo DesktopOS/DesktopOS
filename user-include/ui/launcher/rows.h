@@ -27,6 +27,7 @@ enum class Picture : uint8_t {
   kPower,
   kWorkspaces,
   kClipboard,
+  kEmoji,
   kDisk,
 };
 
@@ -171,6 +172,8 @@ private:
       return icons::controls::kWorkspaces;
     case Picture::kClipboard:
       return icons::controls::kClipboard;
+    case Picture::kEmoji:
+      return icons::controls::kEmoji;
     case Picture::kDisk:
       return icons::controls::kDisk;
     case Picture::kNone:

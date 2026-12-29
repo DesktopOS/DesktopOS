@@ -113,6 +113,9 @@ enum class Input {
   // Insert `text`, which no key typed; sent by the screen, never by the seat. See
   // services/windows.md, Inserted text.
   kText,
+
+  // Sent to the panel only: Super+Ctrl+Space asked for the emoji picker.
+  kEmoji,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts. `pastX` and

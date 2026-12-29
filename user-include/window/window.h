@@ -193,6 +193,10 @@ enum class Input {
   // emoji a person chose for this window. It can be several characters, or one of several code
   // points, and holds no control characters. See services/windows.md, Inserted text.
   kText,
+
+  // Sent to the panel only. Super+Ctrl+Space was pressed: open or close the emoji picker. See
+  // apps/shell/emoji.md.
+  kEmoji,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says

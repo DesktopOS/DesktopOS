@@ -8,7 +8,7 @@ The same surface and colors show the [bar items' notifications](README.md#notifi
 ## Behavior
 
 The launcher shows a list of menus, the current window's, **Apps**, **Clipboard**, **Workspaces**,
-**Settings** and **Power**:
+**Settings** and **Power**, and one action, **Emoji**:
 
 - **The current window's commands**, a menu named for its application, as its launcher entry names
   it, holding the commands the window gives, with their keys and state; see
@@ -18,6 +18,7 @@ The launcher shows a list of menus, the current window's, **Apps**, **Clipboard*
   alphabetical order, but for those a person [hid](#hidden-applications).
 - **Clipboard** lists what was copied; see [below](#the-clipboard-menu). Super+Shift+V opens the
   launcher at it.
+- **Emoji** opens the [emoji picker](emoji.md), as Super+Ctrl+Space does.
 - **Workspaces** lists the compositor's workspaces in order, the shown one chosen and the first
   nine with their Super+number keys, and choosing one shows it. After them are what the bar's
   [workspace menu](README.md#workspaces) does to the shown workspace: New Workspace, Rename Workspace…, which
@@ -147,7 +148,7 @@ the one so far.
 The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
 declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
 and shrinks with the list, and gives application rows their icons, the current window's menu its
-application's, the Apps menu the launcher's picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
+application's, the Apps menu the launcher's picture, Emoji the emoji picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
 application's icon, the Clipboard menu the clipboard picture and each copy the icon of the program
 that copied it, and Power's rows the power picture. The shown workspace's row is checked.
 

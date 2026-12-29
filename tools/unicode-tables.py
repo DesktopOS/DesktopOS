@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the tree's Unicode tables from the pinned ICU's character database.
 
-Every table the tree generates comes from one file, ICU's preparsed UCD
+Every table of characters' properties the tree generates comes from one file, ICU's preparsed UCD
 (external/icu/source/data/unidata/ppucd.txt), so the C library, file-name comparison and ICU
 agree on one Unicode version. See library/text.md.
 
