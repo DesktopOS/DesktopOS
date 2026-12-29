@@ -45,16 +45,18 @@ the world on the off chance anyone finds it to be interesting.
   Vim, Python, OpenSSH, curl and SQLite, which ship in the system image, and Git, FFmpeg,
   Chromium, Tailscale, Doom and Quake III Arena, which install as application bundles, along with
   programs written in Rust and Go ([More software](#more-software)).
+- Windows come back where they were after a restart, including Terminals, Chromium and Linux
+  programs, and an application that crashes keeps its windows.
 - Linux programs run beside native ones. The system has its own hypervisor, and `linux` runs a
   command or a shell in Debian or another distribution's image. The windows of Linux's graphical
-  programs show up along side native windows, including GPU acceleration.
+  programs show up alongside native windows, including GPU acceleration.
   ([Linux programs](#linux-programs)).
 - It runs on supported PCs with full GPU acceleration on AMD and Intel graphics, including Vulkan
-  through Mesa and hardware video decoding, along with Wi-Fi, Ethernet, sound and the touchpad
-  ([Where it runs](#where-it-runs)).
+  through Mesa and hardware video decoding, along with Wi-Fi, Ethernet, Bluetooth, sound, cameras
+  and the touchpad ([Where it runs](#where-it-runs)).
 - Windows can tile, stack or float in workspaces, and a launcher is one keystroke away. The look
-  harkens back to late 90s/early 2000s UI, optimized for keyboard and mouse, but with modern 
-  improvements like scaling for high resolution displays, VRR, and wide color gamut support.
+  harkens back to late 90s/early 2000s UI, optimized for keyboard and mouse, but with modern
+  improvements like scaling for high resolution displays, VRR, HDR, and wide color gamut support.
 - Every setting is described by a JSON Schema. The Settings window is generated from the schemas,
   the Settings command reads and writes the same keys, and the values are JSON files under
   `/User/Settings` that you can edit by hand. A change made any of those ways takes effect in
@@ -77,13 +79,13 @@ the world on the off chance anyone finds it to be interesting.
 |---|---|---|
 | Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM, virtual machines on AMD's SVM, Intel's VMX and AArch64's EL2 | [kernel/](kernel) |
 | Boot | UEFI loader on the PC, booting from disk, USB or the network; Setup, which prepares a disk and installs into A/B system slots | [kernel/boot.md](kernel/boot.md), [apps/setup](apps/setup/README.md) |
-| Drivers | NVMe, AHCI, xHCI with USB input, storage and Ethernet, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth, touchpads and touchscreens over I2C, game controllers, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
+| Drivers | NVMe, AHCI, xHCI with USB input, storage, Ethernet, sound and cameras, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack, `iwm` and `iwx`), Bluetooth input devices and headphones, microphones, touchpads and touchscreens over I2C, game controllers, a TPM; GPU drivers for AMD and Intel, with display, Vulkan through Mesa's RADV and ANV, and video decoding | [drivers/](drivers/README.md) |
 | Storage | desktopfs, a copy-on-write file system with snapshots, encryption and a sealed, read-only system volume; FAT; tmpfs; SMB shares | [services/storage.md](services/storage.md), [services/smb.md](services/smb.md) |
 | Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL, SSH in both directions, VPN clients as installed applications | [services/network.md](services/network.md), [services/ssh.md](services/ssh.md) |
 | Graphics and UI | A compositor that draws on the GPU where there is a driver for it, a native UI framework that draws with Skia, and text through HarfBuzz and ICU | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
 | Linux | Debian and other distributions' images in a virtual machine, with shared folders, windows, sound, the GPU and Docker's engine; isolated machines with a folder and a list of hosts each | [services/vms.md](services/vms.md) |
-| Media | A media engine for pictures, audio and video, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
-| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Viewer, Activity, Setup and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
+| Media | A media engine for pictures, audio and video, HDR, and VA-API for decoding on the GPU | [library/media/README.md](library/media/README.md), [drivers/video.md](drivers/video.md) |
+| Desktop | Workspaces, tiled stacks and floating windows; a launcher; windows that come back after a restart; Terminal, Files, Editor, Viewer, Camera, Activity, Setup and Settings | [apps/](apps), [services/terminal.md](services/terminal.md), [services/restore.md](services/restore.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
 | Ports | zsh, toybox, Vim, Python, OpenSSH, rsync, curl, jq, SQLite and lldb-server, plus the libraries the rest of the system builds on, such as Mesa, Skia and ICU | [ports/](ports) |
 
@@ -93,9 +95,10 @@ The ports in the table ship in the system image. Other software lives in the sep
 [DesktopOS-Ports](https://github.com/desktopos/DesktopOS-Ports) repository, which builds against
 the [SDK](library/sdk.md) and installs each port as an application bundle on the user volume. So
 far it has Chromium, Git, FFmpeg and a media extension built from it, Tailscale and fzf (written
-in Go), eza (written in Rust), a VNC client, the Quake3e engine for Quake III Arena, Doom, and Linux
-itself with Docker's command, and more is added as it is ported. Each release has a set of them built for it, which a running system
-installs with one line ([Installing more software](#installing-more-software)).
+in Go), eza (written in Rust), a VNC client, the Quake3e engine for Quake III Arena, Doom, QEMU
+(which runs Windows 11 on an x86 PC), and Linux itself with Docker's command, and more is added as it
+is ported. Each release has a set of them built for it, which a running system installs with one line
+([Installing more software](#installing-more-software)).
 
 ### Linux programs
 
@@ -103,8 +106,8 @@ Seamless Linux virtualization allows running practically any Linux program, whet
 utility or a game delivered via Steam. Whether it's clipboard integration or 3D acceleration, the
 experience of running Linux apps is made as transparent and easy as possible. The broader OS
 security principles still apply; for instance, Linux only sees the parts of the file system you
-share with it, and most apps use the native file open/save dialogs to facility making this easy.
-The `linux` starts a virtual machine and launches an application or shell. The environment can be
+share with it, and most apps use the native file open/save dialogs to make this easy.
+The `linux` command starts a virtual machine and launches an application or shell. The environment can be
 installed via:
 
 ```
@@ -123,7 +126,8 @@ linux cat /etc/os-release
 - **Files.** The command starts in the folder it was run from, which the system asks you before
   sharing. Linux's own home directory is on the desktop at `/Volumes/Linux`.
 - **Windows and sound.** Wayland and X11 programs open windows that tile, tab and take the clipboard
-  and dropped files as any other. They appear in the launcher after installation.
+  and dropped files as any other. They appear in the launcher after installation. Their tray icons
+  are on the bar, and their notifications are shown on their windows.
 - **The GPU.** On a supported PC, Linux's programs draw and decode video with the GPU, through Mesa's
   drivers and VA-API. Steam runs, with game controllers.
 - **Servers and Docker.** What listens in Linux is on `localhost`, and Docker's engine is at
@@ -145,16 +149,16 @@ others: KVM can on Linux, and on a Mac QEMU can from the M3 with macOS 15, but n
 - **HP EliteBook 745 G6** (AMD Ryzen 5 PRO 3500U): the display and backlight, the GPU with Vulkan
   and video decoding, battery, Wi-Fi, Ethernet, audio, Bluetooth, the touchpad and suspend. Most
   of the hardware drivers were written for this machine.
-- **Dell XPS 13 DX13260** (Intel Core 5 320): the panel with variable refresh, the GPU with Vulkan
-  and video decoding, Wi-Fi, USB Ethernet, audio, Bluetooth, the touchpad and touchscreen, and
-  processor power management.
+- **Dell XPS 13 DX13260** (Intel Core 5 320): the panel with variable refresh, USB-C monitors with
+  HDR, the GPU with Vulkan and video decoding, Wi-Fi, USB Ethernet, audio, the camera, Bluetooth, the
+  touchpad and touchscreen, and processor power management.
 
 Any other PC needs UEFI firmware, a processor with the x86-64-v3 instructions, and disk and input
 devices the system has drivers for. Without a GPU driver, the desktop draws on the UEFI framebuffer.
 
 ## Design
 
-DesktopOS is built for one person at a keyboard and mouse,and it favors low overhead, control, and
+DesktopOS is built for one person at a keyboard and mouse, and it favors low overhead, control, and
 consistency. It is explicitly not a phone or server OS. Programs get a C library (mlibc), libc++
 and enough POSIX to port real software. Below that layer:
 
@@ -213,6 +217,9 @@ the rules in full.
 - **Network.** A program reaches the internet and the local network only where it was granted
   each, and reaches other programs' servers on loopback only within its own sandbox. A manifest can
   name single hosts in place of the whole internet.
+- **Remote Login.** Other computers can log in with SSH once you turn on Remote Login in Settings.
+  Only the keys you add are accepted, each with a sandbox profile of its own, and only from the local
+  network or a VPN ([services/ssh.md](services/ssh.md)).
 - **VPN clients.** A VPN client is an installed application that the system starts and gives the
   packets routed to it. You approve it once and turn it on in Settings.
 - **Linux.** Linux sees only the folders you share with it, and what it may reach is asked as for
@@ -243,7 +250,7 @@ allocation.
 
 Each [release](https://github.com/DesktopOS/DesktopOS/releases/latest) has an image for a virtual
 machine on each architecture and one for a PC's USB stick. A release is named by the date it was
-made, such as `2026.12.21`.
+made, such as `2026.12.29`.
 
 | To run it | Download | Needs |
 |---|---|---|
@@ -356,6 +363,8 @@ in a Terminal:
 
   `sandbox` with no arguments lists the profiles, which are themselves a setting
   ([library/loader.md](library/loader.md#sandbox-profiles)).
+- Use a window from the terminal. `tui` lists the open windows and applications, and shows the one
+  you choose as text, with its buttons and fields ([apps/tui](apps/tui/README.md)).
 - Use the network. A virtual machine reaches the internet through its host's networking, so
   `curl -I https://example.com` answers over TLS, and `ssh` and `python` are there too.
 
