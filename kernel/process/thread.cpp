@@ -375,13 +375,18 @@ void Thread::schedule() {
   // Ranking by deadline instead would not work. A thread that has overrun keeps the deadline set
   // when its slice began, which is early, so the thread most recently given a slice would be picked
   // while a thread that never yields keeps its processor indefinitely.
+  //
+  // A processor already asked and yet to switch is passed over. Each slice has one timer, which
+  // the switch it leads to replaces, so where two slices end together and both choose the same
+  // processor, the second timer is lost, and the threads that remain run past their slices.
   bool victimSpent = false;
   uint64_t victimService = 0;
   uint64_t victimDeadline = 0;
   uint64_t victimRemaining = 0;
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     auto *running = pcb(i)->currentThread;
-    if (!running || isIdle(pcb(i)) || (levelOf(*running) != lowestPriority)) {
+    if (!running || isIdle(pcb(i)) || pcb(i)->switchAsked ||
+        (levelOf(*running) != lowestPriority)) {
       continue;
     }
 
@@ -429,6 +434,7 @@ void Thread::schedule() {
     }
   }
 
+  pcb(selected)->switchAsked = true;
   lock.release();
   invokeScheduler(selected);
 }
@@ -901,6 +907,7 @@ void Thread::selectThread() {
   auto self = currentPcb()->number;
 
   Spinlock::Region lock(SchedulerLock);
+  currentPcb()->switchAsked = false;
 
   // Read before selecting, for placement, and used below for the quanta.
   auto now = getMonotonicTicks();

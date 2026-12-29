@@ -125,6 +125,10 @@ struct ProcessorControlBlock {
   // thread.
   std::atomic_uint_fast64_t quantumStart;
 
+  // Whether the scheduler has interrupted this processor for a waiting thread and it has not chosen
+  // one yet. Under the scheduler lock. See Thread::schedule.
+  bool switchAsked = false;
+
   // When this processor next needs a scheduling interrupt: the end of the running thread's slice,
   // or a time the scheduler asked for. kNoDeadline if none.
   //

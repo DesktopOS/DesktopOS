@@ -313,16 +313,21 @@ Implementation points in [thread.cpp](process/thread.cpp) that are easy to get w
   preempting only for a nearer deadline starves long slices.
 - Victims are ranked by service taken, not by latest deadline: a thread that has
   overrun still carries the early deadline its slice began with.
+- `schedule()` passes over a processor it has interrupted that has not switched yet
+  (`switchAsked`). Every slice has one timer, which the switch it leads to replaces. Where
+  slices on two processors end together and both choose the same victim, one switch
+  answers both timers, and each one lost lets some thread run further past its slice.
 - `reschedule()` queues a deferred call per processor. A deferred call can be queued
   to one processor at a time, so a single shared one drops most slice expiries.
 - The fair state sits at the end of `Thread`: fields added earlier move
   `returnCode_` past the ±255 byte reach of an aarch64 load the assembly offsets use.
 
 The debug boot self-test [fair_test.cpp](process/fair_test.cpp) runs at boot, so the
-level holds only its own threads. It shares one level among eight threads for 200 ms,
-and wakes a thread with a 1 ms slice behind threads holding 9 ms ones. It measures
-per-thread service across a window rather than totals, since threads start staggered;
-equal spinners on every processor would pass whether or not slices were enforced.
+level holds only its own threads. It shares one level among two threads for each
+processor for 200 ms, and wakes a thread with a 1 ms slice behind threads holding 9 ms
+ones. It measures per-thread service across a window rather than totals, since threads
+start staggered; equal spinners on every processor would pass whether or not slices were
+enforced.
 
 # Handing a processor over
 
