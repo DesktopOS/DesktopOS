@@ -1655,6 +1655,23 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.check(!co_await chord(::Key::F, "f", false) && input.unclaimed() &&
                  input.unclaimed()->chord.text() == "Super+F",
              "a key with Super the field has no use for is the window's commands'");
+  // Text inserted without a key goes in whole where typing would, whatever is held.
+  {
+    constexpr std::string_view kFamily = "\U0001f468\u200d\U0001f469\u200d\U0001f467";
+    compositor::Event inserted;
+    inserted.kind = compositor::Input::kText;
+    inserted.text = kFamily;
+    test.service.post(inserted);
+    std::vector<window::Event> events;
+    test.check(co_await test.window.input(events) && events.size() == 1 &&
+                   events.front().kind == window::Input::kText && events.front().text == kFamily,
+               "inserted text survives Window protocol delivery");
+    key(::Key::LEFT_CONTROL);
+    test.check(events.size() == 1 && input.accept(tree, events.front()) && value.get() == kFamily,
+               "inserted text replaces the selection, with Control held");
+    key(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+    test.check(tree.undo(false) && value.get() == "alpha beta", "inserted text is undone");
+  }
   (void)co_await edit(window::Input::kPaste);
   tree.key(ui::Key::Left);
   test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",

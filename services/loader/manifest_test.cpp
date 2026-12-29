@@ -623,14 +623,14 @@ int run() {
         loader::covers(full, "policy:manage") || loader::covers(full, "windows:trusted") ||
         loader::covers(full, "loader:remote") || loader::covers(full, "loader:open") ||
         loader::covers(full, "windows:automate") || loader::covers(full, "windows:screenshots") ||
-        loader::covers(full, "devices:display") || loader::covers(full, "loader:open") ||
-        loader::covers(full, "keys:wireless") || loader::covers(full, "network:tunnel") ||
-        !loader::covers(full, "windows") || !loader::covers(full, "windows:bar") ||
-        !loader::covers(full, "windows:interrupt") || !loader::covers(full, "devices:gpu") ||
-        !loader::covers(full, "logger:read") || !loader::covers(full, "keys:ssh/github") ||
-        !loader::covers(full, "sockets:dev/Doom") || !loader::covers(full, "bluetooth.passkeys") ||
-        !loader::covers(full, "camera") || !loader::covers(full, "microphone") ||
-        !loader::allows(full, "devices", scopes) ||
+        loader::covers(full, "windows:insert") || loader::covers(full, "devices:display") ||
+        loader::covers(full, "loader:open") || loader::covers(full, "keys:wireless") ||
+        loader::covers(full, "network:tunnel") || !loader::covers(full, "windows") ||
+        !loader::covers(full, "windows:bar") || !loader::covers(full, "windows:interrupt") ||
+        !loader::covers(full, "devices:gpu") || !loader::covers(full, "logger:read") ||
+        !loader::covers(full, "keys:ssh/github") || !loader::covers(full, "sockets:dev/Doom") ||
+        !loader::covers(full, "bluetooth.passkeys") || !loader::covers(full, "camera") ||
+        !loader::covers(full, "microphone") || !loader::allows(full, "devices", scopes) ||
         (scopes != std::vector<std::string>{"gpu", "hid"}) || !full.jit) {
       std::fprintf(stderr, "Full access covered the system's uses, or missed the person's.\n");
       ++failures;
@@ -1035,6 +1035,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["network","stats"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["windows:bar"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["windows:screenshots"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["windows:insert"]})", false, "system");
   }
 
   // What a person is asked about before an installed application has it, and what it has as

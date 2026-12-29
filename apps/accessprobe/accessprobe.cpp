@@ -90,7 +90,8 @@
 //                                forward (`activate`), to wait for a person to be at the window
 //                                of no program (`attend`), to read the clipboard's history
 //                                (`history`), to take a screenshot of the screen
-//                                (`screenshot`), to put an item on the bar (`bar`), which it
+//                                (`screenshot`), to type nothing into the current window
+//                                (`insert`), to put an item on the bar (`bar`), which it
 //                                serves nothing on, to copy /Desktop/Apps as a file manager's files
 //                                (`copyfiles`) from a window of its own and end, or to read the
 //                                clipboard (`clipboard`) from
@@ -1099,6 +1100,11 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     request.setSince(~uint64_t{0});
     auto answered = co_await request.send();
     status = answered.ok() ? SystemCallError::kSuccess : answered.status();
+  } else if (call == "insert") {
+    // Empty text, which reaches no window: a caller given the scope hears it is invalid.
+    auto answered = co_await compositor.insertTextRequest().send();
+    status = answered.status() == SystemCallError::kInvalid ? SystemCallError::kSuccess
+                                                            : answered.status();
   } else if (call == "bar") {
     auto pair = desktop::base::Channel::create();
     auto request = compositor.addBarItemRequest();

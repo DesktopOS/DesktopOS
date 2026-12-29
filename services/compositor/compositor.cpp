@@ -122,6 +122,7 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/drag.h>
+#include <window/insertion.h>
 #include <window/keymap.h>
 
 // Owns the display and decides what is on screen. See services/windows.md.
@@ -1665,6 +1666,9 @@ public:
   desktop::base::Async<desktop::SystemCallError> removeClipboardEntry(uint64_t entry);
   void clearClipboardHistory();
 
+  // Sends `text` to the current window once it has the focus again (Compositor.insertText).
+  desktop::SystemCallError insertText(std::string_view text);
+
   // Answers `context` with the current window once its generation differs from the one asked about.
   // See Compositor.current.
   void current(desktop::rpc::Compositor::CurrentContext context);
@@ -2478,9 +2482,13 @@ private:
   // Answers the history's watchers whose generation is not its own.
   void answerClipboardHistory();
 
-  // Sends the paste a history entry's use asked for, once its window has the focus again; drops it
-  // once it is too late or focus went to another window.
-  void deliverPaste();
+  // Sends the current window `event`, a paste or text to insert, once it has the focus again, as
+  // the surface it was asked for from closes. One asked for before and not yet sent is dropped.
+  void insertInto(uint32_t window, desktop::compositor::Event event);
+
+  // Sends what insertInto keeps, once its window has the focus again; drops it once it is too late
+  // or focus went to another window.
+  void deliverInsertion();
 
   // Clears the clipboard once its expiry comes, if it still holds the write that set it.
   desktop::base::Task expireClipboard();
@@ -2887,10 +2895,14 @@ private:
   desktop::base::Async<desktop::SystemCallError>
   sessionOffers(uint64_t session, std::vector<std::string> paths, bool write);
 
-  // A paste a history entry's use asked for: the window it goes to, once that has the focus again,
-  // until when on the monotonic clock. Zero for none.
-  uint32_t pasteInto_ = 0;
-  uint64_t pasteUntil_ = 0;
+  // A paste a history entry's use asked for, or text to insert: the event, and the window it goes
+  // to, once that has the focus again, until when on the monotonic clock. Window zero for none.
+  struct Insertion {
+    uint32_t into = 0;
+    uint64_t until = 0;
+    desktop::compositor::Event event;
+  };
+  Insertion insertion_;
 
   // When the clipboard is cleared, on the monotonic clock in microseconds, if it still holds the
   // entry that asked for it then; zero for never. A task waits while one is set.
@@ -5703,7 +5715,7 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
 
   deliveries.clear();
   noteFocus();
-  deliverPaste();
+  deliverInsertion();
 
   // Focus moves by delivering it, which need not draw anything, as when a window that has drawn
   // nothing yet is made. The output it moved to is the one a person is working on; showing a
@@ -9166,9 +9178,9 @@ desktop::base::Async<desktop::SystemCallError> Screen::useClipboardEntry(uint64_
   clipboardExpiry_ = 0;
   clipboardChanged();
   if (paste && into) {
-    pasteInto_ = into;
-    pasteUntil_ = monotonicNow() + 1'000'000;
-    deliverPaste();
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kPaste;
+    insertInto(into, std::move(event));
   }
   co_return desktop::SystemCallError::kSuccess;
 }
@@ -9221,12 +9233,39 @@ void Screen::clearClipboardHistory() {
   answerClipboardHistory();
 }
 
-void Screen::deliverPaste() {
-  if (!pasteInto_) {
+desktop::SystemCallError Screen::insertText(std::string_view text) {
+  if (!desktop::text::valid(text)) {
+    return desktop::SystemCallError::kIllegalSequence;
+  }
+  if (!desktop::window::insertable(text)) {
+    return desktop::SystemCallError::kInvalid;
+  }
+  // Neither is the current window, so nothing would reach them, but the text would wait for them to
+  // close.
+  if (locked_ || trusted_) {
+    return desktop::SystemCallError::kNotReady;
+  }
+  if (!current_) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  desktop::compositor::Event event;
+  event.kind = desktop::compositor::Input::kText;
+  event.text = text;
+  insertInto(current_, std::move(event));
+  return desktop::SystemCallError::kSuccess;
+}
+
+void Screen::insertInto(uint32_t window, desktop::compositor::Event event) {
+  insertion_ = {window, monotonicNow() + 1'000'000, std::move(event)};
+  deliverInsertion();
+}
+
+void Screen::deliverInsertion() {
+  if (!insertion_.into) {
     return;
   }
-  if (monotonicNow() >= pasteUntil_) {
-    pasteInto_ = 0;
+  if (monotonicNow() >= insertion_.until) {
+    insertion_ = {};
     return;
   }
   // Still on the launcher, or nothing yet: it waits.
@@ -9234,14 +9273,12 @@ void Screen::deliverPaste() {
   if (!focused || isHud(focused)) {
     return;
   }
-  auto into = std::exchange(pasteInto_, 0);
-  if (rootOf(focused) != into) {
+  auto insertion = std::exchange(insertion_, {});
+  if (rootOf(focused) != insertion.into) {
     return;
   }
   if (auto *service = windowFor(focused)) {
-    desktop::compositor::Event event;
-    event.kind = desktop::compositor::Input::kPaste;
-    service->post(event);
+    service->post(insertion.event);
   }
 }
 
@@ -13336,14 +13373,15 @@ public:
                     uint64_t session, desktop::base::Process payer, bool desktop, bool trusted,
                     bool automate, bool displays, bool activate, bool lock,
                     std::vector<uint64_t> launchers, bool clipboard, bool screenshots, bool bar,
-                    bool media, bool interrupt, bool crashes, bool kept)
+                    bool media, bool interrupt, bool crashes, bool insert, bool kept)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), launchers_(std::move(launchers)),
         payer_(payer.valid() ? std::make_shared<const desktop::base::Process>(std::move(payer))
                              : nullptr),
         desktop_(desktop), trusted_(trusted), automate_(automate), displays_(displays),
         activate_(activate), lock_(lock), clipboard_(clipboard), screenshots_(screenshots),
-        bar_(bar), media_(media), interrupt_(interrupt), crashes_(crashes), kept_(kept) {
+        bar_(bar), media_(media), interrupt_(interrupt), crashes_(crashes), insert_(insert),
+        kept_(kept) {
     screen_.noteLaunchers(session_, launchers_);
   }
 
@@ -13543,6 +13581,18 @@ public:
       co_return;
     }
     context.reply();
+    co_return;
+  }
+  desktop::base::rpc::Handled insertText(InsertTextContext context) override {
+    if (!insert_) {
+      desktop::base::logWarning("%s may not insert text into a window: it was not given "
+                                "windows:insert.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto text = context.params().getText();
+    answer(context, screen_.insertText({text.cStr(), text.size()}));
     co_return;
   }
   desktop::base::rpc::Handled pinClipboardEntry(PinClipboardEntryContext context) override {
@@ -14234,6 +14284,9 @@ private:
 
   // `windows:crashes`: saying that a program crashed.
   bool crashes_ = false;
+
+  // `windows:insert`: typing into another program's window.
+  bool insert_ = false;
   bool kept_ = false;
 
   // The server this connection's calls arrive on, for a caller that may ask what waits for a person
@@ -14327,6 +14380,8 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "interrupt"; });
     auto crashes =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "crashes"; });
+    auto insert =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "insert"; });
     std::vector<uint64_t> launchers;
     for (auto launcher : parameters.getLaunchers()) {
       launchers.push_back(launcher);
@@ -14336,7 +14391,7 @@ public:
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(),
         context.paramHandles.payer.take(), desktop, trusted, automate, displays, activate, lock,
-        std::move(launchers), clipboard, screenshots, bar, media, interrupt, crashes,
+        std::move(launchers), clipboard, screenshots, bar, media, interrupt, crashes, insert,
         parameters.getKept());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);

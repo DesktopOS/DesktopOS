@@ -145,6 +145,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `windows` | `automate` | listing the windows and reaching their controls; see [automation](automation/README.md) |
+| `windows` | `insert` | typing text into the current window; see [Inserted text](../services/windows.md#inserted-text) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 | `open` | `tunnel` | starting installed [tunnel providers](../services/network.md#providers), which only the network service declares |
 | `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |

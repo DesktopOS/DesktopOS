@@ -27,8 +27,8 @@ private:
   std::optional<std::pair<int32_t, int32_t>> swipe_;
 };
 
-// Window input and standard editing requests, with US physical-key text entry.
-// Text composition needs a separate protocol.
+// Window input and standard editing requests, with US physical-key text entry and text inserted
+// without a key. Text composition needs a separate protocol.
 class Export Input {
 public:
   // Pass the most recently opened popup's trigger, retaining it after closure. A press that

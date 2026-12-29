@@ -367,6 +367,11 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     unclaimed_ = std::move(pressed);
     return false;
   }
+  // Inserted text is typed, whatever is held on the keyboard.
+  if (event.kind == window::Input::kText) {
+    clicks_ = 0;
+    return tree.text(event.text);
+  }
   if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
       event.kind == window::Input::kPaste) {
     auto target = tree.textTarget();

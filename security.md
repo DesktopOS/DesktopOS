@@ -537,8 +537,10 @@ message, and checks against it. Known cases:
   ([items of applications](library/bar/README.md#items-of-applications)). Showing a toast over other
   programs needs `windows:interrupt`, which the review sheet asks about: it names the program, never
   takes the keyboard, and shows nothing of what it says over the lock screen
-  ([the toast](services/status.md#the-toast)). There is no synthesized
-  input, which would be a scope of its own.
+  ([the toast](services/status.md#the-toast)). The only synthesized input is
+  [inserted text](services/windows.md#inserted-text), one line without control characters, typed into
+  the window a person was using. It needs `windows:insert`, which no bundle may declare and full
+  access does not cover, and never reaches the trusted window or the lock screen.
   [Automation](library/automation/README.md), which reads and drives another window's controls in
   its own process rather than through the compositor's input, is one, `windows:automate`, which no
   bundle may declare, and it never reaches the trusted window or the powerbox's dialogs.

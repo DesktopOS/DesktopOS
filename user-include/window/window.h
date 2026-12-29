@@ -188,6 +188,11 @@ enum class Input {
   // Sent to the panel only. Super+; was pressed: go to the most urgent status, or from there to the
   // next. See services/status.md#the-status-key.
   kStatus,
+
+  // Insert `text` where typing goes, as though it had been typed, though no key types it, as an
+  // emoji a person chose for this window. It can be several characters, or one of several code
+  // points, and holds no control characters. See services/windows.md, Inserted text.
+  kText,
 };
 
 // Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says
@@ -237,7 +242,8 @@ struct Event {
   // pixelsAt(x, scale) + pastX.
   int16_t pastX = 0;
   int16_t pastY = 0;
-  // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
+  // kKey and kChord: the UTF-8 the key types, empty if none; see window.capnp's InputEvent. kText:
+  // what to insert.
   std::string text;
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero
   // for an event the compositor made; see window.capnp's InputEvent.

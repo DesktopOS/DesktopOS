@@ -109,6 +109,10 @@ enum class Input {
 
   // Sent to the panel only: Super+; asked for the most urgent status.
   kStatus,
+
+  // Insert `text`, which no key typed; sent by the screen, never by the seat. See
+  // services/windows.md, Inserted text.
+  kText,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts. `pastX` and
@@ -143,8 +147,8 @@ struct Event {
   // For kClose, whether the computer is stopping; see window.capnp's InputEvent.
   bool stopping = false;
 
-  // For kKey and kChord, the text it types, and for kChord whether Shift is held; see
-  // window.capnp's InputEvent.
+  // For kKey and kChord, the text it types, for kText what to insert, and for kChord whether Shift
+  // is held; see window.capnp's InputEvent.
   std::string text;
   bool shift = false;
 

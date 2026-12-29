@@ -1706,6 +1706,31 @@ which letter Control+C is and decides what Control means: text fields ignore tex
 Control or Alt, and the [Terminal](terminal.md) turns it into a control byte. Other layouts,
 dead keys and input methods are not implemented; see [text](../library/text.md).
 
+### Inserted text
+
+A `text` event carries text to insert where typing goes, though no key types it: what a person chose
+for the window from the desktop's own surfaces. A client treats it as typed text,
+whatever modifiers are held. It can be several characters, or one of several code points, such as a
+flag, and arrives whole, in order with other input. The toolkit gives it to the focused control
+([text editing](../library/ui/README.md#text-editing)) and the Terminal to its program
+([inserted text](terminal.md#inserted-text)); a program with no use for it ignores it.
+
+`Compositor.insertText` sends one to the window that was [current](#the-current-window) when it was
+asked, once that has the focus again and within a second, so the surface that asks can close first;
+if the focus goes to another window, the text goes nowhere. The clipboard is not involved. It is the
+one way to type into another program's window, so it is held to what choosing text needs:
+
+- It needs `windows:insert`, which no bundle may declare and full access does not cover.
+- The text is at most `window::kMaximumInsertion` bytes of UTF-8 without control characters or line
+  breaks (`window::insertable`, [insertion.h](../user-include/window/insertion.h)), so it cannot
+  press Enter in a terminal. It can type any other character, a letter an application acts on among
+  them.
+- It is refused while the session is [locked](#the-locked-session) or a
+  [trusted window](#the-trusted-path) is open.
+
+The suite's `useInsertedText` checks what is delivered and what is refused, `useLockedSession` the
+refusal while locked, and `useDeclaredUse` the scope.
+
 ### Clipboard
 
 `Window.writeClipboard`, `Window.readClipboard` and `Window.clipboardFormats` share data across
@@ -2878,7 +2903,8 @@ open at a time; a second is `kBusy`. The same scope lets it wait until a person 
   does.
 
 No [screenshot](#screenshots) is taken while one is open, and it cannot offer its controls to
-[automation](#automation). There is no synthesized input, which would also have to be kept from it.
+[automation](#automation). [Text is not inserted](#inserted-text) into any window meanwhile, and
+there is no other synthesized input.
 The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## The locked session

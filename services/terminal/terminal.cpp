@@ -236,6 +236,13 @@ public:
         sendToPlumbing(link.empty() ? screen_.selection() : plumbableLink(link));
         continue;
       }
+      // Typed as it is, unmarked, since a person chose it rather than pasting it.
+      if (event.kind == desktop::window::Input::kText) {
+        if (!ended_ && typeText(event.text, false)) {
+          offered_.clear();
+        }
+        continue;
+      }
       if (event.kind != desktop::window::Input::kKey) {
         continue;
       }
@@ -575,7 +582,8 @@ private:
       return false;
     }
     if (event.kind == Input::kSelectAll || event.kind == Input::kPaste ||
-        event.kind == Input::kCut || (event.kind == Input::kCopy && findBar_.hasSelection())) {
+        event.kind == Input::kCut || event.kind == Input::kText ||
+        (event.kind == Input::kCopy && findBar_.hasSelection())) {
       findBar_.accept(event, false);
       paintFindBar();
       return true;
@@ -694,9 +702,12 @@ private:
   // Types text as a paste, as Keys::paste describes. Only raw pastes are marked; a canonical paste
   // stops before a line too long for the line discipline, and a raw one the input ring cannot hold
   // is dropped whole. See services/terminal.md#copy-and-paste.
-  bool typePasted(std::string_view text) {
+  bool typePasted(std::string_view text) { return typeText(text, true); }
+
+  // The same, marked as a paste only where `pasted`.
+  bool typeText(std::string_view text, bool pasted) {
     auto canonical = terminal_.mode().canonical;
-    auto bytes = keys_.paste(text, screen_.bracketedPaste() && !canonical,
+    auto bytes = keys_.paste(text, pasted && screen_.bracketedPaste() && !canonical,
                              canonical ? desktop::base::kTerminalLine : 0);
     moveView();
     if (!canonical && (bytes.size() > terminal_.room())) {

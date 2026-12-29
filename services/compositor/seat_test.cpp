@@ -125,6 +125,8 @@ const char *nameOf(Input kind) {
     return "statusAction";
   case Input::kStatus:
     return "status";
+  case Input::kText:
+    return "text";
   }
 
   return "?";

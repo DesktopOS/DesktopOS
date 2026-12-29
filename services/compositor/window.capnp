@@ -220,6 +220,12 @@ enum InputKind {
   # Sent to the panel only. Super+; was pressed: go to the most urgent status, or from there to the
   # next. See services/status.md#the-status-key.
   status @41;
+
+  # Insert `text` where typing goes, as though it had been typed, though no key types it: what a
+  # person chose for this window from the desktop's own surfaces (Compositor.insertText). It can be
+  # several characters, or one of several code points, and holds no control characters. Ordered with
+  # other input. See services/windows.md, Inserted text.
+  text @42;
 }
 
 # Where a scroll is in the gesture that made it, for `scroll` events.
@@ -302,7 +308,7 @@ struct InputEvent {
   # For `key` and `chord`: the UTF-8 the key types under the compositor's keyboard layout, Shift and
   # Caps Lock, whatever Control and Alt are doing; empty for a release, a modifier and a key whose
   # meaning is not text. Clients read this rather than map keys themselves. See
-  # services/windows.md#keyboard-text.
+  # services/windows.md#keyboard-text. For `text`, what to insert.
   text @13 :Text;
 
   # When the input that made this event reached the machine, in microseconds on the monotonic clock:
@@ -925,8 +931,9 @@ struct SleepingWindow {
 # (windows and automate). `windows:activate`, which the Open service, VmManager and the Shell are
 # given, lets a program bring one of its windows forward (allowActivation). `windows:screenshots`,
 # which only the Shell is given, reads what the screen shows (screenshot). `windows:crashes`, which
-# only the crash reporter is given, says that a program crashed (programCrashed). Who a caller is
-# comes from its connection (Provider.connect), never from a message.
+# only the crash reporter is given, says that a program crashed (programCrashed). `windows:insert`,
+# which only the desktop's own programs may be given, types into another program's window
+# (insertText). Who a caller is comes from its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -1371,6 +1378,14 @@ interface Compositor {
   # person first. kNotFound for a window there is not, kInvalid for one no workspace holds, and
   # kAccessDenied without `windows:automate`.
   closeWindow @58 (window :UInt32) -> ();
+
+  # Sends `text` to the window that was current when it was asked, as a `text` event, once that has
+  # the focus again, within a second, and to no other. kInvalid for text that is empty, longer than
+  # window::kMaximumInsertion or holds a control character or a line break, kIllegalSequence for
+  # text that is not UTF-8, kNotFound with no current window, kNotReady while the session is locked
+  # or a trusted window is open, and kAccessDenied without `windows:insert`. See
+  # services/windows.md, Inserted text.
+  insertText @59 (text :Text) -> ();
 }
 
 # What Compositor.showStatus does.

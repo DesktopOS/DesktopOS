@@ -1532,6 +1532,8 @@ Input kindOf(::InputKind kind) {
     return Input::kStatusAction;
   case ::InputKind::STATUS:
     return Input::kStatus;
+  case ::InputKind::TEXT:
+    return Input::kText;
   }
 
   return Input::kMotion;

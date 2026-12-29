@@ -187,6 +187,7 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/geometry.h>
+#include <window/insertion.h>
 #include <window/keymap.h>
 #include <window/window.h>
 
@@ -22574,6 +22575,101 @@ static int useClipboardHistory() {
   return failures;
 }
 
+// Text typed into the current window without a key, as the desktop's emoji picker does: it arrives
+// whole, in order, and leaves the clipboard alone, and text that could press a key is refused. See
+// services/windows.md, Inserted text.
+static int useInsertedText() {
+  debugf("Inserting text into a window:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::window::Window window(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                    int &failures) -> desktop::base::Task {
+    using desktop::SystemCallError;
+    using desktop::window::Input;
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Inserted text: %s", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    // The text of the next `text` event, or nothing if none comes.
+    auto inserted = [&]() -> desktop::base::Async<std::string> {
+      for (int reads = 0; reads < 16 && co_await window.input(events); ++reads) {
+        auto found = std::ranges::find(events, Input::kText, &desktop::window::Event::kind);
+        if (found != events.end()) {
+          co_return found->text;
+        }
+      }
+      co_return {};
+    };
+    auto focused = [&]() -> desktop::base::Async<bool> {
+      for (int reads = 0; reads < 16 && co_await window.input(events); ++reads) {
+        if (std::ranges::contains(events, Input::kFocused, &desktop::window::Event::kind)) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    auto opened = co_await desktop::base::openService(executor, "windows");
+    if (!opened.ok() || !co_await window.open("Inserted text test") || !co_await focused()) {
+      check(false, "the compositor or the test's window could not be reached");
+      executor.stop();
+      co_return;
+    }
+    desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                         desktop::rpc::Compositor::kInterfaceId);
+    desktop::rpc::Compositor::Client compositor(transport);
+    transport.start();
+    auto insert = [&](std::string text) -> desktop::base::Async<SystemCallError> {
+      auto request = compositor.insertTextRequest();
+      request.setText(text);
+      co_return (co_await request.send()).status();
+    };
+
+    const std::string flag = "\U0001f1ef\U0001f1f5";
+    (void)co_await window.writeClipboard("kept");
+    check(co_await insert(flag) == SystemCallError::kSuccess && co_await inserted() == flag,
+          "a flag did not reach the current window whole");
+    std::string read;
+    check(co_await window.readClipboard(read) && read == "kept",
+          "inserting text changed the clipboard");
+
+    check(co_await insert("") == SystemCallError::kInvalid &&
+              co_await insert("ls\n") == SystemCallError::kInvalid &&
+              co_await insert("\x1b[A") == SystemCallError::kInvalid &&
+              co_await insert("\u2028") == SystemCallError::kInvalid &&
+              co_await insert(std::string(desktop::window::kMaximumInsertion + 1, 'a')) ==
+                  SystemCallError::kInvalid,
+          "text that is empty, too long or could press a key was inserted");
+    check(co_await insert("\xff") == SystemCallError::kIllegalSequence,
+          "text that is not UTF-8 was inserted");
+    // The trusted window is never typed into, nor is the text kept for when it closes.
+    {
+      desktop::window::Window trusted(executor);
+      check(co_await trusted.open("Trusted", desktop::window::Role::kTrusted) &&
+                co_await insert("typed") == SystemCallError::kNotReady,
+            "text was inserted while a trusted window was open");
+      trusted.close();
+      check(co_await focused(), "closing the trusted window did not give the focus back");
+    }
+    // Nothing refused arrives before what is taken next.
+    check(co_await insert("next") == SystemCallError::kSuccess && co_await inserted() == "next",
+          "text refused reached the window");
+
+    (void)co_await window.writeClipboard("");
+    window.close();
+    transport.close();
+    executor.stop();
+  }(executor, window, failures));
+  executor.run();
+  return failures;
+}
+
 // A program brings one of its windows forward only once it is allowed to, once, as the Open service
 // allows it when it gives a running single instance an opening: the window's workspace is shown and
 // it becomes the tab its stack shows, with focus. A child of the suite owns the window, behind a
@@ -37889,6 +37985,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useClipboardHistory", useClipboardHistory)) {
+    return result;
+  }
+
+  if (auto result = runTest("useInsertedText", useInsertedText)) {
     return result;
   }
 

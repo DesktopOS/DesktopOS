@@ -185,6 +185,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::STATUS_ACTION;
     case desktop::compositor::Input::kStatus:
       return ::InputKind::STATUS;
+    case desktop::compositor::Input::kText:
+      return ::InputKind::TEXT;
     }
 
     return ::InputKind::MOTION;
@@ -2636,6 +2638,8 @@ private:
         built.setKeyAction(static_cast<::KeyAction>(event.action));
         built.setText(event.text);
         built.setShift(event.shift);
+      } else if (event.kind == desktop::compositor::Input::kText) {
+        built.setText(event.text);
       } else if (event.kind == desktop::compositor::Input::kCommand ||
                  event.kind == desktop::compositor::Input::kStatusAction) {
         built.setCommand(event.command);

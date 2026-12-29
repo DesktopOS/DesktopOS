@@ -197,6 +197,10 @@ int useLockedSession() {
     request.setSince(generation);
     state = co_await request.send();
     check(state.ok() && state.results().getLocked(), "the session does not say it is locked");
+    auto insertion = compositor.insertTextRequest();
+    insertion.setText("typed");
+    check((co_await insertion.send()).status() == desktop::SystemCallError::kNotReady,
+          "text cannot be inserted while the session is locked");
 
     check((co_await compositor.unlockRequest().send()).ok(), "unlocking was refused");
     check(co_await waitFor(tiled, {Input::kShown, Input::kFocused}),
