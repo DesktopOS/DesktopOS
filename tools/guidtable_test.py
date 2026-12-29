@@ -273,6 +273,21 @@ class LayingOut(OnAnImage):
         self.assertEqual(self.lay([]), "laid out")
         self.assert_laid_out([])
 
+    def test_apple_types(self) -> None:
+        name = "Data"
+        for kind, apple in (
+            (gpt.GPT_TYPE_APPLE_BOOT, True),
+            (gpt.GPT_TYPE_APPLE_APFS, True),
+            (uuid.UUID("48465300-0000-11aa-aa11-00306543ecac"), True),
+            (gpt.GPT_TYPE_DATA, False),
+            (gpt.GPT_TYPE_ESP, False),
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    self.lay([(self.NEW, MEGABYTE, MEGABYTE, name)], disk=self.DISK, kind=kind), "laid out"
+                )
+                self.assertEqual(self.run_tool("show"), f"{self.NEW} {name}" + (" Apple's" if apple else ""))
+
     def test_new_table(self) -> None:
         with open(self.path, "r+b") as handle:
             handle.write(b"\xa5" * 64 * SECTOR)

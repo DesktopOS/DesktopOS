@@ -68,6 +68,8 @@ std::string guidText(const uint8_t *guid) {
   return text;
 }
 
+bool isAppleType(std::string_view type) { return type.ends_with("-11aa-aa11-00306543ecac"); }
+
 bool headerChecks(const uint8_t *header, uint32_t blockSize) {
   if (memcmp(header, kGptSignature, kGptSignatureSize) != 0) {
     return false;

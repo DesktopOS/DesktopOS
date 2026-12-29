@@ -156,6 +156,9 @@ struct Disk {
 
   // Its table is being replaced.
   bool changing = false;
+
+  // It has one of Apple's partitions, so its table is left as it is.
+  bool apple = false;
 };
 
 // One channel's access to a partition, which a claim revokes from every channel but its own. A
@@ -178,9 +181,10 @@ struct Access {
 class Volume : public rpc::Block::Service {
 public:
   Volume(base::Executor &executor, Disk &disk, base::Channel connection, uint64_t first,
-         uint64_t count, std::shared_ptr<const Access> access)
+         uint64_t count, bool readOnly, std::shared_ptr<const Access> access)
       : disk_(disk), transport_(executor, std::move(connection), rpc::Block::kInterfaceId),
-        block_(transport_), first_(first), count_(count), access_(std::move(access)) {
+        block_(transport_), first_(first), count_(count), readOnly_(readOnly),
+        access_(std::move(access)) {
     transport_.start();
   }
 
@@ -196,10 +200,10 @@ public:
 
     context.results().setBlockSize(disk_.blockSize);
     context.results().setBlockCount(count_);
-    context.results().setReadOnly(disk_.readOnly);
+    context.results().setReadOnly(readOnly_);
     context.results().setMedium(disk_.medium);
     context.results().setModel(disk_.model.c_str());
-    context.results().setDiscards(disk_.discards);
+    context.results().setDiscards(disk_.discards && !readOnly_);
     context.results().setMaximumTransfer(disk_.maximumTransfer);
     context.reply();
     co_return;
@@ -301,6 +305,11 @@ public:
       co_return;
     }
 
+    if (readOnly_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     if (!within(block, count)) {
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
@@ -360,7 +369,7 @@ public:
     }
 
     // Refused here as the disk would, so the answer does not depend on the ranges.
-    if (!disk_.discards) {
+    if (!disk_.discards || readOnly_) {
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
@@ -416,6 +425,7 @@ private:
   rpc::Block::Client block_;
   uint64_t first_;
   uint64_t count_;
+  bool readOnly_;
   std::shared_ptr<const Access> access_;
 };
 
@@ -517,7 +527,7 @@ public:
     auto window = disk.block->openWindowRequest();
     window.setBlock(place.first);
     window.setCount(place.count);
-    window.setReadOnly(disk.readOnly);
+    window.setReadOnly(isReadOnly(disk, place));
     auto opened = co_await window.send();
     if (opened.ok()) {
       access->window = opened.results().getWindow();
@@ -541,8 +551,8 @@ public:
       co_return;
     }
 
-    context.handles.volume = base::Channel(
-        serve(disk, std::move(connection), place.first, place.count, std::move(access), nullptr));
+    context.handles.volume =
+        base::Channel(serve(disk, std::move(connection), place, std::move(access), nullptr));
     context.reply();
     co_return;
   }
@@ -566,6 +576,7 @@ public:
     into.setTypeGuid(named->place.typeGuid.c_str());
     into.setUniqueGuid(named->place.uniqueGuid.c_str());
     into.setName(named->place.name.c_str());
+    into.setReadOnly(isReadOnly(*named->disk, named->place));
     context.reply();
     co_return;
   }
@@ -574,6 +585,13 @@ public:
     auto *named = find(context.params().getName().cStr());
     if (!named) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (isAppleType(named->place.typeGuid)) {
+      desktop::base::logWarning("%s is one of Apple's partitions, and may not be claimed.",
+                                named->name.c_str());
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -604,8 +622,8 @@ public:
       co_return;
     }
 
-    context.handles.volume = base::Channel(
-        serve(disk, std::move(connection), place.first, place.count, claimed, claimed));
+    context.handles.volume =
+        base::Channel(serve(disk, std::move(connection), place, claimed, claimed));
     context.reply();
     co_return;
   }
@@ -656,6 +674,7 @@ public:
       into[index].setFirstUsable(disk.usable.first);
       into[index].setEndUsable(disk.usable.end);
       into[index].setTable(disk.table);
+      into[index].setApple(disk.apple);
     }
     context.reply();
     co_return;
@@ -696,6 +715,11 @@ public:
     auto &disk = *found;
     if (disk.readOnly) {
       context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    if (disk.apple) {
+      refuse(disk, "it has Apple's partitions");
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     if (disk.changing) {
@@ -910,7 +934,7 @@ private:
   // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
   // tells a driver about a caller, the partition layer replies itself. `claimed` is set for a
   // claim, whose end returns the partition.
-  ChannelHandle serve(Disk &disk, base::Channel connection, uint64_t first, uint64_t count,
+  ChannelHandle serve(Disk &disk, base::Channel connection, const Place &place,
                       std::shared_ptr<Access> access, std::shared_ptr<Access> claimed) {
     // Channels whose callers have gone, swept when another opens. A finished server can still have
     // a call forwarded to the disk and using its volume, so it waits for those too.
@@ -921,8 +945,9 @@ private:
     auto pair = base::Channel::create();
     auto channel = std::make_unique<Served>();
     channel->registry = this;
-    channel->volume = std::make_unique<Volume>(executor_, disk, std::move(connection), first, count,
-                                               std::move(access));
+    channel->volume =
+        std::make_unique<Volume>(executor_, disk, std::move(connection), place.first, place.count,
+                                 isReadOnly(disk, place), std::move(access));
     channel->server =
         std::make_unique<rpc::Block::Server>(executor_, std::move(pair.second), *channel->volume);
     channel->claimed = std::move(claimed);
@@ -1182,12 +1207,18 @@ private:
     }
     memset(zeroes->bytes, 0, kBufferSize);
 
-    // What the table holds and this does not list would go unseen.
-    if (!layout.fresh && (disk.scheme == ::Scheme::GPT)) {
-      ArrayShape shape;
-      auto *header = table->bytes + kGptHeaderBlock * blockSize;
-      if (checkHeader(header, blockSize, diskBlocks, kGptHeaderBlock, shape)) {
-        for (const auto &entry : readEntries(table->bytes + shape.block * blockSize, shape)) {
+    // What the table holds and this does not list would go unseen, and one of Apple's partitions
+    // may be in a table that has changed, or did not check, since the disk was first read.
+    ArrayShape was;
+    auto *current = table->bytes + kGptHeaderBlock * blockSize;
+    if (checkHeader(current, blockSize, diskBlocks, kGptHeaderBlock, was)) {
+      auto entries = readEntries(table->bytes + was.block * blockSize, was);
+      if (hasApple(entries)) {
+        refuse(disk, "it has Apple's partitions");
+        co_return SystemCallError::kAccessDenied;
+      }
+      if (!layout.fresh && (disk.scheme == ::Scheme::GPT)) {
+        for (const auto &entry : entries) {
           if (!holds(disk, guidText(entry.unique))) {
             refuse(disk, "it has a partition that lies outside the disk");
             co_return SystemCallError::kInvalid;
@@ -1313,6 +1344,16 @@ private:
     });
   }
 
+  // Whether a partition is only ever read.
+  static bool isReadOnly(const Disk &disk, const Place &place) {
+    return disk.readOnly || isAppleType(place.typeGuid);
+  }
+
+  static bool hasApple(const std::vector<TableEntry> &entries) {
+    return std::any_of(entries.begin(), entries.end(),
+                       [](const TableEntry &entry) { return isAppleType(guidText(entry.type)); });
+  }
+
   static Place placeOf(const TableEntry &entry) {
     Place place;
     place.scheme = ::Scheme::GPT;
@@ -1357,11 +1398,13 @@ private:
         co_return false;
       }
 
+      // A Mac's own disk is read by that copy, and left for macOS to mend.
+      auto apple = hasApple(readEntries(back + blockSize, backup));
       restoreFront(front, back, back + blockSize, backup, blockSize, disk.blockCount);
-      desktop::base::logWarning("%s's partition table did not check, and was made again from the "
-                                "copy at the disk's end.",
-                                disk.name.c_str());
-      if (!disk.readOnly &&
+      desktop::base::logWarning("%s's partition table did not check, and was %s from the copy at "
+                                "the disk's end.",
+                                disk.name.c_str(), apple ? "read" : "made again");
+      if (!disk.readOnly && !apple &&
           !co_await writeThrough(*disk.block, buffer, kGptHeaderBlock * blockSize, kGptHeaderBlock,
                                  static_cast<uint32_t>(1 + backup.blocks(blockSize)))) {
         desktop::base::logError("Writing %s's partition table again failed.", disk.name.c_str());
@@ -1371,7 +1414,8 @@ private:
     }
 
     // Not a RAM disk, which is gone when the machine stops, and whose length is the image's.
-    if (disk.readOnly || (disk.medium == ::Medium::MEMORY)) {
+    if (disk.readOnly || (disk.medium == ::Medium::MEMORY) ||
+        hasApple(readEntries(front + shape.block * blockSize, shape))) {
       co_return true;
     }
 
@@ -1478,10 +1522,14 @@ private:
       return;
     }
 
+    auto apple = isAppleType(place.typeGuid);
+    disk.apple = disk.apple || apple;
+
     auto name = nextName();
-    desktop::base::logInfo("%s is %s %s %u: %llu blocks at %llu.", name.c_str(), disk.name.c_str(),
-                           where, index, static_cast<unsigned long long>(count),
-                           static_cast<unsigned long long>(first));
+    desktop::base::logInfo("%s is %s %s %u: %llu blocks at %llu%s.", name.c_str(),
+                           disk.name.c_str(), where, index, static_cast<unsigned long long>(count),
+                           static_cast<unsigned long long>(first),
+                           apple ? ", Apple's, only to read" : "");
 
     volumes_.push_back({std::move(name), std::move(place), &disk, true, {}, {}});
     membershipChanged();

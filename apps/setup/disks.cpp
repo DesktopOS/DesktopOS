@@ -307,24 +307,25 @@ bool DisksPage::can(Asking what) const {
   const auto *partition = this->partition();
   switch (what) {
   case Asking::kCreate:
-    return !partition && !freeSpace(survey, *disk).empty();
+    return !disk->apple && !partition && !freeSpace(survey, *disk).empty();
   case Asking::kTable: {
     auto partitions = partitionsOf(survey, *disk);
-    return !partition && !chosen()->space && disk->endUsable &&
+    return !disk->apple && !partition && !chosen()->space && disk->endUsable &&
            std::none_of(partitions.begin(), partitions.end(),
                         [&](const Partition *each) { return needed(survey, *each); });
   }
   case Asking::kFormat:
-    return partition && !needed(survey, *partition);
+    return partition && !partition->readOnly && !needed(survey, *partition);
   case Asking::kLabel:
     return partition && partition->mount && partition->mount->seal.empty() &&
            (!partition->mount->readOnly || isFat(*partition->mount));
   case Asking::kRename:
-    return partition && partition->gpt;
+    return !disk->apple && partition && partition->gpt;
   case Asking::kGrow:
-    return partition && partition->gpt && (reach(survey, *partition) > partition->blockCount);
+    return !disk->apple && partition && partition->gpt &&
+           (reach(survey, *partition) > partition->blockCount);
   case Asking::kDelete:
-    return partition && partition->gpt && !needed(survey, *partition);
+    return !disk->apple && partition && partition->gpt && !needed(survey, *partition);
   case Asking::kNothing:
     break;
   }

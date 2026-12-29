@@ -409,6 +409,9 @@ bool canFormat(const Survey &survey, const Partition &partition, const NewVolume
   if (survey.system && (partition.name == survey.system->source)) {
     return report.fail(Problem::kRunningSystem, "%s is the running system volume", name);
   }
+  if (partition.readOnly) {
+    return report.fail("%s cannot be written", name);
+  }
 
   if (volume.kind == Kind::kFat) {
     if (volume.user || !volume.password.empty()) {

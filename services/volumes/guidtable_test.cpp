@@ -32,7 +32,8 @@
 //
 //   guidtable-tool IMAGE show
 //
-// Prints each partition's unique GUID and its name, one per line.
+// Prints each partition's unique GUID and its name, one per line, and "Apple's" after the name of
+// one of Apple's types.
 namespace {
 
 using namespace desktop::volumes;
@@ -61,7 +62,8 @@ int show(std::vector<uint8_t> &front, uint64_t diskBlocks) {
     return 1;
   }
   for (const auto &entry : readEntries(front.data() + shape.block * kBlock, shape)) {
-    printf("%s %s\n", guidText(entry.unique).c_str(), entry.name.c_str());
+    printf("%s %s%s\n", guidText(entry.unique).c_str(), entry.name.c_str(),
+           isAppleType(guidText(entry.type)) ? " Apple's" : "");
   }
   return 0;
 }

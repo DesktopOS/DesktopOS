@@ -74,6 +74,10 @@ struct Disk {
   uint64_t endUsable = 0;
   uint64_t table = 0;
 
+  // It has one of Apple's partitions, so only macOS may change its table
+  // (services/storage.md#a-macs-disk).
+  bool apple = false;
+
   uint64_t bytes() const { return blockCount * blockSize; }
 };
 
@@ -90,6 +94,7 @@ struct Partition {
   std::string typeGuid;
   std::string uniqueGuid;
   std::string label;
+  bool readOnly = false;
   const Mount *mount = nullptr;
 
   uint64_t bytes() const { return blockCount * blockSize; }

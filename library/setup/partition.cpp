@@ -139,6 +139,9 @@ bool canPartition(const Disk &disk, Report &report) {
   if (disk.readOnly) {
     return report.fail("%s cannot be written", disk.name.c_str());
   }
+  if (disk.apple) {
+    return report.fail("%s has a Mac's partitions. Change them in macOS", disk.name.c_str());
+  }
   if (!disk.endUsable) {
     return report.fail("%s is too small for a partition table, or has an unsupported block size",
                        disk.name.c_str());
@@ -166,7 +169,8 @@ std::string typeName(std::string_view guid) {
       return known.name;
     }
   }
-  return {};
+  // Every type Apple gives out ends alike (isAppleType in services/volumes/guidtable.h).
+  return lower(std::string(guid)).ends_with("-11aa-aa11-00306543ecac") ? "Apple" : "";
 }
 
 std::vector<Space> freeSpace(const Survey &survey, const Disk &disk) {

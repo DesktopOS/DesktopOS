@@ -37,7 +37,7 @@ interface VolumeRegistry {
   # sees what the holder wrote rather than what it had cached.
   #
   # For rewriting a partition whole, as installing a system volume does. kNotFound if no partition
-  # has the name.
+  # has the name; kAccessDenied for one of Apple's partitions, which are only ever read.
   claim @4 (name :Text) -> (volume :UInt32 $Rpc.handle(channel));
 
   # Every disk, whether or not it holds partitions, in enumeration order.
@@ -58,7 +58,8 @@ interface VolumeRegistry {
   # `table` is the one Disk gave, so a layout worked out from a table that has since changed is
   # refused. kNotFound if no disk has the name; kNotReady if the table has changed since; kBusy if a
   # partition that would go is claimed, or the disk's table is being changed; kNoCall for a disk
-  # that cannot be written; and kInvalid for a layout the disk cannot have, which the log explains.
+  # that cannot be written; kAccessDenied for one with a partition of Apple's; and kInvalid for a
+  # layout the disk cannot have, which the log explains.
   layOut @6 (disk :Text, table :UInt64, fresh :Bool, partitions :List(Entry)) -> ();
 
   # A channel speaking Block, read only, over the whole of a disk: what a disk with no partitions
@@ -124,6 +125,9 @@ struct Description {
   # What the disk calls itself, for a person to know it by: its Block model, which a virtual disk
   # and a RAM disk have none of.
   model @10 :Text;
+
+  # Whether it is only ever read: its disk cannot be written, or it is one of Apple's partitions.
+  readOnly @11 :Bool;
 }
 
 # One of the firmware's boot entries.
@@ -164,6 +168,10 @@ struct Disk {
 
   # Changes whenever its table does, for layOut.
   table @9 :UInt64;
+
+  # Whether it has a partition of one of Apple's types, as a Mac's own disk does. Its table is never
+  # changed.
+  apple @10 :Bool;
 }
 
 # One partition of a layout.

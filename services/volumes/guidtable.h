@@ -85,6 +85,12 @@ uint32_t checksum(const uint8_t *from, size_t size);
 // A GUID as a GPT stores it, in the canonical lowercase form Linux prints.
 std::string guidText(const uint8_t *guid);
 
+// Whether a partition's type, in that form, is one of Apple's: APFS's container, the containers an
+// Apple silicon Mac starts from and recovers with, HFS Plus and the others it has given out, which
+// all end alike. Nothing here changes such a partition, or the table of a disk that has one, since
+// a Mac whose own are damaged may not start (services/storage.md#a-macs-disk).
+bool isAppleType(std::string_view type);
+
 // How the entry array a header names is laid out: blocks it takes, and its size in bytes.
 struct ArrayShape {
   uint32_t count = 0;

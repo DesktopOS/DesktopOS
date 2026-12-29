@@ -23692,10 +23692,20 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   // The build gives both machines three disks with one partition each, so finding none means a
   // table was not read or was misread. The one examined is the first of those: not the partitions
-  // tools/run.py attaches for useFormatting and useBootPartitions, which hold nothing the build
-  // made and may come first.
+  // tools/run.py attaches for useFormatting, useBootPartitions and useMacDisk, which hold nothing
+  // the build made and may come first.
   auto scratch = desktop::base::commandLineOption("formattest");
   auto replica = desktop::base::commandLineOption("replicatest");
+  auto disks = co_await volumes.disksRequest().send();
+  std::string mac;
+  if (disks.ok()) {
+    for (auto disk : disks.results().getDisks()) {
+      if (disk.getApple()) {
+        mac = disk.getName().cStr();
+      }
+    }
+  }
+
   std::string first;
   for (auto name : names) {
     auto describeRequest = volumes.describeRequest();
@@ -23703,6 +23713,9 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     auto place = co_await describeRequest.send();
     auto unique = place.ok() ? std::string(place.results().getDescription().getUniqueGuid().cStr())
                              : std::string();
+    if (place.ok() && !mac.empty() && (place.results().getDescription().getDisk() == mac)) {
+      continue;
+    }
     if (first.empty() && (!scratch || (unique != *scratch)) && (!replica || (unique != *replica)) &&
         (!scratch || (unique != kBootTestPartition))) {
       first = name.cStr();
@@ -35034,6 +35047,151 @@ static int useFatFormatting(const std::string &disk) {
   return failures;
 }
 
+// What the partition layer lets a program do to one of Apple's partitions: open it to read, and
+// neither write it, discard it nor claim it.
+static desktop::base::Task applePartitionCaller(desktop::base::Executor &executor,
+                                                desktop::rpc::VolumeRegistry::Client &volumes,
+                                                std::string name, int &failures) {
+  auto refused = [&](desktop::SystemCallError status, desktop::SystemCallError wanted,
+                     const char *what) {
+    if (status != wanted) {
+      desktop::base::logError("Apple's partitions: %s gave %ld.", what, static_cast<long>(status));
+      ++failures;
+    }
+  };
+
+  auto claim = volumes.claimRequest();
+  claim.setName(name.c_str());
+  refused((co_await claim.send()).status(), desktop::SystemCallError::kAccessDenied,
+          "claiming one");
+
+  auto open = volumes.openRequest();
+  open.setName(name.c_str());
+  auto opened = co_await open.send();
+  if (!opened.ok()) {
+    desktop::base::logError("Apple's partitions: opening one gave %ld.",
+                            static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.volume.take(),
+                                       desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client block(transport);
+  transport.start();
+  auto allocation = block.allocateRequest();
+  allocation.setSize(4096);
+  auto allocated = co_await allocation.send();
+  if (allocated.ok()) {
+    auto buffer = allocated.results().getBuffer();
+    auto read = block.readRequest();
+    read.setBuffer(buffer);
+    read.initSegments(1)[0].setCount(1);
+    auto readBack = co_await read.send();
+
+    auto write = block.writeRequest();
+    write.setBuffer(buffer);
+    write.setCount(1);
+    refused((co_await write.send()).status(), desktop::SystemCallError::kAccessDenied,
+            "writing one");
+    auto discard = block.discardRequest();
+    discard.initRanges(1)[0].setCount(8);
+    refused((co_await discard.send()).status(), desktop::SystemCallError::kNoCall,
+            "discarding one");
+    if (!readBack.ok()) {
+      desktop::base::logError("Apple's partitions: reading one gave %ld.",
+                              static_cast<long>(readBack.status()));
+      ++failures;
+    }
+  } else {
+    ++failures;
+  }
+  transport.stop();
+  executor.stop();
+}
+
+// The disk tools/run.py attaches laid out as a Mac's own is, known by its length: two of Apple's
+// partitions with one of another type between them, and a primary table that does not check. Only
+// the one between them may change, which tools/run.py checks once the machine has stopped.
+static int useMacDisk() {
+  if (!desktop::base::commandLineOption("formattest")) {
+    debugf("  no disk for it, so nothing is checked.\n");
+    return 0;
+  }
+
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Apple's partitions: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+  auto run = [&](std::vector<std::string> arguments) {
+    auto name = arguments[0];
+    arguments[0] = "/Desktop/Tools/" + name;
+    auto output = runToybox(arguments, code, failures);
+    logOutput(name.c_str(), output);
+    return output;
+  };
+  // The word starting a line of what `partition list` prints that holds `text`.
+  auto lineWith = [](const std::string &listed, std::string_view text) {
+    auto at = listed.find(text);
+    if (at == std::string::npos) {
+      return std::string();
+    }
+    auto start = listed.rfind('\n', at);
+    start = listed.find_first_not_of(" \n", (start == std::string::npos) ? 0 : start);
+    return listed.substr(start, listed.find(' ', start) - start);
+  };
+
+  auto listed = run({"partition", "list"});
+  auto disk = lineWith(listed, "  97 MB  ");
+  auto apple = lineWith(listed, "Mac Test");
+  auto ours = lineWith(listed, "Beside Mac Test");
+  if (!expect(disk.starts_with("block/") && apple.starts_with("volume/") &&
+                  ours.starts_with("volume/"),
+              "the disk and its partitions were not listed.")) {
+    return failures;
+  }
+
+  for (const std::vector<std::string> &change : {
+           std::vector<std::string>{"partition", "create", disk, "--size", "1M"},
+           {"partition", "table", disk, "--force"},
+           {"partition", "rename", ours, "Renamed"},
+           {"partition", "grow", ours},
+           {"partition", "delete", ours, "--force"},
+           {"partition", "delete", apple, "--force"},
+       }) {
+    auto said = run(change);
+    expect((code != 0) && (said.find("macOS") != std::string::npos), "its table was changed.");
+  }
+  auto said = run({"mkdesktopfs", "--force", apple});
+  expect((code != 0) && (said.find("cannot be written") != std::string::npos),
+         "one was formatted.");
+
+  desktop::base::Channel channel;
+  desktop::base::Executor executor;
+  if (!expect(executor.valid() &&
+                  (openService("volumes", channel) == desktop::SystemCallError::kSuccess),
+              "the partition layer could not be reached.")) {
+    return failures;
+  }
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(transport);
+  transport.start();
+  executor.spawn(applePartitionCaller(executor, volumes, apple, failures));
+  executor.run();
+  transport.close();
+
+  run({"mkdesktopfs", "--label", "MACTEST", ours});
+  expect(code == 0, "the partition between them was not formatted.");
+  return failures;
+}
+
 // The partition command on the disk tools/run.py attaches beside Format.disk, known by its length,
 // which has an ext2 superblock's magic number and no partition table. It is given a table, which
 // that has to be forced for, and partitions, which are formatted, renamed, lengthened and deleted,
@@ -37802,6 +37960,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("usePartitioning", usePartitioning)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMacDisk", useMacDisk)) {
     return result;
   }
 

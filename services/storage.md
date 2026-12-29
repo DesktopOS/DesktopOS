@@ -1643,6 +1643,31 @@ and its volume stays mounted.
 [tools/gpt.py](../tools/gpt.py), and the suite's `usePartitioning` runs the command on a disk
 `tools/run.py` attaches to a test machine, `Whole.disk`, which it also prepares.
 
+### A Mac's disk
+
+An Apple silicon Mac starts from partitions of its own SSD, and can need another Mac to restore it
+once they are damaged. So the system never changes an Apple partition, nor the table of a disk that
+has one. A partition is Apple's by its type, whose GUID ends `-11aa-aa11-00306543ecac` as all
+of Apple's do (`isAppleType` in [guidtable.cpp](volumes/guidtable.cpp)).
+
+Volumes keeps to this for every program, since none reaches a disk but through it:
+
+- An Apple partition is read only. A write to one is refused with `kAccessDenied`, here and in the
+  driver, whose [window](#block-cache-and-removable-media) onto it is read only too, and so is a
+  claim, which is how a partition is formatted.
+- `VolumeRegistry.layOut` refuses the disk with `kAccessDenied`, whatever the change and whichever
+  partition it is to.
+- What Volumes does to a table unasked it leaves out: a primary table that does not check is read
+  from its backup and not mended, and a [first boot](#a-first-boot) does not take the rest of the
+  disk.
+
+Partitions of other types on such a disk are read and written as anywhere else. macOS makes and
+deletes them. `partition` and Setup say so in place of offering a change.
+
+The suite's `useMacDisk` tries each change on `Mac.disk`, a disk laid out like a Mac's whose primary
+table is damaged, and `tools/run.py` then checks that nothing outside the one partition the test
+formats is different.
+
 ## Preparing a disk
 
 An [install](../kernel/boot.md#installing-to-a-disk) needs an EFI system partition and a system slot,

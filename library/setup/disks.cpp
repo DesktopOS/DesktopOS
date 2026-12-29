@@ -178,7 +178,7 @@ base::Async<bool> survey(Services &services, Survey &into) {
     into.disks.push_back({disk.getName().cStr(), disk.getMedium(), disk.getModel().cStr(),
                           disk.getBlockSize(), disk.getBlockCount(), disk.getReadOnly(),
                           disk.getScheme(), disk.getFirstUsable(), disk.getEndUsable(),
-                          disk.getTable()});
+                          disk.getTable(), disk.getApple()});
   }
 
   auto listed = co_await services.volumes().listRequest().send();
@@ -207,6 +207,7 @@ base::Async<bool> survey(Services &services, Survey &into) {
     partition.typeGuid = place.getTypeGuid().cStr();
     partition.uniqueGuid = place.getUniqueGuid().cStr();
     partition.label = place.getName().cStr();
+    partition.readOnly = place.getReadOnly();
     for (auto &mount : into.mounts) {
       if (mount.source != partition.name) {
         continue;

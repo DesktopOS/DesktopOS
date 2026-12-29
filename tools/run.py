@@ -32,6 +32,7 @@ import gzip
 import http.server
 import json
 import os
+import random
 import re
 import selectors
 import shutil
@@ -1687,6 +1688,47 @@ def make_whole_disk(directory: str) -> str:
     return disk
 
 
+# A disk laid out as a Mac's own is, made again for every test run: two of Apple's partitions, one the system may write
+# between them, and free space after. Its primary table does not check, which the system would mend from the backup on
+# any other disk. The suite knows it by its length, and formats the partition between the others; everything else has
+# to be as it was once the machine has stopped (services/storage.md#a-macs-disk).
+MAC_DISK = "Mac.disk"
+MAC_DISK_SIZE = 97 * 1024 * 1024
+MAC_PARTITIONS = [
+    gpt.Partition(2048, 16384, gpt.GPT_TYPE_APPLE_BOOT, "Mac Test", "mactest"),
+    gpt.Partition(18432, 65536, gpt.GPT_TYPE_DATA, "Beside Mac Test", "besidemactest"),
+    gpt.Partition(83968, 65536, gpt.GPT_TYPE_APPLE_APFS, "Container", "macontainer"),
+]
+
+
+def mac_disk() -> bytes:
+    disk = bytearray(random.Random(MAC_DISK).randbytes(1024 * 1024) * (MAC_DISK_SIZE // (1024 * 1024)))
+    for lba, data in gpt.guid_partition_table(MAC_DISK_SIZE // gpt.SECTOR_SIZE, MAC_PARTITIONS, "mactest"):
+        disk[lba * gpt.SECTOR_SIZE : lba * gpt.SECTOR_SIZE + len(data)] = data
+    disk[gpt.SECTOR_SIZE + 16] ^= 0xFF
+    return bytes(disk)
+
+
+def make_mac_disk(directory: str) -> str:
+    path = os.path.join(directory, MAC_DISK)
+    with open(path, "wb") as handle:
+        handle.write(mac_disk())
+    return path
+
+
+def check_mac_disk(directory: str) -> bool:
+    """Whether a run left all of the disk but the partition between Apple's as it was."""
+    with open(os.path.join(directory, MAC_DISK), "rb") as handle:
+        now = handle.read()
+    was = mac_disk()
+    start = MAC_PARTITIONS[1].first_lba * gpt.SECTOR_SIZE
+    end = start + MAC_PARTITIONS[1].sectors * gpt.SECTOR_SIZE
+    if (now[:start], now[end:]) == (was[:start], was[end:]):
+        return True
+    print("\nThe run changed Apple's partitions, or the partition table beside them, on " + MAC_DISK + ".")
+    return False
+
+
 def scratch_drives(command: list[str], disks: list[str]) -> list[str]:
     """Disks of the same kind of device as the data volume, on the next ports of its bus if it is on one. Nothing for a
     machine with no data volume, such as a network boot."""
@@ -2471,7 +2513,9 @@ def main() -> int:
         if software:
             line = (line + " software=" + ",".join(software)).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
-        if drives := scratch_drives(command, [make_format_disk(directory), make_whole_disk(directory)]):
+        if drives := scratch_drives(
+            command, [make_format_disk(directory), make_whole_disk(directory), make_mac_disk(directory)]
+        ):
             command = command[: command.index("-m")] + drives + command[command.index("-m") :]
             line = (line + f" formattest={FORMAT_PARTITION} replicatest={REPLICA_PARTITION}").strip()
         # The user disk is a disk image after its first boot, which useFirstBoot checks.
@@ -2601,6 +2645,8 @@ def main() -> int:
                 result = interactive_utm(command, directory, runtime, private, environment, arguments.relative_pointer)
             else:
                 result = run_qemu(command, directory, arguments, environment, again, again_console, again_cold)
+                if result == 0 and "formattest=" in line and not check_mac_disk(directory):
+                    result = 1
 
             # The second boot takes its command line from what the first installed.
             if arguments.install and result == 0:
