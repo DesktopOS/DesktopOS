@@ -394,10 +394,13 @@ base::Async<bool> hides(Test &test, automation::Desktop &desktop,
 base::Async<bool> choosesSettings(Test &test, OnTerminal &tui) {
   test.check(co_await test.until([&] { return tui.draws("Window") && tui.draws("Application"); }),
              "tui lists the windows and the applications");
-  // To the first application, and down to Settings.
-  auto chosen = tui.type("\t\033[H\f") && co_await test.until([&] { return tui.draws("\u203a "); });
-  while (chosen && !tui.draws("\u203a Settings")) {
-    chosen = tui.type("\033[B") && co_await test.until([&] { return tui.draws("\u203a "); });
+  // To the first application, and down to Settings. What tui draws can be read in parts, so each
+  // step is waited for by the row its last line gives, which it draws after the rows.
+  auto chosen =
+      tui.type("\t\033[H\f") && co_await test.until([&] { return tui.draws("Row 1 of "); });
+  for (int row = 2; chosen && !tui.draws("\u203a Settings"); ++row) {
+    auto position = "Row " + std::to_string(row) + " of ";
+    chosen = tui.type("\033[B") && co_await test.until([&] { return tui.draws(position); });
   }
   co_return chosen &&tui.type("\r") && co_await test.until([&] { return tui.draws("q leaves"); });
 }
@@ -763,8 +766,17 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   }
 
   // Waiting for a change: one already made is answered at once, and one made later when it is.
+  // The dialog's closing may still be being drawn, which is a change too, so that is let finish.
   check(co_await controls.get("", root, 0, &generation) == SystemCallError::kSuccess,
         "the generation is read");
+  bool settled = false;
+  for (int tries = 0; tries < 50 && !settled; ++tries) {
+    auto before = generation;
+    (void)co_await test.sleep(std::chrono::microseconds(100000));
+    settled = co_await controls.get("", root, 0, &generation) == SystemCallError::kSuccess &&
+              generation == before;
+  }
+  check(settled, "a window nothing changes keeps its generation");
   test.executor.spawn(
       [](automation::Controls &controls, uint64_t since, Model &model) -> base::Task {
         model.heard = co_await controls.changed(since, model.after) == SystemCallError::kSuccess;

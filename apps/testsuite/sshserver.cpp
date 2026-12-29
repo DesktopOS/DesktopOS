@@ -358,12 +358,13 @@ int useSshServer() {
 
   // Text UI on a second terminal, since the shell cannot start it with the windows: what the shell
   // had the terminal answer is dropped, as is what was typed as it opened, and the shell goes on
-  // when it ends.
+  // when it ends. A slow machine draws the list after typing is no longer dropped, so the word
+  // typed has no letter that Text UI acts on.
   said = suite.login(
       R"("kind": "terminal", "steps": [[")" + kPrompt +
-      R"(", "print -n '\\e[5;5H\\e[6n'; tui; print back $?\n"], ["Application", "print typed early\n"], ["", "\u0003", 2], ["back 0", ""], [")" +
+      R"(", "print -n '\\e[5;5H\\e[6n'; tui; print back $?\n"], ["Application", "early"], ["", "\u0003", 2], ["back 0", ""], [")" +
       kPrompt + R"(", "exit 4\n"]])");
-  suite.expect((said.status == 4) && !contains(said, "typed early"), "Text UI in a session", said);
+  suite.expect((said.status == 4) && !contains(said, "early"), "Text UI in a session", said);
 
   // `run`: a program as itself on the session's terminal, told of its size and of Ctrl-C, whose
   // status is the login's.
