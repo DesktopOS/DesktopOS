@@ -128,7 +128,7 @@ it (`SKCMS_DLL`, [the Skia port](../ports/skia/README.md)). A matrix and curves 
 what nearly every display profile is, is used as it is. One skcms can use as a destination only by
 approximating it, as one built on lookup tables (A2B and B2A) is, is approximated as a matrix and a
 single curve, since DCN 1.0 has no 3D lookup table, and the log says so. The display engine takes
-the profile's own matrix, and for the regamma a table of 1024 points a channel: the profile's
+the profile's own matrix, and for the regamma a table of 4096 points a channel: the profile's
 curves inverted, then its `vcgt` tag's calibration curves, a table or a formula, which skcms does
 not read and a parser of ours does. A file that will not read, or will not do, is logged once, and
 the display is characterized as without a choice. Only the compositor reads display profiles: a
@@ -190,10 +190,11 @@ For the link:
 
 The XPS 13's display 30 has the same three stages in each pipe, after its planes are blended, so
 they convert the cursor too: a pre-CSC LUT of 129 points shared by the three channels, the pipe CSC,
-a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a channel, or for PQ
-of 510 points spaced by powers of two. There are no ROM curves, so the driver works sRGB's into the
-LUTs. The LUTs and the CSC are double-buffered and change together at the frame after the driver
-arms them ([The pipe's color in the Intel README](../drivers/intelgpu/README.md#the-pipes-color)).
+a 3x3 matrix with offsets after it, and a post-CSC LUT of 510 points a channel spaced by powers of
+two, or for a table alone of 1024 ten-bit points. There are no ROM curves, so the driver works
+sRGB's into the LUTs. The LUTs and the CSC are double-buffered and change together at the frame
+after the driver arms them ([The pipe's color in the Intel
+README](../drivers/intelgpu/README.md#the-pipes-color)).
 
 VirtioGpu and FirmwareFb have no such engine, nor has the Intel driver while it keeps firmware's
 lighting.

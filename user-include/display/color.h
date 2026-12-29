@@ -186,7 +186,9 @@ struct Characterization {
   bool operator==(const Characterization &) const = default;
 };
 
-inline constexpr size_t kCurvePoints = 1024;
+// As many as ColorCurve's table takes, since a display's response is steepest at black: with 1024,
+// a gamma of 2.2 is three of 255 levels too dark there.
+inline constexpr size_t kCurvePoints = 4096;
 
 // How far apart in x or y an EDID's primaries and white may be from sRGB's and still be taken as
 // sRGB: EDIDs round, and a display this close to sRGB is shown better by not converting at all.

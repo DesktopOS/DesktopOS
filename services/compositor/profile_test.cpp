@@ -163,12 +163,13 @@ int main() {
     check("sRGB converts to it as nearly the identity",
           toSelf && std::abs(toSelf->rows[0][0] - 1) < 0.002 &&
               std::abs(toSelf->rows[1][1] - 1) < 0.002 && std::abs(toSelf->rows[0][1]) < 0.002);
-    check("its curve has 1024 points a channel",
+    check("its curve has kCurvePoints points a channel",
           color->curve && (color->curve->size() == 3 * kCurvePoints));
     if (color->curve) {
       // A half, encoded for gamma 563/256.
-      auto expected = std::pow(511.0 / 1023, 256.0 / 563);
-      auto got = (*color->curve)[511] / 65535.0;
+      constexpr auto kHalf = kCurvePoints / 2;
+      auto expected = std::pow(double(kHalf) / (kCurvePoints - 1), 256.0 / 563);
+      auto got = (*color->curve)[kHalf] / 65535.0;
       check("its curve inverts the gamma", std::abs(got - expected) < 0.0005);
       check("its curve ends at one", (*color->curve)[kCurvePoints - 1] == 65535);
     }

@@ -694,7 +694,10 @@ void Pipe::logColor() const {
     base::logDebug("The pipe converts what it shows: degamma %s, CSC %s %04x %04x %04x / %04x %04x "
                    "%04x / %04x %04x %04x, gamma %s.",
                    color_.degamma.empty() ? "off" : "on", color_.csc ? "on" : "off", c[0], c[1],
-                   c[2], c[3], c[4], c[5], c[6], c[7], c[8], color_.gamma.empty() ? "off" : "on");
+                   c[2], c[3], c[4], c[5], c[6], c[7], c[8],
+                   color_.gamma.empty() ? "off"
+                   : color_.logarithmic ? "logarithmic"
+                                        : "10-bit");
   }
 }
 
@@ -736,11 +739,12 @@ void Pipe::writeColor() {
     // Reset, as Linux leaves it, so the index does not run on into a later write.
     write(kPaletteIndex, 0);
     for (uint32_t channel = 0; channel < 3; ++channel) {
+      auto maximum = color_.gammaMaximum[channel];
       if (color_.logarithmic) {
-        write(kPaletteMaximum + channel * kRegister, color_.gammaMaximum);
+        write(kPaletteMaximum + channel * kRegister, maximum);
       }
-      write(kPaletteExtendedMaximum + channel * kRegister, color_.gammaMaximum);
-      write(kPaletteExtended2Maximum + channel * kRegister, color_.gammaMaximum);
+      write(kPaletteExtendedMaximum + channel * kRegister, maximum);
+      write(kPaletteExtended2Maximum + channel * kRegister, maximum);
     }
   }
 }

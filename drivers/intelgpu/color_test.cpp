@@ -43,14 +43,16 @@ double decoded(uint16_t code) {
 Curve srgb() { return {Curve::Kind::kSrgb, {}, 0}; }
 Curve identity() { return {}; }
 
-// What the pipe's logarithmic LUT makes of a light from 0 to 1, in ten-bit codes: its two nearest
-// points, as they were coded, interpolated between.
-double interpolated(const PipeColor &color, const std::vector<double> &points, double light) {
+// What the pipe's logarithmic LUT makes of a channel's light from 0 to 1, in ten-bit codes: its two
+// nearest points, as they were coded, interpolated between.
+double interpolated(const PipeColor &color, const std::vector<double> &points, size_t channel,
+                    double light) {
   auto valueAt = [&](size_t index) -> double {
     if (index == points.size()) {
-      return color.gammaMaximum;
+      return color.gammaMaximum[channel];
     }
-    auto low = color.gamma[2 * index], high = color.gamma[2 * index + 1];
+    auto shift = 20 - 10 * channel;
+    auto low = color.gamma[2 * index] >> shift, high = color.gamma[2 * index + 1] >> shift;
     return ((high & 0x3ff) << 6) | ((low >> 4) & 0x3f);
   };
   auto above =
@@ -59,6 +61,50 @@ double interpolated(const PipeColor &color, const std::vector<double> &points, d
   auto to = above == points.size() ? 1.0 : points[above];
   auto part = (light - from) / (to - from);
   return (valueAt(above - 1) * (1 - part) + valueAt(above) * part) / 65536 * 1023;
+}
+
+// What the pre-CSC LUT makes of a value from 0 to 1, between its two nearest points.
+double decoded(const PipeColor &color, double value) {
+  auto at = value * (kDegammaPoints - 1);
+  auto below = std::min(static_cast<size_t>(at), kDegammaPoints - 2);
+  return std::lerp(double(color.degamma[below]), double(color.degamma[below + 1]),
+                   at - double(below)) /
+         kDegammaOne;
+}
+
+// A picture decoded from sRGB, warmed or not by `gains` and encoded by `regamma`, which `encode` is
+// the arithmetic of: every value up to `last`, the darkest too, within a code of ten bits of what
+// it should be.
+template <typename Encode>
+void everyShade(const char *what, int last, const std::array<double, 3> &gains,
+                const Curve &regamma, const Encode &encode) {
+  namespace shown = desktop::display::color;
+  std::vector<float> matrix(12);
+  for (size_t channel = 0; channel < 3; ++channel) {
+    matrix[5 * channel] = static_cast<float>(gains[channel]);
+  }
+  auto color = pipeColor(srgb(), matrix, regamma);
+  check("a picture's transform is held", color.has_value());
+  if (!color) {
+    return;
+  }
+  checkValue("its second LUT is in the logarithmic mode", color->gammaMode(),
+             kPreCscGamma | kPostCscGamma | kGammaLogarithmic);
+  auto points = logarithmicPoints();
+  auto worst = 0.0;
+  for (size_t channel = 0; channel < 3; ++channel) {
+    auto gain = decoded(color->coefficients[4 * channel]);
+    for (int code = 0; code <= last; ++code) {
+      auto value = double(code) / last;
+      auto got = interpolated(*color, points, channel, decoded(*color, value) * gain);
+      auto wanted = encode(channel, shown::srgbDecode(value) * gains[channel]) * 1023;
+      worst = std::max(worst, std::fabs(got - wanted));
+    }
+  }
+  if (worst > 1) {
+    printf("%s is %.3f codes out at worst\n", what, worst);
+    ++failures;
+  }
 }
 
 // HDR's transform: the degamma's points on sRGB's curve carried on, and the regamma's PQ, within a
@@ -74,13 +120,8 @@ void hdr(double headroom, double peak) {
   checkValue("its second LUT is in the logarithmic mode", color->gammaMode(),
              kPreCscGamma | kPostCscGamma | kGammaLogarithmic);
   checkValue("one decodes to one", color->degamma[kDegammaPoints - 1], kDegammaOne);
-  auto white = 1 / shown::headroomScale(headroom) * (kDegammaPoints - 1);
-  auto below = static_cast<size_t>(white);
-  auto between = std::lerp(double(color->degamma[below]), double(color->degamma[below + 1]),
-                           white - double(below)) /
-                 kDegammaOne;
   check("ordinary white decodes to its share of the brightest",
-        std::fabs(between * headroom - 1) < 0.002);
+        std::fabs(decoded(*color, 1 / shown::headroomScale(headroom)) * headroom - 1) < 0.002);
 
   auto points = logarithmicPoints();
   check("the logarithmic LUT has 510 points",
@@ -91,15 +132,17 @@ void hdr(double headroom, double peak) {
   for (int code = 0; code <= 10230; ++code) {
     auto light = shown::pqDecode(code / 10230.0) / peak;
     if (light <= 1) {
-      worst = std::max(worst, std::fabs(interpolated(*color, points, light) - code / 10.0));
+      worst = std::max(worst, std::fabs(interpolated(*color, points, 0, light) - code / 10.0));
     }
   }
   if (worst > 1) {
     printf("PQ up to %.0f cd/m² is %.3f codes out at worst\n", peak, worst);
     ++failures;
   }
-  checkValue("the brightest", color->gammaMaximum,
-             static_cast<uint32_t>(std::lround(shown::pqEncode(peak) * 65536)));
+  for (auto maximum : color->gammaMaximum) {
+    checkValue("the brightest", maximum,
+               static_cast<uint32_t>(std::lround(shown::pqEncode(peak) * 65536)));
+  }
 }
 } // namespace
 
@@ -149,8 +192,8 @@ int main() {
                0x30003000);
     checkValue("BV", uint32_t{plain->coefficients[8]} << 16, 0x78000000);
     checkValue("the CSC is on", plain->cscMode(), kCscEnable);
-    checkValue("both LUTs are on, the second in 10-bit mode", plain->gammaMode(),
-               kPreCscGamma | kPostCscGamma | kGamma10Bit);
+    checkValue("both LUTs are on, the second in its logarithmic mode", plain->gammaMode(),
+               kPreCscGamma | kPostCscGamma | kGammaLogarithmic);
 
     // sRGB decoded: 0 and 1 at the ends, the two past 1 held at 1, and the middle in 3.24.
     check("the degamma has 131 entries", plain->degamma.size() == kDegammaEntries);
@@ -161,17 +204,11 @@ int main() {
     check("the degamma's middle is sRGB's 0.5",
           std::fabs(plain->degamma[64] / double(kDegammaOne) - 0.21404) < 1e-4);
 
-    // sRGB encoded into 1024 ten-bit points, every channel alike.
-    check("the gamma has 1024 points", plain->gamma.size() == kGammaPoints);
-    checkValue("the gamma starts at 0", plain->gamma[0], 0);
-    checkValue("the gamma ends at 1023 in each channel", plain->gamma[kGammaPoints - 1],
-               0x3fffffff);
-    auto middle = plain->gamma[512];
-    check("the gamma's channels agree",
-          ((middle >> 20) == ((middle >> 10) & 0x3ff)) && ((middle >> 20) == (middle & 0x3ff)));
-    check("the gamma encodes a half of light past 0.7",
-          std::fabs((middle & 0x3ff) / 1023.0 - desktop::display::color::srgbEncode(512.0 / 1023)) <
-              1.0 / 1023);
+    // sRGB encoded, from 0 to one in every channel.
+    checkValue("the gamma starts at 0", plain->gamma[0] | plain->gamma[1], 0);
+    for (auto maximum : plain->gammaMaximum) {
+      checkValue("the gamma ends at one", maximum, kGammaOne);
+    }
   }
 
   // Nothing at all converts nothing.
@@ -183,11 +220,53 @@ int main() {
     checkValue("nothing turns the CSC off", none->cscMode(), 0);
   }
 
-  // A regamma table, as a profile's response with its calibration gives it: each channel its own.
+  // Every shade of a picture as it is, then with the night light at its warmest and as it comes.
+  auto standard = [](size_t, double light) { return desktop::display::color::srgbEncode(light); };
+  everyShade("sRGB", 1023, {1, 1, 1}, srgb(), standard);
+  for (auto kelvin : {1900.0, 3400.0}) {
+    everyShade("the night light", 1023,
+               desktop::display::color::nightGains(desktop::display::color::kSrgb, kelvin), srgb(),
+               standard);
+  }
+
+  // A profile's response with its calibration, each channel its own: steeper at black than sRGB, so
+  // its table's evenly spaced points keep the values of eight bits.
+  auto response = [](size_t channel, double light) {
+    return std::pow(light, 1 / 2.2) * (1 - 0.1 * double(channel));
+  };
+  constexpr auto kCurvePoints = desktop::display::color::kCurvePoints;
+  Curve profile{Curve::Kind::kTable, {}, 0};
+  for (size_t channel = 0; channel < 3; ++channel) {
+    for (size_t point = 0; point < kCurvePoints; ++point) {
+      auto light = double(point) / double(kCurvePoints - 1);
+      profile.table.push_back(static_cast<uint16_t>(std::lround(response(channel, light) * 65535)));
+    }
+  }
+  everyShade("a profile", 255, {1, 1, 1}, profile, response);
+  if (auto color = pipeColor(srgb(), unit, profile)) {
+    checkValue("a profile's red ends at one", color->gammaMaximum[0], kGammaOne);
+    checkValue("and its blue at 0.8", color->gammaMaximum[2],
+               static_cast<uint32_t>(std::lround(0.8 * kGammaOne)));
+  }
+
+  // One that falls, which the logarithmic mode does not take, is held at the most it reached.
+  Curve falling{Curve::Kind::kTable, {0, 65535, 32768, 0, 32768, 65535, 0, 32768, 65535}, 0};
+  if (auto color = pipeColor(srgb(), unit, falling)) {
+    auto points = logarithmicPoints();
+    check("a falling curve is held", std::fabs(interpolated(*color, points, 0, 0.75) - 1023) < 1);
+    checkValue("to its end", color->gammaMaximum[0], kGammaOne);
+    check("in its own channel alone",
+          std::fabs(interpolated(*color, points, 1, 0.75) - 0.75 * 1023) < 1);
+  }
+
+  // A table alone, of the picture's own values, has a point for each of ten bits.
   Curve table{Curve::Kind::kTable, {0, 65535, 0, 32768, 0, 16384}, 0};
-  auto tabled = pipeColor(srgb(), unit, table);
+  auto tabled = pipeColor(identity(), {}, table);
   check("a regamma table is held", tabled.has_value());
   if (tabled) {
+    checkValue("in 10-bit mode", tabled->gammaMode(), kPostCscGamma | kGamma10Bit);
+    check("with 1024 points", tabled->gamma.size() == kGammaPoints);
+    checkValue("blue holds past 1 at a quarter", tabled->gammaMaximum[2], 0x4000);
     auto last = tabled->gamma[kGammaPoints - 1];
     checkValue("red ends at 1", last >> 20, 1023);
     checkValue("green ends at a half", (last >> 10) & 0x3ff, 512);

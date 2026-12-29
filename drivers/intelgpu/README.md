@@ -188,8 +188,8 @@ how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2).
 Each pipe's color blocks hold its output's `Output.setColor` transform
 ([The display engine](../../services/color.md#the-display-engine)). They convert the
 blended picture, the cursor with it, between the planes and the transcoder: a pre-CSC LUT, the
-pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14, but for HDR's.
-[color.h](color.h) turns a transform into their registers:
+pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14, but for the
+last one's logarithmic mode. [color.h](color.h) turns a transform into their registers:
 
 - **Degamma**, the pre-CSC LUT: 129 points evenly spaced from 0 to 1 in 3.24 fixed point, which the
   pipe interpolates between, and two for inputs past 1, held at 1. The one LUT serves all three
@@ -197,22 +197,29 @@ pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from displ
 - **The matrix**, the pipe CSC: each coefficient a sign, an exponent code and a nine-bit mantissa,
   as `ilk_csc_convert_ctm` codes it, so its magnitude must be below 4. The pre-offsets are zero and
   the post-offsets the matrix's fourth column, from -1 to just below 1, held at those ends.
-- **Regamma**, the post-CSC LUT in its 10-bit mode: 1024 points evenly spaced from 0 to 1 with ten
-  bits for each channel, so a table's channels may differ, as a profile's calibration curves do.
-  The pipe takes the point below an input, with no interpolation. Inputs past 1 come out as 1.
-- **PQ's regamma**, the same LUT in its logarithmic mode: 510 points in sixteen bits, which the pipe
-  interpolates between, a share of them in each power of two from 2^-24 to 1. PQ climbs so steeply
-  from black that the first of 10-bit mode's even steps would pass over 150 of its 1023 codes on a
-  display of 1000 cd/m². Linux does not use this mode; the points and their coding are from Intel's
-  display reference for Alchemist, whose display is version 13 ("12 bit Logarithmic Gamma Mode").
+- **Regamma**, the post-CSC LUT in its logarithmic mode: 510 points in sixteen bits, which the pipe
+  interpolates between, a share of them in each power of two from 2^-24 to 1. What encodes light is
+  steepest at black: the first of 1024 even steps, as 10-bit mode has, would pass over the 3 darkest
+  of sRGB's 255 levels, and over 150 of PQ's 1023 codes on a display of 1000 cd/m². Linux does not
+  use this mode; the points and their coding are from Intel's display reference for Alchemist, whose
+  display is version 13 ("12 bit Logarithmic Gamma Mode"). Its channels may differ, as a profile's
+  calibration curves do. It takes no curve that falls, so where a table's does, the channel is held
+  at the most it has reached.
+- **A regamma table alone**, with no degamma, as [HDR on the built-in
+  panel](../../services/color.md#hdr-on-the-built-in-panel) uses: the LUT in its 10-bit mode, 1024
+  points of ten bits, one for each value of the picture's ten bits. The pipe takes the point below
+  an input, with no interpolation.
+- **Inputs past 1** come out of either as the channel's 1 does.
 
 sRGB's curves, and [HDR's](../../services/color.md#hdr-displays), are worked out into the LUTs, a
 table is sampled between its points, and a stage left as the identity is bypassed. A transform the
-blocks cannot hold is answered with `kInvalid`: a matrix of other than twelve numbers or with one not
-within ±4, a table with fewer than 2 or more than 4096 points a channel, a degamma table whose
-channels differ, or one of HDR's curves in the other's place. The host test
-`color_test.cpp` checks the coding against the registers xe wrote on the laptop for Hyprland's
-identity matrix, and that PQ's points, interpolated, come within a code of it at every light.
+blocks cannot hold is answered with `kInvalid`: a matrix of other than twelve numbers or with one
+not within ±4, a table with fewer than 2 or more than 4096 points a channel, a degamma table whose
+channels differ, or one of HDR's curves in the other's place. The host test `color_test.cpp` checks
+the coding against the registers xe wrote on the laptop for Hyprland's identity matrix, and that the
+logarithmic mode's points, interpolated, come within a code of ten bits of what they should: PQ at
+every light, and every shade of a picture with and without the night light and through a profile's
+table.
 
 From display 30 the LUTs are double-buffered as the CSC is (Linux's `HAS_DOUBLE_BUFFERED_LUT`), so
 the driver writes them while the pipe scans out, then GAMMA_MODE and PIPE_CSC_MODE, which arm them
