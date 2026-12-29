@@ -8,6 +8,7 @@
  **********************************************************/
 #include "color.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -39,8 +40,67 @@ double decoded(uint16_t code) {
   return (code & 0x8000) ? -value : value;
 }
 
-Curve srgb() { return {Curve::Kind::kSrgb, {}}; }
+Curve srgb() { return {Curve::Kind::kSrgb, {}, 0}; }
 Curve identity() { return {}; }
+
+// What the pipe's logarithmic LUT makes of a light from 0 to 1, in ten-bit codes: its two nearest
+// points, as they were coded, interpolated between.
+double interpolated(const PipeColor &color, const std::vector<double> &points, double light) {
+  auto valueAt = [&](size_t index) -> double {
+    if (index == points.size()) {
+      return color.gammaMaximum;
+    }
+    auto low = color.gamma[2 * index], high = color.gamma[2 * index + 1];
+    return ((high & 0x3ff) << 6) | ((low >> 4) & 0x3f);
+  };
+  auto above =
+      static_cast<size_t>(std::upper_bound(points.begin(), points.end(), light) - points.begin());
+  auto from = points[above - 1];
+  auto to = above == points.size() ? 1.0 : points[above];
+  auto part = (light - from) / (to - from);
+  return (valueAt(above - 1) * (1 - part) + valueAt(above) * part) / 65536 * 1023;
+}
+
+// HDR's transform: the degamma's points on sRGB's curve carried on, and the regamma's PQ, within a
+// code of ten bits of what it should be at every light.
+void hdr(double headroom, double peak) {
+  namespace shown = desktop::display::color;
+  auto color =
+      pipeColor({Curve::Kind::kExtendedSrgb, {}, headroom}, {}, {Curve::Kind::kPq, {}, peak});
+  check("HDR's transform is held", color.has_value());
+  if (!color) {
+    return;
+  }
+  checkValue("its second LUT is in the logarithmic mode", color->gammaMode(),
+             kPreCscGamma | kPostCscGamma | kGammaLogarithmic);
+  checkValue("one decodes to one", color->degamma[kDegammaPoints - 1], kDegammaOne);
+  auto white = 1 / shown::headroomScale(headroom) * (kDegammaPoints - 1);
+  auto below = static_cast<size_t>(white);
+  auto between = std::lerp(double(color->degamma[below]), double(color->degamma[below + 1]),
+                           white - double(below)) /
+                 kDegammaOne;
+  check("ordinary white decodes to its share of the brightest",
+        std::fabs(between * headroom - 1) < 0.002);
+
+  auto points = logarithmicPoints();
+  check("the logarithmic LUT has 510 points",
+        (points.size() == kLogarithmicPoints) && (color->gamma.size() == 2 * kLogarithmicPoints));
+  check("which rise from 0 to below 1", std::is_sorted(points.begin(), points.end()) &&
+                                            (points.front() == 0) && (points.back() < 1));
+  auto worst = 0.0;
+  for (int code = 0; code <= 10230; ++code) {
+    auto light = shown::pqDecode(code / 10230.0) / peak;
+    if (light <= 1) {
+      worst = std::max(worst, std::fabs(interpolated(*color, points, light) - code / 10.0));
+    }
+  }
+  if (worst > 1) {
+    printf("PQ up to %.0f cd/m² is %.3f codes out at worst\n", peak, worst);
+    ++failures;
+  }
+  checkValue("the brightest", color->gammaMaximum,
+             static_cast<uint32_t>(std::lround(shown::pqEncode(peak) * 65536)));
+}
 } // namespace
 
 int main() {
@@ -110,7 +170,8 @@ int main() {
     check("the gamma's channels agree",
           ((middle >> 20) == ((middle >> 10) & 0x3ff)) && ((middle >> 20) == (middle & 0x3ff)));
     check("the gamma encodes a half of light past 0.7",
-          std::fabs((middle & 0x3ff) / 1023.0 - srgbEncode(512.0 / 1023)) < 1.0 / 1023);
+          std::fabs((middle & 0x3ff) / 1023.0 - desktop::display::color::srgbEncode(512.0 / 1023)) <
+              1.0 / 1023);
   }
 
   // Nothing at all converts nothing.
@@ -123,7 +184,7 @@ int main() {
   }
 
   // A regamma table, as a profile's response with its calibration gives it: each channel its own.
-  Curve table{Curve::Kind::kTable, {0, 65535, 0, 32768, 0, 16384}};
+  Curve table{Curve::Kind::kTable, {0, 65535, 0, 32768, 0, 16384}, 0};
   auto tabled = pipeColor(srgb(), unit, table);
   check("a regamma table is held", tabled.has_value());
   if (tabled) {
@@ -135,7 +196,7 @@ int main() {
   }
 
   // A degamma table is held only where its channels agree.
-  Curve same{Curve::Kind::kTable, {0, 65535, 0, 65535, 0, 65535}};
+  Curve same{Curve::Kind::kTable, {0, 65535, 0, 65535, 0, 65535}, 0};
   auto shared = pipeColor(same, {}, identity());
   check("a degamma table alike in every channel is held", shared.has_value());
   if (shared) {
@@ -144,7 +205,19 @@ int main() {
   }
   check("a degamma table whose channels differ is refused", !pipeColor(table, {}, identity()));
 
+  // HDR on a dim display, a usual one and the brightest PQ encodes.
+  hdr(300 / 203.0, 300);
+  hdr(1000 / 203.0, 1000);
+  hdr(10000 / 80.0, 10000);
+
   // What Output.setColor refuses.
+  check("PQ is no degamma", !pipeColor({Curve::Kind::kPq, {}, 1000}, {}, srgb()));
+  check("sRGB carried on is no regamma",
+        !pipeColor(srgb(), {}, {Curve::Kind::kExtendedSrgb, {}, 5}));
+  check("a headroom past 128 is refused",
+        !pipeColor({Curve::Kind::kExtendedSrgb, {}, 129}, {}, identity()));
+  check("a peak that is not a number is refused",
+        !pipeColor(srgb(), {}, {Curve::Kind::kPq, {}, std::numeric_limits<double>::quiet_NaN()}));
   check("a matrix of nine numbers is refused",
         !pipeColor(srgb(), std::vector<float>(9, 0.0f), srgb()));
   auto huge = unit;
@@ -154,9 +227,9 @@ int main() {
   missing[0] = std::numeric_limits<float>::quiet_NaN();
   check("a number that is not one is refused", !pipeColor(srgb(), missing, srgb()));
   check("a table of one point is refused",
-        !pipeColor(srgb(), unit, Curve{Curve::Kind::kTable, {0, 0, 0}}));
+        !pipeColor(srgb(), unit, Curve{Curve::Kind::kTable, {0, 0, 0}, 0}));
   check("a table that does not divide in three is refused",
-        !pipeColor(srgb(), unit, Curve{Curve::Kind::kTable, {0, 1, 2, 3}}));
+        !pipeColor(srgb(), unit, Curve{Curve::Kind::kTable, {0, 1, 2, 3}, 0}));
 
   if (failures) {
     printf("%d failure(s)\n", failures);

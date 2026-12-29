@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../displayport/packets.h"
 #include "color.h"
 #include "fbc.h"
 #include "mode.h"
@@ -143,6 +144,9 @@ private:
   void push();
 
   void programPlane(const Plan &plan, const Surface &surface);
+  // A packet the transcoder sends the display every frame from now on, from the registers at
+  // `data`, `enable` turning it on in VIDEO_DIP_CTL.
+  void sendPacket(const dp::Packet &packet, uint32_t data, uint32_t enable);
   // The pipe's color registers as color_ says: the LUTs and CSC, and then GAMMA_MODE and
   // PIPE_CSC_MODE, which arm them all for the next frame.
   void writeColor();

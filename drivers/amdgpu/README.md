@@ -1511,7 +1511,8 @@ Over HDMI the AVI InfoFrame says BT.2020 RGB, in the full range where the displa
 choose one, and a second, the Dynamic Range and Mastering InfoFrame, goes out in generic packet 5.
 Over DisplayPort the main stream attributes' MISC1 leaves the encoding to a VSC packet (generic packet
 0), with the same metadata in another (generic packet 3), both sent from the DIG's packet memory,
-powered for them (`Pipe::startDpPackets`). [modeset.h](modeset.h) builds them. The metadata is the
+powered for them (`Pipe::startDpPackets`). [modeset.h](modeset.h) and
+[packets.h](../displayport/packets.h) build them. The metadata is the
 display's own: its primaries where they are wide and otherwise Display P3's, and its brightest and
 darkest from its EDID, 1000 cd/m² where it does not say (`display::color::hdrOf`), since the
 compositor fits every picture to those. It does not change with what is shown. HDR10+, Dolby Vision

@@ -174,10 +174,10 @@ const std::vector<uint8_t> *IntelDisplay::edidOf(unsigned index) const {
 }
 
 base::Async<SystemCallError> IntelDisplay::light(unsigned index, const display::Timing &timing,
-                                                 bool variable) {
+                                                 bool variable, bool hdr) {
   auto &screen = *screens_[index];
   auto &monitor = engine_.monitor(index);
-  auto plan = monitor.plan(timing);
+  auto plan = monitor.plan(timing, hdr);
   if (!plan) {
     co_return SystemCallError::kNoCall;
   }
@@ -201,10 +201,10 @@ base::Async<SystemCallError> IntelDisplay::light(unsigned index, const display::
       .cached = true,
   };
 
-  base::logInfo("%s: lighting %ux%u at %s, %u bits a color, over %u lane(s) at %u kHz.",
+  base::logInfo("%s: lighting %ux%u at %s, %u bits a color%s, over %u lane(s) at %u kHz.",
                 monitor.name().c_str(), timing.width, timing.height,
-                plan->describeRefresh().c_str(), plan->bitsPerPixel / 3, plan->link.lanes,
-                plan->link.rateKhz);
+                plan->describeRefresh().c_str(), plan->bitsPerPixel / 3, hdr ? " in HDR" : "",
+                plan->link.lanes, plan->link.rateKhz);
   screen.lighting.prepare(std::move(*plan));
   if (screen.output.variable() != variable) {
     co_await screen.output.setVariable(variable);
@@ -350,9 +350,10 @@ void IntelDisplay::describe(OutputsContext &context) {
     auto mode = output.initMode();
     if (screen.output.on()) {
       output.setLit(true);
-      auto slowest = screen.output.variable() ? screen.lighting.plan().minimumMillihertz() : 0;
+      const auto &lit = screen.lighting.plan();
+      auto slowest = screen.output.variable() ? lit.minimumMillihertz() : 0;
       display::setMode(mode, screen.timing.width, screen.timing.height,
-                       screen.timing.refreshMillihertz(), false, slowest);
+                       screen.timing.refreshMillihertz(), false, slowest, lit.hdr.has_value());
     }
     auto *edid = edidOf(index);
     output.setConnected(edid != nullptr);
@@ -363,9 +364,9 @@ void IntelDisplay::describe(OutputsContext &context) {
     auto offered = monitor.modes(engine_.fastestPixelClockKhz());
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (unsigned at = 0; at < offered.size(); ++at) {
-      const auto &[timing, slowest] = offered[at];
+      const auto &[timing, slowest, hdr] = offered[at];
       display::setMode(modes[at], timing.width, timing.height, timing.refreshMillihertz(), false,
-                       slowest);
+                       slowest, hdr);
     }
   }
   context.reply();
@@ -405,6 +406,7 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
     uint32_t identifier = 0;
     std::optional<display::Timing> timing;
     bool variable = false;
+    bool hdr = false;
     std::optional<color::PipeColor> color;
   };
   auto settings = context.params().getOutputs();
@@ -417,7 +419,8 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    Change change{.identifier = identifier, .timing = {}, .variable = false, .color = {}};
+    Change change;
+    change.identifier = identifier;
     if (!setting.getLit()) {
       if (!identifier) {
         context.fail(SystemCallError::kNoCall);
@@ -443,11 +446,12 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       change.color = pipeColorOf(setting.getTransform());
     }
     if ((chosen == offered.end()) || (minimum && (minimum != chosen->minimumMillihertz)) ||
-        mode.getHdr() || (setting.hasTransform() && !change.color)) {
+        (mode.getHdr() && !chosen->hdr) || (setting.hasTransform() && !change.color)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
     change.variable = minimum != 0;
+    change.hdr = mode.getHdr();
     if (!identifier) {
       panel = std::move(change);
       continue;
@@ -469,7 +473,8 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       co_await putOut(index);
       continue;
     }
-    if (was && (screen.timing == *change.timing)) {
+    if (was && (screen.timing == *change.timing) &&
+        (screen.lighting.plan().hdr.has_value() == change.hdr)) {
       if (change.color) {
         co_await output.convert(std::move(*change.color));
       }
@@ -485,7 +490,7 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       co_await output.convert(std::move(*change.color));
     }
     auto before = engine_.monitor(index).found();
-    result = co_await light(index, *change.timing, change.variable);
+    result = co_await light(index, *change.timing, change.variable, change.hdr);
     // An output that was out and would not light is as it was, unless training found its link
     // slower: saying it changed would have the compositor, which lights what it finds out, try
     // again at once without end.

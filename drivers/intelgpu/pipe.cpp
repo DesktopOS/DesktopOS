@@ -22,16 +22,24 @@ using namespace std::chrono_literals;
 using namespace reg;
 
 constexpr uint32_t kFunctionEnable = 1u << 31; // TRANS_DDI_FUNC_CTL's
-// TRANS_MSA_MISC: synchronous clock, RGB, and the bits per color.
-constexpr uint32_t msaMisc(unsigned bitsPerPixel) {
-  return 0x1 | ((bitsPerPixel == 30) ? (2u << 5) : (bitsPerPixel == 18) ? 0u : (1u << 5));
+// TRANS_MSA_MISC: synchronous clock, RGB, and the bits per color; and in HDR, that a VSC packet
+// says how pixels are encoded (DP_MSA_MISC_COLOR_VSC_SDP).
+constexpr uint32_t msaMisc(unsigned bitsPerPixel, bool hdr) {
+  return 0x1 |
+         ((bitsPerPixel == 30)   ? (2u << 5)
+          : (bitsPerPixel == 18) ? 0u
+                                 : (1u << 5)) |
+         (hdr ? 1u << 14 : 0);
 }
-// PIPE_MISC: HDR mode's precision, rounding by truncation, and the bits per color.
-constexpr uint32_t pipeMisc(unsigned bitsPerPixel) {
+// PIPE_MISC: HDR mode's precision, rounding by truncation, and the bits per color; and in HDR at 8,
+// spatial dithering, since PQ's codes are too far apart there not to show.
+constexpr uint32_t pipeMisc(unsigned bitsPerPixel, bool hdr) {
+  constexpr uint32_t kDither = 1u << 4;
   return (1u << 23) | (1u << 8) |
          ((bitsPerPixel == 30)   ? (1u << 5)
           : (bitsPerPixel == 18) ? (2u << 5)
-                                 : 0);
+                                 : 0) |
+         ((hdr && (bitsPerPixel < 30)) ? kDither : 0);
 }
 // PIPE_CHICKEN: PIXEL_ROUNDING_TRUNC_FB_PASSTHRU and PER_PIXEL_ALPHA_BYPASS_EN.
 constexpr uint32_t kPipeChickenBits = (1u << 15) | (1u << 7);
@@ -211,9 +219,9 @@ void Pipe::configure(const Plan &plan, uint32_t function, bool variable) {
   const auto &timings = plan.transcoder;
   const auto &refresh = (variable && plan.variable) ? *plan.variable : plan.fixed;
   variable_ = variable && plan.variable;
-  write(kMsaMisc, msaMisc(plan.bitsPerPixel));
+  write(kMsaMisc, msaMisc(plan.bitsPerPixel, plan.hdr.has_value()));
   write(kPipeSource, timings.source);
-  write(kPipeMisc, pipeMisc(plan.bitsPerPixel));
+  write(kPipeMisc, pipeMisc(plan.bitsPerPixel, plan.hdr.has_value()));
   write(kDataM, ((mode::Ratios::kTransferUnit - 1) << 25) | plan.ratios.dataM);
   write(kDataN, plan.ratios.dataN);
   write(kLinkM, plan.ratios.linkM);
@@ -252,6 +260,11 @@ base::Async<bool> Pipe::start(const Plan &plan, const Surface &surface) {
     base::logError("Transcoder %c did not start (%08x).", letter(), read(kTranscoderConfiguration));
     co_return false;
   }
+  if (plan.hdr) {
+    sendPacket(dp::colorimetryPacket(plan.bitsPerPixel / 3), kDipVscData,
+               kDipVscEnable | kDipVscSoftware);
+    sendPacket(dp::hdrPacket(*plan.hdr), kDipGmpData, kDipGmpEnable);
+  }
 
   // The plane, from the next frame, compressed once it shows the surface.
   co_await waitVblank(100ms);
@@ -262,6 +275,21 @@ base::Async<bool> Pipe::start(const Plan &plan, const Surface &surface) {
     compress(*compression);
   }
   co_return true;
+}
+
+// hsw_write_infoframe: the packet off, its payload, its header last, which moves the whole packet
+// to the transcoder's clock, and the packet on.
+void Pipe::sendPacket(const dp::Packet &packet, uint32_t data, uint32_t enable) {
+  auto word = [](const uint8_t *bytes) {
+    return bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (uint32_t{bytes[3]} << 24);
+  };
+  modify(kVideoDipControl, enable, 0);
+  for (uint32_t at = 0; at < packet.payload.size(); at += 4) {
+    write(data + 4 + at, word(&packet.payload[at]));
+  }
+  write(data, word(packet.header.data()));
+  modify(kVideoDipControl, 0, enable);
+  (void)read(kVideoDipControl);
 }
 
 base::Async<bool> Pipe::hide(const Plan &plan) {
@@ -708,8 +736,11 @@ void Pipe::writeColor() {
     // Reset, as Linux leaves it, so the index does not run on into a later write.
     write(kPaletteIndex, 0);
     for (uint32_t channel = 0; channel < 3; ++channel) {
-      write(kPaletteExtendedMaximum + channel * kRegister, color::kGammaMaximum);
-      write(kPaletteExtended2Maximum + channel * kRegister, color::kGammaMaximum);
+      if (color_.logarithmic) {
+        write(kPaletteMaximum + channel * kRegister, color_.gammaMaximum);
+      }
+      write(kPaletteExtendedMaximum + channel * kRegister, color_.gammaMaximum);
+      write(kPaletteExtended2Maximum + channel * kRegister, color_.gammaMaximum);
     }
   }
 }

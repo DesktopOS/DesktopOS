@@ -65,7 +65,8 @@ pageset cannot be revoked.
 - **IntelGpu** serves the XPS 13's panel as output 0 at its EDID's preferred mode, which offers
   variable refresh down to the EDID's slowest rate, 30 Hz on that panel
   ([Variable refresh](../drivers/intelgpu/README.md#variable-refresh)), and an output for each USB-C
-  port, whose monitor it lights on a pipe of its own ([Monitors](../drivers/intelgpu/README.md#monitors)).
+  port, whose monitor it lights on a pipe of its own ([Monitors](../drivers/intelgpu/README.md#monitors)),
+  in [HDR](../drivers/intelgpu/README.md#hdr) where the monitor takes it.
 - **VirtioGpu** serves every scanout its device has, with QEMU's EDIDs.
 - **AmdGpu** serves the panel as output 0 and an output for each connector besides it, which it
   lights on a pipe of its own ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)),
@@ -83,13 +84,13 @@ named by its connector, which `drawing::VulkanDisplay::open` takes by that name.
 seat, focus, windows) and an `Output` for each output: its channel, framebuffer or swapchain,
 `Scene`, pacing (at its own refresh rate, or none with variable refresh; see
 [Backends](windows.md#backends)), cursor plane, blanking and wallpaper. An output lit at fixed
-refresh whose mode offers variable refresh is given it, unless that is turned off for its display. A window is in the scene of the output its
-workspace is on, and that output's passes carry its commits and answer them. `Workspaces`
-([workspaces.h](compositor/workspaces.h)) gives each workspace an output, keeps one shown on each,
-and keeps the records of the sets of displays; `arrangement::arrange`
-([arrangement.h](compositor/arrangement.h)) keeps the outputs touching and apart. Both are tested on
-the build machine. Every output in use composes on the GPU where the first does, each with a
-`GpuBackend` of its own on one shared `GpuDevice`, and on the CPU otherwise
+refresh whose mode offers variable refresh is given it, unless that is turned off for its display. A
+window is in the scene of the output its workspace is on, and that output's passes carry its commits
+and answer them. `Workspaces` ([workspaces.h](compositor/workspaces.h)) gives each workspace an
+output, keeps one shown on each, and keeps the records of the sets of displays;
+`arrangement::arrange` ([arrangement.h](compositor/arrangement.h)) keeps the outputs touching and
+apart. Both are tested on the build machine. Every output in use composes on the GPU where the first
+does, each with a `GpuBackend` of its own on one shared `GpuDevice`, and on the CPU otherwise
 ([Backends](windows.md#backends)).
 
 ## Testing

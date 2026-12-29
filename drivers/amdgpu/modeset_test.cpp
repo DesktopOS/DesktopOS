@@ -174,18 +174,18 @@ int main() {
   check("its brightest pixel is too", wordOf(metadata, 23) == 743);
   check("its brightest frame is unknown", wordOf(metadata, 25) == 0);
 
-  auto secondary = hdrPacket(television);
+  auto secondary = infoPacket(dp::hdrPacket(television));
   check("DisplayPort's HDR packet's header", secondary.header == 0x4c1d8700);
   check("it starts with the InfoFrame's version and length",
         (byteOf(secondary, 0) == 1) && (byteOf(secondary, 1) == 26));
   check("then carries the same metadata", (byteOf(secondary, 2) == 2) &&
                                               (wordOf(secondary, 4) == 34000) &&
                                               (wordOf(secondary, 20) == 743));
-  auto vsc = colorimetryPacket({Encoding::kRgb, 10});
+  auto vsc = infoPacket(dp::colorimetryPacket(10));
   check("the VSC packet's header", vsc.header == 0x13050700);
   check("it says RGB in BT.2020 at 10 bits", vsc.payload[4] == 0x00000206);
   check("and YCbCr 4:2:2 in the limited range at 8",
-        colorimetryPacket({Encoding::kYcbcr422, 8}).payload[4] == 0x00008127);
+        infoPacket(dp::colorimetryPacket(8, true)).payload[4] == 0x00008127);
 
   // Deep color over HDMI: a character rate 5/4 of the pixel clock, within the sink's limit.
   auto at = [](uint32_t khz) {

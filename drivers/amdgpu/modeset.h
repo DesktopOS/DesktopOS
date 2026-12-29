@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "../displayport/dpcd.h"
+#include "../displayport/packets.h"
 #include "pixelformat.h"
 
 #include <algorithm>
@@ -122,9 +123,9 @@ inline std::optional<PixelFormat> tmdsFormatFor(const display::Timing &timing, u
 // enc1_stream_encoder_dp_set_stream_attribute writes them: DP_PIXEL_FORMAT (the encoding and the
 // depth), DP_MSA_COLORIMETRY (MISC0: the bits a color with unsynchronized clocks, and for YCbCr
 // 4:2:2 BT.709's colorimetry, as amdgpu's overwrite leaves it), DP_MSA_MISC (MISC1, which in HDR
-// leaves both to the VSC packet, colorimetryPacket), then DP_MSA_TIMING_PARAM1 to 4: the totals,
-// where the active picture starts counted from the start of sync, each sync's width and polarity
-// (set for negative), and the active size.
+// leaves both to the VSC packet, dp::colorimetryPacket), then DP_MSA_TIMING_PARAM1 to 4: the
+// totals, where the active picture starts counted from the start of sync, each sync's width and
+// polarity (set for negative), and the active size.
 struct StreamAttributes {
   uint32_t pixelFormat = 0;
   uint32_t colorimetry = 0;
@@ -165,15 +166,14 @@ struct InfoPacket {
   uint32_t payload[8] = {};
 };
 
-inline InfoPacket infoPacket(const std::array<uint8_t, 4> &header,
-                             const std::array<uint8_t, 32> &payload) {
+inline InfoPacket infoPacket(const dp::Packet &bytes) {
   auto word = [](const uint8_t *bytes) {
     return bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
   };
   InfoPacket packet;
-  packet.header = word(header.data());
+  packet.header = word(bytes.header.data());
   for (unsigned index = 0; index < 8; ++index) {
-    packet.payload[index] = word(payload.data() + 4 * index);
+    packet.payload[index] = word(bytes.payload.data() + 4 * index);
   }
   return packet;
 }
@@ -187,7 +187,7 @@ inline InfoPacket infoFrame(uint8_t type, uint8_t version, uint8_t length,
     sum = static_cast<uint8_t>(sum + byte);
   }
   bytes[0] = static_cast<uint8_t>(0x100 - sum);
-  return infoPacket({type, version, length, 0}, bytes);
+  return infoPacket({{type, version, length, 0}, bytes});
 }
 
 // An HDMI AVI InfoFrame as set_avi_info_frame fills it for an RGB picture. It says the picture is
@@ -218,63 +218,10 @@ inline InfoPacket aviInfoFrame(const display::Timing &timing, const Signal &sign
   return infoFrame(0x82, 2, 13, bytes);
 }
 
-// CTA-861.3's static metadata of type 1 for an HDR10 picture, which its InfoFrame and DisplayPort's
-// packet both carry: that it is PQ, the primaries and white its colors stay within, the brightest
-// and darkest it was made for and the brightest pixel in it, all what the display itself was read
-// to take, since that is what the compositor fits every picture to. The brightest a whole frame is
-// on average is zero, unknown.
-inline constexpr size_t kHdrMetadataSize = 26;
-
-inline std::array<uint8_t, kHdrMetadataSize> hdrMetadata(const display::color::HdrDisplay &hdr) {
-  std::array<uint8_t, kHdrMetadataSize> bytes{};
-  constexpr uint8_t kEotfPq = 2;
-  bytes[0] = kEotfPq;
-  size_t at = 2;
-  auto put = [&bytes, &at](double value) {
-    auto word = static_cast<uint16_t>(std::lround(std::clamp(value, 0.0, 65535.0)));
-    bytes[at++] = static_cast<uint8_t>(word);
-    bytes[at++] = static_cast<uint8_t>(word >> 8);
-  };
-  const auto &primaries = hdr.primaries;
-  for (const auto &point : {primaries.red, primaries.green, primaries.blue, primaries.white}) {
-    // In steps of 0.00002.
-    put(point.x * 50000);
-    put(point.y * 50000);
-  }
-  put(hdr.peak);
-  // In steps of 0.0001 cd/m².
-  put(hdr.black * 10000);
-  put(hdr.peak);
-  put(0);
-  return bytes;
-}
-
-// The Dynamic Range and Mastering InfoFrame that carries it over HDMI.
+// The Dynamic Range and Mastering InfoFrame that carries HDR's metadata over HDMI.
 inline InfoPacket hdrInfoFrame(const display::color::HdrDisplay &hdr) {
   std::array<uint8_t, 32> bytes{};
-  std::ranges::copy(hdrMetadata(hdr), bytes.begin() + 1);
-  return infoFrame(0x87, 1, kHdrMetadataSize, bytes);
-}
-
-// The packet that carries it over DisplayPort, as fill_hdr_info_packet lays it out: the InfoFrame's
-// type and a secondary data packet's header, then its version and length ahead of the metadata.
-inline InfoPacket hdrPacket(const display::color::HdrDisplay &hdr) {
-  std::array<uint8_t, 32> bytes{};
-  bytes[0] = 1;
-  bytes[1] = kHdrMetadataSize;
-  std::ranges::copy(hdrMetadata(hdr), bytes.begin() + 2);
-  return infoPacket({0, 0x87, 0x1d, 0x13 << 2}, bytes);
-}
-
-// DisplayPort's VSC packet, revision 5, as mod_build_vsc_infopacket makes it to say how the pixels
-// are encoded and that their colors are BT.2020's, which the main stream attributes cannot.
-inline InfoPacket colorimetryPacket(const PixelFormat &format) {
-  std::array<uint8_t, 32> bytes{};
-  constexpr uint8_t kLimitedRange = 0x80;
-  auto ycbcr422 = format.encoding == Encoding::kYcbcr422;
-  // The encoding, 0 for RGB or 2 for YCbCr 4:2:2, and BT.2020 among its colorimetries.
-  bytes[16] = ycbcr422 ? 0x27 : 0x06;
-  bytes[17] = static_cast<uint8_t>((format.bits == 10 ? 2 : 1) | (ycbcr422 ? kLimitedRange : 0));
-  return infoPacket({0, 0x07, 0x05, 0x13}, bytes);
+  std::ranges::copy(dp::hdrMetadata(hdr), bytes.begin() + 1);
+  return infoFrame(0x87, 1, dp::kHdrMetadataSize, bytes);
 }
 } // namespace desktop::amdgpu

@@ -185,10 +185,10 @@ how many segments of the plane FBC held compressed (ILK_DPFC_STATUS2).
 
 ## The pipe's color
 
-Pipe A's color blocks hold `Output.setColor`'s transform
+Each pipe's color blocks hold its output's `Output.setColor` transform
 ([The display engine](../../services/color.md#the-display-engine)). They convert the
 blended picture, the cursor with it, between the planes and the transcoder: a pre-CSC LUT, the
-pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14.
+pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from display 14, but for HDR's.
 [color.h](color.h) turns a transform into their registers:
 
 - **Degamma**, the pre-CSC LUT: 129 points evenly spaced from 0 to 1 in 3.24 fixed point, which the
@@ -199,20 +199,26 @@ pipe CSC and a post-CSC LUT, as Linux's `intel_color.c` programs them from displ
   the post-offsets the matrix's fourth column, from -1 to just below 1, held at those ends.
 - **Regamma**, the post-CSC LUT in its 10-bit mode: 1024 points evenly spaced from 0 to 1 with ten
   bits for each channel, so a table's channels may differ, as a profile's calibration curves do.
-  Inputs past 1 come out as 1.
+  The pipe takes the point below an input, with no interpolation. Inputs past 1 come out as 1.
+- **PQ's regamma**, the same LUT in its logarithmic mode: 510 points in sixteen bits, which the pipe
+  interpolates between, a share of them in each power of two from 2^-24 to 1. PQ climbs so steeply
+  from black that the first of 10-bit mode's even steps would pass over 150 of its 1023 codes on a
+  display of 1000 cd/m². Linux does not use this mode; the points and their coding are from Intel's
+  display reference for Alchemist, whose display is version 13 ("12 bit Logarithmic Gamma Mode").
 
-sRGB's curves are worked out into the LUTs, a table is sampled between its points, and a stage
-left as the identity is bypassed. A transform the blocks cannot hold is answered with `kInvalid`:
-a matrix of other than twelve numbers or with one not within ±4, a table with fewer than 2 or more
-than 4096 points a channel, or a degamma table whose channels differ. The host test
+sRGB's curves, and [HDR's](../../services/color.md#hdr-displays), are worked out into the LUTs, a
+table is sampled between its points, and a stage left as the identity is bypassed. A transform the
+blocks cannot hold is answered with `kInvalid`: a matrix of other than twelve numbers or with one not
+within ±4, a table with fewer than 2 or more than 4096 points a channel, a degamma table whose
+channels differ, or one of HDR's curves in the other's place. The host test
 `color_test.cpp` checks the coding against the registers xe wrote on the laptop for Hyprland's
-identity matrix.
+identity matrix, and that PQ's points, interpolated, come within a code of it at every light.
 
 From display 30 the LUTs are double-buffered as the CSC is (Linux's `HAS_DOUBLE_BUFFERED_LUT`), so
 the driver writes them while the pipe scans out, then GAMMA_MODE and PIPE_CSC_MODE, which arm them
 all for the next frame; with variable refresh it pushes a frame, as a flip does, so that frame
-starts at once. The registers are in pipe A's power well, so the driver keeps the transform and
-lighting programs it again: it lasts across blanking and suspending, and one given while the panel
+starts at once. The registers are in the pipe's power well, so the driver keeps the transform and
+lighting programs it again: it lasts across blanking and suspending, and one given while the display
 is dark is shown when it lights.
 
 A transform given `withPicture` waits in `Output` until the next `flush` or `present`, and
@@ -231,22 +237,22 @@ the log shows each new transform's stages and coefficients ("The pipe converts w
 
 ## Variable refresh
 
-G4. From display 30 the variable refresh timing generator times every frame: a frame lasts from
-VMIN to VMAX lines, ending at the flip line once a frame has been pushed. At fixed refresh all
-three are the mode's vertical total. Where the panel or a [monitor](#monitors) can take variable
-refresh, as Linux's `intel_vrr_is_capable` decides (the sink ignores the MSA's timing, DPCD 007h
-bit 6, and is not behind a branch device, and its EDID's range limits are more than 10 Hz apart with
-continuous frequencies, and hold the mode's refresh rate), the mode is offered with a minimum
-refresh rate: the EDID's, 30 Hz on the XPS 13's panel, whose frames reach the 6,776 lines
-`intel_vrr_compute_vmax` gives. `Display.configure` with that minimum turns it on, and the
-compositor asks for it wherever it is offered, unless a person turned it off for that display
-([Coordinates and scaling](../../services/windows.md#coordinates-and-scaling)). Then VMAX is that
-frame length, each flip writes TRANS_PUSH's send bit after the plane's surface so its frame starts
-at once, and package C states lose their line time (LNL_PKG_C_LATENCY's none, as xe writes with
-variable refresh). So the display refreshes as often as the picture changes, the panel up to 120 Hz,
-and at its slowest while it is still. The link's DOWNSPREAD_CTRL asks the sink to ignore the MSA's timing at every
-training, as xe's did, so turning variable refresh on or off takes no modeset, as Linux's fastset
-does it. The setting is kept across blanking.
+G4. From display 30 the variable refresh timing generator times every frame: a frame lasts from VMIN
+to VMAX lines, ending at the flip line once a frame has been pushed. At fixed refresh all three are
+the mode's vertical total. Where the panel or a [monitor](#monitors) can take variable refresh, as
+Linux's `intel_vrr_is_capable` decides (the sink ignores the MSA's timing, DPCD 007h bit 6, and is
+not behind a branch device, and its EDID's range limits are more than 10 Hz apart with continuous
+frequencies, and hold the mode's refresh rate), the mode is offered with a minimum refresh rate: the
+EDID's, 30 Hz on the XPS 13's panel, whose frames reach the 6,776 lines `intel_vrr_compute_vmax`
+gives. `Display.configure` with that minimum turns it on, and the compositor asks for it wherever it
+is offered, unless a person turned it off for that display ([Coordinates and
+scaling](../../services/windows.md#coordinates-and-scaling)). Then VMAX is that frame length, each
+flip writes TRANS_PUSH's send bit after the plane's surface so its frame starts at once, and package
+C states lose their line time (LNL_PKG_C_LATENCY's none, as xe writes with variable refresh). So the
+display refreshes as often as the picture changes, the panel up to 120 Hz, and at its slowest while
+it is still. The link's DOWNSPREAD_CTRL asks the sink to ignore the MSA's timing at every training,
+as xe's did, so turning variable refresh on or off takes no modeset, as Linux's fastset does it. The
+setting is kept across blanking.
 
 The mode is offered without variable refresh when the driver keeps firmware's lighting.
 
@@ -300,7 +306,8 @@ A monitor on either USB-C port is an output of its own, `DP-1` on Type-C port TC
 three (`IntelDisplay`), each through [output.cpp](output.cpp)'s `PipeOutput`, which draws, flips,
 blanks and presents alike for all. A monitor is dark until `Display.configure` lights it, in RGB at
 10 bits a color where it takes them and the link carries them, and otherwise at 8, with
-[variable refresh](#variable-refresh) where it takes that.
+[variable refresh](#variable-refresh) where it takes that, and in [HDR](#hdr) where it takes that
+and the caller asks.
 
 ### The port
 
@@ -324,10 +331,11 @@ Hot plug is the PICA's interrupt through the south display's, which the GPU's in
 it does flips: a long pulse as a display comes or goes, a short one where it asks for attention.
 Before the GPU's interrupt runs, or without it, the driver looks at both ports every two seconds. A
 long pulse has the monitor read over AUX ([sink.h](../displayport/sink.h), as the AMD driver reads
-one): its DPCD, for an adaptor how many displays are behind it and the TMDS clock and color depth its
-port passes, and its EDID. A display that does not answer, or gives no EDID, is tried five more times a second
-apart. It is logged as `DP-1: DELL U2720Q (DEL-...), 597x336 mm, preferring 3840x2160 at 59.997 Hz
-over DisplayPort (DPCD 1.4, 4 lanes at HBR2, enhanced framing), 4 lane(s) of the cable.`
+one): its DPCD, for an adaptor how many displays are behind it and the TMDS clock and color depth
+its port passes, and its EDID. A display that does not answer, or gives no EDID, is tried five more
+times a second apart. It is logged as `DP-1: DELL U2720Q (DEL-...), 597x336 mm, preferring 3840x2160
+at 59.997 Hz over DisplayPort (DPCD 1.4, 4 lanes at HBR2, enhanced framing), 4 lane(s) of the
+cable.`
 
 The modes offered are its EDID's detailed timings without interlaced ones, those larger than
 3840x2160, those faster than an adaptor or the display behind it takes, and those the fastest link
@@ -354,6 +362,19 @@ transcoder and its plane start as the panel's do.
 The picture is the driver's framebuffer copied into one surface in system memory, uncached in the
 GGTT and written back from the processor's caches, with the cursor's two pictures after it. It
 holds until a GPU client presents, and is freed as the output is put out.
+
+### HDR
+
+A mode is offered in HDR (`OutputMode.hdr`) where the display's EDID says it takes PQ and BT.2020 RGB
+(`display::color::hdrOf`) and its DPCD that it reads colorimetry from a VSC packet, as Linux asks
+of one. The caller's transform makes the picture PQ in BT.2020
+([HDR displays](../../services/color.md#hdr-displays), [The pipe's color](#the-pipes-color)), and
+lighting it differs in what the display is told: the stream's attributes leave how pixels are encoded
+to a VSC packet (TRANS_MSA_MISC bit 14), which says BT.2020 RGB, and a second packet carries CTA-861.3's
+metadata, the display's own primaries and peak. [packets.h](../displayport/packets.h) builds both, as
+the AMD driver sends them, and `Pipe::sendPacket` has the transcoder repeat them every frame, as
+`hsw_write_infoframe` does. Where the mode is sent at 8 bits a color, the pipe dithers. Going in or
+out of HDR lights the monitor again.
 
 ### Sharing the engine
 
@@ -436,8 +457,8 @@ EDID, preferring 120.001 Hz; VBT 266, entry 1 chosen by the EDID's PNP ID, with 
 above; DMC firmware 2.31 with five images; "lighting 2560x1600 at 120.001 Hz, variable down to
 30.000 Hz, 10 bits a color, over 4 lanes at 540000 kHz (rate table index 6); core clock 288000 kHz;
 panel delays 200, 1, 200, 50, 500 ms"; "The panel's link trained: 4 lane(s) at 5.40 Gbps" with the
-drive the panel settled on; and "the eDP panel lit by the driver, keeping firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
-probe.
+drive the panel settled on; and "the eDP panel lit by the driver, keeping firmware's picture". The
+screen goes dark for about a second at the bind, as it does under Linux's probe.
 
 Then the compositor's "Lit output 0 at 2560x1600, 120.001 Hz, variable down to 30.000 Hz" and
 the driver's "The panel's refresh is variable"; `displays` lists the mode with "variable down to
@@ -945,5 +966,5 @@ authenticated by the GuC, and vainfo succeeds with
   [variable refresh](#variable-refresh), 30 Hz while still, wherever it can.
 - Spread spectrum is off, as xe left it on the laptop.
 - The panel's link is not tried at a slower rate if it fails to train twice; the panel stays dark.
-- Monitors are lit up to 3840x2160, without HDR, over a single-stream link: one display behind an
-  MST hub or dock, no display stream compression, and no Thunderbolt tunnel.
+- Monitors are lit up to 3840x2160, over a single-stream link: one display behind an MST hub or dock,
+  no display stream compression, and no Thunderbolt tunnel.

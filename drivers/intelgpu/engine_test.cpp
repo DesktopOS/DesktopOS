@@ -67,10 +67,11 @@ const auto k2160Cta = monitorTiming(594'000, 3840, 2160, 4400, 2250);
 const auto k1080 = monitorTiming(138'500, 1920, 1080, 2080, 1111);
 
 // What a monitor takes beyond its timings: basic audio, 10 bits a color, over DisplayPort or in
-// HDMI's deep color, and refresh rates from `slowest` to `fastest`.
+// HDMI's deep color, HDR10, and refresh rates from `slowest` to `fastest`.
 struct Takes {
   bool sound = false;
   bool deep = false;
+  bool hdr = false;
   uint8_t slowest = 0;
   uint8_t fastest = 0;
 };
@@ -131,9 +132,15 @@ std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t
   std::vector<uint8_t> extension(128);
   extension[0] = 0x02;
   extension[1] = 3;
-  extension[2] = 4 + sizeof(hdmi);
+  // BT.2020 RGB, and PQ up to 400 cd/m².
+  const uint8_t hdr[] = {0xe3, 0x05, 0x80, 0x00, 0xe4, 0x06, 0x04, 0x01, 96};
+  auto blocks = 4 + sizeof(hdmi) + (takes.hdr ? sizeof(hdr) : 0);
+  extension[2] = static_cast<uint8_t>(blocks);
   extension[3] = takes.sound ? 1u << 6 : 0;
-  std::copy(std::begin(hdmi), std::end(hdmi), extension.begin() + 4);
+  auto after = std::copy(std::begin(hdmi), std::end(hdmi), extension.begin() + 4);
+  if (takes.hdr) {
+    std::copy(std::begin(hdr), std::end(hdr), after);
+  }
   close(extension);
   edid.insert(edid.end(), extension.begin(), extension.end());
   return edid;
@@ -224,16 +231,23 @@ struct Machine {
       sink.dpcd[at] = capabilities[at];
     }
     sink.dpcd[0x200] = 1;
+    if (takes.hdr) { // what says so is in the extended capabilities
+      sink.dpcd[0x0e] = 0x80;
+      for (unsigned at = 0; at < dp::Capabilities::kSize; ++at) {
+        sink.dpcd[0x2200 + at] = sink.dpcd[at];
+      }
+      sink.dpcd[0x2210] = dp::dpcd::kVscColorimetry;
+    }
     sink.edid = edidOf(timings, static_cast<uint8_t>(index + 1), takes);
     device->plug(index, true);
     return sink;
   }
 
   // The monitor read, and lit at the first mode it offers.
-  bool lightMonitor(unsigned index, bool variable = false) {
+  bool lightMonitor(unsigned index, bool variable = false, bool hdr = false) {
     run(engine.identify(index));
     auto modes = engine.monitor(index).modes(engine.fastestPixelClockKhz());
-    auto made = modes.empty() ? std::nullopt : engine.monitor(index).plan(modes[0].timing);
+    auto made = modes.empty() ? std::nullopt : engine.monitor(index).plan(modes[0].timing, hdr);
     if (!made) {
       return false;
     }
@@ -461,6 +475,58 @@ void deepColor() {
   check(machine.scene, "too slow an adaptor for 10", behindAdaptor(60, 1, 8));
 }
 
+// A monitor lit in HDR, at the depth its link carries, and then without.
+void hdr() {
+  Machine machine("HDR");
+  auto &device = *machine.device;
+  machine.lightPanel();
+  auto held = [&](uint32_t offset) { return device.peek(reg::onPipe(offset, 1)); };
+  auto offers = [&] {
+    machine.run(machine.engine.identify(0));
+    return machine.engine.monitor(0).modes(machine.engine.fastestPixelClockKhz()).at(0).hdr;
+  };
+  constexpr uint32_t kVscColors = 1u << 14, kDither = 1u << 4;
+  constexpr auto kPackets = reg::kDipVscEnable | reg::kDipVscSoftware | reg::kDipGmpEnable;
+
+  machine.plug(0, {k2160}, {.deep = true, .hdr = true});
+  check(machine.scene, "a monitor offers it", offers());
+  check(machine.scene, "lights in it", machine.lightMonitor(0, false, true));
+  check(machine.scene, "whose colors a packet gives", held(reg::kMsaMisc) & kVscColors);
+  check(machine.scene, "at 10 bits, not dithered", !(held(reg::kPipeMisc) & kDither));
+  check(machine.scene, "both packets are sent",
+        (held(reg::kVideoDipControl) & kPackets) == kPackets);
+  check(machine.scene, "BT.2020 at 10 bits",
+        (held(reg::kDipVscData) == 0x13050700) && (held(reg::kDipVscData + 20) == 0x0206));
+  // The brightest is after the version, length, curve, type and four chromaticities.
+  check(machine.scene, "and the brightest it shows",
+        (held(reg::kDipGmpData) == 0x4c1d8700) &&
+            ((held(reg::kDipGmpData + 4 + 20) & 0xffff) == 400));
+  machine.expect("lit in HDR", kPanelSurface, surfaceOf(0), 0);
+  machine.darkenMonitor(0);
+  check(machine.scene, "no packet once it is out", !(held(reg::kVideoDipControl) & kPackets));
+  check(machine.scene, "and it lights without", machine.lightMonitor(0));
+  check(machine.scene, "with none",
+        !(held(reg::kVideoDipControl) & kPackets) && !(held(reg::kMsaMisc) & kVscColors));
+  machine.expect("lit without", kPanelSurface, surfaceOf(0), 0);
+  machine.darkenMonitor(0);
+
+  // A cable whose two lanes carry the mode at 8 bits.
+  device.plug(0, false);
+  machine.run(machine.engine.identify(0));
+  device.pinAssignment[0] = 4;
+  machine.plug(0, {k2160}, {.deep = true, .hdr = true});
+  check(machine.scene, "two lanes light in it", machine.lightMonitor(0, false, true));
+  check(machine.scene, "at 8 bits, dithered",
+        (held(reg::kPipeMisc) & kDither) && (held(reg::kDipVscData + 20) == 0x0106));
+  machine.expect("over two lanes", kPanelSurface, surfaceOf(0), 0);
+  machine.darkenMonitor(0);
+
+  machine.plug(0, {k2160}, {.deep = true, .hdr = true}).dpcd[0x2210] = 0;
+  check(machine.scene, "a sink that reads no colors from packets offers none", !offers());
+  machine.plug(0, {k2160}, {.deep = true});
+  check(machine.scene, "nor does one that takes no HDR", !offers());
+}
+
 // Variable refresh on a monitor beside the panel, as it lights and while it is lit.
 void variableRefresh() {
   Machine machine("variable refresh");
@@ -642,6 +708,7 @@ int main() {
   withoutThePanel();
   slowerLinks();
   deepColor();
+  hdr();
   variableRefresh();
   sound();
   colorWithAFlip(false);

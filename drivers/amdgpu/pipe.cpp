@@ -514,8 +514,10 @@ void Pipe::startDpPackets() {
     return;
   }
   powerPackets();
-  writePacket(kVscPacket, colorimetryPacket(signal_.format));
-  writePacket(kDpHdrPacket, hdrPacket(*signal_.hdr));
+  const auto &format = signal_.format;
+  writePacket(kVscPacket, infoPacket(dp::colorimetryPacket(format.bits, format.encoding ==
+                                                                            Encoding::kYcbcr422)));
+  writePacket(kDpHdrPacket, infoPacket(dp::hdrPacket(*signal_.hdr)));
   mmio_.modify(dig(kDpSecCntl), 0, kDpSecGeneric0Enable | kDpSecGeneric3Enable);
   mmio_.modify(dig(kDpSecCntl), 0, kDpSecStreamEnable);
 }

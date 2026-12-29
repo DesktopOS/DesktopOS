@@ -188,9 +188,10 @@ private:
   PipeOutput *outputOf(uint32_t identifier);
   const std::vector<uint8_t> *edidOf(unsigned index) const;
 
-  // Lights monitor `index` at `timing`, at its fixed refresh or its variable one, or puts it out
-  // and lets its memory go, with the lock held.
-  base::Async<SystemCallError> light(unsigned index, const display::Timing &timing, bool variable);
+  // Lights monitor `index` at `timing`, at its fixed refresh or its variable one and in HDR or not,
+  // or puts it out and lets its memory go, with the lock held.
+  base::Async<SystemCallError> light(unsigned index, const display::Timing &timing, bool variable,
+                                     bool hdr);
   base::Async<bool> putOut(unsigned index);
 
   base::Task watchPorts();

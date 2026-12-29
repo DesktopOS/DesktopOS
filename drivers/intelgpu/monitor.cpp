@@ -110,14 +110,14 @@ std::vector<Monitor::Mode> Monitor::modes(uint32_t fastestPixelClockKhz) const {
                  (timing.verticalTotal >= timing.height + kShortestFrameBlank) &&
                  (timing.pixelClockKhz <= fastestPixelClockKhz) &&
                  found_->sink.takes(timing, *edid, 8);
-    if (auto made = shown ? plan(timing) : std::nullopt) {
-      modes.push_back({timing, made->minimumMillihertz()});
+    if (auto made = shown ? plan(timing, false) : std::nullopt) {
+      modes.push_back({timing, made->minimumMillihertz(), plan(timing, true).has_value()});
     }
   }
   return modes;
 }
 
-std::optional<Plan> Monitor::plan(const display::Timing &timing) const {
+std::optional<Plan> Monitor::plan(const display::Timing &timing, bool hdr) const {
   auto edid = found_ ? display::parseEdid(found_->edid) : std::nullopt;
   if (!edid) {
     return std::nullopt;
@@ -127,6 +127,14 @@ std::optional<Plan> Monitor::plan(const display::Timing &timing) const {
   plan.bitsPerPixel = found_->sink.takes(timing, *edid, 10) ? kDeep : kOrdinary;
   if (!chooseLink(plan)) {
     return std::nullopt;
+  }
+  // Its EDID says it takes PQ and BT.2020, and its DPCD that it reads colorimetry from a VSC
+  // packet.
+  if (hdr) {
+    plan.hdr = found_->sink.vscColorimetry ? display::color::hdrOf(edid->color) : std::nullopt;
+    if (!plan.hdr) {
+      return std::nullopt;
+    }
   }
   plan.sink = found_->sink.capabilities;
   plan.setVariable(*edid);

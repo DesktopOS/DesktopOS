@@ -186,15 +186,14 @@ For the link:
 - **Range.** RGB is sent at full range and, out of HDR, the AVI InfoFrame leaves the quantization at
   its default. A television may read a CTA video mode's default as limited range and crush the
   blacks.
-- **Colorimetry.** SDR RGB needs no signaling. [In HDR](../drivers/amdgpu/README.md#hdr) the link says
-  BT.2020 and PQ.
+- **Colorimetry.** SDR RGB needs no signaling. In HDR the link says BT.2020 and PQ.
 
 The XPS 13's display 30 has the same three stages in each pipe, after its planes are blended, so
 they convert the cursor too: a pre-CSC LUT of 129 points shared by the three channels, the pipe CSC,
-a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a channel. There are
-no ROM curves, so the driver works sRGB's into the LUTs. The LUTs and the CSC are double-buffered
-and change together at the frame after the driver arms them ([The pipe's color in the Intel
-README](../drivers/intelgpu/README.md#the-pipes-color)).
+a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a channel, or for PQ
+of 510 points spaced by powers of two. There are no ROM curves, so the driver works sRGB's into the
+LUTs. The LUTs and the CSC are double-buffered and change together at the frame after the driver
+arms them ([The pipe's color in the Intel README](../drivers/intelgpu/README.md#the-pipes-color)).
 
 VirtioGpu and FirmwareFb have no such engine, nor has the Intel driver while it keeps firmware's
 lighting.
@@ -217,8 +216,8 @@ lighting.
 
 A curve may also be a table, per channel, which the AMD driver takes for the regamma alone and
 turns into its RAM's form, and the Intel driver samples into its LUTs, for the degamma only where
-its channels agree. Two more are for [HDR displays](#hdr-displays) and the AMD driver's alone: a
-degamma that carries sRGB's curve on past white, and a regamma of PQ. `Display.configure` takes a
+its channels agree. Two more are for [HDR displays](#hdr-displays): a degamma that carries sRGB's
+curve on past white, and a regamma of PQ. `Display.configure` takes a
 transform with a mode, which is shown from the mode's first frame. `GpuResource.present` in
 [gpu.capnp](../drivers/gpu.capnp) takes A2R10G10B10 where the display composes wide, and VirtioGpu
 refuses any format but its two. `OutputInfo` does not list the formats an output scans out: the
@@ -236,8 +235,9 @@ Settings' Display page), since a monitor in its HDR mode often ignores its own b
 controls, and a television changes picture mode.
 
 A mode offers HDR (`OutputMode.hdr`) where the display says it takes PQ and BT.2020 RGB, the link
-carries it, and the driver sends it, which the AMD driver does ([HDR in the AMD
-README](../drivers/amdgpu/README.md#hdr)) for the displays on its connectors. The display is told what
+carries it, and the driver sends it, which the AMD driver does for the displays on its connectors
+([HDR in the AMD README](../drivers/amdgpu/README.md#hdr)) and the Intel driver for those on USB-C
+([HDR in the Intel README](../drivers/intelgpu/README.md#hdr)). The display is told what
 to expect once, in metadata that does not follow what is shown: its own primaries and its own peak,
 so it has nothing left to tone map. The compositor and the driver take both from the EDID by the
 same rule (`display::color::hdrOf`): the primaries where they are wide and otherwise Display P3's,
@@ -656,8 +656,8 @@ Each display's coverage of sRGB and of Display P3, the overlap of their gamut tr
 
 ## Limitations
 
-- **HDR displays.** Only the AMD driver lights a display in HDR, and only one on a connector. What is
-  shown in HDR is a film in Viewer, Chromium where it composites on the GPU, and a program that
+- **HDR displays.** The AMD and Intel drivers light in HDR only a display on a connector. What is shown
+  in HDR is a film in Viewer, Chromium where it composites on the GPU, and a program that
   describes its window so, through the window library or a Vulkan swapchain. A window in linear light
   brighter than white, as Vulkan's extended sRGB is, cannot be described. The XPS 13's panel also
   takes PQ, up to 500 cd/m², and says so only in its EDID's DisplayID extension, which is not read.

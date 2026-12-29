@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <display/color.h>
 #include <display/edid.h>
 #include <optional>
 #include <string>
@@ -46,6 +47,8 @@ struct Plan {
   mode::Refresh fixed;
   std::optional<mode::Refresh> variable;
   dp::Capabilities sink;
+  // What the display is told of the picture where it is lit in HDR.
+  std::optional<display::color::HdrDisplay> hdr;
   // Whether the display takes the sound the driver's codec sends it (Audio).
   bool sound = false;
   // The scanout surfaces' GGTT addresses and their stride.

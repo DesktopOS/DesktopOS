@@ -20,9 +20,8 @@ namespace desktop::intel_gpu {
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// One of a transform's curves, or nothing for one the pipe does not hold: HDR's, which no output of
-// this driver offers.
-std::optional<color::Curve> curveOf(::ColorCurve::Reader curve) {
+// One of a transform's curves.
+color::Curve curveOf(::ColorCurve::Reader curve) {
   color::Curve made;
   if (curve.isSrgb()) {
     made.kind = color::Curve::Kind::kSrgb;
@@ -31,8 +30,12 @@ std::optional<color::Curve> curveOf(::ColorCurve::Reader curve) {
     for (auto value : curve.getTable()) {
       made.table.push_back(value);
     }
-  } else if (!curve.isIdentity()) {
-    return std::nullopt;
+  } else if (curve.isExtendedSrgb()) {
+    made.kind = color::Curve::Kind::kExtendedSrgb;
+    made.extent = curve.getExtendedSrgb();
+  } else if (curve.isPq()) {
+    made.kind = color::Curve::Kind::kPq;
+    made.extent = curve.getPq();
   }
   return made;
 }
@@ -43,12 +46,8 @@ std::optional<color::PipeColor> pipeColorOf(::ColorTransform::Reader transform) 
   for (auto number : transform.getMatrix()) {
     numbers.push_back(number);
   }
-  auto degamma = curveOf(transform.getDegamma());
-  auto regamma = curveOf(transform.getRegamma());
-  if (!degamma || !regamma) {
-    return std::nullopt;
-  }
-  return color::pipeColor(*degamma, numbers, *regamma);
+  return color::pipeColor(curveOf(transform.getDegamma()), numbers,
+                          curveOf(transform.getRegamma()));
 }
 
 PipeOutput::PipeOutput(base::Executor &executor, Lighting &lighting, std::string name,

@@ -11,20 +11,23 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <display/color.h>
 #include <optional>
 #include <span>
 #include <vector>
 
-// What pipe A's color blocks hold for Output.setColor: the pre-CSC gamma LUT (the degamma), the
+// What a pipe's color blocks hold for Output.setColor: the pre-CSC gamma LUT (the degamma), the
 // pipe CSC and the post-CSC gamma LUT in its 10-bit mode, as Linux's intel_color.c programs them
-// for display 14 and later. Arithmetic only, so it is tested on the build machine. See The pipe's
-// color in the README and services/color.md, The display engine.
+// for display 14 and later, or for HDR in its logarithmic one, which Linux does not use. Arithmetic
+// only, so it is tested on the build machine. See The pipe's color in the README and
+// services/color.md, The display engine.
 namespace desktop::intel_gpu::color {
 
 // GAMMA_MODE: each LUT on or bypassed, and the post-CSC LUT's mode (icl_gamma_mode).
 inline constexpr uint32_t kPreCscGamma = 1u << 31;  // PRE_CSC_GAMMA_ENABLE
 inline constexpr uint32_t kPostCscGamma = 1u << 30; // POST_CSC_GAMMA_ENABLE
 inline constexpr uint32_t kGamma10Bit = 1;          // GAMMA_MODE_MODE_10BIT
+inline constexpr uint32_t kGammaLogarithmic = 3;    // the 12-bit logarithmic mode, from display 13
 // PIPE_CSC_MODE: the CSC on (icl_csc_mode).
 inline constexpr uint32_t kCscEnable = 1u << 31; // ICL_CSC_ENABLE
 
@@ -36,11 +39,33 @@ inline constexpr size_t kDegammaEntries = 131;
 inline constexpr uint32_t kDegammaOne = 1u << 24;
 
 // The post-CSC LUT in 10-bit mode: 1024 points evenly spaced from 0 to 1, each channel's value in
-// ten bits, red in bits 29:20, green in 19:10 and blue in 9:0 (ilk_lut_10); and what inputs past 1
-// become, in each channel's PREC_PAL_EXT_GC_MAX and PREC_PAL_EXT2_GC_MAX, 1 in u3.16
-// (ivb_load_lut_ext_max, glk_load_lut_ext2_max).
+// ten bits, red in bits 29:20, green in 19:10 and blue in 9:0 (ilk_lut_10), the nearest below an
+// input taken as it is; and what inputs past 1 become, in each channel's PREC_PAL_EXT_GC_MAX and
+// PREC_PAL_EXT2_GC_MAX, 1 in u3.16 (ivb_load_lut_ext_max, glk_load_lut_ext2_max).
 inline constexpr size_t kGammaPoints = 1024;
 inline constexpr uint32_t kGammaMaximum = 1u << 16;
+
+// And in its logarithmic mode, which the pipe interpolates in, as Intel's display programmer's
+// reference lays it out ("12 bit Logarithmic Gamma Mode"): a point at 0, then each power of two
+// from 2^-24 to 2^-1 cut into even steps, as many as kLogarithmicSteps says. A point is two words,
+// each channel's value in sixteen bits: the low six of each in the first, at the top of the ten
+// bits it has in 10-bit mode, and the high ten in the second. What an input of 1 becomes is in each
+// channel's PREC_PAL_GC_MAX, in u1.16.
+inline constexpr std::array<uint8_t, 24> kLogarithmicSteps = {
+    1, 2, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 64, 64, 64, 32, 32, 32, 32, 32};
+inline constexpr size_t kLogarithmicPoints = 510;
+
+// Where those points are, from 0 to 1.
+inline std::vector<double> logarithmicPoints() {
+  std::vector<double> points{0};
+  for (int power = 0; power < 24; ++power) {
+    auto steps = kLogarithmicSteps[static_cast<size_t>(power)];
+    for (int step = 0; step < steps; ++step) {
+      points.push_back(std::ldexp(1 + double(step) / steps, power - 24));
+    }
+  }
+  return points;
+}
 
 // The largest a coefficient's magnitude may be, short of 4: the CSC's coefficients have exponents
 // up to 2 (CTM_COEFF_4_0 in ilk_csc_convert_ctm).
@@ -86,34 +111,32 @@ inline uint16_t offset(double value) {
   return static_cast<uint16_t>(steps & 0x1fff);
 }
 
-// sRGB's transfer function (IEC 61966-2-1): decoding a value to linear light, and encoding it.
-inline double srgbDecode(double value) {
-  return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
-}
-inline double srgbEncode(double light) {
-  return light <= 0.0031308 ? light * 12.92 : 1.055 * std::pow(light, 1 / 2.4) - 0.055;
-}
-
-// A stage's curve as Output.setColor gives it: none, sRGB's, or a table of red's, green's and
-// blue's points, each evenly spaced from 0 to 1 and a fraction of one in sixteen bits.
+// A stage's curve as Output.setColor gives it: none, sRGB's, a table of red's, green's and blue's
+// points, each evenly spaced from 0 to 1 and a fraction of one in sixteen bits, or HDR's two: as a
+// degamma, sRGB's carried on to `extent` times ordinary white, and as a regamma, PQ with one at
+// `extent` cd/m².
 struct Curve {
-  enum class Kind { kIdentity, kSrgb, kTable };
+  enum class Kind { kIdentity, kSrgb, kTable, kExtendedSrgb, kPq };
   Kind kind = Kind::kIdentity;
   std::vector<uint16_t> table;
+  double extent = 0;
 };
 
-// What the pipe's color registers hold: each LUT's words, empty where it is bypassed, and the CSC's
-// coefficients and post-offsets, row by row, where it is on.
+// What the pipe's color registers hold: each LUT's words, empty where it is bypassed, the CSC's
+// coefficients and post-offsets, row by row, where it is on, and whether the post-CSC LUT is in its
+// logarithmic mode, with what it makes of 1 and past it in sixteen bits of fraction.
 struct PipeColor {
   std::vector<uint32_t> degamma;
   bool csc = false;
   std::array<uint16_t, 9> coefficients{};
   std::array<uint16_t, 3> offsets{};
   std::vector<uint32_t> gamma;
+  bool logarithmic = false;
+  uint32_t gammaMaximum = kGammaMaximum;
 
   uint32_t gammaMode() const {
     return (degamma.empty() ? 0 : kPreCscGamma) |
-           (gamma.empty() ? 0 : (kPostCscGamma | kGamma10Bit));
+           (gamma.empty() ? 0 : (kPostCscGamma | (logarithmic ? kGammaLogarithmic : kGamma10Bit)));
   }
   uint32_t cscMode() const { return csc ? kCscEnable : 0; }
   bool converts() const { return !degamma.empty() || csc || !gamma.empty(); }
@@ -138,13 +161,43 @@ inline bool tabled(const Curve &curve) {
   return !(curve.table.size() % 3) && (points >= 2) && (points <= 4096);
 }
 
+// PQ in the post-CSC LUT's logarithmic mode, one encoded as `peak` cd/m². Its curve is steepest at
+// black, where 10-bit mode's even points are a hundred codes and more apart.
+inline void setPq(PipeColor &color, double peak) {
+  auto encoded = [peak](double light) {
+    return static_cast<uint32_t>(
+        std::lround(display::color::pqEncode(light * peak) * kGammaMaximum));
+  };
+  color.logarithmic = true;
+  color.gammaMaximum = encoded(1);
+  color.gamma.reserve(2 * kLogarithmicPoints);
+  for (auto point : logarithmicPoints()) {
+    auto value = encoded(point);
+    auto low = (value & 0x3f) << 4;
+    auto high = value >> 6;
+    color.gamma.push_back((low << 20) | (low << 10) | low);
+    color.gamma.push_back((high << 20) | (high << 10) | high);
+  }
+}
+
 // What the pipe's color registers hold for a transform: the degamma, a matrix of twelve numbers
 // (each row's three coefficients then its offset) or none, and the regamma. Nothing for a transform
 // the pipe cannot hold: a table of too few or too many points, a degamma table whose channels
-// differ, since the one LUT serves them all, or a matrix of another size or with a number not
-// within ±kCoefficientLimit. An offset past what the CSC holds, ±1, is held at its end.
+// differ, since the one LUT serves them all, a matrix of another size or with a number not within
+// ±kCoefficientLimit, or one of HDR's curves in the other's stage or of an extent
+// Output.setColor does not take. An offset past what the CSC holds, ±1, is held at its end.
 inline std::optional<PipeColor> pipeColor(const Curve &degamma, std::span<const float> matrix,
                                           const Curve &regamma) {
+  using Kind = Curve::Kind;
+  // Also false for NaN.
+  auto within = [](const Curve &curve, double most) {
+    return (curve.extent >= 1) && (curve.extent <= most);
+  };
+  if ((degamma.kind == Kind::kPq) || (regamma.kind == Kind::kExtendedSrgb) ||
+      ((degamma.kind == Kind::kExtendedSrgb) && !within(degamma, 128)) ||
+      ((regamma.kind == Kind::kPq) && !within(regamma, 10000))) {
+    return std::nullopt;
+  }
   PipeColor color;
   if (!matrix.empty()) {
     if (matrix.size() != 12) {
@@ -165,7 +218,7 @@ inline std::optional<PipeColor> pipeColor(const Curve &degamma, std::span<const 
     }
   }
 
-  if (degamma.kind == Curve::Kind::kTable) {
+  if (degamma.kind == Kind::kTable) {
     if (!tabled(degamma)) {
       return std::nullopt;
     }
@@ -177,27 +230,32 @@ inline std::optional<PipeColor> pipeColor(const Curve &degamma, std::span<const 
       }
     }
   }
-  if (degamma.kind != Curve::Kind::kIdentity) {
+  if (degamma.kind != Kind::kIdentity) {
     color.degamma.reserve(kDegammaEntries);
     for (size_t point = 0; point < kDegammaPoints; ++point) {
       auto x = static_cast<double>(point) / (kDegammaPoints - 1);
-      auto light = degamma.kind == Curve::Kind::kSrgb ? srgbDecode(x) : sample(degamma, 0, x);
+      auto light = degamma.kind == Kind::kSrgb ? display::color::srgbDecode(x)
+                   : degamma.kind == Kind::kExtendedSrgb
+                       ? display::color::headroomDecode(x, degamma.extent)
+                       : sample(degamma, 0, x);
       color.degamma.push_back(static_cast<uint32_t>(std::lround(light * kDegammaOne)));
     }
     color.degamma.resize(kDegammaEntries, kDegammaOne);
   }
 
-  if (regamma.kind == Curve::Kind::kTable && !tabled(regamma)) {
+  if (regamma.kind == Kind::kTable && !tabled(regamma)) {
     return std::nullopt;
   }
-  if (regamma.kind != Curve::Kind::kIdentity) {
+  if (regamma.kind == Kind::kPq) {
+    setPq(color, regamma.extent);
+  } else if (regamma.kind != Kind::kIdentity) {
     color.gamma.reserve(kGammaPoints);
     for (size_t point = 0; point < kGammaPoints; ++point) {
       auto x = static_cast<double>(point) / (kGammaPoints - 1);
       uint32_t word = 0;
       for (size_t channel = 0; channel < 3; ++channel) {
-        auto value =
-            regamma.kind == Curve::Kind::kSrgb ? srgbEncode(x) : sample(regamma, channel, x);
+        auto value = regamma.kind == Kind::kSrgb ? display::color::srgbEncode(x)
+                                                 : sample(regamma, channel, x);
         auto level = std::lround(value * 1023);
         level = level < 0 ? 0 : (level > 1023 ? 1023 : level);
         word |= static_cast<uint32_t>(level) << (20 - 10 * channel);

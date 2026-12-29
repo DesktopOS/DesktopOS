@@ -58,18 +58,20 @@ public:
   // Nothing is plugged in any more. True if something was.
   bool gone();
 
-  // A mode of what is plugged in, and the slowest refresh of its variable one, in thousandths of a
-  // hertz, or zero where it has only its own.
+  // A mode of what is plugged in, the slowest refresh of its variable one, in thousandths of a
+  // hertz, or zero where it has only its own, and whether it is offered in HDR.
   struct Mode {
     display::Timing timing;
     uint32_t minimumMillihertz = 0;
+    bool hdr = false;
   };
   // The modes of what is plugged in that the driver shows, the preferred one first: those its link
   // carries at 8 bits a color, up to `fastestPixelClockKhz`.
   std::vector<Mode> modes(uint32_t fastestPixelClockKhz) const;
   // `timing` over the slowest link that carries it, at 10 bits a color where the display takes them
-  // and some link carries them, and otherwise at 8; or nothing where no link carries that.
-  std::optional<Plan> plan(const display::Timing &timing) const;
+  // and some link carries them, and otherwise at 8; or nothing where no link carries that, or with
+  // `hdr` the display does not take HDR10.
+  std::optional<Plan> plan(const display::Timing &timing, bool hdr) const;
 
   // The link started and trained for `plan`, from the port's PHY to the sink. Where it does not
   // train, the others that carry the mode are tried, at 8 bits a color once none is left that
