@@ -11,6 +11,22 @@ namespace {
 // Lines kept laid out; past this the cache starts again, which costs time rather than memory.
 constexpr size_t kLaidOut = 4096;
 
+// The cells a grapheme cluster beyond ASCII is drawn over: two where any of it is wide, as an
+// emoji's skin tone is where the emoji itself is not, where it asks for emoji presentation, and for
+// a flag, which is two letters of one cell each.
+uint32_t clusterCells(std::string_view cluster) {
+  constexpr char32_t kPresentation = 0xfe0f;
+  int letters = 0;
+  for (size_t offset = 0; offset < cluster.size();) {
+    auto character = text::next(cluster, offset);
+    letters += character >= 0x1f1e6 && character <= 0x1f1ff;
+    if (character == kPresentation || letters == 2 || text::columns(character) == 2) {
+      return 2;
+    }
+  }
+  return 1;
+}
+
 bool printableAscii(unsigned char byte) { return byte >= 0x20 && byte < 0x7f; }
 
 // The boundary before and after `at` in a sorted list that starts with zero.
@@ -278,8 +294,7 @@ std::shared_ptr<const Line> Layout::line(std::string_view text, unsigned tabWidt
     } else if (cluster.size() == 1) {
       kind = Line::Kind::Plain;
     } else {
-      auto width = text::columns(character);
-      cells = width == 2 || cluster.find("\xef\xb8\x8f") != std::string_view::npos ? 2 : 1;
+      cells = clusterCells(cluster);
     }
     made->kinds.push_back(kind);
     column += cells;

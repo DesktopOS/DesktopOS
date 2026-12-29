@@ -524,6 +524,19 @@ void wrapping() {
   check(f.caret() == 15, "a click finds the wrapped row under it");
 }
 
+// A character of several code points takes the cells it is drawn over.
+void clusters() {
+  auto cells = [](const char *text) {
+    Fixture f(text, {}, 200, 200);
+    return widths(*f.document, 8).front();
+  };
+  check(cells("\U0001f1ef\U0001f1f5") == 2 && cells("\U0001f1ef") == 1, "a flag takes two cells");
+  check(cells("\u261d\U0001f3fb") == 2 && cells("\u261d\ufe0f") == 2 && cells("\u261d") == 1,
+        "a symbol takes two with a skin tone or as an emoji");
+  check(cells("\U0001f468\u200d\U0001f469\u200d\U0001f467") == 2 && cells("e\u0301") == 1,
+        "a joined family takes two, and an accented letter one");
+}
+
 void scrolling() {
   std::string text;
   for (int line = 1; line <= 100; ++line) {
@@ -675,6 +688,7 @@ int main(int argc, char **argv) {
   pointer();
   menu();
   wrapping();
+  clusters();
   scrolling();
   painting(argc > 1 ? argv[1] : nullptr);
   vi();

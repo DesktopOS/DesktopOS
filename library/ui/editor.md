@@ -46,8 +46,9 @@ Text is laid out in the cells of the appearance's fixed-width font, `Appearance:
 cell's size (`Tree::cell`), from the face's advance and line spacing, which hit testing and layout
 use as painting does. Each character is a grapheme cluster, as in a field: an accent with its letter,
 a flag or a family of joined emoji is one. A character takes the cells [width.h](../../user-include/text/width.h)
-gives its first code point, as the system's `wcwidth` does: two for East Asian wide and full-width
-characters and emoji, one for the rest, and two for a cluster asking for emoji presentation. A tab
+gives the widest of its code points, as the system's `wcwidth` does: two for East Asian wide and
+full-width characters and emoji, and one for the rest. A flag, whose letters are one each, and a
+cluster asking for emoji presentation take two, as they are drawn. A tab
 reaches the next tab stop, a control character shows as `^X` in two cells, and a byte that is not
 UTF-8 as the replacement character. Lines are laid out once and kept by their text, so a line drawn
 again, or equal to another, costs a lookup.
