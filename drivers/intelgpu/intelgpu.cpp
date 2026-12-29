@@ -861,16 +861,7 @@ private:
       return std::nullopt;
     }
 
-    // Variable refresh, as intel_vrr_is_capable allows it on eDP: the sink ignores the MSA's
-    // timing, its EDID gives a range more than 10 Hz wide with continuous frequencies, and the mode
-    // is within it.
-    auto refresh = timing.refreshMillihertz();
-    if (plan.sink.ignoresMsaTiming() && parsed->continuousFrequencies &&
-        parsed->minimumVerticalHz && (parsed->maximumVerticalHz > parsed->minimumVerticalHz + 10) &&
-        (refresh >= parsed->minimumVerticalHz * 1000) &&
-        (refresh <= (parsed->maximumVerticalHz + 1) * 1000)) {
-      plan.variable = mode::refresh(timing, parsed->minimumVerticalHz);
-    }
+    plan.setVariable(*parsed);
 
     if (timing.pixelClockKhz > engine.fastestPixelClockKhz()) {
       why = "the mode's pixel clock is past the fastest the display's core clock allows, " +
@@ -920,13 +911,11 @@ private:
         (uint64_t{plan.pwmPeriod} * std::min(floor, kFloorLimit) + kFloorScale / 2) / kFloorScale);
 
     plan.delays = engine.panelPower().setup(panel ? &panel->power : nullptr);
-    auto minimum = plan.variable ? plan.variable->minimumMillihertz : 0;
-    base::logInfo("%s: lighting %ux%u at %u.%03u Hz (variable down to %u.%03u Hz), %u bits a "
-                  "pixel, over %u lanes at %u kHz (%s index %d); core clock %u kHz; panel delays "
-                  "%u, %u, %u, %u, %u ms.",
-                  name.c_str(), timing.width, timing.height, refresh / 1000, refresh % 1000,
-                  minimum / 1000, minimum % 1000, plan.bitsPerPixel, plan.link.lanes,
-                  plan.link.rateKhz, rateTable ? "rate table" : "link bandwidth",
+    base::logInfo("%s: lighting %ux%u at %s, %u bits a color, over %u lanes at %u kHz (%s index "
+                  "%d); core clock %u kHz; panel delays %u, %u, %u, %u, %u ms.",
+                  name.c_str(), timing.width, timing.height, plan.describeRefresh().c_str(),
+                  plan.bitsPerPixel / 3, plan.link.lanes, plan.link.rateKhz,
+                  rateTable ? "rate table" : "link bandwidth",
                   plan.link.rateIndex ? int{*plan.link.rateIndex} : -1, engine.cdclkKhz(),
                   plan.delays.powerUp, plan.delays.backlightOn, plan.delays.backlightOff,
                   plan.delays.powerDown, plan.delays.powerCycle);

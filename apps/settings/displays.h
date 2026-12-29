@@ -67,12 +67,17 @@ private:
     // HDR on or off for the display with an identity.
     std::optional<std::string> ranged;
     bool hdr = false;
+    // Variable refresh on or off for the display with an identity.
+    std::optional<std::string> varied;
+    bool variable = false;
   };
 
   std::vector<ui::Element> view();
   // The HDR controls of `display`, whose elements' keys start with `key`; none where it offers HDR
   // at no mode.
   std::vector<ui::Element> hdrView(const ShownDisplay &display, const std::string &key);
+  // The variable refresh check box of a display whose mode offers it.
+  ui::Element variableView(const ShownDisplay &display, const std::string &key);
   void perform(Request request);
   base::Async<bool> run(Request request);
   // Writes `value` as `key` of `display`'s entry in system.display.displays, saving it to the
@@ -102,6 +107,8 @@ private:
   // Each display's color as its drop-down shows it, and the profiles found to offer.
   std::map<std::string, ui::State<std::string>> chosenColor_;
   std::vector<std::string> profiles_;
+  // Each display's variable refresh as its check box shows it, by identity.
+  std::map<std::string, ui::State<bool>> variable_;
   // Each display's HDR as its checkbox and slider show it, by identity.
   std::map<std::string, ui::State<bool>> hdr_;
   std::map<std::string, ui::State<float>> white_;

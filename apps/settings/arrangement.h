@@ -52,6 +52,10 @@ struct ShownDisplay {
   uint32_t pixelWidth = 0;
   uint32_t pixelHeight = 0;
   uint32_t refreshMillihertz = 0;
+  // The slowest refresh rate its mode offers with variable refresh, zero for none, and whether it
+  // has it.
+  uint32_t slowestRefreshMillihertz = 0;
+  bool variableRefresh = false;
   std::vector<ShownMode> modes;
   // What it is taken to show, as Compositor.outputs says (DisplayColor), and the color chosen for
   // it in system.display.displays, empty for none.

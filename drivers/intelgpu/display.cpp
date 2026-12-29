@@ -52,8 +52,8 @@ void PanelLighting::setBrightness(uint16_t level, bool lit) {
   }
 }
 
-base::Async<bool> MonitorLighting::light(const Surface &surface, bool) {
-  auto lit = co_await engine_.lightMonitor(index_, plan_, surface);
+base::Async<bool> MonitorLighting::light(const Surface &surface, bool variable) {
+  auto lit = co_await engine_.lightMonitor(index_, plan_, surface, variable);
   if (!lit) {
     failed_();
   } else if (plan_.sound) {
@@ -173,7 +173,8 @@ const std::vector<uint8_t> *IntelDisplay::edidOf(unsigned index) const {
   return (found && found->sink.displays()) ? &found->edid : nullptr;
 }
 
-base::Async<SystemCallError> IntelDisplay::light(unsigned index, const display::Timing &timing) {
+base::Async<SystemCallError> IntelDisplay::light(unsigned index, const display::Timing &timing,
+                                                 bool variable) {
   auto &screen = *screens_[index];
   auto &monitor = engine_.monitor(index);
   auto plan = monitor.plan(timing);
@@ -200,11 +201,14 @@ base::Async<SystemCallError> IntelDisplay::light(unsigned index, const display::
       .cached = true,
   };
 
-  auto refresh = timing.refreshMillihertz();
-  base::logInfo("%s: lighting %ux%u at %u.%03u Hz over %u lane(s) at %u kHz.",
-                monitor.name().c_str(), timing.width, timing.height, refresh / 1000, refresh % 1000,
-                plan->link.lanes, plan->link.rateKhz);
+  base::logInfo("%s: lighting %ux%u at %s, %u bits a color, over %u lane(s) at %u kHz.",
+                monitor.name().c_str(), timing.width, timing.height,
+                plan->describeRefresh().c_str(), plan->bitsPerPixel / 3, plan->link.lanes,
+                plan->link.rateKhz);
   screen.lighting.prepare(std::move(*plan));
+  if (screen.output.variable() != variable) {
+    co_await screen.output.setVariable(variable);
+  }
   screen.timing = timing;
   screen.edid = monitor.found()->edid;
   if (!co_await screen.output.start(canvas, false)) {
@@ -321,7 +325,7 @@ void IntelDisplay::describe(OutputsContext &context) {
   const auto &plan = panelLighting_.plan();
   const auto &timing = plan.timing;
   auto refresh = timing.refreshMillihertz();
-  auto slowest = plan.variable ? plan.variable->minimumMillihertz : 0;
+  auto slowest = plan.minimumMillihertz();
   auto panel = outputs[0];
   panel.setIdentifier(0);
   panel.setConnector("eDP");
@@ -346,8 +350,9 @@ void IntelDisplay::describe(OutputsContext &context) {
     auto mode = output.initMode();
     if (screen.output.on()) {
       output.setLit(true);
+      auto slowest = screen.output.variable() ? screen.lighting.plan().minimumMillihertz() : 0;
       display::setMode(mode, screen.timing.width, screen.timing.height,
-                       screen.timing.refreshMillihertz());
+                       screen.timing.refreshMillihertz(), false, slowest);
     }
     auto *edid = edidOf(index);
     output.setConnected(edid != nullptr);
@@ -358,8 +363,9 @@ void IntelDisplay::describe(OutputsContext &context) {
     auto offered = monitor.modes(engine_.fastestPixelClockKhz());
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (unsigned at = 0; at < offered.size(); ++at) {
-      display::setMode(modes[at], offered[at].width, offered[at].height,
-                       offered[at].refreshMillihertz());
+      const auto &[timing, slowest] = offered[at];
+      display::setMode(modes[at], timing.width, timing.height, timing.refreshMillihertz(), false,
+                       slowest);
     }
   }
   context.reply();
@@ -389,28 +395,29 @@ base::rpc::Handled IntelDisplay::output(OutputContext context) {
   co_return;
 }
 
-// The panel stays lit at its one mode, with fixed or variable refresh; a monitor's output is lit at
-// one of its display's modes, or put out. Every setting is checked before anything changes; if
-// lighting one fails, those this call lit are put out again.
+// The panel stays lit at its one mode; a monitor's output is lit at one of its display's modes, or
+// put out. Either has the refresh asked for, fixed or variable, which changes on a lit one without
+// lighting it again. Every setting is checked before anything changes; if lighting one fails, those
+// this call lit are put out again.
 base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
   auto held = co_await lock_.lock();
   struct Change {
     uint32_t identifier = 0;
     std::optional<display::Timing> timing;
+    bool variable = false;
     std::optional<color::PipeColor> color;
   };
   auto settings = context.params().getOutputs();
   std::array<bool, 1 + Engine::kMonitors> named{};
   std::vector<Change> changes;
   std::optional<Change> panel;
-  std::optional<bool> variable;
   for (auto setting : settings) {
     auto identifier = setting.getIdentifier();
     if ((identifier >= named.size()) || std::exchange(named[identifier], true)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    Change change{.identifier = identifier, .timing = {}, .color = {}};
+    Change change{.identifier = identifier, .timing = {}, .variable = false, .color = {}};
     if (!setting.getLit()) {
       if (!identifier) {
         context.fail(SystemCallError::kNoCall);
@@ -426,26 +433,26 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
     const auto &plan = panelLighting_.plan();
     auto offered = identifier
                        ? engine_.monitor(identifier - 1).modes(engine_.fastestPixelClockKhz())
-                       : std::vector<display::Timing>{plan.timing};
-    auto slowest = (!identifier && plan.variable) ? plan.variable->minimumMillihertz : 0;
-    auto chosen = std::ranges::find_if(offered, [&](const display::Timing &timing) {
+                       : std::vector<Monitor::Mode>{{plan.timing, plan.minimumMillihertz()}};
+    auto chosen = std::ranges::find_if(offered, [&](const Monitor::Mode &each) {
+      const auto &timing = each.timing;
       return (timing.width == mode.getWidth()) && (timing.height == mode.getHeight()) &&
              (!refresh || (timing.refreshMillihertz() == refresh));
     });
     if (setting.hasTransform()) {
       change.color = pipeColorOf(setting.getTransform());
     }
-    if ((chosen == offered.end()) || (minimum && (minimum != slowest)) || mode.getHdr() ||
-        (setting.hasTransform() && !change.color)) {
+    if ((chosen == offered.end()) || (minimum && (minimum != chosen->minimumMillihertz)) ||
+        mode.getHdr() || (setting.hasTransform() && !change.color)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    change.variable = minimum != 0;
     if (!identifier) {
-      variable = minimum != 0;
       panel = std::move(change);
       continue;
     }
-    change.timing = *chosen;
+    change.timing = chosen->timing;
     changes.push_back(std::move(change));
   }
 
@@ -466,6 +473,10 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       if (change.color) {
         co_await output.convert(std::move(*change.color));
       }
+      if (output.variable() != change.variable) {
+        co_await output.setVariable(change.variable);
+        changed = true;
+      }
       continue;
     }
     // The transform goes with the mode, so it is given while nothing is shown.
@@ -474,7 +485,7 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
       co_await output.convert(std::move(*change.color));
     }
     auto before = engine_.monitor(index).found();
-    result = co_await light(index, *change.timing);
+    result = co_await light(index, *change.timing, change.variable);
     // An output that was out and would not light is as it was, unless training found its link
     // slower: saying it changed would have the compositor, which lights what it finds out, try
     // again at once without end.
@@ -493,8 +504,8 @@ base::rpc::Handled IntelDisplay::configure(ConfigureContext context) {
     if (panel->color) {
       co_await panel_.convert(std::move(*panel->color));
     }
-    if (*variable != panel_.variable()) {
-      co_await panel_.setVariable(*variable);
+    if (panel->variable != panel_.variable()) {
+      co_await panel_.setVariable(panel->variable);
       changed = true;
     }
   }

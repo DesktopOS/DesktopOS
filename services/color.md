@@ -181,7 +181,8 @@ For the link:
 
 - **Bit depth.** The AMD display engine sends 8 bits a component, dithered, out of HDR. The laptop's
   panel takes no more, and the Lenovo's 4K at 60 Hz in 10 does not fit HDMI 2.0. In HDR it sends 10
-  where the link carries them. The XPS 13's panel is sent 10.
+  where the link carries them. The XPS 13's panel is sent 10, and so is a monitor on its USB-C ports
+  that takes them, where the link carries them.
 - **Range.** RGB is sent at full range and, out of HDR, the AVI InfoFrame leaves the quantization at
   its default. A television may read a CTA video mode's default as limited range and crush the
   blacks.
@@ -193,7 +194,7 @@ they convert the cursor too: a pre-CSC LUT of 129 points shared by the three cha
 a 3x3 matrix with offsets after it, and a post-CSC LUT of 1024 ten-bit points a channel. There are
 no ROM curves, so the driver works sRGB's into the LUTs. The LUTs and the CSC are double-buffered
 and change together at the frame after the driver arms them ([The pipe's color in the Intel
-README](../drivers/intelgpu/README.md#the-pipes-color)). The link carries ten bits a component.
+README](../drivers/intelgpu/README.md#the-pipes-color)).
 
 VirtioGpu and FirmwareFb have no such engine, nor has the Intel driver while it keeps firmware's
 lighting.

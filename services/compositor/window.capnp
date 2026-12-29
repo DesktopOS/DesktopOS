@@ -713,6 +713,11 @@ struct OutputUse {
   # Its HDR, which system.display.displays turns on and sets the white of. See services/color.md,
   # HDR displays.
   hdr @19 :OutputHdr;
+
+  # The slowest refresh rate its mode offers with variable refresh, zero where it offers none and
+  # while it is not in use, and whether it is lit with it, which system.display.displays turns off.
+  slowestRefreshMillihertz @20 :UInt32;
+  variableRefresh @21 :Bool;
 }
 
 # An output's HDR: whether its display offers it at its mode, and whether it is lit in it; then what

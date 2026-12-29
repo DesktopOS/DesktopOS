@@ -27,7 +27,9 @@ constexpr uint32_t kNarrowest = 64;
 constexpr uint32_t kShortestLineBlank = 32;
 constexpr uint32_t kShortestFrameBlank = 5;
 
-constexpr unsigned kBitsPerPixel = 24;
+// The bits a pixel takes on the link, at 8 and 10 a color.
+constexpr unsigned kOrdinary = 24;
+constexpr unsigned kDeep = 30;
 
 // How often to try again what a sink does not answer, which may have been taken away.
 constexpr unsigned kPatience = 4;
@@ -95,46 +97,53 @@ bool Monitor::gone() {
   return true;
 }
 
-std::vector<display::Timing> Monitor::modes(uint32_t fastestPixelClockKhz) const {
-  std::vector<display::Timing> modes;
+std::vector<Monitor::Mode> Monitor::modes(uint32_t fastestPixelClockKhz) const {
+  std::vector<Mode> modes;
   auto edid = found_ ? display::parseEdid(found_->edid) : std::nullopt;
   if (!edid) {
     return modes;
   }
   for (const auto &timing : edid->timings) {
-    // An adaptor's TMDS clock is the pixel clock at 8 bits a color, and the display behind it takes
-    // no faster one than its EDID says.
-    auto tmds = found_->sink.capabilities.branch() ? found_->sink.tmdsLimitKhz : 0;
-    if (tmds && edid->maxTmdsKhz) {
-      tmds = std::min(tmds, edid->maxTmdsKhz);
-    }
     auto shown = !timing.interlaced && (timing.width >= kNarrowest) && (timing.width <= kWidest) &&
                  timing.height && (timing.height <= kTallest) &&
                  (timing.horizontalTotal >= timing.width + kShortestLineBlank) &&
                  (timing.verticalTotal >= timing.height + kShortestFrameBlank) &&
                  (timing.pixelClockKhz <= fastestPixelClockKhz) &&
-                 (!tmds || (timing.pixelClockKhz <= tmds)) &&
-                 dp::leastCarrying(found_->fastest, timing, kBitsPerPixel);
-    if (shown) {
-      modes.push_back(timing);
+                 found_->sink.takes(timing, *edid, 8);
+    if (auto made = shown ? plan(timing) : std::nullopt) {
+      modes.push_back({timing, made->minimumMillihertz()});
     }
   }
   return modes;
 }
 
 std::optional<Plan> Monitor::plan(const display::Timing &timing) const {
-  auto link = found_ ? dp::leastCarrying(found_->fastest, timing, kBitsPerPixel) : std::nullopt;
-  if (!link) {
+  auto edid = found_ ? display::parseEdid(found_->edid) : std::nullopt;
+  if (!edid) {
     return std::nullopt;
   }
   Plan plan;
   plan.setTiming(timing);
-  plan.bitsPerPixel = kBitsPerPixel;
-  plan.setLink(linkOf(*link));
+  plan.bitsPerPixel = found_->sink.takes(timing, *edid, 10) ? kDeep : kOrdinary;
+  if (!chooseLink(plan)) {
+    return std::nullopt;
+  }
   plan.sink = found_->sink.capabilities;
-  auto edid = display::parseEdid(found_->edid);
-  plan.sound = edid && edid->audio.stereo48k();
+  plan.setVariable(*edid);
+  plan.sound = edid->audio.stereo48k();
   return plan;
+}
+
+bool Monitor::chooseLink(Plan &plan) const {
+  auto link = dp::leastCarrying(found_->fastest, plan.timing, plan.bitsPerPixel);
+  if (!link && (plan.bitsPerPixel > kOrdinary)) {
+    plan.bitsPerPixel = kOrdinary;
+    link = dp::leastCarrying(found_->fastest, plan.timing, plan.bitsPerPixel);
+  }
+  if (link) {
+    plan.setLink(linkOf(*link));
+  }
+  return link.has_value();
 }
 
 base::Async<bool> Monitor::startLink(Plan &plan) {
@@ -178,14 +187,13 @@ base::Async<bool> Monitor::startLink(Plan &plan) {
     // What failed bounds what is tried, and which modes are offered, from now on.
     found_->fastest =
         dp::without(found_->fastest, {plan.link.bandwidth(), plan.link.lanes}, result);
-    auto next = dp::leastCarrying(found_->fastest, plan.timing, plan.bitsPerPixel);
-    if (!next) {
+    if (!chooseLink(plan)) {
       base::logError("%s: no link left carries %ux%u.", name_.c_str(), plan.timing.width,
                      plan.timing.height);
       co_return false;
     }
-    base::logInfo("%s: trying %s.", name_.c_str(), next->describe().c_str());
-    plan.setLink(linkOf(*next));
+    base::logInfo("%s: trying %u lane(s) at %u kHz, %u bits a color.", name_.c_str(),
+                  plan.link.lanes, plan.link.rateKhz, plan.bitsPerPixel / 3);
   }
 }
 

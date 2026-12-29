@@ -453,10 +453,11 @@ drawn at; `Compositor.outputs` reports the scales offered with the size the EDID
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the
 refresh rate nearest the one named. A display without one is lit at its preferred
-mode. Where the mode offers variable refresh, the display is lit with it: each frame is
-shown when it is drawn, down to the mode's slowest refresh rate when nothing changes
-([display.capnp](../drivers/display.capnp)'s `OutputMode`). `Compositor.outputs` lists the
-modes each display offers.
+mode. Where the mode offers variable refresh, the display is lit with it unless the entry's
+`variableRefresh` is off: each frame is shown when it is drawn, down to the mode's slowest
+refresh rate when nothing changes ([display.capnp](../drivers/display.capnp)'s
+`OutputMode`). `Compositor.outputs` lists the modes each display offers, and whether each has
+variable refresh.
 
 The space every output shares counts in pixels at the system scale: the seat keeps
 the pointer there, and windows' frames and content are placed there for input. An

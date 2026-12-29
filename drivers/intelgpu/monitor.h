@@ -58,16 +58,23 @@ public:
   // Nothing is plugged in any more. True if something was.
   bool gone();
 
-  // The timings of what is plugged in that the driver shows, the preferred one first: those its
-  // link carries at 8 bits a color, up to `fastestPixelClockKhz`.
-  std::vector<display::Timing> modes(uint32_t fastestPixelClockKhz) const;
-  // `timing` over the slowest link that carries it, or nothing where none does.
+  // A mode of what is plugged in, and the slowest refresh of its variable one, in thousandths of a
+  // hertz, or zero where it has only its own.
+  struct Mode {
+    display::Timing timing;
+    uint32_t minimumMillihertz = 0;
+  };
+  // The modes of what is plugged in that the driver shows, the preferred one first: those its link
+  // carries at 8 bits a color, up to `fastestPixelClockKhz`.
+  std::vector<Mode> modes(uint32_t fastestPixelClockKhz) const;
+  // `timing` over the slowest link that carries it, at 10 bits a color where the display takes them
+  // and some link carries them, and otherwise at 8; or nothing where no link carries that.
   std::optional<Plan> plan(const display::Timing &timing) const;
 
   // The link started and trained for `plan`, from the port's PHY to the sink. Where it does not
-  // train, the others that carry the mode are tried, and `plan` takes the one that does. False,
-  // after logging it, if none does. What was learned of the link is kept in `found`, so `modes`
-  // no longer offers what it cannot carry.
+  // train, the others that carry the mode are tried, at 8 bits a color once none is left that
+  // carries more, and `plan` takes the one that does. False, after logging it, if none does. What
+  // was learned of the link is kept in `found`, so `modes` no longer offers what it cannot carry.
   base::Async<bool> startLink(Plan &plan);
   // The sink asleep where it is still there, and the link and its PHY off. Always true.
   base::Async<bool> stopLink();
@@ -83,6 +90,10 @@ public:
   Attention attention();
 
 private:
+  // `plan`'s link the slowest left that carries its mode at its depth, or where none does, its
+  // depth 8 bits a color and the slowest that carries that. False if none does.
+  bool chooseLink(Plan &plan) const;
+
   base::Executor &executor_;
   std::string name_;
   TypeCPort port_;

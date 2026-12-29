@@ -14,8 +14,10 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <display/edid.h>
 #include <optional>
+#include <string>
 
 namespace desktop::intel_gpu {
 
@@ -67,6 +69,33 @@ struct Plan {
     timing = chosen;
     transcoder = mode::transcoder(timing);
     fixed = mode::refresh(timing);
+  }
+  // Variable refresh where the display takes it at the mode, whose sink is set first, as
+  // intel_vrr_is_capable and _is_in_range allow it: one that ignores the MSA's timing and is not
+  // behind a branch device, whose EDID gives continuous frequencies over a range more than 10 Hz
+  // wide that the mode's is in.
+  void setVariable(const display::Edid &edid) {
+    auto refresh = timing.refreshMillihertz();
+    if (sink.ignoresMsaTiming() && !sink.branch() && edid.continuousFrequencies &&
+        edid.minimumVerticalHz && (edid.maximumVerticalHz > edid.minimumVerticalHz + 10) &&
+        (refresh >= edid.minimumVerticalHz * 1000) &&
+        (refresh <= (edid.maximumVerticalHz + 1) * 1000)) {
+      variable = mode::refresh(timing, edid.minimumVerticalHz);
+    }
+  }
+  // The slowest refresh of the variable one, in thousandths of a hertz, or zero for none.
+  uint32_t minimumMillihertz() const { return variable ? variable->minimumMillihertz : 0; }
+  // The refresh as "120.001 Hz, variable down to 30.000 Hz".
+  std::string describeRefresh() const {
+    auto refresh = timing.refreshMillihertz();
+    auto slowest = minimumMillihertz();
+    char text[64];
+    auto used = snprintf(text, sizeof(text), "%u.%03u Hz", refresh / 1000, refresh % 1000);
+    if (slowest) {
+      snprintf(text + used, sizeof(text) - used, ", variable down to %u.%03u Hz", slowest / 1000,
+               slowest % 1000);
+    }
+    return text;
   }
 };
 

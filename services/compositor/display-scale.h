@@ -136,8 +136,7 @@ inline uint32_t displayScale(const DisplayFacts &facts) {
 // it, and does not tell it from another of the same size and refresh rate. Its minimum refresh rate
 // is the variable refresh the mode offers, or that an output is lit with, zero for fixed refresh;
 // it tells modes apart, so an output lit at fixed refresh is not at the mode that offers variable
-// refresh, and is lit again with it. HDR likewise is what the mode offers, or what an output is lit
-// in.
+// refresh, and is given it. HDR likewise is what the mode offers, or what an output is lit in.
 struct DisplayMode {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -194,16 +193,33 @@ struct ChosenHdr {
   std::optional<double> white;
 };
 
-// The mode a display is lit at, as an output is asked for it: modeFor's, with the variable refresh
-// it offers, and in HDR where it offers that and `hdr` asks for it.
+// The mode a display is lit at, as an output is asked for it: modeFor's, with variable refresh and
+// in HDR where it offers them and `variable` and `hdr` ask for them.
 inline std::optional<DisplayMode> lightingFor(std::span<const DisplayMode> offered,
-                                              const std::optional<ChosenMode> &chosen, bool hdr) {
+                                              const std::optional<ChosenMode> &chosen,
+                                              bool variable, bool hdr) {
   auto index = modeFor(offered, chosen);
   if (!index) {
     return std::nullopt;
   }
   auto mode = offered[*index];
+  if (!variable) {
+    mode.minimumRefreshMillihertz = 0;
+  }
   mode.hdr = mode.hdr && hdr;
   return mode;
+}
+
+// The mode of `offered` an output is lit at, with all it offers there, whether or not the output is
+// lit with it. None where the display does not offer that mode.
+inline std::optional<DisplayMode> offeredAt(std::span<const DisplayMode> offered,
+                                            const DisplayMode &lit) {
+  for (const auto &mode : offered) {
+    if ((mode.width == lit.width) && (mode.height == lit.height) &&
+        (mode.refreshMillihertz == lit.refreshMillihertz)) {
+      return mode;
+    }
+  }
+  return std::nullopt;
 }
 } // namespace desktop::compositor

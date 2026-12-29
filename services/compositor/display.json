@@ -45,6 +45,12 @@
               "refresh": {"type": "number", "minimum": 0, "maximum": 1000}
             }
           },
+          "variableRefresh": {
+            "type": "boolean",
+            "title": "Variable refresh",
+            "x-proposable": false,
+            "description": "Refreshes the display when the picture changes. On by default, where its mode offers it."
+          },
           "color": {
             "type": "string",
             "title": "Color",

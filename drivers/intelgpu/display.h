@@ -83,7 +83,9 @@ public:
     return engine_.light(plan_, surface, duty(), variable);
   }
   base::Async<bool> darken() override { return engine_.darken(plan_); }
-  void setVariable(bool variable) override { engine_.setVariable(plan_, variable); }
+  void setVariable(bool variable) override {
+    engine_.setVariable(engine_.panel(), plan_, variable);
+  }
   std::optional<uint16_t> brightness() const override { return level_; }
   // The panel's light follows its duty cycle.
   float dimmest() const override {
@@ -121,6 +123,7 @@ public:
     sound_.dark(index_);
     return engine_.darkenMonitor(index_, plan_);
   }
+  void setVariable(bool variable) override { engine_.setVariable(pipe(), plan_, variable); }
 
 private:
   Engine &engine_;
@@ -185,8 +188,9 @@ private:
   PipeOutput *outputOf(uint32_t identifier);
   const std::vector<uint8_t> *edidOf(unsigned index) const;
 
-  // Lights monitor `index` at `timing`, or puts it out and lets its memory go, with the lock held.
-  base::Async<SystemCallError> light(unsigned index, const display::Timing &timing);
+  // Lights monitor `index` at `timing`, at its fixed refresh or its variable one, or puts it out
+  // and lets its memory go, with the lock held.
+  base::Async<SystemCallError> light(unsigned index, const display::Timing &timing, bool variable);
   base::Async<bool> putOut(unsigned index);
 
   base::Task watchPorts();

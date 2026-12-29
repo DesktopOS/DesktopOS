@@ -746,8 +746,7 @@ base::Async<bool> Engine::darkenNow(const PanelPlan &plan) {
   co_return true;
 }
 
-void Engine::setVariable(const PanelPlan &plan, bool variable) {
-  auto &pipe = panel();
+void Engine::setVariable(Pipe &pipe, const Plan &plan, bool variable) {
   if (!plan.variable || (pipe.variable() == variable)) {
     return;
   }
@@ -834,16 +833,18 @@ base::Async<Monitor::Attention> Engine::attention(unsigned index) {
                                   : Monitor::Attention{.retrain = false, .identify = true};
 }
 
-base::Async<bool> Engine::lightMonitor(unsigned index, Plan &plan, const Surface &surface) {
+base::Async<bool> Engine::lightMonitor(unsigned index, Plan &plan, const Surface &surface,
+                                       bool variable) {
   auto held = co_await lock_.lock();
-  auto lit = co_await lightMonitorNow(index, plan, surface);
+  auto lit = co_await lightMonitorNow(index, plan, surface, variable);
   if (!lit) {
     co_await darkenMonitorNow(index, plan);
   }
   co_return lit;
 }
 
-base::Async<bool> Engine::lightMonitorNow(unsigned index, Plan &plan, const Surface &surface) {
+base::Async<bool> Engine::lightMonitorNow(unsigned index, Plan &plan, const Surface &surface,
+                                          bool variable) {
   auto &monitor = monitors_[index];
   auto &pipe = pipes_[pipeOf(index)];
   disableDcStates();
@@ -856,7 +857,7 @@ base::Async<bool> Engine::lightMonitorNow(unsigned index, Plan &plan, const Surf
     co_return false;
   }
   shown_[pipe.index()]->linkKhz = plan.link.rateKhz;
-  pipe.configure(plan, monitor.ddi().function(plan), false);
+  pipe.configure(plan, monitor.ddi().function(plan), variable);
   programPackageLatency();
   if (!co_await pipe.start(plan, surface)) {
     co_return false;

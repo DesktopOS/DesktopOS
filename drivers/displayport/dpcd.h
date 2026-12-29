@@ -170,21 +170,24 @@ struct Capabilities {
   }
 };
 
-// A branch device's first downstream port's limit on the TMDS clock it sends, in kHz, from its
-// four bytes at 080h, where the port is DVI, HDMI or DP++ and says one; zero otherwise.
-inline uint32_t downstreamTmdsLimitKhz(std::span<const uint8_t> port) {
+// Whether a branch device's first downstream port, by its four bytes at 080h, is DVI, HDMI or DP++.
+inline bool downstreamTmds(std::span<const uint8_t> port) {
   constexpr uint8_t kTypeMask = 0x07;
   constexpr uint8_t kDvi = 2;
   constexpr uint8_t kHdmi = 3;
   constexpr uint8_t kDualMode = 5;
-  if (port.size() < 2) {
-    return 0;
-  }
-  auto type = port[0] & kTypeMask;
-  if ((type != kDvi) && (type != kHdmi) && (type != kDualMode)) {
-    return 0;
-  }
-  return port[1] * 2'500u;
+  auto type = port.empty() ? 0 : port[0] & kTypeMask;
+  return (type == kDvi) || (type == kHdmi) || (type == kDualMode);
+}
+
+// Such a port's limit on the TMDS clock it sends, in kHz, from the same bytes, or zero where it
+// says none; and whether it sends 10 bits a color (drm_dp_downstream_max_bpc).
+inline uint32_t downstreamTmdsLimitKhz(std::span<const uint8_t> port) {
+  return ((port.size() >= 2) && downstreamTmds(port)) ? port[1] * 2'500u : 0;
+}
+inline bool downstreamDeepColor(std::span<const uint8_t> port) {
+  constexpr uint8_t kDepthMask = 0x03; // zero is 8 bits
+  return (port.size() >= 3) && downstreamTmds(port) && (port[2] & kDepthMask);
 }
 
 // The fastest link both ends take: the sink's, no faster than the source's `rate`, at a rate and

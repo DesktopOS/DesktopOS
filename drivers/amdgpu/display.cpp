@@ -1302,21 +1302,12 @@ std::optional<Route> routeFor(const Connector &connector, const display::Edid &e
     return hdr ? std::nullopt : std::optional(route);
   }
   const auto &sink = *connector.sink;
-  if ((sink.tmdsLimitKhz && (timing.pixelClockKhz > sink.tmdsLimitKhz)) ||
-      (hdr && !sink.vscColorimetry)) {
+  if (!sink.takes(timing, edid, 8) || (hdr && !sink.vscColorimetry)) {
     return std::nullopt;
   }
-  // Behind a branch device's HDMI port the display takes HDMI's deep color, at its clock; otherwise
-  // its EDID gives the depth it takes.
-  constexpr uint8_t kHdmiPort = 2;
-  auto deep = edid.color.bitsPerComponent >= 10;
-  if (sink.capabilities.branch() && (sink.capabilities.downstreamType() == kHdmiPort)) {
-    auto format =
-        tmdsFormatFor(timing, lower(edid.maxTmdsKhz, sink.tmdsLimitKhz), true, edid.deepColor30);
-    deep = format && (format->bits == 10);
-  }
+  auto deep = hdr && sink.takes(timing, edid, 10);
   auto within = link ? link : connector.maxLink();
-  auto stream = within ? streamFor(*within, timing, edid.ycbcr422, hdr && deep) : std::nullopt;
+  auto stream = within ? streamFor(*within, timing, edid.ycbcr422, deep) : std::nullopt;
   if (!stream) {
     return std::nullopt;
   }

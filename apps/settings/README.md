@@ -223,8 +223,10 @@ with how many logical units an inch of the display holds at it where its size is
 Automatic, which is what its EDID says, sRGB, Display P3, Adobe RGB, and the ICC profiles found in
 `/User/Color` and `/Desktop/Color`, which writes its `color` there; below it, what the compositor
 took the display to show and how much of sRGB and Display P3 that covers (`DisplayColor`). A display
-with a mode that offers HDR has an HDR check box, which is off at a mode that does not, and while it
-is lit in HDR an SDR brightness slider in place of the Color drop-down, in cd/m²; they write its
+whose mode offers variable refresh has a Variable refresh check box, on unless turned off, which
+writes its `variableRefresh` there. A display with a mode that offers HDR has an HDR check box,
+which is off at a mode that does not, and while it is lit in HDR an SDR brightness slider in place
+of the Color drop-down, in cd/m²; they write its
 `hdr` and `hdrWhite` there ([HDR displays](../../services/color.md#hdr-displays)). One that will not
 light in HDR has its `hdr` turned off again. A built-in panel that shows HDR by raising its backlight
 ([HDR on the built-in panel](../../services/color.md#hdr-on-the-built-in-panel)) has the check box

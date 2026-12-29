@@ -66,10 +66,18 @@ const auto k2160 = monitorTiming(533'250, 3840, 2160, 4000, 2222);
 const auto k2160Cta = monitorTiming(594'000, 3840, 2160, 4400, 2250);
 const auto k1080 = monitorTiming(138'500, 1920, 1080, 2080, 1111);
 
-// An EDID whose detailed timings are `timings`, with an extension that takes basic audio for one
-// that takes `sound`.
+// What a monitor takes beyond its timings: basic audio, 10 bits a color, over DisplayPort or in
+// HDMI's deep color, and refresh rates from `slowest` to `fastest`.
+struct Takes {
+  bool sound = false;
+  bool deep = false;
+  uint8_t slowest = 0;
+  uint8_t fastest = 0;
+};
+
+// An EDID whose detailed timings are `timings`, with an extension.
 std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t serial,
-                            bool sound) {
+                            const Takes &takes) {
   std::vector<uint8_t> edid(128);
   for (unsigned at = 1; at < 7; ++at) {
     edid[at] = 0xff;
@@ -79,7 +87,8 @@ std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t
   edid[12] = serial;
   edid[18] = 1;
   edid[19] = 4;
-  edid[20] = 0xa5;
+  edid[20] = takes.deep ? 0xb5 : 0xa5;
+  edid[24] = takes.slowest ? 0x01 : 0;
   for (size_t index = 0; index < timings.size(); ++index) {
     const auto &timing = timings[index];
     auto *to = &edid[54 + 18 * index];
@@ -101,7 +110,13 @@ std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t
     to[10] = static_cast<uint8_t>((timing.verticalSyncOffset << 4) | timing.verticalSyncWidth);
     to[17] = 0x1a;
   }
-  edid[126] = sound ? 1 : 0;
+  if (takes.slowest) {
+    auto *to = &edid[54 + 18 * timings.size()];
+    to[3] = 0xfd;
+    to[5] = takes.slowest;
+    to[6] = takes.fastest;
+  }
+  edid[126] = 1;
   auto close = [](std::vector<uint8_t> &block) {
     uint8_t sum = 0;
     for (auto byte : block) {
@@ -110,15 +125,17 @@ std::vector<uint8_t> edidOf(const std::vector<display::Timing> &timings, uint8_t
     block[127] = static_cast<uint8_t>(-sum);
   };
   close(edid);
-  if (sound) {
-    std::vector<uint8_t> extension(128);
-    extension[0] = 0x02;
-    extension[1] = 3;
-    extension[2] = 4;
-    extension[3] = 1u << 6;
-    close(extension);
-    edid.insert(edid.end(), extension.begin(), extension.end());
-  }
+  // HDMI 1.4's block: an address, deep color at 30 bits, and a TMDS clock up to 600 MHz.
+  const uint8_t hdmi[] = {0x67, 0x03, 0x0c, 0x00, 0x10, 0x00, static_cast<uint8_t>(takes.deep << 4),
+                          120};
+  std::vector<uint8_t> extension(128);
+  extension[0] = 0x02;
+  extension[1] = 3;
+  extension[2] = 4 + sizeof(hdmi);
+  extension[3] = takes.sound ? 1u << 6 : 0;
+  std::copy(std::begin(hdmi), std::end(hdmi), extension.begin() + 4);
+  close(extension);
+  edid.insert(edid.end(), extension.begin(), extension.end());
   return edid;
 }
 
@@ -196,32 +213,33 @@ struct Machine {
           run(engine.light(plan, {.address = kPanelSurface, .stride = plan.stride}, 1000, false)));
   }
 
-  // A monitor plugged into a port, a sink of HBR3 over four lanes, which may take `sound`.
+  // A monitor plugged into a port, a sink of HBR3 over four lanes.
   simulation::Sink &plug(unsigned index, const std::vector<display::Timing> &timings,
-                         bool sound = false) {
+                         const Takes &takes = {}) {
     auto &sink = device->ports[1 + index].sink;
     sink = {};
-    const uint8_t capabilities[] = {0x14, dp::kHbr3, 0xc4, 0x81, 0x01};
+    const uint8_t capabilities[] = {
+        0x14, dp::kHbr3, 0xc4, 0x81, 0x01, 0, 0, static_cast<uint8_t>(takes.slowest ? 0x40 : 0)};
     for (unsigned at = 0; at < sizeof(capabilities); ++at) {
       sink.dpcd[at] = capabilities[at];
     }
     sink.dpcd[0x200] = 1;
-    sink.edid = edidOf(timings, static_cast<uint8_t>(index + 1), sound);
+    sink.edid = edidOf(timings, static_cast<uint8_t>(index + 1), takes);
     device->plug(index, true);
     return sink;
   }
 
-  // The monitor read, and lit at its mode of that number.
-  bool lightMonitor(unsigned index, unsigned mode = 0) {
+  // The monitor read, and lit at the first mode it offers.
+  bool lightMonitor(unsigned index, bool variable = false) {
     run(engine.identify(index));
     auto modes = engine.monitor(index).modes(engine.fastestPixelClockKhz());
-    auto made = (mode < modes.size()) ? engine.monitor(index).plan(modes[mode]) : std::nullopt;
+    auto made = modes.empty() ? std::nullopt : engine.monitor(index).plan(modes[0].timing);
     if (!made) {
       return false;
     }
     monitorPlans[index] = *made;
     monitorPlans[index].stride = made->timing.width * 4;
-    return run(engine.lightMonitor(index, monitorPlans[index], surface(index)));
+    return run(engine.lightMonitor(index, monitorPlans[index], surface(index), variable));
   }
   void darkenMonitor(unsigned index) { run(engine.darkenMonitor(index, monitorPlans[index])); }
   Surface surface(unsigned index, unsigned buffer = 0) {
@@ -381,7 +399,8 @@ void slowerLinks() {
   check(machine.scene, "3840x2160 does not light", !machine.lightMonitor(0));
   machine.expect("a rate that does not train", kPanelSurface, 0, 0, 3);
   auto modes = engine.monitor(0).modes(engine.fastestPixelClockKhz());
-  check(machine.scene, "and is no longer offered", (modes.size() == 1) && (modes[0] == k1080));
+  check(machine.scene, "and is no longer offered",
+        (modes.size() == 1) && (modes[0].timing == k1080));
   check(machine.scene, "1920x1080 lights", machine.lightMonitor(0));
   machine.expect("a mode that fits", kPanelSurface, surfaceOf(0), 0);
 
@@ -396,6 +415,96 @@ void slowerLinks() {
   machine.expect("two lanes of four", kPanelSurface, surfaceOf(0), surfaceOf(1), 2);
 }
 
+// A monitor that takes 10 bits a color, over links that carry them and links that do not, and
+// behind an adaptor.
+void deepColor() {
+  Machine machine("deep color");
+  auto &device = *machine.device;
+  machine.lightPanel();
+  // What the transcoder, the stream's attributes and the pipe say of the depth.
+  auto sends = [&](unsigned bits) {
+    auto field = [&](uint32_t offset, unsigned shift) {
+      return (device.peek(reg::onPipe(offset, 1)) >> shift) & 7;
+    };
+    auto deep = bits == 10;
+    return (machine.monitorPlans[0].bitsPerPixel == 3 * bits) &&
+           (field(reg::kDdiFunction, 20) == (deep ? 1u : 0u)) &&
+           (field(reg::kMsaMisc, 5) == (deep ? 2u : 1u)) &&
+           (field(reg::kPipeMisc, 5) == (deep ? 1u : 0u));
+  };
+  machine.plug(0, {k2160}, {.deep = true});
+  check(machine.scene, "four lanes carry it", machine.lightMonitor(0) && sends(10));
+  machine.expect("at 10 bits", kPanelSurface, surfaceOf(0), 0);
+  machine.darkenMonitor(0);
+
+  // The link that carries 10 bits does not train, and one that carries 8 does.
+  machine.plug(0, {k2160}, {.deep = true}).trainsLanes = 2;
+  check(machine.scene, "two that train carry 8 bits", machine.lightMonitor(0) && sends(8));
+  machine.expect("at 8 bits", kPanelSurface, surfaceOf(0), 0, 2);
+  machine.darkenMonitor(0);
+
+  // An adaptor's HDMI port, by its deepest color and its fastest clock.
+  auto behindAdaptor = [&](uint8_t clock, uint8_t depth, unsigned bits) {
+    auto &sink = machine.plug(0, {k1080}, {.deep = true, .slowest = 40, .fastest = 75});
+    sink.dpcd[0x05] = 0x15;
+    sink.dpcd[0x80] = 0x0b;
+    sink.dpcd[0x81] = clock;
+    sink.dpcd[0x82] = depth;
+    auto sent = machine.lightMonitor(0) && sends(bits);
+    machine.expect("behind an adaptor", kPanelSurface, surfaceOf(0), 0);
+    check(machine.scene, "one never varies its refresh", !machine.monitorPlans[0].variable);
+    machine.darkenMonitor(0);
+    return sent;
+  };
+  check(machine.scene, "an adaptor's 10 bits", behindAdaptor(120, 1, 10));
+  check(machine.scene, "an adaptor of 8 bits", behindAdaptor(120, 0, 8));
+  check(machine.scene, "too slow an adaptor for 10", behindAdaptor(60, 1, 8));
+}
+
+// Variable refresh on a monitor beside the panel, as it lights and while it is lit.
+void variableRefresh() {
+  Machine machine("variable refresh");
+  auto &engine = machine.engine;
+  auto &device = *machine.device;
+  machine.lightPanel();
+  auto &pipe = engine.pipe(Engine::pipeOf(0));
+  auto &plan = machine.monitorPlans[0];
+  // The longest frame, in lines, and whether the power controller has a latency to keep to.
+  auto varies = [&] {
+    auto lines = device.peek(reg::onPipe(reg::kVrrVmax, 1)) + 1;
+    auto latency = device.peek(reg::kPackageCLatency) != reg::kNoPackageCLatency;
+    check(machine.scene, "a latency to keep to only at a fixed refresh",
+          latency == !pipe.variable());
+    return lines > k2160.verticalTotal;
+  };
+  machine.plug(0, {k2160}, {.slowest = 48, .fastest = 75});
+  check(machine.scene, "a monitor lights at it", machine.lightMonitor(0, true) && varies());
+  check(machine.scene, "down to 48 Hz",
+        (plan.minimumMillihertz() >= 48'000) && (plan.minimumMillihertz() < 48'100));
+  check(machine.scene, "told to ignore the stream's timing",
+        device.ports[1].sink.dpcd[0x107] & dp::dpcd::kMsaTimingIgnore);
+  machine.expect("lit", kPanelSurface, surfaceOf(0), 0);
+  check(machine.scene, "a flip of it", machine.flip(pipe, plan, machine.surface(0, 1)));
+  engine.setVariable(pipe, plan, false);
+  check(machine.scene, "fixed while it is lit", !varies());
+  engine.setVariable(pipe, plan, true);
+  check(machine.scene, "and variable again", varies());
+  machine.expect("still lit", kPanelSurface, surfaceOf(0, 1), 0);
+  machine.darkenMonitor(0);
+
+  // The mode's rate is not in the range, the range is narrow, and a sink that needs the timing.
+  auto offers = [&] {
+    machine.run(engine.identify(0));
+    return engine.monitor(0).modes(engine.fastestPixelClockKhz()).at(0).minimumMillihertz != 0;
+  };
+  machine.plug(0, {k2160}, {.slowest = 30, .fastest = 50});
+  check(machine.scene, "none past its range", !offers());
+  machine.plug(0, {k2160}, {.slowest = 56, .fastest = 61});
+  check(machine.scene, "none over a narrow one", !offers());
+  machine.plug(0, {k2160}, {.slowest = 48, .fastest = 75}).dpcd[0x07] = 0;
+  check(machine.scene, "none on a sink that needs the stream's timing", !offers());
+}
+
 // A flip that changes the pipe's color and the cursor: all three in one frame, wherever in one it
 // begins, and right after another change of color.
 void colorWithAFlip(bool variable) {
@@ -404,7 +513,7 @@ void colorWithAFlip(bool variable) {
   auto &pipe = machine.engine.panel();
   auto &state = machine.device->pipes[0];
   auto &plan = machine.plan;
-  machine.engine.setVariable(plan, variable);
+  machine.engine.setVariable(pipe, plan, variable);
   constexpr uint32_t kCursor = 200u << 20;
 
   auto colorOf = [](float gain) {
@@ -459,7 +568,7 @@ void sound() {
   check(machine.scene, "the wake signal goes",
         !(device.peek(reg::kAudioChicken) & reg::kAudioCodecWake));
 
-  machine.plug(0, {k1080}, true);
+  machine.plug(0, {k1080}, {.sound = true});
   check(machine.scene, "a monitor lights", machine.lightMonitor(0));
   machine.expect("a monitor with sound", 0, surfaceOf(0), 0);
   check(machine.scene, "at twice the codec's clock at least", engine.cdclkKhz() >= 192'000);
@@ -495,7 +604,7 @@ void attention() {
   check(machine.scene, "a lost link asks for training", asked.retrain && !asked.identify);
   machine.darkenMonitor(0);
   check(machine.scene, "which brings it back",
-        machine.run(engine.lightMonitor(0, machine.monitorPlans[0], machine.surface(0))));
+        machine.run(engine.lightMonitor(0, machine.monitorPlans[0], machine.surface(0), false)));
   machine.expect("trained again", kPanelSurface, surfaceOf(0), 0);
 }
 
@@ -532,6 +641,8 @@ int main() {
   besideThePanel(true);
   withoutThePanel();
   slowerLinks();
+  deepColor();
+  variableRefresh();
   sound();
   colorWithAFlip(false);
   colorWithAFlip(true);

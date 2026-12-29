@@ -54,6 +54,21 @@ std::string describe(SystemCallError status) {
 // A scale in 120ths as the page names it, such as "150%".
 std::string percent(uint32_t scale) { return std::to_string((scale * 100 + 60) / 120) + "%"; }
 
+// A refresh rate as the page names it, such as "59.95 Hz": hundredths of a hertz, without the zeros
+// after the point.
+std::string hertz(uint32_t millihertz) {
+  auto hundredths = (millihertz + 5) / 10;
+  auto rate = std::to_string(hundredths / 100);
+  if (auto fraction = hundredths % 100) {
+    rate += '.';
+    rate += static_cast<char>('0' + fraction / 10);
+    if (fraction % 10) {
+      rate += static_cast<char>('0' + fraction % 10);
+    }
+  }
+  return rate + " Hz";
+}
+
 // The color choices the page names, before the profiles: the setting's "automatic" first.
 constexpr const char *kAutomatic = "Automatic";
 constexpr const char *kStandardSpaces[] = {"sRGB", "Display P3", "Adobe RGB"};
@@ -157,6 +172,8 @@ readDisplays(rpc::Compositor::Client &client) {
     display.pixelWidth = output.getPixelWidth();
     display.pixelHeight = output.getPixelHeight();
     display.refreshMillihertz = output.getRefreshMillihertz();
+    display.slowestRefreshMillihertz = output.getSlowestRefreshMillihertz();
+    display.variableRefresh = output.getVariableRefresh();
     display.colorShown = shownColor(output.getColor());
     display.srgbCoverage = output.getColor().getSrgbCoverage();
     display.displayP3Coverage = output.getColor().getDisplayP3Coverage();
@@ -205,18 +222,8 @@ ShownMode DisplaysPage::shownMode(const ShownDisplay &display) {
 }
 
 std::string DisplaysPage::modeName(const ShownMode &mode) {
-  // Hundredths of a hertz, without the zeros after the point.
-  auto hundredths = (mode.refreshMillihertz + 5) / 10;
-  auto rate = std::to_string(hundredths / 100);
-  if (auto fraction = hundredths % 100) {
-    rate += '.';
-    rate += static_cast<char>('0' + fraction / 10);
-    if (fraction % 10) {
-      rate += static_cast<char>('0' + fraction % 10);
-    }
-  }
-  return std::to_string(mode.width) + " × " + std::to_string(mode.height) + ", " + rate + " Hz" +
-         (mode.subsampled ? " (subsampled color)" : "");
+  return std::to_string(mode.width) + " × " + std::to_string(mode.height) + ", " +
+         hertz(mode.refreshMillihertz) + (mode.subsampled ? " (subsampled color)" : "");
 }
 
 Form::Page DisplaysPage::page() {
@@ -305,6 +312,9 @@ std::vector<ui::Element> DisplaysPage::view() {
           row(key + "-moding",
               {std::move(caption), comboBox(key + "-mode", std::move(modes), chosenMode.bind(),
                                             {lifetime_.token(), changed})}));
+    }
+    if (display.slowestRefreshMillihertz) {
+      parts.push_back(variableView(display, key));
     }
     if (display.inUse && display.builtIn) {
       auto changed = [token = lifetime_.token(), this] {
@@ -402,6 +412,22 @@ std::vector<ui::Element> DisplaysPage::view() {
     section.width = fill().atMost(kWidest);
   }
   return sections;
+}
+
+ui::Element DisplaysPage::variableView(const ShownDisplay &display, const std::string &key) {
+  auto &on = variable_.try_emplace(display.identity, display.variableRefresh).first->second;
+  auto switched = [token = lifetime_.token(), this, identity = display.identity] {
+    auto alive = token.lock();
+    auto found = variable_.find(identity);
+    if (alive && *alive && found != variable_.end()) {
+      perform({.varied = identity, .variable = found->second.get()});
+    }
+  };
+  auto box =
+      ui::checkbox(key + "-variable", "Variable refresh", on.bind(), {lifetime_.token(), switched});
+  box.tooltip = "Slows to " + hertz(display.slowestRefreshMillihertz) +
+                " while nothing changes. Some displays flicker.";
+  return box;
 }
 
 std::vector<ui::Element> DisplaysPage::hdrView(const ShownDisplay &display,
@@ -698,6 +724,22 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
   }
 
+  if (request.varied) {
+    auto found = std::ranges::find(displays_, *request.varied, &ShownDisplay::identity);
+    std::string why;
+    if (found == displays_.end()) {
+      status_ = "That display is no longer connected.";
+    } else if (!writeDisplay(*found, "variableRefresh", Value(request.variable), why)) {
+      status_ = "Could not save variable refresh: " + why;
+    } else {
+      status_ =
+          "Turned " + found->title() + "'s variable refresh " + (request.variable ? "on." : "off.");
+      followed = [identity = *request.varied, on = request.variable](const ShownDisplay &each) {
+        return each.identity == identity && each.variableRefresh == on;
+      };
+    }
+  }
+
   readNight();
 
   // The brightness as saved, which the compositor's bar or keys may have changed.
@@ -753,6 +795,9 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
     if (auto found = chosenMode_.find(display.identity); found != chosenMode_.end()) {
       found->second.set(modeName(shownMode(display)));
+    }
+    if (auto found = variable_.find(display.identity); found != variable_.end()) {
+      found->second.set(display.variableRefresh);
     }
     if (auto found = hdr_.find(display.identity); found != hdr_.end()) {
       found->second.set(display.hdrOn);

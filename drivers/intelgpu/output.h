@@ -46,7 +46,7 @@ public:
   virtual base::Async<bool> darken() = 0;
 
   // Fixed or variable refresh on the lit display, from the next frame.
-  virtual void setVariable(bool) {}
+  virtual void setVariable(bool variable) = 0;
 
   // The backlight's level (Output.setBrightness), shown at once with `lit`, or nothing where the
   // display has none this driver controls.

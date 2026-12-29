@@ -222,6 +222,12 @@ public:
     return color && color->isString() ? std::string(color->asString()) : std::string();
   }
 
+  // Whether that display has the variable refresh its mode offers, which a person may turn off.
+  bool displayVariableRefresh(const std::string &identity) const {
+    const auto *on = displayValue(identity, "variableRefresh");
+    return !on || !on->isBoolean() || on->asBoolean();
+  }
+
   // What a person chose of that display's HDR, if they chose.
   desktop::compositor::ChosenHdr displayHdr(const std::string &identity) const {
     const auto *on = displayValue(identity, "hdr");
@@ -1737,15 +1743,17 @@ public:
   // out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Where a display's own scale, mode, color and HDR come from, system.display.displays, by its
-  // identity. See displayScale, lightingFor, colorFor and hdrFor.
+  // Where a display's own scale, mode, variable refresh, color and HDR come from,
+  // system.display.displays, by its identity. See displayScale, lightingFor, colorFor and hdrFor.
   void chooseDisplays(
       std::function<std::optional<uint32_t>(const std::string &)> scale,
       std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode,
+      std::function<bool(const std::string &)> variableRefresh,
       std::function<std::string(const std::string &)> color,
       std::function<desktop::compositor::ChosenHdr(const std::string &)> hdr) {
     chosenScale_ = std::move(scale);
     chosenMode_ = std::move(mode);
+    chosenVariableRefresh_ = std::move(variableRefresh);
     chosenColor_ = std::move(color);
     chosenHdr_ = std::move(hdr);
   }
@@ -2684,6 +2692,7 @@ private:
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
   std::function<std::string(const std::string &)> chosenColor_;
+  std::function<bool(const std::string &)> chosenVariableRefresh_;
   std::function<desktop::compositor::ChosenHdr(const std::string &)> chosenHdr_;
   // The displays, by identity, that could not be lit in HDR, which are lit without it until they
   // are plugged in again or the displays' settings change.
@@ -3134,6 +3143,10 @@ private:
     uint32_t pixelWidth;
     uint32_t pixelHeight;
     uint32_t refreshMillihertz;
+    // The slowest refresh rate its mode offers with variable refresh, and whether it is lit with
+    // it.
+    uint32_t slowestRefreshMillihertz;
+    bool variableRefresh;
     std::vector<desktop::compositor::DisplayMode> modes;
     desktop::display::color::Characterization color;
     uint32_t widthMillimeters;
@@ -6869,6 +6882,8 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setPixelWidth(use.pixelWidth);
       list[index].setPixelHeight(use.pixelHeight);
       list[index].setRefreshMillihertz(use.refreshMillihertz);
+      list[index].setSlowestRefreshMillihertz(use.slowestRefreshMillihertz);
+      list[index].setVariableRefresh(use.variableRefresh);
       auto modes = list[index].initModes(static_cast<unsigned>(use.modes.size()));
       for (unsigned at = 0; at < modes.size(); ++at) {
         modes[at].setWidth(use.modes[at].width);
@@ -6955,22 +6970,35 @@ void Screen::noticeOutputs() {
     }
     auto used = workspaces_.shownOn(key) != nullptr && (inUse(key) || key == primaryKey());
     const auto &size = output.scene.output();
-    auto offered = output.mode;
-    offered.hdr = true;
-    auto lights = used && std::ranges::count(output.modes, offered) != 0;
+    auto offered = used ? desktop::compositor::offeredAt(output.modes, output.mode)
+                        : std::optional<desktop::compositor::DisplayMode>();
+    auto lights = offered && offered->hdr;
     auto raises = used && takesHeadroom(output);
     auto range = output.hdr ? output.hdr->range
                  : lights   ? hdrFor(factsOf(output)).range
                             : desktop::display::color::HdrRange{0, 0};
-    uses.push_back(
-        {output.identifier, output.connector, output.identity, output.name, output.builtIn, used,
-         used ? logicalArea(key) : Rectangle{}, output.scale, used ? size.width : 0,
-         used ? size.height : 0, used ? output.mode.refreshMillihertz : 0, output.modes,
-         shownAs(output), output.widthMillimeters, output.heightMillimeters,
-         used ? desktop::compositor::offeredScales(size.width, size.height)
-              : std::vector<uint32_t>{},
-         lights || raises,
-         (output.hdr && !output.relighting) || (raises && panelOf(output).allowed), range});
+    uses.push_back({output.identifier,
+                    output.connector,
+                    output.identity,
+                    output.name,
+                    output.builtIn,
+                    used,
+                    used ? logicalArea(key) : Rectangle{},
+                    output.scale,
+                    used ? size.width : 0,
+                    used ? size.height : 0,
+                    used ? output.mode.refreshMillihertz : 0,
+                    offered ? offered->minimumRefreshMillihertz : 0,
+                    used && (output.mode.minimumRefreshMillihertz != 0),
+                    output.modes,
+                    shownAs(output),
+                    output.widthMillimeters,
+                    output.heightMillimeters,
+                    used ? desktop::compositor::offeredScales(size.width, size.height)
+                         : std::vector<uint32_t>{},
+                    lights || raises,
+                    (output.hdr && !output.relighting) || (raises && panelOf(output).allowed),
+                    range});
   }
   if (uses == outputUses_) {
     return;
@@ -11050,9 +11078,10 @@ std::optional<desktop::compositor::DisplayMode>
 Screen::wantedMode(const std::string &identity,
                    const std::vector<desktop::compositor::DisplayMode> &modes) const {
   auto chosen = chosenMode_ && !identity.empty() ? chosenMode_(identity) : std::nullopt;
+  auto variable = !chosenVariableRefresh_ || identity.empty() || chosenVariableRefresh_(identity);
   auto hdr = chosenHdr_ && !identity.empty() && chosenHdr_(identity).on.value_or(false) &&
              !hdrRefused_.contains(identity);
-  return desktop::compositor::lightingFor(modes, chosen, hdr);
+  return desktop::compositor::lightingFor(modes, chosen, variable, hdr);
 }
 
 desktop::base::Task Screen::relight() {
@@ -15129,7 +15158,7 @@ desktop::base::Task openOutput(
     connector = outputs[index].getConnector().cStr();
     if (!lit && connected) {
       auto offered = modesOf(outputs[index]);
-      auto mode = desktop::compositor::lightingFor(offered, chosenFor(outputs[index]), false);
+      auto mode = desktop::compositor::lightingFor(offered, chosenFor(outputs[index]), true, false);
       (void)co_await lightOutput(engine, chosen, mode.value());
     }
     auto opening = engine.outputRequest();
@@ -15570,6 +15599,9 @@ int main(int, char *argv[], char *[]) {
       },
       [&displaySettings](const std::string &identity) {
         return displaySettings.displayMode(identity);
+      },
+      [&displaySettings](const std::string &identity) {
+        return displaySettings.displayVariableRefresh(identity);
       },
       [&displaySettings](const std::string &identity) {
         return displaySettings.displayColor(identity);

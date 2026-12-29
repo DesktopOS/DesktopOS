@@ -233,16 +233,18 @@ the log shows each new transform's stages and coefficients ("The pipe converts w
 
 G4. From display 30 the variable refresh timing generator times every frame: a frame lasts from
 VMIN to VMAX lines, ending at the flip line once a frame has been pushed. At fixed refresh all
-three are the mode's vertical total. Where the panel can take variable refresh, as Linux's
-`intel_vrr_is_capable` decides for eDP (the sink ignores the MSA's timing, DPCD 007h bit 6, and
-its EDID's range limits are more than 10 Hz apart with continuous frequencies, and hold the mode's
-refresh rate), the mode is offered with a minimum refresh rate: the EDID's, 30 Hz on the XPS 13,
-whose frames reach the 6,776 lines `intel_vrr_compute_vmax` gives. `Display.configure` with that
-minimum turns it on, and the compositor asks for it wherever it is offered. Then VMAX is that
+three are the mode's vertical total. Where the panel or a [monitor](#monitors) can take variable
+refresh, as Linux's `intel_vrr_is_capable` decides (the sink ignores the MSA's timing, DPCD 007h
+bit 6, and is not behind a branch device, and its EDID's range limits are more than 10 Hz apart with
+continuous frequencies, and hold the mode's refresh rate), the mode is offered with a minimum
+refresh rate: the EDID's, 30 Hz on the XPS 13's panel, whose frames reach the 6,776 lines
+`intel_vrr_compute_vmax` gives. `Display.configure` with that minimum turns it on, and the
+compositor asks for it wherever it is offered, unless a person turned it off for that display
+([Coordinates and scaling](../../services/windows.md#coordinates-and-scaling)). Then VMAX is that
 frame length, each flip writes TRANS_PUSH's send bit after the plane's surface so its frame starts
 at once, and package C states lose their line time (LNL_PKG_C_LATENCY's none, as xe writes with
-variable refresh). So the panel refreshes as often as the picture changes, up to 120 Hz, and at 30
-Hz while it is still. The link's DOWNSPREAD_CTRL asks the sink to ignore the MSA's timing at every
+variable refresh). So the display refreshes as often as the picture changes, the panel up to 120 Hz,
+and at its slowest while it is still. The link's DOWNSPREAD_CTRL asks the sink to ignore the MSA's timing at every
 training, as xe's did, so turning variable refresh on or off takes no modeset, as Linux's fastset
 does it. The setting is kept across blanking.
 
@@ -296,8 +298,9 @@ as DC9 and puts the function in D3.
 A monitor on either USB-C port is an output of its own, `DP-1` on Type-C port TC1 through pipe B and
 `DP-2` on TC2 through pipe C, beside the panel's output 0. [display.cpp](display.cpp) serves the
 three (`IntelDisplay`), each through [output.cpp](output.cpp)'s `PipeOutput`, which draws, flips,
-blanks and presents alike for all. A monitor is dark until `Display.configure` lights it, at 8 bits
-a color in RGB and at a fixed refresh rate.
+blanks and presents alike for all. A monitor is dark until `Display.configure` lights it, in RGB at
+10 bits a color where it takes them and the link carries them, and otherwise at 8, with
+[variable refresh](#variable-refresh) where it takes that.
 
 ### The port
 
@@ -321,14 +324,17 @@ Hot plug is the PICA's interrupt through the south display's, which the GPU's in
 it does flips: a long pulse as a display comes or goes, a short one where it asks for attention.
 Before the GPU's interrupt runs, or without it, the driver looks at both ports every two seconds. A
 long pulse has the monitor read over AUX ([sink.h](../displayport/sink.h), as the AMD driver reads
-one): its DPCD, for an adaptor how many displays are behind it and the TMDS clock its port passes,
-and its EDID. A display that does not answer, or gives no EDID, is tried five more times a second
+one): its DPCD, for an adaptor how many displays are behind it and the TMDS clock and color depth its
+port passes, and its EDID. A display that does not answer, or gives no EDID, is tried five more times a second
 apart. It is logged as `DP-1: DELL U2720Q (DEL-...), 597x336 mm, preferring 3840x2160 at 59.997 Hz
 over DisplayPort (DPCD 1.4, 4 lanes at HBR2, enhanced framing), 4 lane(s) of the cable.`
 
 The modes offered are its EDID's detailed timings without interlaced ones, those larger than
 3840x2160, those faster than an adaptor or the display behind it takes, and those the fastest link
-both ends and the cable share does not carry.
+both ends and the cable share does not carry at 8 bits a color. A mode is lit at 10 where the EDID
+gives that depth, or behind an adaptor's HDMI port where the port and HDMI's vendor block give 30-bit
+deep color and the TMDS clock, a quarter faster for it, is within what both take (`Sink::takes`),
+and where the link carries it.
 
 A lit monitor that goes away puts its output out, and one whose short pulse or return finds the
 link's training lost is darkened and lit again. If it does not light, its output is put out.
@@ -340,9 +346,10 @@ let run (pipe C's registers written again, which its power well loses), the PHY'
 sink woken, single-stream transport and an adaptor's HDMI output asked for, and the link trained at
 the slowest rate and fewest lanes that carry the mode, as the panel's is. A link that does not train
 twice is followed by the next that carries the mode, within what the failure showed: fewer lanes
-where some did not recover their clock, and otherwise a slower rate (`dp::without`). What was
-learned holds until the monitor is plugged in again, so modes it leaves no link for are no longer
-offered. Then the pipe, its transcoder and its plane start as the panel's do.
+where some did not recover their clock, and otherwise a slower rate (`dp::without`). Once none left
+carries the mode at 10 bits a color, it is tried at 8. What was learned holds until the monitor is
+plugged in again, so modes it leaves no link for are no longer offered. Then the pipe, its
+transcoder and its plane start as the panel's do.
 
 The picture is the driver's framebuffer copied into one surface in system memory, uncached in the
 GGTT and written back from the processor's caches, with the cursor's two pictures after it. It
@@ -364,7 +371,7 @@ than it needs:
 - **The power controller** is told the pipes, the core clock, the fastest link and the most memory
   bandwidth (`XELPDP_INITIATE_PMDEMAND_REQUEST`) while a monitor is lit, before the change where
   more is needed and after it where less is, and firmware's values once none is.
-- **The package C latency** is the longest line time's of the lit pipes, or none while the panel's
+- **The package C latency** is the longest line time's of the lit pipes, or none while a lit pipe's
   refresh varies.
 
 ### A monitor's sound
@@ -426,10 +433,10 @@ can draw into, the device is declined and FirmwareFb shows the screen.
 
 The log should show, in order: the firmware plane and BAR 2; the panel as `SHP` `LQ134Z1` with its
 EDID, preferring 120.001 Hz; VBT 266, entry 1 chosen by the EDID's PNP ID, with the power sequence
-above; DMC firmware 2.31 with five images; "lighting 2560x1600 at 120.001 Hz, 30 bits a pixel,
-over 4 lanes at 540000 kHz (rate table index 6); core clock 288000 kHz; panel delays 200, 1, 200,
-50, 500 ms"; "The panel's link trained: 4 lane(s) at 5.40 Gbps" with the drive the panel settled on; and "the eDP panel lit by the driver, keeping
-firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
+above; DMC firmware 2.31 with five images; "lighting 2560x1600 at 120.001 Hz, variable down to
+30.000 Hz, 10 bits a color, over 4 lanes at 540000 kHz (rate table index 6); core clock 288000 kHz;
+panel delays 200, 1, 200, 50, 500 ms"; "The panel's link trained: 4 lane(s) at 5.40 Gbps" with the
+drive the panel settled on; and "the eDP panel lit by the driver, keeping firmware's picture". The screen goes dark for about a second at the bind, as it does under Linux's
 probe.
 
 Then the compositor's "Lit output 0 at 2560x1600, 120.001 Hz, variable down to 30.000 Hz" and
@@ -938,6 +945,5 @@ authenticated by the GuC, and vainfo succeeds with
   [variable refresh](#variable-refresh), 30 Hz while still, wherever it can.
 - Spread spectrum is off, as xe left it on the laptop.
 - The panel's link is not tried at a slower rate if it fails to train twice; the panel stays dark.
-- Monitors are lit up to 3840x2160, at 8 bits a color without HDR or variable refresh, over a
-  single-stream link: one display behind an MST hub or dock, no display stream compression, and no
-  Thunderbolt tunnel.
+- Monitors are lit up to 3840x2160, without HDR, over a single-stream link: one display behind an
+  MST hub or dock, no display stream compression, and no Thunderbolt tunnel.

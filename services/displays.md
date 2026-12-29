@@ -83,7 +83,7 @@ named by its connector, which `drawing::VulkanDisplay::open` takes by that name.
 seat, focus, windows) and an `Output` for each output: its channel, framebuffer or swapchain,
 `Scene`, pacing (at its own refresh rate, or none with variable refresh; see
 [Backends](windows.md#backends)), cursor plane, blanking and wallpaper. An output lit at fixed
-refresh whose mode offers variable refresh is lit again with it. A window is in the scene of the output its
+refresh whose mode offers variable refresh is given it, unless that is turned off for its display. A window is in the scene of the output its
 workspace is on, and that output's passes carry its commits and answer them. `Workspaces`
 ([workspaces.h](compositor/workspaces.h)) gives each workspace an output, keeps one shown on each,
 and keeps the records of the sets of displays; `arrangement::arrange`

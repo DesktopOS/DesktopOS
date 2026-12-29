@@ -1502,8 +1502,10 @@ the display is told so. Which displays and modes offer it, and what they are sen
   in RGB. The UNIPHY's PLL then runs at the character rate, which scrambling goes by, with
   `PHYPLL*_PIXCLK_RESYNC_CNTL` taking the pixel clock from it, and `HDMI_CONTROL` packs the deeper
   pixels.
-- Over DisplayPort, ten bits where the EDID says the display takes them and the link carries them,
-  then RGB at eight, then YCbCr 4:2:2 at ten and at eight, with BT.2020's matrix (`streamFor`).
+- Over DisplayPort, ten bits where the display takes them (`Sink::takes` in
+  [sink.h](../displayport/sink.h): its EDID says so, or HDMI's rules above and the port's own depth
+  behind an adaptor) and the link carries them, then RGB at eight, then YCbCr 4:2:2 at ten and at
+  eight, with BT.2020's matrix (`streamFor`).
 
 Over HDMI the AVI InfoFrame says BT.2020 RGB, in the full range where the display lets the source
 choose one, and a second, the Dynamic Range and Mastering InfoFrame, goes out in generic packet 5.

@@ -81,6 +81,9 @@ int main() {
     check("with detailed capabilities", caps.detailedDownstream());
     const uint8_t hdmi[4] = {0x0b, 0x78};
     check("an HDMI port's 300 MHz", dp::downstreamTmdsLimitKhz(hdmi) == 300'000);
+    check("and its 8 bits a color", !dp::downstreamDeepColor(hdmi));
+    const uint8_t deep[4] = {0x0b, 0xf0, 0x02, 0x00};
+    check("another's 12", dp::downstreamDeepColor(deep));
     const uint8_t display[4] = {0x08, 0x78};
     check("a DisplayPort port has no TMDS limit", dp::downstreamTmdsLimitKhz(display) == 0);
   }

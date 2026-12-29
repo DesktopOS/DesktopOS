@@ -88,8 +88,8 @@ public:
   // loaded, DC6 allowed. Always true.
   base::Async<bool> darken(const PanelPlan &plan);
 
-  // Fixed or variable refresh on the lit panel, from the next frame.
-  void setVariable(const PanelPlan &plan, bool variable);
+  // Fixed or variable refresh on a pipe lit for `plan`, from the next frame.
+  void setVariable(Pipe &pipe, const Plan &plan, bool variable);
 
   // A Type-C port's monitor. What is plugged in is read by identify, which is true if it is
   // something else than before; the PHY is the display's only meanwhile, or while the monitor is
@@ -100,7 +100,7 @@ public:
   // The monitor lit for `plan`, whose link may become another that carries it, showing `surface`:
   // the pipes already lit making room first. False after logging which step failed, with the
   // monitor left dark.
-  base::Async<bool> lightMonitor(unsigned index, Plan &plan, const Surface &surface);
+  base::Async<bool> lightMonitor(unsigned index, Plan &plan, const Surface &surface, bool variable);
   // And dark, the others taking its room, with no wait for a display that was taken away. Always
   // true.
   base::Async<bool> darkenMonitor(unsigned index, const Plan &plan);
@@ -160,7 +160,8 @@ private:
   base::Async<bool> lightNow(const PanelPlan &plan, const Surface &surface, uint32_t duty,
                              bool variable);
   base::Async<bool> darkenNow(const PanelPlan &plan);
-  base::Async<bool> lightMonitorNow(unsigned index, Plan &plan, const Surface &surface);
+  base::Async<bool> lightMonitorNow(unsigned index, Plan &plan, const Surface &surface,
+                                    bool variable);
   base::Async<bool> darkenMonitorNow(unsigned index, const Plan &plan);
 
   // Before `pipe` lights for `plan`, and after it is dark: the core clock, the power controller's

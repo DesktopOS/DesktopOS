@@ -101,15 +101,20 @@ int main() {
                                      .hdr = true}};
   ChosenMode smaller{1920, 1080, 60000};
   check("a mode is lit in HDR where it offers it and it is asked for",
-        lightingFor(television, smaller, true) == television[1]);
+        lightingFor(television, smaller, true, true) == television[1]);
+  const DisplayMode ordinary{
+      .width = 1920, .height = 1080, .refreshMillihertz = 60000, .minimumRefreshMillihertz = 40000};
   check("and without where it is not, as it is otherwise",
-        lightingFor(television, smaller, false) == DisplayMode{.width = 1920,
-                                                               .height = 1080,
-                                                               .refreshMillihertz = 60000,
-                                                               .minimumRefreshMillihertz = 40000});
+        lightingFor(television, smaller, true, false) == ordinary);
+  const DisplayMode fixed{.width = 1920, .height = 1080, .refreshMillihertz = 60000};
+  check("one that offers variable refresh is lit without where it is turned off",
+        lightingFor(television, smaller, false, false) == fixed);
+  check("and still offers it and HDR", offeredAt(television, fixed) == television[1]);
+  check("a mode the display does not have offers nothing",
+        !offeredAt(television, {.width = 1280, .height = 720, .refreshMillihertz = 60000}));
   check("asking for HDR does not choose another mode",
-        lightingFor(television, std::nullopt, true) == television[0]);
-  check("a display with no modes is lit at none", !lightingFor({}, smaller, true));
+        lightingFor(television, std::nullopt, true, true) == television[0]);
+  check("a display with no modes is lit at none", !lightingFor({}, smaller, true, true));
 
   if (failures) {
     printf("%d failed\n", failures);
