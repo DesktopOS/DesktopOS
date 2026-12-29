@@ -505,7 +505,7 @@ public:
   // One TRIM of up to a list's worth of entries, each as long as an entry can be, taken from the
   // ranges in order.
   base::rpc::Handled discard(DiscardContext context) override {
-    if (!device_.trims) {
+    if (!device_.trims || window_.readOnly()) {
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
