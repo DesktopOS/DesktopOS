@@ -37,6 +37,9 @@ A step file is a JSON list of steps, each an object with one action:
     {"release": [x, y], "button": "left"}                move there in steps from where the pointer last went, as
                                                          drag does, and let go: with press, a drag the steps
                                                          between can move and photograph while it is held
+    {"wheel": [x, y], "notches": 1}                      move to a pixel and turn the wheel this many notches,
+                                                         toward the end of what is there, or with a negative
+                                                         number toward its start (default 1)
     {"resize": [width, height], "head": 0}               ask an output for this size, through its VNC server, and
                                                          wait until the guest has taken it. head is the output,
                                                          counted from 0 (default 0)
@@ -202,6 +205,7 @@ ACTIONS = {
     "drag": {"button"},
     "press": {"button"},
     "release": {"button"},
+    "wheel": {"notches"},
     "resize": {"head"},
     "plug": {"head"},
     "unplug": set(),
@@ -714,6 +718,17 @@ class Machine:
         for index in range(1, 11):
             self.pointer(x0 + (x1 - x0) * index // 10, y0 + (y1 - y0) * index // 10)
         self.button(button_of(step), False)
+        return ""
+
+    def do_wheel(self, value, step) -> str:
+        x, y = point(value)
+        notches = step.get("notches", 1)
+        if not isinstance(notches, int) or not notches:
+            raise StepError("notches is a whole number other than 0")
+        self.arrive(x, y)
+        for _ in range(abs(notches)):
+            self.button("wheel-down" if notches > 0 else "wheel-up", True)
+            self.button("wheel-down" if notches > 0 else "wheel-up", False)
         return ""
 
     def do_sleep(self, value, step) -> str:

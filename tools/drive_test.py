@@ -126,6 +126,11 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(drive.StepError):
             drive.button_of({"button": "fourth"})
 
+    def test_the_wheel_takes_notches(self) -> None:
+        self.assertEqual(drive.action_of({"wheel": [1, 2], "notches": -3}), "wheel")
+        with self.assertRaises(drive.StepError):
+            drive.action_of({"wheel": [1, 2], "count": 2})
+
     def test_a_key_can_be_held(self) -> None:
         self.assertEqual(drive.action_of({"key": "meta", "hold": 2}), "key")
         with self.assertRaises(drive.StepError):
