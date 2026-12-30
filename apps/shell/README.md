@@ -42,8 +42,8 @@ run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 
 ## Emoji
 
-Super+Ctrl+Space, or **Emoji** in the launcher, opens the [emoji picker](emoji.md), which types what
-is chosen into the window in use.
+Super+Ctrl+Space opens the [emoji picker](emoji.md), which types what is chosen into the window in
+use.
 
 ## The guide to the keys
 

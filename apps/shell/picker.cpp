@@ -14,7 +14,6 @@
 #include <cmath>
 #include <drawing/text.h>
 #include <keyboard.capnp.h>
-#include <limits>
 #include <map>
 #include <settings/state.h>
 #include <sys/stat.h>
@@ -24,7 +23,6 @@
 #include <utility>
 #include <vector>
 #include <window/geometry.h>
-#include <window/insertion.h>
 
 namespace desktop::shell::emoji {
 namespace {
@@ -47,9 +45,6 @@ constexpr float kBarGap = 4;
 constexpr std::string_view kRecentPicture = "🕘";
 constexpr std::string_view kGroupPictures[] = {"😀", "👋", "🐻", "🍔", "🚗",
                                                "⚽", "💡", "🔣", "🏁"};
-
-// How many of the emoji gathered the footer shows, the last ones.
-constexpr size_t kGatheredShown = 12;
 
 } // namespace
 
@@ -81,10 +76,8 @@ public:
     bool selected = false;
   };
 
-  EmojiControl(std::shared_ptr<Glyphs> glyphs, Look look, std::function<bool(float)> wheel,
-               std::function<bool()> pointed)
-      : glyphs_(std::move(glyphs)), look_(std::move(look)), wheel_(std::move(wheel)),
-        pointed_(std::move(pointed)) {}
+  EmojiControl(std::shared_ptr<Glyphs> glyphs, Look look, std::function<bool()> pointed = nullptr)
+      : glyphs_(std::move(glyphs)), look_(std::move(look)), pointed_(std::move(pointed)) {}
 
   ui::Role role() const override { return ui::Role::Button; }
   bool focusable() const override { return false; }
@@ -101,9 +94,6 @@ public:
     }
     activate(tree, node);
     return true;
-  }
-  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
-    return wheel_ ? std::optional(wheel_(distance)) : std::nullopt;
   }
   bool moved(ui::Tree &, ui::Node &, float, float) const override { return pointed_ && pointed_(); }
 
@@ -134,8 +124,43 @@ public:
 private:
   std::shared_ptr<Glyphs> glyphs_;
   Look look_;
-  std::function<bool(float)> wheel_;
   std::function<bool()> pointed_;
+};
+
+// The grid's lines in view, the first of them starting `above` units over its top. It takes the
+// wheel for everything in it, headings and the blank ends of lines among them, so scrolling goes on
+// whatever comes under the pointer.
+class LinesControl : public ui::Control {
+public:
+  LinesControl(float above, std::function<bool(float)> wheel)
+      : above_(above), wheel_(std::move(wheel)) {}
+
+  ui::Role role() const override { return ui::Role::Column; }
+  bool enabled(const ui::Element &element) const override { return element.enabled; }
+  bool focusable() const override { return false; }
+  bool hits(const ui::Tree &, const ui::Node &, float, float) const override { return false; }
+  bool accepts(const ui::Element &) const override { return true; }
+  void arrange(ui::Tree &tree, ui::Node &node) const override {
+    auto y = node.bounds.y - above_;
+    for (auto &child : node.children) {
+      auto height = tree.preferred(child, node.bounds.width).height;
+      tree.place(child, {node.bounds.x, y, node.bounds.width, height}, node.clip);
+      y += height;
+    }
+  }
+  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
+    return wheel_(distance);
+  }
+  void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
+             const ui::Shown &) const override {
+    for (const auto &child : node.children) {
+      p.node(tree, child);
+    }
+  }
+
+private:
+  float above_;
+  std::function<bool(float)> wheel_;
 };
 
 ui::Element button(std::string key, std::string name, float size, ui::Action action,
@@ -163,7 +188,7 @@ void Panel::open() {
   load();
   picker_->reset();
   query_.set("");
-  first_ = 0;
+  offset_ = 0;
   reveal_ = false;
   pointed_.reset();
   leftShift_ = rightShift_ = false;
@@ -188,17 +213,38 @@ float Panel::lineHeight(size_t line) const {
   return picker_->lines()[line].count ? kCell : kHeading + growth_;
 }
 
+float Panel::topOf(size_t line) const {
+  float top = 0;
+  for (size_t index = 0; index < line; ++index) {
+    top += lineHeight(index);
+  }
+  return top;
+}
+
+size_t Panel::lineAt(float offset) const {
+  size_t line = 0;
+  for (auto bottom = 0.0f; line + 1 < picker_->lines().size(); ++line) {
+    bottom += lineHeight(line);
+    if (bottom > offset) {
+      break;
+    }
+  }
+  return line;
+}
+
+float Panel::mostOffset() const { return std::max(0.0f, topOf(picker_->lines().size()) - room()); }
+
 ui::Element Panel::content(float granted) {
   granted_ = granted;
   if (picker_->type(query_.get())) {
-    first_ = 0;
+    offset_ = 0;
     reveal_ = true;
     pointed_.reset();
   }
   if (std::exchange(reveal_, false)) {
     reveal();
   }
-  first_ = std::min(first_, lastFirst());
+  offset_ = std::min(offset_, mostOffset());
 
   auto field =
       ui::field("search", "Search Emoji", query_.bind(), {.compact = true, .maxLength = 64});
@@ -210,9 +256,9 @@ ui::Element Panel::content(float granted) {
 // is under marked; and the skin tone's, at the end.
 ui::Element Panel::groups() {
   const auto &headings = picker_->headings();
-  auto shown = picker_->lines().empty() ? std::nullopt : picker_->headingOf(first_);
+  auto shown = picker_->lines().empty() ? std::nullopt : picker_->headingOf(lineAt(offset_));
   // While searching there are no headings, and a button goes back to everything.
-  auto recent = !picker_->recent().empty();
+  auto recent = picker_->recentFirst();
   auto names = picker_->table().groups;
   std::vector<ui::Element> buttons;
   for (size_t index = 0; index < names.size() + (recent ? 1 : 0); ++index) {
@@ -223,16 +269,14 @@ ui::Element Panel::groups() {
                    : group < std::size(kGroupPictures) ? kGroupPictures[group]
                                                        : std::string_view("❔");
     EmojiControl::Look look{std::string(picture), kGroupEmoji, !headings.empty() && shown == index};
-    buttons.push_back(
-        button("group-" + std::to_string(index), std::string(name), kGroup,
-               {lifetime_.token(), [this, index] { show(index); }},
-               std::make_shared<const EmojiControl>(glyphs_, std::move(look), nullptr, nullptr)));
+    buttons.push_back(button("group-" + std::to_string(index), std::string(name), kGroup,
+                             {lifetime_.token(), [this, index] { show(index); }},
+                             std::make_shared<const EmojiControl>(glyphs_, std::move(look))));
   }
   buttons.push_back(ui::spacer("space"));
   EmojiControl::Look hand{"✋" + std::string(kTones[picker_->tone()]), kGroupEmoji, false};
-  buttons.push_back(
-      button("tone", "Skin Tone", kGroup, {lifetime_.token(), [this] { nextTone(); }},
-             std::make_shared<const EmojiControl>(glyphs_, std::move(hand), nullptr, nullptr)));
+  buttons.push_back(button("tone", "Skin Tone", kGroup, {lifetime_.token(), [this] { nextTone(); }},
+                           std::make_shared<const EmojiControl>(glyphs_, std::move(hand))));
   auto row = ui::row("groups", std::move(buttons), {.gap = 0});
   row.height = kGroup;
   return row;
@@ -243,18 +287,14 @@ ui::Element Panel::grid() {
   auto room = this->room();
   auto wheel = [this, token = lifetime_.token()](float distance) {
     auto live = token.lock();
-    if (!live || !*live) {
-      return false;
-    }
-    auto by = static_cast<int64_t>(std::lround(distance / kCell));
-    by = by ? by : (distance > 0 ? 1 : -1);
-    return scrollTo(static_cast<size_t>(std::max<int64_t>(0, static_cast<int64_t>(first_) + by)));
+    return live && *live && scrollTo(offset_ + distance);
   };
 
-  // Every line from the first that starts in the room, the last of them cut off where it ends.
+  // Every line with any of it in the room.
   std::vector<ui::Element> children;
-  float top = 0;
-  for (auto index = first_; index < lines.size() && top < room; ++index) {
+  auto first = lineAt(offset_);
+  auto above = offset_ - topOf(first);
+  for (auto [index, top] = std::pair(first, -above); index < lines.size() && top < room; ++index) {
     top += lineHeight(index);
     const auto &line = lines[index];
     auto key = "line-" + std::to_string(index);
@@ -281,10 +321,14 @@ ui::Element Panel::grid() {
         }
         return true;
       };
-      cells.push_back(button("place-" + std::to_string(place), std::string(emoji.name), kCell,
-                             {lifetime_.token(), [this, place] { choose(place); }},
-                             std::make_shared<const EmojiControl>(glyphs_, std::move(look), wheel,
-                                                                  std::move(pointed))));
+      auto chosen = [this, place] {
+        picker_->select(place);
+        insert();
+      };
+      cells.push_back(button(
+          "place-" + std::to_string(place), std::string(emoji.name), kCell,
+          {lifetime_.token(), std::move(chosen)},
+          std::make_shared<const EmojiControl>(glyphs_, std::move(look), std::move(pointed))));
     }
     auto row = ui::row(std::move(key), std::move(cells), {.gap = 0});
     row.height = kCell;
@@ -295,63 +339,37 @@ ui::Element Panel::grid() {
     empty.height = kHeading + growth_;
     children.push_back(std::move(empty));
   }
-  auto list = ui::column("lines", std::move(children), {.gap = 0});
+  ui::Element list;
+  list.key = "lines";
+  list.children = std::move(children);
   list.width = ui::fill();
   list.height = room;
+  list.control = std::make_shared<const LinesControl>(above, wheel);
 
-  float content = 0, offset = 0;
-  for (size_t index = 0; index < lines.size(); ++index) {
-    offset += index < first_ ? lineHeight(index) : 0;
-    content += lineHeight(index);
-  }
   std::vector<ui::Element> beside;
   beside.push_back(std::move(list));
-  if (content > room) {
+  if (auto content = topOf(lines.size()); content > room) {
     auto to = [this, token = lifetime_.token()](float wanted) {
-      auto live = token.lock();
-      if (!live || !*live) {
-        return;
+      if (auto live = token.lock(); live && *live) {
+        scrollTo(wanted);
       }
-      // The line whose top is nearest.
-      float at = 0, best = std::numeric_limits<float>::infinity();
-      size_t nearest = 0;
-      for (size_t index = 0; index < picker_->lines().size(); ++index) {
-        if (std::fabs(at - wanted) < best) {
-          best = std::fabs(at - wanted);
-          nearest = index;
-        }
-        at += lineHeight(index);
-      }
-      scrollTo(nearest);
     };
     beside.push_back(ui::launcher::scrollBar(
-        "scroll", {.content = content, .shown = room, .offset = offset}, std::move(to), wheel));
+        "scroll", {.content = content, .shown = room, .offset = offset_}, std::move(to), wheel));
   }
   auto grid = ui::row("grid", std::move(beside), {.gap = kBarGap});
   grid.height = room;
   return grid;
 }
 
-// The name of the emoji under the pointer or selected, and what Enter inserts while some are
-// gathered.
+// The name of the emoji under the pointer or selected.
 ui::Element Panel::footer() {
   auto place = pointed_ && *pointed_ < picker_->count() ? *pointed_ : picker_->selected();
   std::string name(picker_->count() ? picker_->at(place).name : std::string_view());
   auto shown = ui::label("name", std::move(name), ui::LabelStyle::Secondary);
   shown.width = ui::fill();
   shown.height = kFooter + growth_;
-  std::vector<ui::Element> children;
-  children.push_back(std::move(shown));
-  if (picker_->gathering()) {
-    auto gathered = ui::label(
-        "gathered", "Enter types " + picker_->preview(window::kMaximumInsertion, kGatheredShown));
-    gathered.width = ui::content();
-    gathered.height = kFooter + growth_;
-    children.push_back(std::move(gathered));
-  }
-  auto row = ui::row("footer", std::move(children));
-  row.height = kFooter + growth_;
-  return row;
+  return shown;
 }
 
 void Panel::changed() {
@@ -360,41 +378,15 @@ void Panel::changed() {
   }
 }
 
-// A click, which inserts the emoji or, with Shift, gathers it, as Enter does.
-void Panel::choose(size_t place) {
-  picker_->select(place);
-  if (leftShift_ || rightShift_) {
-    gather();
-  } else {
-    insert();
-  }
-}
-
 void Panel::insert() {
-  auto text = picker_->choose(window::kMaximumInsertion);
+  auto text = picker_->choose();
   if (text.empty()) {
     return;
   }
   save();
-  if (hooks_.close) {
-    hooks_.close();
-  }
   if (hooks_.insert) {
     hooks_.insert(std::move(text));
   }
-}
-
-void Panel::gather() {
-  auto searching = picker_->searching();
-  if (!picker_->gather(window::kMaximumInsertion)) {
-    return;
-  }
-  save();
-  if (searching) {
-    query_.set("");
-    first_ = 0;
-  }
-  pointed_.reset();
   changed();
 }
 
@@ -409,7 +401,7 @@ void Panel::show(size_t heading) {
   auto line = picker_->headings()[heading];
   picker_->select(picker_->lines()[line].first);
   pointed_.reset();
-  first_ = line;
+  offset_ = topOf(line);
   changed();
 }
 
@@ -429,43 +421,26 @@ void Panel::nextTone() {
   changed();
 }
 
-// The latest first line that still fills the room.
-size_t Panel::lastFirst() const {
-  auto line = picker_->lines().size();
-  float filled = 0;
-  while (line > 0 && filled + lineHeight(line - 1) <= room()) {
-    filled += lineHeight(--line);
-  }
-  return line;
-}
-
 // Scrolls the least that shows the selected emoji whole, with its heading if it is just under one.
 void Panel::reveal() {
   if (!picker_->count()) {
-    first_ = 0;
+    offset_ = 0;
     return;
   }
   auto line = picker_->lineOf(picker_->selected());
-  auto top = line > 0 && !picker_->lines()[line - 1].count ? line - 1 : line;
-  if (top < first_) {
-    first_ = top;
-    return;
+  auto top = topOf(line), bottom = top + lineHeight(line);
+  if (line > 0 && !picker_->lines()[line - 1].count) {
+    top -= lineHeight(line - 1);
   }
-  float below = 0;
-  for (auto index = first_; index <= line; ++index) {
-    below += lineHeight(index);
-  }
-  while (first_ < line && below > room()) {
-    below -= lineHeight(first_++);
-  }
+  offset_ = std::min(std::max(offset_, bottom - room()), top);
 }
 
-bool Panel::scrollTo(size_t line) {
-  line = std::min(line, lastFirst());
-  if (line == first_) {
+bool Panel::scrollTo(float offset) {
+  offset = std::clamp(offset, 0.0f, mostOffset());
+  if (offset == offset_) {
     return false;
   }
-  first_ = line;
+  offset_ = offset;
   pointed_.reset();
   changed();
   return true;
@@ -491,7 +466,7 @@ bool Panel::accept(const window::Event &event) {
   }
   // What the field holds may be newer than what was last built.
   if (picker_->type(query_.get())) {
-    first_ = 0;
+    offset_ = 0;
     reveal_ = true;
   }
   auto control = pressed && pressed->chord.control, alt = pressed && pressed->chord.alt;
@@ -517,10 +492,9 @@ bool Panel::accept(const window::Event &event) {
   switch (physical) {
   case ::Key::ENTER:
   case ::Key::KP_ENTER:
-    if (shift) {
-      gather();
-    } else {
-      insert();
+    insert();
+    if (!shift && hooks_.close) {
+      hooks_.close();
     }
     return true;
   case ::Key::TAB:
@@ -535,12 +509,6 @@ bool Panel::accept(const window::Event &event) {
       hooks_.close();
     }
     return true;
-  case ::Key::BACKSPACE:
-    if (query_.get().empty() && picker_->release()) {
-      changed();
-      return true;
-    }
-    return false;
   case ::Key::LEFT:
   case ::Key::RIGHT:
     // With Shift they select in the field.

@@ -1,10 +1,13 @@
 # Emoji picker
 
-Super+Ctrl+Space, or **Emoji** in the [launcher](launcher.md), opens the emoji picker, which types
-what is chosen into the window it opened over, wherever that window takes typing. It is a
-[HUD surface](../../services/windows.md#hud-surfaces) where the launcher opens, in its colors: a
-search field, a button for each group, the emoji in a grid that scrolls, and the name of the one
-selected or under the pointer.
+Super+Ctrl+Space opens the emoji picker, which types what is chosen into the window in use, wherever
+that window takes typing. It is a [HUD surface](../../services/windows.md#hud-surfaces) in the
+[launcher](launcher.md)'s colors: a search field, a button for each group, the emoji in a grid that
+scrolls, and the name of the one selected or under the pointer.
+
+It opens below the window's [caret](../../services/windows.md#the-caret), or above it where there is
+more room there, and stays in place as typing moves the caret. Where the window says of no caret in
+view, it opens where the launcher does.
 
 ## Behavior
 
@@ -29,14 +32,17 @@ then by how lately it was used, then in Unicode's order.
 | Page Up, Page Down | Move it by what is shown |
 | Tab, Shift+Tab | The next or previous group |
 | Enter | Type the selected emoji and close |
-| Shift+Enter | Gather it, to be typed with what is chosen next |
-| Backspace with an empty field | Let go of the last one gathered |
-| Escape | Clear the field, or with an empty one, close and type nothing |
-| Super+Ctrl+Space | Close and type nothing |
+| Shift+Enter | Type it and stay open |
+| Escape | Clear the field, or with an empty one, close |
+| Super+Ctrl+Space | Close |
 
-A click chooses an emoji as Enter does, and with Shift gathers it. While some are gathered, the
-picker says what Enter types: those, and the one selected, unless that was the last one gathered and
-the selection has not moved since. A press anywhere else closes it.
+A click types an emoji and leaves the picker open for another. What is shown stays where it is as
+emoji are typed: those used lately are in their new order the next time it opens or something is
+searched for. A press anywhere else closes it, and so does the window it types into going or leaving
+the screen.
+
+The wheel or a touchpad over the grid scrolls it by the distance moved, as it does a
+[scroll region](../../library/ui/README.md#interaction).
 
 The hand at the end of the groups' buttons is the skin tone, which each click changes to the next.
 Emoji that take one are shown and typed in it. One of several people takes the same tone for each.
@@ -46,10 +52,10 @@ The tone and the emoji used lately are kept in `/User/State/Shell/Emoji.json`
 
 ## Typing what is chosen
 
-The picker closes, and the Shell calls `Compositor.insertText`, which needs `windows:insert`. The
-window hears a `text` event once it has the focus again
-([inserted text](../../services/windows.md#inserted-text)), so the clipboard is left alone. A program
-that does not take the event ignores it.
+The Shell calls `Compositor.insertText`, which needs `windows:insert`, and the window hears a `text`
+event ([inserted text](../../services/windows.md#inserted-text)), so the clipboard is left alone. A
+program that does not take the event ignores it. The picker only borrows the window's keyboard, so
+the window is typed into while the picker is open.
 
 ## The table
 
@@ -72,13 +78,14 @@ tools/emoji-table.py emoji-test.txt annotations.json derived-annotations.json ap
 ## Code
 
 [emoji.h](emoji.h) reads the table and holds the search, the grid's lines, the selection and what
-was gathered and used, which `emoji picker` tests on the build machine. [picker.h](picker.h) is the
+was used, which `emoji picker` tests on the build machine. [picker.h](picker.h) is the
 surface. The table is read the first time the picker opens.
 
 ## Limitations
 
 - Names and words are English, whatever the [language](../../library/locale.md) is.
 - An emoji of several people cannot be given a different tone for each.
-- It opens where the launcher does rather than at the caret, which windows do not report.
+- It opens where the launcher does over a program that says nothing of its caret, as Linux's X11
+  programs do not.
 - The [Terminal](../../services/terminal.md) draws an emoji joined from several, or with a skin tone,
   as its parts.

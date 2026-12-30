@@ -164,7 +164,7 @@ struct Line {
 };
 
 // The picker: the emoji shown, recently used ones and then every group, or what matches what is
-// typed; the one selected; and those gathered to be inserted together.
+// typed; and the one selected.
 class Picker {
 public:
   // How many emoji used lately are kept, which fill `kRecentLines` lines.
@@ -175,11 +175,9 @@ public:
   const Table &table() const { return table_; }
   size_t columns() const { return columns_; }
 
-  // As the picker opens: everything shown from the top, with nothing typed or gathered.
+  // As the picker opens: everything shown from the top, with nothing typed.
   void reset() {
     typed_.clear();
-    gathered_.clear();
-    counted_ = true;
     lay();
   }
 
@@ -189,7 +187,6 @@ public:
       return false;
     }
     typed_ = typed;
-    counted_ = true;
     lay();
     return true;
   }
@@ -207,7 +204,6 @@ public:
     if (place < shown_.size()) {
       selected_ = place;
       column_ = place - lines_[lineOf(place)].first;
-      counted_ = true;
     }
   }
 
@@ -243,7 +239,6 @@ public:
       return false;
     }
     selected_ = place;
-    counted_ = true;
     return true;
   }
 
@@ -270,70 +265,25 @@ public:
     return found;
   }
 
+  // Whether the first heading is the recent emoji's or, while searching, will be once the search is
+  // cleared. One used while there were none has no heading until everything is laid out again.
+  bool recentFirst() const {
+    return searching_ ? !recent_.empty() : headings_.size() > table_.groups.size();
+  }
+
   // The skin tone emoji are shown and inserted in, an index of kTones.
   size_t tone() const { return tone_; }
   void setTone(size_t tone) { tone_ = tone < kTones.size() ? tone : 0; }
 
-  // Keeps the selected emoji to be inserted with what is chosen next, and shows everything again if
-  // something was typed. False with nothing selected, or no room for it in `most` bytes.
-  bool gather(size_t most) {
+  // The selected emoji as it is inserted, in the tone, which makes it the most recently used. Empty
+  // with nothing selected. The emoji shown stay where they are until the picker opens again or
+  // something else is typed, so choosing one moves none from under the pointer.
+  std::string choose() {
     if (shown_.empty()) {
-      return false;
+      return {};
     }
     auto text = at(selected_).with(tone_);
-    if (joined().size() + text.size() > most) {
-      return false;
-    }
-    gathered_.push_back(std::move(text));
     use(shown_[selected_]);
-    if (!typed_.empty()) {
-      typed_.clear();
-      lay();
-    }
-    counted_ = false;
-    return true;
-  }
-
-  // Lets go of the last one gathered. False with none.
-  bool release() {
-    if (gathered_.empty()) {
-      return false;
-    }
-    gathered_.pop_back();
-    counted_ = true;
-    return true;
-  }
-  bool gathering() const { return !gathered_.empty(); }
-
-  // What would be inserted now: those gathered and the one selected, unless that was the last one
-  // gathered and nothing has been selected since.
-  std::string chosen(size_t most) const {
-    auto text = joined();
-    if (counted_ && !shown_.empty()) {
-      auto last = at(selected_).with(tone_);
-      if (text.size() + last.size() <= most) {
-        text += last;
-      }
-    }
-    return text;
-  }
-
-  // The same as it is shown, only the last `most` gathered after an ellipsis where there are more.
-  std::string preview(size_t bytes, size_t most) const {
-    std::string text = gathered_.size() > most ? "\u2026" : "";
-    for (auto index = gathered_.size() - std::min(gathered_.size(), most); index < gathered_.size();
-         ++index) {
-      text += gathered_[index];
-    }
-    return text + chosen(bytes).substr(joined().size());
-  }
-
-  // The same, as it is inserted, which makes the one selected the most recently used.
-  std::string choose(size_t most) {
-    auto text = chosen(most);
-    if (counted_ && !shown_.empty()) {
-      use(shown_[selected_]);
-    }
     return text;
   }
 
@@ -363,14 +313,6 @@ private:
     std::erase(recent_, index);
     recent_.insert(recent_.begin(), index);
     recent_.resize(std::min(recent_.size(), mostRecent()));
-  }
-
-  std::string joined() const {
-    std::string text;
-    for (const auto &each : gathered_) {
-      text += each;
-    }
-    return text;
   }
 
   // Lays the grid out again for what is typed, the first emoji selected.
@@ -442,9 +384,6 @@ private:
   size_t column_ = 0;
   size_t tone_ = 0;
   std::vector<size_t> recent_;
-  std::vector<std::string> gathered_;
-  // Whether the one selected is inserted with those gathered: not once it has been gathered itself.
-  bool counted_ = true;
 };
 
 } // namespace desktop::shell::emoji

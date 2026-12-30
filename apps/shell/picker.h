@@ -31,7 +31,7 @@ public:
     std::function<void()> invalidate;
     // Close the surface.
     std::function<void()> close;
-    // Type what was chosen into the window the surface opened over, which it closes for first.
+    // Type an emoji into the window the surface opened over, which it may stay open for.
     std::function<void(std::string)> insert;
   };
 
@@ -45,8 +45,8 @@ public:
   // As the surface opens: everything shown, with nothing typed. The first time reads the table.
   void open();
 
-  // The surface's content, `granted` units tall, or of a height not yet known for zero: as many
-  // lines of the grid as fit. width() and height() are the size to ask for.
+  // The surface's content, `granted` units tall, or of a height not yet known for zero: as much of
+  // the grid as fits. width() and height() are the size to ask for.
   ui::Element content(float granted = 0);
   float width() const;
   float height() const;
@@ -59,20 +59,23 @@ public:
   bool accept(const window::Event &event);
 
 private:
-  void choose(size_t place);
+  // Types the emoji selected.
   void insert();
-  void gather();
   void changed();
   // Shows a heading's emoji from the top, the first of them selected.
   void show(size_t heading);
   // Shows the group before or after the one the selection is in.
   void turn(int by);
   void nextTone();
-  bool scrollTo(size_t line);
+  // Scrolls to `offset`, or as near as there is content for. Whether it moved.
+  bool scrollTo(float offset);
   void reveal();
   float lineHeight(size_t line) const;
+  // How far down the grid's content a line's top is, and the line at an offset into it.
+  float topOf(size_t line) const;
+  size_t lineAt(float offset) const;
   float room() const;
-  size_t lastFirst() const;
+  float mostOffset() const;
   ui::Element groups();
   ui::Element grid();
   ui::Element footer();
@@ -84,8 +87,9 @@ private:
   std::optional<Picker> picker_;
   std::shared_ptr<Glyphs> glyphs_;
   ui::State<std::string> query_{""};
-  // The first line shown, and whether the selection moved since it was last brought into view.
-  size_t first_ = 0;
+  // How far the grid is scrolled, in logical units, and whether the selection moved since it was
+  // last brought into view.
+  float offset_ = 0;
   bool reveal_ = false;
   // The place the pointer is over, whose name is shown until the selection moves.
   std::optional<size_t> pointed_;

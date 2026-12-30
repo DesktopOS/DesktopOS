@@ -2161,10 +2161,8 @@ private:
     }
   }
 
-  // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
-  // the compositor places. See apps/shell/launcher.md.
-
-  // The emoji picker, which types what is chosen into the window it opened over. See emoji.md.
+  // The emoji picker, which types what is chosen into the window it opened over, beside its caret.
+  // See emoji.md.
   void togglePicker() {
     if (pickerOpen_) {
       closePicker();
@@ -2203,6 +2201,9 @@ private:
       invalidate();
     }
   }
+
+  // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
+  // the compositor places. See apps/shell/launcher.md.
 
   void toggleLauncher() {
     if (launcherOpen_) {
@@ -3242,7 +3243,7 @@ private:
     return menu;
   }
 
-  // The tree the launcher shows: the current window's commands, Apps, Clipboard, Emoji, Workspaces,
+  // The tree the launcher shows: the current window's commands, Apps, Clipboard, Workspaces,
   // Settings and Power.
   void rebuildLauncher() {
     launcher::Item root;
@@ -3252,9 +3253,6 @@ private:
     }
     root.children.push_back(apps_);
     root.children.push_back(clipboardMenu());
-    auto emoji = action("Emoji", "emoji", {"emoticon", "smiley"}, false, [this] { openPicker(); });
-    emoji.shortcut = "Super+Ctrl+Space";
-    root.children.push_back(std::move(emoji));
     if (auto workspaces = workspacesMenu()) {
       root.children.push_back(std::move(*workspaces));
     }
@@ -3289,11 +3287,10 @@ private:
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, as does
   // the current window's menu, its application's, the Apps menu the launcher's, the Clipboard menu
-  // the clipboard picture and each copy the icon of the program that copied it, Emoji the emoji
-  // picture, the Workspaces
-  // menu the workspaces picture, the Settings menu and its rows the Settings application's icon,
-  // and Power's rows the power picture. The shown workspace's check and the current copy's are
-  // their rows' own.
+  // the clipboard picture and each copy the icon of the program that copied it, the Workspaces menu
+  // the workspaces picture, the Settings menu and its rows the Settings application's icon, and
+  // Power's rows the power picture. The shown workspace's check and the current copy's are their
+  // rows' own.
   launcher::Panel::Hooks launcherHooks() {
     return {.invalidate = [this] { invalidate(); },
             .close = [this] { closeLauncher(); },
@@ -3314,8 +3311,6 @@ private:
                     look.icon = windowIcon_;
                   } else if (row.identity == "clipboard") {
                     look.picture = launcher::Picture::kClipboard;
-                  } else if (row.identity == "emoji") {
-                    look.picture = launcher::Picture::kEmoji;
                   } else if (auto found = clipboardIcons_.find(row.identity);
                              found != clipboardIcons_.end()) {
                     // A copy, with the icon of the program that copied it.
@@ -3366,9 +3361,8 @@ private:
     auto *shown = bar.popup("emoji");
     picker_.textGrowth(fonts_.growth());
     auto content = picker_.content(shown ? shown->window().configuration().height : 0);
-    auto popup =
-        ui::hud("emoji", std::move(content), picker_.width(), picker_.height(),
-                ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { closePicker(); }});
+    auto popup = ui::hud("emoji", std::move(content), picker_.width(), picker_.height(),
+                         ui::HudPlace::Caret, {model_.lifetime.token(), [this] { closePicker(); }});
     popup.title = "Emoji";
     popup.padding = emoji::Panel::kPadding;
     popup.colors = surfaceColors_;

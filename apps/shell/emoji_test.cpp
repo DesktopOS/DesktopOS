@@ -12,7 +12,6 @@
 
 namespace {
 using namespace desktop::shell::emoji;
-constexpr size_t kMost = desktop::window::kMaximumInsertion;
 int failures = 0;
 
 void check(bool passed, const char *what) {
@@ -68,8 +67,8 @@ void searches() {
   check(first(picker, "cote ivoire") == "\U0001f1e8\U0001f1ee", "a name is found without accents");
   check(first(picker, "japanese here button") == "\U0001f201", "a name is found without quotes");
   picker.type("zzzz");
-  check(picker.count() == 0 && picker.lines().empty() && picker.chosen(kMost).empty() &&
-            !picker.step(1) && !picker.stepLines(1) && !picker.gather(kMost),
+  check(picker.count() == 0 && picker.lines().empty() && picker.choose().empty() &&
+            !picker.step(1) && !picker.stepLines(1),
         "with nothing found, nothing is chosen or moved");
   picker.type("  ");
   check(!picker.searching() && picker.count() == picker.table().emoji.size(),
@@ -79,7 +78,7 @@ void searches() {
   auto usual = first(picker, "lol");
   picker.type("lol");
   picker.step(2);
-  auto chosen = picker.choose(kMost);
+  auto chosen = picker.choose();
   picker.reset();
   check(chosen != usual && first(picker, "lol") == chosen, "one used lately leads its equals");
 }
@@ -100,38 +99,37 @@ void moves() {
   check(picker.headingOf(1) == 0u && picker.headingOf(4) == 1u, "a line is under its heading");
 }
 
-void gathers() {
+void chooses() {
+  Picker fresh(Table::read(kTable), 13);
+  fresh.choose();
+  check(!fresh.recentFirst(), "the first one ever used has no heading until the next layout");
+  fresh.type("tada");
+  check(fresh.recentFirst(), "a search leads back to one that has it");
+  fresh.reset();
+  check(fresh.recentFirst() && fresh.lines()[0].heading == "Recent", "it has one then");
+
   Picker picker(Table::read(kTable), 13);
   picker.setTone(2);
-  picker.type("wave");
+  const std::string hand = "\U0001f44b", party = "\U0001f389", fire = "\U0001f525";
   picker.type("waving hand");
-  const std::string hand = "\U0001f44b\U0001f3fc", party = "\U0001f389";
-  check(picker.chosen(kMost) == hand, "Enter inserts the one selected, in the tone");
-  check(picker.gather(kMost) && !picker.searching() && picker.chosen(kMost) == hand,
-        "one gathered is inserted once, and leaves the search");
-  check(picker.at(picker.selected()).text == "\U0001f44b",
-        "one gathered from a search stays selected");
-  check(picker.gather(kMost) && picker.chosen(kMost) == hand + hand, "it can be gathered again");
+  check(picker.choose() == hand + "\U0001f3fc" && picker.choose() == hand + "\U0001f3fc",
+        "one is chosen in the tone, as often as it is asked for");
+  check(picker.searching() && picker.at(picker.selected()).text == hand,
+        "choosing one leaves the search and the selection");
   picker.type("tada");
-  check(picker.chosen(kMost) == hand + hand + party, "and the next one selected goes after them");
-  check(picker.preview(kMost, 1) == "\u2026" + hand + party &&
-            picker.preview(kMost, 2) == hand + hand + party,
-        "only the last gathered are shown where there are many");
-  picker.type("");
-  check(picker.release() && picker.gathering() && picker.release() && !picker.gathering() &&
-            !picker.release(),
-        "those gathered are let go of from the last");
-  picker.type("tada");
-  check(!picker.gather(3) && picker.gather(4) && !picker.gather(7),
-        "no more is gathered than fits");
-  check(picker.choose(kMost) == party &&
-            picker.recent() == std::vector<std::string>{"\U0001f389", "\U0001f44b"},
+  check(picker.choose() == party && picker.recent() == std::vector<std::string>{party, hand},
         "what was used is kept without its tone, newest first");
   picker.reset();
-  check(!picker.gathering() && picker.lines()[0].heading == "Recent" && picker.at(0).text == party,
+  check(picker.lines()[0].heading == "Recent" && picker.at(0).text == party,
         "it opens at the emoji used lately");
-  picker.setRecent({"\U0001f525", "nothing", "\U0001f525", "\U0001f44b"});
-  check(picker.recent() == std::vector<std::string>{"\U0001f525", "\U0001f44b"},
+  picker.select(1);
+  check(picker.choose() == hand + "\U0001f3fc" && picker.at(0).text == party &&
+            picker.at(1).text == hand && picker.selected() == 1,
+        "choosing one moves none of those shown");
+  picker.reset();
+  check(picker.at(0).text == hand, "the next time it opens, the last one used is first");
+  picker.setRecent({fire, "nothing", fire, hand});
+  check(picker.recent() == std::vector<std::string>{fire, hand},
         "what is kept is read once each, without what is no emoji");
 }
 } // namespace
@@ -140,7 +138,7 @@ int main() {
   readsTheTable();
   searches();
   moves();
-  gathers();
+  chooses();
   if (!failures) {
     std::printf("The emoji picker's checks passed.\n");
   }
