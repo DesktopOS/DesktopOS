@@ -35,6 +35,9 @@ static physaddr_t DevicetreePhysical;
 // read until initializationThread, when they can be mapped.
 static MemoryRange BootArchiveRange;
 
+// The whole ramdisk, of which the archive is the first part.
+static MemoryRange Ramdisk;
+
 // The disks that came behind it in the ramdisk, which the machine keeps in memory for as long as it
 // runs.
 static MemoryRange RamDisks[kMaxRamDisks];
@@ -88,9 +91,18 @@ static void describeMemory() {
     panic("The devicetree reserves more ranges than this kernel expects");
   }
 
+  auto ramdiskEnd = alignUp(Ramdisk.start + Ramdisk.size, kPageSize);
   for (size_t i = 0; i < reservations; ++i) {
     DbgPrintf("Firmware reservation %lx-%lx", reserved[i].start,
               reserved[i].start + reserved[i].size);
+
+    // A boot loader may list the ramdisk it passes, as m1n1 does. markBootArchivePages has reserved
+    // it, the disks in it as devices, which they would not be if they were reserved again here.
+    if ((reserved[i].start >= Ramdisk.start) &&
+        (reserved[i].start + reserved[i].size <= ramdiskEnd)) {
+      continue;
+    }
+
     for (size_t bank = 0; bank < count; ++bank) {
       auto start = std::max(reserved[i].start, banks[bank].start);
       auto end =
@@ -160,6 +172,12 @@ static void markBootArchivePages() {
     return;
   }
 
+  // Its pages become a pageset, so it has to have them to itself.
+  if (BootArchiveRange.start % kPageSize) {
+    panic("The boot loader did not put the ramdisk at the start of a page");
+  }
+
+  Ramdisk = BootArchiveRange;
   markRamDiskPages();
   DbgPrintf("Boot archive at %lx, %lu KB", BootArchiveRange.start, BootArchiveRange.size / 0x400);
   markPageRangeInUse(BootArchiveRange.start, BootArchiveRange.size);

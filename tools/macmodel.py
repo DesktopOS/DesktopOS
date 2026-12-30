@@ -29,8 +29,9 @@ PARAMETERS_MAGIC = b"MACMODEL"
 MEMORY_BASE = 1 << 40
 BOARD_MEMORY = "1G"
 
-# The first megabytes are m1n1's: its processors' release addresses are there, and the tree reserves them. The kernel
-# goes at a multiple of 2 MB, which is all its boot protocol asks, and not at the start of a gigabyte.
+# The first megabytes are m1n1's: its processors' release addresses are there, and the tree reserves them, as it does
+# the ramdisk. The kernel goes at a multiple of 2 MB, which is all its boot protocol asks, and not at the start of a
+# gigabyte.
 LOADER_SIZE = 0x200000
 KERNEL_OFFSET = 0x2600000
 MEGABYTES_2 = 0x200000
@@ -268,7 +269,7 @@ def devicetree(memory: int, ramdisk: tuple[int, int], arguments: str, iommu: boo
         interrupt_parent=AIC,
         more=address_cells,
     )
-    return flatten(root, [(MEMORY_BASE, LOADER_SIZE)])
+    return flatten(root, [(MEMORY_BASE, LOADER_SIZE), ramdisk])
 
 
 def align(value: int, alignment: int) -> int:

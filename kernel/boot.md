@@ -250,7 +250,8 @@ gives its length, padded to a page; a page with the disks' sizes, the `RamDiskLi
 in [`boot_int.h`](machine/arm64/boot_int.h); then the disks whole, each starting on a
 page. A ramdisk that ends with the archive has none. The build's `<mode>-ramdisk`
 target makes `RamDisk.img`, the archive with the system and data volumes, and
-`tools/run.py test aarch64 --ram-disk` boots it in place of `Boot.img`.
+`tools/run.py test aarch64 --ram-disk` boots it in place of `Boot.img`. The ramdisk has to
+start on a page. A loader may list it among the devicetree's reservations, as m1n1 does.
 
 Each disk is page aligned and a whole number of 512-byte blocks, and its pages are in
 the page database, since a PC's loader allocates them as loader data and an ARM one's
